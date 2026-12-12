@@ -2453,6 +2453,17 @@ pub(crate) fn varya_chain(
             false,
             crate::ImpactEffect::VaryaChainPrimary,
         );
+        // c65272bb has a weapon hit after all 27 damaging primaries,
+        // never after the 31 secondary hops or the spear. One raw point
+        // becomes 0.79365 against Baron's 26 armor and 0.5 on the turret.
+        if ctx.room.is_5v5_enabled() && ctx.room.entities.hp(primary) > 0. {
+            let weapon = match ctx.room.entities[primary].kind {
+                Kind::Hero | Kind::Minion => 1.,
+                Kind::Tower => 0.5,
+                _ => 0.,
+            };
+            ctx.deal_damage(primary, weapon, DamageSchool::Weapon, 0., false);
+        }
     }
     for target in targets.into_iter().take(3 + bonus) {
         if primary_damage.is_some() {

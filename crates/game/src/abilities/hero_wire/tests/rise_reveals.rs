@@ -273,6 +273,29 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
         let sight = buff(&messages[reveal]).prefix;
         assert_eq!((sight.definition, sight.target), (63, target));
     }
+    // c65272bb at 107.874s has a regular beam and a primary chain on
+    // target 11672 in the same tick. Each owns a separate 63.
+    room.world.tick += TICK_HZ;
+    let basic = HeroAbilityEvent::VaryaBasicHit {
+        source: 1,
+        target: 6,
+    }
+    .into();
+    let hits = [
+        Message::health_impact(1505, 1500, -122.25, 5, 1, 0),
+        Message::health_impact(1505, 1500, -90., 1, 1, 0),
+        Message::health_impact(1505, 1500, -1., 5, 0, 0),
+    ];
+    let frames = project(&mut room, &mut state, &[basic, primary.clone()], &hits);
+    let messages = &frames[0].phase4_impacts_health;
+    assert_eq!(buff(&messages[0]).prefix.definition, 961);
+    assert_eq!(messages[1].body, hits[0].body);
+    assert_eq!(buff(&messages[2]).prefix.definition, 63);
+    let tail = &messages[messages.len() - 4..];
+    assert_eq!(buff(&tail[0]).prefix.definition, 963);
+    assert_eq!(tail[1].body, hits[1].body);
+    assert_eq!(tail[2].body, hits[2].body);
+    assert_eq!(buff(&tail[3]).prefix.definition, 63);
     room.world.tick += TICK_HZ;
     let frames = project(&mut room, &mut state, &[primary], &[]);
     let launch = &frames[0].phase3_cast_launch;

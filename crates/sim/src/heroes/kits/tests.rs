@@ -5799,8 +5799,72 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn varya_chain_rise_weapon_hit_belongs_only_to_the_damaging_primary() {
+        use crate::DamageSchool::{Crystal, Weapon};
+        use crate::ecs::world::Stats;
+
+        // Absolute operand bits from c65272bb at 40.875, 51.667 and 70.996s.
+        for (kind, armor, expected) in [
+            (Kind::Hero, 26., 0x3f4b_2cb3),
+            (Kind::Minion, 0., 0x3f80_0000),
+            (Kind::Tower, 0., 0x3f00_0000),
+        ] {
+            let (mut world, source, enemy) = matchup("Varya");
+            world.use_sovereigns_rise_5v5(None).unwrap();
+            let pos = Position { x: 12., y: 0. };
+            let target = world.entities[enemy].id;
+            world.entities.set_position(enemy, pos);
+            world.entities[enemy].kind = kind;
+            world.entities[enemy].type_id = match kind {
+                Kind::Hero => EntityTemplate::Baron,
+                Kind::Minion => EntityTemplate::TankMinion,
+                _ => EntityTemplate::OuterTurret5v5,
+            }
+            .as_raw();
+            world.entities[enemy].stats.armor = armor;
+            let ally_team = world.entities[0].team;
+            let minion = Stats::new(EntityTemplate::TankMinion, 600., 1., 0., 0., 0.);
+            // A friendly wave avoids the independent backdoor reduction.
+            world.spawn_with_stats(ally_team, Kind::Minion, minion, pos, false);
+            let hop = world.spawn_with_stats(1 - ally_team, Kind::Minion, minion, pos, false);
+            let mut events = Vec::new();
+            let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+            crate::heroes::kits::varya_chain(&mut ctx, enemy, 78., Some(78.));
+            let hits: Vec<_> = events
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::Combat(crate::CombatEvent::Damage {
+                        source: caster,
+                        target,
+                        presentation: Some(p),
+                        amount,
+                        ..
+                    }) if caster == source => Some((target, p.school, amount)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                hits.iter()
+                    .map(|&(actor, school, _)| (actor, school))
+                    .collect::<Vec<_>>(),
+                [(target, Crystal), (target, Weapon), (hop, Crystal)]
+            );
+            assert_eq!(hits[1].2.to_bits(), expected);
+            events.clear();
+            let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+            crate::heroes::kits::varya_chain(&mut ctx, enemy, 78., None);
+            assert!(!events.iter().any(|event| matches!(
+                event,
+                Event::Combat(crate::CombatEvent::Damage { presentation: Some(p), .. })
+                    if p.school == Weapon
+            )));
+        }
+    }
+
+    #[test]
     fn varya_chain_prioritizes_nearest_and_cleans_up_both_beam_marks() {
-        let (mut world, _, _) = matchup("Varya");
+        let (mut world, caster, _) = matchup("Varya");
+        assert!(!world.is_5v5_enabled());
         let enemy_team = 1 - world.entities[0].team;
         let ids: Vec<_> = [0.0, 1.5, 2.5, 3.5, 4.5]
             .into_iter()
@@ -5854,8 +5918,16 @@ mod mage_mechanics {
                 .collect::<Vec<_>>()
         };
         assert!(hits(&step_ticks(&mut world, 5)).is_empty());
+        let charged = world.step();
+        assert!(!charged.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::Damage {
+                source, target, presentation: Some(p), ..
+            }) if *source == caster && *target == ids[0] && p.school == crate::DamageSchool::Weapon
+                && p.origin == crate::DamageOrigin::Ability
+        )));
         assert_eq!(
-            hits(&world.step()),
+            hits(&charged),
             [
                 (ids[0], VaryaChainPrimary),
                 (ids[1], VaryaChainSecondary),

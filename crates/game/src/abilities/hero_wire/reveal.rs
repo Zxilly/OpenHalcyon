@@ -6,6 +6,7 @@ use super::{
     TICK_HZ, TargetedDelivery, View, World, seconds_to_ticks, wire_id,
 };
 use crate::replication::SeatTickFrame;
+use crate::replication::messages::VARYA_CHAIN_PRIMARY_PRESENTATION;
 use halcyon_protocol::{
     BuffApplication, BuffDefinition as Def, BuffExtras, BuffPrefix, Fields, ImpactBody, Opcode,
 };
@@ -123,7 +124,17 @@ impl Hit {
         let target = u32::from(wire_id(self.target));
         let impacts = &mut frame.phase4_impacts_health;
         let matching_hit = |msg: &Message| matches_damage(msg, source, target);
-        let index = impacts.iter().position(matching_hit);
+        // At 107.874s a basic attack on the same actor precedes the
+        // primary chain in one tick. Only the chain's 1/crystal owns 963.
+        let primary = self.marker == Some(Def::VaryaChainBeamPrimary);
+        let index = impacts.iter().position(|msg| {
+            matching_hit(msg)
+                && (!primary
+                    || ImpactBody::read_body(&msg.body).is_ok_and(|hit| {
+                        hit.word == VARYA_CHAIN_PRIMARY_PRESENTATION
+                            && hit.impact_type() == halcyon_protocol::HealthImpactType::Crystal
+                    }))
+        });
         let launch = &mut frame.phase3_cast_launch;
         let find_marker = |messages: &[Message], def: Def| {
             messages.iter().position(|m| {
@@ -141,7 +152,7 @@ impl Hit {
             if let Some(after) = &self.after {
                 // The primary can have a second weapon impact on the
                 // same actor before 63 (51.667s, target 8410).
-                let companion = self.marker == Some(Def::VaryaChainBeamPrimary)
+                let companion = primary
                     && impacts.get(i + 1).is_some_and(|next| {
                         matching_hit(next)
                             && ImpactBody::read_body(&next.body).is_ok_and(|hit| {
@@ -162,7 +173,7 @@ impl Hit {
                     .into_iter()
                     .chain(self.before.iter().cloned()),
             );
-        } else if self.marker == Some(Def::VaryaChainBeamPrimary)
+        } else if primary
             && !frame.visible_deaths.contains(&self.target)
             && let Some(j) = marker
             && let Some(after) = &self.after
