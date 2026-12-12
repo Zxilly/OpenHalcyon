@@ -133,6 +133,13 @@ impl Room<'_> {
         })
     }
 
+    pub(crate) fn fleeting_song_response(&self, caster: usize) -> Option<Command> {
+        let slot = AbilitySlot::C;
+        let target = CastTarget::SelfCast;
+        (self.fleeting_song_prepared(caster) && self.can_cast(caster, slot, target))
+            .then_some(Command::Cast { slot, target })
+    }
+
     /// A fourth note replaces the oldest. Evaluate the current Power Ballad
     /// before scoring another Harmony or Discord that would change the song.
     fn viola_song_order(
@@ -283,11 +290,14 @@ impl Room<'_> {
         let hero_pos = self.entities.position(caster);
         let hero_vitals = self.entities.vitals(caster);
         let hero_ranks = self.entities.ability_ranks(caster);
-        if self.entities.is_rebooting(caster)
-            || self.entities.status(caster).silence_until > self.tick
-            || self.has_active_channel_beam(hero.id)
-        {
+        if self.entities.is_rebooting(caster) || self.has_active_channel_beam(hero.id) {
             return None;
+        }
+        if self.entities.status(caster).silence_until > self.tick
+            || (hero.type_id == EntityTemplate::Viola.as_raw()
+                && self.entities.status(caster).stun_until > self.tick)
+        {
+            return self.fleeting_song_response(caster);
         }
         let profile = self.effective_bot_difficulty(caster).behavior_profile();
         let hero_kit = self.entities.hero_kit(caster);
@@ -1576,6 +1586,148 @@ mod tests {
         w.entities.sync_visibility_flags(1, w.tick);
         assert!(!w.visible_index(w.entities[0].team, 1));
         assert_ne!(choose(&w, None), song);
+    }
+
+    #[test]
+    fn viola_fleeting_song_works_during_stun_or_silence_for_players_and_bots() {
+        use crate::heroes::engine::MusicalNote::Harmony;
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Driver {
+            Player,
+            Virtual,
+            Bot,
+        }
+        let song = Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::SelfCast,
+        };
+        for stun in [true, false] {
+            for driver in [Driver::Player, Driver::Virtual, Driver::Bot] {
+                let mut w = ready_hero("Viola", AbilitySlot::C);
+                let id = w.entities[0].id;
+                w.entities[0].bot = driver != Driver::Player;
+                w.set_external_bot_driver(driver == Driver::Virtual);
+                w.entities.set_position(2, Position { x: 29., y: 0. });
+                w.entities.set_position(4, Position { x: 33., y: 0. });
+                let k = w.entities.hero_kit_or_insert(0);
+                k.musical_notes = [Some(Harmony); 3];
+                k.musical_note_count = 3;
+                let until = w.tick + 2 * crate::TICK_HZ;
+                if stun {
+                    w.entities.status_mut(0).stun_until = until;
+                } else {
+                    w.entities.status_mut(0).silence_until = until;
+                }
+                w.entities.status_mut(2).root_until = until;
+                w.entities.status_mut(4).root_until = until;
+                assert_eq!(choose(&w, None), Some(song));
+                let before = w.entities.energy(0);
+                let mut events = Vec::new();
+                if driver == Driver::Player {
+                    w.command(id, song).unwrap();
+                } else if driver == Driver::Virtual {
+                    while !(w.tick + u64::from(id))
+                        .is_multiple_of(w.decision_interval(&w.entities[0]))
+                    {
+                        assert!(w.plan_virtual_player_actions(id).is_empty());
+                        events.extend(w.step());
+                    }
+                    assert_eq!(w.plan_virtual_player_actions(id), [song]);
+                    w.command(id, song).unwrap();
+                }
+                for _ in 0..=w.decision_interval(&w.entities[0]) {
+                    events.extend(w.step());
+                    if w.viola_song_selector(id).is_none() {
+                        break;
+                    }
+                }
+                assert!(w.tick < until);
+                assert_eq!(w.viola_song_selector(id), None, "{driver:?}, stun={stun}");
+                assert!(w.entities.energy(0) < before);
+                assert!(w.entities.cooldown(0)[AbilitySlot::C.idx()] > w.tick);
+                assert_eq!(w.entities.status(0).stun_until, 0);
+                assert_eq!(w.entities.status(0).silence_until, 0);
+                assert_eq!(w.entities.status(2).root_until, 0);
+                assert_eq!(w.entities.status(4).root_until, until);
+                assert_eq!(events.iter().filter(|e| matches!(e,
+                    crate::Event::Combat(crate::CombatEvent::CastReleased { source, slot: AbilitySlot::C, .. }) if *source == id
+                )).count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn viola_control_exception_requires_only_harmony_and_respects_other_locks() {
+        use crate::heroes::engine::MusicalNote::{Discord, Harmony};
+        let mut w = ready_hero("Viola", AbilitySlot::C);
+        let id = w.entities[0].id;
+        w.entities.set_ability_ranks(0, [1, 1, 1]);
+        w.tick = 104;
+        let until = w.tick + crate::TICK_HZ;
+        let song = Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::SelfCast,
+        };
+        for stun in [true, false] {
+            w.entities.status_mut(0).stun_until = if stun { until } else { 0 };
+            w.entities.status_mut(0).silence_until = if stun { 0 } else { until };
+            for notes in [
+                [Some(Harmony), Some(Harmony), None],
+                [Some(Harmony), Some(Harmony), Some(Discord)],
+                [Some(Harmony), Some(Discord), Some(Discord)],
+                [Some(Discord); 3],
+            ] {
+                let kit = w.entities.hero_kit_or_insert(0);
+                kit.musical_note_count = notes.iter().flatten().count() as u8;
+                kit.musical_notes = notes;
+                assert!(w.command(id, song).is_err());
+                assert_ne!(choose(&w, None), Some(song));
+                if stun {
+                    assert!(w.plan_virtual_player_actions(id).is_empty());
+                }
+            }
+            w.entities.hero_kit_or_insert(0).musical_notes = [Some(Harmony); 3];
+            assert!(
+                w.command(
+                    id,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target: CastTarget::SelfCast
+                    }
+                )
+                .is_err()
+            );
+            w.entities.cooldown_mut(0)[AbilitySlot::C.idx()] = until;
+            assert!(w.command(id, song).is_err());
+            assert_ne!(choose(&w, None), Some(song));
+            w.entities.cooldown_mut(0)[AbilitySlot::C.idx()] = 0;
+            let energy = w.entities.energy(0);
+            w.entities.set_energy(0, 0.);
+            assert!(w.command(id, song).is_err());
+            assert_ne!(choose(&w, None), Some(song));
+            w.entities.set_energy(0, energy);
+        }
+        w.entities.status_mut(0).stun_until = until;
+        assert_eq!(w.virtual_player_progression(id), (None, None));
+        w.entities.hero_kit_or_insert(0).forced_move_lock_until = until;
+        assert!(w.plan_virtual_player_actions(id).is_empty());
+        w.entities.hero_kit_or_insert(0).forced_move_lock_until = 0;
+        assert_eq!(w.plan_virtual_player_actions(id), [song]);
+        assert!(w.command(id, Command::Attack(w.entities[1].id)).is_err());
+        assert!(
+            w.command(id, Command::MoveTo(Position { x: 26., y: 0. }))
+                .is_err()
+        );
+        for (fear, sleep, taunt) in [(until, 0, 0), (0, until, 0), (0, 0, until)] {
+            let kit = w.entities.hero_kit_or_insert(0);
+            kit.fear_until = fear;
+            kit.sleep_until = sleep;
+            kit.taunt_until = taunt;
+            assert!(w.command(id, song).is_err());
+            assert!(w.plan_virtual_player_actions(id).is_empty());
+            assert_ne!(choose(&w, None), Some(song));
+        }
+        assert_eq!(w.viola_song_selector(id), Some(3));
     }
 
     #[test]

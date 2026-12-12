@@ -2950,6 +2950,13 @@ impl Room<'_> {
                 cmd,
                 Command::MoveTo(_) | Command::Attack(_) | Command::Cast { .. }
             )
+            && !(matches!(
+                cmd,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    ..
+                }
+            ) && self.fleeting_song_prepared(i))
         {
             return Err("stunned");
         }
@@ -3845,6 +3852,23 @@ impl Room<'_> {
                         .spells::<crate::heroes::native::twister::Dash>()
                         .any(|d| d.source == hero.id))
             {
+                // Do not resume normal orders during stun. Only the prepared
+                // cleanse can advance, using the same cadence as a virtual seat.
+                if self.fleeting_song_prepared(i) {
+                    if self
+                        .entities
+                        .cast(i)
+                        .is_some_and(|c| c.slot == AbilitySlot::C)
+                    {
+                        self.advance_cast(i, events);
+                    } else if hero.bot
+                        && !self.state.external_bot_driver
+                        && self.virtual_player_action_due(hero.id).is_some()
+                        && let Some(song) = self.fleeting_song_response(i)
+                    {
+                        let _ = self.order(i, song);
+                    }
+                }
                 continue;
             }
             if hero.type_id == EntityTemplate::Baron.as_raw() {

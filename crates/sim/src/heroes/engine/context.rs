@@ -2467,6 +2467,20 @@ impl Room<'_> {
         }
     }
 
+    /// Only a complete AAA is Fleeting Song. Before the third note the active
+    /// ability also resolves to the primary C, so the spec flag alone is not enough.
+    pub(crate) fn fleeting_song_prepared(&self, i: usize) -> bool {
+        self.entities[i].type_id == halcyon_data::EntityTemplate::Viola.as_raw()
+            && self.hero_kit_enabled()
+            && self.entities.hero_kit(i).is_some_and(|k| {
+                k.musical_note_count == 3
+                    && k.musical_notes == [Some(super::MusicalNote::Harmony); 3]
+                    && self.tick >= k.sleep_until
+                    && self.tick >= k.fear_until
+                    && self.tick >= k.taunt_until
+            })
+    }
+
     pub(crate) fn kit_castable(
         &self,
         i: usize,
@@ -2502,10 +2516,10 @@ impl Room<'_> {
 
         let rt = self.entities.ability_runtime(i);
         let kit = self.entities.hero_kit(i);
-        if !ab.castable_while_cc
-            && (rt.status.silence_until > self.tick
-                || rt.status.stun_until > self.tick
-                || kit.is_some_and(|k| self.tick < k.fear_until || self.tick < k.sleep_until))
+        if (rt.status.silence_until > self.tick
+            || rt.status.stun_until > self.tick
+            || kit.is_some_and(|k| self.tick < k.fear_until || self.tick < k.sleep_until))
+            && !(ab.castable_while_cc && self.fleeting_song_prepared(i))
         {
             return Err("crowd controlled");
         }

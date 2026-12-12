@@ -2396,6 +2396,8 @@ pub(super) static VIOLA: HeroKitSpec = HeroKitSpec::new(
         .with_range(ValueSpec::constant(6.5))
         .with_cost(ValueSpec::var3("ENERGY COST", [40.0, 50.0, 60.0]))
         .with_gate(CastGate::RequiresMusicalChord3)
+        // HERO_ABILITY_VIOLA_C0_DESC allows Fleeting Song during stun or silence.
+        .castable_while_cc()
         .with_exec(viola_c_cast),
 )
 .with_variants(VIOLA_VARIANTS);

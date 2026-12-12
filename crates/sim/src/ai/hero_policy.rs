@@ -256,11 +256,9 @@ impl Room<'_> {
         if e.kind != Kind::Hero || self.entities.hp(i) <= 0.0 || self.entities.is_rebooting(i) {
             return None;
         }
-        if self.entities.status(i).stun_until > self.tick
-            || self.entities.hero_kit(i).is_some_and(|k| {
-                self.tick < k.fear_until || self.tick < k.sleep_until || self.tick < k.taunt_until
-            })
-        {
+        if self.entities.hero_kit(i).is_some_and(|k| {
+            self.tick < k.fear_until || self.tick < k.sleep_until || self.tick < k.taunt_until
+        }) {
             return None;
         }
         if self.entities.combat_clock(i).winding.is_some()
@@ -285,6 +283,9 @@ impl Room<'_> {
         let Some(i) = self.ready_virtual_player(actor_id) else {
             return (None, None);
         };
+        if self.entities.status(i).stun_until > self.tick {
+            return (None, None);
+        }
         let offset = self.tick + u64::from(actor_id);
         let purchase = self
             .bot_shop_due(offset)
@@ -308,21 +309,19 @@ impl Room<'_> {
         out
     }
 
-    /// Select active items and the main order at the updated rank.
-    pub fn plan_virtual_player_actions(&mut self, actor_id: u32) -> Vec<Command> {
-        let mut out = Vec::new();
-        let Some(i) = self.ready_virtual_player(actor_id) else {
-            return out;
-        };
+    /// A stunned bot can check its one permitted response on the usual
+    /// decision tick without evaluating the rest of the policy.
+    pub(crate) fn virtual_player_action_due(&self, actor_id: u32) -> Option<usize> {
+        let i = self.ready_virtual_player(actor_id)?;
         if self.bot_prep_active() {
-            return out;
+            return None;
         }
         let offset = self.tick + u64::from(actor_id);
         let interval = self
             .bot_difficulty
             .map_or(5, halcyon_data::BotDifficulty::decision_ticks);
         if !offset.is_multiple_of(interval) {
-            return out;
+            return None;
         }
         // AI controller abstains from issuing walking/re-cast orders mid-dash flight.
         if self
@@ -330,6 +329,19 @@ impl Room<'_> {
             .hero_kit(i)
             .is_some_and(|k| self.tick < k.forced_move_lock_until)
         {
+            return None;
+        }
+        Some(i)
+    }
+
+    /// Select active items and the main order at the updated rank.
+    pub fn plan_virtual_player_actions(&mut self, actor_id: u32) -> Vec<Command> {
+        let mut out = Vec::new();
+        let Some(i) = self.virtual_player_action_due(actor_id) else {
+            return out;
+        };
+        if self.entities.status(i).stun_until > self.tick {
+            out.extend(self.fleeting_song_response(i));
             return out;
         }
         if self.uses_modern_ai() {
