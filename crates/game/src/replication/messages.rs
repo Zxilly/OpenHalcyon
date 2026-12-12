@@ -279,7 +279,7 @@ const FOLD_RED_FOUNTAIN_HEIGHT: f32 = 1.75;
 /// Official Vainglory 5v5 Sovereign's Rise fountain elevation (`c65272bb`, `#339`).
 const FIVE_V_FIVE_FOUNTAIN_HEIGHT: f32 = 0.06;
 
-/// Resolves the authoritative ground elevation `Y` for a hero spawn/respawn/recall anchor
+/// Resolves the authoritative ground elevation `Y` for a hero spawn/recall anchor
 /// using the loaded `.navmesh` height when available, falling back to official fountain
 /// platform heights (`1.27` blue / `1.75` red on Halcyon Fold, `0.06` on 5v5) (`#339`).
 /// Preserves existing non-zero authored elevations (`fallback > 0.1`, e.g. legacy ARAL `1.2974`)
@@ -311,6 +311,31 @@ pub(crate) fn spawn_stage_height(world: &World, pos: halcyon_sim::Position, fall
             .unwrap_or(FOLD_RED_FOUNTAIN_HEIGHT);
     }
     fallback
+}
+
+pub(crate) fn actor_respawn(
+    world: &World,
+    queue: Option<KnownQueue>,
+    id: u32,
+    position: halcyon_sim::Position,
+) -> Message {
+    // Solo c65272bb: all six 0432s use zero Y, even on the raised 03F3 platform.
+    let height = if queue == Some(KnownQueue::SoloBots)
+        && world.is_5v5_enabled()
+        && world
+            .entities
+            .gameplay_index(id)
+            .is_some_and(|idx| world.entities[idx].kind == Kind::Hero)
+    {
+        0.0
+    } else {
+        spawn_stage_height(world, position, 0.0)
+    };
+    ActorRespawnBody {
+        actor: u32::from(wire_id(id)),
+        position: [position.x, height, position.y],
+    }
+    .encode_padded()
 }
 
 /// Populates `0x03F3` combat progression, death/respawn state, ability slots/cooldowns,
@@ -750,17 +775,7 @@ fn combat_event_with_source(
         );
     }
     if let Event::Lifecycle(LifecycleEvent::Respawn { id, position }) = *event {
-        return Some(
-            ActorRespawnBody {
-                actor: u32::from(wire_id(id)),
-                position: [
-                    position.x,
-                    spawn_stage_height(world, position, 0.0),
-                    position.y,
-                ],
-            }
-            .encode_padded(),
-        );
+        return Some(actor_respawn(world, None, id, position));
     }
     if let Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event {
         let is_hero = world
@@ -1443,6 +1458,30 @@ mod combat_tests {
                 }
             ));
         }
+    }
+
+    #[test]
+    fn c65272bb_solo_rise_respawn_uses_zero_height_without_changing_the_platform() {
+        // 49.119 s, 0432. The local roster uses a different actor pool.
+        let mut expected = [
+            0, 0, 5, 0xf2, 0x42, 0xca, 0, 0, 0, 0, 0, 0, 0x40, 0x40, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut world = World::new(0, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let id = world.entities[5].id;
+        let point = halcyon_sim::Position { x: 101., y: 3. };
+        expected[..4].copy_from_slice(&u32::from(wire_id(id)).to_be_bytes());
+        let respawn = actor_respawn(&world, Some(KnownQueue::SoloBots), id, point);
+        assert!(respawn.is(crate::Opcode::ActorRespawn));
+        assert_eq!(respawn.body, expected);
+        assert_eq!(spawn_stage_height(&world, point, 0.), 0.06);
+        let other = actor_respawn(&world, Some(KnownQueue::CasualFive), id, point);
+        assert_eq!(
+            ActorRespawnBody::read_padded_zero(&other.body)
+                .unwrap()
+                .position,
+            [101., 0.06, 3.]
+        );
     }
 
     #[test]

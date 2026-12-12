@@ -2037,12 +2037,7 @@ impl Room {
                 continue;
             }
             if let Event::Lifecycle(LifecycleEvent::Respawn { id, position }) = *ev {
-                let height = messages::spawn_stage_height(&self.world, position, 0.0);
-                let msg = halcyon_protocol::ActorRespawnBody {
-                    actor: u32::from(wire_id(id)),
-                    position: [position.x, height, position.y],
-                }
-                .encode_padded();
+                let msg = messages::actor_respawn(&self.world, self.known_queue, id, position);
                 let rise_hero = self.world.entities.gameplay_index(id).filter(|&idx| {
                     full_broadcast
                         && self.known_queue == Some(KnownQueue::SoloBots)
@@ -2942,6 +2937,12 @@ mod tests {
                 .filter(|(_, m)| m.is(crate::Opcode::ActorRespawn))
                 .collect();
             assert_eq!(returns.len(), 1);
+            assert_eq!(
+                halcyon_protocol::ActorRespawnBody::read_padded_zero(&returns[0].1.body)
+                    .unwrap()
+                    .position,
+                [position.x, 0., position.y]
+            );
             let hidden: Vec<_> = batch
                 .iter()
                 .enumerate()

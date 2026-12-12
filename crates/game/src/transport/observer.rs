@@ -791,6 +791,14 @@ impl Room {
                 Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
                     out.push(Message::position(wire_id(id), position.x, position.y))
                 }
+                Event::Lifecycle(LifecycleEvent::Respawn { id, position }) => {
+                    out.push(messages::actor_respawn(
+                        &self.world,
+                        self.known_queue,
+                        id,
+                        position,
+                    ));
+                }
                 Event::Lifecycle(LifecycleEvent::Spawn { id }) => {
                     if fold_blitz::is_managed(self.known_queue)
                         && let Some(index) = self
