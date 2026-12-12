@@ -22,6 +22,37 @@ Across 12 target templates, 721 ability references cover every selector from zer
 
 For each block the item references exactly match the actor's `043D` grants still present after `044B` removals, restricted to templates independently seen in `044C` activations across the previews. These are Healing Flask (457), Vision Totem (526), Sprint Boots (477), Travel Boots (478), Halcyon Chargers (490), Crystal Infusion (494) and Flare (481). A stacked grant with instance `ffffffff` adds no cancellation. The observed instance IDs increase throughout each block. The samples cannot distinguish ascending IDs from inventory slot order or establish remaining stack counts.
 
+The ARAL host emits the block on the first stun application for a visible
+hero and keeps the current inventory slot order. A refresh of the same
+instance updates the duration only for streams that saw the initial stun.
+It skips the extra position correction during a forced move or when the
+movement phase already supplied one. The four applications without a block
+arrive about 0.6, 0.5, 1.3 and 0.1 seconds after a longer stun on the same
+hero, estimated from fractional gold updates. The original records use
+separate instances. The simulator tracks a single expiry per stunned hero.
+
+## Hero-specific cancellations
+
+The following paths have independent evidence in ARAL `ff8a37e1`. Their
+short lists of `043C` references do not represent a full controller reset.
+
+- Alpha's `0415/2` activation at server record 88291 precedes self effects
+  61, 686 and 687. When the remaining barrier breaks, `0441` sets the
+  original 686 instance's duration to zero. At record 88857, `0415/4`
+  targets `ffffffff`, followed by 61 and cancellations 0, 3 and 1.
+  This sample covers one detonation. The later slow, definition 688,
+  still lacks a corresponding simulated transition.
+- All seven charged Arc Recursion sequences use `0415/4`, the point
+  plays 5 and 7, then point play 6. Varya's initial 969 and 973 share
+  a start time. The dashes add distinct 968 and 969 instances.
+  At the end the client receives cancellation of the original 969,
+  the B cooldown, cancellation of 970 and 971, and `043C/3` for the
+  queued spear. That last message does not count as a direct cast.
+  The observed delay from the second dash to that group spans two or
+  three income updates. The host currently uses the simulation's
+  redash completion event. Early release and interruption need further
+  reference traces.
+
 ## Idris attack target after a kill
 
 Five server `0425` records occur in one of seven ARAL battlefield captures. For each record, take the preceding and following server `0415` from the authenticated Idris with selector 14 or 15. Match the previous attack target to the victim in `0430` and Idris to the killer. All five kills attributed to Idris in that stream appear below. Each `0425` actor word equals the next attack target.

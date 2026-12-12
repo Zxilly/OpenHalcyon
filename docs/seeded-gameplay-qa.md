@@ -203,6 +203,19 @@ coverage. The separate strict checks cover timing and cross-message invariants.
 - A tower can fire before a shield appears and hit after it appears. The
   ramp check requires projectile and shield evidence before counting a
   fully absorbed hit. It also checks subsequent damage ratios.
+  For Tony the first two shots can both leave a positive balance on the
+  same barrier. The check reconstructs both losses and requires the third
+  shot to damage HP at the expected multiplier. Expiry cannot count as a hit.
+- Skye's Forward Barrage can produce a crystal impact on the tick that
+  a basic projectile launches. For short flights the checker requires
+  two consecutive barrage shots with matching detonation IDs, a cast
+  window and two impacts on the same target. The usual 150 ms flight
+  minimum still applies to other projectiles.
+- Suri Strike can shorten Forward Barrage's cooldown. Compare the updated
+  `0428` for key `43A890D8` to the next `048A` and subsequent `0416/0`.
+  A second `0428` on the B release tick can update A without a new A cast.
+  The host uses the simulation deadline. The available Solo recording
+  contains no Skye A or B release to confirm the original update mode.
 - A Vanguard application contributes movement distance only for its active
   time. A checkpoint carries the speed layers last sent to that seat so the
   next incremental update has the same starting point after a seek.
