@@ -185,6 +185,37 @@ The same seven matches contained 2,000 modify-cooldown records. Across six Lorel
 
 The simulation still writes an independent tick deadline on successful release. It charges the effective cooldown after equipped reduction and rejects a new cast until that tick. Interrupted or rejected releases leave the deadline unchanged. [Independent cooldown and charge receiver study](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/COOLDOWN_EVENT_FIELDS_2026-10-14.md)
 
+## Shin empowered follow-ups
+
+Shin's empowered cast opens a second input on the same skill. An inactive
+follow-up must leave damage, cooldowns and both players' cast streams
+unchanged. The two-peer regression fills heat using ordinary casts, waits
+for the skill to be ready, then verifies these transitions.
+
+| Warm-up casts | Primary | Replacement in `041A` | Follow-up |
+| --- | ---: | ---: | --- |
+| B, C, B | 0 | 3 | `0416` point |
+| A, C, A | 1 | 4 | `0416` point |
+| A, B, A, B | 2 | 6 | `0415` self and one `0419` effect |
+
+Each follow-up clears its override once with `041B`. Repeating it after
+the window closes has no effect. The skill definitions and host tests
+support these forms. The Solo recording and three decoded ARAL previews
+used for the selector comparison contain no Shin casts.
+
+## Skye Forward Barrage
+
+The client's second Skye tip describes screening by minions and monsters.
+Piercing Barrage explicitly grants penetration. An ordinary shot stops
+on the first eligible unit along its path. When units overlap a single
+simulation step, the host compares distance to first contact with the
+collision circle and breaks ties by actor ID.
+
+The bot checks the same geometry against visible units before aiming.
+A hidden enemy can intercept the shot without changing the bot's choice.
+Piercing Barrage permits multiple hits along the line. These checks cover
+unit interception and leave damage multipliers unchanged.
+
 ## Reim B (Chill Winds)
 
 The Android ability text identifies an area burst centered on Reim, with damage and immobilization on nearby enemies and reduced damage to minions. The local ability-definition study independently links B (ability index 1) to the damage and `Buff_Reim_Immobilize` definitions. This index belongs to the ability table. The archived clients supply no Reim input selector.
