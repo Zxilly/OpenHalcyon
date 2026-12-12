@@ -1,0 +1,111 @@
+import struct
+import unittest
+import zlib
+
+import vg_desktop as vg
+
+
+class DesktopDiagnosticsTests(unittest.TestCase):
+    def test_only_bootstrap_and_rpc_outcomes_are_exported(self):
+        lines = [
+            "routing: CE bootstrap \x1b[3mrevision\x1b[0m=102405",
+            'CE RPC method="createGuestPlayer" success=true extra=ignored',
+            'CE RPC method="update" success=false',
+            'CE RPC method="unknown/path" success=false',
+            "CE request failed reason=ignored",
+            "unrelated client messages",
+        ]
+        self.assertEqual(
+            list(vg.observations(lines)),
+            [
+                "CE bootstrap revision=102405",
+                'CE RPC method="createGuestPlayer" success=true',
+                'CE RPC method="update" success=false',
+            ],
+        )
+
+
+class DesktopInputTests(unittest.TestCase):
+    def test_pointer_buttons_and_drag_release(self):
+        for action, button in (("click", "1"), ("right", "3")):
+            args = vg.input_args([action, "1023", "575"])
+            self.assertIn("mousemove", args)
+            self.assertIn("1023", args)
+            self.assertIn("575", args)
+            down = args.index("mousedown")
+            self.assertEqual(args[down + 1], button)
+            self.assertEqual(args[-2:], ["mouseup", button])
+        self.assertIn("mousemove", vg.input_args(["move", "0", "0"]))
+        drag = vg.input_args("drag 0 0 1023 575".split())
+        self.assertIn("mousedown", drag)
+        self.assertEqual(drag[-2:], ["mouseup", "1"])
+
+    def test_supported_keys(self):
+        for key in "q w e r escape space enter tab 1 2 3 4 5 6".split():
+            with self.subTest(key=key):
+                self.assertTrue(vg.input_args(["key", key]))
+
+    def test_rejects_unsupported_commands_and_invalid_arguments(self):
+        for command in (
+            "",
+            "exec calc",
+            "click",
+            "click 0",
+            "move 0 0 1",
+            "right 0 576",
+            "click 1024 0",
+            "drag 0 0 0 576",
+            "drag -1 0 0 0",
+            "click +1 0",
+            "move 0x10 0",
+            "right 1.5 1",
+            "click 1_2 0",
+            "move 1;id 0",
+            "key alt+F4",
+            "key --window",
+            "key 7",
+            "key q key e",
+            "key",
+        ):
+            with self.subTest(command=command), self.assertRaises(ValueError):
+                vg.input_args(command.split())
+
+
+class DesktopFrameTests(unittest.TestCase):
+    # Xvfb_screen0, 24-bit TrueColor stored as little-endian BGRX words.
+    header = (
+        (160, 7, 2, 24, 1024, 576, 0, 0, 32, 0, 32, 32, 4096)
+        + (4, 0xFF0000, 0xFF00, 0xFF, 8, 256, 256)
+        + (1024, 576, 0, 0, 0)
+    )
+    pixels = bytes(60 + 256 * 12) + b"\x11\x22\x33\xff" * (1024 * 576)
+
+    def test_xwd_to_png(self):
+        png = vg.frame_png(struct.pack(">25I", *self.header) + self.pixels)
+        self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertEqual(png[12:16], b"IHDR")
+        self.assertEqual(struct.unpack_from(">II", png, 16), (1024, 576))
+        offset = 8
+        compressed = bytearray()
+        while offset < len(png):
+            size, tag = struct.unpack_from(">I4s", png, offset)
+            if tag == b"IDAT":
+                compressed.extend(png[offset + 8 : offset + 8 + size])
+            offset += size + 12
+        # First pixel of the first row has zero predictors under all PNG filters.
+        self.assertEqual(zlib.decompress(compressed)[1:4], b"\x33\x22\x11")
+
+    def test_rejects_damaged_frames(self):
+        image = struct.pack(">25I", *self.header) + self.pixels
+        for cut in (0, 99, 160, len(image) - 1):
+            with self.subTest(cut=cut), self.assertRaises(ValueError):
+                vg.frame_png(image[:cut])
+        for index, value in ((0, 0), (1, 6), (4, 800), (11, 16), (12, 1), (14, 0)):
+            damaged = bytearray(image)
+            struct.pack_into(">I", damaged, 4 * index, value)
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                vg.frame_png(bytes(damaged))
+
+
+if __name__ == "__main__":
+    unittest.main()

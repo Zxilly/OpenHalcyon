@@ -30,5 +30,9 @@ jobs:
         run: python -m unittest discover -s scripts -p test_audit_blitz_score.py
       - name: Test six-seat wire audit
         run: python -m unittest discover -s scripts -p test_audit_six_seat_observers.py
+      - name: Test Windows client tooling without a client installation
+        run: |
+          python -m unittest discover -s scripts -p test_compare_windows_cff.py
+          python -m unittest discover -s scripts -p test_vg_desktop.py
       - name: Test standalone replay driver
         run: python -m unittest discover -s scripts/replay_alpha_blitz -p "test_*.py"
