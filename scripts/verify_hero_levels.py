@@ -10,6 +10,7 @@ from verify_wire_contract import OP_HERO_SPAWN, OP_MOD_ATTR, OP_MOD_RES, RISE_SO
 
 IDENTITY = struct.Struct(">I4xI")
 ACTOR = struct.Struct(">I")
+REBOOT_POOL = struct.Struct(">58x2f")
 LEVEL = struct.Struct(">294xf")
 LEVEL_INCREMENT = bytes.fromhex("00000001000000000000")
 ATTRIBUTE = struct.Struct(">IIfBBB7x")
@@ -58,6 +59,14 @@ def check(events, *, aral):
                 raise ValueError("missing scene or invalid hero level")
             if actor in heroes and heroes[actor].template != template:
                 raise ValueError("hero identity changed")
+            if not aral and template == ALPHA:
+                # c65272bb retains the level-two pool through the cooldown.
+                maximum = capacity(level)
+                current = 0.0 if level == 1 else maximum
+                if REBOOT_POOL.unpack_from(body) != (current, maximum):
+                    raise ValueError(
+                        f"incorrect base Reboot declaration for hero {actor}"
+                    )
             heroes[actor] = Hero(template, int(level))
         elif op == OP_LEVEL_UP:
             (actor,) = ACTOR.unpack_from(body)

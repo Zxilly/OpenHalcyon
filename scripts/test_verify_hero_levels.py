@@ -2,6 +2,7 @@ import struct
 import unittest
 
 from verify_hero_levels import check
+from verify_wire_contract import RISE_SOLO_MODE
 
 
 # ARAL ff8a37e1, Alpha #11578..11581.
@@ -34,8 +35,27 @@ class HeroLevelTests(unittest.TestCase):
             with self.subTest(sequence=sequence), self.assertRaises(ValueError):
                 check([ALPHA, UP, *sequence], aral=True)
 
+    def test_solo_reboot_declaration_survives_cooldown(self):
+        # c65272bb 100 s, 101.166 s and 110 s, using the fixture actor above.
+        def snapshot(level, current, maximum):
+            return 0x03F3, struct.pack(
+                ">I4xI46xII228xf", 268, 1501, current, maximum, level
+            )
+
+        prefix = [
+            (0x046F, RISE_SOLO_MODE),
+            snapshot(1, 0, 0x44160000),
+            UP,
+            (0x041C, bytes.fromhex("000005ddffffffff4335d1742c000000000000000000")),
+            (0x041D, bytes.fromhex("000005dd4443745d010101000000")),
+            (0x041C, bytes.fromhex("000005ddffffffff42a8000027000100000000000000")),
+        ]
+        restored = snapshot(2, 0x4443745D, 0x4443745D)
+        self.assertEqual(check([*prefix, restored], aral=False), (1, 1))
+        with self.assertRaisesRegex(ValueError, "Reboot declaration"):
+            check([*prefix, snapshot(2, 0, 0x4443745D)], aral=False)
+
     def test_rise_uses_level_at_redeclaration(self):
-        from verify_wire_contract import RISE_SOLO_MODE
 
         scene = 0x046F, RISE_SOLO_MODE
         hero = 0x03F3, struct.pack(">I4xI282xf", 413, 1501, 2)
