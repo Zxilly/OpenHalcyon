@@ -6480,6 +6480,78 @@ mod mage_mechanics {
             }
         }
     }
+    fn aral_varya() -> World {
+        let data = GameData::builtin();
+        let mut world = World::from_data(77, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Varya", data).unwrap();
+        world.use_aral_lane().unwrap();
+        world.entities.set_position(0, Position { x: 0., y: 4. });
+        assert_eq!(world.entities.max_energy(0), 1100.);
+        assert_eq!(world.entities.energy(0), 1100.);
+        world
+    }
+
+    #[test]
+    fn varya_paid_casts_use_the_loaded_energy_curve_once() {
+        // ff8a37e1: 21 A plays at 475, 28 at 375, seven B at 200 and
+        // C at 300/450. Rank 3 C is only in the delivered ability table.
+        for (slot, curve) in [
+            (AbilitySlot::A, &[475., 475., 475., 475., 375.][..]),
+            (AbilitySlot::B, &[200.; 5][..]),
+            (AbilitySlot::C, &[300., 450., 600.][..]),
+        ] {
+            let mut world = aral_varya();
+            let target = if slot == AbilitySlot::A {
+                CastTarget::Point(Position { x: 3., y: 4. })
+            } else {
+                CastTarget::SelfCast
+            };
+            for (index, &cost) in curve.iter().enumerate() {
+                let mut ranks = [0; 3];
+                ranks[slot.idx()] = index as u8 + 1;
+                world.entities.set_ability_ranks(0, ranks);
+                world.entities.set_energy(0, cost - 1.);
+                assert!(matches!(
+                    world.kit_castable(0, slot, target),
+                    Err("insufficient energy")
+                ));
+                world.entities.set_energy(0, cost);
+                let cast = world.kit_castable(0, slot, target).unwrap();
+                assert_eq!(cast.energy_spent, Some(cost));
+                world
+                    .kit_commit_cast(0, slot, target, cast, &mut Vec::new())
+                    .unwrap();
+                assert_eq!(world.entities.energy(0), 0.);
+                // A new B after both the recast window and cooldown is paid.
+                world.tick = world.entities.cooldown(0)[slot.idx()];
+            }
+        }
+    }
+
+    #[test]
+    fn varya_charged_redash_needs_no_second_payment() {
+        let mut world = aral_varya();
+        world.entities.set_ability_ranks(0, [0, 1, 0]);
+        world.entities.set_energy(0, 200.);
+        let slot = AbilitySlot::B;
+        for (target, paid) in [
+            (CastTarget::SelfCast, Some(200.)),
+            (CastTarget::Point(Position { x: 2., y: 4. }), None),
+            (CastTarget::Point(Position { x: 4., y: 4. }), None),
+        ] {
+            let cast = world.kit_castable(0, slot, target).unwrap();
+            assert_eq!(cast.energy_spent, paid);
+            world
+                .kit_commit_cast(0, slot, target, cast, &mut Vec::new())
+                .unwrap();
+            assert_eq!(world.entities.energy(0), 0.);
+            world.tick += TICK_HZ;
+        }
+        assert_eq!(world.actor_ability_recast_stage(1, slot), None);
+    }
+
     #[test]
     fn varya_arc_recursion_spends_one_or_two_moves_based_on_charge() {
         for fully_charged in [false, true] {

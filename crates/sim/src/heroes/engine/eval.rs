@@ -352,6 +352,12 @@ impl HeroKitBook {
             for ab in &hero.abilities {
                 let mut vars = BTreeMap::new();
                 for v in &ab.variables {
+                    // A named stat outranks an unlabelled placeholder of the
+                    // same name, in either file order. Varya A/B/C each have
+                    // an "Energy Cost" stat followed by a zero-valued row.
+                    if v.stat_label.is_none() && vars.contains_key(&v.name) {
+                        continue;
+                    }
                     vars.insert(
                         v.name.clone(),
                         LoadedVarFormula {

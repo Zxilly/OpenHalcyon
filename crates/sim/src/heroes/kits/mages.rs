@@ -2796,9 +2796,14 @@ pub(super) static VARYA: HeroKitSpec = HeroKitSpec::new(
     slot(T::Varya, S::A, CastTargeting::Directional)
         .with_startup(ValueSpec::var("DEFAULT_STARTUP", [1.1; 5]))
         .with_range(ValueSpec::var("Range", [12.0, 12.0, 12.0, 12.0, 14.0]))
-        .with_cost(ValueSpec::constant(60.0))
+        .with_cost(ValueSpec::var(
+            "Energy Cost",
+            [475., 475., 475., 475., 375.],
+        ))
         .with_exec(varya_a_cast),
-    slot(T::Varya, S::B, CastTargeting::InstantSelf).with_exec(varya_b_cast),
+    slot(T::Varya, S::B, CastTargeting::InstantSelf)
+        .with_cost(ValueSpec::var("Energy Cost", [200.; 5]))
+        .with_exec(varya_b_cast),
     slot(T::Varya, S::C, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::var3("CAST_DURATION", [2.4; 3]))
         .with_range(ValueSpec::constant(180.0))
