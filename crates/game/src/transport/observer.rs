@@ -692,6 +692,14 @@ impl Room {
                 continue;
             }
             result_frames::append_postgame(&mut out, ev, postgame);
+            if let Some((id, message)) =
+                hero_progress::secondary_update(&self.world, self.known_queue, ev)
+            {
+                if !spawned(id) {
+                    out.push(message);
+                }
+                continue;
+            }
             if hero_progress::append(&self.world, &mut out, ev, |id| !spawned(id)) {
                 continue;
             }

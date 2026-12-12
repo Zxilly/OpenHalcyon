@@ -1070,7 +1070,7 @@ impl Room {
                                 }
                             }
                         } else if bloodrage_changed && let Some(value) = bloodrage {
-                            decls.push(hero_progress::bloodrage_change(id, value, true));
+                            decls.push(hero_progress::secondary_change(id, value, true));
                         }
                     }
                 }
@@ -1242,7 +1242,7 @@ impl Room {
                     if !bloodrage_redeclared.contains(&actor_id)
                         && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                     {
-                        snap.push(hero_progress::bloodrage_change(actor_id, value, true));
+                        snap.push(hero_progress::secondary_change(actor_id, value, true));
                     }
                     if !snap.is_empty() {
                         for &seat in &team_seats {
@@ -1348,7 +1348,7 @@ impl Room {
                 if !bloodrage_redeclared.contains(&actor_id)
                     && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                 {
-                    snap.push(hero_progress::bloodrage_change(actor_id, value, true));
+                    snap.push(hero_progress::secondary_change(actor_id, value, true));
                 }
                 if !snap.is_empty() {
                     for &seat in &team_seats {
@@ -1797,44 +1797,35 @@ impl Room {
                 if !newly_declared.contains(&id)
                     && !bloodrage_redeclared.contains(&id)
                     && let Some((value, _)) = self.world.actor_secondary_resource(id)
+                    // Phase 1 already restored stamina on first visibility.
+                    && !hero_progress::uses_stamina_deltas(&self.world, self.known_queue, id)
                 {
-                    phase4_shared.push(hero_progress::bloodrage_change(id, value, true));
+                    phase4_shared.push(hero_progress::secondary_change(id, value, true));
                 }
             }
         }
 
         for (ev_idx, ev) in frame.events.iter().enumerate() {
-            if let Event::Progression(
-                ProgressionEvent::Bloodrage { id, .. }
-                | ProgressionEvent::SecondaryResource { id, .. },
-            ) = *ev
+            if let Some((id, msg)) =
+                hero_progress::secondary_update(&self.world, self.known_queue, ev)
             {
                 if !stream_set.contains(&id)
                     && let Some(actor) = self.world.entities.gameplay_index(id)
                     && (full_broadcast || usize::from(self.world.entities[actor].team) == team)
                     && self.world.entities.hp(actor) <= 0.0
                 {
-                    let msg = match *ev {
-                        Event::Progression(ProgressionEvent::Bloodrage { delta, .. }) => {
-                            hero_progress::bloodrage_change(id, delta, false)
-                        }
-                        Event::Progression(ProgressionEvent::SecondaryResource {
-                            current, ..
-                        }) => hero_progress::bloodrage_change(id, current, true),
-                        _ => unreachable!(),
-                    };
                     for &seat in &team_seats {
                         if self.scene_views[seat].knows(id) {
                             seat_frames[seat].phase4_impacts_health.push(msg.clone());
                         }
                     }
+                } else if stream_set.contains(&id)
+                    && (full_broadcast || previous.contains(&id))
+                    && !newly_declared.contains(&id)
+                    && !bloodrage_redeclared.contains(&id)
+                {
+                    phase4_shared.push(msg);
                 }
-                hero_progress::append(&self.world, &mut phase4_shared, ev, |_| {
-                    stream_set.contains(&id)
-                        && (full_broadcast || previous.contains(&id))
-                        && !newly_declared.contains(&id)
-                        && !bloodrage_redeclared.contains(&id)
-                });
                 continue;
             }
             // Already handled in Phase 1C / Phase 2.

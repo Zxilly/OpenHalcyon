@@ -4205,6 +4205,15 @@ impl Room<'_> {
         .then(|| (self.kit_resource_value(i), self.kit_resource_max(i)))
     }
 
+    /// Whether this actor's active kit uses the stamina meter.
+    pub fn actor_uses_stamina(&self, actor_id: u32) -> bool {
+        self.hero_kit_enabled()
+            && self
+                .index(actor_id)
+                .and_then(|i| crate::heroes::kits::kit_spec(self.entities[i].type_id))
+                .is_some_and(|spec| spec.resource == ResourceKind::Stamina)
+    }
+
     /// Current secondary resource `(value, max)` for any non-Energy, non-None hero kit
     /// (`Stamina`: Lance/Idris, `Focus`: Blackfeather/Kensei, `Vengeance`: Ardan, `Bloodrage`: Rona).
     pub fn actor_secondary_resource(&self, actor_id: u32) -> Option<(f32, f32)> {

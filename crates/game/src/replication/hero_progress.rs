@@ -1,6 +1,6 @@
 use halcyon_protocol::{
     ActorResource, AttributeChange, BuffApplication, BuffDefinition, BuffExtras, BuffPrefix,
-    HeroSpawnBody, Message, ResourceChange,
+    HeroSpawnBody, Message, ResourceChange, ce::KnownQueue,
 };
 use halcyon_sim::map_5v5::AmbientPayout;
 use halcyon_sim::{ActorView, Event, Kind, World};
@@ -9,6 +9,8 @@ use halcyon_sim::{ProgressionEvent, RewardSource};
 use super::messages::{append_combat, wire_id};
 
 mod alpha;
+#[cfg(test)]
+mod stamina_tests;
 
 const ATTRIBUTE_XP_REQUIRED: u8 = 39;
 /// Minimum incremental `0x041D` resource delta (`>= 0.2`) to allow valid Lv1 5v5 natural HP/Energy
@@ -57,7 +59,38 @@ pub(super) fn reconcile_hp(
     }
 }
 
-pub(crate) fn bloodrage_change(id: u32, value: f32, absolute: bool) -> Message {
+pub(super) fn uses_stamina_deltas(world: &World, queue: Option<KnownQueue>, id: u32) -> bool {
+    (queue == Some(KnownQueue::CasualAral)
+        || (queue == Some(KnownQueue::SoloBots) && world.is_5v5_enabled()))
+        && world.actor_uses_stamina(id)
+}
+
+/// Live 041D only. Declarations and visibility recovery carry the post-tick
+/// total. The caller must skip events already included in such a snapshot.
+pub(crate) fn secondary_update(
+    world: &World,
+    queue: Option<KnownQueue>,
+    event: &Event,
+) -> Option<(u32, Message)> {
+    let (id, value, absolute) = match *event {
+        Event::Progression(ProgressionEvent::Bloodrage { id, delta }) => (id, delta, false),
+        Event::Progression(ProgressionEvent::SecondaryResource {
+            id, current, delta, ..
+        }) => {
+            // ff8a37e1 (Idris, Lance), b98d3255 (Lance) and c65272bb
+            // (Idris) use ADD for continuous stamina updates, including regen.
+            if uses_stamina_deltas(world, queue, id) {
+                (id, delta, false)
+            } else {
+                (id, current, true)
+            }
+        }
+        _ => return None,
+    };
+    Some((id, secondary_change(id, value, absolute)))
+}
+
+pub(super) fn secondary_change(id: u32, value: f32, absolute: bool) -> Message {
     ResourceChange {
         actor: u32::from(wire_id(id)),
         value,
@@ -252,16 +285,6 @@ pub(crate) fn append(
                     }
                     .message(),
                 );
-            }
-        }
-        Event::Progression(ProgressionEvent::Bloodrage { id, delta }) => {
-            if previously_declared(id) {
-                out.push(bloodrage_change(id, delta, false));
-            }
-        }
-        Event::Progression(ProgressionEvent::SecondaryResource { id, current, .. }) => {
-            if previously_declared(id) {
-                out.push(bloodrage_change(id, current, true));
             }
         }
         Event::Progression(ProgressionEvent::PassiveIncomePulse { id, gold, xp }) => {
@@ -872,10 +895,10 @@ mod tests {
             delta: -30.0,
         }
         .into();
-        let mut out = Vec::new();
-        assert!(append(&world, &mut out, &event, |id| id == 1));
-        assert_eq!(out.len(), 1);
-        let rc = ResourceChange::read(&out[0]).expect("0x041D SecondaryResource");
+        let (id, message) =
+            secondary_update(&world, Some(KnownQueue::BlitzBotsSolo), &event).unwrap();
+        assert_eq!(id, 1);
+        let rc = ResourceChange::read(&message).expect("0x041D SecondaryResource");
         assert_eq!(rc.actor, 1500);
         assert_eq!(rc.index, ActorResource::SecondaryResource.raw());
         assert_eq!(rc.set_mode, 1);
