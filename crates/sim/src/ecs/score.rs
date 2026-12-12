@@ -128,6 +128,9 @@ pub struct PlayerScore {
     /// death streak on the first kill only, even in a single tick.
     #[serde(skip)]
     pub cleared_streaks: Streaks,
+    /// Fractional XP already spent on a level before the next whole second.
+    #[serde(skip)]
+    spent_pulse_xp: f32,
     pub gold_income: GoldIncome,
     pub turret_deaths: u32,
     #[serde(skip_serializing_if = "is_zero")]
@@ -331,9 +334,39 @@ impl Room<'_> {
         {
             let parts = (self.tick % TICK_HZ / PULSE_TICKS) as f32;
             let (gold, xp) = rate.pulse(hero.gold());
-            return (parts * gold, parts * xp);
+            let spent = self.player_score(hero.id).map_or(0., |s| s.spent_pulse_xp);
+            return (parts * gold, (parts * xp - spent).max(0.));
         }
         (0., 0.)
+    }
+
+    fn settle_split_xp(&mut self, i: usize, rate: &PassiveIncome, events: &mut Vec<Event>) {
+        // Varya levels on the next tenth-second pulse, including when a
+        // previous pulse crossed the threshold. Only borrow the shortfall
+        // from pending XP. Keep all other XP on the whole-second ledger.
+        let level = self.entities.level(i);
+        if level < 12
+            && let Some(need) = self.native_xp_required(level)
+        {
+            let previous = (self.tick - PULSE_TICKS) % TICK_HZ / PULSE_TICKS;
+            let pending = previous as f32 * rate.pulse(self.entities.gold(i)).1
+                - self.state.scores[i].spent_pulse_xp;
+            let earned = self.entities.xp(i);
+            if earned + pending >= need {
+                if earned < need {
+                    // Preserve the same f32 rounding as a whole payment at
+                    // the original balance followed by a threshold debit.
+                    let carry = (earned + rate.xp) - need;
+                    self.state.scores[i].spent_pulse_xp += rate.xp - carry;
+                    self.entities.set_xp(i, need);
+                }
+                self.apply_earned_levels(i, events);
+            }
+        }
+        if self.tick.is_multiple_of(TICK_HZ) {
+            let remaining = rate.xp - std::mem::take(&mut self.state.scores[i].spent_pulse_xp);
+            self.entities.set_xp(i, self.entities.xp(i) + remaining);
+        }
     }
 
     pub(crate) fn native_passive_income(&mut self, events: &mut Vec<Event>) {
@@ -377,6 +410,7 @@ impl Room<'_> {
                     }
                     .into(),
                 );
+                self.settle_split_xp(i, &rate, events);
             }
             if !settle {
                 continue;
@@ -394,7 +428,9 @@ impl Room<'_> {
                     .into(),
                 );
             }
-            self.apply_xp(i, rate.xp, (!split).then_some(reward), events);
+            if !split {
+                self.award_xp_from(i, rate.xp, reward, events);
+            }
         }
     }
 
@@ -886,6 +922,79 @@ mod native_income_tests {
     use crate::World;
 
     #[test]
+    fn native_level_uses_the_balance_before_the_next_passive_pair() {
+        for (aral, first, threshold, payment, level) in
+            [(false, 40, 68., 0.6, 1), (true, 30, 90., 1.8, 4)]
+        {
+            let mut world = World::new(11, if aral { 6 } else { 10 });
+            if aral {
+                world.use_six_human_roster().unwrap();
+                world.use_aral_lane().unwrap();
+            } else {
+                world.use_sovereigns_rise_5v5(None).unwrap();
+            }
+            world.entities[0].type_id = EntityTemplate::Ringo.as_raw();
+            world.entities.set_xp(0, threshold - payment);
+            let mut events = Vec::new();
+            world.tick = first * TICK_HZ;
+            world.native_passive_income(&mut events);
+            assert_eq!(world.entities.xp(0), threshold);
+            assert_eq!(world.entities.level(0), level);
+            world.award_xp(0, 4.8, &mut events);
+            assert_eq!(world.entities.level(0), level);
+            events.clear();
+            world.tick += TICK_HZ;
+            world.native_passive_income(&mut events);
+            assert!(matches!(
+                &events[..3],
+                [
+                    Event::Progression(ProgressionEvent::GoldAward { id: 1, .. }),
+                    Event::Progression(ProgressionEvent::XpGain { id: 1, .. }),
+                    Event::Progression(ProgressionEvent::Level { id: 1, .. })
+                ]
+            ));
+            assert_eq!(world.entities.level(0), level + 1);
+            assert!((world.entities.xp(0) - 4.8 - payment).abs() < 1e-5);
+            let bonuses = world.award_mode_pace(0, 200.);
+            assert!(
+                bonuses.iter().any(|e| matches!(
+                    e,
+                    Event::Progression(ProgressionEvent::Level { id: 1, .. })
+                ))
+            );
+        }
+    }
+
+    #[test]
+    fn varya_levels_between_settlements_and_keeps_unspent_xp_on_redeclaration() {
+        let mut world = World::new(11, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.entities[0].type_id = EntityTemplate::Varya.as_raw();
+        world.entities.set_xp(0, 67.9);
+        let mut events = Vec::new();
+        for pulse in 1..=INCOME_PARTS {
+            world.tick = 39 * TICK_HZ + pulse * PULSE_TICKS;
+            events.clear();
+            world.native_passive_income(&mut events);
+            assert_eq!(world.entities.level(0), if pulse < 3 { 1 } else { 2 });
+            if pulse == 3 {
+                assert!(matches!(
+                    &events[..2],
+                    [
+                        Event::Progression(ProgressionEvent::PassiveIncomePulse { id: 1, .. }),
+                        Event::Progression(ProgressionEvent::Level { id: 1, level: 2 })
+                    ]
+                ));
+            }
+            let pending = world.pending_passive_income(world.entities.view(0)).1;
+            assert!(world.entities.xp(0) >= 0.);
+            let expected = if pulse < 3 { 67.9 } else { -0.1 } + pulse as f32 * 0.06;
+            assert!((world.entities.xp(0) + pending - expected).abs() < 1e-5);
+        }
+        assert!((world.entities.xp(0) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
     fn varya_pulses_do_not_round_or_double_settle_the_economy() {
         for (aral, first, amount) in [(true, 30, 15), (false, 40, 3)] {
             let mut world = World::new(11, if aral { 6 } else { 10 });
@@ -914,8 +1023,18 @@ mod native_income_tests {
                         | ProgressionEvent::XpGain { id: hero, .. }) if *hero == id
                 )));
                 assert_eq!(world.entities.gold(0), world.entities.gold(1));
-                assert_eq!(world.entities.xp(0), world.entities.xp(1));
-                assert_eq!(world.entities.level(0), world.entities.level(1));
+                // Varya may have spent a threshold before the regular hero's
+                // next payment. Compare lifetime XP at every settlement.
+                if tick.is_multiple_of(TICK_HZ) {
+                    let total = |i| {
+                        let start_level = if aral { 4 } else { 1 };
+                        let spent = (start_level..world.entities.level(i))
+                            .map(|l| world.native_xp_required(l).unwrap())
+                            .sum::<f32>();
+                        spent + world.entities.xp(i)
+                    };
+                    assert_eq!(total(0), total(1), "settlement {tick}");
+                }
                 let earned = world.player_score(id).unwrap().gold_income.passive_awards;
                 assert_eq!(earned, tick.saturating_sub(start) / TICK_HZ * amount);
             }

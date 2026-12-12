@@ -1784,6 +1784,9 @@ impl Room<'_> {
             } else {
                 0
             };
+            // XP progression consults the active map to select the passive
+            // payment clock. Restore it before publishing the camp rewards.
+            self.map_5v5 = Some(map);
             self.distribute_5v5_camp_rewards(&dead, extra_gold, events);
             // Apply specific Treant buffs to killer hero.
             if let Some(killer_idx) = self.index(killer_id)
@@ -1796,7 +1799,8 @@ impl Room<'_> {
             {
                 match EntityTemplate::from_raw(dead_type_id) {
                     Some(EntityTemplate::WeaponTreant) => {
-                        map.heroes[seat].weapon_treant_until = tick + WEAPON_TREANT_DURATION_TICKS;
+                        self.map_5v5.as_mut().unwrap().heroes[seat].weapon_treant_until =
+                            tick + WEAPON_TREANT_DURATION_TICKS;
                         events.push(
                             ObjectiveEvent::CampBuffApplied {
                                 actor: killer_id,
@@ -1807,7 +1811,7 @@ impl Room<'_> {
                         );
                     }
                     Some(EntityTemplate::CrystalTreant) => {
-                        map.heroes[seat].crystal_treant_until =
+                        self.map_5v5.as_mut().unwrap().heroes[seat].crystal_treant_until =
                             tick + CRYSTAL_TREANT_DURATION_TICKS;
                         events.push(
                             ObjectiveEvent::CampBuffApplied {
@@ -1858,7 +1862,6 @@ impl Room<'_> {
                     _ => {}
                 }
             }
-            self.map_5v5 = Some(map);
             return true;
         }
 
@@ -3457,6 +3460,26 @@ mod tests {
                 && t.viewer_index == 1
                 && t.state == CampVisibilityState5v5::EmptyVisible
         }));
+    }
+
+    #[test]
+    fn jungle_camp_xp_waits_for_the_next_rise_income_payment() {
+        let (mut world, _) = setup_5v5_world();
+        world.tick = CAMP_SPAWN_TICK;
+        world.advance_5v5(&mut Vec::new());
+        let i = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Neutral && e.type_id == EntityTemplate::BigBear.as_raw())
+            .unwrap();
+        world.entities.set_xp(0, 67.);
+        let mut events = Vec::new();
+        world.hurt(1, 0, i, 100_000., DamageSchool::True, &mut events);
+        assert!(world.entities.xp(0) >= 68.);
+        assert_eq!(world.entities.level(0), 1);
+        world.tick = 60 * TICK_HZ;
+        world.native_passive_income(&mut events);
+        assert_eq!(world.entities.level(0), 2);
     }
 
     #[test]

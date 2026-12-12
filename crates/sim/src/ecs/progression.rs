@@ -71,21 +71,8 @@ impl Room<'_> {
         reward: crate::RewardSource,
         events: &mut Vec<Event>,
     ) {
-        self.apply_xp(i, xp, Some(reward), events);
-    }
-
-    /// Pass no separate reward when the XP was already announced in income pulses.
-    pub(super) fn apply_xp(
-        &mut self,
-        i: usize,
-        xp: f32,
-        reward: Option<crate::RewardSource>,
-        events: &mut Vec<Event>,
-    ) {
-        let layout = &self.state.layout;
-        let is_rebooting = self.entities.is_rebooting(i);
         let initial_level = self.entities.level(i);
-        let native = layout.native_xp_required(initial_level).is_some();
+        let native = self.native_xp_required(initial_level).is_some();
         if self.entities[i].kind != Kind::Hero
             || (!native && initial_level >= 12)
             || !xp.is_finite()
@@ -93,20 +80,36 @@ impl Room<'_> {
         {
             return;
         }
-        let mut view = self.entities.mut_view(i);
-        let id = view.entity().id;
-        let mut prog = view.progression();
-        prog.xp += xp;
-        if native && let Some(reward) = reward {
+        if native {
             events.push(
                 ProgressionEvent::XpGain {
-                    id,
+                    id: self.entities[i].id,
                     amount: xp,
                     reward,
                 }
                 .into(),
             );
         }
+        // All 102 observed hero levels follow a periodic payment. Eligibility
+        // uses the balance *before* that payment, even when the last award was
+        // a bounty. Explicit mode bonuses and other layouts still level now.
+        let timed = self.uses_incremental_counters() && reward != crate::RewardSource::Passive;
+        if timed && reward == crate::RewardSource::PeriodicIncome {
+            self.apply_earned_levels(i, events);
+        }
+        self.entities.set_xp(i, self.entities.xp(i) + xp);
+        if !timed {
+            self.apply_earned_levels(i, events);
+        }
+    }
+
+    pub(super) fn apply_earned_levels(&mut self, i: usize, events: &mut Vec<Event>) {
+        let layout = &self.state.layout;
+        let is_rebooting = self.entities.is_rebooting(i);
+        let mut view = self.entities.mut_view(i);
+        let id = view.entity().id;
+        let mut prog = view.progression();
+        let native = layout.native_xp_required(prog.level).is_some();
         while prog.level < 12 {
             let need = layout
                 .native_xp_required(prog.level)
@@ -1602,6 +1605,9 @@ mod tests {
         assert_eq!(aral.entities.level(0), 4);
         events.clear();
         aral.award_xp(0, 131., &mut events);
+        assert_eq!(aral.entities.level(0), 4);
+        assert_eq!(aral.entities.xp(0), 220.);
+        aral.award_xp_from(0, 1.8, crate::RewardSource::PeriodicIncome, &mut events);
         assert_eq!(
             events,
             [
@@ -1610,11 +1616,16 @@ mod tests {
                     amount: 131.,
                     reward: crate::RewardSource::Bounty
                 }),
+                Event::Progression(ProgressionEvent::XpGain {
+                    id: 1,
+                    amount: 1.8,
+                    reward: crate::RewardSource::PeriodicIncome
+                }),
                 Event::Progression(ProgressionEvent::Level { id: 1, level: 5 }),
                 Event::Progression(ProgressionEvent::Level { id: 1, level: 6 }),
             ]
         );
-        assert_eq!(aral.entities.xp(0), 0.);
+        assert_eq!(aral.entities.xp(0), 1.8);
         assert_eq!(aral.native_xp_required(6), Some(140.));
 
         let mut solo = World::new(9, 1);
