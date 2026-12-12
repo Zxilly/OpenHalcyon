@@ -340,10 +340,12 @@ mod tests {
         w.entities[1].stats.shield = 0.;
         w
     }
-    #[test]
-    fn rise_first_basic_on_untouched_neutral_triggers_banner_without_prior_combat() {
+    fn rise_banner_encounter(hero: Option<&str>) -> (World, u32) {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(28, 10, data).unwrap();
+        if let Some(hero) = hero {
+            world.select_hero(0, hero, data).unwrap();
+        }
         world.use_sovereigns_rise_5v5(Some(data)).unwrap();
         world.set_external_bot_driver(true);
         world.purchase(1, StormguardBanner).unwrap();
@@ -354,23 +356,36 @@ mod tests {
             world.entities.position(0),
             false,
         );
+        world.tick = 15 * TICK_HZ;
+        (world, neutral)
+    }
+
+    fn neutral_hits(
+        events: &[Event],
+        neutral: u32,
+    ) -> impl Iterator<Item = (crate::ImpactEffect, f32)> {
+        events.iter().filter_map(move |event| match *event {
+            Event::Combat(CombatEvent::Damage {
+                source: 1,
+                target,
+                effect,
+                amount,
+                ..
+            }) if target == neutral => Some((effect, amount)),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn rise_first_basic_on_untouched_neutral_triggers_banner_without_prior_combat() {
+        let (mut world, neutral) = rise_banner_encounter(None);
         let victim = world.index(neutral).unwrap();
         assert!(world.entities.item_runtime(0).is_none());
         assert!(world.entities.item_runtime(victim).is_none());
-        world.tick = 15 * TICK_HZ;
         world.command(1, Command::Attack(neutral)).unwrap();
         for _ in 0..2 * TICK_HZ {
             let events = world.step();
-            let mut hits = events.iter().filter_map(|e| match e {
-                Event::Combat(CombatEvent::Damage {
-                    source: 1,
-                    target,
-                    effect,
-                    amount,
-                    ..
-                }) if *target == neutral => Some((*effect, *amount)),
-                _ => None,
-            });
+            let mut hits = neutral_hits(&events, neutral);
             if let Some((first, _)) = hits.next() {
                 assert_eq!(first, crate::ImpactEffect::Standard);
                 assert_eq!(
@@ -381,6 +396,44 @@ mod tests {
             }
         }
         panic!("no basic strike against the neutral");
+    }
+
+    #[test]
+    fn rise_jawbreaker_third_hit_precedes_a_ready_stormguard_banner() {
+        use crate::{AbilitySlot, CastTarget, ImpactEffect};
+        // Solo c65272bb at 75.251 s: the third punch against neutral 9205
+        // and the Banner hit share a tick. Their 041E words are 000f, 0001.
+        let (mut world, neutral) = rise_banner_encounter(Some("Tony"));
+        let victim = world.index(neutral).unwrap();
+        world.entities.set_max_hp(victim, 4000.);
+        world.entities.set_hp(victim, 4000.);
+        world.entities.set_ability_ranks(0, [1, 0, 0]);
+        world.entities.item_runtime_or_insert(0).stormguard_ready = world.tick + 6 * TICK_HZ;
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut Vec::new())
+            .unwrap();
+        world.command(1, Command::Attack(neutral)).unwrap();
+        let mut punches = 0;
+        for _ in 0..4 * TICK_HZ {
+            let events = world.step();
+            let mut hits = neutral_hits(&events, neutral);
+            if let Some((first, _)) = hits.next() {
+                punches += 1;
+                if punches == 3 {
+                    assert_eq!(first, ImpactEffect::TonyFinalPunch);
+                    assert_eq!(hits.next(), Some((ImpactEffect::StormguardHit, 250.)));
+                    assert_eq!(hits.next(), None);
+                    return;
+                }
+                assert_eq!(first, ImpactEffect::Standard);
+                assert_eq!(hits.next(), None);
+                if punches == 2 {
+                    // Arrange the passive to come off cooldown before punch three.
+                    world.entities.item_runtime_or_insert(0).stormguard_ready = world.tick + 1;
+                }
+            }
+        }
+        panic!("only {punches} punches against the neutral");
     }
 
     #[test]
