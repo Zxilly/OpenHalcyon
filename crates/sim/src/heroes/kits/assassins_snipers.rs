@@ -1457,7 +1457,8 @@ pub(super) static INARA: HeroKitSpec = HeroKitSpec::new(
             .with_cd(ValueSpec::var3("COOLDOWN", [90.0, 75.0, 60.0]))
             .with_effects(&[PrimitiveEffect::dash(
                 ValueSpec::constant(8.0),
-                ValueSpec::constant(0.25),
+                // ARAL b98d3255, 0403 at 17615 and the following 042E.
+                ValueSpec::constant(0.2),
                 false,
             )
             .with_path(

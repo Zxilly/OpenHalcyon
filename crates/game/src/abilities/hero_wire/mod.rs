@@ -651,6 +651,33 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
             }
             continue;
         }
+        // ARAL 02/03: 15 Amael releases, his 13 backsteps and Inara's
+        // recast play before 0403. Leave intervening effects in place.
+        if matches!(
+            EntityTemplate::from_raw(actor.type_id),
+            Some(EntityTemplate::Amael | EntityTemplate::Inara)
+        ) {
+            for j in i + 1..batch.len() {
+                if !batch[j].is(Opcode::PlayPointAbility) {
+                    continue;
+                }
+                let Ok(play) = PlayPointAbilityBody::read_exact_or_padded(&batch[j].body) else {
+                    continue;
+                };
+                if play.actor != motion.actor {
+                    continue;
+                }
+                if catalog::selector_spec(actor.type_id, play.selector).is_some_and(|s| {
+                    matches!(s.role, CatalogSlotRole::Recast(_))
+                        || (actor.type_id == EntityTemplate::Amael.as_raw()
+                            && s.role == CatalogSlotRole::Primary(AbilitySlot::B))
+                }) {
+                    batch.swap(i, j);
+                }
+                break;
+            }
+            continue;
+        }
         if actor.type_id != EntityTemplate::Vox.as_raw() {
             continue;
         }
@@ -1146,7 +1173,8 @@ impl AbilityWireState {
                 .find(|r| r.caster_id == source && r.slot == slot && r.expires_tick > world.tick)
                 .map(|r| r.override_selector)
                 .filter(|&selector| {
-                    // Amael A and Ylva A expose a cancel button, not another play.
+                    // Ylva's cancel button does not trigger a new play.
+                    // Amael's A_Cancel is a directional recast on the wire.
                     catalog::selector_spec(type_id, selector)
                         .is_some_and(|s| s.role == CatalogSlotRole::Recast(slot))
                 })

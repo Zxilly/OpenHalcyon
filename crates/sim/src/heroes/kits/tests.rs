@@ -495,6 +495,131 @@ fn step_ticks(w: &mut World, n: usize) -> Vec<Event> {
     out
 }
 
+fn horizontal_dashes(events: &[Event], source: u32) -> Vec<(f32, f32, f32, f32)> {
+    events
+        .iter()
+        .filter_map(|event| match *event {
+            Event::Combat(CombatEvent::ForcedMove {
+                actor,
+                kind: crate::ForcedMoveKind::Dash,
+                origin,
+                destination,
+                speed,
+                duration_seconds,
+                ..
+            }) if actor == source => {
+                assert_eq!(origin.y, destination.y);
+                Some((origin.x, destination.x, speed, duration_seconds))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn amael_and_inara_recasts_scale_dash_speed_to_travel_distance() {
+    // Original ARAL 0403 endpoints and the same actor's following 042E
+    // give the horizontal distances below. The client includes terrain Y
+    // in speed. Compare its horizontal component with the 2D simulation.
+    for (name, slot, rank, distance, elevation, wire_speed, seconds) in [
+        // 8033dd36 server records 4099, 29529 and 33711.
+        (
+            "Amael",
+            AbilitySlot::A,
+            1,
+            10.,
+            0.037398_f32,
+            33.333565_f32,
+            0.3,
+        ),
+        (
+            "Amael",
+            AbilitySlot::A,
+            4,
+            8.123339,
+            0.042884,
+            27.078173,
+            0.3,
+        ),
+        ("Amael", AbilitySlot::A, 5, 11., 0.037398, 36.666874, 0.3),
+        // b98d3255 server record 17615.
+        ("Inara", AbilitySlot::C, 1, 2., 0.037398, 10.001759, 0.2),
+    ] {
+        let (mut world, source, _, _) =
+            prepare_hero_matchup(kit_spec_by_hero_id(name).unwrap(), 17);
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world
+            .kit_execute_release(0, slot, rank, CastTarget::SelfCast, &mut Vec::new())
+            .unwrap();
+        world.tick += 2 * crate::TICK_HZ;
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(
+                0,
+                slot,
+                rank,
+                CastTarget::Point(Position { x: distance, y: 0. }),
+                &mut events,
+            )
+            .unwrap();
+        let [(from, to, speed, duration)] = horizontal_dashes(&events, source)
+            .try_into()
+            .expect("one dash on second cast");
+        let travel = to - from;
+        assert!(
+            (travel - distance).abs() < 0.0001,
+            "{name} distance {travel}"
+        );
+        assert!(
+            (speed.hypot(elevation / seconds) - wire_speed).abs() < 0.0001,
+            "{name} speed {speed}"
+        );
+        assert!(
+            (duration - seconds).abs() < 0.0001,
+            "{name} duration {duration}"
+        );
+    }
+}
+
+#[test]
+fn amael_b_backsteps_then_hits_once_on_the_forward_dash() {
+    // 8033dd36 server records 4265, 4268, 4361. The aim was 6.174 units
+    // away. The two planar legs measured 2 and 9 units along that axis.
+    let (mut world, source, _, target) =
+        prepare_hero_matchup(kit_spec_by_hero_id("Amael").unwrap(), 4265);
+    let victim = world.index(target).unwrap();
+    let before = world.entities.hp(victim);
+    let mut events = Vec::new();
+    world
+        .kit_execute_release(
+            0,
+            AbilitySlot::B,
+            1,
+            CastTarget::Point(Position { x: 30.174, y: 0. }),
+            &mut events,
+        )
+        .unwrap();
+    assert_eq!(horizontal_dashes(&events, source), [(24., 22., 20., 0.1)]);
+    assert_eq!(world.entities.hp(victim), before);
+    events.clear();
+    world.tick += 1;
+    world.tick_hero_kits(&mut events);
+    assert!(horizontal_dashes(&events, source).is_empty());
+    assert_eq!(world.entities.hp(victim), before);
+    world.tick += 1;
+    world.tick_hero_kits(&mut events);
+    assert_eq!(horizontal_dashes(&events, source), [(22., 31., 45., 0.2)]);
+    let after = world.entities.hp(victim);
+    assert!(after < before);
+    events.clear();
+    for _ in 0..5 {
+        world.tick += 1;
+        world.tick_hero_kits(&mut events);
+    }
+    assert!(horizontal_dashes(&events, source).is_empty());
+    assert_eq!(world.entities.hp(victim), after);
+}
+
 #[test]
 fn amael_pump_it_up_boosts_weapon_and_stuns_on_the_next_ability_hit() {
     use crate::heroes::engine::BuffStatKind;

@@ -76,10 +76,11 @@ fn amael_a_release(
     let charge_ready = ctx.kit().is_some_and(|k| ctx.tick >= k.timers[0]);
     ctx.clear_recast(AbilitySlot::A);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
-    let (max_range, dmg) = {
+    let (max_range, dash_time, dmg) = {
         let v = ctx.vars("Ability__Amael__A", rank);
         (
-            v.var("Range", [10.0, 10.0, 10.0, 10.0, 11.0]),
+            v.var("FORWARD_DASH_DISTANCE", [10.0, 10.0, 10.0, 10.0, 11.0]),
+            v.var("FORWARD_DASH_TIME", [0.3; 5]),
             v.dmg(0, [100.0, 170.0, 240.0, 310.0, 450.0], 1.0, 1.5, 0.0) * d_mult,
         )
     };
@@ -89,7 +90,7 @@ fn amael_a_release(
         max_range * 0.55
     };
     let goal = ctx.resolve_target_pos(target, dash_dist);
-    ctx.move_self(goal);
+    amael_dash(ctx, goal, dash_time);
     let hits = ctx.enemies_in_radius(ctx.caster_pos(), 3.5, false);
     let mut hit_hero = false;
     for &j in &hits {
@@ -104,6 +105,31 @@ fn amael_a_release(
     Ok(true)
 }
 
+// ARAL 8033dd36 and b98d3255 retain the movement duration on short
+// paths. The adjacent 042E gives the start point for each 0403.
+fn amael_dash(ctx: &mut HeroKitContext<'_, '_>, goal: Position, duration: f32) {
+    let start = ctx.caster_pos();
+    let mut end = goal;
+    if !ctx.room.spell_motion_clear(start, goal) {
+        let (mut lo, mut hi) = (0., 1.);
+        end = start;
+        for _ in 0..10 {
+            let mid = (lo + hi) * 0.5;
+            let candidate = lerp_pos(start, goal, mid);
+            if ctx.room.spell_motion_clear(start, candidate) {
+                lo = mid;
+                end = candidate;
+            } else {
+                hi = mid;
+            }
+        }
+    }
+    let speed = start.dist(end) / duration;
+    ctx.move_self_forced(end, crate::ForcedMoveKind::Dash, speed, 0.);
+}
+
+const AMAEL_B_FORWARD_TICK: usize = 1;
+
 fn amael_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     _slot: AbilitySlot,
@@ -116,17 +142,47 @@ fn amael_b_cast(
         0.0
     };
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
-    let (dist, dmg) = {
+    let (back, back_time, forward, forward_time, dmg) = {
         let v = ctx.vars("Ability__Amael__B", rank);
         (
+            v.var("BACKWARDS_DASH_DISTANCE", [-2.; 5]),
+            v.var("BACKWARDS_DASH_TIME", [0.1; 5]),
             v.var("FORWARD_DASH_DISTANCE", [9.0; 5]) + extra_dist,
+            v.var("FORWARD_DASH_TIME", [0.2; 5]),
             v.dmg(0, [125.0, 160.0, 195.0, 230.0, 300.0], 0.6, 0.8, 0.0) * d_mult,
         )
     };
+    // The aim gives direction only. In all 13 observed casts, the second
+    // dash starts from the endpoint of the backstep without a second cast.
+    let origin = ctx.caster_pos();
+    let (dx, dy) = unit_dir(origin, ctx.resolve_target_pos(target, forward));
+    let retreat = clamp_pos(Position {
+        x: origin.x + dx * back,
+        y: origin.y + dy * back,
+    });
+    amael_dash(ctx, retreat, back_time);
+    let release_at = ctx.tick + seconds_to_ticks(back_time);
+    let kit = ctx.kit_or_insert();
+    kit.timers[AMAEL_B_FORWARD_TICK] = release_at;
+    kit.values = [dx * forward, dy * forward, forward_time, dmg];
+    Ok(true)
+}
+
+fn amael_b_forward(ctx: &mut HeroKitContext<'_, '_>) {
+    let Some(kit) = ctx.kit().filter(|k| {
+        k.timers[AMAEL_B_FORWARD_TICK] != 0 && k.timers[AMAEL_B_FORWARD_TICK] == ctx.tick
+    }) else {
+        return;
+    };
+    let [dx, dy, duration, dmg] = kit.values;
+    ctx.kit_or_insert().timers[AMAEL_B_FORWARD_TICK] = 0;
     const PATH_HIT_RADIUS: f32 = 3.2;
     let origin = ctx.caster_pos();
-    let goal = ctx.resolve_target_pos(target, dist);
-    ctx.move_self(goal);
+    let goal = clamp_pos(Position {
+        x: origin.x + dx,
+        y: origin.y + dy,
+    });
+    amael_dash(ctx, goal, duration);
     let landing = ctx.caster_pos();
     let hits: Vec<_> = ctx
         .enemies_in_radius(landing, origin.dist(landing) + PATH_HIT_RADIUS, false)
@@ -145,7 +201,6 @@ fn amael_b_cast(
     }
     amael_consume_pump_stun(ctx, &hits);
     amael_bump_pump(ctx, hit_hero);
-    Ok(true)
 }
 
 fn amael_c_cast(
@@ -211,7 +266,7 @@ static AMAEL_VARIANTS: &[AbilityVariantSpec] = &[variant(
 
 pub(super) static AMAEL: HeroKitSpec = HeroKitSpec::new(
     T::Amael,
-    HeroicPerkSpec::new("Pump It Up"),
+    HeroicPerkSpec::new("Pump It Up").on_tick(amael_b_forward),
     slot(T::Amael, S::A, CastTargeting::InstantSelf)
         .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 11.0]))
         .with_cost(ValueSpec::var(
