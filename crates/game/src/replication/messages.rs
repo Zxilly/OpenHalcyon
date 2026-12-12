@@ -811,6 +811,7 @@ fn combat_event_with_source(
             );
             const ACHILLES_SHOT_PRESENTATION: u16 = 8;
             const CRYSTAL_ABILITY_PRESENTATION: u16 = 10;
+            const INARA_DANCE_CRYSTAL_PRESENTATION: u16 = 66;
             const BARON_ROCKET_SPLASH_PRESENTATION: u16 = 65;
             // c65272bb: 27 primary and 31 secondary crystal impacts.
             const VARYA_CHAIN_PRIMARY_PRESENTATION: u16 = 1;
@@ -820,21 +821,21 @@ fn combat_event_with_source(
             // splash operands. This presentation is shared with standard Blitz.
             let rocket_splash = effect == halcyon_sim::ImpactEffect::BaronRocketSplash
                 && (world.is_5v5_enabled() || world.uses_standard_blitz_basic_attack_phases());
-            // c65272bb: 23 mortar and 32 Dance of Leaves primary impacts use
-            // 74 with their respective crystal and weapon damage classes.
-            let rise_area_hit = world.is_5v5_enabled()
-                && matches!(
-                    effect,
-                    halcyon_sim::ImpactEffect::BaronMortar
-                        | halcyon_sim::ImpactEffect::InaraDanceOfLeaves
-                );
+            // All 32 Dance of Leaves pairs in c65272bb use 74/weapon
+            // followed by 66/crystal. Mortar is a single 74/crystal hit.
+            let rise_dance =
+                world.is_5v5_enabled() && effect == halcyon_sim::ImpactEffect::InaraDanceOfLeaves;
+            let rise_mortar =
+                world.is_5v5_enabled() && effect == halcyon_sim::ImpactEffect::BaronMortar;
             let crystal_ability = presentation.is_some_and(|damage| {
                 damage.origin == halcyon_sim::DamageOrigin::Ability
                     && damage.school == DamageSchool::Crystal
             });
             let presentation_word = if rocket_splash {
                 BARON_ROCKET_SPLASH_PRESENTATION
-            } else if knockback || rise_area_hit {
+            } else if rise_dance && crystal_ability {
+                INARA_DANCE_CRYSTAL_PRESENTATION
+            } else if knockback || rise_dance || rise_mortar {
                 KNOCKBACK_PRESENTATION
             } else if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
                 ACHILLES_SHOT_PRESENTATION

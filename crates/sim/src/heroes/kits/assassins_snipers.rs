@@ -1091,6 +1091,39 @@ fn inara_on_kill_assist(
     }
 }
 
+const INARA_A: &str = "Ability__Inara__A";
+
+fn inara_dance_damage(ctx: &HeroKitContext<'_, '_>, rank: u8) -> (f32, f32) {
+    const RANKS: [f32; 5] = [80., 140., 200., 260., 440.];
+    if !ctx.room.is_5v5_enabled() {
+        return (ctx.dmg(INARA_A, rank, 0, RANKS, (1.4, 1.2, 0.)), 0.);
+    }
+    // The tooltip calls out CBASE, CR and BWR. In c65272bb each target
+    // receives the bonus-weapon component before the base + crystal hit.
+    // Resolve them independently so armor and shield each apply once.
+    let mut inputs = ctx.eval_inputs();
+    let bonus_wp = std::mem::take(&mut inputs.bonus_wp);
+    if let Some(ability) = ctx
+        .room
+        .abilities
+        .hero_kits
+        .as_ref()
+        .and_then(|book| book.hero_by_type(ctx.caster_type()))
+        .and_then(|hero| hero.abilities.get(INARA_A))
+        && let Some(damage) = ability.dmg_vars.first()
+    {
+        return (
+            damage.wp_ratio * bonus_wp,
+            damage.eval(rank, ability.max_rank, inputs, true),
+        );
+    }
+    let fallback = ValueSpec::dmg(0, RANKS, 1.4, 0., 1.2);
+    (
+        fallback.bonus_wp_ratio * bonus_wp,
+        fallback.eval_fallback(rank, inputs),
+    )
+}
+
 fn inara_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -1103,24 +1136,49 @@ fn inara_a_cast(
             ctx.heal_unit(aj, h);
         }
     }
-    let v = ctx.vars("Ability__Inara__A", rank);
-    let dmg =
-        v.dmg(0, [80.0, 140.0, 200.0, 260.0, 440.0], 1.4, 1.2, 0.0) * ctx.talent_dmg_mult(slot);
+    let v = ctx.vars(INARA_A, rank);
+    let (weapon, crystal) = inara_dance_damage(ctx, rank);
+    let damage_mult = ctx.talent_dmg_mult(slot);
+    let radius = v.var("RANGE", [5.; 5]);
     let slow = v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.5]);
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), 5.0, false) {
-        let m = if ctx.room.entities[j].kind == Kind::Hero {
-            1.0
-        } else {
-            0.6
-        };
-        ctx.deal_damage_with_effect(
-            j,
-            dmg * m,
-            DamageSchool::Weapon,
-            0.0,
-            false,
-            crate::ImpactEffect::InaraDanceOfLeaves,
-        );
+    let rise = ctx.room.is_5v5_enabled();
+    let center = ctx.caster_pos();
+    let mut targets = ctx.enemies_in_radius(center, radius, false);
+    if rise {
+        // Outer turret 2013 was hit at 75.526s and 88.389s with its
+        // center 6.16 and 5.51 units away, respectively.
+        for (j, actor) in ctx.room.entities.iter().enumerate() {
+            if actor.kind == Kind::Tower
+                && actor.type_id == T::OuterTurret5v5.as_raw()
+                && actor.team != ctx.caster_team()
+                && ctx.room.entities.hp(j) > 0.
+                && ctx.room.entities.position(j).dist(center)
+                    <= radius + crate::ecs::world::basic_attack_collision_radius(actor)
+            {
+                targets.push(j);
+            }
+        }
+    }
+    for j in targets {
+        let scale = damage_mult
+            * match ctx.room.entities[j].kind {
+                Kind::Hero => 1.,
+                Kind::Minion | Kind::Tower if rise => 0.5,
+                _ => 0.6,
+            };
+        for (raw, school) in [
+            (weapon, DamageSchool::Weapon),
+            (crystal, DamageSchool::Crystal),
+        ] {
+            ctx.deal_damage_with_effect(
+                j,
+                raw * scale,
+                school,
+                0.0,
+                false,
+                crate::ImpactEffect::InaraDanceOfLeaves,
+            );
+        }
         ctx.apply_slow(j, slow, 1.5);
     }
     Ok(true)

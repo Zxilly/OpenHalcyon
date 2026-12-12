@@ -4318,7 +4318,12 @@ fn collect_tick_frames_with_scope(
                     ));
                 }
                 if !batch.is_empty() {
-                    let delivery = if follow_up || packets::is_kit_mark(def) {
+                    // In c65272bb all 32 Dance of Leaves slows follow both
+                    // damage components for their victim on the same tick.
+                    let delivery = if follow_up
+                        || packets::is_kit_mark(def)
+                        || (world.is_5v5_enabled() && def == BuffDefinition::InaraASlow)
+                    {
                         &mut frames.impact_and_cleanup
                     } else {
                         &mut frames.cast_and_launch

@@ -347,44 +347,133 @@ async fn rise_dance_and_mortar_emit_the_recorded_area_impact_class_on_release() 
         let aim = if hero == EntityTemplate::Baron {
             CastTarget::Point(room.world.entities.position(5))
         } else {
+            // Give Dance of Leaves a nonzero bonus-weapon component.
+            let home = room.world.entities.position(2);
+            let pos = room.world.entities.position(0);
+            room.world.entities.set_position(0, home);
+            room.world.entities.set_gold(0, 1000);
+            room.world
+                .purchase(1, halcyon_sim::BasicItem::WeaponBlade)
+                .unwrap();
+            room.world.entities.set_position(0, pos);
             CastTarget::SelfCast
         };
         mage_cast(&mut room, AbilitySlot::A, aim);
-        let hit = (0..40)
-            .find_map(|_| {
-                room.world.step().into_iter().find(|event| {
-                    matches!(
-                        event,
-                        Event::Combat(CombatEvent::Damage {
-                            source: 1,
-                            target: 6,
-                            ..
-                        })
-                    )
+        let is_hit = |event: &Event| {
+            matches!(
+                event,
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target: 6,
+                    ..
                 })
-            })
+            )
+        };
+        let events = (0..40)
+            .map(|_| room.world.step())
+            .find(|tick| tick.iter().any(is_hit))
             .expect("A hits the stationary hero");
         let mut impacts = Vec::new();
-        messages::append_combat_damage_for_visible_target(
-            &mut impacts,
-            &room.world,
-            &hit,
-            |_| true,
-            |_| true,
-        );
+        for hit in events.iter().filter(|e| is_hit(e)) {
+            messages::append_combat_damage_for_visible_target(
+                &mut impacts,
+                &room.world,
+                hit,
+                |_| true,
+                |_| true,
+            );
+        }
         let body = halcyon_protocol::ImpactBody::read_body(&impacts[0].body).unwrap();
         assert_eq!((body.word, body.byte), (74, class));
+        if hero == EntityTemplate::Inara {
+            assert_eq!(impacts.len(), 2);
+            let second = halcyon_protocol::ImpactBody::read_body(&impacts[1].body).unwrap();
+            assert_eq!((second.word, second.byte), (66, 1));
+        } else {
+            assert_eq!(impacts.len(), 1);
+        }
         let frames = project(
             &mut room,
             &mut AbilityWireState::default(),
-            &[hit],
+            &events,
             &impacts,
         );
         let messages = &frames[0].phase4_impacts_health;
-        assert_eq!(messages.len(), 3);
+        assert_eq!(messages.len(), 2 + impacts.len());
         assert_eq!(buff(&messages[0]).prefix.target, 1500);
         assert_eq!(buff(&messages[1]).prefix.target, 1505);
+        if hero == EntityTemplate::Inara {
+            let is_slow = |message: &Message| {
+                matches!(message.fields(), Ok(Fields::BuffApplication(b))
+                    if (b.prefix.source, b.prefix.target, b.prefix.definition) == (1500, 1505, 1161))
+            };
+            assert!(!frames[0].phase3_cast_launch.iter().any(is_slow));
+            assert_eq!(
+                frames[0]
+                    .phase5_cleanup_clock
+                    .iter()
+                    .filter(|m| is_slow(m))
+                    .count(),
+                1
+            );
+        }
     }
+}
+
+#[tokio::test]
+async fn rise_dance_impact_pair_matches_the_two_native_041e_bodies() {
+    use halcyon_sim::{DamageOrigin, DamagePresentation, DamageSchool};
+
+    let (shared, _rx0, _rx1, _rx5) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Inara.as_raw(), 244, 243);
+    let room = shared.lock().unwrap();
+    // c65272bb at 35.020s. Native Inara 1515 -> Idris 1522, after mitigation.
+    let mut impacts = Vec::new();
+    for (school, amount) in [
+        (DamageSchool::Weapon, f32::from_bits(0x40e66667)),
+        (DamageSchool::Crystal, 100.),
+    ] {
+        let event = CombatEvent::Damage {
+            source: 16,
+            target: 23,
+            amount,
+            hp: 500.,
+            projectile: None,
+            effect: ImpactEffect::InaraDanceOfLeaves,
+            presentation: Some(DamagePresentation {
+                origin: DamageOrigin::Ability,
+                school,
+                source_kind: Some(Kind::Hero),
+                critical: false,
+                basic_projectile_release_tick: None,
+                unclamped_hp_damage: amount,
+                absorbed: 0.,
+                shield_before: Default::default(),
+                shield_after: Default::default(),
+            }),
+        };
+        messages::append_combat_damage_for_visible_target(
+            &mut impacts,
+            &room.world,
+            &event.into(),
+            |_| true,
+            |_| true,
+        );
+    }
+    assert_eq!(impacts.len(), 2);
+    assert!(impacts.iter().all(|m| m.is(Opcode::HealthImpact)));
+    assert_eq!(
+        impacts[0].body,
+        [
+            0, 0, 5, 242, 0, 0, 5, 235, 192, 230, 102, 103, 0, 74, 0, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
+    assert_eq!(
+        impacts[1].body,
+        [
+            0, 0, 5, 242, 0, 0, 5, 235, 194, 200, 0, 0, 0, 66, 1, 0, 0, 0, 0, 0, 0, 0
+        ]
+    );
 }
 
 #[tokio::test]

@@ -120,6 +120,101 @@ fn joule_heavy_plating_follows_walk_and_basic_attack_facing() {
 }
 
 #[test]
+fn inara_dance_on_rise_splits_bonus_weapon_and_crystal_before_mitigation() {
+    use crate::DamageSchool::{Crystal, Weapon};
+    use halcyon_data::EntityTemplate;
+
+    let cast = |rise: bool, kind, rank, base: f32, bonus: f32, crystal: f32| {
+        let (mut world, source, _, target) =
+            prepare_hero_matchup(kit_spec_by_hero_id("Inara").unwrap(), 440);
+        if rise {
+            world.use_sovereigns_rise_5v5(None).unwrap();
+        }
+        let victim = world.index(target).unwrap();
+        world.entities.set_position(0, Position { x: 10., y: 0. });
+        world
+            .entities
+            .set_position(victim, Position { x: 13., y: 0. });
+        world.entities[0].stats.weapon = base + bonus;
+        world.entities[0].item_stats.bonus_weapon = bonus;
+        world.entities[0].item_stats.crystal = crystal;
+        world.entities[victim].kind = kind;
+        world.entities[victim].type_id = EntityTemplate::Idris.as_raw();
+        world.entities[victim].stats.armor = if kind == Kind::Hero { 30. } else { 0. };
+        world.entities[victim].stats.shield = if kind == Kind::Hero { 20. } else { 0. };
+        let before = world.entities.hp(victim);
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(0, AbilitySlot::A, rank, CastTarget::SelfCast, &mut events)
+            .unwrap();
+        let hits: Vec<_> = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Combat(crate::CombatEvent::Damage {
+                    source: attacker,
+                    target: hit,
+                    effect: crate::ImpactEffect::InaraDanceOfLeaves,
+                    amount,
+                    presentation: Some(p),
+                    ..
+                }) if (source, target) == (attacker, hit) => Some((p.school, amount)),
+                _ => None,
+            })
+            .collect();
+        let total: f32 = hits.iter().map(|(_, amount)| amount).sum();
+        assert!((before - world.entities.hp(victim) - total).abs() < 0.001);
+        hits
+    };
+    // The recorded 10% weapon layer yields 7.8 bonus on Inara's 78 base.
+    let hero = cast(true, Kind::Hero, 1, 78., 7.8, 0.);
+    assert_eq!(hero, cast(true, Kind::Hero, 1, 200., 7.8, 0.));
+    assert!(matches!(hero.as_slice(), [(Weapon, _), (Crystal, _)]));
+    assert!((hero[0].1 - 7.2).abs() < 0.001);
+    assert!((hero[1].1 - 80. / 1.2).abs() < 0.001);
+    let lane = cast(true, Kind::Minion, 2, 84.6, 8.46, 30.);
+    assert!(matches!(lane.as_slice(), [(Weapon, _), (Crystal, _)]));
+    assert!((lane[0].1 - 5.076).abs() < 0.001);
+    assert!((lane[1].1 - 91.).abs() < 0.001);
+    assert_eq!(cast(true, Kind::Minion, 1, 78., 0., 0.), [(Crystal, 40.)]);
+    let other = cast(false, Kind::Minion, 1, 78., 0., 0.);
+    assert!(matches!(other.as_slice(), [(Weapon, _)]));
+    assert!((other[0].1 - (80. + 78. * 1.2) * 0.6).abs() < 0.001);
+}
+
+#[test]
+fn inara_dance_reaches_the_observed_rise_outer_turret_edge() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(440, 10, data).unwrap();
+    world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+    world.enable_builtin_hero_kits();
+    world.entities[0].type_id = halcyon_data::EntityTemplate::Inara.as_raw();
+    world.entities[0].item_stats.bonus_weapon = 7.8;
+    // c65272bb, 75.526s, near the enemy outer turret at (21.3, 57.5).
+    let tower = world.index(2013 - 1499).unwrap();
+    let pos = world.entities.position(tower);
+    let before = world.entities.hp(tower);
+    for (x, y, expected) in [(pos.x - 10., pos.y, 0), (15.201544, 58.39054, 2)] {
+        world.entities.set_position(0, Position { x, y });
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut events)
+            .unwrap();
+        let hits = events
+            .iter()
+            .filter(|event| {
+                matches!(event, Event::Combat(crate::CombatEvent::Damage {
+                    target,
+                    effect: crate::ImpactEffect::InaraDanceOfLeaves,
+                    ..
+                }) if *target == world.entities[tower].id)
+            })
+            .count();
+        assert_eq!(hits, expected);
+    }
+    assert!(world.entities.hp(tower) < before);
+}
+
+#[test]
 fn baron_mortar_carries_only_bonus_weapon_scaling_into_the_applied_slow() {
     for (bonus, expected) in [(0., 0.1), (120., 0.22)] {
         let (mut world, source, _, target) =

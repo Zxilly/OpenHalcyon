@@ -221,6 +221,7 @@ pub(super) fn collect(
             marker == Def::VaryaSpearImpact,
         ))
     });
+    let mut dance_targets = std::collections::BTreeSet::new();
     let damage = events.iter().filter_map(|event| match *event {
         Event::Combat(CombatEvent::Damage {
             source,
@@ -230,6 +231,12 @@ pub(super) fn collect(
             presentation,
             ..
         }) if amount > 0. && presentation.is_none_or(|p| p.origin != DamageOrigin::ItemProc) => {
+            // Dance of Leaves applies two schools to the same victim but
+            // the reciprocal 62s precede the first impact only (35.020s).
+            if effect == ImpactEffect::InaraDanceOfLeaves && !dance_targets.insert((source, target))
+            {
+                return None;
+            }
             let spell = matches!(
                 effect,
                 ImpactEffect::BaronMortar | ImpactEffect::InaraDanceOfLeaves
