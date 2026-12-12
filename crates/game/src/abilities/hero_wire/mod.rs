@@ -189,6 +189,7 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::LeoEmpowered => BuffDefinition::LeoCDashAndEmpower,
         SimBuffKind::CatherineStormguard => BuffDefinition::CatherineStormguard,
         SimBuffKind::ArdanVanguard => BuffDefinition::ArdanBarrier,
+        SimBuffKind::ArdanVanguardSpeed => BuffDefinition::ArdanSpeedBoost,
         SimBuffKind::AdagioArcaneFire => BuffDefinition::AdagioArcaneFire,
         SimBuffKind::AdagioAgentOfWrath => BuffDefinition::AdagioAgentOfWrath,
         SimBuffKind::GraceHolyShield => BuffDefinition::GraceAGuardOmni,
@@ -594,11 +595,10 @@ enum SonicZoomAction {
     Volley = 5,
 }
 
-/// ARAL 08: all nine Sonic Zoom casts play the dash variant before 0403.
-/// A flush normally puts movement first. Reorder only Vox's own messages
-/// when both records are present, leaving all other actors in place.
-pub(crate) fn order_vox_dash_plays(world: &World, batch: &mut [Message]) {
-    use halcyon_protocol::{ForcedMoveMode, Opcode, PlayPointAbilityBody};
+/// ARAL 08 Sonic Zoom and Solo Rise Vanguard both play before 0403.
+/// Reorder only the caster's own messages when both records are present.
+pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
+    use halcyon_protocol::{ForcedMoveMode, Opcode, PlayPointAbilityBody, PlayTargetAbilityBody};
 
     for i in (0..batch.len()).rev() {
         let Some(motion) = batch[i].forced_move() else {
@@ -615,6 +615,32 @@ pub(crate) fn order_vox_dash_plays(world: &World, batch: &mut [Message]) {
         else {
             continue;
         };
+        if actor.type_id == EntityTemplate::Ardan.as_raw() && world.is_5v5_enabled() {
+            // c65272bb 121.021: 0415/0(ally), reveal, 0403. A self shield
+            // or Blood for Blood must never consume another dash.
+            if let Some(offset) = batch[i + 1..].iter().position(|message| {
+                message.is(Opcode::PlayTargetAbility)
+                    && PlayTargetAbilityBody::read_exact_or_padded(&message.body).is_ok_and(
+                        |play| {
+                            play.actor == motion.actor
+                                && play.target != motion.actor
+                                && Some(play.selector)
+                                    == catalog::primary_selector(actor.type_id, AbilitySlot::A)
+                                && play
+                                    .target
+                                    .checked_sub(u32::from(wire_id(0)))
+                                    .and_then(|id| world.entities.gameplay_index(id))
+                                    .is_some_and(|idx| {
+                                        let ally = &world.entities[idx];
+                                        ally.kind == Kind::Hero && ally.team == actor.team
+                                    })
+                        },
+                    )
+            }) {
+                batch.swap(i, i + 1 + offset);
+            }
+            continue;
+        }
         if actor.type_id != EntityTemplate::Vox.as_raw() {
             continue;
         }
@@ -1911,8 +1937,6 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
             (Hero::Anka, BuffKind::Speed) => Some(BuffDefinition::AnkaABlinkedSpeedBoost),
             (Hero::Anka, BuffKind::Untargetable) => Some(BuffDefinition::AnkaCIAmDashing),
             (Hero::Anka, BuffKind::EmpowerAttacks) => Some(BuffDefinition::AnkaPerkReady),
-            (Hero::Ardan, BuffKind::Barrier) => Some(BuffDefinition::ArdanBarrier),
-            (Hero::Ardan, BuffKind::Speed) => Some(BuffDefinition::ArdanSpeedBoost),
             (Hero::Baptiste, BuffKind::Stasis) => Some(BuffDefinition::BaptisteBTetherTarget),
             (Hero::Baptiste, BuffKind::EmpowerAttacks) => {
                 Some(BuffDefinition::BaptistePerkEmpowered)
@@ -4346,6 +4370,15 @@ fn collect_tick_frames_with_scope(
                 timed_out,
             }) => {
                 if let Some(active) = state.sim_buffs.remove(&(target, instance)) {
+                    // In c65272bb, Varya's two-second Vanguard (15917/15918)
+                    // expires locally. An interruption can still cancel it.
+                    if timed_out
+                        && active.definition == BuffDefinition::ArdanBarrier
+                        && active.source_wire != active.target_wire
+                        && active.expires_tick.is_some_and(|end| world.tick >= end)
+                    {
+                        continue;
+                    }
                     // Ordinary death at 99.435s clears both effects locally.
                     // Reboot at 53.826s leaves Alpha alive and sends both 0445s.
                     if alpha::is_overload(active.definition)

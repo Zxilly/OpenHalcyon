@@ -191,6 +191,7 @@ pub enum SimBuffKind {
     TonyPerkBarrierControl,
     CrystalTreantOrb,
     WeaponTreantOrb,
+    ArdanVanguardSpeed,
     HealingFlask,
 }
 

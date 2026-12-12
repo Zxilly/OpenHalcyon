@@ -1341,7 +1341,16 @@ impl Room<'_> {
             .max(status.attack_reveal_until[1])
             .saturating_sub(tick);
         push_timed(&mut out, SimBuffKind::Revealed, actor_id, reveal_rem, 1);
-        if status.barrier_until > tick && status.barrier > 0.0 {
+        // Vanguard already carries its caster on the recipient's barrier mark.
+        // Keep independent, longer-lived barriers in the ordinary status stream.
+        if status.barrier_until > tick
+            && status.barrier > 0.0
+            && !self.entities.hero_kit(index).is_some_and(|kit| {
+                kit.marks
+                    .get(&crate::heroes::engine::marks::VANGUARD_GUARDED)
+                    .is_some_and(|mark| mark.until == status.barrier_until)
+            })
+        {
             push_timed(
                 &mut out,
                 SimBuffKind::Barrier,

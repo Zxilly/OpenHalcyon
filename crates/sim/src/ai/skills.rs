@@ -87,6 +87,52 @@ impl Room<'_> {
         })
     }
 
+    /// Vanguard moves Ardan to the recipient. Judge the ally's exposure at
+    /// that landing point, even when Ardan has no current attack target.
+    fn ardan_vanguard_rescue(&self, caster: usize, mode: MacroMode) -> Option<Command> {
+        let slot = AbilitySlot::A;
+        if mode == MacroMode::Retreat
+            || self.entities.hp(caster) < self.entities.max_hp(caster) * 0.30
+            || !self.can_cast(caster, slot, CastTarget::SelfCast)
+        {
+            return None;
+        }
+        let origin = self.entities.position(caster);
+        let team = self.entities[caster].team;
+        let ally = self.lowest_ally(caster, |i| {
+            let id = self.entities[i].id;
+            let status = self.entities.status(i);
+            let health = self.entities.hp(i) / self.entities.max_hp(i).max(1.0);
+            if i == caster
+                || health > 0.80
+                || (status.barrier_until > self.tick && status.barrier > 0.)
+                || self.entities.is_rebooting(i)
+                || !self.can_cast(caster, slot, CastTarget::Entity(id))
+            {
+                return false;
+            }
+            let landing = self.entities.position(i);
+            if self.point_inside_undefended_enemy_turret(team, landing)
+                || self.bulwark_blocks_leap(caster, landing)
+                || !self.spell_motion_clear(origin, landing)
+            {
+                return false;
+            }
+            let danger = self.evaluate_threat(i);
+            let hit_recently = self.entities.hero_kit(i).is_some_and(|k| {
+                k.last_damaged_tick > 0
+                    && self.tick.saturating_sub(k.last_damaged_tick) <= 2 * crate::TICK_HZ
+            });
+            danger.enemy_heroes_in_attack_range > 0
+                || danger.targeted_by_enemy_turret
+                || (health < 0.55 && (hit_recently || danger.nearby_enemy_heroes > 0))
+        })?;
+        Some(Command::Cast {
+            slot,
+            target: CastTarget::Entity(self.entities[ally].id),
+        })
+    }
+
     /// Evaluates support/escape/combat abilities using Layer 4 response-curve utility
     /// while preserving all modeled hero-specific triggers.
     pub(crate) fn hero_utility_cast_order(
@@ -158,6 +204,11 @@ impl Room<'_> {
         }
 
         // 1. High-priority modeled hero support/signature triggers (e.g. Adagio heal, Lorelai veil).
+        if template == Some(EntityTemplate::Ardan)
+            && let Some(rescue) = self.ardan_vanguard_rescue(caster, bb.mode)
+        {
+            return Some(rescue);
+        }
         if hero.type_id == EntityTemplate::Adagio.as_raw()
             && let Some(heal) = self.adagio_heal_order(caster)
         {
@@ -697,6 +748,14 @@ impl Room<'_> {
                     return self.can_cast(caster, slot, cand).then_some(cand);
                 }
                 CastTargeting::TargetAlly | CastTargeting::TargetAllyOrSelf => {
+                    // Ally leaps have already passed through the landing safety
+                    // check. The generic combat score may still justify self A.
+                    if self.entities[caster].type_id == EntityTemplate::Ardan.as_raw()
+                        && slot == AbilitySlot::A
+                    {
+                        let target = CastTarget::Entity(self.entities[caster].id);
+                        return self.can_cast(caster, slot, target).then_some(target);
+                    }
                     return ally_target();
                 }
                 CastTargeting::TargetAnyHero => {
@@ -1132,6 +1191,39 @@ mod tests {
             let stage = w.entities.hero_kit(0).unwrap().step_stage[slot.idx()];
             assert_eq!(stage, if slot == AbilitySlot::B { 2 } else { 0 }, "{name}");
         }
+    }
+
+    #[test]
+    fn ardan_protects_the_reachable_threatened_ally_without_an_attack_target() {
+        let mut w = ready_hero("Ardan", AbilitySlot::A);
+        // The lower-health ally is outside Vanguard's reach. The other one
+        // is under attack, even when Ardan is not currently targeting anyone.
+        w.entities.set_position(2, Position { x: 40., y: 0. });
+        w.entities.set_hp(2, w.entities.max_hp(2) * 0.10);
+        w.entities.set_position(4, Position { x: 29., y: 0. });
+        w.entities.set_hp(4, w.entities.max_hp(4) * 0.45);
+        w.entities.set_position(1, Position { x: 30., y: 0. });
+        let target = w.entities[4].id;
+        let rescue = Command::Cast {
+            slot: AbilitySlot::A,
+            target: CastTarget::Entity(target),
+        };
+        assert_eq!(choose(&w, None), Some(rescue));
+        assert_eq!(choose(&w, Some(1)), Some(rescue));
+        assert_eq!(w.ardan_vanguard_rescue(0, MacroMode::Retreat), None);
+        let until = w.tick + 10;
+        let status = w.entities.status_mut(4);
+        status.barrier = 150.;
+        status.barrier_until = until;
+        assert_ne!(choose(&w, Some(1)), Some(rescue));
+        w.entities.status_mut(4).barrier = 0.;
+        w.entities.set_position(1, Position { x: 60., y: 0. });
+        assert_eq!(choose(&w, None), None);
+        let tick = w.tick;
+        w.entities.hero_kit_or_insert(4).last_damaged_tick = tick;
+        assert_eq!(choose(&w, None), Some(rescue));
+        w.entities.set_hp(4, 0.);
+        assert_eq!(choose(&w, None), None);
     }
 
     #[test]

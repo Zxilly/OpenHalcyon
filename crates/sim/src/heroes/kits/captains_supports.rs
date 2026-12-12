@@ -246,31 +246,83 @@ fn ardan_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let ally_idx = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
-    let is_self = ally_idx == ctx.caster;
-    let self_mult = if is_self && ctx.talent_special() != TalentSpecial::ArdanFullSelfVanguard {
-        0.5
-    } else {
-        1.0
-    };
-    let ally_pos = ctx.room.entities.position(ally_idx);
-    if !is_self {
-        ctx.move_self(ally_pos);
+    if ally_idx != ctx.caster {
+        let destination = ctx.room.entities.position(ally_idx);
+        let speed = ctx
+            .vars("Ability__Ardan__A", rank)
+            .var("DashSpeed", [16.0; 5]);
+        let origin = ctx.caster_pos();
+        if ctx.move_self_forced(destination, crate::ForcedMoveKind::Dash, speed, 0.0)
+            && ctx.caster_pos() != origin
+        {
+            // c65272bb 121.021: 0415 and 0403 start the dash. The two
+            // recipient buffs and barrier resource delta follow on landing.
+            let target_id = ctx.room.entities[ally_idx].id;
+            let kit = ctx.kit_or_insert();
+            kit.counters[0] = target_id;
+            kit.counters[1] = u32::from(rank);
+            kit.timers[0] = kit.forced_move_lock_until;
+            return Ok(true);
+        }
     }
+    ardan_vanguard_landing(ctx, rank, ally_idx);
+    Ok(true)
+}
+
+fn ardan_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    let Some(kit) = ctx.kit() else { return };
+    let due = kit.timers[0];
+    if due == 0 || ctx.tick < due {
+        return;
+    }
+    let target_id = kit.counters[0];
+    let rank = kit.counters[1] as u8;
+    let kit = ctx.kit_or_insert();
+    kit.timers[0] = 0;
+    kit.counters[..2].fill(0);
+    if ctx.tick == due
+        && let Some(ally) = ctx.resolve_target_idx(CastTarget::Entity(target_id))
+        && ctx.room.entities[ally].team == ctx.room.entities[ctx.caster].team
+        && ctx.room.entities.hp(ally) > 0.0
+    {
+        ardan_vanguard_landing(ctx, rank, ally);
+    }
+}
+
+fn ardan_vanguard_landing(ctx: &mut HeroKitContext<'_, '_>, rank: u8, ally_idx: usize) {
+    let is_self = ally_idx == ctx.caster;
+    let reduced = is_self && ctx.talent_special() != TalentSpecial::ArdanFullSelfVanguard;
+    let ally_pos = ctx.room.entities.position(ally_idx);
     let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);
     let b_mult = ctx.talent_barrier_mult(AbilitySlot::A);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
-    let (barrier, dmg) = {
+    let (barrier, barrier_duration, speed, speed_duration, dmg) = {
         let v = ctx.vars("Ability__Ardan__A", rank);
+        let self_mult = if reduced {
+            v.var("BarrierStrengthOnSelf", [0.5; 5])
+        } else {
+            1.0
+        };
+        let speed = if reduced {
+            v.var("SpeedBoostOnSelf", [1.0; 5])
+        } else {
+            v.var("SpeedBoostOnAlly", [2.0; 5])
+        };
         (
-            (v.var("BarrierStrength", [80.0, 120.0, 160.0, 200.0, 240.0]) + bonus_hp * 0.35)
+            (v.var("BarrierStrength", [80.0, 120.0, 160.0, 200.0, 240.0])
+                + bonus_hp * v.var("Barrier_Health_Ratio", [0.35; 5]))
                 * self_mult
                 * b_mult,
+            v.var("Barrier_Duration", [2.0; 5]),
+            speed,
+            v.var("SpeedBoostDuration", [2.0; 5]),
             v.dmg_cp(0, [60.0, 100.0, 140.0, 180.0, 220.0], 1.2) * d_mult,
         )
     };
-    ctx.grant_barrier(ally_idx, barrier, 2.0, None);
-    ctx.add_mark(ally_idx, marks::VANGUARD_GUARDED, 1, 1, 2.0);
-    ctx.add_buff(ally_idx, BuffStatKind::MoveSpeedFlat, 2.0 * self_mult, 2.0);
+    ctx.add_action_speed_boost(ally_idx, speed, speed_duration);
+    ctx.add_mark(ally_idx, marks::VANGUARD_SPEED, 1, 1, speed_duration);
+    ctx.grant_barrier(ally_idx, barrier, barrier_duration, None);
+    ctx.add_mark(ally_idx, marks::VANGUARD_GUARDED, 1, 1, barrier_duration);
     for j in ctx.enemies_in_radius(ally_pos, 5.0, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
         ctx.apply_slow(j, 0.25, 2.0);
@@ -278,7 +330,6 @@ fn ardan_a_cast(
     if rank >= 5 && !is_self {
         ctx.add_resource(50.0);
     }
-    Ok(true)
 }
 
 fn ardan_b_cast(
@@ -351,6 +402,7 @@ fn ardan_c_cast(
 pub(super) static ARDAN: HeroKitSpec = HeroKitSpec::new(
     T::Ardan,
     HeroicPerkSpec::new("Julia's Gift")
+        .on_tick(ardan_on_tick)
         .on_attack(ardan_on_basic_attack)
         .on_damaged(ardan_on_take_damage),
     slot(T::Ardan, S::A, CastTargeting::TargetAllyOrSelf)

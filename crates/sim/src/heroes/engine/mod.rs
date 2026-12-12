@@ -122,6 +122,7 @@ pub(crate) mod marks {
     pub const CORE_OVERLOAD_COST: u8 = 91;
     pub const SKYE_CIRCLE_STRAFING: u8 = 92;
     pub const VARYA_DECAYING_SPEED: u8 = 93;
+    pub const VANGUARD_SPEED: u8 = 95;
 }
 
 pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
@@ -177,6 +178,7 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::LEO_EMPOWERED => SimBuffKind::LeoEmpowered,
         marks::CATHERINE_STORMGUARD => SimBuffKind::CatherineStormguard,
         marks::VANGUARD_GUARDED => SimBuffKind::ArdanVanguard,
+        marks::VANGUARD_SPEED => SimBuffKind::ArdanVanguardSpeed,
         marks::ARCANE_FIRE => SimBuffKind::AdagioArcaneFire,
         marks::ADAGIO_WRATH => SimBuffKind::AdagioAgentOfWrath,
         marks::GRACE_HOLY_SHIELD => SimBuffKind::GraceHolyShield,

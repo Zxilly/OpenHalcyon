@@ -2303,6 +2303,7 @@ async fn adagio_cast_weapon_attribute_expires_without_item_infusion_or_buff_time
     );
 }
 
+mod ardan_vanguard;
 mod skye_perk;
 
 #[tokio::test]
@@ -3591,7 +3592,7 @@ async fn sprint6_reconnect_frames_rebuilds_children_zones_buffs_and_overrides() 
                 target: ardan,
                 source: ardan,
                 instance: 901,
-                kind: SimBuffKind::Barrier,
+                kind: SimBuffKind::ArdanVanguard,
                 remaining_seconds: 6.0,
                 stacks: 3,
             },
@@ -5299,7 +5300,7 @@ async fn vox_dash_plays_precede_their_own_dash_without_moving_other_actors() {
             ally_play.clone(),
             play.clone(),
         ];
-        order_vox_dash_plays(&room.world, &mut batch);
+        order_dash_plays(&room.world, &mut batch);
         assert_eq!(
             batch,
             [
@@ -5311,7 +5312,7 @@ async fn vox_dash_plays_precede_their_own_dash_without_moving_other_actors() {
             ]
         );
         let mut late = vec![dash.clone(), ally_play.clone(), play.clone()];
-        order_vox_dash_plays(&room.world, &mut late);
+        order_dash_plays(&room.world, &mut late);
         assert_eq!(late, [play.clone(), ally_play.clone(), dash.clone()]);
         let unchanged = vec![
             motion(1500, ForcedMoveMode::Knockback),
@@ -5320,7 +5321,7 @@ async fn vox_dash_plays_precede_their_own_dash_without_moving_other_actors() {
             ally_play.clone(),
         ];
         let mut batch = unchanged.clone();
-        order_vox_dash_plays(&room.world, &mut batch);
+        order_dash_plays(&room.world, &mut batch);
         assert_eq!(batch, unchanged);
     }
 }

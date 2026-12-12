@@ -753,7 +753,7 @@ impl Room {
                 Vec::new()
             };
             let mut combined = frame.into_combined();
-            crate::abilities::hero_wire::order_vox_dash_plays(&self.world, &mut combined);
+            crate::abilities::hero_wire::order_dash_plays(&self.world, &mut combined);
             if self.world.is_5v5_enabled() && self.solo_scene() {
                 slots::point_move::pair_solo_cast_stops(&self.world, &mut combined);
             }

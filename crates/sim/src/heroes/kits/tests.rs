@@ -797,6 +797,124 @@ fn talents_runtime_covers_all_189_unique_talents_and_scaling_math() {
 }
 
 #[test]
+fn ardan_vanguard_applies_one_speed_and_barrier_to_the_recipient_at_landing() {
+    use crate::{SimBuffKind, TICK_HZ};
+
+    for self_cast in [false, true] {
+        let spec = kit_spec_by_hero_id("Ardan").unwrap();
+        let (mut world, caster, ally, _) = prepare_hero_matchup(spec, 12);
+        let target = if self_cast { caster } else { ally };
+        let index = world.entities.gameplay_index(target).unwrap();
+        world.tick = 100;
+        if !self_cast {
+            world.entities[index].type_id = halcyon_data::EntityTemplate::Varya.as_raw();
+            world
+                .entities
+                .set_position(index, Position { x: 28., y: 0. });
+        }
+        let before = world.actor_move_speed_snapshot(index);
+        let mut events = Vec::new();
+        world
+            .kit_execute_release(
+                0,
+                AbilitySlot::A,
+                1,
+                CastTarget::Entity(target),
+                &mut events,
+            )
+            .unwrap();
+        if !self_cast {
+            assert!(events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::ForcedMove { actor, speed, .. })
+                    if *actor == caster && (*speed - 16.).abs() < 1e-5
+            )));
+            for _ in 0..5 {
+                assert_eq!(world.entities.status(index).barrier, 0.);
+                assert_eq!(
+                    world.actor_move_speed_snapshot(index).effective,
+                    before.effective
+                );
+                world.tick += 1;
+                world.tick_hero_kits(&mut events);
+            }
+        }
+        world.reconcile_sim_buffs(&mut events);
+        let status = world.entities.status(index);
+        assert_eq!(status.barrier, if self_cast { 110. } else { 220. });
+        assert_eq!(status.barrier_until, world.tick + 2 * TICK_HZ);
+        let after = world.actor_move_speed_snapshot(index);
+        assert_eq!(after.flat_bonus, before.flat_bonus);
+        assert!(
+            (after.effective - before.effective - if self_cast { 1. } else { 2. }).abs() < 1e-4
+        );
+        let applied = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::BuffApplied { buff })
+                    if buff.target == target
+                        && matches!(
+                            buff.kind,
+                            SimBuffKind::ArdanVanguardSpeed
+                                | SimBuffKind::ArdanVanguard
+                                | SimBuffKind::Barrier
+                                | SimBuffKind::MoveSpeedBoost
+                        ) =>
+                {
+                    assert_eq!(buff.source, caster);
+                    assert_eq!(buff.remaining_seconds, 2.);
+                    Some(buff.kind)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            applied,
+            [SimBuffKind::ArdanVanguardSpeed, SimBuffKind::ArdanVanguard]
+        );
+        world.tick += 2 * TICK_HZ;
+        assert_eq!(
+            world.actor_move_speed_snapshot(index).effective,
+            before.effective
+        );
+        assert!(world.active_actor_buffs(target).iter().all(|b| !matches!(
+            b.kind,
+            SimBuffKind::ArdanVanguardSpeed | SimBuffKind::ArdanVanguard
+        )));
+    }
+}
+
+#[test]
+fn ardan_vanguard_does_not_transfer_to_the_caster_when_the_recipient_dies_in_flight() {
+    let spec = kit_spec_by_hero_id("Ardan").unwrap();
+    let (mut world, source, target, _) = prepare_hero_matchup(spec, 19);
+    world.tick = 100;
+    let mut events = Vec::new();
+    world
+        .kit_execute_release(
+            0,
+            AbilitySlot::A,
+            1,
+            CastTarget::Entity(target),
+            &mut events,
+        )
+        .unwrap();
+    let ally = world.entities.gameplay_index(target).unwrap();
+    world.entities.set_hp(ally, 0.);
+    for _ in 0..3 {
+        world.tick += 1;
+        world.tick_hero_kits(&mut events);
+    }
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        Event::Combat(CombatEvent::BuffApplied { buff })
+            if buff.source == source && matches!(
+                buff.kind, crate::SimBuffKind::ArdanVanguardSpeed | crate::SimBuffKind::ArdanVanguard
+            )
+    )));
+    assert_eq!(world.entities.status(0).barrier, 0.);
+}
+
+#[test]
 fn ardan_julias_gift_heals_missing_health_with_the_damage_cap() {
     use crate::ecs::score::DamageSchool;
 
