@@ -929,6 +929,29 @@ impl Room<'_> {
                     return self.can_cast(caster, slot, cand).then_some(cand);
                 }
                 CastTargeting::TargetAlly | CastTargeting::TargetAllyOrSelf => {
+                    if self.entities[caster].type_id == EntityTemplate::Viola.as_raw()
+                        && slot == AbilitySlot::A
+                    {
+                        // Harmony already shields Viola at the origin. Aim through
+                        // an ally who can still gain barrier, even at low self HP.
+                        let rank = self.entities.ability_ranks(caster)[slot.idx()];
+                        let shield = crate::heroes::kits::viola_harmony(self, caster, rank);
+                        let ally = self.lowest_ally(caster, |i| {
+                            i != caster
+                                && !self.entities.is_rebooting(i)
+                                && shield.remaining_capacity(self, i) > 0.
+                                && self.can_cast(
+                                    caster,
+                                    slot,
+                                    CastTarget::Entity(self.entities[i].id),
+                                )
+                        });
+                        if let Some(ally) = ally {
+                            return Some(CastTarget::Entity(self.entities[ally].id));
+                        }
+                        let target = CastTarget::Entity(self.entities[caster].id);
+                        return self.can_cast(caster, slot, target).then_some(target);
+                    }
                     // Ally leaps have already passed through the landing safety
                     // check. The generic combat score may still justify self A.
                     if self.entities[caster].type_id == EntityTemplate::Ardan.as_raw()
@@ -1477,6 +1500,44 @@ mod tests {
                 .unwrap();
             let stage = w.entities.hero_kit(0).unwrap().step_stage[slot.idx()];
             assert_eq!(stage, if slot == AbilitySlot::B { 2 } else { 0 }, "{name}");
+        }
+    }
+
+    #[test]
+    fn viola_aims_harmony_through_an_ally_even_when_she_is_lowest() {
+        let mut w = ready_hero("Viola", AbilitySlot::A);
+        w.entities.set_position(1, Position { x: 29., y: 0. });
+        w.entities.set_hp(0, w.entities.max_hp(0) * 0.1);
+        for (i, x, fraction) in [(2, 30., 0.2), (4, 32., 0.4)] {
+            w.entities.set_position(i, Position { x, y: 0. });
+            w.entities.set_hp(i, w.entities.max_hp(i) * fraction);
+        }
+        let harmony = |id| {
+            Some(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Entity(id),
+            })
+        };
+        assert_eq!(choose(&w, Some(1)), harmony(w.entities[2].id));
+        let tick = w.tick;
+        let status = w.entities.status_mut(2);
+        status.barrier = 2000.;
+        status.barrier_until = tick + 1;
+        assert_eq!(choose(&w, Some(1)), harmony(w.entities[4].id));
+        w.entities.set_position(4, Position { x: 37., y: 0. });
+        assert_eq!(choose(&w, Some(1)), harmony(w.entities[0].id));
+        w.tick += 1;
+        w.entities.set_ability_ranks(0, [5, 0, 0]);
+        *w.entities.bonus_hp_mut(0) = 400.;
+        let Some(Command::Cast { slot, target }) = choose(&w, Some(1)) else {
+            panic!("expected Harmony after the other barrier expires");
+        };
+        assert_eq!(slot, AbilitySlot::A);
+        assert_eq!(target, CastTarget::Entity(w.entities[2].id));
+        w.kit_execute_release(0, slot, 5, target, &mut Vec::new())
+            .unwrap();
+        for i in [0, 2] {
+            assert_eq!(w.entities.status(i).barrier, 225. + 400. * 0.07);
         }
     }
 

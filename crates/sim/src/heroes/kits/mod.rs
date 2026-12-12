@@ -10,7 +10,7 @@ pub(crate) use assassins_snipers::{
 mod captains_supports;
 pub(crate) use captains_supports::{
     LYRA_BULWARK_ZONE, LYRA_SIGIL_ZONE, churnwalker_hook_impact, fortress_apply_bleed_stack,
-    lorelai_spawn_splash, yates_hook_impact,
+    lorelai_spawn_splash, viola_harmony, yates_hook_impact,
 };
 mod mages;
 pub(crate) use mages::{

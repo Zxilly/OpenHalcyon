@@ -2082,6 +2082,71 @@ fn viola_perk_attack(
     }
 }
 
+pub(crate) struct ViolaHarmony {
+    amount: f32,
+    stacks: u8,
+    duration: f32,
+}
+
+impl ViolaHarmony {
+    pub(crate) fn remaining_capacity(&self, room: &crate::Room<'_>, target: usize) -> f32 {
+        let received = super::recovery_received_multiplier(
+            room.entities[target].type_id,
+            room.entities.level(target),
+        );
+        let limit = self.amount * received * f32::from(self.stacks);
+        let status = room.entities.status(target);
+        if status.barrier_until > room.tick {
+            limit - status.barrier
+        } else {
+            limit
+        }
+    }
+}
+
+/// Use the same bonus-health scaling and Fortissimo stacks when choosing a
+/// recipient and applying Harmony. Its base amount has no crystal ratio.
+pub(crate) fn viola_harmony(room: &crate::Room<'_>, caster: usize, rank: u8) -> ViolaHarmony {
+    use crate::heroes::engine::EvalInputs;
+    use crate::heroes::talents::{eval_talent_mod, find_talent, talent_barrier_multiplier};
+    let book = room.abilities.hero_kits.as_ref();
+    let actor = &room.entities[caster];
+    let var = |name, ranks| {
+        let value = ValueSpec::var(name, ranks);
+        let inputs = EvalInputs::default();
+        match book {
+            Some(book) => book.eval_value(actor.type_id, "Ability__Viola__A", rank, value, inputs),
+            None => value.eval_fallback(rank, inputs),
+        }
+    };
+    let base = var("BARRIER_AMOUNT", [50., 85., 120., 155., 225.]);
+    let ratio = var("BARRIER_HEALTH_RATIO", [0.07; 5]);
+    let mut amount = base + room.entities.bonus_hp(caster) * ratio;
+    let mut stacks = var("BARRIER_STACKS", [2.; 5]).round() as u8;
+    if let Some(talent) = room
+        .entities
+        .hero_kit(caster)
+        .and_then(|k| k.talent.as_ref())
+    {
+        let loaded = book.map(|b| &b.talents);
+        let cp = actor.item_stats.crystal;
+        let wp = actor.stats.weapon;
+        amount *= talent_barrier_multiplier(talent, AbilitySlot::A, cp, wp, loaded);
+        if find_talent(&talent.id)
+            .is_some_and(|t| t.special == TalentSpecial::ViolaDoubleHarmonyStacks)
+            && let Some(extra) =
+                eval_talent_mod(&talent.id, "BARRIER_STACKS", talent.level, cp, wp, loaded)
+        {
+            stacks = stacks.saturating_add(extra.round() as u8);
+        }
+    }
+    ViolaHarmony {
+        amount,
+        stacks,
+        duration: var("BARRIER_DURATION", [10.; 5]),
+    }
+}
+
 fn viola_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -2089,46 +2154,39 @@ fn viola_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     viola_push_note(ctx, MusicalNote::Harmony);
-    let ally_idx = ctx
-        .resolve_target_idx(target)
-        .filter(|&j| ctx.room.entities[j].team == ctx.caster_team())
-        .unwrap_or(ctx.caster);
-    let mult = ctx.talent_barrier_mult(slot);
-    let max_hp = ctx.room.entities.max_hp(ctx.caster);
-    let cp = ctx.eval_inputs().cp;
-    let (base, ratio, dur) = {
-        let v = ctx.vars("Ability__Viola__A", rank);
-        (
-            v.var("BARRIER_AMOUNT", [50.0, 85.0, 120.0, 155.0, 225.0]),
-            v.var("BARRIER_HEALTH_RATIO", [0.07; 5]),
-            v.var("BARRIER_DURATION", [10.0; 5]),
-        )
-    };
-    let bar = (base + max_hp * ratio + cp * 0.4) * mult;
-    let max_stacks = if ctx.talent_special() == TalentSpecial::ViolaDoubleHarmonyStacks {
-        2u8.saturating_add(
-            ctx.talent_mod("BARRIER_STACKS")
-                .unwrap_or(2.0)
-                .round()
-                .max(0.0) as u8,
-        )
-    } else {
-        2
-    };
+    let shield = viola_harmony(ctx.room, ctx.caster, rank);
     let origin = ctx.caster_pos();
-    let end = ctx.room.entities.position(ally_idx);
+    // A point sets the direction. A tracked ally can also move a little
+    // beyond the normal range during a previously validated cast.
+    let range = ctx
+        .room
+        .kit_effective_range(ctx.caster, slot)
+        .unwrap_or(11.);
+    let aim = match target {
+        CastTarget::Point(p) => p,
+        _ => ctx
+            .resolve_target_idx(target)
+            .map_or(origin, |i| ctx.room.entities.position(i)),
+    };
+    let end = if aim == origin || origin.dist(aim) > range {
+        aim
+    } else {
+        ctx.aim_ray(target, range).2
+    };
     for ally in ctx.allies_in_radius(origin, origin.dist(end) + 1.0, true, true) {
         if crate::heroes::engine::point_to_segment_dist(
             ctx.room.entities.position(ally),
             origin,
             end,
         ) <= 1.0
+            // A stronger existing barrier must never be reduced by Harmony.
+            && shield.remaining_capacity(ctx.room, ally) >= 0.
         {
             ctx.grant_barrier(
                 ally,
-                bar,
-                dur,
-                Some((bar * f32::from(max_stacks), max_stacks)),
+                shield.amount,
+                shield.duration,
+                Some((f32::from(shield.stacks), shield.stacks)),
             );
         }
     }

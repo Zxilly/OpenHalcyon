@@ -6351,6 +6351,48 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn viola_harmony_scales_with_bonus_health_and_caps_each_recipient() {
+        for (fortissimo, stacks, amount) in [(false, 2, 78.), (true, 4, 85.8)] {
+            let (mut world, _, enemy) = matchup("Viola");
+            // Rank 1 grants 50 + 7% of the 400 bonus health in this matchup.
+            // Neither the 4000 total health nor the caster's CP enters the formula.
+            if fortissimo {
+                world.entities.hero_kit_or_insert(0).talent = Some(ActiveTalentState {
+                    id: "Talent_Viola_TalentA".into(),
+                    level: NonZeroU8::MIN,
+                });
+            }
+            let ally = 2;
+            let outside = 4;
+            sample(&mut world, ally, 32., 0.);
+            sample(&mut world, outside, 28., 2.);
+            let aim = CastTarget::Point(Position { x: 28., y: 0. });
+            for cast in 1..=stacks + 1 {
+                release(&mut world, AbilitySlot::A, aim);
+                let expected = amount * cast.min(stacks) as f32;
+                for i in [0, ally] {
+                    let status = world.entities.status(i);
+                    assert!(
+                        (status.barrier - expected).abs() < 0.001,
+                        "cast {cast} on {i}: {}",
+                        status.barrier
+                    );
+                    assert_eq!(status.barrier_until, world.tick + 10 * TICK_HZ);
+                }
+                assert_eq!(world.entities.status(outside).barrier, 0.);
+                assert_eq!(world.entities.status(enemy).barrier, 0.);
+            }
+            assert_eq!(world.viola_song_selector(world.entities[0].id), Some(3));
+            world.entities.status_mut(ally).barrier = 900.;
+            let tick = world.tick;
+            world.entities.status_mut(0).barrier_until = tick;
+            release(&mut world, AbilitySlot::A, aim);
+            assert!((world.entities.status(0).barrier - amount).abs() < 0.001);
+            assert_eq!(world.entities.status(ally).barrier, 900.);
+        }
+    }
+
+    #[test]
     fn viola_three_note_chords_apply_their_own_effects_and_clear_note_buffs() {
         use crate::heroes::engine::BuffStatKind;
         for discord in 0..=3 {
