@@ -150,6 +150,34 @@ To inspect one complete server archive independently, pass its UUID directory to
 cargo +1.100.0 run --quiet --locked -p halcyon-protocol --example campaign_replay_check -- D:/Temp/gameplay-campaign-20261124/MATCH_UUID
 ```
 
+## Compare tracked basic attacks
+
+The shot checker pairs targeted plays with their tracked launches. It
+distinguishes the projectile owner's scene slot from the actor ID and
+checks the target when it is another declared hero. A cancelled windup
+can have no launch. A duplicate launch without a second play is an error.
+
+```powershell
+python -B scripts/verify_hero_shots.py --vgr D:/Temp/c65272bb --aral D:/Temp/ff8a37e1.jsonl --aral D:/Temp/8033dd36.jsonl --aral D:/Temp/b98d3255.jsonl
+$archives = Get-ChildItem D:/Temp/gameplay-campaign-20261124 -Directory | ForEach-Object { '--vgr'; $_.FullName }
+python -B scripts/verify_hero_shots.py $archives
+```
+
+The reference set contains 470 matching launches across 15 selectors.
+It covers Skye, Caine, Lyra's primary, and the following special cases.
+
+| Hero | Target play | Tracked projectile | Evidence |
+| --- | --- | --- | --- |
+| Ylva | 11, 12 | 188, 189 | Separate default and alternate muzzles |
+| Ylva | 10, 9 | 191, 192 | Early and full charge replace an ordinary shot |
+| Idris | 11 or 12, 10 | 122, 123 | Both crystal hands and the empowered attack use CenterBody |
+| Celeste | 7 or 8 | 16 | Mouth on Queen T3, the only observed skin |
+
+The local run can exercise a subset. The checker reports its actual counts.
+ARAL previews truncate declarations before the scene slot. These three
+recordings use hero IDs 1500–1505 and slots 16–21. VGRs carry the slot
+explicitly.
+
 ## Compare a Solo Rise match with the reference lineup
 
 Use the original ordered VGR chunks for `c65272bb` and a fresh output directory.
@@ -164,12 +192,16 @@ are not reproduced.
 $env:HALCYON_QA_AI_REPLAY_DIR = 'D:/Temp/solo-rise-reference'
 cargo +1.100.0 test --locked -p halcyon-game --lib offline_ai_5v5_reference_roster -- --ignored --nocapture
 $match = (Get-ChildItem -LiteralPath $env:HALCYON_QA_AI_REPLAY_DIR -Directory).FullName
-python -B scripts/compare_solo_replay.py D:/Temp/c65272bb $match --output D:/Temp/solo-rise-events.md
+python -B scripts/compare_solo_replay.py D:/Temp/c65272bb $match --strict-checkpoints --output D:/Temp/solo-rise-events.md
 python -B scripts/verify_wire_contract.py --strict --include-partial $match
 ```
 
 Run both readers after the recorder closes. A short last chunk retains its
 `.vgr.partial` extension even when it contains the statistics and end messages.
+The strict checkpoint check rebuilds each viewer's published visibility rows
+and death phase from live events. All 130 hero declarations at the 13 original
+seek points match, including five for dead heroes. It also checks for omitted
+or duplicate declarations and extra visibility messages at seek time.
 The comparison checks each chunk's compact roster, stable viewer, empty pick
 fields, Solo mode and advancing scene clock. It checks the scene boundary and
 transport alignment on live messages. It separates casts, projectile

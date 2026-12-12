@@ -63,8 +63,14 @@ The Solo recording and three ARAL previews contain 934 increments and
 Increments are relative. Resets set a nonempty streak to zero. A hero
 credited with a kill gets the kill increment even if a tower finished
 the attack. Two uncredited tower kills in Solo update the death total
-alone. In ARAL, a solo assist adds one to resource 12 and two helpers
+alone. In ARAL, a sole helper adds one to resource 12 and two helpers
 each gain half. Both helpers receive a full assist on resource 11.
+
+Across the four recordings, the killer's gold payment precedes attribute
+41 and resource 9 in all 36 credited kills. Each of the 35 ARAL helper
+payments precedes resources 11 and 12. Helpers divide half the kill gold
+equally. The server keeps quarters across purchases and re-declarations.
+The same payout has no evidence in the Solo recording.
 
 Solo checkpoints carry assists and creep score in the hero declaration.
 ARAL uses the same restoration rule pending a separate rejoin capture.
@@ -73,6 +79,32 @@ passive income and awards for projectiles that land after death.
 
 Run `python -B scripts/verify_combat_counters.py --solo D:/Temp/c65272bb --aral D:/Temp/ff8a37e1.jsonl`
 to check the pairs, flags, assist splits and streak resets.
+
+## Kill experience and level timing
+
+Run `python -B scripts/verify_hero_xp.py --solo D:/Temp/c65272bb --aral D:/Temp/ff8a37e1.jsonl`
+with additional `--aral` arguments for `8033dd36` and `b98d3255`.
+The reader checks 68 single-precision payments for 33 direct hero kills
+and the timing of 102 level increases across the four recordings.
+
+The base award is 6 XP plus 1.2 for each victim level above one. In ARAL,
+multiple recipients split 120% of that amount. The killer goes first.
+The remaining recipients follow in descending actor order. The level
+multiplier is `1 + 0.45 × (victim level − recipient level)`. The server
+clamps the difference to the observed range of −2 through +2.
+The first helper applies it to the base share. The second helper applies
+it to the first helper's adjusted share. The Solo sample contains only
+same-level single recipients, so the Solo implementation keeps its previous
+sharing ratio and omits the ARAL level adjustment.
+
+The check uses the observed XP recipients. Gold assists and XP recipients
+can differ in the same kill. Their precise eligibility radii remain open.
+The server still selects nearby living recipients.
+
+In both scenes, crossing an XP threshold arms a level increase for the next
+passive payment. The check uses the balance before that payment, and expects
+the level message after the payment. This also applies to XP from neutral
+camps. Varya uses the shorter payment interval described below.
 
 ## Passive income
 
