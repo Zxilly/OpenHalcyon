@@ -173,7 +173,7 @@ async fn casual_5v5_ten_human_lifecycle_and_live_042c_camp_visibility() {
         r.observers.get_mut(&grant).unwrap().live = Some(obs_tx);
     }
 
-    // Advance past camp spawn (35s) and confirm 0x042C emissions reach observer (0), team 0 (1), team 1 (2).
+    // Advance past camp spawn and confirm 0x042C emissions reach observer (0), team 0 (1), team 1 (2).
     let mut team0_spawn_msgs = Vec::new();
     let mut team1_spawn_msgs = Vec::new();
     let mut obs_spawn_msgs = Vec::new();

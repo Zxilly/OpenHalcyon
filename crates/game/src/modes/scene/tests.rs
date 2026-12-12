@@ -1784,7 +1784,7 @@ async fn five_v_five_bots_solo_initializes_full_map_5v5_camps_and_042c_visibilit
         }
     }
 
-    // Advance past 35s (CAMP_SPAWN_TICK) camp spawn time and observe 0x042C CampVisibility + camp actors.
+    // Advance past CAMP_SPAWN_TICK and observe 0x042C CampVisibility + camp actors.
     for _ in 0..=halcyon_sim::map_5v5::CAMP_SPAWN_TICK + 2 {
         shared.lock().unwrap().tick();
     }

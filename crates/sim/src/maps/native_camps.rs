@@ -3,7 +3,6 @@ use crate::Kind;
 use crate::LifecycleEvent;
 use crate::Position;
 use crate::Room;
-use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
 use crate::ecs::world::Stats;
 use halcyon_data::EntityTemplate;
@@ -11,8 +10,9 @@ use halcyon_data::GameData;
 use halcyon_data::NativeMaps;
 use serde::Serialize;
 
+use super::sovereigns_5v5::CAMP_SPAWN_TICK as FIRST_APPEARANCE;
+
 pub const NEUTRAL_TEAM: u8 = 2;
-const FIRST_APPEARANCE: u64 = (393 * TICK_HZ) / 10;
 
 #[derive(Serialize)]
 pub(crate) struct NativeCampUnit {
@@ -29,8 +29,8 @@ fn lineup(id: &str) -> &'static [(EntityTemplate, &'static str)] {
         ],
         "NeutralCampB" => &[(BigBear, "5v5_BigBear"), (BigBear, "5v5_BigBear")],
         "NeutralCampD" => &[(GoldTreant, "5v5_GoldTreant")],
-        "BuffCampA" => &[(WeaponTreant, "5v5_WeaponTreant")],
-        "BuffCampB" => &[(CrystalTreant, "5v5_CrystalTreant")],
+        "BuffCampA" => &[(CrystalTreant, "5v5_CrystalTreant")],
+        "BuffCampB" => &[(WeaponTreant, "5v5_WeaponTreant")],
         _ => &[],
     }
 }
@@ -151,6 +151,12 @@ mod tests {
             .filter(|(_, e)| e.kind == Kind::Neutral)
             .collect::<Vec<_>>();
         assert_eq!(units.len(), 18);
+        for (template, x, y) in [(325, -24.29, 28.34), (326, -17.91, -22.99)] {
+            assert!(units.iter().any(|&(index, e)| {
+                e.type_id == template
+                    && world.entities.position(index).dist(Position { x, y }) < 0.001
+            }));
+        }
         assert_eq!(
             units
                 .iter()

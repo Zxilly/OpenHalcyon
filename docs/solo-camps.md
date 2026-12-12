@@ -7,8 +7,10 @@ The fourteen chunks from one Android 147219 Solo replay share a match clock. The
 | A, C | 4 | Healing Treant, Small Bear |
 | B | 2 | Big Bear, Big Bear |
 | D | 2 | Gold Treant |
-| Buff A | 2 | Weapon Treant |
-| Buff B | 2 | Crystal Treant |
+| Buff A | 2 | Crystal Treant |
+| Buff B | 2 | Weapon Treant |
+
+At 44.402 seconds the replay declares template 325 at (24.29, −28.34) and (−24.29, 28.34), and template 326 at (17.91, 22.99) and (−17.91, −22.99). At 81.138 seconds the last of those four actors dies, marker 6589 clears, and the killer receives crystal orb 1066 for 90 seconds. The second crystal kill at 113.22 seconds gives the same duration.
 
 The world positions use the supplement's named `Spawn1` and `Spawn2` offsets, translated and rotated by their linked placements. Unit templates and stats come from the local delivery. Each of the ten observed neutral deaths can be compared against the same-timestamp resource updates. Five templates have observed gold and XP awards consistent with their unit definitions. Weapon Treant had no observed death, so its award uses the same local definition policy. Only the killing hero receives these base amounts. Extra group shares and team buffs require further evidence.
 

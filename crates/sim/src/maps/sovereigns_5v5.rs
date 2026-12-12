@@ -34,8 +34,8 @@ pub const TEMPLATE_BLACKCLAW_CAPTURED: u16 = 333;
 /// Official CFF0 `GameplaySettings[+0x00]` opening countdown for 5v5 Sovereign's Rise (`10.0s`).
 pub const SOVEREIGNS_5V5_PREP_TICKS: u64 = 10 * TICK_HZ;
 
-/// Initial ordinary camp spawn (`35s`, 3.9/5v5 rules).
-pub const CAMP_SPAWN_TICK: u64 = 35 * TICK_HZ;
+/// Solo c65272bb: 18 declarations at 44.402 s relative to scene start at 5.116 s.
+pub const CAMP_SPAWN_TICK: u64 = 393 * TICK_HZ / 10;
 /// Standard non-buff camp respawn delay after final unit clears (`105s`).
 pub const NORMAL_CAMP_RESPAWN_TICKS: u64 = 105 * TICK_HZ;
 /// Weapon/Crystal Treant camp respawn delay after clear (`125s`).
@@ -269,7 +269,7 @@ const ORDINARY_CAMPS: [CampPlacement5v5; 12] = [
     },
     CampPlacement5v5 {
         actor_id: 6584,
-        kind: CampKind5v5::CrystalTreant,
+        kind: CampKind5v5::WeaponTreant,
         base: Position {
             x: 22.93,
             y: -26.66,
@@ -280,7 +280,7 @@ const ORDINARY_CAMPS: [CampPlacement5v5; 12] = [
     },
     CampPlacement5v5 {
         actor_id: 6585,
-        kind: CampKind5v5::CrystalTreant,
+        kind: CampKind5v5::WeaponTreant,
         base: Position {
             x: -22.93,
             y: 26.66,
@@ -310,7 +310,7 @@ const ORDINARY_CAMPS: [CampPlacement5v5; 12] = [
     },
     CampPlacement5v5 {
         actor_id: 6588,
-        kind: CampKind5v5::WeaponTreant,
+        kind: CampKind5v5::CrystalTreant,
         base: Position { x: 20.86, y: 20.11 },
         yaw_180: true,
         local_spawns: [CAMP_BA1, CAMP_BA1],
@@ -318,7 +318,7 @@ const ORDINARY_CAMPS: [CampPlacement5v5; 12] = [
     },
     CampPlacement5v5 {
         actor_id: 6589,
-        kind: CampKind5v5::WeaponTreant,
+        kind: CampKind5v5::CrystalTreant,
         base: Position {
             x: -20.86,
             y: -20.11,
@@ -2843,6 +2843,25 @@ mod tests {
     }
 
     #[test]
+    fn rise_camp_templates_match_c65272bb_spawn_coordinates() {
+        for data in [None, test_data()] {
+            let map = Map5v5State::new(data, data.and_then(GameData::native_maps));
+            assert_eq!(CAMP_SPAWN_TICK, 786);
+            // 03F2 actors 9198/9199 and 9204/9205 at 44.402 s.
+            for (marker, template, x, y) in [
+                (6584, 325, 24.29, -28.34),
+                (6585, 325, -24.29, 28.34),
+                (6588, 326, 17.91, 22.99),
+                (6589, 326, -17.91, -22.99),
+            ] {
+                let camp = map.camps.iter().find(|c| c.actor_id == marker).unwrap();
+                assert_eq!(camp.kind.unit_specs()[0].0.as_raw(), template);
+                assert!(camp.spawns[0].dist(Position { x, y }) < 0.001);
+            }
+        }
+    }
+
+    #[test]
     fn all_12_jungle_camps_spawn_clear_respawn_and_emit_camp_visibility_transitions() {
         let (mut world, _) = setup_5v5_world();
         let decls = world.camp_5v5_declarations();
@@ -2879,7 +2898,7 @@ mod tests {
             assert_eq!(t.state, expected, "unexpected init transition {t:?}");
         }
 
-        // Advance up to camp spawn (35s = 700 ticks).
+        // Advance up to the first ordinary camp spawn.
         while world.tick < CAMP_SPAWN_TICK {
             world.step();
         }
