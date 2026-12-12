@@ -684,12 +684,144 @@ fn spectator_history_buffer_is_bounded_by_frames_and_bytes() {
     assert!(byte_capped.frames.len() <= 8);
 }
 
+async fn connect_spectator(rooms: &Rooms, id: Uuid) -> (Uuid, TcpStream, MatchCipher) {
+    use halcyon_protocol::{ACK_FRAME, hello_with_port};
+    use tokio::io::AsyncReadExt;
+    let (addr, grant) = rooms.observe(id, Uuid::new_v4()).unwrap();
+    let mut sock = TcpStream::connect(&addr).await.unwrap();
+    let port = sock.peer_addr().unwrap().port();
+    sock.write_all(&hello_with_port("127.0.0.1", port).unwrap())
+        .await
+        .unwrap();
+    let mut ack = [0; 5];
+    sock.read_exact(&mut ack).await.unwrap();
+    assert_eq!(ack, ACK_FRAME);
+    let cipher = MatchCipher::new(&id.to_string());
+    let mut uuid_body = [0u8; 70];
+    let grant_str = grant.to_string();
+    uuid_body[..grant_str.len()].copy_from_slice(grant_str.as_bytes());
+    sock.write_all(
+        &cipher
+            .encode(&Message::known(Opcode::RegisterPlayerUuid, uuid_body))
+            .unwrap(),
+    )
+    .await
+    .unwrap();
+    (grant, sock, cipher)
+}
+
+async fn read_next(rd: &mut tokio::net::tcp::OwnedReadHalf, cipher: &MatchCipher) -> Message {
+    use tokio::io::AsyncReadExt;
+    let size = timeout(Duration::from_secs(2), rd.read_u16())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut buf = vec![0u8; usize::from(size)];
+    rd.read_exact(&mut buf).await.unwrap();
+    cipher.decode(&buf).unwrap()
+}
+
+#[tokio::test]
+async fn solo_aral_observers_keep_declared_towers_across_both_level_batches() {
+    use halcyon_protocol::{EntitySpawnBody, HeroSpawnBody, LevelUpBody};
+    use std::collections::BTreeMap;
+
+    let (rooms, id, shared, _player, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("battle_royale_bots_solo", None, None);
+    {
+        let mut room = shared.lock().unwrap();
+        room.tutorial_paused = true;
+        // Include the first two lane minions in the opening snapshot.
+        room.world.tick = halcyon_sim::ARAL_PREP_TICKS - 1;
+        room.world.step();
+    }
+    let mut observers = Vec::new();
+    for late in [false, true] {
+        let (_, socket, cipher) = connect_spectator(&rooms, id).await;
+        let (mut rd, wr) = socket.into_split();
+        assert!(
+            read_next(&mut rd, &cipher)
+                .await
+                .is(Opcode::DraftRosterFull)
+        );
+        observers.push((rd, wr, cipher));
+        if !late {
+            let mut room = shared.lock().unwrap();
+            let idx = room
+                .world
+                .entities
+                .iter()
+                .position(|e| room.world.aral_structure_slot(e.id) == Some(7))
+                .unwrap();
+            let tower = room.world.entities[idx].id;
+            room.world.entities.set_hp(idx, 0.);
+            room.tick_observers(&[LifecycleEvent::Death {
+                id: tower,
+                killer: 1,
+            }
+            .into()]);
+        }
+    }
+    for tick in [4802, 7202] {
+        let mut room = shared.lock().unwrap();
+        room.world.tick = tick;
+        room.tick_observers(&[]);
+        room.publish_observers(&[messages::world_clock(tick)]);
+    }
+
+    for (index, (mut rd, _wr, cipher)) in observers.into_iter().enumerate() {
+        let mut slots = BTreeMap::new();
+        let mut expected = vec![2011, 2012, 2013, 2014, 2015, 2003, 2004, 2005, 2006, 2007];
+        if index == 1 {
+            // Tower 2007 died before this observer's first scene.
+            expected.pop();
+        }
+        for _ in 0..2 {
+            let mut levels = Vec::new();
+            loop {
+                let m = read_next(&mut rd, &cipher).await;
+                let (actor, slot) = match m.known_opcode() {
+                    Some(Opcode::HeroSpawn) => {
+                        let hero = HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap();
+                        (hero.actor, hero.slot)
+                    }
+                    Some(Opcode::EntitySpawn) => {
+                        let (entity, _) = EntitySpawnBody::read_padded(&m.body).unwrap();
+                        if entity.slot < 16 {
+                            assert_eq!(entity.skin, EntitySpawnBody::STRUCTURE_SKIN);
+                        }
+                        (entity.actor, entity.slot)
+                    }
+                    Some(Opcode::LevelUp) => {
+                        let body = LevelUpBody::read_padded_zero(&m.body).unwrap();
+                        assert_eq!(body.operand, 1);
+                        assert_eq!(slots.get(&((body.actor - 2000) as u8)), Some(&body.actor));
+                        levels.push(body.actor);
+                        continue;
+                    }
+                    Some(Opcode::SyncWorldClock) => break,
+                    _ => continue,
+                };
+                assert!(
+                    slots.insert(slot, actor).is_none(),
+                    "slot collision at {slot}"
+                );
+            }
+            assert_eq!(levels, expected);
+        }
+        for slot in 16..=21 {
+            assert_eq!(slots[&slot], 1500 + u32::from(slot - 16));
+        }
+        assert_eq!(slots[&1], 2001);
+        assert_eq!(slots[&9], 2009);
+        assert_eq!(slots.contains_key(&7), index == 0);
+        assert_eq!(slots.range(52..=199).count(), 2);
+    }
+}
+
 #[tokio::test]
 async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
-    use halcyon_protocol::{
-        ACK_FRAME, PauseTutorialBody, SetPlayerAsSpectatorBody, SetSimulationSpeedBody,
-        hello_with_port,
-    };
+    use halcyon_protocol::{PauseTutorialBody, SetPlayerAsSpectatorBody, SetSimulationSpeedBody};
     use tokio::io::AsyncReadExt;
 
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
@@ -711,38 +843,8 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
         r.phase(crate::RoomPhase::Running);
         r.seats[0].locked = true;
     }
-    let (addr, grant) = rooms.observe(id, Uuid::new_v4()).unwrap();
-    let mut sock = TcpStream::connect(&addr).await.unwrap();
-    let port = sock.peer_addr().unwrap().port();
-    sock.write_all(&hello_with_port("127.0.0.1", port).unwrap())
-        .await
-        .unwrap();
-    let mut ack = [0; 5];
-    sock.read_exact(&mut ack).await.unwrap();
-    assert_eq!(ack, ACK_FRAME);
-    let cipher = MatchCipher::new(&id.to_string());
-    let mut uuid_body = [0u8; 70];
-    let grant_str = grant.to_string();
-    uuid_body[..grant_str.len()].copy_from_slice(grant_str.as_bytes());
-    sock.write_all(
-        &cipher
-            .encode(&Message::known(Opcode::RegisterPlayerUuid, uuid_body))
-            .unwrap(),
-    )
-    .await
-    .unwrap();
-
+    let (grant, sock, cipher) = connect_spectator(&rooms, id).await;
     let (mut rd, mut wr) = sock.into_split();
-
-    async fn read_next(rd: &mut tokio::net::tcp::OwnedReadHalf, cipher: &MatchCipher) -> Message {
-        let size = timeout(Duration::from_secs(2), rd.read_u16())
-            .await
-            .unwrap()
-            .unwrap();
-        let mut buf = vec![0u8; usize::from(size)];
-        rd.read_exact(&mut buf).await.unwrap();
-        cipher.decode(&buf).unwrap()
-    }
 
     // Consume the initial snapshot batch up through a unique landmark MoveToCorrection frame.
     let first = read_next(&mut rd, &cipher).await;

@@ -435,9 +435,14 @@ impl ObserverScene {
         if room.legacy_aral() {
             Some(Self::Aral(Default::default()))
         } else if room.solo_scene() && room.seats[0].control_world {
-            Some(Self::Solo(Box::new(actor_slots::ActorSlots::from_roster(
-                &room.world.entities,
-            ))))
+            let slots = if room.known_queue
+                == Some(halcyon_protocol::ce::KnownQueue::BattleRoyaleBotsSolo)
+            {
+                actor_slots::ActorSlots::from_aral_roster(&room.world.entities)
+            } else {
+                actor_slots::ActorSlots::from_roster(&room.world.entities)
+            };
+            Some(Self::Solo(Box::new(slots)))
         } else {
             None
         }
@@ -469,6 +474,9 @@ impl ObserverScene {
             let actor = world.entities.view(i);
             let replacement = match self {
                 Self::Aral(slots) => slots.declaration(world, actor, picks, data, 0, fresh_spawns),
+                Self::Solo(_) if world.aral_structure_slot(id).is_some() => {
+                    aral::spawn::structure(world, actor)
+                }
                 Self::Solo(slots) => slots.declaration_at(world, actor, picks, data, fresh_spawns),
             };
             if let Some(m) = replacement {

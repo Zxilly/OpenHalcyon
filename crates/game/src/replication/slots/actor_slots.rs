@@ -31,6 +31,21 @@ impl ActorSlots {
                 next_slot[team] += 1;
             }
         }
+        Self::with_heroes(heroes)
+    }
+
+    /// Solo ARAL keeps the Solo dynamic pool but slots 14 and 15 belong to towers.
+    pub(super) fn from_aral_roster(entities: &halcyon_sim::Actors<'_>) -> Self {
+        let mut heroes = [None; 10];
+        for actor in entities {
+            if let Some(slot) = super::point_move::aral_slot(actor) {
+                heroes[(actor.id - 1) as usize] = Some(slot);
+            }
+        }
+        Self::with_heroes(heroes)
+    }
+
+    fn with_heroes(heroes: [Option<u8>; 10]) -> Self {
         Self {
             heroes,
             minions: [None; (ACTOR_SLOTS - FIRST_MINION_SLOT) as usize],
