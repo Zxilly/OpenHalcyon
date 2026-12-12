@@ -403,6 +403,7 @@ fn amael_pump_it_up_boosts_weapon_and_stuns_on_the_next_ability_hit() {
     cast(&mut world, AbilitySlot::A);
     step_ticks(&mut world, 30);
     assert_eq!(world.entities.hero_kit(0).unwrap().counters[0], 1);
+    assert_eq!(world.amael_empower_meter(source), 1);
     cast(&mut world, AbilitySlot::A);
     assert!((0..50).any(|_| {
         world.step();
@@ -411,6 +412,7 @@ fn amael_pump_it_up_boosts_weapon_and_stuns_on_the_next_ability_hit() {
             .hero_kit(0)
             .is_some_and(|kit| kit.counters[0] == 0)
     }));
+    assert_eq!(world.amael_empower_meter(source), 0);
     let kit = world.entities.hero_kit(0).unwrap();
     let buff = kit
         .buffs

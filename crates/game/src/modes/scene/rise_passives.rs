@@ -1,4 +1,4 @@
-//! Constant self effects in the 14 Solo c65272bb checkpoints. The same actor
+//! Persistent self effects in the 14 Solo c65272bb checkpoints. The same actor
 //! keeps the same instance across death and reconnect. Baron's transient
 //! launcher effects use the same definition as the permanent controller.
 
@@ -8,6 +8,7 @@ use halcyon_protocol::{BuffApplication, BuffDefinition as Buff, BuffExtras, Buff
 use halcyon_sim::{ActorView, World};
 
 const PASSIVES: &[(Hero, &[Buff])] = &[
+    (Hero::Amael, &[Buff::AmaelEmpowerMeter]),
     (Hero::Ardan, &[Buff::ArdanPerkStimArmor]),
     (
         Hero::Baron,
@@ -76,6 +77,31 @@ pub(crate) fn transient_launcher(prefix: BuffPrefix) -> bool {
             })
 }
 
+pub(crate) fn meter_update(hero: u32, count: u32) -> Message {
+    halcyon_protocol::BuffStack {
+        target: u32::from(wire_id(hero)),
+        instance: super::spawn_stage::periodic_instance(Buff::AmaelEmpowerMeter, hero),
+        count,
+        suffix: &[],
+    }
+    .to_message()
+    .expect("Amael empower meter")
+}
+
+/// Solo 1500 has a one-stack declaration followed by 0443 count=0 directly
+/// after 03EF. A reconnect declares the current count without replaying the reset.
+pub(crate) fn match_started(world: &World, out: &mut Vec<Message>) {
+    if world.is_5v5_enabled() && world.tick == 0 {
+        for hero in world
+            .entities
+            .iter_views()
+            .filter(|e| e.type_id == Hero::Amael.as_raw())
+        {
+            out.push(meter_update(hero.id, 0));
+        }
+    }
+}
+
 pub(crate) fn append(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
     if !world.is_5v5_enabled() {
         return;
@@ -92,7 +118,11 @@ pub(crate) fn append(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>)
         let application = BuffApplication {
             prefix,
             extras: Some(BuffExtras {
-                stacks: 1,
+                stacks: if definition == Buff::AmaelEmpowerMeter && world.tick > 0 {
+                    world.amael_empower_meter(hero.id) as u16
+                } else {
+                    1
+                },
                 words: [
                     0,
                     0,
@@ -124,7 +154,7 @@ mod tests {
             (397, &[859, 1061]),
             (413, &[959, 1061]),
             (440, &[1156, 1061]),
-            (925, &[1061]),
+            (925, &[1371, 1061]),
         ] {
             let actual = definitions(template).map(Buff::as_raw).collect::<Vec<_>>();
             assert_eq!(actual, expected);
@@ -141,21 +171,57 @@ mod tests {
                 && persists_through_death(b.prefix)
             {
                 assert!(m.is(Opcode::ApplyBuffExtended));
+                let extras = b.extras.unwrap();
                 assert_eq!(
-                    b.extras,
-                    Some(BuffExtras {
-                        stacks: 1,
-                        words: if b.prefix.definition == 586 {
-                            [0, 0, 1, 0]
-                        } else {
-                            [0; 4]
-                        }
-                    })
+                    extras.words,
+                    if b.prefix.definition == 586 {
+                        [0, 0, 1, 0]
+                    } else {
+                        [0; 4]
+                    }
                 );
+                if b.prefix.definition == 1371 {
+                    assert!(extras.stacks <= 1);
+                } else {
+                    assert_eq!(extras.stacks, 1);
+                }
                 assert!(seen.insert((b.prefix.target, b.prefix.definition, b.prefix.instance)));
             }
         }
         seen
+    }
+
+    #[tokio::test]
+    async fn amael_resets_the_declared_meter_only_at_match_start() {
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.world.entities[0].type_id = Hero::Amael.as_raw();
+        let mut opening = Vec::new();
+        append(&room.world, room.world.entities.view(0), &mut opening);
+        let Fields::BuffApplication(initial) = opening[0].fields().unwrap() else {
+            panic!("meter")
+        };
+        assert_eq!(
+            (initial.prefix.definition, initial.extras.unwrap().stacks),
+            (1371, 1)
+        );
+        let mut updates = Vec::new();
+        match_started(&room.world, &mut updates);
+        let reset = updates[0].buff_stack().unwrap();
+        assert_eq!(
+            (reset.target, reset.instance, reset.count),
+            (1500, initial.prefix.instance, 0)
+        );
+        room.world.tick = 200;
+        let mut reconnect = Vec::new();
+        append(&room.world, room.world.entities.view(0), &mut reconnect);
+        match_started(&room.world, &mut reconnect);
+        assert_eq!(reconnect.len(), 2);
+        let Fields::BuffApplication(current) = reconnect[0].fields().unwrap() else {
+            panic!("meter")
+        };
+        assert_eq!(current.prefix, initial.prefix);
+        assert_eq!(current.extras.unwrap().stacks, 0);
     }
 
     #[tokio::test]

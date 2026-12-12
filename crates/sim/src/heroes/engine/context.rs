@@ -3860,6 +3860,14 @@ impl Room<'_> {
             .map_or(0, |k| k.form)
     }
 
+    /// Progress towards the next Pump It Up proc, before the empowered mark.
+    pub fn amael_empower_meter(&self, actor_id: u32) -> u32 {
+        self.index(actor_id)
+            .filter(|&i| self.entities[i].type_id == halcyon_data::EntityTemplate::Amael.as_raw())
+            .and_then(|i| self.entities.hero_kit(i))
+            .map_or(0, |kit| kit.counters[0])
+    }
+
     /// Remaining casts and ticks until the next charge for a learned, charge-based skill.
     /// The timer for the next charge is independent of the interval between casts.
     pub fn ability_charge_state(&self, actor_id: u32, slot: AbilitySlot) -> Option<(u8, u64)> {

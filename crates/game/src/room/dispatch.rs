@@ -317,6 +317,7 @@ impl Room {
             self.phase(RoomPhase::Running);
             out.push(messages::world_clock(self.world.tick));
             out.push(halcyon_protocol::StartMatchBody.encode());
+            scene::rise_passives::match_started(&self.world, &mut out);
             out.extend(first_point_ack);
         }
         if sync_after_pick {
@@ -831,6 +832,7 @@ impl Room {
                 self.phase(RoomPhase::Running);
                 out.push(messages::world_clock(self.world.tick));
                 out.push(halcyon_protocol::StartMatchBody.encode());
+                scene::rise_passives::match_started(&self.world, &mut out);
             } else if blitz_control && self.phase == RoomPhase::Loading {
                 if self.start_blitz_pure_world(Some(i)) {
                     out.push(messages::world_clock(self.world.tick));

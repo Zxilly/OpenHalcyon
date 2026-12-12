@@ -480,6 +480,7 @@ pub enum BuffDefinition {
     VaryaPassiveBehaviors = 959,
     Standard5v5HeroTuning = 1061,
     InaraPerk = 1156,
+    AmaelEmpowerMeter = 1371,
 }
 
 impl BuffDefinition {
@@ -503,6 +504,7 @@ impl BuffDefinition {
             959 => Self::VaryaPassiveBehaviors,
             1061 => Self::Standard5v5HeroTuning,
             1156 => Self::InaraPerk,
+            1371 => Self::AmaelEmpowerMeter,
             2 => Self::TalentBonusDefense,
             4 => Self::TalentBonusAttackSpeed,
             5 => Self::TalentBonusDamageAttackSpeed,

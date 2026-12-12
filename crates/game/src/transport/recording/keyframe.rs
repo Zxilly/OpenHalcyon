@@ -564,14 +564,26 @@ impl Effects {
     fn append(&self, tick: u64, visible: &BTreeSet<u32>, out: &mut Batch) {
         let now = seconds(tick);
         for buff in self.buffs.values() {
+            let meter = buff.prefix.definition
+                == halcyon_protocol::BuffDefinition::AmaelEmpowerMeter.as_raw();
             if !visible.contains(&buff.prefix.target)
                 || (buff.prefix.source != u32::MAX && !visible.contains(&buff.prefix.source))
-                || buff.stacks == Some(0)
+                || (!meter && buff.stacks == Some(0))
             {
                 continue;
             }
             let mut prefix = buff.prefix;
             let mut extras = buff.extras;
+            let mut stacks = buff.stacks;
+            // A zero level still declares the meter. All thirteen subsequent
+            // Solo checkpoints carry its count inside 043F instead of a new 0443.
+            if meter
+                && let Some(extra) = extras.as_mut()
+                && let Some(count) = stacks.and_then(|n| u16::try_from(n).ok())
+            {
+                extra.stacks = count;
+                stacks = None;
+            }
             if let Some(end) = buff.end {
                 let remaining = (end - now) as f32;
                 if remaining <= 0. {
@@ -595,7 +607,7 @@ impl Effects {
             .to_message()
             {
                 out.push(application);
-                if let Some(count) = buff.stacks
+                if let Some(count) = stacks
                     && let Ok(stack) = (halcyon_protocol::BuffStack {
                         target: prefix.target,
                         instance: prefix.instance,
@@ -807,6 +819,34 @@ mod tests {
         assert!(!grants.iter().any(|grant| grant.actor == *hidden));
         assert!(batch[batch.len() - 2].is(Opcode::PostMatchStats));
         assert!(batch.last().unwrap().is(Opcode::EndMatch));
+    }
+
+    #[test]
+    fn amael_zero_stack_meter_survives_a_seek_as_an_extended_declaration() {
+        // c65272bb, 2.000 s initial meter and 5.116 s start-match reset.
+        let mut effects = Effects::default();
+        effects.observe(
+            0,
+            &[
+                Message::known(
+                    Opcode::ApplyBuffExtended,
+                    [
+                        0, 0, 5, 220, 0, 0, 5, 220, 188, 0, 0, 0, 8, 78, 5, 91, 0, 1, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    ],
+                ),
+                Message::known(
+                    Opcode::ModifyBuffStack,
+                    [0, 0, 5, 220, 0, 0, 8, 78, 0, 0, 0, 0, 0, 0],
+                ),
+            ],
+        );
+        let mut out = Vec::new();
+        effects.append(10 * TICK_HZ, &BTreeSet::from([1500]), &mut out);
+        assert!(matches!(out.as_slice(), [msg] if matches!(
+            msg.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == 1371
+                && b.prefix.instance == 2126 && b.extras.unwrap().stacks == 0
+        )));
     }
 
     #[test]

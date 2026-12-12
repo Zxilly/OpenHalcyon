@@ -657,6 +657,7 @@ pub(crate) struct AbilityWireState {
     last_form: BTreeMap<u32, u8>,
     last_ammo: BTreeMap<(u32, u8), u8>,
     baron_tube_alt: BTreeMap<u32, bool>,
+    amael_meters: BTreeMap<u32, u32>,
     // Preserve the actual 0x0415/0x0416 selector across a windup for 0x043C.
     cast_started: BTreeMap<(u32, DataAbilitySlot), u8>,
     vox_aim: BTreeMap<u32, [f32; 3]>,
@@ -691,6 +692,7 @@ impl Default for AbilityWireState {
             last_form: BTreeMap::new(),
             last_ammo: BTreeMap::new(),
             baron_tube_alt: BTreeMap::new(),
+            amael_meters: BTreeMap::new(),
             cast_started: BTreeMap::new(),
             vox_aim: BTreeMap::new(),
             channel_debuff_until: BTreeMap::new(),
@@ -3229,6 +3231,16 @@ fn collect_housekeeping(
             let form = world.kit_form(e.id);
             let batch = per_source_cleanup.entry(e.id).or_default();
             sync_dual_form_override(batch, state, e.id, actor_wire, e.type_id, form);
+        }
+        if e.type_id == EntityTemplate::Amael.as_raw() && world.is_5v5_enabled() {
+            let current = world.amael_empower_meter(e.id);
+            let previous = state.amael_meters.entry(e.id).or_default();
+            if current != *previous {
+                *previous = current;
+                per_source_cleanup.entry(e.id).or_default().push(
+                    crate::modes::scene::rise_passives::meter_update(e.id, current),
+                );
+            }
         }
         if e.type_id == EntityTemplate::Idris.as_raw() && e.hp() > 0.0 {
             let (wp_unlocked, cp_unlocked) = world.idris_unlocked_paths(e.id);
