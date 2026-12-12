@@ -520,13 +520,12 @@ impl Effects {
                 // At 50.042 both self and keeper applications extend the
                 // original self grant. A compact pulse preserves 251's seven
                 // stacks and cannot shorten the two-second respawn recharge.
-                if scene::rise_shop::base_refresh(app)
+                if let Some(original) = scene::rise_shop::refreshed_base_grant(app)
                     && let Some(active) = self.buffs.values_mut().find(|b| {
                         b.prefix.target == app.prefix.target
                             && b.prefix.source == app.prefix.target
                             && b.prefix.definition == app.prefix.definition
-                            && b.extras.is_some()
-                            && (app.extras.is_none() || b.extras == app.extras)
+                            && b.extras == Some(original)
                     })
                 {
                     active.end = active

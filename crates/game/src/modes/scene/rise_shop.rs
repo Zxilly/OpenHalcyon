@@ -17,7 +17,10 @@ const OPENING_SPEED: u16 = 0x44cc;
 const STORE_LIFETIME: u64 = TICK_HZ * 3 / 2;
 const KEEPER_INTERVAL: u64 = TICK_HZ / 5;
 const RESPAWN_RECHARGE_SECONDS: f32 = 2.;
-const RECHARGE_STACKS: u16 = 7;
+const RECHARGE: BuffExtras = BuffExtras {
+    stacks: 7,
+    words: [0; 4],
+};
 
 pub(crate) struct BaseRespawn {
     icon: u32,
@@ -31,7 +34,7 @@ pub(super) fn opening(view: &mut View, hero: u32, out: &mut Batch) {
         (
             Buff::SpawnStageRecharge,
             OPENING_RECHARGE,
-            RECHARGE_STACKS,
+            RECHARGE.stacks,
             0,
         ),
         (
@@ -104,20 +107,35 @@ fn is_base_keeper(keeper: u32) -> bool {
     )
 }
 
-pub(crate) fn base_refresh(app: BuffApplication<'_>) -> bool {
+/// Return the original self-grant that this pulse can extend in a checkpoint.
+pub(crate) fn refreshed_base_grant(app: BuffApplication<'_>) -> Option<BuffExtras> {
     let self_sourced = app.prefix.source == app.prefix.target;
     match Buff::from_raw(app.prefix.definition) {
-        Some(Buff::SpawnStageRecharge) => self_sourced && app.extras.is_none(),
-        Some(Buff::ShopAllowStorePurchase) => {
-            (self_sourced || is_base_keeper(app.prefix.source))
-                && app.extras
-                    == Some(BuffExtras {
-                        stacks: 1,
-                        words: [0, 0, SoloStructure::STORE_5V5_OPERAND, 0],
-                    })
+        Some(Buff::SpawnStageRecharge) if self_sourced && app.extras.is_none() => Some(RECHARGE),
+        Some(Buff::ShopAllowStorePurchase) if self_sourced || is_base_keeper(app.prefix.source) => {
+            app.extras.filter(|extra| {
+                extra.stacks == 1 && extra.words == [0, 0, SoloStructure::STORE_5V5_OPERAND, 0]
+            })
         }
-        _ => false,
+        _ => None,
     }
+}
+
+fn public_base_respawn(
+    room: &Room,
+    index: usize,
+    actor: u32,
+    frame: &SeatTickFrame,
+) -> Option<usize> {
+    if !room.world.is_5v5_enabled() {
+        return None;
+    }
+    let team = room.world.entities[index].team;
+    frame.phase4_impacts_health.iter().position(|m| {
+        m.is(Opcode::ActorRespawn)
+            && matches!(m.fields(), Ok(Fields::Respawn { actor: id, position: [x, _, y], .. })
+                if id == actor && room.world.in_spawn_stage(team, Position { x, y }))
+    })
 }
 
 fn recharge_index(frame: &SeatTickFrame, actor: u32) -> Option<usize> {
@@ -144,10 +162,7 @@ fn begin_respawn(
             Buff::SpawnStageRecharge,
             RESPAWN_RECHARGE_SECONDS,
         ),
-        extras: Some(BuffExtras {
-            stacks: RECHARGE_STACKS,
-            words: [0; 4],
-        }),
+        extras: Some(RECHARGE),
         suffix: &[],
     }
     .to_message()
@@ -225,10 +240,7 @@ pub(super) fn sync(room: &mut Room, seat: usize, frame: &mut SeatTickFrame) {
         let known = room.scene_views[seat].knows(hero);
         // Derive this exception exclusively from the public position already
         // present in this seat's frame, never from a hidden actor's position.
-        if known && let Some(i) = frame.phase4_impacts_health.iter().position(|m| {
-            m.is(Opcode::ActorRespawn) && matches!(m.fields(), Ok(Fields::Respawn { actor: id, position: [x, _, y], .. })
-                if id == actor && room.world.in_spawn_stage(room.world.entities[index].team, Position { x, y }))
-        }) {
+        if known && let Some(i) = public_base_respawn(room, index, actor, frame) {
             let state = begin_respawn(room, actor, frame, i + 1);
             let view = &mut room.scene_views[seat];
             view.rise_shop_refresh.remove(&hero);
@@ -321,6 +333,14 @@ mod tests {
             panic!("expected buff")
         };
         app
+    }
+
+    #[test]
+    fn checkpoint_refresh_never_merges_river_or_other_map_grants() {
+        for (keeper, store) in [(6532, 451), (6533, 451), (1500, 452), (1500, 453)] {
+            let grant = SoloStructure::shop_allow_purchase_for_store(1500, keeper, 1, store);
+            assert_eq!(refreshed_base_grant(application(&grant)), None);
+        }
     }
 
     #[tokio::test]
