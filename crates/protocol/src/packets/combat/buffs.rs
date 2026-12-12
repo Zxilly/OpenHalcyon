@@ -386,7 +386,8 @@ pub enum BuffDefinition {
     Hero057CSteroid = 1133,
     // Yates (*KindredBuffs* 1147)
     YatesCUntouchable = 1147,
-    // Inara (*KindredBuffs* 1160..=1166)
+    // Inara (*KindredBuffs* 1157..=1166)
+    InaraPTreantObserver = 1157,
     InaraPMarkedTreant = 1159,
     InaraPEmpoweredByTreant = 1160,
     InaraASlow = 1161,
@@ -825,6 +826,7 @@ impl BuffDefinition {
             1130 => Self::Hero057PerkBarrier,
             1133 => Self::Hero057CSteroid,
             1147 => Self::YatesCUntouchable,
+            1157 => Self::InaraPTreantObserver,
             1159 => Self::InaraPMarkedTreant,
             1160 => Self::InaraPEmpoweredByTreant,
             1161 => Self::InaraASlow,

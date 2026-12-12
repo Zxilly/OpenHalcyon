@@ -30,6 +30,7 @@ use crate::{Room, Seat};
 
 pub(crate) mod alpha;
 mod idris;
+pub(crate) mod inara;
 pub(crate) mod packets;
 pub(crate) mod profiles;
 mod skye;
@@ -682,6 +683,7 @@ pub(crate) struct AbilityWireState {
     active_projectiles: HashMap<ProjectileId, ActiveWireProjectile>,
     untracked_projectiles: Vec<ActiveUntrackedProjectile>,
     active_children: Vec<ActiveReconnectChild>,
+    inara_observers: BTreeMap<(u32, u32), inara::Observer>,
     zones: Vec<ActiveZone>,
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
     varya_pulses: Vec<varya::Pulse>,
@@ -719,6 +721,7 @@ impl Default for AbilityWireState {
             active_projectiles: HashMap::new(),
             untracked_projectiles: Vec::new(),
             active_children: Vec::new(),
+            inara_observers: BTreeMap::new(),
             zones: Vec::new(),
             sim_buffs: BTreeMap::new(),
             varya_pulses: Vec::new(),
@@ -791,6 +794,8 @@ impl AbilityWireState {
                 }
             }
         }
+
+        self.append_inara_reconnect(world, view, viewer_team, &mut out);
 
         // 2. Active ring-arena zones (`0x0421` / `0x0422`).
         for z in &self.zones {
@@ -1004,10 +1009,21 @@ impl AbilityWireState {
         id
     }
 
-    fn alloc_child_slot(&mut self) -> u8 {
-        let slot = self.next_child_slot;
-        self.next_child_slot = if slot >= 250 { 200 } else { slot + 1 };
-        slot
+    fn alloc_child_slot(&mut self) -> Option<u8> {
+        // Long-lived TreantObservers survive several passes through the child slot pool.
+        for _ in 200..=250 {
+            let slot = self.next_child_slot;
+            self.next_child_slot = if slot >= 250 { 200 } else { slot + 1 };
+            if !self.inara_observers.values().any(|o| o.slot == slot)
+                && !self
+                    .active_children
+                    .iter()
+                    .any(|c| c.slot == slot && c.expires_tick > self.last_tick)
+            {
+                return Some(slot);
+            }
+        }
+        None
     }
 
     fn alloc_zone(&mut self) -> u32 {
@@ -1759,8 +1775,10 @@ fn emit_child_entity(
 ) {
     let armed_at = simulation.and_then(|child| child.armed_at);
     let pos = if spec.self_anchored { origin } else { aim };
+    let Some(child_slot) = state.alloc_child_slot() else {
+        return;
+    };
     let child_actor = state.alloc_child_actor();
-    let child_slot = state.alloc_child_slot();
     let mut child_batch = Vec::with_capacity(3);
     if spec.template == CombatChildTemplate::YlvaShatteredFangTrap {
         // Report each real talent mine once. Reconnecting restores the
@@ -1995,6 +2013,9 @@ fn resolve_sim_buff_for_actor(
     source_id: u32,
     kind: SimBuffKind,
 ) -> Option<BuffDefinition> {
+    if inara::local_jump_check(world, kind) {
+        return None;
+    }
     if kind == SimBuffKind::Sleep
         && world
             .entities
@@ -3405,6 +3426,7 @@ fn collect_tick_frames_with_scope(
 ) -> AbilityTickFrames {
     state.maybe_reset_for_tick(world.tick);
     let mut frames = AbilityTickFrames::default();
+    inara::collect(world, state, views, &mut frames);
     let mut sim_spawned_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut churnwalker_cast_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();

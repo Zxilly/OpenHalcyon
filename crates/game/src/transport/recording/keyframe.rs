@@ -158,6 +158,14 @@ impl Snapshot {
                 }
             }
         }
+        if solo_rise {
+            room.ability_wire.append_inara_keyframe(
+                &room.world,
+                viewer.team,
+                &mut actors,
+                &mut visible,
+            );
+        }
         // Orient any visible living turret toward its current visible target so seeking to a
         // keyframe immediately rotates the barrel instead of leaving it frozen at rest pose.
         for actor in room.world.entities.iter_views() {

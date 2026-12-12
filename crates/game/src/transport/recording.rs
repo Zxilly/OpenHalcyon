@@ -356,7 +356,7 @@ pub(crate) fn is_recordable_message(mut m: Message) -> bool {
 }
 
 fn sanitize(m: &mut Message) -> bool {
-    if mobile_bulwark::recordable(m) {
+    if mobile_bulwark::recordable(m) || crate::abilities::hero_wire::inara::recordable(m) {
         return true;
     }
     match m.known_opcode() {

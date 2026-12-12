@@ -249,10 +249,13 @@ pub(crate) fn encode_active_sim_buff(buff: &ActiveSimBuff, out: &mut Batch) {
 /// with remaining durations for mid-match reconnect recovery.
 pub(crate) fn append_active_sim_buffs_snapshot(world: &World, actor_id: u32, out: &mut Batch) {
     for buff in world.active_actor_buffs(actor_id) {
-        if matches!(
-            buff.kind,
-            SimBuffKind::SpawnStageMatchStartSpeedBoost | SimBuffKind::SpawnStageRechargeAndSpeed
-        ) {
+        if crate::abilities::hero_wire::inara::local_jump_check(world, buff.kind)
+            || matches!(
+                buff.kind,
+                SimBuffKind::SpawnStageMatchStartSpeedBoost
+                    | SimBuffKind::SpawnStageRechargeAndSpeed
+            )
+        {
             continue;
         }
         encode_active_sim_buff(&buff, out);

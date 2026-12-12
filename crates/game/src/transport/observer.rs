@@ -375,6 +375,9 @@ async fn client(
             view.observer_guard_links(&r.world, &mut b);
         } else {
             r.solo_structure_snapshot.append(&mut b);
+            if matches!(scene, Some(tower_aggro::ObserverScene::Solo(_))) {
+                r.ability_wire.append_inara_spectator(&view, &mut b);
+            }
         }
         let tick = r.world.tick;
         let o = r.observers.get_mut(&grant).unwrap();
