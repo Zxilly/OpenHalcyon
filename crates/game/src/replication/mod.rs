@@ -395,6 +395,13 @@ struct AttackReleaseEffects {
     baron_charge: Option<u32>,
 }
 
+// c65272bb contains 42 hero and 18 outer-turret attacks with 61 followed
+// by 66. All 298 minion and camp attacks omit 66.
+fn release_reveals_globally(rise: bool, kind: Kind, template: u16) -> bool {
+    kind == Kind::Hero
+        || (rise && kind == Kind::Tower && template == EntityTemplate::OuterTurret5v5.as_raw())
+}
+
 /// c65272bb, actor 1523: all 21 default/alternate rocket releases have
 /// 043F(590) after 61 and (only against heroes) 66. Despite its name this
 /// is not an effect of casting Jump Jets. No quick volley was observed.
@@ -585,6 +592,7 @@ impl Room {
 
     pub(crate) fn next_attack_reveals(&mut self, events: &[Event]) -> Vec<AttackReveal> {
         let mut reveals = Vec::new();
+        let rise = self.known_queue == Some(halcyon_protocol::ce::KnownQueue::SoloBots);
         for idx in 0..self.world.entities.len() {
             let e = self.world.entities.view(idx);
             if e.hp() > 0.0
@@ -593,17 +601,18 @@ impl Room {
             {
                 let actor = e.id;
                 let baron = e.type_id == EntityTemplate::Baron.as_raw();
-                let attack = if e.kind == Kind::Hero && (self.is_standard_blitz() || baron) {
+                let attack = if e.kind == Kind::Hero && (self.is_standard_blitz() || rise || baron)
+                {
                     events.iter().find_map(|ev| match *ev {
                         Event::Combat(CombatEvent::Attack { source, target, .. })
                             if source == actor =>
                         {
-                            let hero = self
-                                .world
-                                .entities
-                                .gameplay_index(target)
-                                .is_some_and(|i| self.world.entities[i].kind == Kind::Hero);
-                            (baron || hero).then_some((target, hero))
+                            let global =
+                                self.world.entities.gameplay_index(target).is_some_and(|i| {
+                                    let victim = &self.world.entities[i];
+                                    release_reveals_globally(rise, victim.kind, victim.type_id)
+                                });
+                            (baron || global).then_some((target, global))
                         }
                         _ => None,
                     })
@@ -613,9 +622,9 @@ impl Room {
                 reveals.push(AttackReveal {
                     actor,
                     instance: self.allocate_combat_buff_instance(),
-                    release: attack.map(|(target, hero)| AttackReleaseEffects {
+                    release: attack.map(|(target, global)| AttackReleaseEffects {
                         target,
-                        global: hero.then(|| self.allocate_combat_buff_instance()),
+                        global: global.then(|| self.allocate_combat_buff_instance()),
                         baron_charge: baron.then(|| self.allocate_combat_buff_instance()),
                     }),
                 });
@@ -2189,6 +2198,15 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn rise_releases_reveal_hero_and_outer_turret_attackers() {
+        assert!(release_reveals_globally(true, Kind::Hero, 265));
+        assert!(release_reveals_globally(true, Kind::Tower, 340));
+        assert!(!release_reveals_globally(false, Kind::Tower, 340));
+        assert!(!release_reveals_globally(true, Kind::Neutral, 324));
+        assert!(!release_reveals_globally(true, Kind::Minion, 336));
+    }
 
     #[test]
     fn baron_normal_rockets_charge_after_visibility_buffs_only_on_release() {

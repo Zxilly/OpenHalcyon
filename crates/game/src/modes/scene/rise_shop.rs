@@ -80,7 +80,23 @@ pub(super) fn sync(room: &mut Room, seat: usize, out: &mut Batch) {
                 actor, source, allow,
             ));
             if due.is_none() {
-                out.push(SoloStructure::shop_can_icon_message(actor, icon));
+                // Re-entry uses the compact application. The initial scene
+                // carries the same permanent icon with extended stack data.
+                out.push(
+                    BuffApplication {
+                        prefix: BuffPrefix {
+                            target: actor,
+                            source: actor,
+                            instance: icon,
+                            definition: Buff::ShopCanShopIcon.as_raw(),
+                            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+                        },
+                        extras: None,
+                        suffix: &[],
+                    }
+                    .to_message()
+                    .expect("compact Rise shop icon"),
+                );
             }
             view.rise_shop_refresh.insert(hero, world.tick + TICK_HZ);
         } else if view.rise_shop_refresh.remove(&hero).is_some()
