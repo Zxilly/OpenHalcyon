@@ -163,16 +163,21 @@ class DesktopDiagnosticsTests(unittest.TestCase):
             [event],
         )
 
+    BASES = (
+        "game spawn template=329 skin=0xB53588B5 actor=6530\n"
+        "game spawn template=329 skin=0xB53588B5 actor=6531\n"
+    )
+    SHOPS = BASES + (
+        "game spawn template=330 skin=0xC10B41DA actor=6532\n"
+        "game spawn template=330 skin=0xC10B41DA actor=6533\n"
+    )
+
     def test_solo_rise_requires_both_shops_and_dragon_skins(self):
-        bases = (
-            "game spawn template=329 skin=0xB53588B5 actor=6530\n"
-            "game spawn template=329 skin=0xB53588B5 actor=6531\n"
-        )
+        bases, shops = self.BASES, self.SHOPS
         river = "game spawn template=330 skin=0xC10B41DA actor=6532\n"
         windows.verify_rise_spawns(bases)
         with self.assertRaisesRegex(RuntimeError, "6533"):
             windows.verify_rise_spawns(bases + river)
-        shops = bases + river + river.replace("6532", "6533")
         windows.verify_rise_spawns(shops)
         with self.assertRaisesRegex(RuntimeError, "6532"):
             windows.verify_rise_spawns(shops.replace("C10B41DA", "B53588B5"))
@@ -183,6 +188,27 @@ class DesktopDiagnosticsTests(unittest.TestCase):
                 windows.verify_rise_spawns(
                     shops + dragon.replace("4DD5B7D0", "EB39CE55")
                 )
+
+    def test_finished_rise_uses_server_ticks_for_scheduled_spawns(self):
+        wing = "game spawn template=331 skin=0x4DD5B7D0 actor=10621\n"
+        claw = "game spawn template=332 skin=0x4DD5B7D0 actor=12621\n"
+
+        def check(spawns, tick):
+            end = f"+1544.486s game stream ended phase=Ended tick={tick} reason=FinalWriteDrained"
+            windows.verify_rise_spawns(spawns + end, finished=True)
+
+        with self.assertRaisesRegex(RuntimeError, "final Rise stream tick"):
+            windows.verify_rise_spawns(self.SHOPS, finished=True)
+        check(self.BASES, 4799)
+        with self.assertRaisesRegex(RuntimeError, "6532, 6533"):
+            check(self.BASES, 4801)
+        check(self.SHOPS, 10799)
+        with self.assertRaisesRegex(RuntimeError, "dragon 331"):
+            check(self.SHOPS, 10801)
+        check(self.SHOPS + wing, 17999)
+        with self.assertRaisesRegex(RuntimeError, "dragon 332"):
+            check(self.SHOPS + wing + claw.replace("332", "333"), 28559)
+        check(self.SHOPS + wing + claw, 28559)
 
     def test_client_frame_measurements_exclude_payloads_and_unstructured_lines(self):
         prefix = "DEBUG openhalcyon::client_message: first client message "

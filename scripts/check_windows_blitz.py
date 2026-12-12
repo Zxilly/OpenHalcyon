@@ -8,9 +8,16 @@ import sys
 import time
 
 import vg_desktop as desktop
-from rise_entities import RISE_BASE_SHOPS, RISE_RIVER_SHOPS, spawn_problem
+from rise_entities import (
+    NEUTRAL_DRAGON_SPAWN_S,
+    RISE_BASE_SHOPS,
+    RISE_RIVER_OPEN_S,
+    RISE_RIVER_SHOPS,
+    spawn_problem,
+)
 
 BOT_COLUMNS = {"5v5": 363, "blitz": 512, "3v3": 660}
+GAME_TICK_HZ = 20
 QUEUES = {
     "5v5": "5v5_bots_solo",
     "blitz": "blitz_bots_solo",
@@ -60,8 +67,9 @@ def verify_messages(log, mode):
         raise RuntimeError(f"{queue} missing measurements for {', '.join(missing)}")
 
 
-def verify_rise_spawns(log):
+def verify_rise_spawns(log, *, finished=False):
     seen = set()
+    templates = set()
     for match in re.finditer(
         r"game spawn template=(\d+) skin=0x([0-9A-F]{8}) actor=(\d+)\b", log
     ):
@@ -70,11 +78,23 @@ def verify_rise_spawns(log):
         if issue := spawn_problem(actor, int(template), int(skin, 16)):
             raise RuntimeError(f"Rise actor {actor} {issue}")
         seen.add(actor)
+        templates.add(int(template))
+    # Use the simulation clock. The guest can spend minutes in loading or
+    # in the post-match screen, and a captured Blackclaw is never mandatory.
+    elapsed = 0
+    if finished:
+        end = re.search(r"game stream ended phase=Ended tick=(\d+)\b", log)
+        if not end:
+            raise RuntimeError("missing final Rise stream tick")
+        elapsed = int(end[1]) / GAME_TICK_HZ
     expected = RISE_BASE_SHOPS
-    if seen & RISE_RIVER_SHOPS:
+    if elapsed > RISE_RIVER_OPEN_S or seen & RISE_RIVER_SHOPS:
         expected = expected | RISE_RIVER_SHOPS
     if missing := expected - seen:
         raise RuntimeError(f"missing Rise shop actors {sorted(missing)}")
+    for template, spawn in NEUTRAL_DRAGON_SPAWN_S.items():
+        if elapsed > spawn and template not in templates:
+            raise RuntimeError(f"missing Rise dragon {template} after {spawn}s")
 
 
 def cli(*args):
@@ -235,14 +255,15 @@ def exercise(folder, finish, mode):
             shot,
             click,
             "scoreboard",
-            (959, 388),
+            # Two extra rows place Finish lower on the Rise scoreboard.
+            (959, 438) if mode == "5v5" else (959, 388),
             'CE RPC method="notifyExitPostMatch" success=true',
             timeout=20,
         )
         time.sleep(5)
         shot("returned")
     if mode == "5v5":
-        verify_rise_spawns(cli("logs"))
+        verify_rise_spawns(cli("logs"), finished=finish)
 
 
 def main():
