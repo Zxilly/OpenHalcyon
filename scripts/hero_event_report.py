@@ -13,6 +13,7 @@ from verify_wire_contract import (
     OP_APPLY_BUFF_COMPACT,
     OP_APPLY_BUFF_EXTENDED,
     OP_HERO_SPAWN,
+    OP_MOD_RES,
     OP_PLAY_PT_ABILITY,
     OP_PLAY_TGT_ABILITY,
     read_all_records,
@@ -153,9 +154,9 @@ class Observations:
                     self.buffs.add(value)
 
 
-def vgr_events(path):
+def vgr_events(path, *, include_partial=False):
     """Follow actor declarations across a single match's ordered VGR chunks."""
-    _, chunks = resolve_vgr_files(path)
+    _, chunks = resolve_vgr_files(path, include_partial=include_partial)
     for chunk in chunks:
         records = read_all_records([chunk])
         if (
@@ -173,6 +174,7 @@ PREVIEW_BYTES = 48
 ARAL_FRAME_BYTES = {
     SCENE_SETTINGS: 72,
     OP_HERO_SPAWN: 752,
+    OP_MOD_RES: 16,
     OP_PLAY_TGT_ABILITY: 16,
     OP_PLAY_PT_ABILITY: 24,
     OP_APPLY_BUFF_COMPACT: 24,

@@ -49,9 +49,38 @@ about 30 seconds after the start marker and total 15 gold and 1.8 XP per
 second per seat. Among 42 seats in the seven captures, two receive 0.18 XP
 approximately every tenth of a second.
 
-The host batches the native income at one-second intervals, beginning 40
-seconds after Solo starts and 30 seconds after ARAL starts. The same ledger
-increments spendable gold and records passive income while a hero awaits
-respawn. Visible hero declarations restore both the current gold and its
-cumulative earned baseline. Solo and ARAL use the full 32-bit snapshot
-restoration flag when reading these fields.
+In the four recordings with independently readable resource rows, only
+Varya (template 413) receives the small pairs. Neither Varya is the viewing
+seat. The Solo Varya is a bot. The two ARAL previews without Varya have
+only ordinary payments. Each gold delta on resource 6 has flags `00 00`.
+The next resource row is an XP delta on resource 8 for the same actor,
+with flags `01 00`.
+
+| Recording | Varya pairs | Ordinary pairs |
+| --- | ---: | ---: |
+| Solo `c65272bb` | 885 | 810 |
+| ARAL `ff8a37e1` | 4,499 | 2,245 |
+| ARAL `8033dd36` | 0 | 1,542 |
+| ARAL `b98d3255` | 0 | 1,007 |
+
+The host settles income once per second from 40 seconds in Solo and 30
+seconds in ARAL, including during respawn. For Varya it sends ten smaller
+pairs, two simulation ticks apart. Dividing the single-precision XP rate by
+ten gives the observed words `3D75C290` and `3E3851EB`. Rounding the
+decimal literals 0.06 and 0.18 directly would change the last bit.
+
+The tenth payment coincides with settlement by design. The recordings do
+not establish the exact starting phase. Before the first ordinary payment
+to one reference seat, Solo contains seven small pairs and ARAL contains
+eight. Visible hero declarations include the fractions already sent since
+the last settlement in spendable gold, cumulative gold and XP. Solo and
+ARAL use the full 32-bit snapshot restoration flag for gold.
+
+Run this check on a complete recording with payments for all seats.
+Repeat either argument for additional matches. The check compares observed
+resource rows, including their float bits and padding. It cannot detect
+a whole pair missing between two valid payments.
+
+```powershell
+python -B scripts/verify_passive_income.py --solo D:/Temp/c65272bb --aral D:/Temp/ff8a37e1.jsonl
+```
