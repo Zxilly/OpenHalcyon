@@ -109,6 +109,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | VaryaSpeed { source, .. }
         | VaryaSpearHit { source, .. }
         | VaryaDash { source, .. }
+        | SkyeBarrageCooldownReduced { source, .. }
         | Skedaddle { source, .. }
         | AmaelLunge { source, .. }
         | AmaelKick { source, .. }

@@ -1,3 +1,4 @@
+use super::conditional_casts::tick_peers;
 use super::*;
 use crate::replication::{SeatTickFrame, npc_projectile};
 use halcyon_protocol::{BuffApplication, BuffPrefix};
@@ -266,4 +267,82 @@ async fn pending_jet_follows_only_a_visible_shot_and_the_first_walk_consumes_it(
     assert_eq!(jet.extras.unwrap().words, [0x3f80_0000, 0, 0, 0]);
     let repeated = collect(&mut room, &[]);
     assert!(messages(&repeated, 0).is_empty());
+}
+
+#[tokio::test]
+async fn suri_strike_updates_both_peers_only_when_it_shortens_forward_barrage() {
+    // Live 0428 keys in the local same-roster run. The Solo reference only
+    // contains ordinary Skye attacks, so this checks against the sim clock.
+    const BARRAGE: u32 = 0x43a8_90d8;
+    const STRIKE: u32 = 0x46a8_9591;
+    for (cast_a, b_rank) in [(true, 1), (true, 5), (false, 1)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Skye.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[5].id;
+        room.world.entities.set_ability_ranks(0, [1, b_rank, 0]);
+        room.world
+            .command(source, halcyon_sim::Command::Attack(target))
+            .unwrap();
+        let [attacks, _] = tick_peers(&mut room, &mut owner, &mut ally, 25);
+        assert!(attacks.iter().any(|m| matches!(m.fields(),
+            Ok(Fields::BuffApplication(b)) if b.prefix.definition == 602
+        )));
+        room.world
+            .command(source, halcyon_sim::Command::Stop)
+            .unwrap();
+        if cast_a {
+            let aim = room.world.entities.position(5);
+            mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(aim));
+            tick_peers(&mut room, &mut owner, &mut ally, 6);
+        }
+        let before = room.world.actor_cooldowns(source).unwrap()[0];
+        assert_eq!(before > room.world.tick, cast_a);
+        mage_cast(
+            &mut room,
+            AbilitySlot::B,
+            CastTarget::Point(Position { x: 11., y: -1. }),
+        );
+        let batches = tick_peers(&mut room, &mut owner, &mut ally, 1);
+        let tick = room.world.tick;
+        let [ready, strike, _] = room.world.actor_cooldowns(source).unwrap();
+        assert!(strike > tick);
+        assert_eq!(ready < before, cast_a);
+        if cast_a && b_rank == 1 {
+            assert_eq!(before - ready, 48);
+            assert!(ready > tick);
+        } else if cast_a {
+            assert_eq!(ready, tick);
+        }
+        let remaining = |end: u64| end.saturating_sub(tick) as f32 / TICK_HZ as f32;
+        let mut expected = vec![(STRIKE, remaining(strike))];
+        if cast_a {
+            expected.push((BARRAGE, remaining(ready)));
+        }
+        for batch in batches {
+            // At rank 1 the 6 s cooldown has run for 4 ticks and lost 48
+            // more. The remaining 68 ticks are 3.4 s, f32 0x4059999a.
+            if cast_a && b_rank == 1 {
+                assert!(batch.iter().any(|m| {
+                    m.is(Opcode::ModifyCooldown)
+                        && m.body[..]
+                            == [
+                                0, 0, 5, 0xdc, 0x43, 0xa8, 0x90, 0xd8, 0x40, 0x59, 0x99, 0x9a, 1, 0,
+                            ]
+                }));
+            }
+            let updates: Vec<_> = batch
+                .iter()
+                .filter(|m| m.is(Opcode::ModifyCooldown))
+                .map(|m| ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap())
+                .filter(|c| c.owner == 1500 && matches!(c.key, BARRAGE | STRIKE))
+                .map(|c| {
+                    assert_eq!(c.mode, CooldownMode::Set.raw());
+                    (c.key, c.value)
+                })
+                .collect();
+            assert_eq!(updates, expected);
+        }
+    }
 }

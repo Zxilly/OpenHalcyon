@@ -891,6 +891,11 @@ pub enum HeroAbilityEvent {
         point: Position,
         phase: ArcRecursionPhase,
     },
+    /// Suri Strike advanced the existing Forward Barrage deadline.
+    SkyeBarrageCooldownReduced {
+        source: u32,
+        ready_tick: u64,
+    },
 }
 
 impl From<HeroAbilityEvent> for Event {

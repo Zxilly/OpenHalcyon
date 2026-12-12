@@ -3742,6 +3742,26 @@ fn collect_tick_frames_with_scope(
                     alpha::detonate(state, source, world.tick),
                 ));
             }
+            Event::HeroAbility(HeroAbilityEvent::SkyeBarrageCooldownReduced {
+                source,
+                ready_tick,
+            }) => {
+                // Match the live timer to the same deadline as the 048A
+                // checkpoint. c65272bb has no Skye B to verify the mode.
+                let remaining = ready_tick.saturating_sub(world.tick) as f32 / TICK_HZ as f32;
+                frames.cast_and_launch.push((
+                    TargetedDelivery::VisibleTo {
+                        source,
+                        target: None,
+                    },
+                    vec![packets::modify_cooldown(
+                        u32::from(wire_id(source)),
+                        fnv1a_32("Ability__Skye__A"),
+                        remaining,
+                        CooldownMode::Set,
+                    )],
+                ));
+            }
             Event::HeroAbility(HeroAbilityEvent::VoxDash {
                 source,
                 point,

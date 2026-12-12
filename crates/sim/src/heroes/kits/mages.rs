@@ -2218,7 +2218,18 @@ fn skye_b_cast(
             Some(crate::ProjectileDefinition::SkyeSuriStrike),
         );
     }
+    let previous = ctx.room.entities.cooldown(ctx.caster)[AbilitySlot::A.idx()];
     ctx.reduce_slot_cd(AbilitySlot::A, 6.0 * reset_pct);
+    let ready_tick = ctx.room.entities.cooldown(ctx.caster)[AbilitySlot::A.idx()];
+    if ready_tick < previous {
+        ctx.events.push(
+            crate::HeroAbilityEvent::SkyeBarrageCooldownReduced {
+                source: ctx.caster_id(),
+                ready_tick,
+            }
+            .into(),
+        );
+    }
     if ctx.talent_special() == TalentSpecial::SkyeSuriGrantsSpeed {
         let ms = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(1.5);
         let dur = ctx.talent_mod("BONUS_MOVESPEED_DURATION").unwrap_or(3.0);
