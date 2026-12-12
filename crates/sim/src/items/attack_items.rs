@@ -80,12 +80,13 @@ pub(crate) struct Equipped {
     alternate: bool,
     vamp: f32,
     book: bool,
+    on_hit: bool,
 }
 
 impl ItemStats {
     pub(crate) fn has_attack_passives(&self) -> bool {
         let p = &self.attack_passives;
-        p.bow || p.current || p.book
+        p.bow || p.current || p.book || p.on_hit
     }
 }
 pub(crate) fn refresh(hero: &mut Entity, shop: &Shop) {
@@ -109,6 +110,12 @@ pub(crate) fn refresh(hero: &mut Entity, shop: &Shop) {
         };
         pierce = pierce.max(candidate);
         match item.kind {
+            // The first attack can land before either participant has a
+            // runtime row. In particular a freshly bought Banner must proc
+            // against an untouched neutral, not only against equipped heroes.
+            StormguardBanner | Stormcrown | Bonesaw | Spellsword | TornadoTrigger | Aftershock => {
+                equipped.on_hit = true;
+            }
             TensionBow => equipped.bow = true,
             AlternatingCurrent => {
                 equipped.current = true;
@@ -329,6 +336,49 @@ mod tests {
         w.entities[1].stats.shield = 0.;
         w
     }
+    #[test]
+    fn rise_first_basic_on_untouched_neutral_triggers_banner_without_prior_combat() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(28, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.set_external_bot_driver(true);
+        world.purchase(1, StormguardBanner).unwrap();
+        let neutral = world.spawn_with_stats(
+            2,
+            Kind::Neutral,
+            world.stats[5],
+            world.entities.position(0),
+            false,
+        );
+        let victim = world.index(neutral).unwrap();
+        assert!(world.entities.item_runtime(0).is_none());
+        assert!(world.entities.item_runtime(victim).is_none());
+        world.tick = 15 * TICK_HZ;
+        world.command(1, Command::Attack(neutral)).unwrap();
+        for _ in 0..2 * TICK_HZ {
+            let events = world.step();
+            let mut hits = events.iter().filter_map(|e| match e {
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target,
+                    effect,
+                    amount,
+                    ..
+                }) if *target == neutral => Some((*effect, *amount)),
+                _ => None,
+            });
+            if let Some((first, _)) = hits.next() {
+                assert_eq!(first, crate::ImpactEffect::Standard);
+                assert_eq!(
+                    hits.next(),
+                    Some((crate::ImpactEffect::StormguardHit, 250.))
+                );
+                return;
+            }
+        }
+        panic!("no basic strike against the neutral");
+    }
+
     #[test]
     fn idris_basic_last_hit_transfers_only_an_unambiguous_current_lock() {
         for (extra, current, expected) in [
