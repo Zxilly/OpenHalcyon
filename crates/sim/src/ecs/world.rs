@@ -4445,6 +4445,13 @@ impl Room<'_> {
                     };
                     let double_down = e_status.double_down;
                     let mut consume_minions_foot = false;
+                    let npc_windup = self.npc_launch_delay(e, t).or_else(|| {
+                        // A stock Standard Blitz tank's swing reaches the target
+                        // half a second after its play action, with no projectile.
+                        (standard_lane_attacker == Some(EntityTemplate::TankMinion)
+                            && (target_kind == Kind::Hero || target_lane_unit.is_some()))
+                        .then_some(TICK_HZ / 2)
+                    });
                     let (damage, was_crit) = if e.type_id == crate::heroes::native::lorelai::HERO {
                         (
                             crate::items::shop::mitigated(
@@ -4516,14 +4523,10 @@ impl Room<'_> {
                             && target_kind == Kind::Hero
                             && !matches!(self.layout, Layout::Validation)
                         {
-                            let stacks = if e_clock.turret_last_hero_shot_tick > 0
-                                && self.tick.saturating_sub(e_clock.turret_last_hero_shot_tick)
-                                    <= 5 * TICK_HZ
-                            {
-                                e_clock.turret_hero_ramp_stacks.min(2)
-                            } else {
-                                0
-                            };
+                            // Compare launch times, even though damage is
+                            // calculated at the start of the windup.
+                            let launch = self.tick + npc_windup.unwrap_or_default();
+                            let stacks = e_clock.turret_stacks_at(launch);
                             1.0 + 0.625 * f32::from(stacks)
                         } else {
                             1.0
@@ -4617,13 +4620,6 @@ impl Room<'_> {
                     let item_attack = e.kind == Kind::Hero
                         && (e.item_stats.has_attack_passives() || e_rt.is_some());
                     let impact_basic = item_attack || t_rt.is_some();
-                    let npc_windup = self.npc_launch_delay(e, t).or_else(|| {
-                        // A stock Standard Blitz tank's swing reaches the target
-                        // half a second after its play action, with no projectile.
-                        (standard_lane_attacker == Some(EntityTemplate::TankMinion)
-                            && (target_kind == Kind::Hero || target_lane_unit.is_some()))
-                        .then_some(TICK_HZ / 2)
-                    });
                     // Lance is a melee spear hero whose reach is 4.5 units; every
                     // other melee hero is <= 3.8 and every ranged hero (including
                     // Crystal Path Idris) is >= 5.3.
@@ -4758,22 +4754,8 @@ impl Room<'_> {
                         clock.winding = None;
                         clock.next_attack = next_attack;
                         clock.opening_tank_phase = None;
-                        if is_tower_ramp {
-                            if target_kind == Kind::Hero {
-                                let prev = if clock.turret_last_hero_shot_tick > 0
-                                    && now_tick.saturating_sub(clock.turret_last_hero_shot_tick)
-                                        <= 5 * TICK_HZ
-                                {
-                                    clock.turret_hero_ramp_stacks.min(2)
-                                } else {
-                                    0
-                                };
-                                clock.turret_hero_ramp_stacks = (prev + 1).min(2);
-                                clock.turret_last_hero_shot_tick = now_tick;
-                            } else {
-                                clock.turret_hero_ramp_stacks = 0;
-                                clock.turret_last_hero_shot_tick = 0;
-                            }
+                        if is_tower_ramp && npc_windup.is_none() {
+                            clock.record_turret_shot(target_kind, now_tick);
                         }
                         if baron_windup.is_some() {
                             clock.baron_followup_target = Some(id);
@@ -8176,6 +8158,104 @@ mod tests {
         assert!((shots[1] / shots[0] - 1.625).abs() < 0.02, "{shots:?}");
         assert!((shots[2] / shots[0] - 2.250).abs() < 0.02, "{shots:?}");
         assert!((shots[3] / shots[0] - 2.250).abs() < 0.02, "{shots:?}");
+    }
+
+    #[test]
+    fn rise_turret_ramps_and_resets_only_after_projectile_release() {
+        // A hero dying between the attack play and its projectile must
+        // leave the next hero at 1x. An in-flight shot still counts.
+        for (first_kind, released, ramped) in [
+            (Kind::Hero, false, false),
+            (Kind::Hero, true, true),
+            (Kind::Minion, false, true),
+            (Kind::Minion, true, false),
+        ] {
+            let data = GameData::builtin();
+            let mut w = World::from_data(604, 10, data).unwrap();
+            w.use_solo_mid_lane().unwrap();
+            w.install_map_data(data).unwrap();
+            w.tick = crate::SOVEREIGNS_5V5_PREP_TICKS + 1;
+            let team = w.entities[0].team;
+            let tower = w
+                .entities
+                .iter()
+                .position(|e| {
+                    e.team != team && e.type_id == EntityTemplate::ArmoryTurret5v5.as_raw()
+                })
+                .unwrap();
+            let turret = w.entities[tower].id;
+            let mut pos = w.entities.position(tower);
+            pos.x -= 3.;
+            let victim = w.entities[0].id;
+            let first = if first_kind == Kind::Minion {
+                // A non-hero release would break an existing hero streak.
+                let now = w.tick;
+                w.entities
+                    .combat_clock_mut(tower)
+                    .record_turret_shot(Kind::Hero, now);
+                w.spawn_with_stats(team, Kind::Minion, w.stats[0], pos, false)
+            } else {
+                w.entities
+                    .iter()
+                    .find(|e| e.kind == Kind::Hero && e.team == team && e.id != victim)
+                    .unwrap()
+                    .id
+            };
+            let first_idx = w.index(first).unwrap();
+            w.entities.set_position(first_idx, pos);
+            w.order(tower, Command::Attack(first)).unwrap();
+            let mut started = false;
+            let mut fired = false;
+            let mut switched = false;
+            let mut hits = Vec::new();
+            for _ in 0..5 * TICK_HZ {
+                for event in w.step() {
+                    match event {
+                        Event::Combat(CombatEvent::Attack { source, target, .. })
+                            if source == turret && target == first =>
+                        {
+                            started = true
+                        }
+                        Event::Combat(CombatEvent::NpcProjectile { source, target, .. })
+                            if source == turret && target == first =>
+                        {
+                            fired = true
+                        }
+                        Event::Combat(CombatEvent::Damage {
+                            source,
+                            target,
+                            amount,
+                            ..
+                        }) if source == turret && target == victim => hits.push(amount),
+                        _ => {}
+                    }
+                }
+                if !switched && started && fired == released {
+                    switched = true;
+                    w.entities.set_hp(first_idx, 0.);
+                    w.entities.set_respawn(first_idx, w.tick + 10 * TICK_HZ);
+                    w.entities.set_position(0, pos);
+                    w.entities.set_max_hp(0, 10_000.);
+                    w.entities.set_hp(0, 10_000.);
+                    w.order(tower, Command::Attack(victim)).unwrap();
+                }
+                if hits.len() == 3 {
+                    break;
+                }
+            }
+            assert!(switched);
+            assert_eq!(fired, released, "{first_kind:?}");
+            assert_eq!(hits.len(), 3);
+            let base = hits[2] / 2.25;
+            assert!(
+                (hits[0] / base - if ramped { 1.625 } else { 1. }).abs() < 0.001,
+                "{hits:?}"
+            );
+            assert!(
+                (hits[1] / base - if ramped { 2.25 } else { 1.625 }).abs() < 0.001,
+                "{hits:?}"
+            );
+        }
     }
 
     #[test]

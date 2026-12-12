@@ -154,7 +154,7 @@ pub(crate) struct ActorCombatClock {
     pub(crate) baron_followup_target: Option<u32>,
     pub winding: Option<(u64, u32)>,
     pub visibility_grace: Option<u64>,
-    /// Consecutive hero shots landed by this turret (`0..=2` -> `1.00x / 1.625x / 2.250x`).
+    /// Consecutive hero shots fired by this turret (`0..=2` -> `1.00x / 1.625x / 2.250x`).
     #[serde(skip)]
     pub(crate) turret_hero_ramp_stacks: u8,
     /// Tick of the most recent hero shot fired by this turret (resets after 5s out of combat).
@@ -163,6 +163,28 @@ pub(crate) struct ActorCombatClock {
     /// Enemy hero currently holding call-for-help aggro on this turret (all non-Validation modes).
     #[serde(skip)]
     pub(crate) turret_hero_aggro: Option<u32>,
+}
+
+impl ActorCombatClock {
+    pub(crate) fn turret_stacks_at(&self, launch: u64) -> u8 {
+        if self.turret_last_hero_shot_tick > 0
+            && launch.saturating_sub(self.turret_last_hero_shot_tick) <= 5 * crate::TICK_HZ
+        {
+            self.turret_hero_ramp_stacks.min(2)
+        } else {
+            0
+        }
+    }
+
+    pub(crate) fn record_turret_shot(&mut self, target: Kind, launch: u64) {
+        if target == Kind::Hero {
+            self.turret_hero_ramp_stacks = (self.turret_stacks_at(launch) + 1).min(2);
+            self.turret_last_hero_shot_tick = launch;
+        } else {
+            self.turret_hero_ramp_stacks = 0;
+            self.turret_last_hero_shot_tick = 0;
+        }
+    }
 }
 
 /// Dense simulation-internal cast, ability cooldowns, and status effects.

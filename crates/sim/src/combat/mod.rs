@@ -3146,6 +3146,19 @@ impl SpellEffect {
             if live_target.is_none() && committed_lane_weapon.is_none() {
                 return false;
             }
+            // A target can die between 0415 and 040D. Only a released
+            // projectile can advance the tower's ramp or reset it on a minion.
+            if world.entities[a].kind == Kind::Tower
+                && !matches!(world.layout, Layout::Validation)
+                && let Some(b) = live_target
+            {
+                let target_kind = world.entities[b].kind;
+                let launch = world.tick;
+                world
+                    .entities
+                    .combat_clock_mut(a)
+                    .record_turret_shot(target_kind, launch);
+            }
             let source_template = world.entities[a].type_id;
             if source_template == EntityTemplate::TankMinion.as_raw()
                 && let Some(b) = live_target
