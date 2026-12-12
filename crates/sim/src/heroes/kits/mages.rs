@@ -2412,15 +2412,14 @@ pub(crate) fn varya_chain_charge(ctx: &mut HeroKitContext<'_, '_>, origin: Posit
     let chain_target = ctx.room.entities[target].id;
     varya_speed(ctx, Some((chain_target, cooldown)));
     let cp = ctx.eval_inputs().cp;
-    varya_chain(ctx, target, 20.0 + cp * 0.25, true);
-    ctx.deal_damage(target, 20.0 + cp * 0.35, DamageSchool::Crystal, 0.0, false);
+    varya_chain(ctx, target, 20.0 + cp * 0.25, Some(20.0 + cp * 0.35));
 }
 
 pub(crate) fn varya_chain(
     ctx: &mut HeroKitContext<'_, '_>,
     primary: usize,
     damage: f32,
-    basic_attack: bool,
+    primary_damage: Option<f32>,
 ) {
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[2];
     let bonus = if rank == 0 {
@@ -2444,14 +2443,31 @@ pub(crate) fn varya_chain(
     });
     // The primary beam also plays on an isolated hero. Stormforged Spear
     // shares the bounce damage calculation but has its own impact effect.
-    if basic_attack {
+    if let Some(amount) = primary_damage {
         ctx.add_mark(primary, marks::VARYA_CHAIN_PRIMARY, 1, 1, VARYA_BEAM_PULSE);
+        ctx.deal_damage_with_effect(
+            primary,
+            amount,
+            DamageSchool::Crystal,
+            0.0,
+            false,
+            crate::ImpactEffect::VaryaChainPrimary,
+        );
     }
     for target in targets.into_iter().take(3 + bonus) {
-        if basic_attack {
+        if primary_damage.is_some() {
             ctx.add_mark(target, marks::VARYA_CHAIN_SECONDARY, 1, 1, VARYA_BEAM_PULSE);
+            ctx.deal_damage_with_effect(
+                target,
+                damage,
+                DamageSchool::Crystal,
+                0.0,
+                false,
+                crate::ImpactEffect::VaryaChainSecondary,
+            );
+        } else {
+            ctx.deal_damage(target, damage, DamageSchool::Crystal, 0.0, false);
         }
-        ctx.deal_damage(target, damage, DamageSchool::Crystal, 0.0, false);
     }
 }
 

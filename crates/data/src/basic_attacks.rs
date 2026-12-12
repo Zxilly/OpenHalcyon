@@ -329,15 +329,15 @@ pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
     ),
     ranged(EntityTemplate::Skye, 13, 14, 15, "LeftGun", "RightGun", 108),
     melee(EntityTemplate::Tony, 10, 11, 12),
-    ranged(
-        EntityTemplate::Varya,
-        13,
-        14,
-        15,
-        "SpearThrow",
-        "SpearThrow",
-        151,
-    ),
+    // c65272bb: 34 releases by slot 18 (16 default, 18 alternate).
+    // The beam uses buffs 961/962 and no FireTracked. SpearThrow is A's muzzle.
+    HeroBasicAttackProfile {
+        template: EntityTemplate::Varya,
+        default_selector: 13,
+        alt_selector: 14,
+        crit_selector: 15,
+        projectile: None,
+    },
     ranged(
         EntityTemplate::Viola,
         11,
@@ -505,9 +505,10 @@ mod tests {
                 && unit.range >= 4.0
             {
                 let ba = hero_basic_attack_profile(slots.template).unwrap();
-                assert!(
+                assert_eq!(
                     ba.projectile.is_some(),
-                    "ranged hero {} (range {}) must have 0x040D projectile profile",
+                    slots.template != EntityTemplate::Varya,
+                    "unexpected tracked projectile profile for {} (range {})",
                     slots.hero_id,
                     unit.range
                 );

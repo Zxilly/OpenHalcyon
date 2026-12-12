@@ -952,7 +952,7 @@ impl KitEffect {
                                     &mut ctx,
                                     j,
                                     chain_damage * dmg_mult,
-                                    false,
+                                    None,
                                 );
                             }
                             ProjectileImpact::MaleneTendril { fear } if fear > 0.0 && is_hero => {

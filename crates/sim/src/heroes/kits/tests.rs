@@ -5537,7 +5537,30 @@ mod mage_mechanics {
             indices[0],
             SimBuffKind::VaryaChainBeamPrimary
         ));
-        step_ticks(&mut world, 6);
+        use crate::ImpactEffect::{VaryaChainPrimary, VaryaChainSecondary};
+        let hits = |events: &[Event]| {
+            events
+                .iter()
+                .filter_map(|e| match *e {
+                    Event::Combat(CombatEvent::Damage {
+                        target,
+                        effect: hit @ (VaryaChainPrimary | VaryaChainSecondary),
+                        ..
+                    }) => Some((target, hit)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(hits(&step_ticks(&mut world, 5)).is_empty());
+        assert_eq!(
+            hits(&world.step()),
+            [
+                (ids[0], VaryaChainPrimary),
+                (ids[1], VaryaChainSecondary),
+                (ids[2], VaryaChainSecondary),
+                (ids[3], VaryaChainSecondary),
+            ]
+        );
         assert!(has_buff(
             &world,
             indices[0],

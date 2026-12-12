@@ -803,6 +803,9 @@ fn combat_event_with_source(
             const ACHILLES_SHOT_PRESENTATION: u16 = 8;
             const CRYSTAL_ABILITY_PRESENTATION: u16 = 10;
             const BARON_ROCKET_SPLASH_PRESENTATION: u16 = 65;
+            // c65272bb: 27 primary and 31 secondary crystal impacts.
+            const VARYA_CHAIN_PRIMARY_PRESENTATION: u16 = 1;
+            const VARYA_CHAIN_SECONDARY_PRESENTATION: u16 = 0;
             let blitz_splash = effect == halcyon_sim::ImpactEffect::BaronRocketSplash
                 && world.uses_standard_blitz_basic_attack_phases();
             let crystal_ability = presentation.is_some_and(|damage| {
@@ -815,6 +818,10 @@ fn combat_event_with_source(
                 KNOCKBACK_PRESENTATION
             } else if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
                 ACHILLES_SHOT_PRESENTATION
+            } else if effect == halcyon_sim::ImpactEffect::VaryaChainPrimary {
+                VARYA_CHAIN_PRIMARY_PRESENTATION
+            } else if effect == halcyon_sim::ImpactEffect::VaryaChainSecondary {
+                VARYA_CHAIN_SECONDARY_PRESENTATION
             } else if crystal_ability {
                 CRYSTAL_ABILITY_PRESENTATION
             } else {
@@ -1459,6 +1466,46 @@ mod combat_tests {
         assert_eq!(body.impact_type(), HealthImpactType::Weapon);
         assert_eq!(body.flag, 1);
         assert_eq!(body.operand, -21.5);
+    }
+
+    #[test]
+    fn varya_chain_distinguishes_primary_and_secondary_from_basic_and_spell_impacts() {
+        use halcyon_sim::{DamageOrigin, ImpactEffect};
+        let mut world = World::new(3, 6);
+        world.entities[0].type_id = halcyon_data::EntityTemplate::Varya.as_raw();
+        // c65272bb 51.667s: 963 and two 964s each accompany a 78 crystal hit.
+        for (origin, effect, word) in [
+            (DamageOrigin::BasicAttack, ImpactEffect::Standard, 5),
+            (DamageOrigin::Ability, ImpactEffect::VaryaChainPrimary, 1),
+            (DamageOrigin::Ability, ImpactEffect::VaryaChainSecondary, 0),
+            (DamageOrigin::Ability, ImpactEffect::Standard, 10),
+        ] {
+            let event = Event::Combat(CombatEvent::Damage {
+                source: 1,
+                target: 2,
+                amount: 78.,
+                hp: 200.,
+                projectile: None,
+                effect,
+                presentation: Some(DamagePresentation {
+                    origin,
+                    school: DamageSchool::Crystal,
+                    basic_projectile_release_tick: None,
+                    source_kind: Some(Kind::Hero),
+                    critical: false,
+                    unclamped_hp_damage: 78.,
+                    absorbed: 0.,
+                    shield_before: ActorShieldState::default(),
+                    shield_after: ActorShieldState::default(),
+                }),
+            });
+            let message = combat_event(&world, &event, |_| true).unwrap();
+            let impact = halcyon_protocol::ImpactBody::read_body(&message.body).unwrap();
+            assert_eq!(
+                (impact.operand, impact.word, impact.byte, impact.flag),
+                (-78., word, 1, 0)
+            );
+        }
     }
 
     #[test]

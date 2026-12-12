@@ -582,6 +582,39 @@ mod tests {
     }
 
     #[test]
+    fn varya_beam_releases_play_both_basic_selectors_without_a_tracked_spear() {
+        use halcyon_protocol::PlayTargetAbilityBody;
+
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Varya", data).unwrap();
+        let attack = Event::Combat(CombatEvent::Attack {
+            source: world.entities[0].id,
+            target: world.entities[1].id,
+            projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
+        });
+        let mut next = 30_000;
+        for (alt, expected) in [(false, 13), (true, 14)] {
+            let release =
+                crate::replication::npc_attack::release(&world, &attack, alt, &[], |_| true)
+                    .unwrap();
+            let body = PlayTargetAbilityBody::read_body(&release.body).unwrap();
+            assert_eq!(body.selector, expected);
+            assert!(Shot::from_hero_attack(&world, &attack, alt, &[], &mut next).is_none());
+        }
+        assert_eq!(next, 30_000);
+        assert_eq!(
+            halcyon_data::hero_slot_projectile_def_idx(
+                EntityTemplate::Varya.as_raw(),
+                halcyon_data::AbilitySlot::A
+            ),
+            Some(132)
+        );
+    }
+
+    #[test]
     fn standard_blitz_ringo_publishes_only_the_deferred_basic_muzzle() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();
