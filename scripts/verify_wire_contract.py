@@ -174,45 +174,20 @@ NON_HERO_HIGH_BUFF_DEFS = {1062}
 OFFICIAL_STACK_REFRESH_BUFF_DEFS = {373, 445, 474, 557, 641, 689, 690, 1240}
 OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS = {25, 268, 676}
 
-HERO_TEMPLATE_NAMES = {
-    242: "Catherine",
-    243: "Ringo",
-    244: "Joule",
-    245: "Koshka",
-    246: "Petal",
-    249: "Glaive",
-    250: "SAW",
-    251: "Krul",
-    253: "Joule",
-    254: "Krul",
-    255: "Hero010",
-    256: "Sayoc",
-    257: "Ardan",
-    258: "Celeste",
-    259: "Vox",
-    260: "Rona",
-    261: "Baron",
-    266: "Reim",
-    267: "Kestrel",
-    268: "Alpha",
-    269: "Lyra",
-    270: "Samuel",
-    273: "Idris",
-    274: "Ozo",
-    275: "Lance",
-    279: "Phinn",
-    280: "Blackfeather",
-    281: "Malene",
-    395: "Gwen",
-    396: "Grumpjaw",
-    406: "Grace",
-    413: "Varya",
-    432: "Silvernail",
-    440: "Inara",
-    446: "Sanfeng",
-    925: "Amael",
-    927: "Shin",
-}
+
+def hero_template_names() -> dict[int, str]:
+    """Keep standalone replay checks usable without a data checkout."""
+    catalog = Path(__file__).resolve().parents[1] / "crates/data/assets/extra/heroes_and_skins.json"
+    if not catalog.is_file():
+        return {}
+    return {
+        hero["entity_type_id"]: hero["name_en"]
+        for hero in json.loads(catalog.read_text(encoding="utf-8"))["heroes"]
+        if hero["entity_type_id"] is not None
+    }
+
+
+HERO_TEMPLATE_NAMES = hero_template_names()
 
 
 def resolve_vgr_files(target: Path, include_partial: bool = False) -> Tuple[str, List[Path]]:

@@ -49,7 +49,15 @@ Generate the client and simulator inventory alongside the campaign. Choose a new
 $env:HALCYON_QA_HERO_INVENTORY = 'D:/Temp/hero-inventory.json'
 cargo +1.100.0 test --locked -p halcyon-sim --lib hero_special_event_inventory
 Remove-Item Env:HALCYON_QA_HERO_INVENTORY
+python -B scripts/hero_event_report.py $env:HALCYON_QA_HERO_CAMPAIGN_DIR D:/Temp/hero-inventory.json --output D:/Temp/hero-events.md
 ```
+
+The report verifies each archive and checks that the template and hero key
+agree before combining repeated seats. It lists direct target and point
+records per selector, named callbacks, ability overrides and buff definitions.
+A cast under a replacement may have zero records at its original index.
+For example, a weapon-path Idris can execute A under selector 2 with a
+recorded replacement from 0 to 2. The report keeps those observations separate.
 
 Join each inventory `profile.template` to `matches[].outcome.heroes[].template` in
 `campaign.json`. The inventory includes four non-playable templates. The client definition

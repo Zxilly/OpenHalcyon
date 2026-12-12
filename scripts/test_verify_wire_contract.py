@@ -3,7 +3,7 @@ import struct
 from tempfile import TemporaryDirectory
 import unittest
 
-from verify_wire_contract import verify_replay
+from verify_wire_contract import HERO_TEMPLATE_NAMES, verify_replay
 
 
 def hero(template, actor, team, slot):
@@ -50,6 +50,23 @@ def ranged_bonus_replay(flight_ms=None, detonation_id=2315):
 
 
 class RangedBonusTests(unittest.TestCase):
+    def test_hero_labels_match_the_native_templates(self):
+        for template, name in [
+            (244, "Adagio"),
+            (255, "Skaarf"),
+            (258, "Vox"),
+            (259, "Fortress"),
+            (265, "Skye"),
+            (276, "Samuel"),
+            (285, "Celeste"),
+            (397, "Tony"),
+            (446, "San Feng"),
+            (926, "Karas"),
+        ]:
+            with self.subTest(template=template):
+                self.assertEqual(HERO_TEMPLATE_NAMES[template], name)
+        self.assertNotIn(251, HERO_TEMPLATE_NAMES)
+
     def check_bonus(self, replay, expected_count):
         with TemporaryDirectory() as temp:
             path = Path(temp) / "sample.vgr"
