@@ -1,0 +1,268 @@
+//! Varya's Arc Recursion in ARAL 01 (ff8a37e1). The control buff and
+//! the two button states close by their original instance IDs.
+use super::{
+    AbilityWireState, EntityTemplate, Message, TICK_HZ, World, packets, seconds_to_ticks, varya,
+    wire_id,
+};
+use halcyon_protocol::{BuffApplication, BuffDefinition as Def, BuffExtras, BuffPrefix};
+use halcyon_sim::{AbilitySlot, ArcRecursionPhase};
+use std::collections::BTreeMap;
+
+const CONTROL: u16 = 0x4200;
+const REDASH: u16 = 0x3f33;
+const CHARGING: u16 = 0x3c66;
+const UNTIL_CANCELLED: u16 = 0xbc00;
+
+pub(super) struct Window {
+    wire: u32,
+    started: u64,
+    expires: u64,
+    control: u32,
+    icon: u32,
+    charging: Option<u32>,
+    pressable: Option<u32>,
+}
+
+impl Window {
+    fn apply(
+        &self,
+        instance: u32,
+        definition: Def,
+        duration_bits: u16,
+        remaining: Option<u64>,
+    ) -> Message {
+        let mut prefix = BuffPrefix {
+            target: self.wire,
+            source: self.wire,
+            duration_bits,
+            instance,
+            definition: definition.as_raw(),
+        };
+        if let Some(ticks) = remaining {
+            prefix.set_duration(ticks as f32 / TICK_HZ as f32);
+        }
+        // The two extended applications carry the same scene time in seconds
+        // (between the surrounding 0451 clocks), including on restoration.
+        let timed = definition == Def::VaryaBChargingFx
+            || definition == Def::VaryaBControl && instance == self.control;
+        BuffApplication {
+            prefix,
+            extras: timed.then_some(BuffExtras {
+                stacks: 1,
+                words: [(self.started as f32 / TICK_HZ as f32).to_bits(), 0, 0, 0],
+            }),
+            suffix: &[],
+        }
+        .to_message()
+        .expect("Varya Arc Recursion buff")
+    }
+
+    fn charge_end(&self) -> u64 {
+        self.started + seconds_to_ticks(1.1)
+    }
+
+    fn icon(&self) -> Message {
+        self.apply(
+            self.icon,
+            Def::VaryaBComboASwapInIcon,
+            UNTIL_CANCELLED,
+            None,
+        )
+    }
+
+    fn pressable(&self, id: u32) -> Message {
+        self.apply(id, Def::VaryaBComboAPressable, UNTIL_CANCELLED, None)
+    }
+
+    pub(super) fn snapshot(&self, tick: u64, batch: &mut Vec<Message>) {
+        if tick >= self.expires {
+            return;
+        }
+        batch.push(self.apply(
+            self.control,
+            Def::VaryaBControl,
+            CONTROL,
+            Some(self.expires - tick),
+        ));
+        batch.push(self.icon());
+        if let Some(charging) = self.charging
+            && tick < self.charge_end()
+        {
+            batch.push(self.apply(
+                charging,
+                Def::VaryaBChargingFx,
+                CHARGING,
+                Some(self.charge_end() - tick),
+            ));
+        }
+        if let Some(pressable) = self.pressable {
+            batch.push(self.pressable(pressable));
+        }
+    }
+
+    fn stop_charging(&mut self, tick: u64, batch: &mut Vec<Message>) {
+        if let Some(id) = self.charging.take()
+            && tick < self.charge_end()
+        {
+            batch.extend(packets::end_buff(self.wire, id, false));
+        }
+    }
+
+    pub(super) fn close_control(&mut self, tick: u64, batch: &mut Vec<Message>) {
+        self.stop_charging(tick, batch);
+        batch.extend(packets::end_buff(self.wire, self.control, false));
+    }
+
+    pub(super) fn close_buttons(&self, batch: &mut Vec<Message>) {
+        batch.extend(packets::end_buff(self.wire, self.icon, false));
+        if let Some(id) = self.pressable {
+            batch.extend(packets::end_buff(self.wire, id, false));
+        }
+    }
+}
+
+pub(super) fn start(
+    world: &World,
+    state: &mut AbilityWireState,
+    source: u32,
+) -> Option<Vec<Message>> {
+    let idx = world.entities.gameplay_index(source)?;
+    if world.entities[idx].type_id != EntityTemplate::Varya.as_raw()
+        || state.arc_recursions.contains_key(&source)
+    {
+        return None;
+    }
+    let (1, remaining) = world.actor_ability_recast_stage(source, AbilitySlot::B)? else {
+        return None;
+    };
+    let control = state.alloc_buff();
+    let charging = state.alloc_buff();
+    let window = Window {
+        wire: u32::from(wire_id(source)),
+        started: world.tick,
+        expires: world.tick + seconds_to_ticks(remaining),
+        control,
+        icon: state.alloc_buff(),
+        charging: Some(charging),
+        pressable: None,
+    };
+    let batch = vec![
+        window.apply(control, Def::VaryaBControl, CONTROL, None),
+        window.icon(),
+        window.apply(charging, Def::VaryaBChargingFx, CHARGING, None),
+    ];
+    state.arc_recursions.insert(source, window);
+    Some(batch)
+}
+
+pub(super) fn dash(
+    world: &World,
+    state: &mut AbilityWireState,
+    source: u32,
+    phase: ArcRecursionPhase,
+    batch: &mut Vec<Message>,
+) {
+    if phase == ArcRecursionPhase::Early || !state.arc_recursions.contains_key(&source) {
+        return;
+    }
+    let quick = varya::quick_spear(state, source, world.tick);
+    let refresh = state.alloc_buff();
+    let window = state
+        .arc_recursions
+        .get_mut(&source)
+        .expect("active Arc Recursion");
+    window.stop_charging(world.tick, batch);
+    if let Some((2, remaining)) = world.actor_ability_recast_stage(source, AbilitySlot::B) {
+        window.expires = world.tick + seconds_to_ticks(remaining);
+    }
+    batch.push(quick);
+    batch.push(window.apply(refresh, Def::VaryaBControl, REDASH, None));
+}
+
+pub(super) fn interrupt(
+    state: &mut AbilityWireState,
+    source: u32,
+    tick: u64,
+    batch: &mut Vec<Message>,
+) {
+    if let Some(mut window) = state.arc_recursions.remove(&source) {
+        window.close_control(tick, batch);
+        window.close_buttons(batch);
+    }
+}
+
+pub(super) fn tick(
+    world: &World,
+    state: &mut AbilityWireState,
+    cleanup: &mut BTreeMap<u32, Vec<Message>>,
+) {
+    if state.arc_recursions.is_empty() {
+        return;
+    }
+    let mut windows = std::mem::take(&mut state.arc_recursions);
+    windows.retain(|&source, window| {
+        if world.tick >= window.expires
+            || world
+                .actor_ability_recast_stage(source, AbilitySlot::B)
+                .is_none()
+        {
+            let batch = cleanup.entry(source).or_default();
+            window.close_control(world.tick, batch);
+            window.close_buttons(batch);
+            return false;
+        }
+        // ARAL 01: all seven 971s arrived one 10 Hz resource update after 970.
+        if window.pressable.is_none()
+            && world.tick >= window.started + seconds_to_ticks(0.1)
+            && world.varya_quick_spear_ready(source)
+            && world.entities.gameplay_index(source).is_some_and(|idx| {
+                world.entities.hp(idx) > 0.
+                    && world.entities.ability_ranks(idx)[super::sim_slot_idx(AbilitySlot::A)] > 0
+            })
+        {
+            let instance = state.alloc_buff();
+            window.pressable = Some(instance);
+            cleanup
+                .entry(source)
+                .or_default()
+                .push(window.pressable(instance));
+        }
+        true
+    });
+    state.arc_recursions = windows;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn varya_charge_words_and_compact_refresh_match_aral_01() {
+        // Unpadded ff8a37e1 bodies at i=36036 and 36340. Normalize the
+        // scene time to the nearest simulation tick.
+        let w = Window {
+            wire: 1504,
+            started: 3467,
+            expires: 3527,
+            control: 8585,
+            charging: Some(8586),
+            icon: 8587,
+            pressable: None,
+        };
+        const CLOCK_WORD: std::ops::Range<usize> = 18..22;
+        let mut body: [u8; 34] = [
+            0, 0, 5, 224, 0, 0, 5, 224, 0x42, 0, 0, 0, 0x21, 0x89, 0x03, 0xc9, 0, 1, 0x43, 0x2d,
+            0x57, 0x76, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        body[CLOCK_WORD].copy_from_slice(&173.35f32.to_be_bytes());
+        let control = w.apply(w.control, Def::VaryaBControl, CONTROL, None);
+        assert_eq!(&control.body[..], &body);
+        let refresh = w.apply(8647, Def::VaryaBControl, REDASH, None);
+        assert_eq!(
+            &refresh.body[..],
+            &[
+                0, 0, 5, 224, 0, 0, 5, 224, 0x3f, 0x33, 0, 0, 0x21, 0xc7, 0x03, 0xc9
+            ]
+        );
+    }
+}

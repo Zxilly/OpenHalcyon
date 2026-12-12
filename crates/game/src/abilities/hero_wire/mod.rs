@@ -29,6 +29,7 @@ use crate::transport::{Delivery, TeamBatch};
 use crate::{Room, Seat};
 
 pub(crate) mod alpha;
+mod arc_recursion;
 mod idris;
 pub(crate) mod inara;
 pub(crate) mod packets;
@@ -764,6 +765,7 @@ pub(crate) struct AbilityWireState {
     zones: Vec<ActiveZone>,
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
     varya_pulses: Vec<varya::Pulse>,
+    arc_recursions: BTreeMap<u32, arc_recursion::Window>,
     rise_reveals: Vec<reveal::Active>,
     aa_overrides: BTreeMap<(u32, u32), EmpoweredAaOverride>,
     gwen_boomstick: BTreeMap<u32, u32>,
@@ -804,6 +806,7 @@ impl Default for AbilityWireState {
             zones: Vec::new(),
             sim_buffs: BTreeMap::new(),
             varya_pulses: Vec::new(),
+            arc_recursions: BTreeMap::new(),
             rise_reveals: Vec::new(),
             aa_overrides: BTreeMap::new(),
             gwen_boomstick: BTreeMap::new(),
@@ -916,6 +919,11 @@ impl AbilityWireState {
             }
         }
 
+        for (&source, window) in &self.arc_recursions {
+            if actor_visible(source) {
+                window.snapshot(tick, &mut out);
+            }
+        }
         for pulse in &self.varya_pulses {
             if pulse.visible(actor_visible)
                 && let Some(message) = pulse.reconnect(tick)
@@ -3215,6 +3223,9 @@ fn collect_cancel_cleanup(
     }
     let mut batch = Vec::new();
     let caster_wire = u32::from(wire_id(caster_id));
+    if slot.is_none_or(|slot| slot == AbilitySlot::B) {
+        arc_recursion::interrupt(state, caster_id, world.tick, &mut batch);
+    }
     let whirlwind_tail = world.rona_whirlwind_buffs(caster_id);
     if state.rona_whirlwinds.contains_key(&caster_id) {
         sync_rona_whirlwind(state, &mut batch, caster_id, whirlwind_tail);
@@ -3359,6 +3370,7 @@ fn collect_housekeeping(
 
     // 4. Rona whirlwind channel/fortification sync.
     collect_rona_whirlwinds(world, state, &mut per_source_cleanup);
+    arc_recursion::tick(world, state, &mut per_source_cleanup);
 
     // 5. Recast window expirations.
     let mut keep_recasts = Vec::with_capacity(state.recasts.len());
@@ -3772,12 +3784,14 @@ fn collect_tick_frames_with_scope(
                 point,
                 phase,
             }) => {
+                let mut batch = varya_dash_messages(source, point, phase);
+                arc_recursion::dash(world, state, source, phase, &mut batch);
                 frames.cast_and_launch.push((
                     TargetedDelivery::VisibleTo {
                         source,
                         target: None,
                     },
-                    varya_dash_messages(source, point, phase),
+                    batch,
                 ));
             }
             Event::Combat(CombatEvent::CastStarted {
@@ -3845,9 +3859,12 @@ fn collect_tick_frames_with_scope(
                         if actor.type_id == EntityTemplate::Varya.as_raw()
                             && slot == AbilitySlot::A
                             && batch.len() == 2
-                            && !world.varya_quick_spear_ready(source)
                         {
-                            batch.push(varya::spear_watch(state, source, world.tick));
+                            if world.varya_quick_spear_ready(source) {
+                                batch.extend(varya::consume_quick_spear(state, source));
+                            } else {
+                                batch.push(varya::spear_watch(state, source, world.tick));
+                            }
                         }
                         frames.cast_and_launch.push((
                             TargetedDelivery::VisibleTo {
@@ -4586,6 +4603,18 @@ fn collect_tick_frames_with_scope(
             }) => {
                 let caster_wire = u32::from(wire_id(source));
                 if stage > 0 {
+                    if slot == AbilitySlot::B
+                        && stage == 1
+                        && let Some(batch) = arc_recursion::start(world, state, source)
+                    {
+                        frames.cast_and_launch.push((
+                            TargetedDelivery::VisibleTo {
+                                source,
+                                target: None,
+                            },
+                            batch,
+                        ));
+                    }
                     let expires_tick = world.tick + seconds_to_ticks(remaining_seconds);
                     if let Some(existing) = state
                         .recasts
@@ -4672,6 +4701,14 @@ fn collect_tick_frames_with_scope(
                     let rec = state.recasts.remove(pos);
                     let mut batch = Vec::new();
                     batch.extend(rec.clear_message());
+                    let mut window = if slot == AbilitySlot::B {
+                        state.arc_recursions.remove(&source)
+                    } else {
+                        None
+                    };
+                    if let Some(window) = &mut window {
+                        window.close_control(world.tick, &mut batch);
+                    }
                     if rec.cd_on_recast {
                         batch.push(packets::modify_cooldown(
                             caster_wire,
@@ -4685,6 +4722,9 @@ fn collect_tick_frames_with_scope(
                             ),
                             CooldownMode::Set,
                         ));
+                    }
+                    if let Some(window) = window {
+                        window.close_buttons(&mut batch);
                     }
                     // ARAL 01 ff8a37e1: all seven redashes close Arc Recursion
                     // with B's 0428 then 043C for the spear queue, never a play.
@@ -4787,6 +4827,8 @@ fn collect_tick_frames_with_scope(
             Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
                 let mut batch = Vec::new();
                 state.idris_shroudsteps.remove(&id);
+                arc_recursion::interrupt(state, id, world.tick, &mut batch);
+                batch.extend(varya::consume_quick_spear(state, id));
                 let mut keep_buffs = Vec::with_capacity(state.legacy_buffs.len());
                 for b in state.legacy_buffs.drain(..) {
                     if b.target_id == id {

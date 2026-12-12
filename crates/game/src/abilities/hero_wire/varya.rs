@@ -19,6 +19,7 @@ enum Effect {
     Secondary { previous: u32 },
     Watch,
     Impact,
+    QuickSpear,
     Speed { cooldown: Option<f32> },
 }
 
@@ -48,6 +49,7 @@ impl Pulse {
             Effect::Secondary { .. } => (Def::VaryaChainBeamSecondary, 0x3666),
             Effect::Watch => (Def::VaryaSpearWatchForStun, 0x3c66),
             Effect::Impact => (Def::VaryaSpearImpact, 0x34cc),
+            Effect::QuickSpear => (Def::VaryaQuickSpearAvailable, 0x4100),
             Effect::Speed { .. } => (Def::SpeedDecayingUsingBuffVar, 0x4066),
         };
         let prefix = BuffPrefix {
@@ -66,9 +68,10 @@ impl Pulse {
         };
         // Live refreshes use fresh instances. Checkpoints at 60.015s
         // and 90.037s still name the first uninterrupted speed instance.
-        if matches!(effect, Effect::Speed { .. })
+        // ARAL 01 cancels the original 968 even after a second dash refreshed it.
+        if matches!(effect, Effect::Speed { .. } | Effect::QuickSpear)
             && let Some(active) = state.varya_pulses.iter_mut().find(|p| {
-                p.source == source && p.expires > tick && matches!(p.effect, Effect::Speed { .. })
+                p.source == source && p.expires > tick && p.prefix.definition == prefix.definition
             })
         {
             active.expires = pulse.expires;
@@ -93,7 +96,9 @@ impl Pulse {
             Effect::Primary => Def::VaryaChainBeamPrimary,
             Effect::Secondary { .. } => Def::VaryaChainBeamSecondary,
             Effect::Impact => Def::VaryaSpearImpact,
-            Effect::Watch | Effect::Beam | Effect::Speed { .. } => return None,
+            Effect::Watch | Effect::Beam | Effect::QuickSpear | Effect::Speed { .. } => {
+                return None;
+            }
         };
         Some((self.source, self.target, marker))
     }
@@ -145,6 +150,19 @@ impl Pulse {
 
 pub(super) fn spear_watch(state: &mut AbilityWireState, source: u32, tick: u64) -> Message {
     Pulse::start(state, tick, source, source, Effect::Watch).live()
+}
+
+pub(super) fn quick_spear(state: &mut AbilityWireState, source: u32, tick: u64) -> Message {
+    Pulse::start(state, tick, source, source, Effect::QuickSpear).live()
+}
+
+pub(super) fn consume_quick_spear(state: &mut AbilityWireState, source: u32) -> Option<Message> {
+    let pos = state
+        .varya_pulses
+        .iter()
+        .position(|pulse| pulse.source == source && matches!(pulse.effect, Effect::QuickSpear))?;
+    let buff = state.varya_pulses.remove(pos).prefix;
+    super::packets::end_buff(buff.target, buff.instance, false)
 }
 
 pub(super) fn collect(
