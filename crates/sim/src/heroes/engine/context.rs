@@ -3104,8 +3104,9 @@ impl Room<'_> {
                 * super::MISTRAL_SPEED_PER_STACK;
             let mut active_buff_ms_flat = 0.0_f32;
             let mut active_buff_ms_pct = 0.0_f32;
-            let mut active_buff_max = [0.0_f32; 16];
-            let mut active_buff_set = [false; 16];
+            const STAT_SLOTS: usize = BuffStatKind::AttackRecoverySpeed as usize + 1;
+            let mut active_buff_max = [0.0_f32; STAT_SLOTS];
+            let mut active_buff_set = [false; STAT_SLOTS];
             for buff in &k.buffs {
                 if buff.owner_mark == Some(marks::VARYA_DECAYING_SPEED) {
                     continue; // accounted for by active_action_speed

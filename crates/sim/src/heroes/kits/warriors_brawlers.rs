@@ -3440,6 +3440,14 @@ fn tony_a_cast(
     ctx.consume_mark(ctx.caster, marks::TONY_A_THIRD);
     ctx.add_mark(ctx.caster, marks::TONY_A_FIRST, 1, 1, dur);
     ctx.add_mark(ctx.caster, marks::TONY_A_BOOST, 1, 1, dur);
+    // c65272bb, 50.042s and 120.038s. Elapsed play time plus shared
+    // recovery gives 0.832 and 0.814 s at 1 and 1.033 AS respectively.
+    // Both fit 1 / (AS + 0.2) without a 03F3 or 041C attack speed bonus.
+    let speed = if ctx.room.is_5v5_enabled() && matches!(rank, 1 | 2) {
+        (BuffStatKind::AttackRecoverySpeed, 0.2)
+    } else {
+        (BuffStatKind::AttackSpeed, aspd)
+    };
     ctx.bind_mark_stats(
         marks::TONY_A_BOOST,
         &[
@@ -3447,7 +3455,7 @@ fn tony_a_cast(
                 BuffStatKind::AttackRange,
                 halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS,
             ),
-            (BuffStatKind::AttackSpeed, aspd),
+            speed,
             (BuffStatKind::MoveSpeedFlat, ms),
         ],
     );

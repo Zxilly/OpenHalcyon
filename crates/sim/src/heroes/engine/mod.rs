@@ -320,6 +320,8 @@ pub(crate) enum BuffStatKind {
     CooldownReduction,
     CritChance,
     DamageAmp,
+    /// Shortens the basic attack period without raising the hero's attack speed stat.
+    AttackRecoverySpeed,
 }
 
 /// Reusable composable effect primitives powering all 61 heroes' kits (shared with Batch B).
@@ -2355,6 +2357,7 @@ pub(crate) struct KitStatBonus {
     pub flat_decay: Option<crate::FlatSpeedDecay>,
     pub move_speed_pct: f32,
     pub attack_speed: f32,
+    pub attack_recovery_speed: f32,
     pub armor_flat: f32,
     pub armor_pct: f32,
     pub shield_flat: f32,
@@ -3412,6 +3415,7 @@ pub(super) fn apply_stat_to_bonus(b: &mut KitStatBonus, stat: BuffStatKind, val:
         BuffStatKind::MoveSpeedFlat => b.move_speed_flat += val,
         BuffStatKind::MoveSpeedPct => b.move_speed_pct += val,
         BuffStatKind::AttackSpeed => b.attack_speed += val,
+        BuffStatKind::AttackRecoverySpeed => b.attack_recovery_speed += val,
         BuffStatKind::Armor => b.armor_flat += val,
         BuffStatKind::Shield => b.shield_flat += val,
         BuffStatKind::WeaponPowerFlat => b.weapon_flat += val,

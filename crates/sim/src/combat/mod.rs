@@ -3349,6 +3349,44 @@ mod tests {
     }
 
     #[test]
+    fn rise_tony_jawbreaker_changes_recovery_without_publishing_attack_speed() {
+        for (rank, level) in [(1, 1), (2, 2)] {
+            let mut w = rise_attack_duel("Tony");
+            w.entities.set_level(0, level);
+            w.entities.set_ability_ranks(0, [rank, 0, 0]);
+            let base = w.hero_stat_layers(0);
+            w.kit_execute_release(0, AbilitySlot::A, rank, CastTarget::SelfCast, &mut vec![])
+                .unwrap();
+            let mut plays = Vec::new();
+            for _ in 0..60 {
+                for event in w.step() {
+                    if let Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target: 2,
+                        ..
+                    }) = event
+                    {
+                        let stats = w.hero_stat_layers(0);
+                        assert_eq!(stats.attack_speed, base.attack_speed);
+                        assert_eq!(stats.attack_speed_bonus, base.attack_speed_bonus);
+                        plays.push((w.tick, w.basic_attack_recovery_ticks(1).unwrap()));
+                    }
+                }
+            }
+            let first = 60 * TICK_HZ + 1;
+            assert_eq!(
+                plays,
+                [
+                    (first, 17),
+                    (first + 17, 17),
+                    (first + 34, 17),
+                    (first + 51, 20)
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn rise_baron_dead_target_before_launch_cancels_the_windup() {
         let mut w = rise_attack_duel("Baron");
         let shot = w

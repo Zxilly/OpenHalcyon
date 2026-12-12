@@ -1637,6 +1637,7 @@ impl Room<'_> {
                 use crate::heroes::engine::BuffStatKind;
                 match b.stat {
                     BuffStatKind::AttackSpeed => max_as_rem = max_as_rem.max(rem),
+                    BuffStatKind::AttackRecoverySpeed => {}
                     BuffStatKind::MoveSpeedFlat | BuffStatKind::MoveSpeedPct => {
                         max_ms_rem = max_ms_rem.max(rem);
                     }
@@ -4628,7 +4629,10 @@ impl Room<'_> {
                                 6
                             }
                         });
-                    let interval = self.basic_attack_interval(i, kit_atk.attack_speed);
+                    let interval = self.basic_attack_interval(
+                        i,
+                        kit_atk.attack_speed + kit_atk.attack_recovery_speed,
+                    );
                     let baron_volley_min_recovery = baron_quick_volley.map_or(0, |(charges, _)| {
                         u64::from(charges.saturating_sub(1))
                             * Self::BARON_QUICK_VOLLEY_SPACING_TICKS
