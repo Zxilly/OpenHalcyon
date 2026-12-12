@@ -1,4 +1,4 @@
-//! Compatibility layer for the Android Community Edition platform protocol.
+//! Compatibility layer for Android Community Edition and the experimental Windows menu.
 //!
 //! ## Transport & TLS compatibility boundary
 //!
@@ -83,6 +83,25 @@ impl From<HostError> for Error {
     }
 }
 
+/// The bootstrap revision and RPC representation are fixed for each platform.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ClientBuild {
+    #[default]
+    #[serde(rename = "android-147219")]
+    Android147219,
+    #[serde(rename = "windows-102405")]
+    Windows102405,
+}
+
+impl ClientBuild {
+    pub const fn revision(self) -> u32 {
+        match self {
+            Self::Android147219 => 147219,
+            Self::Windows102405 => 102405,
+        }
+    }
+}
+
 pub struct Config {
     /// Public host:port returned by bootstrap.
     pub authority: String,
@@ -91,6 +110,8 @@ pub struct Config {
 }
 
 pub struct Platform {
+    client_build: ClientBuild,
+    started_at_secs: u64,
     pub(crate) game_data: Option<Arc<halcyon_data::GameData>>,
     pub(crate) app: AppState,
     pub(crate) config: Config,
@@ -122,6 +143,19 @@ impl Platform {
         manifests: Option<&FsPath>,
     ) -> Result<Arc<Self>, Error> {
         rpc::dispatch::create_platform(app, config, secret, database, manifests)
+    }
+
+    /// Select the client contract before mounting any of the platform routers.
+    pub fn configure_client_build(
+        platform: &mut Arc<Self>,
+        build: ClientBuild,
+    ) -> Result<(), Error> {
+        Arc::get_mut(platform)
+            .ok_or(Error::Config(
+                "configure client build before sharing the platform",
+            ))?
+            .client_build = build;
+        Ok(())
     }
 
     /// Attach the same immutable pack used by the match host before routing requests.

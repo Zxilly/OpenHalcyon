@@ -1808,11 +1808,8 @@ impl Platform {
             };
             let fields = self.meta.player_fields(profile.player_id).await?;
             let entitlements = self.ownership_entitlements(profile.player_id).await?;
-            let mut info = crate::auth::profile::player_info_with_entitlements(
-                profile,
-                Default::default(),
-                entitlements,
-            );
+            let mut info =
+                self.player_info_with_entitlements(profile, Default::default(), entitlements);
             let target_currency = serde_json::to_value(TargetingCurrency {
                 currency: &fields.currency,
             })?;
@@ -1831,6 +1828,16 @@ impl Platform {
                         .expect("targeting currency")
                         .clone(),
                 );
+            }
+            // The PC menu parses these two documents from a string returnValue.
+            // getSkinManifest already has that representation on both builds.
+            if self.client_build == crate::ClientBuild::Windows102405
+                && matches!(
+                    m,
+                    RpcMethod::GetBuffManifest | RpcMethod::GetSeasonRewardsManifest
+                )
+            {
+                return Ok(Value::String(serde_json::to_string(&info)?));
             }
             return Ok(info);
         }

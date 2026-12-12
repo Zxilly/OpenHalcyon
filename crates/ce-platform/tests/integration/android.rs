@@ -4,8 +4,7 @@ use axum::{
     body::{Body, to_bytes},
     http::Request,
 };
-use halcyon_ce_platform::RpcMethod;
-use halcyon_ce_platform::{Config, Platform};
+use halcyon_ce_platform::{ClientBuild, Config, Platform, RpcMethod};
 use halcyon_platform::{AppState, HostResult, HostedMatch, MatchHost, PlatformConfig, Reservation};
 use native_rpc::{RpcEnvelope, android_guest};
 use serde_json::Value;
@@ -177,17 +176,12 @@ async fn archived_manifests_match_builtin_native_catalog() {
     check_native_manifests(data, Some(&manifests)).await;
 }
 
-async fn check_native_manifests(
+fn manifest_platform(
+    dir: &std::path::Path,
     data: &Arc<halcyon_data::GameData>,
     manifests: Option<&std::path::Path>,
-) {
-    let archived = |dir: &std::path::Path, name: &str| -> Value {
-        let mut envelope: Value =
-            serde_json::from_reader(std::fs::File::open(dir.join(name)).unwrap()).unwrap();
-        envelope["returnValue"].take()
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("platform.sqlite");
+) -> Arc<Platform> {
+    let path = dir.join("platform.sqlite");
     let app = AppState::open(
         PlatformConfig {
             database_path: path.clone(),
@@ -210,6 +204,109 @@ async fn check_native_manifests(
     .unwrap();
     Platform::configure_game_data(&mut platform, Some(data.clone())).unwrap();
     Platform::configure_native_state_updates(&mut platform, true).unwrap();
+    platform
+}
+
+#[tokio::test]
+async fn windows_menu_and_default_android_have_isolated_revisions_and_manifest_shapes() {
+    // The Windows client also passed the arity, game and revision checks.
+    // Use synthetic values for the other guest fields on both platforms.
+    let guest_request = |revision| native_rpc::guest_with_revision("device", "0", revision);
+    for (build, revision, other) in [
+        (ClientBuild::Android147219, "147219", "102405"),
+        (ClientBuild::Windows102405, "102405", "147219"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut platform = manifest_platform(dir.path(), halcyon_data::GameData::builtin(), None);
+        let windows = build == ClientBuild::Windows102405;
+        if windows {
+            Platform::configure_client_build(&mut platform, build).unwrap();
+        }
+        let bootstrap = platform.bootstrap();
+        let get = |rev: &str| {
+            bootstrap.clone().oneshot(
+                Request::get(format!("/kindred/live/{rev}-status-redirect"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        assert_eq!(get(other).await.unwrap().status(), 404);
+        let response = get(revision).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            to_bytes(response.into_body(), 64).await.unwrap(),
+            "localhost:8443\n"
+        );
+        let router = platform.rpc();
+        let method = RpcMethod::CreateGuestPlayer.as_str();
+        let rejected = rpc(&router, method, guest_request(other)).await;
+        assert_eq!(rejected["code"], -32602);
+        assert_eq!(rejected["returnValue"], Value::Null);
+        let accepted = rpc(&router, method, guest_request(revision)).await;
+        assert_eq!(accepted["code"], 0);
+        let session = rpc(
+            &router,
+            RpcMethod::StartSessionForPlayer.as_str(),
+            (&accepted["returnValue"]["playerUUID"],),
+        )
+        .await;
+        assert_eq!(session["code"], 0);
+        let bootstrap = &session["returnValue"];
+        let cohort = bootstrap["playerInfo"]["targeting"]["cohort"]
+            .as_u64()
+            .unwrap();
+        if windows {
+            assert!(cohort > 0 && cohort <= bootstrap["platformTime"].as_u64().unwrap());
+        } else {
+            assert_eq!(cohort, 0);
+        }
+        let token = &session["sessionToken"];
+        for (method, key) in [
+            (RpcMethod::GetBuffManifest, "buffManifest"),
+            (RpcMethod::GetSeasonRewardsManifest, "seasonModels"),
+        ] {
+            let mut reply = rpc(&router, method.as_str(), (token,)).await;
+            assert_eq!(reply["code"], 0);
+            let value = reply["returnValue"].take();
+            let document: Value = if windows {
+                serde_json::from_str(value.as_str().unwrap()).unwrap()
+            } else {
+                value
+            };
+            assert!(!document[key].as_array().unwrap().is_empty());
+            assert_eq!(document["targeting"]["cohort"], cohort);
+            let error = rpc(&router, method.as_str(), ("",)).await;
+            assert_eq!(error["code"], -1);
+            assert_eq!(error["returnValue"], Value::Null);
+        }
+        let skins = rpc(&router, RpcMethod::GetSkinManifest.as_str(), (token,)).await;
+        let catalog: Value = serde_json::from_str(skins["returnValue"].as_str().unwrap()).unwrap();
+        let themes = catalog["themes"].as_array().unwrap();
+        let skins = catalog["skins"].as_array().unwrap();
+        assert!(skins.iter().any(|skin| skin["themeKey"].is_string()
+            && themes.iter().any(|theme| {
+                theme["heroKey"] == skin["heroKey"] && theme["themeKey"] == skin["themeKey"]
+            })));
+        let friends = rpc(&router, RpcMethod::FriendListAll.as_str(), (token,)).await;
+        assert!(friends["returnValue"]["pending"].is_array());
+        assert!(friends["returnValue"]["confirmed"].is_array());
+        assert_eq!(friends["returnValue"]["numOffline"], 0);
+        let info = rpc(&router, RpcMethod::GetPlayerInfo.as_str(), (token,)).await;
+        assert_eq!(info["returnValue"]["targeting"]["cohort"], cohort);
+    }
+}
+
+async fn check_native_manifests(
+    data: &Arc<halcyon_data::GameData>,
+    manifests: Option<&std::path::Path>,
+) {
+    let archived = |dir: &std::path::Path, name: &str| -> Value {
+        let mut envelope: Value =
+            serde_json::from_reader(std::fs::File::open(dir.join(name)).unwrap()).unwrap();
+        envelope["returnValue"].take()
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let platform = manifest_platform(dir.path(), data, manifests);
     let router = platform.rpc();
     let guest = rpc(
         &router,

@@ -17,6 +17,9 @@ pub struct Config {
     pub bootstrap_listen: SocketAddr,
     pub platform_listen: SocketAddr,
     pub notify_listen: SocketAddr,
+    /// Select one bootstrap revision and menu response format for this instance.
+    #[serde(default)]
+    pub client_build: halcyon_ce_platform::ClientBuild,
     #[serde(default)]
     pub native_state_updates: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -108,6 +111,7 @@ impl Config {
             bootstrap_listen: SocketAddr::new(bound, 8080),
             platform_listen: SocketAddr::new(bound, 8443),
             notify_listen: SocketAddr::new(bound, 2112),
+            client_build: Default::default(),
             native_state_updates: false,
             ping_sites: vec![],
             xmpp_listen: Some(SocketAddr::new(bound, 5222)),
@@ -187,6 +191,37 @@ impl Config {
 #[cfg(test)]
 mod latency_config_tests {
     use super::{Config, Peers};
+
+    #[test]
+    fn client_build_defaults_to_android_and_requires_a_known_revision() {
+        use halcyon_ce_platform::ClientBuild;
+
+        let dir = tempfile::tempdir().unwrap();
+        Config::init(dir.path(), "localhost".into()).unwrap();
+        let path = dir.path().join("server.toml");
+        let mut settings = std::fs::read_to_string(&path)
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap();
+        assert_eq!(
+            settings.remove("client_build").unwrap().as_str(),
+            Some("android-147219")
+        );
+        std::fs::write(&path, toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            Config::read(&path).unwrap().client_build,
+            ClientBuild::Android147219
+        );
+        settings.insert("client_build".into(), "windows-102405".into());
+        std::fs::write(&path, toml::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            Config::read(&path).unwrap().client_build,
+            ClientBuild::Windows102405
+        );
+        settings.insert("client_build".into(), "windows-147219".into());
+        std::fs::write(&path, toml::to_string(&settings).unwrap()).unwrap();
+        assert!(Config::read(&path).is_err());
+    }
 
     #[test]
     fn omitted_and_empty_rtt_maps_deserialize_to_auto_mode() {

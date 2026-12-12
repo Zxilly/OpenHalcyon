@@ -8,6 +8,14 @@ pub struct RpcEnvelope<'a, P> {
 
 /// Positional arguments sent by the archived Android guest-creation call.
 pub fn android_guest<'a>(device: &'a str, instance: &'a str) -> impl Serialize + 'a {
+    guest_with_revision(device, instance, "147219")
+}
+
+pub fn guest_with_revision<'a>(
+    device: &'a str,
+    instance: &'a str,
+    revision: &'a str,
+) -> impl Serialize + 'a {
     (
         "kindred",
         "en",
@@ -17,7 +25,7 @@ pub fn android_guest<'a>(device: &'a str, instance: &'a str) -> impl Serialize +
         "BAKLAVA",
         "android",
         "",
-        "147219",
+        revision,
         1,
         device,
         "model",

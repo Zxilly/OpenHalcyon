@@ -1,5 +1,6 @@
 use crate::rpc::wire::Empty;
 use crate::social::activity::PlayerActivityFields;
+use crate::{ClientBuild, Platform};
 use halcyon_platform::PlayerProfile;
 use halcyon_storage::ce_stats::{
     PenaltyKind, karma_glory_bonus, vst_to_tier_info, xp_to_level_bounds,
@@ -61,13 +62,24 @@ impl Default for PlayerEntitlements {
     }
 }
 
-pub(crate) fn player_info_with_entitlements(
-    p: &PlayerProfile,
-    fields: PlayerActivityFields,
-    entitlements: PlayerEntitlements,
-) -> Value {
-    serde_json::to_value(PlayerInfo::new(&p.name, fields, entitlements))
-        .expect("native player profile")
+impl Platform {
+    pub(crate) fn player_info_with_entitlements(
+        &self,
+        p: &PlayerProfile,
+        fields: PlayerActivityFields,
+        entitlements: PlayerEntitlements,
+    ) -> Value {
+        // The PC menu treats cohort as a Unix date. Local accounts have no
+        // creation timestamp, so use the same fallback for this platform's lifetime.
+        let cohort = match self.client_build {
+            ClientBuild::Android147219 => 0,
+            ClientBuild::Windows102405 => {
+                u32::try_from(self.started_at_secs.max(1)).unwrap_or(u32::MAX)
+            }
+        };
+        serde_json::to_value(PlayerInfo::new(&p.name, fields, entitlements, cohort))
+            .expect("native player profile")
+    }
 }
 
 #[derive(Default, Serialize)]
@@ -271,6 +283,7 @@ impl<'a> PlayerInfo<'a> {
         handle: &'a str,
         activity: PlayerActivityFields,
         account_entitlements: PlayerEntitlements,
+        cohort: u32,
     ) -> Self {
         let activity = activity.with_defaults();
         let currency = activity.currency.clone();
@@ -376,6 +389,7 @@ impl<'a> PlayerInfo<'a> {
             targeting: Targeting {
                 level,
                 currency,
+                cohort,
                 ..Default::default()
             },
             ..Default::default()

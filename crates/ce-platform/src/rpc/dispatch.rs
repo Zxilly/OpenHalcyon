@@ -81,6 +81,8 @@ pub(crate) fn create_platform(
     let meta = Meta::open(database)?;
     install_match_stats_hook(&app)?;
     Ok(Arc::new(Platform {
+        client_build: Default::default(),
+        started_at_secs: now(),
         game_data: None,
         app,
         config,
@@ -152,12 +154,14 @@ pub(crate) fn with_peers_platform(
 }
 
 pub(crate) fn bootstrap_router(platform: Arc<Platform>) -> Router {
+    let revision = platform.client_build.revision();
     Router::new()
         .route(
-            "/kindred/live/147219-status-redirect",
-            get(
-                |State(s): State<Arc<Platform>>| async move { format!("{}\n", s.config.authority) },
-            ),
+            &format!("/kindred/live/{revision}-status-redirect"),
+            get(|State(s): State<Arc<Platform>>| async move {
+                tracing::debug!(revision = s.client_build.revision(), "CE bootstrap");
+                format!("{}\n", s.config.authority)
+            }),
         )
         .with_state(platform)
 }
@@ -268,7 +272,12 @@ async fn dispatch<'a>(
     turn: &mut Option<tokio::sync::MutexGuard<'a, ()>>,
 ) -> Result<(String, Value), Error> {
     if m == RpcMethod::CreateGuestPlayer {
-        if params.len() != 13 || arg(params, 0)? != "kindred" || arg(params, 8)? != "147219" {
+        // Verified with Android 147219 and a fresh Windows 102405 guest.
+        // Only the arity, game identifier and revision are checked here.
+        if params.len() != 13
+            || arg(params, 0)? != "kindred"
+            || arg(params, 8)? != s.client_build.revision().to_string()
+        {
             return Err(Error::Invalid);
         }
         return s.guest_response(s.app.create_guest("Guest".into()).await?, None);
@@ -774,11 +783,7 @@ impl Platform {
     ) -> Result<Value, Error> {
         let fields = self.meta.player_fields(profile.player_id).await?;
         let entitlements = self.ownership_entitlements(profile.player_id).await?;
-        Ok(profile::player_info_with_entitlements(
-            profile,
-            fields,
-            entitlements,
-        ))
+        Ok(self.player_info_with_entitlements(profile, fields, entitlements))
     }
 
     pub(crate) async fn start_session(
@@ -834,7 +839,7 @@ impl Platform {
         Ok(serde_json::to_value(SessionBootstrap {
             state,
             player_uuid: p.player_id,
-            player_info: profile::player_info_with_entitlements(p, fields, entitlements),
+            player_info: self.player_info_with_entitlements(p, fields, entitlements),
             handle: &p.name,
             platform_url: format!("https://{}", self.config.authority),
             region: "na",
