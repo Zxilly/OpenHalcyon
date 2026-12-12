@@ -1,16 +1,17 @@
 use super::*;
 use crate::protocol_invariants_tests::confirm_solo_room;
-use crate::replication::messages;
+use crate::replication::{
+    aral_tests::{connect, room_with_six_seats},
+    messages,
+};
 use crate::transport::{Delivery, recording};
-use crate::{Opcode, Peer, Room, Rooms};
+use crate::{Opcode, Room};
 use halcyon_protocol::{ActorResource, ImpactBody, ReplayReader, ReplayWriter, ResourceChange};
 use halcyon_sim::{
     ActorDeltaBatch, CombatEvent, DamageOrigin, DamagePresentation, DamageSchool, Event,
     ImpactEffect, ItemEvent,
 };
-use halcyon_types::{MatchHost, Reservation};
-use tokio::sync::{mpsc, watch};
-use uuid::Uuid;
+use tokio::sync::mpsc;
 
 fn state(barrier: f32, fortified_health: f32) -> ActorShieldState {
     ActorShieldState {
@@ -177,41 +178,9 @@ async fn rise_impact_cannot_credit_a_new_barrier_from_a_damage_callback() {
     }
 }
 
-fn connect(room: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> {
-    let (tx, rx) = mpsc::channel(64);
-    let actor = u32::from(messages::wire_id(room.world.entities[seat].id));
-    for request in [
-        crate::Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
-        halcyon_protocol::ConfirmSceneOwnerBody { actor, flag: 1 }.encode_padded(),
-        crate::Message::known(Opcode::SceneReadyConfirm, [0; 6]),
-    ] {
-        room.seats[seat].preamble.observe(&request, actor);
-    }
-    assert!(room.seats[seat].preamble.confirmed());
-    room.seats[seat].world_actor_written = true;
-    room.seats[seat].peers[0] = Some(Peer {
-        generation: 1,
-        tx,
-        stalled: watch::channel(false).0,
-    });
-    rx
-}
-
 #[tokio::test]
 async fn casual_aral_accounts_for_reflex_per_recipient_before_a_private_impact() {
-    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
-    let id = Uuid::new_v4();
-    rooms
-        .reserve(Reservation {
-            match_id: id,
-            mode: KnownQueue::CasualAral.as_str().into(),
-            players: (0..6).map(|_| Uuid::new_v4()).collect(),
-            teams: vec![0, 0, 0, 1, 1, 1],
-            difficulty: None,
-            talent_levels: vec![],
-        })
-        .unwrap();
-    let shared = rooms.room(id).unwrap();
+    let shared = room_with_six_seats();
     let mut room = shared.lock().unwrap();
     let mut spawn = messages::hero_spawn_body(
         Some(&room.world),

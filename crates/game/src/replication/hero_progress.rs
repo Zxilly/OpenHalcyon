@@ -287,6 +287,20 @@ pub(crate) fn append(
                 );
             }
         }
+        Event::Progression(ProgressionEvent::GoldAward {
+            id,
+            amount,
+            reward: RewardSource::PeriodicIncome,
+        }) => {
+            if previously_declared(id) {
+                out.push(reward_change(
+                    id,
+                    amount as f32,
+                    ActorResource::SpendableGold,
+                    RewardSource::PeriodicIncome,
+                ));
+            }
+        }
         Event::Progression(ProgressionEvent::PassiveIncomePulse { id, gold, xp }) => {
             if previously_declared(id) {
                 // Both observed modes send gold before XP, with the first

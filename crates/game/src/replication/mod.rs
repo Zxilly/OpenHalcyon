@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod aral_tests;
 pub(crate) mod aral_towers;
 pub(crate) mod camp_markers;
 use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
@@ -974,6 +976,7 @@ impl Room {
             .map(|&seat| (seat, Vec::new()))
             .collect();
         let mut newly_declared = HashSet::new();
+        let mut partial_hero_spawns = HashSet::new();
         let mut bloodrage_redeclared = HashSet::new();
         let mut guard_deaths = Vec::new();
 
@@ -1048,6 +1051,9 @@ impl Room {
                         });
                     for (seat, decls) in &mut per_seat_decls {
                         if !self.scene_views[*seat].knows(id) {
+                            if legacy_aral && e.kind == Kind::Hero {
+                                partial_hero_spawns.insert((*seat, id));
+                            }
                             fold_blitz::append_spawn_with_lane_bonus(decls, message.clone());
                             messages::append_hero_snapshot(decls, &self.world, e);
                             fold_blitz::append_blitz_score_snapshot(decls, e);
@@ -1921,6 +1927,48 @@ impl Room {
                 continue;
             }
             result_frames::append_postgame(&mut phase4_shared, ev, frame.postgame);
+            // All six ARAL declarations receive income and XP through fog
+            // and death. ff8a37e1 #11583 even levels a dead hero. A new
+            // 03F3 already contains this tick's post-payment XP and level.
+            if legacy_aral
+                && let Event::Progression(
+                    ProgressionEvent::GoldAward {
+                        id,
+                        reward: halcyon_sim::RewardSource::PeriodicIncome,
+                        ..
+                    }
+                    | ProgressionEvent::PassiveIncomePulse { id, .. }
+                    | ProgressionEvent::XpGain { id, .. }
+                    | ProgressionEvent::Level { id, .. },
+                ) = *ev
+                && self
+                    .world
+                    .entities
+                    .gameplay_index(id)
+                    .is_some_and(|i| self.world.entities[i].kind == Kind::Hero)
+            {
+                if newly_declared.contains(&id) {
+                    continue;
+                }
+                let receives = |seat: usize| {
+                    self.scene_views[seat].knows(id) && !partial_hero_spawns.contains(&(seat, id))
+                };
+                if team_seats.iter().all(|&seat| receives(seat)) {
+                    hero_progress::append(&self.world, &mut phase4_shared, ev, |_| true);
+                } else if team_seats.iter().any(|&seat| receives(seat)) {
+                    // Keep a private award after the shared death/kill
+                    // records and before any subsequent shared awards.
+                    for &seat in &team_seats {
+                        let out = &mut seat_frames[seat].phase4_impacts_health;
+                        out.extend(phase4_shared.iter().cloned());
+                        if receives(seat) {
+                            hero_progress::append(&self.world, out, ev, |_| true);
+                        }
+                    }
+                    phase4_shared.clear();
+                }
+                continue;
+            }
             // The Rise stream drops a hero from the living set after the
             // death tick. Passive payments (c65272bb) and credit for a
             // projectile still in flight continue until respawn. Check each

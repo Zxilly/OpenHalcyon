@@ -2,6 +2,99 @@ use super::*;
 use halcyon_sim::{Command, LifecycleEvent, Position};
 
 #[tokio::test]
+async fn casual_aral_keeps_income_and_levels_for_declared_opponents_out_of_sight() {
+    use crate::replication::{
+        aral_tests::{connect, room_with_six_seats},
+        messages,
+    };
+    use crate::transport::Delivery;
+    use tokio::sync::mpsc;
+    fn updates(rx: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .filter(|m| {
+                matches!(
+                    m.known_opcode(),
+                    Some(
+                        crate::Opcode::ModifyActorResource
+                            | crate::Opcode::LevelUp
+                            | crate::Opcode::ModifyActorAttribute
+                    )
+                ) && m.body.starts_with(&1500u32.to_be_bytes())
+            })
+            .map(|mut m| {
+                m.pad_transport_body();
+                m
+            })
+            .collect()
+    }
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    let mut spawn = messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(0),
+        &room.picks,
+        None,
+    );
+    spawn.slot = room.hero_slot(&room.world.entities[0]).unwrap();
+    room.scene_views[3].declarations(&[spawn.encode()]);
+    let mut enemy = connect(&mut room, 3);
+    let mut late = connect(&mut room, 4);
+    let reward = RewardSource::PeriodicIncome;
+    let payment: [Event; 3] = [
+        ProgressionEvent::GoldAward {
+            id: 1,
+            amount: 15,
+            reward,
+        }
+        .into(),
+        ProgressionEvent::XpGain {
+            id: 1,
+            amount: 1.8,
+            reward,
+        }
+        .into(),
+        ProgressionEvent::Level { id: 1, level: 5 }.into(),
+    ];
+    // ff8a37e1 #11582-11585. The actor died before this payment and
+    // remained declared. The first receiving seat sees all four records.
+    let observed = [
+        (0x41d, "000005dc41700000060000000000"),
+        (0x41d, "000005dc3fe66666080001000000"),
+        (0x434, "000005dc00000001000000000000"),
+        (0x41c, "000005dcffffffff4302000027000100000000000000"),
+    ];
+    assert!(!room.world.visible_index(1, 0));
+    for alive in [true, false] {
+        if !alive {
+            room.world.entities.set_hp(0, 0.);
+        }
+        room.replicate(&payment);
+        assert!(!room.visible[1].contains(&1));
+        assert_frames(&updates(&mut enemy), &observed);
+        assert!(updates(&mut late).is_empty());
+    }
+    // On first sight only the existing recipient needs deltas. The
+    // other receives a post-update 03F3 with the new balance.
+    let position = room.world.entities.position(3);
+    room.world.entities.set_hp(0, 100.);
+    room.world.entities.set_position(0, position);
+    room.replicate(&payment);
+    assert!(room.scene_views[4].knows(1));
+    let progression = |batch: Vec<Message>| {
+        batch
+            .into_iter()
+            .filter(|m| {
+                m.is(crate::Opcode::LevelUp)
+                    || ResourceChange::read(m).is_some_and(|r| matches!(r.index, 6 | 8))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_frames(&progression(updates(&mut enemy)), &observed[..3]);
+    assert!(progression(updates(&mut late)).is_empty());
+}
+
+#[tokio::test]
 async fn rise_dead_enemy_receives_delayed_last_hit_and_income_only_after_declaration() {
     let (_rooms, _, shared, mut rx, _) =
         crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
