@@ -3473,6 +3473,18 @@ pub(crate) fn collect_tick_frames_for_seats(
     )
 }
 
+pub(crate) fn has_stormguard_hit(events: &[Event], actor: u32) -> bool {
+    events.iter().any(|event| {
+        matches!(event,
+            Event::Combat(CombatEvent::Damage {
+                source,
+                effect: halcyon_sim::ImpactEffect::StormguardHit,
+                ..
+            }) if *source == actor
+        )
+    })
+}
+
 fn collect_tick_frames_with_scope(
     world: &World,
     state: &mut AbilityWireState,
@@ -3560,7 +3572,7 @@ fn collect_tick_frames_with_scope(
                 actor,
                 key: halcyon_sim::STORMGUARD_COOLDOWN_KEY,
                 remaining_seconds,
-            }) if world.is_5v5_enabled() => {
+            }) if world.is_5v5_enabled() && has_stormguard_hit(events, actor) => {
                 frames.cast_and_launch.push((
                     TargetedDelivery::VisibleTo {
                         source: actor,

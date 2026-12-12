@@ -80,6 +80,9 @@ pub(crate) struct Equipped {
     alternate: bool,
     vamp: f32,
     book: bool,
+    // Rebuilt from the inventory. Adding a cached dispatch bit must not
+    // change the serialized simulation state of an unequipped actor.
+    #[serde(skip)]
     on_hit: bool,
 }
 

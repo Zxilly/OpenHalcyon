@@ -465,7 +465,10 @@ impl Room {
                 remaining_seconds,
             }) = *event
             {
-                if self.world.is_5v5_enabled() && key == halcyon_sim::STORMGUARD_COOLDOWN_KEY {
+                if self.world.is_5v5_enabled()
+                    && key == halcyon_sim::STORMGUARD_COOLDOWN_KEY
+                    && crate::abilities::hero_wire::has_stormguard_hit(events, actor)
+                {
                     // The Rise hit projector already routes this to the owner's seat.
                     continue;
                 }
