@@ -653,10 +653,12 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
         }
         // ARAL 02/03: 15 Amael releases, his 13 backsteps and Inara's
         // recast play before 0403. Leave intervening effects in place.
+        // ARAL 01: Varya's first dash has two B plays and the second has one.
         if matches!(
             EntityTemplate::from_raw(actor.type_id),
-            Some(EntityTemplate::Amael | EntityTemplate::Inara)
+            Some(EntityTemplate::Amael | EntityTemplate::Inara | EntityTemplate::Varya)
         ) {
+            let mut dash = i;
             for j in i + 1..batch.len() {
                 if !batch[j].is(Opcode::PlayPointAbility) {
                     continue;
@@ -667,11 +669,20 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
                 if play.actor != motion.actor {
                     continue;
                 }
-                if catalog::selector_spec(actor.type_id, play.selector).is_some_and(|s| {
-                    matches!(s.role, CatalogSlotRole::Recast(_))
-                        || (actor.type_id == EntityTemplate::Amael.as_raw()
-                            && s.role == CatalogSlotRole::Primary(AbilitySlot::B))
-                }) {
+                let Some(spec) = catalog::selector_spec(actor.type_id, play.selector) else {
+                    break;
+                };
+                if actor.type_id == EntityTemplate::Varya.as_raw() {
+                    if spec.role == CatalogSlotRole::Recast(AbilitySlot::B) {
+                        batch.swap(dash, j);
+                        dash = j;
+                    }
+                    continue;
+                }
+                if matches!(spec.role, CatalogSlotRole::Recast(_))
+                    || (actor.type_id == EntityTemplate::Amael.as_raw()
+                        && spec.role == CatalogSlotRole::Primary(AbilitySlot::B))
+                {
                     batch.swap(i, j);
                 }
                 break;
@@ -3549,7 +3560,7 @@ fn collect_tick_frames_with_scope(
     let mut same_tick_attacker: BTreeMap<u32, u32> = BTreeMap::new();
     let mut baron_slows = BTreeSet::new();
     let mut grace_slam_pfx_emitted: BTreeSet<u32> = BTreeSet::new();
-    let mut varya_dashes = BTreeSet::new();
+    let mut varya_dashes = BTreeMap::new();
     state
         .varya_pulses
         .retain(|pulse| pulse.expires > world.tick);
@@ -3566,8 +3577,13 @@ fn collect_tick_frames_with_scope(
             }) => {
                 baron_slows.insert((target, instance));
             }
-            Event::HeroAbility(HeroAbilityEvent::VaryaDash { source, .. }) => {
-                varya_dashes.insert((source, DataAbilitySlot::B));
+            Event::HeroAbility(HeroAbilityEvent::VaryaDash { source, phase, .. }) => {
+                let key = (source, DataAbilitySlot::B);
+                varya_dashes.insert(key, phase);
+                // Movement orders and explicit recasts share the same dash. Its
+                // override closing below owns the cooldown on both paths.
+                cast_released_slots.insert(key);
+                state.cast_started.remove(&key);
             }
             Event::Combat(CombatEvent::ProjectileSpawned {
                 source,
@@ -3771,7 +3787,7 @@ fn collect_tick_frames_with_scope(
                 target,
                 ..
             }) => {
-                if varya_dashes.contains(&(source, data_slot(slot))) {
+                if varya_dashes.contains_key(&(source, data_slot(slot))) {
                     continue;
                 }
                 if let Some(actor) = world.entities.iter_views().find(|e| e.id == source) {
@@ -4113,8 +4129,7 @@ fn collect_tick_frames_with_scope(
             }) => {
                 let dslot = data_slot(slot);
                 if cast_released_slots.insert((source, dslot)) {
-                    let emit_play = state.cast_started.remove(&(source, dslot)).is_none()
-                        && !varya_dashes.contains(&(source, dslot));
+                    let emit_play = state.cast_started.remove(&(source, dslot)).is_none();
                     collect_cast_release_followup(
                         world,
                         state,
@@ -4140,8 +4155,7 @@ fn collect_tick_frames_with_scope(
             }) => {
                 let dslot = data_slot(slot);
                 if cast_released_slots.insert((source, dslot)) {
-                    let emit_play = state.cast_started.remove(&(source, dslot)).is_none()
-                        && !varya_dashes.contains(&(source, dslot));
+                    let emit_play = state.cast_started.remove(&(source, dslot)).is_none();
                     collect_cast_release_followup(
                         world,
                         state,
@@ -4671,6 +4685,18 @@ fn collect_tick_frames_with_scope(
                             ),
                             CooldownMode::Set,
                         ));
+                    }
+                    // ARAL 01 ff8a37e1: all seven redashes close Arc Recursion
+                    // with B's 0428 then 043C for the spear queue, never a play.
+                    if matches!(
+                        varya_dashes.get(&(source, data_slot(slot))),
+                        Some(halcyon_sim::ArcRecursionPhase::Redash)
+                    ) {
+                        let queue =
+                            lookup_hero_ability_slots_by_raw(EntityTemplate::Varya.as_raw())
+                                .and_then(|slots| slots.index_of("Ability__Varya__A_Queue"))
+                                .expect("Varya spear queue");
+                        batch.push(packets::cancel_ability(caster_wire, queue, false));
                     }
                     if !batch.is_empty() {
                         frames.impact_and_cleanup.push((

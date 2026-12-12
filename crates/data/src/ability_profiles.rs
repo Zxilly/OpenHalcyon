@@ -2194,7 +2194,12 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Varya__B", [24.0, 23.0, 22.0, 21.0, 20.0])
             .motion(MotionKind::Blink, 6.5, 26.0, 0.0)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::Barrier, 2.0)])
-            .recast(RecastWireSpec::new(2.5, 5).motion(MotionKind::Blink, 6.5, 26.0, 0.0)),
+            .recast(RecastWireSpec::new(2.5, 5).cd_on_recast().motion(
+                MotionKind::Blink,
+                6.5,
+                26.0,
+                0.0,
+            )),
         SlotWireSpec::new("Ability__Varya__C", cd3(90.0, 75.0, 60.0)).zone(
             ZoneKind::DelayedBlast,
             4.0,
