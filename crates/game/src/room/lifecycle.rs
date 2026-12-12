@@ -348,6 +348,7 @@ impl Room {
                         halcyon_protocol::ce::NativeMode::Aral,
                     );
                 }
+                scene::rise_passives::append(&self.world, e, &mut out);
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(&mut out, &self.world, e.id);
                 } else {

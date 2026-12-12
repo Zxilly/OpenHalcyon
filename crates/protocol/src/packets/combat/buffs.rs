@@ -468,6 +468,18 @@ pub enum BuffDefinition {
     YatesCLandingIndicator = 1149,
     YatesCSlow = 1150,
     YatesCBarrier = 1151,
+    // Persistent self effects observed in all fourteen Solo c65272bb keyframes.
+    ArdanPerkStimArmor = 513,
+    SkyePerkLockOnControl = 600,
+    SkyePlaySpawnOrRespawnAnimation = 619,
+    AlphaPerkReboot = 682,
+    AlphaPerkBasicAttackCooldownReduction = 685,
+    IdrisPassiveBehaviors = 817,
+    IdrisStamina = 819,
+    TonyPerkDurability = 859,
+    VaryaPassiveBehaviors = 959,
+    Standard5v5HeroTuning = 1061,
+    InaraPerk = 1156,
 }
 
 impl BuffDefinition {
@@ -480,6 +492,17 @@ impl BuffDefinition {
     /// Unknown table indices remain losslessly preserved on [`BuffPrefix::definition`].
     pub const fn from_raw(raw: u16) -> Option<Self> {
         Some(match raw {
+            513 => Self::ArdanPerkStimArmor,
+            600 => Self::SkyePerkLockOnControl,
+            619 => Self::SkyePlaySpawnOrRespawnAnimation,
+            682 => Self::AlphaPerkReboot,
+            685 => Self::AlphaPerkBasicAttackCooldownReduction,
+            817 => Self::IdrisPassiveBehaviors,
+            819 => Self::IdrisStamina,
+            859 => Self::TonyPerkDurability,
+            959 => Self::VaryaPassiveBehaviors,
+            1061 => Self::Standard5v5HeroTuning,
+            1156 => Self::InaraPerk,
             2 => Self::TalentBonusDefense,
             4 => Self::TalentBonusAttackSpeed,
             5 => Self::TalentBonusDamageAttackSpeed,

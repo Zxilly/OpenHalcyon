@@ -43,7 +43,7 @@ fn instance(base: u32, hero: u32) -> u32 {
     base + hero - 1
 }
 
-fn periodic_instance(definition: BuffDefinition, hero: u32) -> u32 {
+pub(super) fn periodic_instance(definition: BuffDefinition, hero: u32) -> u32 {
     0x30_0000 + (hero << 12) + u32::from(definition.as_raw())
 }
 

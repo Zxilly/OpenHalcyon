@@ -437,6 +437,9 @@ impl Effects {
                 continue;
             }
             if let Ok(Fields::BuffApplication(app)) = message.fields() {
+                if scene::rise_passives::transient_launcher(app.prefix) {
+                    continue;
+                }
                 let duration = app.prefix.duration();
                 let is_shopping_delay = app.prefix.definition
                     == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw();
@@ -531,7 +534,9 @@ impl Effects {
                 };
             }
             if let Ok(Fields::ActorDeath { victim, .. }) = message.fields() {
-                self.buffs.retain(|(target, _), _| *target != victim);
+                self.buffs.retain(|(target, _), buff| {
+                    *target != victim || scene::rise_passives::persists_through_death(buff.prefix)
+                });
             }
             if message.is(Opcode::DestroyEntity)
                 && let Ok(body) =
@@ -802,6 +807,88 @@ mod tests {
         assert!(!grants.iter().any(|grant| grant.actor == *hidden));
         assert!(batch[batch.len() - 2].is(Opcode::PostMatchStats));
         assert!(batch.last().unwrap().is(Opcode::EndMatch));
+    }
+
+    #[test]
+    fn baron_tube_flashes_do_not_accumulate_as_permanent_controller_instances() {
+        let mut prefix = BuffPrefix {
+            target: 1500,
+            source: 1500,
+            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+            definition: 586,
+            instance: 0x30_1000 + 586,
+        };
+        let mut effects = Effects::default();
+        let extended = BuffExtras {
+            stacks: 1,
+            words: [0, 0, 1, 0],
+        };
+        for (instance, extras) in [
+            (prefix.instance, Some(extended)),
+            (30_000, None),
+            (30_001, Some(extended)),
+        ] {
+            prefix.instance = instance;
+            let msg = BuffApplication {
+                prefix,
+                extras,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap();
+            effects.observe(0, &[msg]);
+        }
+        let mut out = Vec::new();
+        effects.append(TICK_HZ, &BTreeSet::from([1500]), &mut out);
+        assert!(matches!(out.as_slice(), [message] if matches!(
+            message.fields(), Ok(Fields::BuffApplication(buff))
+                if buff.prefix.instance == 0x30_1000 + 586 && buff.extras == Some(extended)
+        )));
+    }
+
+    #[test]
+    fn solo_checkpoints_keep_intrinsic_passives_across_death_but_drop_temporary_buffs() {
+        // Solo c65272bb chunk 0, Tony 1521. His durability and Rise tuning
+        // have the same instances throughout all fourteen checkpoints.
+        let durability = Message::known(
+            Opcode::ApplyBuffExtended,
+            [
+                0, 0, 5, 241, 0, 0, 5, 241, 188, 0, 0, 0, 8, 94, 3, 91, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        );
+        let tuning = Message::known(
+            Opcode::ApplyBuffExtended,
+            [
+                0, 0, 5, 241, 0, 0, 5, 241, 188, 0, 0, 0, 8, 95, 4, 37, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        );
+        let temporary = BuffApplication::shopping_delay(1521, 2176, 15.)
+            .to_message()
+            .unwrap();
+        let mut effects = Effects::default();
+        effects.observe(0, &[durability, tuning, temporary]);
+        effects.observe(1, &[Message::actor_death(1521, 1517)]);
+        let mut out = Vec::new();
+        effects.append(2, &BTreeSet::from([1521]), &mut out);
+        let observed = out
+            .iter()
+            .map(|msg| {
+                let Fields::BuffApplication(b) = msg.fields().unwrap() else {
+                    panic!("expected effect")
+                };
+                assert_eq!(
+                    b.extras,
+                    Some(BuffExtras {
+                        stacks: 1,
+                        words: [0; 4]
+                    })
+                );
+                (b.prefix.definition, b.prefix.instance)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(observed, [(859, 2142), (1061, 2143)]);
     }
 
     #[test]

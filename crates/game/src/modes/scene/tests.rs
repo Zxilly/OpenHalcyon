@@ -329,6 +329,7 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
             crate::wire_opcode::SyncWorldClock
         );
         let mut hero_ids = Vec::new();
+        let mut tuned = std::collections::BTreeSet::new();
         let mut restored = Vec::new();
         let mut variables = Vec::new();
         let mut full_structures = Vec::new();
@@ -386,6 +387,16 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                     assert!(spawn_stage::recordable_shopping_delay(effect));
                     continue;
                 }
+                if rise_passives::persists_through_death(effect.prefix) {
+                    let actor = u16::try_from(effect.prefix.target).unwrap();
+                    assert!(hero_ids.contains(&actor));
+                    if effect.prefix.definition == 1061 {
+                        assert!(tuned.insert(actor));
+                        let extras = effect.extras.unwrap();
+                        assert_eq!((extras.stacks, extras.words), (1, [0; 4]));
+                    }
+                    continue;
+                }
                 assert!(structure_effects::recordable(&m), "{effect:?}");
                 restored.push((
                     effect.prefix.target,
@@ -413,6 +424,7 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 }
             }
         }
+        assert_eq!(tuned, hero_ids.iter().copied().collect());
         if reconnect {
             assert!(variables.is_empty());
             assert_eq!(restored.len(), 49);

@@ -2793,6 +2793,123 @@ async fn full_map_still_gates_an_unseen_projectile_from_a_cloaked_source() {
 }
 
 #[tokio::test]
+async fn baron_tube_alternates_on_launch_across_death_in_each_declared_view() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Baron.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let destination = room.world.entities.position(5);
+    let target = CastTarget::Point(destination);
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    assert!(room.scene_views[1].release_effect(source));
+    let mut state = AbilityWireState::default();
+    let cast = |projectiles| {
+        Event::Combat(CombatEvent::Cast {
+            projectiles,
+            source,
+            slot: AbilitySlot::A,
+            target,
+        })
+    };
+    let spawned = Event::Combat(CombatEvent::ProjectileSpawned {
+        projectile: ProjectileId::Hero(901),
+        source,
+        slot: Some(AbilitySlot::A),
+        origin_actor: None,
+        def_override: None,
+        kind: ProjectileLaunchKind::Point {
+            destination,
+            radius: 3.0,
+        },
+    });
+    let shot = halcyon_sim::CastProjectile {
+        id: ProjectileId::Hero(902),
+        target,
+    };
+    let mut instances = BTreeSet::new();
+    for (events, marker, muzzle) in [
+        (vec![cast(vec![])], Opcode::ApplyBuffCompact, 0xace1_5df5),
+        (
+            vec![spawned, cast(vec![])],
+            Opcode::ApplyBuffExtended,
+            0xa9e1_593c,
+        ),
+        (
+            vec![cast(vec![shot])],
+            Opcode::ApplyBuffCompact,
+            0xace1_5df5,
+        ),
+    ] {
+        room.world.tick += 1;
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &events,
+        );
+        let observer = frames.project_observer_launches(&room.scene_views[0]);
+        let [tube, fire] = &observer[..] else {
+            panic!("expected a single tube marker and shot")
+        };
+        assert!(tube.is(marker));
+        let Fields::BuffApplication(buff) = tube.fields().unwrap() else {
+            panic!("tube marker")
+        };
+        assert_eq!(
+            (
+                buff.prefix.target,
+                buff.prefix.source,
+                buff.prefix.definition
+            ),
+            (1500, 1500, 586)
+        );
+        assert!(instances.insert(buff.prefix.instance));
+        assert!(matches!(
+            fire.fields(), Ok(Fields::Projectile(ProjectileAction::FirePoint(p)))
+                if p.operand == 13 && p.profile_word == muzzle
+        ));
+        for seat in [0, 5] {
+            assert!(
+                frames
+                    .cast_and_launch
+                    .iter()
+                    .any(|(d, batch)| *d == TargetedDelivery::PrivateSeat(seat)
+                        && batch == &observer)
+            );
+        }
+        assert!(
+            frames
+                .project_observer_launches(&room.scene_views[1])
+                .is_empty()
+        );
+        assert!(!frames.cast_and_launch.iter().any(|(d, batch)| {
+            *d == TargetedDelivery::PrivateSeat(1)
+                && batch
+                    .iter()
+                    .any(|m| m == tube || m.is(Opcode::FirePointProjectile))
+        }));
+        if instances.len() == 1 {
+            room.world.entities.set_hp(0, 0.0);
+            collect_tick_frames(
+                &room.world,
+                &mut state,
+                &room.seats,
+                &room.scene_views,
+                &[Event::Lifecycle(LifecycleEvent::Death {
+                    id: source,
+                    killer: room.world.entities[5].id,
+                })],
+            );
+            room.world.entities.set_hp(0, 3000.0);
+        }
+    }
+}
+
+#[tokio::test]
 async fn sprint4_fog_projectiles_child_warnings_channel_pulse_and_adagio_burn() {
     use halcyon_data::EntityTemplate;
     use halcyon_sim::{ProjectileId, ProjectileLaunchKind};

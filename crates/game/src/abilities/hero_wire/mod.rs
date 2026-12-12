@@ -228,7 +228,7 @@ impl AbilityTickFrames {
     pub(crate) fn project_observer_launches(&self, view: &View) -> Vec<Message> {
         self.observer_launches
             .iter()
-            .filter_map(|launch| launch.for_view(view))
+            .flat_map(|launch| launch.for_view(view))
             .collect()
     }
 }
@@ -970,7 +970,17 @@ impl AbilityWireState {
         self.last_tick = tick;
     }
 
-    fn next_baron_muzzle(&mut self, caster_id: u32, primary_hash: u32) -> u32 {
+    fn projectile_muzzle(
+        &mut self,
+        caster_id: u32,
+        operand: u16,
+        primary_hash: u32,
+    ) -> (u32, Option<u32>) {
+        if operand != BARON_A_PROJ_DEF {
+            return (primary_hash, None);
+        }
+        // Solo c65272bb: each mortar launch gets a fresh 586 instance.
+        // The tube alternates across deaths, independently of the checkpoint buff.
         let alt = self.baron_tube_alt.entry(caster_id).or_insert(false);
         let hash = if *alt {
             BARON_A_MUZZLE_ALT_HASH
@@ -978,7 +988,7 @@ impl AbilityWireState {
             primary_hash
         };
         *alt = !*alt;
-        hash
+        (hash, Some(self.alloc_buff()))
     }
 
     /// Bots issue a logical slot without a native request. Use the selector the client
@@ -1215,12 +1225,30 @@ struct PendingProjectileFire {
     source: u32,
     proj_id: u32,
     profile_word: u32,
+    baron_tube_instance: Option<u32>,
     operand: u16,
     payload: PendingProjectilePayload,
 }
 
 impl PendingProjectileFire {
-    fn for_view(&self, view: &View) -> Option<Message> {
+    // Keep the tube change adjacent to its 040E, with identical visibility
+    // and instance ID in each recipient's projection.
+    fn for_view(&self, view: &View) -> impl Iterator<Item = Message> {
+        let fire = self.fire_for_view(view);
+        let tube = self
+            .baron_tube_instance
+            .filter(|_| fire.is_some())
+            .map(|instance| {
+                packets::baron_tube(
+                    u32::from(wire_id(self.source)),
+                    instance,
+                    self.profile_word == BARON_A_MUZZLE_ALT_HASH,
+                )
+            });
+        tube.into_iter().chain(fire)
+    }
+
+    fn fire_for_view(&self, view: &View) -> Option<Message> {
         let caster_slot = view.slot(self.source)?;
         match self.payload {
             PendingProjectilePayload::Directed {
@@ -1377,10 +1405,11 @@ fn emit_projected_projectile(
         {
             continue;
         }
-        if let Some(msg) = pending.for_view(view) {
+        let batch: Vec<_> = pending.for_view(view).collect();
+        if !batch.is_empty() {
             frames
                 .cast_and_launch
-                .push((TargetedDelivery::PrivateSeat(seat_idx), vec![msg]));
+                .push((TargetedDelivery::PrivateSeat(seat_idx), batch));
         }
     }
     frames.observer_launches.push(pending);
@@ -2593,13 +2622,6 @@ fn collect_cast_release_followup(
         && let Some(operand) = hero_slot_projectile_def_idx(actor.type_id, data_slot(slot))
     {
         let base_muzzle = slot_spec.muzzle_hash();
-        let make_muzzle = |st: &mut AbilityWireState| {
-            if operand == BARON_A_PROJ_DEF {
-                st.next_baron_muzzle(source, base_muzzle)
-            } else {
-                base_muzzle
-            }
-        };
         let returning = matches!(
             spec.kind,
             ProjectileKind::Directed {
@@ -2609,7 +2631,8 @@ fn collect_cast_release_followup(
         );
         if legacy_projectiles.is_empty() {
             let proj_id = state.alloc_projectile();
-            let profile_word = make_muzzle(state);
+            let (profile_word, baron_tube_instance) =
+                state.projectile_muzzle(source, operand, base_muzzle);
             let payload = match spec.kind {
                 ProjectileKind::Directed { .. } => PendingProjectilePayload::Directed {
                     origin: actor.position(),
@@ -2640,6 +2663,7 @@ fn collect_cast_release_followup(
                     source,
                     proj_id,
                     profile_word,
+                    baron_tube_instance,
                     operand,
                     payload,
                 },
@@ -2663,7 +2687,8 @@ fn collect_cast_release_followup(
         } else {
             for shot in legacy_projectiles {
                 let proj_id = state.alloc_projectile();
-                let profile_word = make_muzzle(state);
+                let (profile_word, baron_tube_instance) =
+                    state.projectile_muzzle(source, operand, base_muzzle);
                 let (shot_aim, shot_dir, shot_tid) = match shot.target {
                     CastTarget::Point(p) => (
                         p,
@@ -2703,6 +2728,7 @@ fn collect_cast_release_followup(
                         source,
                         proj_id,
                         profile_word,
+                        baron_tube_instance,
                         operand,
                         payload,
                     },
@@ -3614,11 +3640,8 @@ fn collect_tick_frames_with_scope(
                     ) => fnv1a_32_const("CenterBody"),
                     _ => slot_spec.map_or(fnv1a_32_const("CenterBody"), |spec| spec.muzzle_hash()),
                 };
-                let profile_word = if operand == BARON_A_PROJ_DEF {
-                    state.next_baron_muzzle(source, primary_muzzle)
-                } else {
-                    primary_muzzle
-                };
+                let (profile_word, baron_tube_instance) =
+                    state.projectile_muzzle(source, operand, primary_muzzle);
                 let proj_id = state.alloc_projectile();
                 let (origin, payload) = match kind {
                     ProjectileLaunchKind::Tracked { target } => (
@@ -3686,6 +3709,7 @@ fn collect_tick_frames_with_scope(
                         source,
                         proj_id,
                         profile_word,
+                        baron_tube_instance,
                         operand,
                         payload,
                     },
@@ -3724,6 +3748,7 @@ fn collect_tick_frames_with_scope(
                             source,
                             proj_id,
                             profile_word,
+                            baron_tube_instance: None,
                             operand,
                             payload: PendingProjectilePayload::Directed {
                                 origin,
@@ -4641,7 +4666,7 @@ fn deliver_frames_to_room(room: &mut Room, frames: AbilityTickFrames) {
         room.project_observer_scenes(|view| {
             let msgs: Vec<Message> = observer_launches
                 .iter()
-                .filter_map(|p| p.for_view(view))
+                .flat_map(|p| p.for_view(view))
                 .collect();
             (!msgs.is_empty()).then_some(msgs)
         });

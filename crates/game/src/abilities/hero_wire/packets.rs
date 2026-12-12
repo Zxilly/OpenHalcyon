@@ -5,11 +5,11 @@
 
 use crate::Message;
 use halcyon_protocol::{
-    AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix,
-    BuffStack, CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode, DestroyEntityBody,
-    EntitySpawnBody, Flyout, FlyoutText, ModifyAbilityChargesBody, ModifyCooldownBody,
-    OverrideAbilityBody, PlayPfxAtLocation, ProjectileAction, ProjectileFire, ResourceChange,
-    ZoneAction,
+    AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffMutation,
+    BuffPrefix, BuffStack, CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode,
+    DestroyEntityBody, EntitySpawnBody, Flyout, FlyoutText, ModifyAbilityChargesBody,
+    ModifyCooldownBody, OverrideAbilityBody, PlayPfxAtLocation, ProjectileAction, ProjectileFire,
+    ResourceChange, ZoneAction,
 };
 use halcyon_sim::{NativeItemStat, Position};
 
@@ -257,6 +257,27 @@ pub(super) fn apply_buff_raw(
     }
     .to_message()
     .ok()
+}
+
+/// Solo c65272bb: Attack1 has a compact marker, Attack2 carries the tube
+/// flag in the third extended word. A new instance precedes each projectile.
+pub(super) fn baron_tube(actor: u32, instance: u32, alternate: bool) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix {
+            target: actor,
+            source: actor,
+            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+            instance,
+            definition: BuffDefinition::BaronPerkAAlternateTubes.as_raw(),
+        },
+        extras: alternate.then_some(BuffExtras {
+            stacks: 1,
+            words: [0, 0, 1, 0],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("Baron tube marker")
 }
 
 /// Emit `0x043e` `ApplyBuffCompact`.
@@ -598,6 +619,26 @@ mod tests {
             assert!((wire.values[3].hypot(wire.values[4]) - 1.0).abs() < 1e-6);
             assert!((wire.values[5].hypot(wire.values[6]) - 1.0).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn baron_tube_markers_match_both_solo_launch_bodies() {
+        // c65272bb at 39.123s and 40.166s, before transport padding.
+        let first = baron_tube(1523, 8909, false);
+        assert!(first.is(Opcode::ApplyBuffCompact));
+        assert_eq!(
+            &first.body[..],
+            &[0, 0, 5, 243, 0, 0, 5, 243, 188, 0, 0, 0, 34, 205, 2, 74]
+        );
+        let second = baron_tube(1523, 8965, true);
+        assert!(second.is(Opcode::ApplyBuffExtended));
+        assert_eq!(
+            &second.body[..],
+            &[
+                0, 0, 5, 243, 0, 0, 5, 243, 188, 0, 0, 0, 35, 5, 2, 74, 0, 1, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 1, 0, 0, 0, 0
+            ]
+        );
     }
 
     #[test]

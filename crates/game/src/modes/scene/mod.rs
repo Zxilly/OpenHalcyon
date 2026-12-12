@@ -1,5 +1,6 @@
 //! Native scene negotiation on an authenticated control stream.
 pub(crate) mod mode_variables;
+pub(crate) mod rise_passives;
 pub(crate) mod spawn_common;
 pub(crate) mod spawn_stage;
 use crate::abilities::cooldowns as native_cooldown;
@@ -222,6 +223,9 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
                 }
             }
             messages::append_hero_snapshot(&mut out, &room.world, e);
+            if is_hero {
+                rise_passives::append(&room.world, e, &mut out);
+            }
             if is_hero && e_hp <= 0.0 {
                 messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
             } else if is_hero {
