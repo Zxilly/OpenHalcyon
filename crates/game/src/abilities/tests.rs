@@ -898,6 +898,88 @@ async fn witnessed_releases_require_visible_source_and_target_and_skip_replaced_
 }
 
 #[tokio::test]
+async fn aral_no_energy_plays_require_a_visible_primary_release() {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            mode: "casual_aral".into(),
+            teams: vec![0, 0, 1, 0, 1, 1],
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let (tx, mut rx) = mpsc::channel(16);
+    room.seats[1].peers[1] = Some(Peer {
+        generation: 1,
+        tx,
+        stalled: watch::channel(false).0,
+    });
+    room.world.entities[0].type_id = EntityTemplate::Caine.as_raw();
+    room.world.entities[1].type_id = EntityTemplate::Alpha.as_raw();
+    let spawns = [915, 268, 275, 273, 413, 269]
+        .into_iter()
+        .enumerate()
+        .map(|(i, template)| {
+            halcyon_protocol::HeroSpawnBody::new(template, 0, 1500 + i as u32, 1, 16 + i as u8)
+                .encode()
+        })
+        .collect::<Vec<_>>();
+    room.scene_views[1].declarations(&spawns);
+    room.visible[0].clear();
+    let release = |source, slot, target| {
+        Event::Combat(CombatEvent::CastReleased {
+            source,
+            slot,
+            target,
+            energy_spent: None,
+        })
+    };
+    // 8033dd36 i=3893: the first shot uses a point, with no energy debit.
+    let aim = CastTarget::Point(Position {
+        x: f32::from_bits(0xc02f9f1c),
+        y: f32::from_bits(0x412bcb36),
+    });
+    let shot = release(1, AbilitySlot::A, aim);
+    publish_before_impacts(&mut room, std::slice::from_ref(&shot));
+    assert!(rx.try_recv().is_err());
+    room.visible[0].extend([1, 2]);
+    publish_before_impacts(&mut room, &[shot]);
+    let packet = rx.try_recv().unwrap().into_records();
+    assert_eq!(packet.len(), 1);
+    assert!(packet[0].is(crate::Opcode::PlayPointAbility));
+    assert_eq!(
+        &packet[0].body[..17],
+        &[
+            0, 0, 5, 0xdc, 0xc0, 0x2f, 0x9f, 0x1c, 0, 0, 0, 0, 0x41, 0x2b, 0xcb, 0x36, 0
+        ]
+    );
+    // ff8a37e1 i=5644: Alpha can only refer to a declared, visible victim.
+    let charge = release(2, AbilitySlot::B, CastTarget::Entity(6));
+    publish_before_impacts(&mut room, std::slice::from_ref(&charge));
+    assert!(rx.try_recv().is_err());
+    room.visible[0].insert(6);
+    publish_before_impacts(&mut room, &[charge]);
+    let packet = rx.try_recv().unwrap().into_records();
+    assert_eq!(packet.len(), 1);
+    assert!(packet[0].is(crate::Opcode::PlayTargetAbility));
+    assert_eq!(&packet[0].body[..9], &[0, 0, 5, 0xdd, 0, 0, 5, 0xe1, 1]);
+    room.world.entities[0].type_id = EntityTemplate::Varya.as_raw();
+    publish_before_impacts(
+        &mut room,
+        &[
+            release(1, AbilitySlot::A, aim),
+            release(2, AbilitySlot::B, aim),
+        ],
+    );
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn winter_spire_publishes_only_the_registered_visible_witness_form() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();

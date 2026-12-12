@@ -1,12 +1,12 @@
 //! In the three Casual ARAL streams a paid cast starts with a negative
 //! 041D on resource 2, before the point/target play and any launch effects.
 //! The debit comes from the validated release, not the post-tick balance.
-use super::super::{NativeCast, publish_visible};
+use super::super::{NativeCast, catalog, publish_visible};
 use crate::replication::messages::wire_id;
 use crate::{Message, Opcode, Room};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{ActorResource, PlayTargetAbilityBody, ResourceChange};
-use halcyon_sim::{AbilitySlot, CombatEvent, Event};
+use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event};
 
 fn payment(source: u32, cost: f32) -> Message {
     ResourceChange {
@@ -41,7 +41,7 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
         source,
         slot,
         target,
-        energy_spent: Some(cost),
+        energy_spent,
     }) = *event
     else {
         return;
@@ -50,6 +50,32 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
         return;
     };
     let hero = room.world.entities[i].type_id;
+    // A release can be valid without resource 2. Limit that path to the
+    // primary forms in 8033dd36 (Caine) and ff8a37e1 (Alpha). Recasts and
+    // alternate meters need their own release and resource ordering.
+    if energy_spent.is_none()
+        && !matches!(
+            (EntityTemplate::from_raw(hero), slot, target),
+            (Some(EntityTemplate::Caine), _, CastTarget::Point(_))
+                | (
+                    Some(EntityTemplate::Alpha),
+                    AbilitySlot::A,
+                    CastTarget::Point(_)
+                )
+                | (
+                    Some(EntityTemplate::Alpha),
+                    AbilitySlot::B,
+                    CastTarget::Entity(_)
+                )
+                | (
+                    Some(EntityTemplate::Alpha),
+                    AbilitySlot::C,
+                    CastTarget::SelfCast
+                )
+        )
+    {
+        return;
+    }
     // These releases already have private confirmations, a forced move,
     // a projectile or a dispel with its own visibility rules.
     if NativeCast::for_slot(hero, slot).is_some()
@@ -66,6 +92,13 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
     else {
         return;
     };
+    if energy_spent.is_none()
+        && catalog::reply_selector(&play) != catalog::primary_selector(hero, slot)
+    {
+        return;
+    }
+    let actors;
+    let mut visible: &[u32] = &[source];
     if play.is(Opcode::PlayTargetAbility) {
         let Ok(body) = PlayTargetAbilityBody::read_body(&play.body) else {
             return;
@@ -74,9 +107,12 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
             let Some(id) = body.target.checked_sub(u32::from(wire_id(0))) else {
                 return;
             };
-            publish_visible(room, &[source, id], &[payment(source, cost), play]);
-            return;
+            actors = [source, id];
+            visible = &actors;
         }
     }
-    publish_visible(room, &[source], &[payment(source, cost), play]);
+    match energy_spent {
+        Some(cost) => publish_visible(room, visible, &[payment(source, cost), play]),
+        None => publish_visible(room, visible, &[play]),
+    }
 }
