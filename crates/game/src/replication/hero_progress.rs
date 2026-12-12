@@ -148,6 +148,7 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     let Some(required) = world.native_xp_required(actor.level()) else {
         return;
     };
+    let (pending_gold, pending_xp) = world.pending_passive_income(actor);
     if let Some(score) = world.player_score(actor.id) {
         let income = score.gold_income;
         let worth = u64::from(income.starting_balance)
@@ -162,12 +163,15 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         } else {
             0.
         };
-        body.set_gold(actor.gold() as f32 + fraction, worth as f32 + fraction)
-            .expect("native full hero baseline");
+        body.set_gold(
+            actor.gold() as f32 + fraction + pending_gold,
+            worth as f32 + fraction + pending_gold,
+        )
+        .expect("native full hero baseline");
     }
     body.level = f32::from(actor.level());
     body.skill_points = f32::from(actor.skill_points());
-    body.xp = actor.xp();
+    body.xp = actor.xp() + pending_xp;
     body.xp_required = required;
     body.alt_stat_mask = 0;
     body.active_flag = HeroSpawnBody::ACTIVE_FLAG;
@@ -254,6 +258,26 @@ pub(crate) fn append(
         Event::Progression(ProgressionEvent::SecondaryResource { id, current, .. }) => {
             if previously_declared(id) {
                 out.push(bloodrage_change(id, current, true));
+            }
+        }
+        Event::Progression(ProgressionEvent::PassiveIncomePulse { id, gold, xp }) => {
+            if previously_declared(id) {
+                // Both observed modes send gold before XP, with the first
+                // auxiliary flag set only on the XP row.
+                if gold > 0. {
+                    out.push(reward_change(
+                        id,
+                        gold,
+                        ActorResource::SpendableGold,
+                        RewardSource::PeriodicIncome,
+                    ));
+                }
+                out.push(reward_change(
+                    id,
+                    xp,
+                    ActorResource::Experience,
+                    RewardSource::PeriodicIncome,
+                ));
             }
         }
         Event::Progression(ProgressionEvent::AmbientGold { id, payout }) => {
@@ -429,12 +453,17 @@ pub(crate) fn reward_change(
     resource: ActorResource,
     reward: RewardSource,
 ) -> Message {
+    let flagged = match reward {
+        RewardSource::Bounty => true,
+        RewardSource::PeriodicIncome => resource == ActorResource::Experience,
+        RewardSource::Passive | RewardSource::LaneLastHit => false,
+    };
     ResourceChange {
         actor: u32::from(wire_id(id)),
         value,
         index: resource.raw(),
         set_mode: 0,
-        flags: [u8::from(reward == RewardSource::Bounty), 0],
+        flags: [u8::from(flagged), 0],
     }
     .message()
 }
@@ -448,6 +477,109 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn varya_income_matches_rise_and_aral_live_pairs_and_redeclarations() {
+        use halcyon_data::EntityTemplate;
+        use halcyon_sim::TICK_HZ;
+
+        // c65272bb and ff8a37e1, 041D bodies after the actor id, including
+        // transport padding. Rise's XP delta is one ULP above 0.06f32.
+        for (aral, first, gold, xp, regular_xp) in [
+            (
+                false,
+                40,
+                [0x3e, 0x99, 0x99, 0x9a, 6, 0, 0, 0, 0, 0],
+                [0x3d, 0x75, 0xc2, 0x90, 8, 0, 1, 0, 0, 0],
+                [0x3f, 0x19, 0x99, 0x9a, 8, 0, 1, 0, 0, 0],
+            ),
+            (
+                true,
+                30,
+                [0x3f, 0xc0, 0, 0, 6, 0, 0, 0, 0, 0],
+                [0x3e, 0x38, 0x51, 0xeb, 8, 0, 1, 0, 0, 0],
+                [0x3f, 0xe6, 0x66, 0x66, 8, 0, 1, 0, 0, 0],
+            ),
+        ] {
+            let mut world = World::new(11, if aral { 6 } else { 10 });
+            if aral {
+                world.use_six_human_roster().unwrap();
+                world.assign_teams(&[]).unwrap();
+                world.use_aral_lane().unwrap();
+            } else {
+                world.use_sovereigns_rise_5v5(None).unwrap();
+            }
+            world.entities[0].type_id = EntityTemplate::Varya.as_raw();
+            world.entities[1].type_id = EntityTemplate::Ringo.as_raw();
+            let mut baseline = HeroSpawnBody::default();
+            set_spawn(&world, &mut baseline, world.entities.view(0));
+            world.tick = (first - 1) * TICK_HZ;
+            for tick in 1..=TICK_HZ {
+                let mut sent = Vec::new();
+                for event in world.step() {
+                    if !matches!(
+                        event,
+                        Event::Progression(
+                            ProgressionEvent::PassiveIncomePulse { id: 1, .. }
+                                | ProgressionEvent::XpGain { id: 1 | 2, .. }
+                        )
+                    ) {
+                        continue;
+                    }
+                    let mut new_actor = Vec::new();
+                    assert!(append(&world, &mut new_actor, &event, |_| false));
+                    assert!(new_actor.is_empty());
+                    assert!(append(&world, &mut sent, &event, |_| true));
+                }
+                if !tick.is_multiple_of(2) {
+                    assert!(sent.is_empty());
+                    continue;
+                }
+                let expected = if tick == TICK_HZ { 3 } else { 2 };
+                assert_eq!(sent.len(), expected);
+                for (message, (actor, sample)) in
+                    sent.iter_mut()
+                        .zip([(1500, gold), (1500, xp), (1501, regular_xp)])
+                {
+                    assert!(message.is(crate::Opcode::ModifyActorResource));
+                    assert!(crate::transport::recording::is_recordable_message(
+                        message.clone()
+                    ));
+                    message.pad_transport_body();
+                    assert_eq!(word(&message.body, 0), actor);
+                    assert_eq!(message.body[4..], sample);
+                }
+                let mut snapshot = HeroSpawnBody::default();
+                set_spawn(&world, &mut snapshot, world.entities.view(0));
+                let parts = (tick / 2) as f32;
+                let coins = parts * f32::from_bits(word(&gold, 0));
+                assert_eq!(snapshot.gold, baseline.gold + coins);
+                assert_eq!(snapshot.cumulative_gold, baseline.cumulative_gold + coins);
+                assert!(
+                    (snapshot.xp - baseline.xp - parts * f32::from_bits(word(&xp, 0))).abs() < 1e-6
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unsampled_passive_xp_keeps_the_existing_wire_flags() {
+        let mut world = World::new(11, 1);
+        world.use_solo_mid_lane().unwrap();
+        world.entities[0].type_id = halcyon_data::EntityTemplate::Varya.as_raw();
+        world.tick = 40 * halcyon_sim::TICK_HZ - 1;
+        let mut out = Vec::new();
+        for event in world.step() {
+            if matches!(
+                event,
+                Event::Progression(ProgressionEvent::XpGain { id: 1, .. })
+            ) {
+                append(&world, &mut out, &event, |_| true);
+            }
+        }
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].body[4..12], [0x3f, 0x19, 0x99, 0x9a, 8, 0, 0, 0]);
+    }
 
     #[test]
     fn c65272bb_ambient_gold_live_and_checkpoint_wire() {

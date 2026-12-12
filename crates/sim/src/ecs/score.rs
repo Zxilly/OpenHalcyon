@@ -1,6 +1,7 @@
 use crate::Event;
 use crate::Kind;
 use crate::ProgressionEvent;
+use crate::RewardSource;
 use crate::Room;
 use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
@@ -184,8 +185,28 @@ pub(super) fn tally_combat_counters(scores: &mut [PlayerScore], events: &[Event]
     }
 }
 
+// In c65272bb and ff8a37e1 Varya alone receives a tenth of each
+// mode's regular payment, including when she is a bot.
+const INCOME_PARTS: u64 = 10;
+const PULSE_TICKS: u64 = TICK_HZ / INCOME_PARTS;
+
+struct PassiveIncome {
+    first_tick: u64,
+    gold: u32,
+    xp: f32,
+}
+
+impl PassiveIncome {
+    fn pulse(&self, balance: u32) -> (f32, f32) {
+        (
+            self.gold.min(u32::MAX - balance) as f32 / INCOME_PARTS as f32,
+            self.xp / INCOME_PARTS as f32,
+        )
+    }
+}
+
 impl Room<'_> {
-    pub(crate) fn native_passive_income(&mut self, events: &mut Vec<Event>) {
+    fn passive_income(&self) -> Option<PassiveIncome> {
         let (first_second, gold, xp) = match self.layout {
             Layout::SoloMid { .. } => (40, 3, 0.6),
             Layout::HalcyonFold { .. } => (35, 6, 1.0),
@@ -195,9 +216,58 @@ impl Room<'_> {
             } => (26, 25, 2.2),
             Layout::Blitz { .. } => (5, 10, 1.5),
             Layout::Aral { .. } => (30, 15, 1.8),
-            Layout::Validation => return,
+            Layout::Validation => return None,
         };
-        if self.tick < first_second * TICK_HZ {
+        Some(PassiveIncome {
+            first_tick: first_second * TICK_HZ,
+            gold,
+            xp,
+        })
+    }
+
+    fn income_source(&self) -> RewardSource {
+        if self.is_5v5_enabled() || matches!(self.layout, Layout::Aral { .. }) {
+            RewardSource::PeriodicIncome
+        } else {
+            RewardSource::Passive
+        }
+    }
+
+    fn splits_passive_income(template: u16, reward: RewardSource) -> bool {
+        template == halcyon_data::EntityTemplate::Varya.as_raw()
+            && reward == RewardSource::PeriodicIncome
+    }
+
+    /// Fractions already seen since the last whole-second settlement. A new
+    /// declaration replaces the client baseline, including those increments.
+    pub fn pending_passive_income(&self, hero: crate::ActorView<'_>) -> (f32, f32) {
+        if Self::splits_passive_income(hero.type_id, self.income_source())
+            && let Some(rate) = self.passive_income()
+            && self.tick > rate.first_tick - TICK_HZ
+        {
+            let parts = (self.tick % TICK_HZ / PULSE_TICKS) as f32;
+            let (gold, xp) = rate.pulse(hero.gold());
+            return (parts * gold, parts * xp);
+        }
+        (0., 0.)
+    }
+
+    pub(crate) fn native_passive_income(&mut self, events: &mut Vec<Event>) {
+        if !self.tick.is_multiple_of(PULSE_TICKS) {
+            return;
+        }
+        let settle = self.tick.is_multiple_of(TICK_HZ);
+        let reward = self.income_source();
+        if !settle && reward != RewardSource::PeriodicIncome {
+            return;
+        }
+        let Some(rate) = self.passive_income() else {
+            return;
+        };
+        // The first fractional pair precedes the first regular payment in
+        // both streams. Recorder timestamps group multiple updates, so the
+        // exact phase is inferred: anchor pulse ten to the settlement tick.
+        if self.tick <= rate.first_tick - TICK_HZ {
             return;
         }
         // Heroes occupy the first seats. Their income continues while they await respawn.
@@ -208,21 +278,39 @@ impl Room<'_> {
             .count();
         for i in 0..count {
             let hero_id = self.entities[i].id;
+            let split = Self::splits_passive_income(self.entities[i].type_id, reward);
+            if !settle && !split {
+                continue;
+            }
             let cur_gold = self.entities.gold(i);
-            let amount = gold.min(u32::MAX - cur_gold);
-            self.entities.set_gold(i, cur_gold + amount);
-            self.state.scores[i].gold_income.passive_awards += u64::from(amount);
-            if amount > 0 {
+            if split {
+                let (gold, xp) = rate.pulse(cur_gold);
                 events.push(
-                    ProgressionEvent::GoldAward {
+                    ProgressionEvent::PassiveIncomePulse {
                         id: hero_id,
-                        amount,
-                        reward: crate::RewardSource::Passive,
+                        gold,
+                        xp,
                     }
                     .into(),
                 );
             }
-            self.award_xp_from(i, xp, crate::RewardSource::Passive, events);
+            if !settle {
+                continue;
+            }
+            let amount = rate.gold.min(u32::MAX - cur_gold);
+            self.entities.set_gold(i, cur_gold + amount);
+            self.state.scores[i].gold_income.passive_awards += u64::from(amount);
+            if !split && amount > 0 {
+                events.push(
+                    ProgressionEvent::GoldAward {
+                        id: hero_id,
+                        amount,
+                        reward,
+                    }
+                    .into(),
+                );
+            }
+            self.apply_xp(i, rate.xp, (!split).then_some(reward), events);
         }
     }
 
@@ -605,9 +693,93 @@ mod tests {
 #[cfg(test)]
 mod native_income_tests {
     use crate::ProgressionEvent;
+    use halcyon_data::EntityTemplate;
 
     use super::*;
     use crate::World;
+
+    #[test]
+    fn varya_pulses_do_not_round_or_double_settle_the_economy() {
+        for (aral, first, amount) in [(true, 30, 15), (false, 40, 3)] {
+            let mut world = World::new(11, if aral { 6 } else { 10 });
+            if aral {
+                world.use_six_human_roster().unwrap();
+                world.assign_teams(&[]).unwrap();
+                world.use_aral_lane().unwrap();
+            } else {
+                world.use_sovereigns_rise_5v5(None).unwrap();
+            }
+            world.entities[0].type_id = EntityTemplate::Varya.as_raw();
+            world.entities[1].type_id = EntityTemplate::Ringo.as_raw();
+            let id = world.entities[0].id;
+            let mut events = Vec::new();
+            let start = (first - 1) * TICK_HZ;
+            for tick in start - TICK_HZ..=start + 300 * TICK_HZ {
+                world.tick = tick;
+                events.clear();
+                world.team_upkeep(&mut events);
+                let pulses = events.iter().filter(|e| matches!(e,
+                    Event::Progression(ProgressionEvent::PassiveIncomePulse { id: hero, .. }) if *hero == id
+                )).count();
+                assert_eq!(pulses, usize::from(tick > start && tick.is_multiple_of(2)));
+                assert!(!events.iter().any(|e| matches!(e,
+                    Event::Progression(ProgressionEvent::GoldAward { id: hero, .. }
+                        | ProgressionEvent::XpGain { id: hero, .. }) if *hero == id
+                )));
+                assert_eq!(world.entities.gold(0), world.entities.gold(1));
+                assert_eq!(world.entities.xp(0), world.entities.xp(1));
+                assert_eq!(world.entities.level(0), world.entities.level(1));
+                let earned = world.player_score(id).unwrap().gold_income.passive_awards;
+                assert_eq!(earned, tick.saturating_sub(start) / TICK_HZ * amount);
+            }
+            let bonuses = world.award_mode_pace(19, 5.);
+            assert!(bonuses.iter().any(|e| matches!(e,
+                Event::Progression(ProgressionEvent::GoldAward { id: hero, amount: 19, reward: RewardSource::Passive }) if *hero == id
+            )));
+            assert!(bonuses.iter().any(|e| matches!(e,
+                Event::Progression(ProgressionEvent::XpGain { id: hero, amount: 5., reward: RewardSource::Passive }) if *hero == id
+            )));
+        }
+    }
+
+    #[test]
+    fn unobserved_layouts_keep_whole_second_varya_income() {
+        let mut solo = World::new(11, 1);
+        solo.use_solo_mid_lane().unwrap();
+        let mut fold = World::new(11, 6);
+        fold.use_six_human_roster().unwrap();
+        fold.use_halcyon_fold().unwrap();
+        let mut blitz = World::new(11, 6);
+        blitz.use_six_human_roster().unwrap();
+        blitz.use_blitz().unwrap();
+        let mut revamp = World::new(11, 6);
+        revamp.use_six_human_roster().unwrap();
+        revamp
+            .use_blitz_variant(crate::map_blitz::BlitzVariant::Revamp)
+            .unwrap();
+        for (mut world, first) in [(solo, 40), (fold, 35), (blitz, 26), (revamp, 5)] {
+            world.entities[0].type_id = EntityTemplate::Varya.as_raw();
+            let mut events = Vec::new();
+            world.tick = first * TICK_HZ - 2;
+            world.team_upkeep(&mut events);
+            assert!(events.is_empty());
+            assert_eq!(
+                world.pending_passive_income(world.entities.view(0)),
+                (0., 0.)
+            );
+            world.tick += 2;
+            world.team_upkeep(&mut events);
+            assert!(events.iter().any(|e| matches!(
+                e,
+                Event::Progression(ProgressionEvent::XpGain {
+                    id: 1,
+                    reward: RewardSource::Passive,
+                    ..
+                })
+            )));
+        }
+    }
+
     #[test]
     fn native_modes_pay_each_hero_at_the_measured_simulation_second() {
         for (aral, starting_gold, first, amount, xp) in

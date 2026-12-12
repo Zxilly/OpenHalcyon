@@ -3493,8 +3493,8 @@ impl Room<'_> {
         }
     }
     pub(crate) fn team_upkeep(&mut self, events: &mut Vec<Event>) {
+        self.native_passive_income(events);
         if self.tick.is_multiple_of(TICK_HZ) {
-            self.native_passive_income(events);
             self.update_rally();
         }
     }

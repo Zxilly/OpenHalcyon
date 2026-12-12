@@ -71,6 +71,17 @@ impl Room<'_> {
         reward: crate::RewardSource,
         events: &mut Vec<Event>,
     ) {
+        self.apply_xp(i, xp, Some(reward), events);
+    }
+
+    /// Pass no separate reward when the XP was already announced in income pulses.
+    pub(super) fn apply_xp(
+        &mut self,
+        i: usize,
+        xp: f32,
+        reward: Option<crate::RewardSource>,
+        events: &mut Vec<Event>,
+    ) {
         let layout = &self.state.layout;
         let is_rebooting = self.entities.is_rebooting(i);
         let initial_level = self.entities.level(i);
@@ -86,7 +97,7 @@ impl Room<'_> {
         let id = view.entity().id;
         let mut prog = view.progression();
         prog.xp += xp;
-        if native {
+        if native && let Some(reward) = reward {
             events.push(
                 ProgressionEvent::XpGain {
                     id,

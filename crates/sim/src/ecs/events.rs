@@ -553,6 +553,8 @@ pub enum RewardSource {
     Bounty,
     LaneLastHit,
     Passive,
+    /// Rise and ARAL scheduled payments have distinct XP flags from gold.
+    PeriodicIncome,
 }
 
 impl RewardSource {
@@ -583,6 +585,13 @@ pub enum ProgressionEvent {
         amount: u32,
         #[serde(default, skip_serializing_if = "RewardSource::is_bounty")]
         reward: RewardSource,
+    },
+    /// One visible part of a periodic income payment. The economy and level
+    /// progression still settle the full amount once per second.
+    PassiveIncomePulse {
+        id: u32,
+        gold: f32,
+        xp: f32,
     },
     AmbientGold {
         id: u32,
