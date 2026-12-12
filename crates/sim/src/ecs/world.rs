@@ -1063,6 +1063,15 @@ impl Room<'_> {
         })
     }
 
+    /// Remaining time for a live Rise Homeguard, including its combat lockout.
+    pub fn homeguard_remaining_ticks_5v5(&self, actor_id: u32) -> u64 {
+        if self.homeguard_5v5_speed(actor_id) <= 0. {
+            return 0;
+        }
+        self.hero_buffs_5v5(actor_id)
+            .map_or(0, |buffs| buffs.homeguard_until.saturating_sub(self.tick))
+    }
+
     /// Authoritative movement speed breakdown for the actor at `index`.
     pub fn actor_move_speed_snapshot(&self, index: usize) -> MoveSpeedSnapshot {
         let Some(e) = self.entities.get(index) else {

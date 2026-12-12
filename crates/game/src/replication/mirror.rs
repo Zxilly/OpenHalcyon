@@ -436,7 +436,8 @@ pub(crate) struct MirroredActor {
     flat_decay_active: bool,
     pub(crate) inventory_instances: Vec<u32>,
     pub(crate) shields: ActorShieldState,
-    pub(crate) active_buffs: HashMap<u32, u32>,
+    /// Last advertised expiry by instance. Explicit mutations retire entries.
+    pub(crate) active_buffs: HashMap<u32, u64>,
     pub(crate) active_move: Option<MirroredMove>,
     pub(crate) stopped_sent: bool,
     pub(crate) last_visible_tick: Option<u64>,
@@ -905,7 +906,13 @@ impl ClientActorMirror {
                     && let Some(id) = buff.prefix.target.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
-                    actor.active_buffs.insert(buff.prefix.instance, 1);
+                    let seconds = buff.prefix.duration();
+                    let until = if seconds.is_finite() && seconds > 0. {
+                        tick.saturating_add((seconds * TICK_HZ as f32).round() as u64)
+                    } else {
+                        u64::MAX
+                    };
+                    actor.active_buffs.insert(buff.prefix.instance, until);
                 }
             }
             Some(Opcode::CancelBuff | Opcode::TimeoutBuff) => {

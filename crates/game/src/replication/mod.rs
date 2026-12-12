@@ -1296,10 +1296,25 @@ impl Room {
                 }
             }
             if enemy_toggle {
+                let visible_rise_hero = full_broadcast
+                    && now_visible
+                    && kind == Kind::Hero
+                    && self.known_queue == Some(KnownQueue::SoloBots)
+                    && self.world.is_5v5_enabled();
                 for &seat in &team_seats {
-                    self.scene_views[seat]
-                        .mirror
-                        .set_visible(actor_id, now_visible, tick);
+                    let view = &mut self.scene_views[seat];
+                    if visible_rise_hero && view.knows(actor_id)
+                        && !self.world.in_spawn_stage(actor_team, actor_pos)
+                        && let Some(speed) = crate::modes::scene::spawn_stage::visible_rise_homeguard(
+                            &self.world, actor_id, was_visible, &view.mirror,
+                        )
+                        // Visibility hold can outlive actual team sight.
+                        && self.world.visible_index(viewer_team, idx)
+                        && !self.world.in_spawn_stage(actor_team, actor_pos)
+                    {
+                        seat_frames[seat].phase1_declare_aoi.push(speed);
+                    }
+                    view.mirror.set_visible(actor_id, now_visible, tick);
                 }
             }
             if !full_broadcast

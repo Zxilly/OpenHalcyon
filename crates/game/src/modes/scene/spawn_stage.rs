@@ -47,6 +47,54 @@ pub(super) fn periodic_instance(definition: BuffDefinition, hero: u32) -> u32 {
     0x30_0000 + (hero << 12) + u32::from(definition.as_raw())
 }
 
+/// A hidden fountain visit sends no pulses to opponents. Once visible
+/// outside the pad, restore just the live tail of the movement effect.
+pub(crate) fn visible_rise_homeguard(
+    world: &World,
+    hero: u32,
+    was_visible: bool,
+    mirror: &crate::replication::mirror::ClientActorMirror,
+) -> Option<Message> {
+    if world.tick < FIVE_LANE_PREP_TICKS + BOOST_TICKS {
+        return None;
+    }
+    let definition = BuffDefinition::SpawnStageMidMatchSpeedBoost;
+    let instance = periodic_instance(definition, hero);
+    let until = mirror
+        .get(hero)?
+        .active_buffs
+        .get(&instance)
+        .copied()
+        .unwrap_or(0);
+    if was_visible && until <= world.tick {
+        return None;
+    }
+    let remaining = world.homeguard_remaining_ticks_5v5(hero);
+    let actor = u32::from(wire_id(hero));
+    if remaining == 0 && until > world.tick {
+        // Hero combat interrupted the boost before its advertised expiry.
+        return Some(
+            BuffMutation {
+                target: actor,
+                instance,
+                change: BuffChange::Cancel,
+                padding: &[],
+            }
+            .to_message()
+            .expect("cancel interrupted Rise homeguard"),
+        );
+    }
+    (!was_visible && remaining > 0 && until < world.tick + remaining).then(|| {
+        timed(
+            actor,
+            instance,
+            definition,
+            remaining as f32 / TICK_HZ as f32,
+            actor,
+        )
+    })
+}
+
 /// Emits permanent Blitz mode passive buffs (`132 BlitzRegeneration`, `273 ItemTravel`)
 /// at hero opening or Enter-AoI with deterministic per-hero instances.
 pub(crate) fn opening_blitz_mode_buffs(world: &World, hero: u32, batch: &mut Vec<Message>) {
@@ -319,6 +367,114 @@ mod tests {
     use super::*;
     use crate::protocol_invariants_tests::confirm_solo_room;
     use halcyon_protocol::Fields;
+
+    #[tokio::test]
+    async fn rise_homeguard_reveal_restores_only_the_unseen_tail_once() {
+        use crate::transport::Delivery;
+        use halcyon_protocol::{ModifyVisibilityBody, Opcode};
+        use halcyon_sim::Position;
+
+        let (_rooms, _, shared, mut rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        for seat in 0..room.picks.len() {
+            room.world.entities[seat].bot = false;
+        }
+        let enemy = (0..room.picks.len())
+            .find(|&i| room.world.entities[i].team == 1)
+            .unwrap();
+        let hero = room.world.entities[enemy].id;
+        let actor = u32::from(wire_id(hero));
+        let instance = periodic_instance(BuffDefinition::SpawnStageMidMatchSpeedBoost, hero);
+        let mut tick = |room: &mut Room| {
+            room.tick();
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect::<Vec<_>>()
+        };
+        let is_speed = |message: &Message| {
+            matches!(message.fields(),
+            Ok(Fields::BuffApplication(app))
+            if app.prefix.target == actor && app.prefix.definition == 253)
+        };
+        let home = room.world.entities.position(0);
+        room.world.tick = 40 * TICK_HZ - 1;
+        room.world
+            .entities
+            .set_position(enemy, Position { x: 101., y: -3. });
+        let hidden = tick(&mut room);
+        assert!(!room.visible[0].contains(&hero));
+        assert!(!hidden.iter().any(is_speed));
+        assert_eq!(room.world.homeguard_remaining_ticks_5v5(hero), 5 * TICK_HZ);
+
+        // The enemy leaves the pad in fog. At the first sighting 33 ticks
+        // remain, matching the mid-route reveal of Tony in the Rise replay.
+        room.world
+            .entities
+            .set_position(enemy, Position { x: 2., y: 0. });
+        room.world.tick += 5 * TICK_HZ - 34;
+        room.world
+            .entities
+            .set_position(0, Position { x: 1., y: 0. });
+        let seen = tick(&mut room);
+        let reveal = seen
+            .iter()
+            .position(|message| {
+                message.is(Opcode::ModifyVisibility)
+                    && ModifyVisibilityBody::read_body(&message.body)
+                        .is_ok_and(|b| b.actor == actor && b.index == 1 && b.masks[0] != 0)
+            })
+            .expect("enemy is visible");
+        let applications: Vec<_> = seen
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| is_speed(m))
+            .collect();
+        let [(at, message)] = applications.as_slice() else {
+            panic!("expected one restored speed effect");
+        };
+        assert!(reveal < *at);
+        let Ok(Fields::BuffApplication(app)) = message.fields() else {
+            unreachable!()
+        };
+        assert_eq!((app.prefix.source, app.prefix.instance), (actor, instance));
+        assert_eq!(app.prefix.duration_bits, 0x3e9a); // binary16 1.65 s
+        assert!(app.extras.is_none());
+        assert!(!seen.iter().any(|m| matches!(m.fields(),
+            Ok(Fields::BuffApplication(b)) if b.prefix.target == actor && matches!(b.prefix.definition, 251 | 254))));
+
+        for remaining in [true, false] {
+            // Mid-lane towers can hold sight for 36 ticks. Move the enemy
+            // beyond that sight halo without re-entering its own pad.
+            room.world
+                .entities
+                .set_position(enemy, Position { x: 65., y: 0. });
+            room.world.entities.set_position(0, home);
+            let hidden = tick(&mut room);
+            assert!(!room.visible[0].contains(&hero));
+            assert!(!hidden.iter().any(is_speed));
+            if !remaining {
+                room.world.tick += 2 * TICK_HZ;
+            }
+            room.world
+                .entities
+                .set_position(enemy, Position { x: 2., y: 0. });
+            room.world
+                .entities
+                .set_position(0, Position { x: 1., y: 0. });
+            let again = tick(&mut room);
+            assert!(room.visible[0].contains(&hero));
+            assert_eq!(
+                room.world.homeguard_remaining_ticks_5v5(hero) > 0,
+                remaining
+            );
+            assert!(!again.iter().any(is_speed));
+            assert!(
+                !again
+                    .iter()
+                    .any(|m| m.buff_mutation().is_some_and(|b| b.instance == instance))
+            );
+        }
+    }
 
     #[tokio::test]
     async fn blitz_owner_receives_the_same_prep_instance_at_open_and_unlock() {
