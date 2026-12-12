@@ -97,6 +97,16 @@ impl Snapshot {
                 crate::room::populate_hero_spawn_body(room, actor, &mut body);
                 body.slot = slot;
                 if solo_rise {
+                    // Live 041C updates below the threshold may be deferred.
+                    // The next delta is relative to this viewer's last sent
+                    // layers, even if the simulated value changed meanwhile.
+                    if let Some(sent) = view.mirror.get(actor.id)
+                        && sent.move_speed_base > 0.
+                    {
+                        body.move_speed = sent.move_speed_base;
+                        body.move_speed_bonus = sent.move_speed_flat;
+                        body.move_speed_pct = sent.move_speed_pct;
+                    }
                     ability_timers.capture(&room.world, index, &body);
                 }
                 let mut message = body.encode();
@@ -989,6 +999,40 @@ mod tests {
             .filter(|m| m.is(Opcode::InitCooldown) || m.is(Opcode::ModifyCooldown))
             .collect();
         assert_eq!(remaining, [other.encode()]);
+    }
+
+    #[tokio::test]
+    async fn rise_seek_preserves_the_sent_speed_layers_for_subsequent_deltas() {
+        let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+            "5v5_bots_solo",
+            Some(&["Tony"]),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        let sent = room.scene_views[0].mirror.get_mut(1).unwrap();
+        // At 1810s a capped flat bonus of 3.5995 was within 0.15 of the
+        // published 3.5. Later updates subtract 2.5 and add 2.5995.
+        sent.move_speed_base = 3.9;
+        sent.move_speed_flat = 3.5;
+        sent.move_speed_pct = 0.;
+        let snapshot = Snapshot::capture(&room, 0, 1810 * TICK_HZ);
+        room.scene_views[0]
+            .mirror
+            .get_mut(1)
+            .unwrap()
+            .move_speed_flat = 1.;
+        let hero = snapshot
+            .actors
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+            .find(|h| h.actor == 1500)
+            .unwrap();
+        assert_eq!(hero.move_speed_bonus, 3.5);
+        assert_eq!(hero.move_speed_pct, 0.);
+        let restored = hero.move_speed + (hero.move_speed_bonus - 2.5 + 2.5995);
+        assert!((restored - 7.4995).abs() < 1e-5);
     }
 
     #[tokio::test]
