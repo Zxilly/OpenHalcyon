@@ -8,6 +8,7 @@ pub(crate) mod mirror;
 pub(crate) mod npc_attack;
 pub(crate) mod npc_projectile;
 pub(crate) mod result_frames;
+mod shields;
 pub(crate) mod slots;
 pub(crate) mod structure_effects;
 
@@ -1789,6 +1790,14 @@ impl Room {
         };
         let mut attack_batch = Vec::new();
         let mut phase4_shared = Vec::new();
+        let hero_shields = |id| {
+            shields::HeroShields::for_actor(
+                &self.world,
+                self.known_queue,
+                id,
+                !full_broadcast && !previous.contains(&id),
+            )
+        };
         let mut has_attack_release = false;
 
         // Secondary resource snapshot for newly visible actors in non-full-broadcast modes.
@@ -2111,12 +2120,44 @@ impl Room {
                 }
                 continue;
             }
-            messages::prepare_shield_impact(
-                &mut phase4_shared,
-                &mut self.actor_shields[team],
-                ev,
-                known,
-            );
+            let private_shield = if let Event::Combat(CombatEvent::Damage {
+                source,
+                target,
+                amount,
+                presentation: Some(damage),
+                ..
+            }) = *ev
+                && known(target)
+                && let Some(hero) = hero_shields(target)
+            {
+                let change = hero.impact(amount, damage);
+                change.order_after_shared(
+                    &mut phase4_shared,
+                    &team_seats,
+                    &self.scene_views,
+                    seat_frames,
+                );
+                if known(source) {
+                    for &seat in &team_seats {
+                        change.append(
+                            &mut seat_frames[seat].phase4_impacts_health,
+                            &mut self.scene_views[seat],
+                        );
+                    }
+                    None
+                } else {
+                    // Only the receivers of the private impact below consume this shield.
+                    Some(change)
+                }
+            } else {
+                messages::prepare_shield_impact(
+                    &mut phase4_shared,
+                    &mut self.actor_shields[team],
+                    ev,
+                    known,
+                );
+                None
+            };
             let mut lockout = |batch: &mut Batch, start| {
                 self.ability_wire
                     .append_idris_lockout(&self.world, ev, ev_idx, batch, start);
@@ -2157,6 +2198,9 @@ impl Room {
                                     .saw_projectile(projectile, peer.generation)
                             {
                                 let batch = &mut seat_frames[seat].phase4_impacts_health;
+                                if let Some(change) = private_shield {
+                                    change.append(batch, &mut self.scene_views[seat]);
+                                }
                                 let start = batch.len();
                                 messages::append_combat(batch, &self.world, ev, |id| {
                                     id == source || id == target
@@ -2171,6 +2215,9 @@ impl Room {
                         && view.saw_own_basic_release(projectile, peer.generation)
                     {
                         let batch = &mut seat_frames[source_idx].phase4_impacts_health;
+                        if let Some(change) = private_shield {
+                            change.append(batch, &mut self.scene_views[source_idx]);
+                        }
                         let start = batch.len();
                         messages::append_combat(batch, &self.world, ev, |id| {
                             id == source || id == target
@@ -2187,6 +2234,9 @@ impl Room {
                         {
                             let knows_source = self.scene_views[seat].knows(source);
                             let batch = &mut seat_frames[seat].phase4_impacts_health;
+                            if let Some(change) = private_shield {
+                                change.append(batch, &mut self.scene_views[seat]);
+                            }
                             let start = batch.len();
                             messages::append_combat_damage_for_visible_target(
                                 batch,
@@ -2221,6 +2271,22 @@ impl Room {
             }
             if let Some(index) = self.world.entities.gameplay_index(id) {
                 let shield = self.world.entities.shield_state(index);
+                if let Some(hero) = hero_shields(id) {
+                    let change = hero.change(shield, shield);
+                    change.order_after_shared(
+                        &mut phase4_shared,
+                        &team_seats,
+                        &self.scene_views,
+                        seat_frames,
+                    );
+                    for &seat in &team_seats {
+                        change.append(
+                            &mut seat_frames[seat].phase4_impacts_health,
+                            &mut self.scene_views[seat],
+                        );
+                    }
+                    continue;
+                }
                 let seen = shields.insert(id, shield).unwrap_or_default();
                 messages::append_shields(&mut phase4_shared, id, seen, shield);
             }

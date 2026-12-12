@@ -164,6 +164,7 @@ TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
 TURRET_PROJECTILE_PROFILE = 0x1813FA9A
 TURRET_PROJECTILE_OPERANDS = {112, 113}  # Fold and Rise towers, excluding crystals.
 TONY_TEMPLATE = 397
+HERO_BARRIER_OFFSET = 338
 TONY_PERK_BARRIER = 858
 HERO_BARRIER = 347
 MINION_TEMPLATES = {286, 287, 288, 289, 290, 318, 335, 336, 337, 338, 364, 365, 366, 367, 368}
@@ -1326,7 +1327,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             x, _y, z = struct.unpack_from(">3f", body, 18)
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
-            barrier_balance.pop(a, None)
+            restored = struct.unpack_from(">f", body, HERO_BARRIER_OFFSET)[0]
+            barrier_balance[a] = restored
+            if restored > 0:
+                hero_barriers[a].append((t, restored))
             checkpoint_barriers.pop(a, None)
             pending_tony_grants.pop(a, None)
             if entity_tpl.get(a) == TONY_TEMPLATE:

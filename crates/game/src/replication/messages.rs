@@ -951,25 +951,48 @@ pub(crate) fn append_shields(
     previous: ActorShieldState,
     current: ActorShieldState,
 ) {
-    for (resource, old, new) in [
-        (ActorResource::Barrier, previous.barrier, current.barrier),
-        (
-            ActorResource::FortifiedHealth,
-            previous.fortified_health,
-            current.fortified_health,
-        ),
-    ] {
-        if old.to_bits() != new.to_bits() {
-            out.push(
-                ResourceChange {
-                    actor: u32::from(wire_id(id)),
-                    value: new,
-                    index: resource.raw(),
-                    set_mode: 1,
-                    flags: [0, 0],
-                }
-                .message(),
-            );
+    ShieldWrite::Set.append(out, id, previous, current);
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ShieldWrite {
+    Set,
+    Delta,
+}
+
+impl ShieldWrite {
+    pub(super) fn append(
+        self,
+        out: &mut Vec<Message>,
+        id: u32,
+        previous: ActorShieldState,
+        current: ActorShieldState,
+    ) {
+        for (resource, old, new) in [
+            (ActorResource::Barrier, previous.barrier, current.barrier),
+            (
+                ActorResource::FortifiedHealth,
+                previous.fortified_health,
+                current.fortified_health,
+            ),
+        ] {
+            if old.to_bits() != new.to_bits() {
+                let (value, set_mode, flags) = match self {
+                    Self::Set => (new, 1, [0, 0]),
+                    Self::Delta if new == old => continue,
+                    Self::Delta => (new - old, 0, [1, 0]),
+                };
+                out.push(
+                    ResourceChange {
+                        actor: u32::from(wire_id(id)),
+                        value,
+                        index: resource.raw(),
+                        set_mode,
+                        flags,
+                    }
+                    .message(),
+                );
+            }
         }
     }
 }

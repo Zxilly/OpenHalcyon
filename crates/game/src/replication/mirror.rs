@@ -572,6 +572,12 @@ impl ClientActorMirror {
                     tick,
                     visible,
                 );
+                if let Some(actor) = self.actors.get_mut(&id) {
+                    actor.shields = ActorShieldState {
+                        barrier: spawn.barrier,
+                        fortified_health: spawn.fortified_health,
+                    };
+                }
             }
             Some(Opcode::EntitySpawn) => {
                 let Ok(spawn) = EntitySpawnBody::read_body(&message.body) else {
@@ -961,14 +967,19 @@ impl ClientActorMirror {
             }
             Some(Opcode::ModifyActorResource) => {
                 if let Some(change) = ResourceChange::read(message)
-                    && change.index == ActorResource::Hp.raw()
                     && let Some(id) = change.actor.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
+                    let value = match change.resource() {
+                        ActorResource::Hp => &mut actor.last_known_hp,
+                        ActorResource::Barrier => &mut actor.shields.barrier,
+                        ActorResource::FortifiedHealth => &mut actor.shields.fortified_health,
+                        _ => return,
+                    };
                     if change.set_mode != 0 {
-                        actor.last_known_hp = change.value;
-                    } else if actor.last_known_hp >= 0.0 {
-                        actor.last_known_hp = (actor.last_known_hp + change.value).max(0.0);
+                        *value = change.value;
+                    } else if *value >= 0.0 {
+                        *value = (*value + change.value).max(0.0);
                     }
                 }
             }
@@ -1019,6 +1030,18 @@ impl ClientActorMirror {
         for message in batch {
             match message.known_opcode() {
                 Some(Opcode::HeroSpawn | Opcode::EntitySpawn) => continue,
+                // Declarations and phase 4 already advanced each seat's balance,
+                // including the shield portion of an intervening 041E.
+                Some(Opcode::ModifyActorResource)
+                    if ResourceChange::read(message).is_some_and(|change| {
+                        matches!(
+                            change.resource(),
+                            ActorResource::Barrier | ActorResource::FortifiedHealth
+                        )
+                    }) =>
+                {
+                    continue;
+                }
                 Some(Opcode::ModifyActorAttribute)
                     if AttributeChange::read(message).is_some_and(|a| a.set_mode == 0) =>
                 {

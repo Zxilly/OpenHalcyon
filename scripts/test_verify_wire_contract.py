@@ -709,13 +709,15 @@ class TurretBarrierTests(unittest.TestCase):
         baron = hero(261, 1509, 2, 23)
         first = frame(680, 0x03F3, baron)
 
-        def checkpoint(dead):
+        def checkpoint(dead, embedded):
             actor = bytearray(baron[:746])
             struct.pack_into(">I", actor, 330, int(dead))
+            if embedded:
+                struct.pack_into(">ff", actor, 338, 242.095535, 242.095535)
             return (
                 frame(690, 0x03F2, tower)
                 + frame(690, 0x03F3, actor)
-                + frame(690, *self.shield(242.095535, 1509))
+                + (b"" if embedded else frame(690, *self.shield(242.095535, 1509)))
             )
 
         instance = 0x400A14
@@ -744,6 +746,7 @@ class TurretBarrierTests(unittest.TestCase):
                 )
         for label, rows, ok in [
             ("active", barrier(55.75), True),
+            ("embedded", barrier(55.75), True),
             ("dead", barrier(55.75), False),
             (
                 "delta",
@@ -768,7 +771,14 @@ class TurretBarrierTests(unittest.TestCase):
             with self.subTest(case=label), TemporaryDirectory() as temp:
                 paths = [Path(temp) / name for name in ("first.vgr", "second.vgr")]
                 paths[0].write_bytes(first)
-                paths[1].write_bytes(checkpoint(label == "dead") + rows + shots)
+                updates = shots
+                if label == "embedded":
+                    updates = shots.replace(
+                        frame(692.45, *self.shield(53.530151, 1509)),
+                        frame(692.45, 0x041D, struct.pack(">IfBBBB2x", 1509, -188.565384, 4, 0, 1, 0)),
+                    )
+                    self.assertNotEqual(updates, shots)
+                paths[1].write_bytes(checkpoint(label == "dead", label == "embedded") + rows + updates)
                 with patch(
                     "verify_wire_contract.resolve_vgr_files",
                     return_value=("manifest:5v5_bots_solo", paths),

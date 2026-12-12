@@ -1,0 +1,303 @@
+use super::*;
+use crate::protocol_invariants_tests::confirm_solo_room;
+use crate::replication::messages;
+use crate::transport::{Delivery, recording};
+use crate::{Opcode, Peer, Room, Rooms};
+use halcyon_protocol::{ActorResource, ImpactBody, ReplayReader, ReplayWriter, ResourceChange};
+use halcyon_sim::{
+    ActorDeltaBatch, CombatEvent, DamageOrigin, DamagePresentation, DamageSchool, Event,
+    ImpactEffect, ItemEvent,
+};
+use halcyon_types::{MatchHost, Reservation};
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+fn state(barrier: f32, fortified_health: f32) -> ActorShieldState {
+    ActorShieldState {
+        barrier,
+        fortified_health,
+    }
+}
+
+#[test]
+fn original_aral_barrier_and_fortification_are_signed_additions() {
+    // ff8a37e1 Varya i=11046,11590. 8033dd36 Reim i=3587.
+    let empty = ActorShieldState::default();
+    let barrier = state(f32::from_bits(0x449f_602a), 0.);
+    let fortified = state(0., f32::from_bits(0x414b_6667));
+    let mut out = Vec::new();
+    ShieldWrite::Delta.append(&mut out, 5, empty, barrier);
+    ShieldWrite::Delta.append(&mut out, 5, barrier, empty);
+    ShieldWrite::Delta.append(&mut out, 6, empty, fortified);
+    ShieldWrite::Delta.append(&mut out, 6, fortified, fortified);
+    let bodies = [
+        [0, 0, 5, 0xe0, 0x44, 0x9f, 0x60, 0x2a, 4, 0, 1, 0, 0, 0],
+        [0, 0, 5, 0xe0, 0xc4, 0x9f, 0x60, 0x2a, 4, 0, 1, 0, 0, 0],
+        [0, 0, 5, 0xe1, 0x41, 0x4b, 0x66, 0x67, 5, 0, 1, 0, 0, 0],
+    ];
+    assert_eq!(out.len(), bodies.len());
+    for (message, body) in out.iter().zip(bodies) {
+        assert!(message.is(Opcode::ModifyActorResource));
+        assert_eq!(message.body, body);
+        assert!(recording::is_recordable_message(message.clone()));
+    }
+}
+
+fn damage(source: u32, before: ActorShieldState, after: ActorShieldState, hp_loss: f32) -> Event {
+    Event::Combat(CombatEvent::Damage {
+        source,
+        target: 1,
+        projectile: None,
+        effect: ImpactEffect::Standard,
+        amount: hp_loss,
+        hp: 600. - hp_loss,
+        presentation: Some(DamagePresentation {
+            origin: DamageOrigin::BasicAttack,
+            school: DamageSchool::Weapon,
+            source_kind: Some(Kind::Hero),
+            basic_projectile_release_tick: None,
+            critical: false,
+            unclamped_hp_damage: hp_loss,
+            absorbed: (before.barrier - after.barrier).max(0.)
+                + (before.fortified_health - after.fortified_health).max(0.),
+            shield_before: before,
+            shield_after: after,
+        }),
+    })
+}
+
+fn replicate(room: &mut Room, current: ActorShieldState, events: &[Event]) {
+    room.world.tick += 1;
+    room.world.entities.set_shield_state(0, current);
+    let mut delta = ActorDeltaBatch::default();
+    delta.shield_changed.push(1);
+    room.replicate_with_camps(events, &delta, &[vec![], vec![]]);
+}
+
+fn collect(rx: &mut mpsc::Receiver<Delivery>) -> Batch {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(Delivery::into_records)
+        .filter(|m| {
+            ResourceChange::read(m).is_some_and(|c| {
+                c.actor == 1500
+                    && matches!(
+                        c.resource(),
+                        ActorResource::Barrier | ActorResource::FortifiedHealth
+                    )
+            }) || m.is(Opcode::HealthImpact)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn rise_impacts_spend_shields_once_and_only_the_residual_expires() {
+    let (_rooms, _, shared, mut rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    let first = state(90., 0.);
+    let second = state(80.4, 0.);
+    let third = state(70.8, 0.);
+    let fourth = state(f32::from_bits(0x4274_ccce), 0.);
+    replicate(
+        &mut room,
+        third,
+        &[damage(2, first, second, 0.), damage(2, second, third, 0.)],
+    );
+    let mut batch = collect(&mut rx);
+    assert_eq!(room.scene_views[0].mirror.get(1).unwrap().shields, third);
+    // A reconnect starts with absolute balances. Replaying this opening
+    // must not cause the next impact to grant that barrier again.
+    let mut snapshot = Vec::new();
+    messages::append_hero_snapshot(&mut snapshot, &room.world, room.world.entities.view(0));
+    let row = snapshot
+        .iter()
+        .filter_map(ResourceChange::read)
+        .find(|r| r.resource() == ActorResource::Barrier)
+        .unwrap();
+    assert_eq!((row.set_mode, row.value, row.flags), (1, 70.8, [0, 0]));
+    room.scene_views[0].declarations(&snapshot);
+    replicate(&mut room, state(0., 0.), &[damage(2, third, fourth, 0.)]);
+    batch.extend(collect(&mut rx));
+    assert_eq!(batch.len(), 5);
+    assert_eq!(ResourceChange::read(&batch[0]).unwrap().value, 90.);
+    assert!(batch[1..4].iter().all(|m| m.is(Opcode::HealthImpact)));
+    // c65272bb 51.172 s, same 041D body after the local actor ID.
+    assert_eq!(
+        &batch[4].body[4..],
+        &[0xc2, 0x74, 0xcc, 0xce, 4, 0, 1, 0, 0, 0]
+    );
+    let mut writer = ReplayWriter::new(Vec::new());
+    for message in batch {
+        assert!(recording::is_recordable_message(message.clone()));
+        writer.write_record(1., &message).unwrap();
+    }
+    let bytes = writer.into_inner();
+    let mut replay = ReplayReader::new(bytes.as_slice());
+    let mut barrier = 0.;
+    while let Some(record) = replay.next_record().unwrap() {
+        if let Some(change) = ResourceChange::read(&record.message) {
+            assert_eq!((change.set_mode, change.flags), (0, [1, 0]));
+            barrier += change.value;
+        } else {
+            barrier += ImpactBody::read_body(&record.message.body).unwrap().operand;
+        }
+        assert!(barrier >= 0.);
+    }
+    assert_eq!(barrier, 0.);
+    assert_eq!(
+        room.scene_views[0].mirror.get(1).unwrap().shields,
+        state(0., 0.)
+    );
+}
+
+#[tokio::test]
+async fn rise_impact_cannot_credit_a_new_barrier_from_a_damage_callback() {
+    let (_rooms, _, shared, mut rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    let hit = damage(2, state(0., 0.), state(90., 0.), 18.461538);
+    replicate(&mut room, state(90., 0.), &[hit]);
+    let batch = collect(&mut rx);
+    assert_eq!(batch.len(), 2);
+    assert!(batch[0].is(Opcode::HealthImpact));
+    let grant = ResourceChange::read(&batch[1]).unwrap();
+    assert_eq!((grant.index, grant.set_mode, grant.value), (4, 0, 90.));
+    replicate(&mut room, state(90., 0.), &[]);
+    assert!(collect(&mut rx).is_empty());
+
+    // A hit may refresh a partially spent barrier. The client deducts the
+    // impact from the old balance before applying the new grant.
+    for (before, hit, refreshed, expected) in [(90., 120., 156., 156.), (156., 20., 180., 44.)] {
+        let event = damage(2, state(before, 0.), state(refreshed, 0.), hit);
+        replicate(&mut room, state(refreshed, 0.), &[event]);
+        let batch = collect(&mut rx);
+        assert_eq!(batch.len(), 2);
+        let impact = ImpactBody::read_body(&batch[0].body).unwrap();
+        let grant = ResourceChange::read(&batch[1]).unwrap();
+        assert_eq!((grant.index, grant.set_mode, grant.value), (4, 0, expected));
+        assert_eq!((before + impact.operand).max(0.) + grant.value, refreshed);
+    }
+}
+
+fn connect(room: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> {
+    let (tx, rx) = mpsc::channel(64);
+    let actor = u32::from(messages::wire_id(room.world.entities[seat].id));
+    for request in [
+        crate::Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+        halcyon_protocol::ConfirmSceneOwnerBody { actor, flag: 1 }.encode_padded(),
+        crate::Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+    ] {
+        room.seats[seat].preamble.observe(&request, actor);
+    }
+    assert!(room.seats[seat].preamble.confirmed());
+    room.seats[seat].world_actor_written = true;
+    room.seats[seat].peers[0] = Some(Peer {
+        generation: 1,
+        tx,
+        stalled: watch::channel(false).0,
+    });
+    rx
+}
+
+#[tokio::test]
+async fn casual_aral_accounts_for_reflex_per_recipient_before_a_private_impact() {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            mode: KnownQueue::CasualAral.as_str().into(),
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            difficulty: None,
+            talent_levels: vec![],
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let mut spawn = messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(0),
+        &room.picks,
+        None,
+    );
+    spawn.slot = room.hero_slot(&room.world.entities[0]).unwrap();
+    for seat in [0, 1, 3] {
+        room.scene_views[seat].declarations(&[spawn.encode()]);
+        assert!(room.scene_views[seat].knows(1));
+    }
+    room.visible[0].insert(1);
+    let mut owner = connect(&mut room, 0);
+    let mut enemy = connect(&mut room, 3);
+    room.publish_aral_items(&[Event::Item(ItemEvent::ReflexActivated {
+        actor: 1,
+        item: 2000,
+        first_effect: 91,
+        barrier: 100.,
+    })]);
+    let mut late = connect(&mut room, 1);
+    assert!(room.world.visible_index(0, 0));
+    let impact = damage(999, state(100., 20.), state(0., 5.), 15.);
+    replicate(&mut room, state(0., 5.), &[impact]);
+    for rx in [&mut owner, &mut late] {
+        let messages = collect(rx);
+        let changes = messages
+            .iter()
+            .filter_map(ResourceChange::read)
+            .map(|c| (c.index, c.set_mode, c.value))
+            .collect::<Vec<_>>();
+        assert_eq!(changes, [(4, 0, 100.), (5, 0, 20.)]);
+        assert!(messages.last().unwrap().is(Opcode::HealthImpact));
+        assert_eq!(
+            ImpactBody::read_body(&messages.last().unwrap().body)
+                .unwrap()
+                .operand,
+            -130.
+        );
+    }
+    assert!(collect(&mut enemy).is_empty());
+    replicate(&mut room, state(0., 7.), &[]);
+    for rx in [&mut owner, &mut late] {
+        let batch = collect(rx);
+        assert_eq!(batch.len(), 1);
+        let row = ResourceChange::read(&batch[0]).unwrap();
+        assert_eq!((row.index, row.set_mode, row.value), (5, 0, 2.));
+    }
+    assert!(collect(&mut enemy).is_empty());
+    let allied_position = room.world.entities.position(0);
+    room.world.entities.set_position(3, allied_position);
+    replicate(&mut room, state(10., 7.), &[]);
+    let reveal = collect(&mut enemy);
+    assert_eq!(
+        reveal
+            .iter()
+            .filter_map(ResourceChange::read)
+            .map(|c| (c.index, c.set_mode, c.value))
+            .collect::<Vec<_>>(),
+        [(4, 1, 10.), (5, 1, 7.)]
+    );
+    replicate(&mut room, state(8., 0.), &[]);
+    let expire = collect(&mut enemy);
+    assert_eq!(
+        expire
+            .iter()
+            .filter_map(ResourceChange::read)
+            .map(|c| (c.index, c.set_mode, c.value))
+            .collect::<Vec<_>>(),
+        [(4, 0, -2.), (5, 0, -7.)]
+    );
+}
+
+#[tokio::test]
+async fn blitz_and_solo_aral_keep_their_absolute_projection() {
+    for mode in ["blitz_bots_solo", "battle_royale_bots_solo"] {
+        let (_rooms, _, shared, mut rx, _) = confirm_solo_room(mode, None, None);
+        let mut room = shared.lock().unwrap();
+        for value in [90., 50., 0.] {
+            replicate(&mut room, state(value, value), &[]);
+            let rows = collect(&mut rx);
+            assert_eq!(rows.len(), 2);
+            for row in rows.iter().filter_map(ResourceChange::read) {
+                assert_eq!((row.set_mode, row.value, row.flags), (1, value, [0, 0]));
+            }
+        }
+    }
+}
