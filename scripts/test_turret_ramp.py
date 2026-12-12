@@ -61,16 +61,17 @@ class TonyTurretRampTests(unittest.TestCase):
             1541.90: self.hit(117.692307),
         }
 
-    def audit(self, rows, expected):
+    def audit(self, rows, expected, *, start=1530, extra=()):
         tower = bytearray(122)
         struct.pack_into(">III", tower, 0, 339, 0, 2102)
         tower[116] = 32
         tony = bytearray(hero(397, 1506, 1, 17))
         struct.pack_into(">f", tony, 294, 12)
         struct.pack_into(">f", tony, 50, 650)
-        data = frame(1530, 0x03F2, tower) + frame(1530, 0x03F3, tony)
-        data += frame(1530, 0x03F3, hero(925, 1500, 1, 14))
-        data += b"".join(frame(t, *event) for t, event in sorted(rows.items()))
+        data = frame(start, 0x03F2, tower) + frame(start, 0x03F3, tony)
+        data += frame(start, 0x03F3, hero(925, 1500, 1, 14))
+        timeline = sorted([*rows.items(), *extra], key=lambda item: item[0])
+        data += b"".join(frame(t, *event) for t, event in timeline)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "ramp.vgr"
             path.write_bytes(data)
@@ -82,6 +83,62 @@ class TonyTurretRampTests(unittest.TestCase):
         self.assertEqual(len(combat["turret_unramped_bursts"]), 0 if expected else 1)
         self.assertEqual(len(combat["turret_fresh_bursts"]), 1)
         return combat["turret_fresh_bursts"][0]
+
+    def test_barrage_and_tower_can_reduce_a_shield_in_the_same_frame(self):
+        # Solo Rise 1166.95s. All five Skye projectiles arrived at the same
+        # point. Only the middle shield delta also contains tower damage.
+        rows = {
+            1160.0: (0x03F3, hero(265, 1501, 2, 19)),
+            1166.35: (0x0416, struct.pack(">I3fB5x", 1501, 27, 0, -1, 0)),
+            1166.45: self.shot(14522),
+            1167.45: self.shot(14525),
+            1167.95: self.hit(89.1129),
+            1169.20: self.shot(14540),
+            1169.90: self.hit(123.3871),
+            1170.90: self.shot(14556),
+            1171.60: self.hit(123.3871),
+        }
+        shields = [
+            (1166.45, "43bb4c95"),
+            (1166.75, "43a65b16"),
+            (1166.85, "43916997"),
+            (1166.95, "4342197a"),
+            (1167.05, "4318367c"),
+            (1167.15, "42dca6fb"),
+        ]
+        balances = [
+            (t, (0x041D, bytes.fromhex(f"000005e2{word}040100000000")))
+            for t, word in shields
+        ]
+        contact = bytes.fromhex("41d58dfe3f000000bfa2601a010000000000")
+        fires, hits = [], []
+        for i in range(5):
+            pid = 3855 + i
+            fire = struct.pack(">I36xHBB2x", pid, 110, 19, 19)
+            fires.append((1166.45 + i / 10, (0x040F, fire)))
+            hits.append((1166.75 + i / 10, (0x0410, struct.pack(">I", pid) + contact)))
+        extra = balances + fires + hits
+        burst = self.audit(rows, True, start=1160, extra=extra)
+        self.assertEqual((burst["shielded_damage"], burst["ratio"]), (54.839, 2.25))
+        shifted = (
+            1166.95,
+            (0x0410, struct.pack(">I", 3857) + bytes(12) + contact[12:]),
+        )
+        for label, events in [
+            ("missing release", balances + fires[1:] + hits),
+            ("missing contact", balances + fires + hits[:-1]),
+            ("different contact", balances + fires + hits[:2] + [shifted] + hits[3:]),
+            ("ambiguous balance", extra + [(1166.9, self.shield(280))]),
+            (
+                "different loss",
+                balances[:-1] + [(1167.15, self.shield(110))] + fires + hits,
+            ),
+        ]:
+            with self.subTest(label=label):
+                self.audit(rows, False, start=1160, extra=events)
+        for t, amount in [(1167.95, 89.5), (1169.90, 122.0)]:
+            with self.subTest(changed=t):
+                self.audit(rows | {t: self.hit(amount)}, False, start=1160, extra=extra)
 
     def test_two_absorbed_shots_restore_the_first_hit_instead_of_excluding_the_burst(
         self,

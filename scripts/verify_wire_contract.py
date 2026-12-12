@@ -410,7 +410,7 @@ def confirmed_tony_opener(hero, first_hit, shots, hits, resets, pairs) -> Option
 
 
 def confirmed_turret_barrier(
-    hero, burst, shots, hits, resets, barriers, verified_losses, previous_cap
+    hero, burst, shots, hits, resets, barriers, verified_losses, previous_cap, barrage
 ) -> Optional[AbsorbedTurretShot]:
     """Recover one fully absorbed tower shot using releases and measured shield loss.
 
@@ -433,11 +433,19 @@ def confirmed_turret_barrier(
     ):
         return None
     values = barriers.get(target, ())
-    drops = [
-        before - after
-        for (raised, before), (t, after) in zip(values, values[1:])
-        if 0 < t - raised <= 1.0 and start < t < current and t - start <= 1.0 and 0 < after < before
-    ]
+    drops = []
+    for i, ((raised, before), (t, after)) in enumerate(zip(values, values[1:]), 1):
+        if not (0 < t - raised <= 1.0 and start < t < current and t - start <= 1.0 and 0 < after < before):
+            continue
+        loss = before - after
+        drops.append(loss)
+        # The host sends one final shield balance per tick. A simultaneous
+        # barrage hit can mask a tower opener. Both later multipliers must
+        # independently agree with the isolated excess, even after a cap.
+        extra = barrage.shield_excess(values, i)
+        if (extra is not None and math.isclose(first, extra * 1.625, abs_tol=0.001)
+                and math.isclose(second, extra * 2.25, abs_tol=0.001)):
+            drops.append(extra)
     # A known grant or checkpoint barrier can establish the previous value.
     if target == hero:
         drops.extend(
@@ -523,6 +531,7 @@ class BarrageEvidence:
         self.active = {}
         self.shots = {}
         self.arrivals = {}
+        self.impacts = defaultdict(list)
         self.hits = set()
 
     def fire(self, actor, pid, t):
@@ -530,11 +539,13 @@ class BarrageEvidence:
         if start is not None and 0 < t - start <= FORWARD_BARRAGE_DURATION_S:
             self.shots[pid] = (actor, start, t)
 
-    def detonate(self, pid, t):
+    def detonate(self, pid, t, contact):
         shot = self.shots.pop(pid, None)
         if shot is None:
             return
         actor, start, fired = shot
+        if fired < t and contact[-1] == 1:
+            self.impacts[t].append((actor, start, contact, pid, fired))
         # Only exact 20 Hz wire labels count. A 100 ms gap on its own
         # is insufficient evidence to ignore a zero-flight damage burst.
         before = t
@@ -542,6 +553,33 @@ class BarrageEvidence:
             before = tick_start(before)
         if fired < t and before == fired:
             self.arrivals[actor, t] = (pid, start, fired)
+
+    def shield_excess(self, balances, middle):
+        """Isolate one extra loss inside five matching Forward Barrage hits."""
+        if middle < 3 or middle + 2 >= len(balances):
+            return None
+        samples = balances[middle - 3:middle + 3]
+        drops = []
+        shots = []
+        for (prev, before), (t, after) in zip(samples, samples[1:]):
+            impacts = self.impacts.get(t, ())
+            if len(impacts) != 1 or not (0 < t - prev <= 1 and 0 < after < before):
+                return None
+            shots.append(impacts[0])
+            drops.append(before - after)
+        # Require a single cast, identical impact coordinates and distinct
+        # projectiles at 100 ms intervals in both launch and impact order.
+        if len({shot[:3] for shot in shots}) != 1 or len({shot[3] for shot in shots}) != 5:
+            return None
+        for times in ([shot[4] for shot in shots], [t for t, _ in samples[1:]]):
+            for earlier, later in zip(times, times[1:]):
+                for _ in range(FORWARD_BARRAGE_SHOT_TICKS):
+                    later = tick_start(later)
+                if earlier != later:
+                    return None
+        if not all(math.isclose(drops[i], drops[0], abs_tol=0.001) for i in (1, 3, 4)):
+            return None
+        return drops[2] - drops[0] if drops[2] > drops[0] else None
 
     def confirms(self, actor, target, t):
         current = self.arrivals.get((actor, t))
@@ -1846,7 +1884,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         elif op == OP_DETONATE_PROJ and len(body) >= 17:
             det_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
-            barrage.detonate(pid, t)
+            barrage.detonate(pid, t, body[4:17])
             det_per_pid[pid] += 1
             ft = proj_fire_t.get(pid)
             if ft is not None and abs(t - ft) < 0.001:
@@ -2337,7 +2375,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 return
             max_d = max(d for _, d in b)
             absorbed = confirmed_turret_barrier(
-                hero_a, b, shots, all_t_hits, resets, hero_barriers, verified_barrier_losses, previous_cap
+                hero_a, b, shots, all_t_hits, resets, hero_barriers, verified_barrier_losses, previous_cap, barrage
             )
             if absorbed is None:
                 absorbed = confirmed_tony_opener(

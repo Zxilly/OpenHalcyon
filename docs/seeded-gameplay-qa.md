@@ -206,6 +206,11 @@ coverage. The separate strict checks cover timing and cross-message invariants.
   For Tony the first two shots can both leave a positive balance on the
   same barrier. The check reconstructs both losses and requires the third
   shot to damage HP at the expected multiplier. Expiry cannot count as a hit.
+  A single shield update can include a tower shot and a Forward Barrage
+  hit. To separate them the checker requires five distinct aligned shots
+  from one cast at the same point. Four equal surrounding shield losses
+  establish the barrage amount. The excess on the middle hit must predict
+  both following HP losses at 1.625 and 2.25 times the tower opener.
 - Skye's Forward Barrage can produce a crystal impact on the tick that
   a basic projectile launches. For short flights the checker requires
   two consecutive barrage shots with matching detonation IDs, a cast
