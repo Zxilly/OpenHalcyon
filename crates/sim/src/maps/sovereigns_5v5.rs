@@ -911,6 +911,27 @@ impl Room<'_> {
             })
     }
 
+    pub(crate) fn draft_jungle_5v5(&self, index: usize) -> Option<bool> {
+        self.map_5v5
+            .as_ref()?
+            .jungle_assignment
+            .get(index)
+            .copied()
+            .flatten()
+    }
+
+    /// Static map geometry only. A bot scouting a camp must not see occupants,
+    /// current population, or the server's next spawn tick through this API.
+    pub(crate) fn camp_locations_5v5(
+        &self,
+    ) -> impl Iterator<Item = (CampKind5v5, Position, [Position; 2])> + '_ {
+        self.map_5v5.iter().flat_map(|map| {
+            map.camps
+                .iter()
+                .map(|camp| (camp.kind, camp.timer_pos, camp.spawns))
+        })
+    }
+
     pub fn ambient_gold_5v5(&self, id: u32) -> Option<&AmbientGold> {
         self.map_5v5.as_ref()?.ambient_gold.get(&id)
     }

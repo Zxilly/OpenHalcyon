@@ -9,6 +9,7 @@ use halcyon_data::EntityTemplate;
 pub(crate) mod bot_diagnostics;
 pub mod hero_policy;
 pub mod macro_bt;
+mod rise_jungle;
 mod skills;
 mod targeting;
 pub mod threat;
@@ -406,6 +407,12 @@ impl Room<'_> {
                 Command::MoveTo(goal) => self.stabilized_move_to_with_hold(i, goal, bb),
                 other => other,
             };
+        }
+
+        // Reaching a public camp marker before the opening spawn is a
+        // successful arrival. Don't immediately wander back toward lane.
+        if bb.mode == MacroMode::JungleFarm && bb.focus_entity.is_none() {
+            return Command::Stop;
         }
 
         if let Some((_, point, at)) = self.entities.last_seen(i)

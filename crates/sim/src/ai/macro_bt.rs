@@ -1,5 +1,6 @@
 //! Layer 3 deterministic macro Behavior Tree built on `bonsai-bt 0.14.0`.
 
+use super::rise_jungle::OpeningCamp;
 use super::threat::ThreatAssessment;
 use crate::Entity;
 use crate::Kind;
@@ -104,12 +105,15 @@ impl MacroBlackboard {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct MacroBtRuntime {
     bt: BT<MacroAction, MacroBlackboard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opening_camp: Option<OpeningCamp>,
 }
 
 impl MacroBtRuntime {
     fn new(home: Position) -> Self {
         Self {
             bt: BT::new(build_macro_behavior(), MacroBlackboard::new(home)),
+            opening_camp: None,
         }
     }
 }
@@ -138,6 +142,12 @@ impl BotBrains {
 
     pub(crate) fn blackboard(&self, actor_id: u32) -> Option<&MacroBlackboard> {
         self.runtimes.get(&actor_id).map(|rt| rt.bt.blackboard())
+    }
+
+    pub(super) fn on_opening_clear(&self, actor_id: u32) -> bool {
+        self.runtimes
+            .get(&actor_id)
+            .is_some_and(|rt| rt.opening_camp.is_some())
     }
 
     pub(crate) fn blackboard_mut(&mut self, actor_id: u32) -> Option<&mut MacroBlackboard> {
@@ -187,7 +197,8 @@ struct MacroContext {
     base_threat: Option<(u32, Position)>,
     objective: Option<ObjectiveInfo>,
     teamfight_target: Option<(u32, Position)>,
-    jungle_camp: Option<(u32, Position)>,
+    jungle_camp: Option<(Option<u32>, Position)>,
+    opening_camp: Option<OpeningCamp>,
 }
 
 const MACRO_MODE_DWELL_TICKS: u64 = 15;
@@ -306,7 +317,7 @@ fn eval_macro_action(action: MacroAction, bb: &mut MacroBlackboard, ctx: &MacroC
                 && ctx.hp_ratio >= ctx.jungle_farm_min_hp_ratio
                 && ctx.nearby_enemy_heroes == 0
             {
-                enter_mode(bb, ctx, MacroMode::JungleFarm, Some(camp_id), camp_pos);
+                enter_mode(bb, ctx, MacroMode::JungleFarm, camp_id, camp_pos);
                 Running
             } else {
                 Failure
@@ -736,8 +747,7 @@ impl Room<'_> {
         }
         let mut best: Option<(f32, u32, Position)> = None;
         for (ci, camp) in self.entities.iter().enumerate() {
-            let camp_vitals = self.entities.vitals(ci);
-            if camp.kind != Kind::Neutral || camp_vitals.hp <= 0.0 {
+            if camp.kind != Kind::Neutral || !self.bot_can_target(hero.team, ci) {
                 continue;
             }
             if Self::classify_objective(camp.type_id).is_some() {
@@ -748,7 +758,7 @@ impl Room<'_> {
             // Score only camps the team can actually target. Otherwise a bot
             // can alternate between a hidden camp's anchor and its lane each
             // time it crosses the arrival radius, with no legal attack.
-            if d > 22.0 || !self.bot_can_target(hero.team, ci) {
+            if d > 22.0 {
                 continue;
             }
             if !self.is_position_reachable(hero_pos, camp_pos) {
@@ -765,6 +775,7 @@ impl Room<'_> {
             {
                 continue;
             }
+            let camp_vitals = self.entities.vitals(ci);
             let hp_ratio = (camp_vitals.hp / camp_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
             let rank = d + hp_ratio * 3.0;
             if best.is_none_or(|(bd, bid, _)| (rank, camp.id) < (bd, bid)) {
@@ -814,6 +825,26 @@ impl Room<'_> {
                 && self.bot_can_target(hero.team, ci)
         });
 
+        let mut opening_camp = None;
+        let jungle_camp = if self.rise_opening_active() {
+            if self.rise_jungler(hero.team) == Some(hero_idx) {
+                let mut camp = self
+                    .bot_brains
+                    .runtimes
+                    .get(&hero.id)
+                    .and_then(|runtime| runtime.opening_camp)
+                    .unwrap_or_default();
+                let plan = self.rise_opening_plan(hero_idx, threat, &mut camp);
+                opening_camp = Some(camp);
+                plan
+            } else {
+                None
+            }
+        } else {
+            self.find_jungle_camp(hero_idx, threat)
+                .map(|(id, pos)| (Some(id), pos))
+        };
+
         MacroContext {
             tick: self.tick,
             hero_pos,
@@ -836,7 +867,8 @@ impl Room<'_> {
             base_threat: self.find_base_defense_threat(hero_idx, home),
             objective: self.best_objective_for(hero_idx),
             teamfight_target: self.find_teamfight_target(hero_idx, threat),
-            jungle_camp: self.find_jungle_camp(hero_idx, threat),
+            jungle_camp,
+            opening_camp,
         }
     }
 
@@ -856,6 +888,7 @@ impl Room<'_> {
             .runtimes
             .entry(hero_id)
             .or_insert_with(|| Box::new(MacroBtRuntime::new(ctx.home)));
+        runtime.opening_camp = ctx.opening_camp;
         if runtime.bt.is_finished() {
             runtime.bt.reset_bt();
         }

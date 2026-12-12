@@ -357,6 +357,15 @@ impl Room<'_> {
         let mut best: Option<(u8, f32, u32)> = None;
 
         self.entities.for_each_unordered(|(t, t_tf, t_vitals)| {
+            // A scout destination has no target. During the Rise opening
+            // clear, a neighbouring camp must not pull us off our route.
+            if mode == MacroMode::JungleFarm
+                && self.rise_opening_active()
+                && t.kind == Kind::Neutral
+                && focus_entity != Some(t.id)
+            {
+                return;
+            }
             if t_vitals.hp <= 0. || t.team == e.team {
                 return;
             }
