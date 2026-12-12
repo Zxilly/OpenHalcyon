@@ -32,7 +32,76 @@ def barrier(actor):
     return (0, 0, 0x43E, struct.pack(">IIeIH6x", actor, actor, 2.0, 9527, 858))
 
 
+def checkpoint(base, life, visibility):
+    rows = opening(base)
+    checkpoint_rows = rows[:12]
+    for _, _, op, body in rows:
+        if op != 0x03F3:
+            continue
+        hero = bytearray(body[:746])
+        state = life if hero[745] == 22 else 0
+        struct.pack_into(">f", hero, 42, 0.0 if state else 697.0)
+        struct.pack_into(">If", hero, 330, state, 1.609 if state else -1.0)
+        if hero[745] == 22:
+            hero[713:737] = visibility
+        checkpoint_rows.append((1, 0, op, bytes(hero)))
+    return checkpoint_rows + rows[12:13]
+
+
 class SoloComparison(unittest.TestCase):
+    def test_checkpoints_rebuild_live_visibility_and_both_death_phases(self):
+        stream = Stream()
+        # c65272bb actor 1522. Rows 0 and 7 and both mask bytes must survive
+        # independently of the two team rows, even through death.
+        visibility = bytearray(24)
+        visibility[0::8] = bytes([3, 2, 0])
+        visibility[7::8] = bytes([5, 0, 4])
+        stream.chunk(
+            opening(1500)
+            + [
+                (0, 0, 0x042B, struct.pack(">IBBBB6x", 1522, 0, 3, 2, 0)),
+                (0, 0, 0x042B, struct.pack(">IBBBB6x", 1522, 7, 5, 0, 4)),
+                (0, 0, 0x0430, bytes.fromhex("000005f2000005eb000000000000")),
+            ],
+            True,
+        )
+        self.assertFalse(stream.heroes.valid())
+        stream.chunk(
+            checkpoint(1500, 1, visibility)
+            + [(1, 0, 0x0431, bytes.fromhex("000005f20000"))],
+            False,
+        )
+        stream.chunk(
+            checkpoint(1500, 2, visibility)
+            + [(2, 0, 0x0432, struct.pack(">I18x", 1522))],
+            False,
+        )
+        stream.chunk(checkpoint(1500, 0, visibility), False)
+        self.assertTrue(stream.heroes.valid())
+        self.assertEqual((stream.heroes.present, stream.heroes.dead), (30, 2))
+        self.assertIn("| Reference | 3 | 30 / 30 | 2 | none |", report(stream, stream))
+
+    def test_checkpoint_mismatch_does_not_reset_live_state(self):
+        stream = Stream()
+        stream.chunk(opening(1500), True)
+        rows = checkpoint(1500, 1, bytes(range(24)))
+        rows[12] = rows[13]  # missing and duplicate slots
+        rows.insert(-1, (1, 0, 0x042B, struct.pack(">IBBBB", 1522, 0, 3, 2, 0)))
+        stream.chunk(rows, False)
+        stream.chunk(checkpoint(1500, 0, bytes(24)), False)
+        self.assertFalse(stream.heroes.valid())
+        self.assertEqual(
+            stream.heroes.errors,
+            {
+                "missing declaration": 1,
+                "unexpected declaration": 1,
+                "visibility": 1,
+                "death state": 1,
+                "HP or respawn time": 1,
+                "extra 042B": 1,
+            },
+        )
+
     def test_income_records_separate_effects_in_one_flush_without_inventing_ticks(self):
         def income(actor=1518, mode=0):
             return 0, 1.0, 0x041D, struct.pack(">IfBB4x", actor, 0.3, 6, mode)

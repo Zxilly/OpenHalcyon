@@ -9,6 +9,9 @@ import struct
 
 from verify_wire_contract import (
     HERO_TEMPLATE_NAMES,
+    OP_ACTOR_DEAD,
+    OP_ACTOR_DEATH,
+    OP_ACTOR_RESPAWN,
     OP_APPLY_BUFF_COMPACT,
     OP_APPLY_BUFF_EXTENDED,
     OP_FIRE_PROJ,
@@ -17,6 +20,7 @@ from verify_wire_contract import (
     OP_INIT_COOLDOWN,
     OP_MOD_CHARGES,
     OP_MOD_RES,
+    OP_MOD_VIS,
     OP_PLAY_PT_ABILITY,
     OP_PLAY_TGT_ABILITY,
     read_all_records,
@@ -29,6 +33,10 @@ SCENE_SETTINGS = 0x046F
 DISMISS = 0x0470
 MOD_COOLDOWN = 0x0428
 SCENE_SLOT_OFFSET = 745
+HERO_HP_OFFSET = 42
+HERO_LIFE_OFFSET = 330
+VISIBILITY = slice(713, 737)
+VISIBILITY_ROWS = 8
 SHOOTER_OFFSET = 14
 SLOTS = range(14, 24)
 PREAMBLE = [(PLAYER_INFO, 216)] * len(SLOTS) + [
@@ -44,6 +52,85 @@ SCENE_LAYOUT = struct.Struct(">64sfB")
 FRACTIONAL_INCOME = struct.pack(">fBB", 0.3, 6, 0)
 VARYA_TEMPLATE = 413
 CHAIN_GRANTS = (961, 962, 962, 963)
+
+
+@dataclass
+class HeroCheckpoints:
+    """Reconstruct each seat's roster from live records, never from seek data."""
+
+    visibility: dict[int, bytearray] = field(default_factory=dict)
+    death: dict[int, int] = field(default_factory=dict)
+    chunks: int = 0
+    present: int = 0
+    dead: int = 0
+    errors: Counter = field(default_factory=Counter)
+    first_error: str = ""
+
+    def observe(self, op, body):
+        if op == OP_HERO_SPAWN:
+            actor = struct.unpack_from(">I", body, 8)[0]
+            self.visibility[actor] = bytearray(body[VISIBILITY])
+            self.death[actor] = struct.unpack_from(">I", body, HERO_LIFE_OFFSET)[0]
+        elif op in (OP_MOD_VIS, OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN):
+            actor = struct.unpack_from(">I", body)[0]
+            if actor not in self.death:
+                return
+            if op == OP_MOD_VIS:
+                index, state, mask, aux = struct.unpack_from(">BBBB", body, 4)
+                if index >= VISIBILITY_ROWS:
+                    raise ValueError("invalid hero visibility index")
+                self.visibility[actor][index::VISIBILITY_ROWS] = bytes(
+                    (state, mask, aux)
+                )
+            elif op == OP_ACTOR_DEATH:
+                self.death[actor] = 1
+            elif op == OP_ACTOR_DEAD and self.death[actor] == 1:
+                self.death[actor] = 2
+            elif op == OP_ACTOR_RESPAWN:
+                self.death[actor] = 0
+
+    def check(self, declarations, overrides):
+        self.chunks += 1
+
+        def mismatch(actor, reason):
+            self.errors[reason] += 1
+            if not self.first_error:
+                self.first_error = f"chunk {self.chunks}, actor {actor}, {reason}"
+
+        seen = set()
+        for body in declarations:
+            actor = struct.unpack_from(">I", body, 8)[0]
+            if actor not in self.death or actor in seen:
+                mismatch(actor, "unexpected declaration")
+                continue
+            seen.add(actor)
+            self.present += 1
+            if body[VISIBILITY] != self.visibility[actor]:
+                mismatch(actor, "visibility")
+            state, remaining = struct.unpack_from(">If", body, HERO_LIFE_OFFSET)
+            hp = struct.unpack_from(">f", body, HERO_HP_OFFSET)[0]
+            expected = self.death[actor]
+            self.dead += int(expected != 0)
+            if state != expected:
+                mismatch(actor, "death state")
+            if not (
+                math.isfinite(hp)
+                and math.isfinite(remaining)
+                and (
+                    hp == 0 and remaining >= 0
+                    if expected
+                    else hp > 0 and remaining == -1
+                )
+            ):
+                mismatch(actor, "HP or respawn time")
+        for actor in self.death.keys() - seen:
+            mismatch(actor, "missing declaration")
+        for actor in overrides:
+            if actor in self.death:
+                mismatch(actor, "extra 042B")
+
+    def valid(self):
+        return self.chunks > 0 and not self.errors
 
 
 @dataclass
@@ -73,6 +160,7 @@ class ChainTiming:
 
 @dataclass
 class Stream:
+    heroes: HeroCheckpoints = field(default_factory=HeroCheckpoints)
     roster: dict = field(default_factory=dict)
     actors: dict = field(default_factory=dict)
     checkpoint: Counter = field(default_factory=Counter)
@@ -206,6 +294,8 @@ class Stream:
         self.viewer = actor, team
         self.elapsed = elapsed
         header = True
+        declarations = []
+        overrides = []
         ready = []
         for i, (_, timestamp, op, body) in enumerate(records):
             if not math.isfinite(timestamp) or timestamp < self.last_time:
@@ -219,16 +309,23 @@ class Stream:
                 self.declare(body)
             if header:
                 self.checkpoint[op, len(body)] += 1
+                if op == OP_HERO_SPAWN:
+                    declarations.append(body)
+                elif op == OP_MOD_VIS:
+                    overrides.append(struct.unpack_from(">I", body)[0])
                 if op == DISMISS:
                     if body != bytes(1) or (first and i != len(PREAMBLE)):
                         raise ValueError("invalid compact scene boundary")
                     header = False
+                    if not first:
+                        self.heroes.check(declarations, overrides)
             else:
                 if len(body) % 8 != 6:
                     raise ValueError(f"unaligned live opcode {op:04X}")
                 self.live[op, len(body)] += 1
                 if first and op in READY:
                     ready.append(op)
+                self.heroes.observe(op, body)
                 self.event(op, body)
         if header:
             raise ValueError("missing compact scene boundary")
@@ -264,7 +361,22 @@ def report(reference, candidate):
         "",
         f"Reference {reference.last_time:.2f}s. Candidate {candidate.last_time:.2f}s.",
         "Counts describe distinct observations. Match length, visibility and decisions can change coverage.",
+        "",
+        "## Hero checkpoints",
+        "",
+        "Each recording uses its own live 03F3 declarations, 042B rows and 0430–0432 lifecycle events.",
+        "The opening chunk has no hero checkpoint. Dead rows include both death phases.",
+        "",
+        "| Recording | Chunks checked | Heroes present / expected | Dead rows | Mismatches | First mismatch |",
+        "|---|---|---|---|---|---|",
     ]
+    for label, stream in (("Reference", reference), ("Candidate", candidate)):
+        heroes = stream.heroes
+        issues = ", ".join(f"{k} × {n}" for k, n in sorted(heroes.errors.items()))
+        lines.append(
+            f"| {label} | {heroes.chunks} | {heroes.present} / {heroes.chunks * len(SLOTS)} "
+            f"| {heroes.dead} | {issues or 'none'} | {heroes.first_error or '—'} |"
+        )
     for phase in ("checkpoint", "live"):
         expected, actual = getattr(reference, phase), getattr(candidate, phase)
 
@@ -399,12 +511,23 @@ def main():
     parser.add_argument("reference", type=Path)
     parser.add_argument("candidate", type=Path)
     parser.add_argument("--output", type=Path)
+    parser.add_argument(
+        "--strict-checkpoints",
+        action="store_true",
+        help="fail if either recording lacks intermediate checkpoints or disagrees with its live hero stream",
+    )
     args = parser.parse_args()
-    result = report(read_stream(args.reference), read_stream(args.candidate))
+    reference = read_stream(args.reference)
+    candidate = read_stream(args.candidate)
+    result = report(reference, candidate)
     if args.output:
         args.output.write_text(result, encoding="utf-8")
     else:
         print(result, end="")
+    if args.strict_checkpoints and not (
+        reference.heroes.valid() and candidate.heroes.valid()
+    ):
+        raise SystemExit("Solo hero checkpoint validation failed")
 
 
 if __name__ == "__main__":
