@@ -302,6 +302,14 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
         out.extend(mode_variables::Opening::Solo.messages());
     } else {
         room.solo_structure_snapshot.append(&mut out);
+        rise_shop::declare(
+            room.known_queue,
+            &room.world,
+            &mut room.solo_slots,
+            &mut room.scene_views[seat],
+            &mut out,
+            rise_shop::KeeperPhase::Snapshot,
+        );
         structure_effects::append_turret_reductions(&mut out, room.world.tick);
         room.camp_markers
             .append_opening(&mut out, &room.world, team + 1);
@@ -339,7 +347,18 @@ pub(crate) fn initial_structures(room: &mut Room) {
         structure_effects::append_solo(&mut batch, &mut effects);
         structure_effects::append_crystal_start(&mut batch, &effects);
         structure_effects::append_turret_reductions(&mut batch, room.world.tick);
-        if let Some((actor, _, message)) = halcyon_protocol::SoloStructure::base_shopkeeper(team) {
+        if room.known_queue == Some(KnownQueue::SoloBots) && room.world.is_5v5_enabled() {
+            rise_shop::declare(
+                room.known_queue,
+                &room.world,
+                &mut room.solo_slots,
+                &mut room.scene_views[0],
+                &mut batch,
+                rise_shop::KeeperPhase::Live,
+            );
+        } else if let Some((actor, _, message)) =
+            halcyon_protocol::SoloStructure::base_shopkeeper(team)
+        {
             batch.push(message);
             batch.extend(halcyon_protocol::SoloStructure::shopkeeper_opening_buffs(
                 actor,
@@ -421,6 +440,18 @@ pub(crate) fn collect_shops_into_frames(
             continue;
         };
         if let ShopSyncMode::Sovereigns5v5 { river_ready } = mode {
+            if room.known_queue == Some(KnownQueue::SoloBots) && room.world.is_5v5_enabled() {
+                rise_shop::declare(
+                    room.known_queue,
+                    &room.world,
+                    &mut room.solo_slots,
+                    &mut room.scene_views[seat_idx],
+                    &mut seat_frame.phase1_declare_aoi,
+                    rise_shop::KeeperPhase::Live,
+                );
+                rise_shop::sync(room, seat_idx, seat_frame);
+                continue;
+            }
             if !room.scene_views[seat_idx].shop_base_declared
                 && let Some((actor, _, message)) = SoloStructure::base_shopkeeper(team)
             {

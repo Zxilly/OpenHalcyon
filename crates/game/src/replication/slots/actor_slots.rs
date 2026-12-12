@@ -208,7 +208,11 @@ impl ActorSlots {
     /// A new scene gets a fresh client table. Preserve indices of living actors.
     pub fn retain_living(&mut self, entities: &halcyon_sim::Actors<'_>) {
         for (slot, awaiting) in self.minions.iter_mut().zip(&mut self.awaiting_destroy) {
-            if slot.is_some_and(|id| !entities.iter_views().any(|e| e.id == id && e.hp() > 0.0)) {
+            // River keepers outlive the connection but have no sim entity.
+            if slot.is_some_and(|id| {
+                !matches!(id, RIVER_LEFT_SLOT_KEY | RIVER_RIGHT_SLOT_KEY)
+                    && !entities.iter_views().any(|e| e.id == id && e.hp() > 0.0)
+            }) {
                 *slot = None;
                 *awaiting = false;
             }

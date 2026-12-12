@@ -375,7 +375,15 @@ async fn client(
             view.observer_guard_links(&r.world, &mut b);
         } else {
             r.solo_structure_snapshot.append(&mut b);
-            if matches!(scene, Some(tower_aggro::ObserverScene::Solo(_))) {
+            if let Some(tower_aggro::ObserverScene::Solo(slots)) = &mut scene {
+                scene::rise_shop::declare(
+                    r.known_queue,
+                    &r.world,
+                    slots,
+                    &mut view,
+                    &mut b,
+                    scene::rise_shop::KeeperPhase::Snapshot,
+                );
                 r.ability_wire.append_inara_spectator(&view, &mut b);
             }
         }
@@ -881,6 +889,16 @@ impl Room {
                     &mut batch,
                     true,
                 );
+                if let tower_aggro::ObserverScene::Solo(slots) = scene {
+                    scene::rise_shop::declare(
+                        self.known_queue,
+                        &self.world,
+                        slots,
+                        &mut o.view,
+                        &mut batch,
+                        scene::rise_shop::KeeperPhase::Live,
+                    );
+                }
             }
             batch.retain(|m| {
                 if o.scene.is_some()

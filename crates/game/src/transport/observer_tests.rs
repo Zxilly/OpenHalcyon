@@ -6,6 +6,99 @@ use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, Prog
 use halcyon_types::{MatchHost, Reservation};
 
 #[tokio::test]
+async fn solo_shop_observer_retries_only_a_missing_river_slot_and_rejoins_once() {
+    use halcyon_protocol::EntitySpawnBody;
+    use scene::rise_shop::{KeeperPhase, declare};
+    let (_rooms, _, shared, _rx, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    room.world.entities[0].bot = true;
+    room.seats[0].peers = Default::default();
+    room.world.tick = halcyon_sim::map_5v5::RIVER_SHOP_SPAWN_TICK - 1;
+    let mut scene = tower_aggro::ObserverScene::new(&room);
+    let Some(tower_aggro::ObserverScene::Solo(slots)) = &mut scene else {
+        panic!()
+    };
+    let mut view = tower_aggro::View::default();
+    let mut batch = Batch::new();
+    declare(
+        room.known_queue,
+        &room.world,
+        slots,
+        &mut view,
+        &mut batch,
+        KeeperPhase::Snapshot,
+    );
+    let shops = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter(|m| m.is(Opcode::EntitySpawn))
+            .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
+            .filter(|b| matches!(b.template, 329 | 330))
+            .map(|b| (b.actor, b.slot))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shops(&batch), [(6530, 36), (6531, 37)]);
+    for id in 10_000..10_147 {
+        assert!(slots.alloc_dynamic(id).is_some());
+    }
+    let (tx, mut rx) = mpsc::channel(4);
+    let grant = Uuid::new_v4();
+    room.observers.insert(
+        grant,
+        Observer {
+            view,
+            scene,
+            exit: None,
+            viewer: Uuid::new_v4(),
+            address: String::new(),
+            stop: watch::channel(false).0,
+            live: Some(tx),
+            history: Arc::default(),
+            notify: Arc::default(),
+            expires: Instant::now() + Duration::from_secs(60),
+        },
+    );
+    room.world.tick += 1;
+    room.tick_observers(&[]);
+    assert_eq!(shops(&rx.try_recv().unwrap()), [(6532, 199)]);
+    let observer = room.observers.get_mut(&grant).unwrap();
+    let Some(tower_aggro::ObserverScene::Solo(slots)) = &mut observer.scene else {
+        panic!()
+    };
+    slots.released(10_000);
+    room.world.tick += 1;
+    room.tick_observers(&[]);
+    assert_eq!(shops(&rx.try_recv().unwrap()), [(6533, 52)]);
+    room.world.tick += 1;
+    room.tick_observers(&[]);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).all(|b| shops(&b).is_empty()));
+
+    // Rebuild the view with the same live slot table, as on a player rejoin.
+    let observer = room.observers.remove(&grant).unwrap();
+    let Some(tower_aggro::ObserverScene::Solo(mut slots)) = observer.scene else {
+        panic!()
+    };
+    slots.retain_living(&room.world.entities);
+    let mut fresh = tower_aggro::View::default();
+    batch.clear();
+    for phase in [KeeperPhase::Snapshot, KeeperPhase::Live] {
+        declare(
+            room.known_queue,
+            &room.world,
+            &mut slots,
+            &mut fresh,
+            &mut batch,
+            phase,
+        );
+    }
+    assert_eq!(
+        shops(&batch),
+        [(6530, 36), (6531, 37), (6532, 199), (6533, 52)]
+    );
+}
+
+#[tokio::test]
 async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_observer() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();

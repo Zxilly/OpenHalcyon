@@ -268,7 +268,7 @@ impl EntitySpawnBody {
     /// Blowfish 8-byte aligned `0x03F2` body size in bytes (4 trailing padding bytes).
     pub const PADDED_LEN: usize = 126;
 
-    /// Verified skin hash for structures (crystals, turrets, beacons, base shops).
+    /// Structure_DefaultSkin for crystals, turrets, beacons and river shops.
     pub const STRUCTURE_SKIN: u32 = 0xc10b_41da;
     /// Verified skin hash for 5v5 Solo armories (`VainNode`).
     pub const ARMORY_SKIN: u32 = 0x4a2e_ed42;
@@ -276,7 +276,7 @@ impl EntitySpawnBody {
     pub const MINION_SKIN: u32 = 0xeb39_ce55;
     /// Verified skin hash for jungle creeps, sentries, miners, and jungle shops.
     pub const JUNGLE_MINION_SKIN: u32 = 0x4dd5_b7d0;
-    /// Verified skin hash for 5v5 shopkeepers (`329`/`330`).
+    /// Base shopkeeper (`329`, `5v5BaseShop`).
     pub const SHOPKEEPER_SKIN: u32 = 0xb535_88b5;
     /// Verified empty skin hash (`jhash2("")`, used by `MinimapIconActor_*`).
     pub const EMPTY_SKIN: u32 = 0x3df6_41a9;

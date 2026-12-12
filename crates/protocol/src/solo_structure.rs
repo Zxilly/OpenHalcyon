@@ -142,10 +142,28 @@ impl SoloStructure {
 }
 
 const SHOPKEEPER_HP: f32 = 450.0;
-const BUFF_INVULNERABLE: u16 = 27;
+#[repr(u32)]
+enum Shopkeeper {
+    Base = 329,
+    River = 330,
+}
+
+impl Shopkeeper {
+    fn spawn(self, actor: u32, slot: u8, team: u8) -> EntitySpawnBody {
+        // The Windows client resolves this name within the template's own
+        // skin table before it can create even an off-screen actor.
+        let skin = match self {
+            Self::Base => EntitySpawnBody::SHOPKEEPER_SKIN,
+            Self::River => EntitySpawnBody::STRUCTURE_SKIN,
+        };
+        EntitySpawnBody::new(self as u32, skin, actor, slot, team)
+    }
+}
+
+const BUFF_INVULNERABLE: u16 = crate::BuffDefinition::Invulnerable.as_raw();
 const BUFF_SHOP_CAN_ICON: u16 = 173;
 const BUFF_SHOP_ALLOW_PURCHASE: u16 = 174;
-const BUFF_SHOP_GRANT_5V5_BASE: u16 = 177;
+const BUFF_SHOP_GRANT_5V5_BASE: u16 = crate::BuffDefinition::ShopGrantStoreAccess5v5Base.as_raw();
 const PERMANENT_DURATION_BITS: u16 = 0xbc00;
 const SHOP_ALLOW_DURATION_BITS: u16 = 0x3e00;
 
@@ -162,6 +180,19 @@ impl SoloStructure {
 
     /// Compact `0x03F2` declaration for team `0`/`1`'s 5v5 Base Shopkeeper (`329`).
     pub fn base_shopkeeper(team: u8) -> Option<(u32, u8, Message)> {
+        Self::base_shopkeeper_with_mask(team, crate::EntityStatMask::Full)
+    }
+
+    /// Initial live declaration. The first checkpoint after creation carries
+    /// the full stats and a different heading, like a rejoining client.
+    pub fn pristine_base_shopkeeper(team: u8) -> Option<(u32, u8, Message)> {
+        Self::base_shopkeeper_with_mask(team, crate::EntityStatMask::Pristine)
+    }
+
+    fn base_shopkeeper_with_mask(
+        team: u8,
+        mask: crate::EntityStatMask,
+    ) -> Option<(u32, u8, Message)> {
         let (actor, slot, wire_team, x_bits, z_bits) = match team {
             0 => (
                 Self::BASE_SHOP_LEFT_ACTOR,
@@ -179,15 +210,20 @@ impl SoloStructure {
             ),
             _ => return None,
         };
+        let position = [x_bits, 0x3d75_be29, z_bits];
+        if mask == crate::EntityStatMask::Pristine {
+            let mut body = Shopkeeper::Base.spawn(actor, slot, wire_team);
+            body.position = position.map(f32::from_bits);
+            body.forward = [0, 0xbc8e_f859, 0x3f7f_f604].map(f32::from_bits);
+            body.set_stat_mask(mask);
+            let message = body
+                .with_team_visibility(0, EntitySpawnBody::VISIBILITY_PRISTINE_MASK)
+                .encode();
+            return Some((actor, slot, message));
+        }
         let heading = [0, (-0.0f32).to_bits(), 1.0f32.to_bits()];
-        let msg = Self::encode_shopkeeper(
-            actor,
-            329,
-            slot,
-            wire_team,
-            [x_bits, 0x3d75_be29, z_bits],
-            heading,
-        );
+        let msg =
+            Self::encode_shopkeeper(actor, Shopkeeper::Base, slot, wire_team, position, heading);
         Some((actor, slot, msg))
     }
 
@@ -216,25 +252,19 @@ impl SoloStructure {
         };
         (
             actor,
-            Self::encode_shopkeeper(actor, 330, slot, 0, pos, heading),
+            Self::encode_shopkeeper(actor, Shopkeeper::River, slot, 0, pos, heading),
         )
     }
 
     fn encode_shopkeeper(
         actor: u32,
-        template: u16,
+        template: Shopkeeper,
         slot: u8,
         wire_team: u8,
         pos_bits: [u32; 3],
         heading_bits: [u32; 3],
     ) -> Message {
-        let mut body = EntitySpawnBody::new(
-            u32::from(template),
-            EntitySpawnBody::SHOPKEEPER_SKIN,
-            actor,
-            slot,
-            wire_team,
-        );
+        let mut body = template.spawn(actor, slot, wire_team);
         body.position = pos_bits.map(f32::from_bits);
         body.forward = heading_bits.map(f32::from_bits);
         body.hp = SHOPKEEPER_HP;
@@ -246,15 +276,40 @@ impl SoloStructure {
             .encode()
     }
 
-    /// Opening `Buff_Shop_GrantStoreAccess_5v5Base` (`177`) and `Buff_Invulnerable` (`27`)
-    /// applied to each declared 5v5 shopkeeper actor.
-    pub fn shopkeeper_opening_buffs(actor: u32) -> [Message; 2] {
-        let first_instance = match actor {
+    fn shopkeeper_first_instance(actor: u32) -> u32 {
+        match actor {
             Self::BASE_SHOP_LEFT_ACTOR => 6592,
             Self::BASE_SHOP_RIGHT_ACTOR => 6599,
             Self::RIVER_SHOP_LEFT_ACTOR => 6606,
             _ => 6608,
-        };
+        }
+    }
+
+    /// The two permanent self effects reserve the first two instances.
+    /// Initial base grants follow them in reverse roster order (c65272bb).
+    pub fn base_shopkeeper_opening_grant(keeper: u32, hero: u32, order: u32) -> Message {
+        let instance = Self::shopkeeper_first_instance(keeper) + 2 + order;
+        Self::shop_allow_purchase_message(hero, keeper, instance)
+    }
+
+    /// Opening `Buff_Shop_GrantStoreAccess_5v5Base` (`177`) and `Buff_Invulnerable` (`27`)
+    /// applied to each declared 5v5 shopkeeper actor.
+    pub fn shopkeeper_opening_buffs(actor: u32) -> [Message; 2] {
+        Self::shopkeeper_buffs(actor, None)
+    }
+
+    pub fn shopkeeper_snapshot_buffs(actor: u32) -> [Message; 2] {
+        Self::shopkeeper_buffs(
+            actor,
+            Some(crate::BuffExtras {
+                stacks: 1,
+                words: [0; 4],
+            }),
+        )
+    }
+
+    fn shopkeeper_buffs(actor: u32, extras: Option<crate::BuffExtras>) -> [Message; 2] {
+        let first_instance = Self::shopkeeper_first_instance(actor);
         [BUFF_SHOP_GRANT_5V5_BASE, BUFF_INVULNERABLE]
             .into_iter()
             .enumerate()
@@ -267,7 +322,7 @@ impl SoloStructure {
                         instance: first_instance + offset as u32,
                         definition,
                     },
-                    extras: None,
+                    extras,
                     suffix: &[],
                 }
                 .to_message()
@@ -365,6 +420,24 @@ mod tests {
             format!("{:x}", digest.finalize()),
             "e0fb95a82162bfccbe25d9797530425e"
         );
+    }
+
+    #[test]
+    fn rise_shopkeepers_use_the_skin_registered_for_each_template() {
+        for right in [false, true] {
+            let team = u8::from(right);
+            let (_, _, base) = SoloStructure::base_shopkeeper(team).unwrap();
+            assert_eq!(
+                &base.body[4..8],
+                &crate::skin_hash("5v5BaseShop").to_be_bytes()
+            );
+            let (_, river) = SoloStructure::river_shopkeeper(right, 54);
+            assert_eq!(&river.body[..8], &[0, 0, 1, 0x4a, 0xc1, 0x0b, 0x41, 0xda]);
+            assert_eq!(
+                &river.body[4..8],
+                &crate::skin_hash("Structure_DefaultSkin").to_be_bytes()
+            );
+        }
     }
 
     #[test]

@@ -3,12 +3,17 @@
 //! can extend it. Hidden movement must never change the icon's expiry.
 use super::spawn_stage::periodic_instance;
 use crate::Room;
-use crate::replication::{Batch, SeatTickFrame, messages::wire_id, slots::tower_aggro::View};
+use crate::replication::{
+    Batch, SeatTickFrame,
+    messages::wire_id,
+    slots::{actor_slots::ActorSlots, tower_aggro::View},
+};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition as Buff, BuffExtras, BuffMutation, BuffPrefix,
-    Fields, Message, Opcode, SoloStructure,
+    Fields, Message, Opcode, SoloStructure, ce::KnownQueue,
 };
-use halcyon_sim::{Position, TICK_HZ};
+use halcyon_sim::{Kind, Position, TICK_HZ, World};
+use std::collections::BTreeSet;
 
 // Remaining half-precision lifetimes at the initial c65272bb scene snapshot.
 // Normal pulses resume with the full 1.5 / 5 second durations.
@@ -105,6 +110,131 @@ fn is_base_keeper(keeper: u32) -> bool {
         keeper,
         SoloStructure::BASE_SHOP_LEFT_ACTOR | SoloStructure::BASE_SHOP_RIGHT_ACTOR
     )
+}
+
+const RIVERS: [(bool, u32); 2] = [
+    (false, SoloStructure::RIVER_SHOP_LEFT_ACTOR),
+    (true, SoloStructure::RIVER_SHOP_RIGHT_ACTOR),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeeperPhase {
+    Live,
+    Snapshot,
+}
+
+fn keeper_slot(view: &View, actor: u32) -> Option<u8> {
+    view.slot(actor - u32::from(wire_id(0)))
+}
+
+/// Keepers are scene actors, independent of fog and of the current shop UI.
+/// Match a declaration to the view's actual registration so a delayed second
+/// river slot can be retried without repeating the first keeper.
+pub(crate) fn declare(
+    queue: Option<KnownQueue>,
+    world: &World,
+    slots: &mut ActorSlots,
+    view: &mut View,
+    out: &mut Batch,
+    phase: KeeperPhase,
+) {
+    if queue != Some(KnownQueue::SoloBots) || !world.is_5v5_enabled() {
+        return;
+    }
+    let start = out.len();
+    let fresh = phase == KeeperPhase::Live && world.tick <= 1;
+    if !view.shop_base_declared {
+        for team in [0, 1] {
+            let (actor, slot, message) = if fresh {
+                SoloStructure::pristine_base_shopkeeper(team)
+            } else {
+                SoloStructure::base_shopkeeper(team)
+            }
+            .expect("both Rise teams have base shops");
+            if keeper_slot(view, actor) == Some(slot) {
+                continue;
+            }
+            out.push(message);
+            if !fresh {
+                out.extend(SoloStructure::shopkeeper_snapshot_buffs(actor));
+                continue;
+            }
+            // c65272bb 5.116s: 177, the five known members of this team in
+            // reverse roster order, then 27. No hidden position is consulted.
+            let [access, invulnerable] = SoloStructure::shopkeeper_opening_buffs(actor);
+            out.push(access);
+            for (order, hero) in (0..world.entities.len())
+                .rev()
+                .map(|index| &world.entities[index])
+                .filter(|entity| entity.kind == Kind::Hero && entity.team == team)
+                .enumerate()
+            {
+                if view.knows(hero.id) {
+                    out.push(SoloStructure::base_shopkeeper_opening_grant(
+                        actor,
+                        u32::from(wire_id(hero.id)),
+                        order as u32,
+                    ));
+                }
+            }
+            out.push(invulnerable);
+        }
+        view.shop_base_declared = true;
+    }
+    if !view.shop_river_declared && world.tick >= halcyon_sim::map_5v5::RIVER_SHOP_SPAWN_TICK {
+        let mut complete = true;
+        for (right, actor) in RIVERS {
+            if keeper_slot(view, actor).is_some() {
+                continue;
+            }
+            let Some(slot) = slots.river_shop_slot(right) else {
+                complete = false;
+                continue;
+            };
+            out.push(SoloStructure::river_shopkeeper(right, slot).1);
+            out.extend(match phase {
+                KeeperPhase::Live => SoloStructure::shopkeeper_opening_buffs(actor),
+                KeeperPhase::Snapshot => SoloStructure::shopkeeper_snapshot_buffs(actor),
+            });
+        }
+        view.shop_river_declared = complete;
+    }
+    view.declarations_at(&out[start..], world.tick);
+}
+
+/// The first and all later post-opening checkpoints in c65272bb restore
+/// 6531 before 6530, then their extended self effects in the same order.
+pub(crate) fn append_checkpoint(view: &View, actors: &mut Batch, visible: &mut BTreeSet<u32>) {
+    let mut effects = Batch::new();
+    let mut append = |actor, message: Message| {
+        if visible.insert(actor) {
+            actors.push(message);
+            effects.extend(SoloStructure::shopkeeper_snapshot_buffs(actor));
+        }
+    };
+    for (right, actor) in RIVERS.into_iter().rev() {
+        if let Some(slot) = keeper_slot(view, actor) {
+            append(actor, SoloStructure::river_shopkeeper(right, slot).1);
+        }
+    }
+    for team in [1, 0] {
+        if let Some((actor, slot, message)) = SoloStructure::base_shopkeeper(team)
+            && keeper_slot(view, actor) == Some(slot)
+        {
+            append(actor, message);
+        }
+    }
+    actors.extend(effects);
+}
+
+pub(crate) fn keeper_self_effect(prefix: BuffPrefix) -> bool {
+    prefix.target == prefix.source
+        && (is_base_keeper(prefix.target)
+            || RIVERS.iter().any(|&(_, actor)| actor == prefix.target))
+        && matches!(
+            Buff::from_raw(prefix.definition),
+            Some(Buff::ShopGrantStoreAccess5v5Base | Buff::Invulnerable)
+        )
 }
 
 /// Return the original self-grant that this pulse can extend in a checkpoint.

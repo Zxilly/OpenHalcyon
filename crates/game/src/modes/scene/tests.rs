@@ -332,6 +332,7 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         let mut tuned = std::collections::BTreeSet::new();
         let mut fountain = std::collections::BTreeMap::<u16, Vec<_>>::new();
         let mut restored = Vec::new();
+        let mut restored_shops = Vec::new();
         let mut variables = Vec::new();
         let mut full_structures = Vec::new();
         let mut compact_structures = Vec::new();
@@ -411,6 +412,12 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                     ));
                     continue;
                 }
+                if matches!(effect.prefix.target, 6530 | 6531) {
+                    assert_eq!(effect.prefix.target, effect.prefix.source);
+                    assert_eq!(effect.extras.unwrap().stacks, 1);
+                    restored_shops.push((effect.prefix.target, effect.prefix.definition));
+                    continue;
+                }
                 assert!(structure_effects::recordable(&m), "{effect:?}");
                 restored.push((
                     effect.prefix.target,
@@ -442,6 +449,10 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         if reconnect {
             assert!(fountain.is_empty());
             assert!(variables.is_empty());
+            assert_eq!(
+                restored_shops,
+                [(6530, 177), (6530, 27), (6531, 177), (6531, 27)]
+            );
             assert_eq!(restored.len(), 49);
             assert_eq!(
                 restored
@@ -459,8 +470,8 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
             assert_eq!(
                 compact_structures,
                 [
-                    295, 297, 297, 297, 339, 339, 339, 340, 340, 340, 341, 341, 341, 349, 349, 349,
-                    349, 349, 349, 349, 349, 350, 350, 350, 350, 351, 352,
+                    295, 297, 297, 297, 329, 329, 339, 339, 339, 340, 340, 340, 341, 341, 341, 349,
+                    349, 349, 349, 349, 349, 349, 349, 350, 350, 350, 350, 351, 352,
                 ]
             );
         } else {
@@ -600,28 +611,59 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 assert!(declared.contains(&effect.prefix.target));
                 assert!(reduction_targets.insert(effect.prefix.target));
             }
-            let shop = next(&mut socket, &cipher).await;
-            assert_eq!(shop.opcode, crate::wire_opcode::EntitySpawn);
-            assert_eq!(u32::from_be_bytes(shop.body[..4].try_into().unwrap()), 329);
-            assert_eq!(
-                u32::from_be_bytes(shop.body[8..12].try_into().unwrap()),
-                halcyon_protocol::SoloStructure::BASE_SHOP_LEFT_ACTOR
-            );
-            assert_eq!(
-                shop.body[116],
-                halcyon_protocol::SoloStructure::BASE_SHOP_LEFT_SLOT
-            );
-            for expected_def in [177u16, 27u16] {
-                let buff = next(&mut socket, &cipher).await;
-                assert_eq!(buff.opcode, crate::wire_opcode::ApplyBuffCompact);
-                let Fields::BuffApplication(effect) = buff.fields().unwrap() else {
-                    panic!("expected shopkeeper buff");
-                };
+            // c65272bb at 5.116 s. Map the captured recipients to their
+            // corresponding local team slots, preserving the grant order.
+            for (actor, slot, team, first) in [(6530, 36, 1, 6592), (6531, 37, 2, 6599)] {
+                let shop = next(&mut socket, &cipher).await;
+                assert!(shop.is(crate::Opcode::EntitySpawn));
+                let (body, _) = halcyon_protocol::EntitySpawnBody::read_padded(&shop.body).unwrap();
                 assert_eq!(
-                    effect.prefix.target,
-                    halcyon_protocol::SoloStructure::BASE_SHOP_LEFT_ACTOR
+                    (body.template, body.actor, body.slot, body.team_index),
+                    (329, actor, slot, team)
                 );
-                assert_eq!(effect.prefix.definition, expected_def);
+                assert_eq!(
+                    (body.flag117, body.hp, body.max_hp, body.radius),
+                    (1, 0., 0., 0.)
+                );
+                assert_eq!(
+                    body.forward.map(f32::to_bits),
+                    [0, 0xbc8e_f859, 0x3f7f_f604]
+                );
+                let mut visibility = [0; 8];
+                visibility[usize::from(team)] = 1;
+                assert_eq!(body.visibility_mask, visibility);
+                let recipients: Vec<_> = {
+                    let room = shared.lock().unwrap();
+                    (0..room.picks.len())
+                        .rev()
+                        .map(|i| &room.world.entities[i])
+                        .filter(|e| e.team + 1 == team)
+                        .map(|e| u32::from(messages::wire_id(e.id)))
+                        .collect()
+                };
+                assert_eq!(recipients.len(), 5);
+                for (offset, def) in [177, 174, 174, 174, 174, 174, 27].into_iter().enumerate() {
+                    let buff = next(&mut socket, &cipher).await;
+                    let Fields::BuffApplication(effect) = buff.fields().unwrap() else {
+                        panic!("expected shopkeeper buff");
+                    };
+                    let p = effect.prefix;
+                    assert_eq!((p.source, p.definition), (actor, def));
+                    if def == 174 {
+                        assert!(buff.is(crate::Opcode::ApplyBuffExtended));
+                        assert_eq!(
+                            (p.target, p.instance, p.duration_bits),
+                            (recipients[offset - 1], first + 1 + offset as u32, 0x3e00)
+                        );
+                        assert_eq!(effect.extras.unwrap().words, [0, 0, 451, 0]);
+                    } else {
+                        assert!(buff.is(crate::Opcode::ApplyBuffCompact));
+                        assert_eq!(
+                            (p.target, p.instance),
+                            (actor, first + u32::from(def == 27))
+                        );
+                    }
+                }
             }
         }
         send(
@@ -1897,7 +1939,12 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
                 if b.prefix.definition == 173 && b.prefix.target == wire_hero {
                     got_173 = true;
                 }
-                if b.prefix.definition == 174 && b.prefix.target == wire_hero {
+                // Keeper grants extend the fountain permission. Cancellation
+                // still references the original self-sourced instance.
+                if b.prefix.definition == 174
+                    && b.prefix.target == wire_hero
+                    && (!expects_base_decl || b.prefix.source == wire_hero)
+                {
                     allow_instance = Some(b.prefix.instance);
                     allow_operand = b.extras.as_ref().map(|e| e.words[2]);
                 }

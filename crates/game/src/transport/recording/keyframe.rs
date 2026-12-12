@@ -198,6 +198,9 @@ impl Snapshot {
                 &mut actors,
                 &mut visible,
             );
+            if room.world.is_5v5_enabled() {
+                scene::rise_shop::append_checkpoint(view, &mut actors, &mut visible);
+            }
         }
         // Orient any visible living turret toward its current visible target so seeking to a
         // keyframe immediately rotates the barrel instead of leaving it frozen at rest pose.
@@ -738,6 +741,7 @@ impl Effects {
             let meter = buff.prefix.definition
                 == halcyon_protocol::BuffDefinition::AmaelEmpowerMeter.as_raw();
             if !visible.contains(&buff.prefix.target)
+                || (solo_rise && scene::rise_shop::keeper_self_effect(buff.prefix))
                 || (buff.prefix.source != u32::MAX && !visible.contains(&buff.prefix.source))
                 || (!meter && buff.stacks == Some(0))
             {
@@ -845,6 +849,115 @@ mod tests {
     };
     use halcyon_types::{MatchHost, Reservation};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn rise_shop_seek_restores_both_teams_and_only_declared_rivers_once() {
+        let (_, _, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.world.entities[0].bot = true;
+        let mut effects = Effects::default();
+        effects.observe(0, &opening);
+        let river_tick = halcyon_sim::map_5v5::RIVER_SHOP_SPAWN_TICK;
+        let mut river_slots = Vec::new();
+        for tick in [1, 10 * TICK_HZ, river_tick - 1, river_tick, river_tick + 1] {
+            room.world.tick = tick;
+            let mut frame = replication::SeatTickFrame::default();
+            scene::collect_shops_into_frames(&mut room, std::slice::from_mut(&mut frame));
+            let live = frame.into_combined();
+            let keepers = |messages: &[Message]| {
+                messages
+                    .iter()
+                    .filter(|m| m.is(Opcode::EntitySpawn))
+                    .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
+                    .filter(|b| matches!(b.template, 329 | 330))
+                    .collect::<Vec<_>>()
+            };
+            let new = keepers(&live);
+            if tick == 1 {
+                assert_eq!(
+                    new.iter().map(|b| b.actor).collect::<Vec<_>>(),
+                    [6530, 6531]
+                );
+            } else if tick == river_tick {
+                assert_eq!(
+                    new.iter().map(|b| b.actor).collect::<Vec<_>>(),
+                    [6532, 6533]
+                );
+                river_slots = new.iter().rev().map(|b| b.slot).collect();
+            } else {
+                assert!(new.is_empty(), "duplicate live keepers at {tick}");
+            }
+            effects.observe(tick, &live);
+            let snapshot = Snapshot::capture(&room, 0, tick);
+            let replay = snapshot.render(&effects);
+            let restored = keepers(&replay);
+            let expected = if tick < river_tick {
+                vec![6531, 6530]
+            } else {
+                vec![6533, 6532, 6531, 6530]
+            };
+            assert_eq!(
+                restored.iter().map(|b| b.actor).collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(
+                restored
+                    .iter()
+                    .filter(|b| b.template == 330)
+                    .map(|b| b.slot)
+                    .collect::<Vec<_>>(),
+                river_slots
+            );
+            for keeper in &restored {
+                assert_eq!(
+                    (keeper.flag117, keeper.hp, keeper.max_hp, keeper.radius),
+                    (0, 450., 450., 2.5)
+                );
+                assert_eq!(keeper.visibility_mask[usize::from(keeper.team_index)], 15);
+            }
+            let rows = replay
+                .iter()
+                .filter_map(|m| {
+                    let Ok(Fields::BuffApplication(b)) = m.fields() else {
+                        return None;
+                    };
+                    if !expected.contains(&b.prefix.target) {
+                        return None;
+                    }
+                    assert_eq!(b.prefix.target, b.prefix.source);
+                    assert_eq!(m.body.len(), 34);
+                    assert_eq!(
+                        b.extras,
+                        Some(BuffExtras {
+                            stacks: 1,
+                            words: [0; 4]
+                        })
+                    );
+                    Some((b.prefix.target, b.prefix.definition, b.prefix.instance))
+                })
+                .collect::<Vec<_>>();
+            // c65272bb checkpoint 1, records 4784..4787.
+            let mut expected_rows = vec![
+                (6531, 177, 6599),
+                (6531, 27, 6600),
+                (6530, 177, 6592),
+                (6530, 27, 6593),
+            ];
+            if tick >= river_tick {
+                expected_rows.splice(
+                    0..0,
+                    [
+                        (6533, 177, 6608),
+                        (6533, 27, 6609),
+                        (6532, 177, 6606),
+                        (6532, 27, 6607),
+                    ],
+                );
+            }
+            assert_eq!(rows, expected_rows);
+        }
+    }
 
     #[test]
     fn rise_ambient_gold_snapshot_keeps_one_counter_without_replaying_credit() {
