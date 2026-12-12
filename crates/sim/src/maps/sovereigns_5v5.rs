@@ -119,6 +119,10 @@ const GHOSTWING_WING_BUFFET_RADIUS: f32 = 5.0;
 const GHOSTWING_WING_BUFFET_BASE: f32 = 90.0;
 const GHOSTWING_WING_BUFFET_PER_LEVEL: f32 = 18.0;
 const GHOSTWING_WING_BUFFET_KNOCKBACK: f32 = 2.5;
+// Use the existing HeroKitContext::knockback presentation for a short push.
+// The available native Rise fragments end before Ghostwing spawns.
+const GHOSTWING_KNOCKBACK_SPEED: f32 = 12.0;
+const GHOSTWING_KNOCKBACK_SECONDS: f32 = 0.25;
 const GHOSTWING_WING_BUFFET_SLOW_STRENGTH: f32 = 0.40;
 const GHOSTWING_WING_BUFFET_SLOW_TICKS: u64 = 2 * TICK_HZ;
 
@@ -2802,12 +2806,27 @@ impl Room<'_> {
                                     .native_navigation
                                     .as_ref()
                                     .is_none_or(|nav| nav.can_project(pushed));
-                            if can_place {
-                                self.entities.set_position(tj, pushed);
+                            if can_place && self.entities.set_position(tj, pushed) {
                                 events.push(
                                     LifecycleEvent::Move {
                                         id: tid,
                                         position: pushed,
+                                    }
+                                    .into(),
+                                );
+                                // A correction alone makes the push appear to be
+                                // an ordinary walk at the newly slowed speed. Keep
+                                // its landing separate from the next movement step.
+                                events.push(
+                                    CombatEvent::ForcedMove {
+                                        actor: tid,
+                                        source: boss_id,
+                                        kind: crate::ForcedMoveKind::Knockback,
+                                        origin: tpos,
+                                        destination: pushed,
+                                        speed: GHOSTWING_KNOCKBACK_SPEED,
+                                        height: 0.,
+                                        duration_seconds: GHOSTWING_KNOCKBACK_SECONDS,
                                     }
                                     .into(),
                                 );
@@ -4024,6 +4043,60 @@ mod tests {
             e,
             Event::Combat(CombatEvent::Damage { source, target, .. }) if *source == cap_id && *target == tower_id
         )));
+    }
+
+    #[test]
+    fn ghostwing_wing_buffet_reports_only_applied_knockbacks_before_walking_resumes() {
+        let (mut world, _) = setup_5v5_world();
+        world.tick = GHOSTWING_SPAWN_TICK;
+        world.advance_5v5(&mut Vec::new());
+        let boss = world.ghostwing_status().unwrap().0.unwrap();
+        let boss_index = world.index(boss).unwrap();
+        let hero = world.entities[0].id;
+        world.entities.set_order(boss_index, Command::Attack(hero));
+
+        // Rise replay, 590.45s: the first walk step back toward the pit
+        // ends at x=1.383. The knockback itself ends at x=1.5.
+        let origin = Position { x: -1., y: 29.77 };
+        let landing = Position { x: 1.5, y: 29.77 };
+        world.entities.set_position(0, origin);
+        world.entities.set_position(1, origin);
+        world.entities.status_mut(1).spell_shield_up = true;
+        let mut events = Vec::new();
+        world.advance_ghostwing_abilities(boss, &mut events);
+        let expected = Event::Combat(CombatEvent::ForcedMove {
+            actor: hero,
+            source: boss,
+            kind: crate::ForcedMoveKind::Knockback,
+            origin,
+            destination: landing,
+            speed: 12.,
+            height: 0.,
+            duration_seconds: 0.25,
+        });
+        let mut pushes = events
+            .iter()
+            .filter(|event| matches!(event, Event::Combat(CombatEvent::ForcedMove { .. })));
+        assert_eq!(pushes.next(), Some(&expected));
+        assert_eq!(pushes.next(), None);
+        assert_eq!(world.entities.position(0), landing);
+        assert_eq!(world.entities.position(1), origin);
+        assert!(events.contains(&Event::Lifecycle(LifecycleEvent::Move {
+            id: hero,
+            position: landing,
+        })));
+        assert_eq!(
+            world.entities.status(0).slow_until,
+            world.tick + 2 * TICK_HZ
+        );
+        events.clear();
+        world.tick += 1;
+        world.advance_ghostwing_abilities(boss, &mut events);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Combat(CombatEvent::ForcedMove { .. })))
+        );
     }
 
     #[test]
