@@ -141,6 +141,8 @@ PLACEHOLDER_PROJ_OPD = 14
 BASIC_ATTACK_IMPACT_WORD = 0x0005
 CRYSTAL_IMPACT_WORD = 0x000A
 REPLAY_TICK_HZ = 20
+REPLAY_CHUNK_SECONDS = 10  # transport::recording::CHUNK_TICKS / TICK_HZ
+FLAT_RAMP_MAX_DRIFT = 0.1  # mirror.rs::projected_flat_bonus, in world units
 PRIOR_PROJECTILE_MIN_TICKS = 3  # 150 ms
 VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
 TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
@@ -364,6 +366,16 @@ def is_prior_projectile(fired: float, detonated: float) -> bool:
     )
 
 
+def tick_start(t: float) -> float:
+    """Return the pre-step sample time only for exact local f32 tick labels."""
+    if not math.isfinite(t):
+        return t
+    tick = round(t * REPLAY_TICK_HZ)
+    if tick <= 0 or struct.pack(">f", t) != struct.pack(">f", tick / REPLAY_TICK_HZ):
+        return t
+    return struct.unpack(">f", struct.pack(">f", (tick - 1) / REPLAY_TICK_HZ))[0]
+
+
 def verify_replay(target: Path, include_partial: bool = False) -> dict:
     source_kind, files = resolve_vgr_files(target, include_partial=include_partial)
     records = read_all_records(files)
@@ -499,6 +511,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     last_known_pos: Dict[int, Tuple[float, float, float, str]] = {}  # actor -> (t, x, z, src)
     prev_tick_pos: Dict[int, Tuple[float, float, float, str]] = {}  # pos strictly before current timestamp
     auth_pts: Dict[int, List[Tuple[float, float, float, str, float]]] = defaultdict(list)
+    checkpoint_samples = set()
     specials: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
     ability_casts: Dict[int, List[float]] = defaultdict(list)
     moves: Dict[int, List[Tuple[float, int, float, float]]] = defaultdict(list)
@@ -716,15 +729,15 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     standard_blitz = source_kind in {"manifest:blitz_bots_solo", "manifest:blitz_pvp_pure"}
     boosts = defaultdict(BlitzBoosts)
     forced = set()
+    dash_from_walk = set()
 
     def on_forced_path(actor: int, ts: float, x: float, z: float, *, checkpoint: bool) -> bool:
-        # Room::tick_inner captures a local checkpoint before stepping its
-        # labelled tick. A continuing 0403 must account for that position and
+        # A continuing 0403 must account for the checkpoint position and
         # reach its exact wire destination on the observed correction tick.
         if actor not in forced or actor not in hero_sim or not source_kind.startswith("manifest:"):
             return False
         sx, sz, start, dx, dz, moving, speed, _ = hero_sim[actor]
-        if not moving or not all(map(math.isfinite, (speed, ts, start))) or speed <= 0:
+        if not moving or speed <= 0 or not all(map(math.isfinite, (sx, sz, dx, dz, speed, ts, start))):
             return False
         start_tick, tick = round(start * REPLAY_TICK_HZ), round(ts * REPLAY_TICK_HZ)
         if struct.pack(">ff", start, ts) != struct.pack(
@@ -735,11 +748,27 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         distance = math.hypot(dx - sx, dz - sz)
         if not checkpoint:
             return (x, z) == (dx, dz) and abs(distance - speed * ticks / REPLAY_TICK_HZ) < 1e-4
-        step = speed * (ticks - 1) / REPLAY_TICK_HZ
+        step = speed * ticks / REPLAY_TICK_HZ
         if not 0 <= step < distance:
             return False
         px = sx + (dx - sx) * step / distance
         pz = sz + (dz - sz) * step / distance
+        if math.hypot(x - px, z - pz) < 1e-4:
+            return True
+        if actor not in dash_from_walk:
+            return False
+        # 0403 carries no origin. A preceding walk can be partway through
+        # a linear speed ramp represented by its mean in 041C. Use the
+        # predicted launch to identify the ray and whole-tick duration,
+        # then check the exact remaining steps backwards from the wire goal.
+        total_ticks = round(distance * REPLAY_TICK_HZ / speed)
+        if not 0 < ticks < total_ticks:
+            return False
+        if abs(distance - speed * total_ticks / REPLAY_TICK_HZ) > FLAT_RAMP_MAX_DRIFT:
+            return False
+        remaining = speed * (total_ticks - ticks) / REPLAY_TICK_HZ
+        px = dx + (sx - dx) * remaining / distance
+        pz = dz + (sz - dz) * remaining / distance
         return math.hypot(x - px, z - pz) < 1e-4
 
     def advance_hero_sim(actor_id: int, ts: float) -> Optional[Tuple[float, float]]:
@@ -804,25 +833,36 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
             death_state_03f3 = struct.unpack_from(">I", body, 330)[0]
+            # Both Room::tick_inner and offline recording capture the local
+            # keyframe before stepping its labelled tick. Timestamp the sample
+            # on that previous f32 tick at either end of a walk segment.
+            checkpoint = (
+                source_kind.startswith("manifest:") and ci > 0 and a in hero_seen_03f3
+                and t == chunk_start_t[ci] and t > 0 and t % REPLAY_CHUNK_SECONDS == 0
+            )
+            sample_t = tick_start(t) if checkpoint else t
+            if checkpoint:
+                checkpoint_samples.add((a, sample_t))
             continuing_dash = (
-                ci > 0 and t == chunk_start_t[ci] and death_state_03f3 == 0
-                and on_forced_path(a, t, x, z, checkpoint=True)
+                checkpoint and death_state_03f3 == 0
+                and on_forced_path(a, sample_t, x, z, checkpoint=True)
             )
             if not continuing_dash:
                 forced.discard(a)
             ms_base[a], ms_flat[a], ms_pct[a] = mb, mf, mp
             cur_eff = eff_ms(a)
-            ms_timeline[a].append((t, cur_eff))
+            ms_timeline[a].append((sample_t, cur_eff))
             if cur_eff > max_stat18_eff:
                 max_stat18_eff = cur_eff
                 max_stat18_actor = a
             update_known_pos(a, t, x, z, "03F3")
-            auth_pts[a].append((t, x, z, "03F3", cur_eff))
+            auth_pts[a].append((sample_t, x, z, "03F3", cur_eff))
             if a not in hero_sim:
                 hero_sim[a] = [x, z, t, x, z, False, cur_eff, t]
-            elif not continuing_dash:
-                hero_sim[a][0], hero_sim[a][1], hero_sim[a][2] = x, z, t
-                hero_sim[a][6], hero_sim[a][7] = cur_eff, t
+            else:
+                hero_sim[a][0], hero_sim[a][1], hero_sim[a][2] = x, z, sample_t
+                if not continuing_dash:
+                    hero_sim[a][6], hero_sim[a][7] = cur_eff, t
             if a not in hero_seen_03f3:
                 hero_seen_03f3.add(a)
                 hero_dead_via_0430[a] = False
@@ -1110,6 +1150,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 specials[a].append((t, op))
                 if op == OP_AUTO_MOVE and len(body) >= 20:
                     advance_hero_sim(a, t)
+                    if a in hero_sim and hero_sim[a][5] and a not in forced:
+                        dash_from_walk.add(a)
+                    else:
+                        dash_from_walk.discard(a)
                     forced.add(a)
                     dspd, dx_m, _dy_m, dz_m = struct.unpack_from(">4f", body, 4)
                     if a in hero_sim:
@@ -1530,22 +1574,29 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 continue
             if any(b0 - 0.2 <= t1 and b1 + 0.2 >= t0 for b0, b1 in local_spd_list):
                 continue
+            walk_t0 = t0
+            if op0 in ("03FB", "042E"):
+                first_move = next((mt for mt, *_ in mv_list if t0 <= mt <= t1), None)
+                if first_move is not None and first_move > t0:
+                    # ReplayLocomotion::append records movement_step(tick)
+                    # after the walk has advanced. Count that first step
+                    # when measuring up to the pre-step checkpoint.
+                    if op1 == "03F3" and (a, t1) in checkpoint_samples:
+                        first_move = tick_start(first_move)
+                    walk_t0 = max(t0, first_move)
+            walk_dt = t1 - walk_t0
             # Opening-period walk speed check (t0 < 35s, non-dash, non-sprint, dt <= 10.5s)
-            if t0 < 35.0 and dt <= 10.5:
-                seg_moves = [m for m in mv_list if t0 <= m[0] <= t1]
-                w_t0 = seg_moves[0][0] if (op0 in ("03FB", "042E") and seg_moves and seg_moves[0][0] > t0) else t0
-                w_dt = t1 - w_t0
-                if w_dt >= 0.45:
-                    opening_segments.append({
-                        "actor": a,
-                        "hero": hero_meta[a]["name"],
-                        "t0": round(w_t0, 3),
-                        "t1": round(t1, 3),
-                        "dt": round(w_dt, 3),
-                        "dist": round(dist, 2),
-                        "obs_speed": round(dist / w_dt, 3),
-                        "decl_ms": round(seg_ms, 3),
-                    })
+            if t0 < 35.0 and dt <= 10.5 and walk_dt >= 0.45:
+                opening_segments.append({
+                    "actor": a,
+                    "hero": hero_meta[a]["name"],
+                    "t0": round(walk_t0, 3),
+                    "t1": round(t1, 3),
+                    "dt": round(walk_dt, 3),
+                    "dist": round(dist, 2),
+                    "obs_speed": round(dist / walk_dt, 3),
+                    "decl_ms": round(seg_ms, 3),
+                })
             # Exclude opening match-start spawn-stage boost (<32s) and spawn-platform departures (|x|>52)
             if t0 < 32.0 or dt > 7.0:
                 continue
@@ -1559,9 +1610,6 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 continue
             if any(0.0 <= t0 - bt <= 15.0 for bt in boost_list):
                 continue
-            seg_moves = [m for m in mv_list if t0 <= m[0] <= t1]
-            walk_t0 = seg_moves[0][0] if (op0 in ("03FB", "042E") and seg_moves and seg_moves[0][0] > t0) else t0
-            walk_dt = t1 - walk_t0
             if walk_dt < 0.4:
                 continue
             seg_ms_eff = avg_decl_ms(a, walk_t0, t1, seg_ms)

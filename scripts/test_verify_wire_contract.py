@@ -50,6 +50,28 @@ def ranged_bonus_replay(flight_ms=None, detonation_id=2315):
     )
 
 
+def frame(t, op, body):
+    return struct.pack(">fIH", t, len(body) + 2, op) + body
+
+
+def checkpoint_metrics(first, second, source="manifest:5v5_bots_solo"):
+    with TemporaryDirectory() as temp:
+        paths = [Path(temp) / name for name in ("first.vgr", "second.vgr")]
+        paths[0].write_bytes(first)
+        paths[1].write_bytes(second)
+        with patch(
+            "verify_wire_contract.resolve_vgr_files", return_value=(source, paths)
+        ):
+            return verify_replay(Path(temp))["metrics"]["movement"]
+
+
+def inara_spawn(x, z, flat=0.0):
+    body = bytearray(hero(440, 1502, 1, 15)[:746])
+    struct.pack_into(">fff", body, 18, x, 0, z)
+    struct.pack_into(">ff", body, 74, 4.0, flat)
+    return body
+
+
 class ForcedMoveCheckpointTests(unittest.TestCase):
     def movement(
         self,
@@ -61,37 +83,75 @@ class ForcedMoveCheckpointTests(unittest.TestCase):
         source="manifest:5v5_bots_solo",
     ):
         # Inara 1502 crosses the 1050s checkpoint on an eight-unit 0403 dash.
-        def spawn(x, z):
-            body = bytearray(hero(440, 1502, 1, 15))
-            struct.pack_into(">fff", body, 18, x, 0, z)
-            struct.pack_into(">f", body, 74, 4.0)
-            return body
-
-        def frame(t, op, body):
-            return struct.pack(">fIH", t, len(body) + 2, op) + body
-
         x, z = -57.08269119262695, -21.65460205078125
-        first = frame(1049.70, 0x03F3, spawn(-64.29747772216797, -18.19817543029785))
+        first = frame(
+            1049.70, 0x03F3, inara_spawn(-64.29747772216797, -18.19817543029785)
+        )
         first += frame(
             1049.90,
             0x0403,
             struct.pack(">IffffBx", 1502, 32.00000762939453, x, 0, z, 0),
         )
         px, pz = -62.85451889038086 + checkpoint_offset, -18.889461517333984
-        second = frame(1050.0, 0x03F3, spawn(px, pz))
+        second = frame(1050.0, 0x03F3, inara_spawn(px, pz))
         if stop:
             second += frame(
                 1050.05, 0x03FB, struct.pack(">IfffB5x", 1502, px, 0, pz, 0)
             )
         second += frame(correction, 0x042E, struct.pack(">Iff2x", 1502, x + offset, z))
-        with TemporaryDirectory() as temp:
-            paths = [Path(temp) / name for name in ("104.vgr", "105.vgr")]
-            paths[0].write_bytes(first)
-            paths[1].write_bytes(second)
-            with patch(
-                "verify_wire_contract.resolve_vgr_files", return_value=(source, paths)
-            ):
-                return verify_replay(Path(temp))["metrics"]["movement"]
+        return checkpoint_metrics(first, second, source)
+
+    def test_dash_after_a_partial_walk_speed_ramp_uses_the_observed_ray_and_ticks(self):
+        # Inara C is projected at its first interval mean, +2.2578125.
+        # The launch position after 10 walking steps differs by 0.046875u.
+        start = frame(519.0, 0x03F3, inara_spawn(-39.961277, -46.46785))
+        start += frame(
+            519.15,
+            0x041C,
+            bytes.fromhex("000005deffffffff4010800012010000000000000000"),
+        )
+        stop = frame(
+            519.20,
+            0x03FB,
+            bytes.fromhex("000005dec21fd8593d75be29c239df14000000000000"),
+        )
+        moves = frame(519.40, 0x03F9, bytes.fromhex("0fc1e809693d75be29c24fb87701"))
+        moves += frame(
+            519.90,
+            0x0403,
+            bytes.fromhex("000005de41ffffffc1efad0d3d75be29c24dd0fc0000"),
+        )
+        landing = bytes.fromhex("000005dec1efad0dc24dd0fc0000")
+        px, pz = -35.68718338012695, -48.598636627197266
+        for t, x, z, expected in [
+            (520.15, px, pz, 0),
+            (520.10, px, pz, 1),
+            (520.20, px, pz, 1),
+            (520.15, px + 0.01, pz, 1),
+            # Same distance to the goal, wrong direction.
+            (520.15, px, 2 * -51.45408630371094 - pz, 1),
+        ]:
+            with self.subTest(t=t, x=x, z=z):
+                second = frame(520.0, 0x03F3, inara_spawn(x, z, 2.2578125))
+                second += frame(t, 0x042E, landing)
+                metrics = checkpoint_metrics(start + stop + moves, second)
+                self.assertEqual(metrics["corr_042e_gt5u_jumps"], expected)
+                if not expected:
+                    self.assertEqual(metrics["sample_hero_042e_err1"], [])
+        # Same ray, endpoint and timing, but the launch is farther away
+        # than the maximum prefix error of a projected walk speed ramp.
+        sx, sz = -39.96127700805664, -46.46784973144531
+        far_stop = frame(
+            519.20,
+            0x03FB,
+            struct.pack(
+                ">IfffB5x", 1502, sx + (sx - px) / 20, 0, sz + (sz - pz) / 20, 0
+            ),
+        )
+        second = frame(520.0, 0x03F3, inara_spawn(px, pz, 2.2578125))
+        second += frame(520.15, 0x042E, landing)
+        bad_launch = checkpoint_metrics(start + far_stop + moves, second)
+        self.assertEqual(bad_launch["corr_042e_gt5u_jumps"], 1)
 
     def test_checkpoint_keeps_the_explicit_dash_velocity_and_destination(self):
         movement = self.movement()
@@ -110,6 +170,50 @@ class ForcedMoveCheckpointTests(unittest.TestCase):
         ]:
             with self.subTest(**case):
                 self.assertEqual(self.movement(**case)["corr_042e_gt5u_jumps"], 1)
+
+
+class WalkCheckpointTests(unittest.TestCase):
+    def test_first_step_after_local_snapshot_is_included_once(self):
+        spawn = inara_spawn(-0.8762903213500977, -51.938350677490234, 1.0)
+        first = frame(749.15, 0x03F3, spawn)
+        second = frame(750.0, 0x03F3, spawn)
+        second += frame(750.0, 0x03F8, bytes.fromhex("0f4115426ac25ff540"))
+        second += frame(750.0, 0x03F9, bytes.fromhex("0f4115426a3d75be29c25ff54001"))
+        correction = frame(
+            750.45, 0x042E, bytes.fromhex("000005de3fb941a9c25371710000")
+        )
+        metrics = checkpoint_metrics(first, second + correction)
+        self.assertEqual(metrics["walk_segments_evaluated"], 1)
+        self.assertEqual(metrics["walk_max_normal_obs_speed"], 5.0)
+        raw = checkpoint_metrics(first, second + correction, "single-file")
+        self.assertEqual(raw["walk_max_excess_pct"], 11.1)
+        too_far = frame(750.45, 0x042E, struct.pack(">Iff2x", 1502, 1.80, -52.86))
+        fast = checkpoint_metrics(first, second + too_far)
+        self.assertEqual(fast["walk_segments_over_10pct_fast"], 1)
+
+    def test_arrival_at_checkpoint_counts_steps_from_first_move_after_stop(self):
+        # Baron walked nine steps from 839.55 through 839.95 at 4.6u/s.
+        spawn = bytearray(hero(261, 1509, 2, 23)[:746])
+        struct.pack_into(">3f", spawn, 18, -9.52983856, 0, -57.3406944)
+        struct.pack_into(">2f", spawn, 74, 3.6, 1.0)
+        first = frame(830.0, 0x03F3, spawn)
+        first += frame(
+            838.60,
+            0x03FB,
+            bytes.fromhex("000005e5c1187a383d75be29c2655cdf000000000000"),
+        )
+        for move in [
+            frame(839.55, 0x03F9, bytes.fromhex("17c19a09853d75be29c270350501")),
+            frame(839.55, 0x03F8, struct.pack(">Bff", 23, -19.254648, -60.051777)),
+        ]:
+            with self.subTest(move=move):
+                struct.pack_into(">3f", spawn, 18, -11.5238056, 0, -57.8965683)
+                metrics = checkpoint_metrics(first + move, frame(840.0, 0x03F3, spawn))
+                self.assertEqual(metrics["walk_segments_evaluated"], 1)
+                self.assertEqual(metrics["walk_max_normal_obs_speed"], 4.6)
+                struct.pack_into(">f", spawn, 18, -11.90)
+                fast = checkpoint_metrics(first + move, frame(840.0, 0x03F3, spawn))
+                self.assertEqual(fast["walk_segments_over_10pct_fast"], 1)
 
 
 class BlitzBoostTests(unittest.TestCase):
