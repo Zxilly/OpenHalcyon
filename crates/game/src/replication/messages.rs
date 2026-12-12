@@ -1,5 +1,7 @@
 //! CE server messages. Unidentified fields use zero defaults.
 
+mod idris_basic;
+
 use super::hero_progress;
 use crate::Pick;
 use halcyon_data::BotDifficulty;
@@ -1024,6 +1026,7 @@ pub(crate) fn append_combat_with_source(
         return;
     };
     out.push(message);
+    idris_basic::append_cooldowns(out, world, event, &visible);
     if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event
         && (1..=10).contains(&id)
     {

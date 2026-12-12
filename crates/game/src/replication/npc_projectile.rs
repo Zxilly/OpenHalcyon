@@ -23,6 +23,7 @@ const DRAGON_MOUTH_PROFILE: u32 = 0x4620_047c;
 
 pub(crate) struct Shot {
     perk_timer: Option<BuffPrefix>,
+    unlearned_jump_jets: bool,
     committed_lane: bool,
     wire_id: u32,
     source: u32,
@@ -147,6 +148,7 @@ impl Shot {
         if let Some(scalar) = committed_lane_weapon {
             return Some(Self {
                 perk_timer: None,
+                unlearned_jump_jets: false,
                 committed_lane: true,
                 wire_id: id.checked_add(1499)?,
                 source,
@@ -182,6 +184,7 @@ impl Shot {
         }
         Some(Self {
             perk_timer: None,
+            unlearned_jump_jets: false,
             committed_lane: false,
             wire_id: id.checked_add(1499)?,
             source,
@@ -274,6 +277,9 @@ impl Shot {
         };
         Some(Self {
             perk_timer: None,
+            unlearned_jump_jets: template == EntityTemplate::Baron
+                && world.is_5v5_enabled()
+                && a.ability_ranks()[halcyon_data::AbilitySlot::B.ordinal()] == 0,
             committed_lane: false,
             wire_id,
             source,
@@ -311,6 +317,19 @@ impl Shot {
         let shot = self.project(view, visible);
         let fired = shot.is_some();
         out.extend(shot);
+        // c65272bb: 21 attack starts, but only the 20 visible rocket
+        // launches carry the adjustment. Jump Jets was unlearned throughout.
+        if fired && self.unlearned_jump_jets {
+            out.push(
+                halcyon_protocol::ModifyCooldownBody::from_mode(
+                    u32::from(super::wire_id(self.source)),
+                    halcyon_data::fnv1a_32_const("Ability__Baron__B"),
+                    0.,
+                    halcyon_protocol::CooldownMode::Adjust,
+                )
+                .encode_padded(),
+            );
+        }
         if let Some(prefix) = self.perk_timer
             && (fired || prefix.definition != BuffDefinition::SkyeJumpJetsPending.as_raw())
             && visible(self.source)
@@ -710,6 +729,56 @@ mod tests {
     }
 
     #[test]
+    fn rise_baron_adjusts_unlearned_jump_jets_only_after_a_published_rocket() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(11, 10, data).unwrap();
+        world.select_hero(0, "Baron", data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.entities.set_ability_ranks(0, [1, 0, 0]);
+        let source = world.entities[0].id;
+        let target = world
+            .entities
+            .iter()
+            .find(|a| a.kind == Kind::Hero && a.team != world.entities[0].team)
+            .unwrap()
+            .id;
+        let attack = CombatEvent::Attack {
+            projectile: None,
+            source,
+            target,
+        }
+        .into();
+        let mut next = 30_000;
+        let shot = Shot::from_hero_attack(&world, &attack, false, &[], &mut next).unwrap();
+        let mut view = View::default();
+        register(&mut view, source, 23);
+        let mut out = Vec::new();
+        assert!(!shot.append_messages(&view, &|_| true, &mut out));
+        register(&mut view, target, 18);
+        assert!(!shot.append_messages(&view, &|id| id != source, &mut out));
+        assert!(!shot.append_messages(&view, &|id| id != target, &mut out));
+        assert!(out.is_empty());
+        assert!(shot.append_messages(&view, &|_| true, &mut out));
+        assert_eq!(out.len(), 2);
+        assert!(
+            matches!(out[0].fields(), Ok(halcyon_protocol::Fields::Projectile(ProjectileAction::FireTracked(f))) if f.operand == 10)
+        );
+        // c65272bb 41.482 s, remapped 1523 -> 1500.
+        assert_eq!(
+            out[1],
+            Message::known(
+                crate::Opcode::ModifyCooldown,
+                [0, 0, 5, 220, 0x85, 0x5e, 0xbf, 0x2f, 0, 0, 0, 0, 0, 0]
+            )
+        );
+        world.entities.set_ability_ranks(0, [1, 1, 0]);
+        let learned = Shot::from_hero_attack(&world, &attack, true, &[], &mut next).unwrap();
+        out.clear();
+        assert!(learned.append_messages(&view, &|_| true, &mut out));
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
     fn standard_baron_tracked_fire_waits_for_launch_and_retains_release_binding() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(11, 6, data).unwrap();
@@ -751,6 +820,7 @@ mod tests {
         register(&mut view, source, 52);
         register(&mut view, target, 53);
         assert!(recordable(&shot.project(&view, &|_| true).unwrap()));
+        assert_eq!(batch(&[shot], &view, |_| true).len(), 1);
     }
 
     #[test]
@@ -1070,6 +1140,7 @@ mod tests {
             assert_eq!(got, (expected_profile, 0.0, expected_opd), "{template:?}");
             let shot = Shot {
                 perk_timer: None,
+                unlearned_jump_jets: false,
                 committed_lane: false,
                 wire_id: 31_000,
                 source: neutral.id,
