@@ -17,6 +17,7 @@ const OBSERVER_SKIN: u32 = 0xbc89_7dce;
 const OBSERVER_HP: f32 = 5000.;
 const BIRTH_VISIBILITY: [u8; 8] = [0x69, 0x3d, 0xe1, 0xff, 0x75, 0x3d, 0xe1, 0xff];
 const REVEAL_DURATION: u16 = 0x4066;
+const DEATH_DELAY_TICKS: u64 = TICK_HZ / 5;
 const CORPSE_TICKS: u64 = 4 * TICK_HZ;
 const GROUND: u32 = EntitySpawnBody::GROUND_HEIGHT_BITS;
 
@@ -47,7 +48,14 @@ pub(super) struct Observer {
     anchor: Position,
     facing: (f32, f32),
     seats: u16,
-    destroy_at: Option<u64>,
+    life: Life,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Life {
+    Active,
+    Dying { death_at: u64 },
+    Dead { destroy_at: u64 },
 }
 
 fn birth_body(
@@ -162,8 +170,35 @@ impl Observer {
         ]
     }
 
+    fn delayed_kill(&self, instance: u32) -> Message {
+        let mut prefix = BuffPrefix::timed_self(
+            self.actor,
+            instance,
+            BuffDefinition::DelayedKill,
+            DEATH_DELAY_TICKS as f32 / TICK_HZ as f32,
+        );
+        prefix.source = self.owner_wire();
+        BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .expect("TreantObserver delayed death")
+    }
+
     fn death(&self, instance: u32) -> Vec<Message> {
         vec![
+            // The native observer sets its own HP before ActorDeath. This is
+            // a presentation entity and its health never belongs to the camp.
+            halcyon_protocol::ResourceChange {
+                actor: self.actor,
+                value: -10_000.,
+                index: halcyon_protocol::ActorResource::Hp.raw(),
+                set_mode: 1,
+                flags: [1, 0],
+            }
+            .encode_padded(),
             Message::actor_death(self.actor, u32::MAX),
             OrbitAction::Cancel {
                 actor: self.actor,
@@ -204,7 +239,7 @@ impl Observer {
 
     fn visible(&self, world: &World, team: u8) -> bool {
         self.team == team
-            && self.destroy_at.is_none()
+            && self.life == Life::Active
             && world
                 .entities
                 .gameplay_index(self.treant)
@@ -302,7 +337,7 @@ impl AbilityWireState {
     /// Full-map spectator scenes declare both actors before their linked child.
     pub(crate) fn append_inara_spectator(&self, view: &View, out: &mut Vec<Message>) {
         for o in self.inara_observers.values() {
-            if o.destroy_at.is_none() && o.declared(view) {
+            if o.life == Life::Active && o.declared(view) {
                 out.extend([o.snapshot(), o.mark(true), o.link()]);
             }
         }
@@ -313,6 +348,7 @@ pub(super) fn collect(
     world: &World,
     state: &mut AbilityWireState,
     views: &[View],
+    deliveries: &[crate::replication::SeatTickFrame],
     frames: &mut AbilityTickFrames,
 ) {
     if !world.is_5v5_enabled() {
@@ -320,31 +356,60 @@ pub(super) fn collect(
     }
     // Keep the slot reserved until the corpse disappears. Camp respawns get a new actor ID.
     let mut dying = Vec::new();
+    let mut deaths = Vec::new();
     state.inara_observers.retain(|&key, o| {
-        if let Some(end) = o.destroy_at {
-            if world.tick >= end {
+        match o.life {
+            Life::Dead { destroy_at } if world.tick >= destroy_at => {
                 o.finish(frames, vec![o.destroy()]);
                 return false;
             }
-        } else {
-            let center = world.entities.gameplay_index(o.treant);
-            if center.is_some_and(|i| world.entities.hp(i) > 0.) {
-                return true;
+            Life::Dying { death_at } if world.tick >= death_at => {
+                o.life = Life::Dead {
+                    destroy_at: death_at + CORPSE_TICKS,
+                };
+                deaths.push(key);
             }
-            // A death can coincide with loss of vision. Never send its reveal to a stale seat.
-            let visible =
-                center.is_some_and(|i| world.sees_position(o.team, world.entities.position(i)));
-            for (i, view) in views.iter().take(u16::BITS as usize).enumerate() {
-                if o.seats & (1 << i) != 0 && (!visible || !o.declared(view)) {
-                    o.hide(i, view, frames);
+            Life::Dead { .. } | Life::Dying { .. } => {}
+            Life::Active => {
+                let center = world.entities.gameplay_index(o.treant);
+                if center.is_some_and(|i| world.entities.hp(i) > 0.) {
+                    return true;
                 }
+                // A death can coincide with loss of vision. Never send its reveal to a stale seat.
+                let visible =
+                    center.is_some_and(|i| world.sees_position(o.team, world.entities.position(i)));
+                for (i, view) in views.iter().take(u16::BITS as usize).enumerate() {
+                    if o.seats & (1 << i) == 0 {
+                        continue;
+                    }
+                    // Death can retire the camp from the view before this
+                    // phase. The seat's own queued death is conclusive even
+                    // when the live entity is already gone.
+                    let witnessed = deliveries.get(i).is_some_and(|frame| {
+                        frame.phase4_impacts_health.iter().any(|m| {
+                            m.is(Opcode::ActorDeath)
+                                && matches!(m.fields(),
+                                Ok(Fields::ActorDeath {victim, ..}) if victim == o.center())
+                        })
+                    });
+                    if !witnessed && (!visible || !o.declared(view)) {
+                        o.hide(i, view, frames);
+                    }
+                }
+                o.life = Life::Dying {
+                    death_at: world.tick + DEATH_DELAY_TICKS,
+                };
+                dying.push(key);
             }
-            o.destroy_at = Some(world.tick + CORPSE_TICKS);
-            dying.push(key);
         }
         true
     });
     for key in dying {
+        let instance = state.alloc_buff();
+        let o = &state.inara_observers[&key];
+        o.finish(frames, vec![o.delayed_kill(instance)]);
+    }
+    for key in deaths {
         let instance = state.alloc_buff();
         let o = &state.inara_observers[&key];
         o.finish(frames, o.death(instance));
@@ -384,7 +449,7 @@ pub(super) fn collect(
                     hero.id,
                 ),
                 seats: 0,
-                destroy_at: None,
+                life: Life::Active,
             };
             frames
                 .cast_and_launch
@@ -516,7 +581,7 @@ mod tests {
             },
             facing: (f32::from_bits(0x3f7ed0f8), f32::from_bits(0x3dc4b80a)),
             seats: 0,
-            destroy_at: None,
+            life: Life::Active,
         };
         let birth = observer.launch(Position {
             x: f32::from_bits(0xc006ce4f),
@@ -560,10 +625,16 @@ mod tests {
             0x043f,
             "000023f5000005ebbc000000241b0487000100000000000000000000000000000000",
         );
+        assert_body(
+            &observer.delayed_kill(0x2f9f),
+            0x043e,
+            "0000241c000005eb326600002f9f0026",
+        );
         let death = observer.death(0x2fac);
-        assert_body(&death[0], 0x0430, "0000241cffffffff000000000000");
-        assert_body(&death[1], 0x0407, "0000241cc18f47ae3d75be29c1b7eb86");
-        assert_body(&death[2], 0x043e, "0000241c0000241c406600002fac003d");
+        assert_body(&death[0], 0x041d, "0000241cc61c4000000101000000");
+        assert_body(&death[1], 0x0430, "0000241cffffffff000000000000");
+        assert_body(&death[2], 0x0407, "0000241cc18f47ae3d75be29c1b7eb86");
+        assert_body(&death[3], 0x043e, "0000241c0000241c406600002fac003d");
     }
 
     fn rise() -> World {
@@ -676,12 +747,43 @@ mod tests {
         assert!(!recordable(&bad_link));
 
         world.entities.set_hp(idx, 0.);
+        // Seat zero retired the tree in this tick, after queuing 0430.
+        // Seat one still has the camp declared. Both witnessed the death.
+        views[0] = View::default();
+        let mut delivery = crate::replication::SeatTickFrame::default();
+        delivery.phase4_impacts_health.push(Message::actor_death(
+            u32::from(wire_id(treant)),
+            u32::from(wire_id(owner)),
+        ));
+        let delayed = super::super::collect_tick_frames_for_seats(
+            &world,
+            &mut state,
+            &[],
+            &views,
+            &[],
+            &[delivery],
+        );
+        assert_eq!(delayed.impact_and_cleanup.len(), 3);
+        for (_, batch) in delayed.impact_and_cleanup {
+            assert_eq!(batch.len(), 1);
+            assert!(
+                matches!(batch[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == 38 && b.prefix.target == child)
+            );
+            assert!(batch.into_iter().all(is_recordable_message));
+        }
+        world.tick += DEATH_DELAY_TICKS - 1;
+        assert!(
+            tick(&world, &mut state, &views)
+                .impact_and_cleanup
+                .is_empty()
+        );
+        world.tick += 1;
         let death = tick(&world, &mut state, &views);
         assert_eq!(death.impact_and_cleanup.len(), 3);
         for (_, batch) in death.impact_and_cleanup {
             assert_eq!(
                 batch.iter().map(|m| m.opcode).collect::<Vec<_>>(),
-                [0x0430, 0x0407, 0x043e]
+                [0x041d, 0x0430, 0x0407, 0x043e]
             );
             assert!(batch.into_iter().all(is_recordable_message));
         }

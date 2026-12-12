@@ -383,12 +383,13 @@ impl Room {
             })
             .cloned()
             .collect();
-        let ability_frames = abilities::collect_tick_frames(
+        let ability_frames = abilities::hero_wire::collect_tick_frames_for_seats(
             &self.world,
             &mut self.ability_wire,
             &self.seats,
             &self.scene_views,
             &filtered_events,
+            seat_frames,
         );
         // Clear any pending human `catalog_cast` consumed by `collect_tick_frames`.
         for event in events {

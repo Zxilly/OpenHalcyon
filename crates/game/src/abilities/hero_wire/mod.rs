@@ -3413,7 +3413,26 @@ pub(crate) fn collect_tick_frames(
     views: &[View],
     events: &[Event],
 ) -> AbilityTickFrames {
-    collect_tick_frames_with_scope(world, state, seats, views, events, ProjectileScope::FullMap)
+    collect_tick_frames_for_seats(world, state, seats, views, events, &[])
+}
+
+pub(crate) fn collect_tick_frames_for_seats(
+    world: &World,
+    state: &mut AbilityWireState,
+    seats: &[Seat],
+    views: &[View],
+    events: &[Event],
+    deliveries: &[crate::replication::SeatTickFrame],
+) -> AbilityTickFrames {
+    collect_tick_frames_with_scope(
+        world,
+        state,
+        seats,
+        views,
+        events,
+        ProjectileScope::FullMap,
+        deliveries,
+    )
 }
 
 fn collect_tick_frames_with_scope(
@@ -3423,10 +3442,11 @@ fn collect_tick_frames_with_scope(
     views: &[View],
     events: &[Event],
     scope: ProjectileScope,
+    deliveries: &[crate::replication::SeatTickFrame],
 ) -> AbilityTickFrames {
     state.maybe_reset_for_tick(world.tick);
     let mut frames = AbilityTickFrames::default();
-    inara::collect(world, state, views, &mut frames);
+    inara::collect(world, state, views, deliveries, &mut frames);
     let mut sim_spawned_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut churnwalker_cast_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
@@ -5046,6 +5066,7 @@ pub(crate) fn on_combat_event(room: &mut Room, event: &Event) {
         &room.scene_views,
         std::slice::from_ref(event),
         ProjectileScope::InSight,
+        &[],
     );
     room.ability_wire = state;
     deliver_frames_to_room(room, frames);
