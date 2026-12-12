@@ -19,7 +19,8 @@ python -B scripts/run_protocol_parity.py @references --generate --suite target/p
 python -B scripts/run_protocol_parity.py @references --generate --suite target/parity-b --output target/report-b --baseline target/report-a
 ```
 
-Omit `--generate` to scan a saved suite. The command pins the observed
+`--generate` builds the test binaries once and runs private copies with at
+most three recording workers. Omit it to scan a saved suite. The command pins the observed
 reference frames by SHA-256. It checks queue, receiving seat, team and hero
 template in every slot before comparing events. A failed check is recorded
 alongside results for the other matches. Keep the output local.
@@ -34,12 +35,16 @@ The ARAL recorder also writes ordinary replay chunks. The comparison uses
 `live.vgr` to keep synthetic checkpoint restores out of the live message
 sequence. The local bots choose their own actions. Items, talents, skins,
 visibility, game duration and the sequence of player inputs can differ.
+Both ARAL sources run the same scene checks. Before scene setup, the ARAL
+preview reader keeps opcodes, widths and only the receiving actor from
+`03E9`. The constant-byte scan skips known identity fields.
 
 Start with `summary.md` and use the following reports together.
 
 | Report | How to read it |
 | --- | --- |
 | `checks.json` | Independent validation outcomes, including wire rules, checkpoint recovery and progression. |
+| `aral-stun.txt` | Local stun, cancellation and activation observations. The reference rule looks for an explicit `043D` item grant. Check the inventory in the full local `03F3` spawn before counting a missing grant as a defect. The original previews omit that part of the spawn. |
 | `contrasts.tsv` | Comparable contexts with observations on both sides and no common encoding. Rows are ordered by the smaller sample count. A skin or a different ability variant can explain a contrast. |
 | `review.tsv` | Differences grouped by queue. The evidence column distinguishes a missing observation in one pair from absence across the whole queue sample. |
 | `differences.tsv`, `features.tsv` | Per-pair details and complete support counts. Body offsets start after the two-byte opcode. Constant-byte candidates require at least three observations on each side. A constant within one recording may be a dynamic value. |

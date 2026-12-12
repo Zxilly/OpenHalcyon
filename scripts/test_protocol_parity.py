@@ -37,6 +37,61 @@ def profile(ops=(), *, preview=False, short=False, team=1):
 
 
 class Parity(unittest.TestCase):
+    def test_identity_prefixes_are_never_protocol_constants(self):
+        left = profile([frame(0x3EE, bytes(216))] * 3)
+        right = profile([frame(0x3EE, bytes([1]) * 160 + bytes(55) + b"\1")] * 3)
+        self.assertEqual(
+            [k for area, _, k, *_ in compare(left, right) if area == "bytes"],
+            [("03EE", "218", "215")],
+        )
+
+    def test_buff_duration_uses_the_definition_as_context(self):
+        rows = [
+            (
+                "medium",
+                "fields",
+                "reference only",
+                "043E / definition/duration / 587/infinite",
+                12,
+                0,
+            ),
+            (
+                "medium",
+                "fields",
+                "local only",
+                "043E / definition/duration / 587/positive",
+                0,
+                151,
+            ),
+            (
+                "medium",
+                "fields",
+                "both",
+                "043E / definition/duration / 61/positive",
+                2,
+                2,
+            ),
+        ]
+        (finding,) = contrasts(rows)
+        self.assertEqual(finding[2], "043E / definition/duration / 587")
+
+    def test_live_aral_runs_each_rule_even_when_a_different_one_fails(self):
+        from run_protocol_parity import verify_combat_counters, verify_hero_xp
+
+        with (
+            patch("hero_event_report.vgr_events", return_value=[(0x46F, b"")]),
+            patch.object(
+                verify_combat_counters, "check", side_effect=ValueError("broken")
+            ),
+            patch.object(verify_hero_xp, "check") as xp,
+        ):
+            scan = Scan(Path("."))
+            scan.rules("live", Path("live.vgr"), live_aral=True)
+            self.assertIn("broken", scan.checks["verify_combat_counters/live"])
+            self.assertEqual(len(scan.checks), 5)
+            self.assertIs(xp.call_args.kwargs["aral"], True)
+            self.assertEqual(list(xp.call_args.args[0]), [])
+
     def test_recorders_isolate_settings_and_report_all_missing_tests(self):
         from subprocess import CompletedProcess
 
@@ -53,6 +108,10 @@ class Parity(unittest.TestCase):
 
         with (
             TemporaryDirectory() as td,
+            patch(
+                "record_protocol_suite.build",
+                return_value={"game": "game", "sim": "sim"},
+            ),
             patch.dict("os.environ", {"HALCYON_QA_UNRELATED": "1"}),
             patch("record_protocol_suite.subprocess.run", side_effect=record) as invoke,
         ):

@@ -88,6 +88,11 @@ def contrasts(rows):
             split = 1
         elif area == "fields":
             split = 2
+            if parts[1].startswith(("definition/", "resource/", "viewer/")):
+                # A shared duration on one buff must not mask a completely
+                # different encoding on another definition.
+                parts[2:] = parts[2].split("/", 1)
+                split = 3
         elif area == "heroes" and parts[1] in {
             "attribute",
             "resource",
@@ -220,7 +225,9 @@ class Scan:
         if not ref.heroes.valid() or not candidate.heroes.valid():
             raise ValueError("checkpoint disagreement")
 
-    def rules(self, label, path, preview=False):
+    def rules(self, label, path, preview=False, *, live_aral=False):
+        aral = preview or live_aral
+
         def validate(module):
             stream = (
                 hero_event_report.aral_events(
@@ -229,12 +236,26 @@ class Scan:
                 if preview
                 else hero_event_report.vgr_events(path, include_partial=True)
             )
+            if live_aral:
+                # match_aral has checked the scene already. Feed the same
+                # gameplay vocabulary as aral_events, preserving launch adjacency.
+                stream = (
+                    (op, body)
+                    for op, body in stream
+                    if op != hero_event_report.SCENE_SETTINGS
+                    and (
+                        module is verify_hero_shots
+                        or op in hero_event_report.ARAL_FRAME_BYTES
+                    )
+                )
             if module is verify_hero_shots:
-                result = module.audit(stream, aral=preview)
+                result = module.audit(stream, aral=aral)
                 if result.issues:
                     raise ValueError(f"{dict(result.issues)} at {result.first_error}")
             else:
-                module.check(stream, aral=preview)
+                result = module.check(stream, aral=aral)
+                if module is verify_combat_counters and result.issues:
+                    raise ValueError(f"{dict(result.issues)} at {result.examples}")
 
         for module in (
             verify_combat_counters,
@@ -255,8 +276,16 @@ class Scan:
         self.profiles[name] = profile
         return name
 
-    def aral(self, paths):
-        audit = verify_aral_stun.verify(paths)
+    def aral(self, paths, *, live=False):
+        audit = (
+            verify_aral_stun.verify_live(paths)
+            if live
+            else verify_aral_stun.verify(paths)
+        )
+        if live:
+            (self.output / "aral-stun.txt").write_text(
+                "\n".join(map(str, audit.issues)) + "\n", encoding="utf-8"
+            )
         if audit.issues or not audit.blocks:
             raise ValueError(
                 f"{len(audit.blocks)} stun groups, {len(audit.issues)} issues"
@@ -279,6 +308,7 @@ class Scan:
             raise ValueError("duplicate ARAL lineup")
         self.profiles[label] = candidate
         self.pair(label, self.profiles[name], candidate)
+        self.rules(label, path / "live.vgr", live_aral=True)
 
     def campaign(self, root, inventory, solo, previews):
         campaign, details = verify_hero_campaign.verify(root, "1.100.0")
@@ -343,6 +373,8 @@ class Scan:
         files = self.check("inputs/aral", rooms, suite / "aral", 3)
         for index, path in enumerate(files or ()):
             self.check(f"pair/aral-{index}", self.match_aral, path)
+        if files:
+            self.check("aral/live-stun", self.aral, files, live=True)
         root = suite / "blitz"
         self.check(
             "campaign", self.campaign, root, suite / "inventory.json", solo, previews
@@ -496,9 +528,9 @@ class Scan:
             "[Hero inventory](heroes.md) and [AI execution](ai.json) describe separate local Blitz coverage. "
             "No matching original Blitz game was supplied.",
             "",
-            *[f"- Failed `{key}`" for key in failed],
+            *[f"- Failed `{key}` — {self.checks[key]}" for key in failed],
         ]
-        if baseline and not failed:
+        if baseline and self.checks.get("baseline") == "ok":
             lines.append(
                 f"\n{new} differences newly observed since the baseline. See [new.tsv](new.tsv) and [not-seen.tsv](not-seen.tsv)."
             )

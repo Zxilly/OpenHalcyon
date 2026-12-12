@@ -24,6 +24,11 @@ SCENES = {
 }
 MIN_STABILITY_SAMPLES = 3
 
+# Do not infer protocol constants from identity fields or partially visible
+# player rows. The named decoder still handles their non-identity fields.
+IDENTITY_PREFIX = {0x03ED: 64, 0x03EE: 160, 0x0479: 64}
+SKIP_BYTE_SCAN = {0x03E8, 0x0459, 0x045A}
+
 
 def previews(path):
     """Keep original frame widths. Only game messages after scene setup expose bodies."""
@@ -132,6 +137,8 @@ class Profile:
             if previous is not None:
                 self.transitions[previous, op] += 1
             previous = op
+            if op in SKIP_BYTE_SCAN:
+                continue
             # Compare only bytes visible on both sides. Never zero-pad missing tails.
             value = int.from_bytes(body[:PREVIEW_BODY] if short else body, "little")
             key = op, size
@@ -209,6 +216,8 @@ def compare(left, right):
             width = min(width, PREVIEW_BODY)
         for label, positions in offsets(ref, local, width):
             for offset in positions:
+                if offset < IDENTITY_PREFIX.get(op, 0):
+                    continue
                 yield (
                     "bytes",
                     label,
