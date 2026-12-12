@@ -266,6 +266,25 @@ mod tests {
     }
 
     #[test]
+    fn rise_jungle_does_not_start_a_clear_after_the_hero_has_crossed_mid() {
+        for team in [0, 1] {
+            let mut world = roster();
+            let hero = world.rise_jungler(team).unwrap();
+            world.entities.retain(|e| e.kind == Kind::Hero);
+            world.tick = crate::SOVEREIGNS_5V5_PREP_TICKS;
+            let forward = if team == 0 { 1. } else { -1. };
+            // A brief step back across mid must not restart a skipped clear.
+            for x in [5. * forward, -forward] {
+                world.entities.set_position(hero, Position { x, y: 0. });
+                let threat = world.evaluate_threat(hero);
+                let bb = world.step_bot_macro_bt(hero, &threat);
+                assert_eq!(bb.mode, MacroMode::LanePush);
+                world.tick += TICK_HZ;
+            }
+        }
+    }
+
+    #[test]
     fn rise_jungle_scouts_the_own_weapon_side_then_holds_at_bears() {
         let mut world = roster();
         world.tick = crate::SOVEREIGNS_5V5_PREP_TICKS;
@@ -370,6 +389,71 @@ mod tests {
             world.tick += TICK_HZ;
         }
         assert_eq!(evaluate(&mut world).mode, MacroMode::LanePush);
+    }
+
+    #[test]
+    fn rise_jungle_uses_jawbreaker_only_for_a_visible_camp_in_reach() {
+        use crate::{AbilitySlot, CastTarget};
+
+        let mut world = roster();
+        world.enable_builtin_hero_kits();
+        world.entities.retain(|e| e.kind == Kind::Hero);
+        world.set_5v5_jungle_assignment(0, true);
+        world.entities.set_ability_ranks(0, [1, 1, 1]);
+        world.tick = CAMP_SPAWN_TICK + 1;
+        let home = world.layout.objective(0);
+        let (bears, spawns) = world.opening_site(home, OpeningCamp::Bears).unwrap();
+        let id = world.spawn_with_stats(
+            crate::maps::native_camps::NEUTRAL_TEAM,
+            Kind::Neutral,
+            world.entities[0].stats,
+            spawns[0],
+            false,
+        );
+        let monster = world.index(id).unwrap();
+        world.entities[monster].type_id = EntityTemplate::BigBear.as_raw();
+        let threat = ThreatAssessment::default();
+        assert!(!world.visible_index(0, monster));
+        assert_eq!(world.rise_camp_cast(0, monster, &threat), None);
+        let far = Position {
+            x: spawns[0].x + 6.,
+            y: spawns[0].y,
+        };
+        world.entities.set_position(0, far);
+        assert_eq!(world.rise_camp_cast(0, monster, &threat), None);
+        world.entities.set_position(0, bears);
+        let bb = world.step_bot_macro_bt(0, &threat);
+        assert_eq!(bb.focus_entity, Some(id));
+        let decide = |w: &World| w.decide_with_context(0, &bb, &threat);
+        assert_eq!(
+            decide(&world),
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast
+            }
+        );
+        let mut contested = threat;
+        contested.nearby_enemy_heroes = 1;
+        assert_eq!(world.rise_camp_cast(0, monster, &contested), None);
+        world.set_5v5_jungle_assignment(0, false);
+        assert_eq!(decide(&world), Command::Attack(id));
+        world.set_5v5_jungle_assignment(0, true);
+        world.entities.cooldown_mut(0)[AbilitySlot::A.idx()] = world.tick + TICK_HZ;
+        assert_eq!(decide(&world), Command::Attack(id));
+        world.entities.cooldown_mut(0)[AbilitySlot::A.idx()] = 0;
+        let hp = world.entities.hp(monster);
+        world.entities.set_hp(monster, 1.);
+        assert_eq!(decide(&world), Command::Attack(id));
+        world.entities.set_hp(monster, hp);
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut vec![])
+            .unwrap();
+        assert_eq!(decide(&world), Command::Attack(id));
+        world.entities.set_position(2, bears);
+        world.set_5v5_jungle_assignment(0, false);
+        world.set_5v5_jungle_assignment(2, true);
+        world.entities.set_ability_ranks(2, [1, 1, 1]);
+        assert_eq!(world.rise_camp_cast(2, monster, &threat), None);
     }
 
     #[test]

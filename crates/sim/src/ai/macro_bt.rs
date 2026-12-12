@@ -833,7 +833,17 @@ impl Room<'_> {
                     .runtimes
                     .get(&hero.id)
                     .and_then(|runtime| runtime.opening_camp)
-                    .unwrap_or_default();
+                    .unwrap_or_else(|| {
+                        // A bot can take over a hero already pushing past
+                        // mid. Don't turn it around to start a first clear.
+                        let ours = self.layout.objective(hero.team);
+                        let theirs = self.layout.objective(1 - hero.team);
+                        if hero_pos.dist(ours) > hero_pos.dist(theirs) {
+                            OpeningCamp::Done
+                        } else {
+                            OpeningCamp::default()
+                        }
+                    });
                 let plan = self.rise_opening_plan(hero_idx, threat, &mut camp);
                 opening_camp = Some(camp);
                 plan

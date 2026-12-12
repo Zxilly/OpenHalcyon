@@ -369,6 +369,12 @@ impl Room<'_> {
             if should_dodge_hazard || should_kite {
                 return self.stabilized_move_to(i, self.safe_kite_point(i, threat, home));
             }
+            if bb.mode == MacroMode::JungleFarm
+                && bb.focus_entity == Some(t.id)
+                && let Some(cast) = self.rise_camp_cast(i, ti, threat)
+            {
+                return cast;
+            }
             return Command::Attack(t.id);
         }
 

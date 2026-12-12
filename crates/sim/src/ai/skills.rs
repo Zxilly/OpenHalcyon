@@ -133,6 +133,50 @@ impl Room<'_> {
         })
     }
 
+    fn jawbreaker_active(&self, caster: usize) -> bool {
+        self.entities.hero_kit(caster).is_some_and(|k| {
+            k.marks
+                .get(&crate::heroes::engine::marks::TONY_A_BOOST)
+                .is_some_and(|m| self.tick < m.until)
+        })
+    }
+
+    // Both Rise junglers in c65272bb spend Jawbreaker on camps. Keep
+    // other abilities available for fighting heroes and escaping.
+    pub(super) fn rise_camp_cast(
+        &self,
+        caster: usize,
+        enemy: usize,
+        threat: &ThreatAssessment,
+    ) -> Option<Command> {
+        let hero = &self.entities[caster];
+        let monster = &self.entities[enemy];
+        if hero.type_id != EntityTemplate::Tony.as_raw()
+            || monster.kind != Kind::Neutral
+            || threat.nearby_enemy_heroes > 0
+            || threat.in_enemy_turret_range
+            || self.rise_jungler(hero.team) != Some(caster)
+            || !self.bot_can_target(hero.team, enemy)
+            || self.has_pending_melee_swing(hero.id)
+            || self.jawbreaker_active(caster)
+            || self.entities.hp(enemy) <= hero.stats.weapon
+        {
+            return None;
+        }
+        let reach = self.entity_attack_range(caster)
+            + halcyon_data::ability_profiles::TONY_JAWBREAKER_RANGE_BONUS
+            + self.basic_attack_collision_allowance(hero, monster);
+        let slot = AbilitySlot::A;
+        let target = CastTarget::SelfCast;
+        (self
+            .entities
+            .position(caster)
+            .dist(self.entities.position(enemy))
+            <= reach
+            && self.can_cast(caster, slot, target))
+        .then_some(Command::Cast { slot, target })
+    }
+
     /// Evaluates support/escape/combat abilities using Layer 4 response-curve utility
     /// while preserving all modeled hero-specific triggers.
     pub(crate) fn hero_utility_cast_order(
@@ -165,11 +209,7 @@ impl Room<'_> {
         // on another cast. Movement, retreat and turret safety still run.
         if template == Some(EntityTemplate::Tony)
             && bb.mode != MacroMode::Retreat
-            && hero_kit.is_some_and(|k| {
-                k.marks
-                    .get(&crate::heroes::engine::marks::TONY_A_BOOST)
-                    .is_some_and(|m| self.tick < m.until)
-            })
+            && self.jawbreaker_active(caster)
             && let Some(ei) = enemy
             && self.bot_can_target(hero.team, ei)
             && (self.has_pending_melee_swing(hero.id)
