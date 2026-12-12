@@ -13,7 +13,7 @@ use halcyon_data::{
     lookup_hero_ability_slots_by_raw, resolve_slot_pfx,
 };
 use halcyon_protocol::{
-    BuffChange, BuffDefinition, BuffMutation, BuffStack, CooldownMode, Message,
+    BuffChange, BuffDefinition, BuffMutation, BuffStack, CooldownMode, Message, ce::KnownQueue,
 };
 use halcyon_sim::{
     AbilitySlot, Actors, CastTarget, CombatEvent, Event, HeroAbilityEvent, Kind, LifecycleEvent,
@@ -74,7 +74,7 @@ const fn data_slot(slot: AbilitySlot) -> DataAbilitySlot {
     }
 }
 
-fn seconds_to_ticks(sec: f32) -> u64 {
+pub(crate) fn seconds_to_ticks(sec: f32) -> u64 {
     ((sec.max(0.05)) * TICK_HZ as f32).round().max(1.0) as u64
 }
 
@@ -736,6 +736,7 @@ struct ActiveChurnwalkerChain {
 
 /// Room-wide authoritative ability wire state (decoupled from `seats[0]`).
 pub(crate) struct AbilityWireState {
+    queue: Option<KnownQueue>,
     next_projectile_id: u32,
     next_child_actor_id: u32,
     next_child_slot: u8,
@@ -781,6 +782,7 @@ pub(crate) struct AbilityWireState {
 impl Default for AbilityWireState {
     fn default() -> Self {
         Self {
+            queue: None,
             next_projectile_id: 2200,
             next_child_actor_id: 40_000,
             next_child_slot: 200,
@@ -825,6 +827,13 @@ impl Default for AbilityWireState {
 }
 
 impl AbilityWireState {
+    pub(crate) fn for_queue(queue: Option<KnownQueue>) -> Self {
+        Self {
+            queue,
+            ..Self::default()
+        }
+    }
+
     /// Reconstructs active combat child entities (`0x03F2`), ring-arena zones (`0x0421`/`0x0422`),
     /// authoritative buffs (`0x043E`/`0x0443`), and ability overrides (`0x041A`) for a reconnecting
     /// client view, respecting team vision and never emitting `EMPTY_SKIN` or hidden enemy traps.
@@ -1143,7 +1152,7 @@ impl AbilityWireState {
 
     fn maybe_reset_for_tick(&mut self, tick: u64) {
         if tick < self.last_tick {
-            *self = Self::default();
+            *self = Self::for_queue(self.queue);
         }
         self.last_tick = tick;
     }
@@ -1902,13 +1911,19 @@ fn emit_child_entity(
     let mut secondary_buff = None;
     if let Some(buff_def) = spec.primary_buff {
         let inst = state.alloc_buff();
-        if let Some(m) = packets::apply_buff_raw(
-            child_actor,
-            caster_wire,
-            inst,
-            buff_def,
-            child_buff_duration(buff_def, spec.duration_seconds, armed_at, tick),
-        ) {
+        // Solo c65272bb: all 12 Baron A births use an untimed compact
+        // marker. The child still expires normally and reconnects timed.
+        let seconds = if state.queue == Some(KnownQueue::SoloBots)
+            && world.is_5v5_enabled()
+            && spec.template == CombatChildTemplate::BaronAWarning
+            && buff_def == BuffDefinition::BaronAWarning.as_raw()
+        {
+            -1.0
+        } else {
+            child_buff_duration(buff_def, spec.duration_seconds, armed_at, tick)
+        };
+        if let Some(m) = packets::apply_buff_raw(child_actor, caster_wire, inst, buff_def, seconds)
+        {
             child_batch.push(m);
             primary_buff = Some((buff_def, inst));
         }

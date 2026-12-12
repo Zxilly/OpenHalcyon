@@ -1174,6 +1174,72 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
 }
 
 #[tokio::test]
+async fn c65272bb_baron_warning_is_untimed_only_at_birth() {
+    let (_rooms, _, shared, _rx, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    room.world.entities[0].type_id = EntityTemplate::Baron.as_raw();
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    let source = room.world.entities[0].id;
+    let event = Event::Combat(CombatEvent::Cast {
+        source,
+        slot: AbilitySlot::A,
+        target: CastTarget::Point(Position { x: 13., y: 0. }),
+        projectiles: vec![],
+    });
+    let mut state = std::mem::take(&mut room.ability_wire);
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[event],
+    );
+    let child = &state.active_children[0];
+    let (definition, instance) = child.primary_buff.unwrap();
+    assert_eq!(definition, 587);
+    assert_eq!(child.expires_tick, room.world.tick + 24);
+    // c65272bb 39.123 s, before transport padding. Only IDs are local.
+    let mut expected = [
+        0, 0, 0x22, 0xcf, 0, 0, 5, 0xf3, 0xbc, 0, 0, 0, 0x22, 0xd0, 2, 0x4b,
+    ];
+    expected[..4].copy_from_slice(&child.actor_id.to_be_bytes());
+    expected[4..8].copy_from_slice(&u32::from(wire_id(source)).to_be_bytes());
+    expected[10..14].copy_from_slice(&instance.to_be_bytes());
+    for observer in [false, true] {
+        let markers = frames
+            .cast_and_launch
+            .iter()
+            .filter(|(dest, _)| match dest {
+                TargetedDelivery::PrivateSeat(0) => !observer,
+                TargetedDelivery::Observers { .. } => observer,
+                _ => false,
+            })
+            .flat_map(|(_, batch)| batch)
+            .filter(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == 587))
+            .collect::<Vec<_>>();
+        assert_eq!(markers.len(), 1);
+        assert!(markers[0].is(Opcode::ApplyBuffCompact));
+        assert_eq!(markers[0].body, expected);
+    }
+    room.world.tick += 18;
+    let restored = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+    assert!(restored.iter().any(|m| matches!(
+        m.fields(),
+        Ok(Fields::BuffApplication(b)) if b.prefix.instance == instance
+            && b.prefix.target == child.actor_id && (b.prefix.duration() - 0.3).abs() < 0.001
+    )));
+    room.world.tick += 6;
+    let mut end = AbilityTickFrames::default();
+    collect_housekeeping(&room.world, &mut state, &room.seats, &mut end);
+    assert!(state.active_children.is_empty());
+    assert!(end.impact_and_cleanup.iter().any(|(_, batch)| matches!(
+        batch.as_slice(),
+        [cancel, destroy] if cancel.is(Opcode::CancelBuff) && destroy.is(Opcode::DestroyEntity)
+    )));
+}
+
+#[tokio::test]
 async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecycles() {
     // 1. Ardan C (257): Gauntlet spawns 8 octagon walls + center zone and destroys all 9 on expiry.
     let (shared, mut rx0, mut rx1, _rx5) = setup_5v5_room_with_two_peers(257, 244, 243);
@@ -1294,6 +1360,7 @@ async fn projectiles_delayed_blasts_and_ardan_gauntlet_ring_complete_full_lifecy
     assert!(b_cast.iter().any(|m| matches!(
         m.fields(),
         Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::BaronAWarning.as_raw()
+            && (b.prefix.duration() - 1.2).abs() < 0.001
     )));
     assert!(!b_cast.iter().any(|m| m.is(Opcode::CreateZoneOfControl)));
     assert!(

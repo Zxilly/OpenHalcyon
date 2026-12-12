@@ -1,8 +1,12 @@
 //! Checkpoint the combat actors that were actually declared to this seat.
 
 use super::{BTreeMap, BTreeSet, Batch, Message, Opcode};
-use halcyon_data::{CombatChildTemplate, GameData};
-use halcyon_protocol::{EntitySpawnBody, EntityStatMask, TeleportToBody};
+use halcyon_data::{
+    CombatChildTemplate, EntityTemplate, GameData, hero_ability_profile_by_template,
+};
+use halcyon_protocol::{
+    BuffDefinition, BuffPrefix, EntitySpawnBody, EntityStatMask, TeleportToBody,
+};
 
 #[derive(Default)]
 pub(super) struct CombatChildren(BTreeMap<u32, EntitySpawnBody>);
@@ -38,6 +42,23 @@ impl CombatChildren {
 
     pub(super) fn contains(&self, actor: u32) -> bool {
         self.0.contains_key(&actor)
+    }
+
+    // c65272bb: 39.123s untimed 043E on child 262 becomes a timed 043F
+    // at 40.032s. Recover the lifetime only for that declared owner pair.
+    pub(super) fn warning_ticks(&self, prefix: BuffPrefix) -> Option<u64> {
+        if prefix.definition != BuffDefinition::BaronAWarning.as_raw() {
+            return None;
+        }
+        let child = self.0.get(&prefix.target)?;
+        let spec = hero_ability_profile_by_template(EntityTemplate::Baron)?
+            .a
+            .child_entity?;
+        (spec.template == CombatChildTemplate::BaronAWarning
+            && child.template == u32::from(spec.template.as_raw())
+            && child.owner_actor() == Some(prefix.source)
+            && spec.primary_buff == Some(prefix.definition))
+        .then(|| crate::abilities::hero_wire::seconds_to_ticks(spec.duration_seconds))
     }
 
     pub(super) fn append(&self, visible: &mut BTreeSet<u32>, out: &mut Batch, deltas: &[Message]) {
@@ -123,6 +144,32 @@ mod tests {
         let (body, _) = EntitySpawnBody::read_padded(&birth).unwrap();
         let restored = checkpoint_body(body, CombatChildTemplate::BaronAWarning);
         assert_eq!(restored.encode().body, expected);
+
+        let live = Message::known(
+            Opcode::ApplyBuffCompact,
+            bytes("000022cf000005f3bc00000022d0024b000000000000"),
+        );
+        let reference = Message::known(
+            Opcode::ApplyBuffExtended,
+            bytes("000022cf000005f334ac000022d0024b000100000000000000000000000000000000"),
+        );
+        let mut effects = Effects::default();
+        let tick = 39 * TICK_HZ + 2;
+        effects.observe(tick, &[Message::known(Opcode::EntitySpawn, birth), live]);
+        let visible = BTreeSet::from([0x22cf, 0x05f3]);
+        let mut out = Vec::new();
+        effects.append_snapshot(tick + 18, &visible, &mut out, true);
+        assert_eq!(out.len(), 1);
+        let Ok(Fields::BuffApplication(mut expected)) = reference.fields() else {
+            panic!("missing reference checkpoint")
+        };
+        // The simulation advances 18 ticks (0.9 s) between the snapshots.
+        assert!((expected.prefix.duration() - 0.3).abs() < 1. / TICK_HZ as f32);
+        expected.prefix.set_duration(0.3);
+        assert_eq!(out[0], expected.to_message().unwrap());
+        out.clear();
+        effects.append_snapshot(tick + 24, &visible, &mut out, true);
+        assert!(out.is_empty());
     }
 
     fn birth(template: CombatChildTemplate, actor: u32) -> Message {

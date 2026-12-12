@@ -630,7 +630,11 @@ impl Effects {
                 {
                     Some(now + f64::from(f32::from_bits(extras.words[0])))
                 } else if app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS {
-                    None
+                    app.extras
+                        .is_none()
+                        .then(|| self.children.warning_ticks(app.prefix))
+                        .flatten()
+                        .map(|lifetime| seconds(tick.saturating_add(lifetime)))
                 } else if duration.is_finite() && duration > 0. {
                     Some(now + f64::from(duration))
                 } else {
