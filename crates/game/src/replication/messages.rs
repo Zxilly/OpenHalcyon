@@ -805,6 +805,7 @@ fn combat_event_with_source(
             const BARON_ROCKET_SPLASH_PRESENTATION: u16 = 65;
             // c65272bb: 27 primary and 31 secondary crystal impacts.
             const VARYA_CHAIN_PRIMARY_PRESENTATION: u16 = 1;
+            const STORMGUARD_PRESENTATION: u16 = 1;
             const VARYA_CHAIN_SECONDARY_PRESENTATION: u16 = 0;
             let blitz_splash = effect == halcyon_sim::ImpactEffect::BaronRocketSplash
                 && world.uses_standard_blitz_basic_attack_phases();
@@ -830,6 +831,8 @@ fn combat_event_with_source(
                 VARYA_CHAIN_PRIMARY_PRESENTATION
             } else if effect == halcyon_sim::ImpactEffect::VaryaChainSecondary {
                 VARYA_CHAIN_SECONDARY_PRESENTATION
+            } else if world.is_5v5_enabled() && effect == halcyon_sim::ImpactEffect::StormguardHit {
+                STORMGUARD_PRESENTATION
             } else if crystal_ability {
                 CRYSTAL_ABILITY_PRESENTATION
             } else {

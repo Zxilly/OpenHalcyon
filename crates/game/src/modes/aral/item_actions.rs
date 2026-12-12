@@ -465,6 +465,10 @@ impl Room {
                 remaining_seconds,
             }) = *event
             {
+                if self.world.is_5v5_enabled() && key == halcyon_sim::STORMGUARD_COOLDOWN_KEY {
+                    // The Rise hit projector already routes this to the owner's seat.
+                    continue;
+                }
                 let msg = Message::cooldown_adjustment(
                     u32::from(wire_id(actor)),
                     key,

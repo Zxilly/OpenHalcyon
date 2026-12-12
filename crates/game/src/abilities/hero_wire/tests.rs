@@ -19,6 +19,57 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 #[test]
+fn rise_equipment_flask_and_proc_match_recorded_compact_applications() {
+    // c65272bb, opening purchases at 15 s and Banner's first proc at 48.63 s.
+    for (target, source, instance, definition, seconds, expected) in [
+        (
+            1517,
+            1517,
+            7921,
+            sim_buff_to_wire(SimBuffKind::StormguardBannerEquipped).unwrap(),
+            -1.,
+            [
+                0, 0, 5, 0xed, 0, 0, 5, 0xed, 0xbc, 0, 0, 0, 0x1e, 0xf1, 1, 0x4d,
+            ],
+        ),
+        (
+            1516,
+            1516,
+            7963,
+            sim_buff_to_wire(SimBuffKind::SprintBootsEquipped).unwrap(),
+            -1.,
+            [
+                0, 0, 5, 0xec, 0, 0, 5, 0xec, 0xbc, 0, 0, 0, 0x1f, 0x1b, 1, 0x12,
+            ],
+        ),
+        (
+            1516,
+            1516,
+            7984,
+            sim_buff_to_wire(SimBuffKind::HealingFlask).unwrap(),
+            5.,
+            [
+                0, 0, 5, 0xec, 0, 0, 5, 0xec, 0x45, 0, 0, 0, 0x1f, 0x30, 1, 3,
+            ],
+        ),
+        (
+            9203,
+            1517,
+            9491,
+            BuffDefinition::ItemStormguardBannerHitPfx,
+            0.1,
+            [
+                0, 0, 0x23, 0xf3, 0, 0, 5, 0xed, 0x2e, 0x66, 0, 0, 0x25, 0x13, 1, 0x4e,
+            ],
+        ),
+    ] {
+        let row = packets::apply_buff(target, source, instance, definition, seconds).unwrap();
+        assert!(row.is(Opcode::ApplyBuffCompact));
+        assert_eq!(&row.body[..], &expected);
+    }
+}
+
+#[test]
 fn rise_crystal_orb_matches_killing_hero_and_native_duration() {
     // c65272bb, 81.138 s. Killing actor 1517 receives its own buff.
     let def = sim_buff_to_wire(SimBuffKind::CrystalTreantOrb).unwrap();

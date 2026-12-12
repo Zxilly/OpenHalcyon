@@ -2150,6 +2150,69 @@ mod tests {
     }
 
     #[test]
+    fn rise_items_reconcile_equipment_on_upgrade_and_emit_one_proc_per_cooldown() {
+        use crate::{CombatEvent, SimBuffKind};
+        let data = GameData::builtin();
+        let mut world = World::from_data(28, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        let banner = world.purchase(1, StormguardBanner).unwrap();
+        assert_eq!(banner.paid, 600);
+        let mut events = Vec::new();
+        world.reconcile_sim_buffs(&mut events);
+        let equipped = events
+            .iter()
+            .find_map(|ev| match ev {
+                Event::Combat(CombatEvent::BuffApplied { buff })
+                    if buff.kind == SimBuffKind::StormguardBannerEquipped =>
+                {
+                    Some(*buff)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            (equipped.target, equipped.source, equipped.remaining_seconds),
+            (1, 1, -1.)
+        );
+        let neutral = world.spawn_with_stats(
+            2,
+            Kind::Neutral,
+            world.stats[5],
+            world.entities.position(0),
+            false,
+        );
+        let target = world.index(neutral).unwrap();
+        world.entities.set_hp(target, 1000.);
+        for _ in 0..2 {
+            world.basic_hit(
+                1,
+                0,
+                target,
+                0.,
+                crate::ecs::score::DamageSchool::Weapon,
+                &mut events,
+            );
+        }
+        let procs = events.iter().filter(|ev| matches!(ev, Event::Combat(CombatEvent::Damage {
+            source:1, target, effect:crate::ImpactEffect::StormguardHit, presentation:Some(p), ..
+        }) if *target == neutral && p.origin == crate::DamageOrigin::ItemProc && p.school == crate::ecs::score::DamageSchool::True));
+        assert_eq!(procs.count(), 1);
+        assert_eq!(world.hero_item_wire_slots(0)[2].cooldown_remaining, 6.);
+        world.entities.set_gold(0, 5000);
+        world.purchase(1, Stormcrown).unwrap();
+        events.clear();
+        world.reconcile_sim_buffs(&mut events);
+        assert!(events.iter().any(|ev| matches!(ev, Event::Combat(CombatEvent::BuffRemoved{instance,timed_out:false,..}) if *instance == equipped.instance)));
+        assert!(
+            world
+                .active_actor_buffs(1)
+                .iter()
+                .any(|buff| buff.kind == SimBuffKind::StormcrownEquipped)
+        );
+        assert_eq!(world.hero_item_wire_slots(0)[2].cooldown_remaining, 6.);
+    }
+
+    #[test]
     fn rise_starters_and_shop_handles_are_scoped_to_the_buyer() {
         let data = GameData::builtin();
         let mut world = World::from_data(17, 10, data).unwrap();

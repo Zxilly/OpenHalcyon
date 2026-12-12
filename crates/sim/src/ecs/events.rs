@@ -193,6 +193,9 @@ pub enum SimBuffKind {
     WeaponTreantOrb,
     ArdanVanguardSpeed,
     HealingFlask,
+    SprintBootsEquipped,
+    StormguardBannerEquipped,
+    StormcrownEquipped,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

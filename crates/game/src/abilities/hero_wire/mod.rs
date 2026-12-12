@@ -94,6 +94,9 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::CrystalTreantOrb => BuffDefinition::JungleCrystalOrb5v5,
         SimBuffKind::WeaponTreantOrb => BuffDefinition::JungleWeaponOrb5v5,
         SimBuffKind::HealingFlask => BuffDefinition::ItemHealingFlask,
+        SimBuffKind::SprintBootsEquipped => BuffDefinition::ItemSprintBoots,
+        SimBuffKind::StormguardBannerEquipped => BuffDefinition::ItemStormguardBanner,
+        SimBuffKind::StormcrownEquipped => BuffDefinition::ItemStormcrown,
         SimBuffKind::SprintBootsSprint => BuffDefinition::ItemSprintBootsSprint,
         SimBuffKind::BootsSprint => BuffDefinition::ItemTravelBootsSprint,
         SimBuffKind::JourneyBootsSprint => BuffDefinition::ItemJourneyBootsSprint,
@@ -3549,6 +3552,49 @@ fn collect_tick_frames_with_scope(
                     if d > 1e-3 {
                         state.last_dir.insert(id, (dx / d, dy / d));
                     }
+                }
+            }
+            // Solo c65272bb at 48.629 s: the shared cooldown precedes the
+            // strike. Only the actual proc adds the short hit marker.
+            Event::Item(halcyon_sim::ItemEvent::ItemCooldownUpdated {
+                actor,
+                key: halcyon_sim::STORMGUARD_COOLDOWN_KEY,
+                remaining_seconds,
+            }) if world.is_5v5_enabled() => {
+                frames.cast_and_launch.push((
+                    TargetedDelivery::VisibleTo {
+                        source: actor,
+                        target: None,
+                    },
+                    vec![packets::modify_cooldown(
+                        u32::from(wire_id(actor)),
+                        halcyon_sim::STORMGUARD_COOLDOWN_KEY,
+                        remaining_seconds,
+                        CooldownMode::Set,
+                    )],
+                ));
+            }
+            Event::Combat(CombatEvent::Damage {
+                source: actor,
+                target,
+                effect: halcyon_sim::ImpactEffect::StormguardHit,
+                ..
+            }) if world.is_5v5_enabled() => {
+                const HIT_PFX_SECONDS: f32 = 0.1;
+                if let Some(hit) = packets::apply_buff(
+                    u32::from(wire_id(target)),
+                    u32::from(wire_id(actor)),
+                    state.alloc_buff(),
+                    BuffDefinition::ItemStormguardBannerHitPfx,
+                    HIT_PFX_SECONDS,
+                ) {
+                    frames.impact_and_cleanup.push((
+                        TargetedDelivery::VisibleTo {
+                            source: actor,
+                            target: Some(target),
+                        },
+                        vec![hit],
+                    ));
                 }
             }
             Event::HeroAbility(HeroAbilityEvent::AlphaCoreChargeStarted {

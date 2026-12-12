@@ -1242,7 +1242,14 @@ pub(crate) fn on_basic_hit(
         room.entities
             .item_runtime_or_insert(attacker_idx)
             .stormguard_ready = tick + cd;
-        room.hurt_item(src_id, team, target_idx, dmg, DamageSchool::True, events);
+        room.hurt_item_with_effect(
+            src_id,
+            team,
+            target_idx,
+            dmg,
+            (DamageSchool::True, crate::ImpactEffect::StormguardHit),
+            events,
+        );
         events.push(
             ItemEvent::ItemCooldownUpdated {
                 actor: src_id,

@@ -183,6 +183,7 @@ pub enum ImpactEffect {
     VaryaChainSecondary,
     BaronMortar,
     InaraDanceOfLeaves,
+    StormguardHit,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Stats {
@@ -1273,6 +1274,27 @@ impl Room<'_> {
         if e.kind == Kind::Hero
             && let Some(buffs) = self.hero_buffs_5v5(actor_id)
         {
+            // The inventory is authoritative for non-stacking passives. A recipe
+            // consumes its components before reconciliation in this tick.
+            for (item, kind) in [
+                (BasicItem::SprintBoots, SimBuffKind::SprintBootsEquipped),
+                (
+                    BasicItem::StormguardBanner,
+                    SimBuffKind::StormguardBannerEquipped,
+                ),
+                (BasicItem::Stormcrown, SimBuffKind::StormcrownEquipped),
+            ] {
+                if e.has_item(item) {
+                    out.push(ActiveSimBuff {
+                        instance: sim_buff_instance(actor_id, kind),
+                        target: actor_id,
+                        source: actor_id,
+                        kind,
+                        remaining_seconds: -1.,
+                        stacks: 1,
+                    });
+                }
+            }
             for (kind, until) in [
                 (SimBuffKind::CrystalTreantOrb, buffs.crystal_treant_until),
                 (SimBuffKind::WeaponTreantOrb, buffs.weapon_treant_until),

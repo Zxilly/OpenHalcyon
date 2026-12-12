@@ -20,7 +20,7 @@ use serde::Serialize;
 /// Wire cooldown key `fnv1a_32("Ability__Item__HealingFlask")`.
 pub(crate) const HEALING_FLASK_COOLDOWN_KEY: u32 = 0x1b18_4adf;
 /// Wire cooldown key `fnv1a_32("StormguardBanner")`.
-pub(crate) const STORMGUARD_COOLDOWN_KEY: u32 = 0xdb16_1949;
+pub const STORMGUARD_COOLDOWN_KEY: u32 = 0xdb16_1949;
 /// Out-of-combat window before Travel Boots regain full speed after hero damage.
 const TRAVEL_BOOTS_COMBAT_WINDOW: u64 = 5 * TICK_HZ;
 /// Window after ability cast during which Protector Contract / Rook's Decree / Aftershock stays primed.

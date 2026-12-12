@@ -295,6 +295,18 @@ impl Room<'_> {
         school: DamageSchool,
         events: &mut Vec<Event>,
     ) {
+        self.hurt_item_with_effect(src, team, i, n, (school, ImpactEffect::Standard), events);
+    }
+
+    pub(crate) fn hurt_item_with_effect(
+        &mut self,
+        src: u32,
+        team: u8,
+        i: usize,
+        n: f32,
+        (school, effect): (DamageSchool, ImpactEffect),
+        events: &mut Vec<Event>,
+    ) {
         self.hurt_with_origin(
             DamageSpec {
                 src,
@@ -302,7 +314,7 @@ impl Room<'_> {
                 target_idx: i,
                 amount: n,
                 school,
-                effect: ImpactEffect::Standard,
+                effect,
                 critical: false,
                 basic_projectile_release_tick: None,
                 tether_share: false,
