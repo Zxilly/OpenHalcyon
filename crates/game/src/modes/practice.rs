@@ -424,8 +424,10 @@ mod tests {
         let shared = rooms.room(id).unwrap();
         let mut r = shared.lock().unwrap();
 
+        let opening_gold = r.world.entities.gold(0);
+        assert_eq!(opening_gold, 600);
         let gold_out = execute(&mut r, 0, PracticeCommand::AddGold { amount: 2500 }).unwrap();
-        assert_eq!(gold_out.gold, 2500);
+        assert_eq!(gold_out.gold, opening_gold + 2500);
 
         let lvl_out = execute(&mut r, 0, PracticeCommand::AddLevel { levels: 2 }).unwrap();
         assert_eq!((lvl_out.level, lvl_out.skill_points), (3, 3));
@@ -505,7 +507,8 @@ mod tests {
         let min_out = execute(&mut r, 0, PracticeCommand::ToggleMinions).unwrap();
         assert!(min_out.minions_paused);
         let wave_out = execute(&mut r, 0, PracticeCommand::SpawnWave).unwrap();
-        assert_eq!(wave_out.spawned_ids.len(), 8);
+        // Both teams get five mid and four on each side lane on Rise.
+        assert_eq!(wave_out.spawned_ids.len(), 2 * (5 + 4 + 4));
 
         // Spawn bosses (Ghostwing, Blackclaw, Kraken).
         for boss in [
@@ -525,7 +528,7 @@ mod tests {
 
         // Reset match returns hero gold, level, cooldowns, minions, dummies cleanly.
         let reset = execute(&mut r, 0, PracticeCommand::ResetMatch).unwrap();
-        assert_eq!(reset.gold, 0);
+        assert_eq!(reset.gold, opening_gold);
         assert_eq!(reset.level, 1);
         assert_eq!(reset.skill_points, 1);
         assert!(!reset.zero_cooldowns);
@@ -569,8 +572,9 @@ mod tests {
             room.receive(0, 1, msg).unwrap();
         };
 
+        let opening_gold = r.world.entities.gold(0);
         send_logic(&mut r, PracticeLogicEvent::AddGold);
-        assert_eq!(r.world.entities.gold(0), 1000);
+        assert_eq!(r.world.entities.gold(0), opening_gold + 1000);
         send_logic(&mut r, PracticeLogicEvent::MaxLevel);
         assert_eq!(r.world.entities.level(0), 12);
         send_logic(&mut r, PracticeLogicEvent::ToggleZeroCooldowns);
@@ -590,7 +594,11 @@ mod tests {
     async fn rooms_practice_command_host_api_gates_strictly_to_practice_rooms() {
         let rooms = practice_rooms();
         let prac_id = reserve_running_room(&rooms, "5v5_practice", 1);
-        let prac_player = rooms.room(prac_id).unwrap().lock().unwrap().players[0];
+        let (prac_player, opening_gold) = {
+            let shared = rooms.room(prac_id).unwrap();
+            let room = shared.lock().unwrap();
+            (room.players[0], room.world.entities.gold(0))
+        };
         let out = rooms
             .practice_command(
                 prac_id,
@@ -598,7 +606,7 @@ mod tests {
                 PracticeCommand::AddGold { amount: 777 },
             )
             .unwrap();
-        assert_eq!(out.gold, 777);
+        assert_eq!(out.gold, opening_gold + 777);
 
         let casual_id = reserve_running_room(&rooms, "5v5_pvp_casual", 10);
         let casual_player = rooms.room(casual_id).unwrap().lock().unwrap().players[0];

@@ -160,7 +160,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
     }
     let team = room.world.entities[seat].team;
     let initial = room.phase == RoomPhase::Loading && room.world.tick == 0;
-    if initial {
+    if initial && !room.world.is_5v5_enabled() {
         room.world
             .use_sovereigns_rise_5v5(room.data.as_deref())
             .map_err(std::io::Error::other)?;

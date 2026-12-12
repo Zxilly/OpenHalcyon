@@ -1115,7 +1115,7 @@ async fn solo_and_three_per_side_surrender_pass_without_bot_stalls() {
 }
 
 #[tokio::test]
-async fn missing_solo_practice_and_blitz_aliases_reserve_backfill_bots_and_enter_running() {
+async fn solo_queues_backfill_only_bot_modes_and_enter_running() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 8, None);
     for (mode, total_heroes, asset, is_blitz_mode) in [
         ("blitz_bots_solo", 6usize, "*GameMode_Blitz_SoloBots*", true),
@@ -1127,7 +1127,7 @@ async fn missing_solo_practice_and_blitz_aliases_reserve_backfill_bots_and_enter
             "*GameMode_Aral_SoloBots*",
             false,
         ),
-        ("5v5_practice", 10, "*GameMode_5v5_Practice*", false),
+        ("5v5_practice", 1, "*GameMode_5v5_Practice*", false),
     ] {
         let id = Uuid::new_v4();
         let player = Uuid::new_v4();
@@ -1172,6 +1172,12 @@ async fn missing_solo_practice_and_blitz_aliases_reserve_backfill_bots_and_enter
         let (_, ch0, _, _) = room.attach(player, tx0, watch::channel(false).0).unwrap();
         assert_eq!(ch0, 0);
         if mode == "5v5_practice" {
+            assert!(room.world.is_5v5_enabled());
+            assert_eq!(crate::modes::scene::players(&room).count(), 1);
+            let roster = room.roster_update(Some(0));
+            let draft = halcyon_protocol::DraftRosterBody::read_body(&roster.body).unwrap();
+            assert_eq!(draft.slots[0].occupied, 1);
+            assert!(draft.slots[1..].iter().all(|slot| slot.occupied == 0));
             let lock = halcyon_protocol::draft::DraftAction::LockHero { confirm: 1 }.encode();
             room.receive(0, 0, lock).unwrap();
         } else {
@@ -1190,6 +1196,11 @@ async fn missing_solo_practice_and_blitz_aliases_reserve_backfill_bots_and_enter
                     .iter()
                     .any(|m| m.opcode == wire_opcode::SceneSettings)
             );
+        } else if mode == "5v5_practice" {
+            let opening = crate::modes::scene::solo_opening(&mut room, 0).unwrap();
+            for opcode in [crate::Opcode::PlayerInfo, crate::Opcode::HeroSpawn] {
+                assert_eq!(opening.iter().filter(|m| m.is(opcode)).count(), 1);
+            }
         }
 
         // Dual-channel attach works seamlessly as well.

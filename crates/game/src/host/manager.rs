@@ -674,10 +674,24 @@ impl Rooms {
                     .map_err(|_| HostError::Invalid("invalid ARAM layout"))?;
             }
         }
+        // Practice uses the full Rise map, but has no Solo Bots opponents.
+        // Install the map with its normal team spawn slots first, then keep
+        // only the player and map actors. Wire roster capacity is unchanged.
+        let occupied_seats = if known_queue == Some(KnownQueue::Practice) && n == 1 {
+            world
+                .use_sovereigns_rise_5v5(self.0.data.as_deref())
+                .map_err(|_| HostError::Invalid("invalid practice layout"))?;
+            world
+                .entities
+                .retain(|actor| actor.kind != halcyon_sim::Kind::Hero || !actor.bot);
+            usize::from(n)
+        } else {
+            hero_seats
+        };
         let draft_5v5 = draft_5v5::Draft5v5::for_room(known_queue, &world);
         world.set_bot_difficulty(req.difficulty);
-        let mut picks = Vec::with_capacity(hero_seats);
-        for i in 0..hero_seats {
+        let mut picks = Vec::with_capacity(occupied_seats);
+        for i in 0..occupied_seats {
             let bot = i >= usize::from(n);
             let mut name = "Ringo";
             if (bot || legacy_aral)
