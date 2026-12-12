@@ -269,6 +269,7 @@ pub(crate) fn refresh(room: &mut Room, seat: usize) -> Batch {
 
 pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
     let mut batch: Batch = Vec::new();
+    let initial = room.world.tick == 0 && team.is_none();
     batch.push(messages::scene_mode_at(&room.queue, 0, room.world.tick));
     batch.extend(scene::players(room));
     batch.push(messages::world_clock(room.world.tick));
@@ -288,13 +289,16 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
         ) {
             match actor.kind {
                 halcyon_sim::Kind::Hero => {
-                    batch.push(crate::room::populate_hero_spawn(room, actor, declaration));
-                    if room.world.tick == 0 && team.is_none() {
+                    let declaration = crate::room::populate_hero_spawn(room, actor, declaration);
+                    if initial {
+                        batch.push(inventory::defer_starters(actor, declaration));
                         native_cooldown::opening(
                             &mut batch,
                             &actor,
                             halcyon_protocol::ce::NativeMode::Aral,
                         );
+                    } else {
+                        batch.push(declaration);
                     }
                     messages::append_hero_snapshot(&mut batch, &room.world, actor);
                     crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
@@ -313,7 +317,6 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
         halcyon_protocol::EntitySpawnBody::read_body(&message.body).map_or(0, |body| body.slot)
     };
     map_objects.sort_unstable_by_key(|m| std::cmp::Reverse(spawn_slot(m)));
-    let initial = room.world.tick == 0 && team.is_none();
     let slots = map_objects
         .iter()
         .filter_map(|message| 1_u16.checked_shl(u32::from(spawn_slot(message))))

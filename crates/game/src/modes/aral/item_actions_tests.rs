@@ -266,6 +266,166 @@ fn all_76_item_sales_encode_0x044d_modifiers_0x044b_and_gold_0x041d() {
     }
 }
 
+fn aral_room() -> (Rooms, Uuid) {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: Vec::new(),
+            mode: "casual_aral".into(),
+            difficulty: None,
+            talent_levels: Vec::new(),
+        })
+        .unwrap();
+    (rooms, id)
+}
+
+#[tokio::test]
+async fn hidden_infusion_removes_only_a_granted_handle_without_revealing_the_cast() {
+    let (rooms, id) = aral_room();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    room.seats[0].peers[1] = Some(crate::Peer {
+        generation: 1,
+        tx,
+        stalled: tokio::sync::watch::channel(false).0,
+    });
+    room.phase(crate::RoomPhase::Running);
+    let team = room.world.entities[0].team;
+    let index = (1..6)
+        .find(|&i| room.world.entities[i].team != team)
+        .unwrap();
+    let actor = room.world.entities[index].id;
+    room.visible[usize::from(team)].remove(&actor);
+    let mut spawn = messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(index),
+        &room.picks,
+        None,
+    );
+    spawn.slot = 16;
+    room.scene_views[0].declarations(&[spawn.encode()]);
+    room.world.entities.set_gold(index, 50_000);
+    let receipt = room
+        .world
+        .purchase(actor, BasicItem::CrystalInfusion)
+        .unwrap();
+    let item = receipt.granted.instance;
+    let events = [
+        Event::Item(ItemEvent::Purchase(receipt.clone())),
+        Event::Item(ItemEvent::InfusionApplied {
+            actor,
+            item,
+            effect: 91,
+            kind: BasicItem::CrystalInfusion,
+            level: 8,
+            duration_ticks: 150 * halcyon_sim::TICK_HZ,
+        }),
+    ];
+    let pending = room.publish_aral_items(&events);
+    assert!(rx.try_recv().is_err());
+    // A previously declared hidden actor still receives the purchase path.
+    let mut frame = SeatTickFrame::default();
+    let updates = &mut frame.phase1_declare_aoi;
+    messages::append_purchase(updates, &room.world, &receipt, true);
+    room.scene_views[0].mirror.observe_batch(updates, 0);
+    pending.append(&mut room, std::slice::from_mut(&mut frame));
+    let messages = frame.into_combined();
+    let order: Vec<_> = messages
+        .iter()
+        .filter_map(|m| m.known_opcode())
+        .filter(|op| {
+            matches!(
+                op,
+                Opcode::ItemGrant | Opcode::ItemActivated | Opcode::ConsumeItem
+            )
+        })
+        .collect();
+    assert_eq!(order, [Opcode::ItemGrant, Opcode::ConsumeItem]);
+    let removed = messages.iter().find(|m| m.is(Opcode::ConsumeItem)).unwrap();
+    assert_eq!(&removed.body[4..8], item.to_be_bytes());
+    assert_eq!(&removed.body[8..10], [0, 1]);
+    assert!(room.scene_views[0].infusion_effects[index].active.is_none());
+    assert!(
+        !room.scene_views[0]
+            .mirror
+            .get(actor)
+            .unwrap()
+            .inventory_instances
+            .contains(&item)
+    );
+    let pending = room.publish_aral_items(&events[1..]);
+    let mut frame = SeatTickFrame::default();
+    pending.append(&mut room, std::slice::from_mut(&mut frame));
+    assert!(frame.into_combined().is_empty());
+}
+
+#[tokio::test]
+async fn aral_purchase_precedes_same_tick_reflex_with_one_barrier() {
+    let (rooms, id) = aral_room();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+    room.seats[0].peers[1] = Some(crate::Peer {
+        generation: 1,
+        tx,
+        stalled: tokio::sync::watch::channel(false).0,
+    });
+    room.phase(crate::RoomPhase::Running);
+    let team = room.world.entities[0].team as usize;
+    room.visible[team].insert(1);
+    let mut spawn = messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(0),
+        &room.picks,
+        None,
+    );
+    spawn.slot = 16;
+    room.scene_views[0].declarations(&[spawn.encode()]);
+    room.world.entities.set_gold(0, 50_000);
+    let receipt = room.world.purchase(1, BasicItem::ReflexBlock).unwrap();
+    let item = receipt.granted.instance;
+    let events = [
+        Event::Item(ItemEvent::Purchase(receipt)),
+        Event::Item(ItemEvent::ReflexActivated {
+            actor: 1,
+            item,
+            first_effect: 91,
+            barrier: 100.,
+        }),
+    ];
+    room.world.entities.set_shield_state(
+        0,
+        halcyon_sim::ActorShieldState {
+            barrier: 100.,
+            fortified_health: 0.,
+        },
+    );
+    let pending = room.publish_aral_items(&events);
+    assert!(rx.try_recv().is_err());
+    let mut delta = halcyon_sim::ActorDeltaBatch::default();
+    delta.shield_changed.push(1);
+    let mut frames = room.build_replication_frames(&events, &delta, &[vec![], vec![]], &[], &[]);
+    pending.append(&mut room, &mut frames);
+    let messages = frames.remove(0).into_combined();
+    let order: Vec<_> = messages
+        .iter()
+        .filter_map(|m| m.known_opcode())
+        .filter(|op| matches!(op, Opcode::ItemGrant | Opcode::ItemActivated))
+        .collect();
+    assert_eq!(order, [Opcode::ItemGrant, Opcode::ItemActivated]);
+    let barriers: Vec<_> = messages
+        .iter()
+        .filter_map(ResourceChange::read)
+        .filter(|r| r.index == ActorResource::Barrier.raw())
+        .map(|r| (r.set_mode, r.value))
+        .collect();
+    assert_eq!(barriers, [(0, 100.)]);
+}
+
 #[tokio::test]
 async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);

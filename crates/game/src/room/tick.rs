@@ -200,7 +200,7 @@ impl Room {
         }
         aral::death::schedule(self, &events);
         aral::death::publish_approaches(self, &events);
-        self.publish_aral_items(&events);
+        let after_purchases = self.publish_aral_items(&events);
         self.record_combat_metrics(&events);
         if legacy {
             abilities::publish_before_impacts(self, &events);
@@ -221,6 +221,7 @@ impl Room {
             &attack_parities,
             &attack_reveals,
         );
+        after_purchases.append(self, &mut seat_frames);
         aral::death::collect_flush_into_frames(self, self.world.tick, &mut seat_frames);
         aral::stun::collect(self, &events, &mut seat_frames);
         npc_projectile::collect_into_frames(self, &events, &attack_parities, &mut seat_frames);

@@ -2,7 +2,83 @@
 use crate::replication::messages;
 use crate::transport;
 use crate::{Message, Room};
-use halcyon_protocol::ItemAction;
+use halcyon_protocol::{BuffApplication, BuffPrefix, HeroSpawnBody, ItemAction};
+use halcyon_sim::{ActorView, AralItem, AralStarter};
+
+const STARTERS: [AralItem; 2] = [
+    AralStarter::HealingFlask.grant(),
+    AralStarter::VisionTotem.grant(),
+];
+// All 18 observed starter pairs are followed by this permanent self buff.
+// Its gameplay effect is unknown. Do not apply an additional sim modifier.
+const STARTER_BUFF: u16 = 1062;
+
+fn starter_inventory(hero: ActorView<'_>) -> bool {
+    hero.kind == halcyon_sim::Kind::Hero
+        && hero.hp() > 0.
+        && hero.inventory.is_empty()
+        && hero
+            .aral_inventory
+            .as_ref()
+            .is_some_and(|items| items.slots().iter().flatten().copied().eq(STARTERS))
+}
+
+/// ARAL previews end before the inventory in 03F3. The empty initial slots
+/// are inferred from the later explicit grants: CE equips embedded items,
+/// so sending both forms would duplicate them. Rejoins keep their slots.
+pub(super) fn defer_starters(hero: ActorView<'_>, declaration: Message) -> Message {
+    if !starter_inventory(hero) {
+        return declaration;
+    }
+    let mut body = HeroSpawnBody::read_unpadded_or_padded(&declaration.body)
+        .expect("locally encoded ARAL hero declaration");
+    body.item_count = 0;
+    body.item_ids.fill(0);
+    body.item_handles.fill(0);
+    body.item_stacks.fill(0);
+    body.item_cooldowns.fill(0.);
+    body.item_charges.fill(0);
+    body.encode()
+}
+
+/// ff8a37e1 #2728, 8033dd36 #1708 and b98d3255 #1763: reverse seat
+/// order, two 043D then 043E per hero, immediately before 03EF.
+pub(crate) fn append_starters(room: &mut Room, out: &mut Vec<Message>) {
+    if !room.legacy_aral() || room.world.tick != 0 {
+        return;
+    }
+    let start = out.len();
+    for seat in (0..super::SEATS).rev() {
+        let Some(hero) = room.world.entities.get_view(seat) else {
+            continue;
+        };
+        if !starter_inventory(hero) {
+            continue;
+        }
+        let actor = u32::from(messages::wire_id(hero.id));
+        for item in STARTERS {
+            out.push(messages::item_grant(actor, item.template, item.instance));
+        }
+        out.push(
+            BuffApplication {
+                prefix: BuffPrefix {
+                    target: actor,
+                    source: actor,
+                    duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+                    instance: room.allocate_combat_buff_instance(),
+                    definition: STARTER_BUFF,
+                },
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .expect("ARAL starter buff"),
+        );
+    }
+    for view in &mut room.scene_views {
+        view.mirror.observe_batch(&out[start..], room.world.tick);
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct ProjectedSlots([Option<std::num::NonZeroU32>; halcyon_sim::ARAL_ITEM_CAPACITY]);
@@ -200,6 +276,92 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[tokio::test]
+    async fn aral_starters_are_granted_once_in_reverse_order_and_rejoin_is_embedded() {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                teams: Vec::new(),
+                mode: "casual_aral".into(),
+                difficulty: None,
+                talent_levels: Vec::new(),
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let before = room.world.state_digest();
+        let opening = crate::modes::aral::opening(&mut room, None);
+        let spawns = |messages: &[Message]| {
+            messages
+                .iter()
+                .filter(|m| m.is(crate::Opcode::HeroSpawn))
+                .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let heroes = spawns(&opening);
+        assert_eq!(heroes.len(), 6);
+        assert!(
+            heroes
+                .iter()
+                .all(|hero| hero.item_count == 0 && hero.item_handles == [0; 10])
+        );
+        assert!(!opening.iter().any(|m| m.is(crate::Opcode::ItemGrant)));
+        let mut grants = Vec::new();
+        append_starters(&mut room, &mut grants);
+        assert_eq!(grants.len(), 18);
+        let mut previous = None;
+        for (i, batch) in grants.as_chunks::<3>().0.iter().enumerate() {
+            let actor = 1505 - i as u32;
+            for (msg, template, handle) in [(&batch[0], 457, 2000), (&batch[1], 526, 2001)] {
+                assert!(msg.is(crate::Opcode::ItemGrant));
+                let grant =
+                    halcyon_protocol::ItemGrantBody::read_exact_or_padded(&msg.body).unwrap();
+                assert_eq!(
+                    (grant.actor, grant.item, grant.instance),
+                    (actor, template, handle)
+                );
+            }
+            assert!(batch[2].is(crate::Opcode::ApplyBuffCompact));
+            let halcyon_protocol::Fields::BuffApplication(buff) = batch[2].fields().unwrap() else {
+                panic!("missing starter buff");
+            };
+            let p = buff.prefix;
+            assert_eq!(
+                (p.target, p.source, p.duration_bits, p.definition),
+                (actor, actor, 0xbc00, 1062)
+            );
+            if let Some(last) = previous {
+                assert_eq!(p.instance, last + 1);
+            }
+            previous = Some(p.instance);
+        }
+        let mut view = None;
+        record_delivery(&mut view, 1500, &opening);
+        record_delivery(&mut view, 1500, &grants);
+        let held: Vec<_> = view
+            .unwrap()
+            .0
+            .into_iter()
+            .flatten()
+            .map(|h| h.get())
+            .collect();
+        assert_eq!(held, [2000, 2001]);
+        assert_eq!(room.world.state_digest(), before);
+        let team = room.world.entities[0].team;
+        room.world.tick = 1;
+        let rejoin = crate::modes::aral::opening(&mut room, Some(team));
+        let hero = spawns(&rejoin)
+            .into_iter()
+            .find(|h| h.actor == 1500)
+            .unwrap();
+        assert_eq!(hero.item_count, 2);
+        assert_eq!(hero.item_handles[..2], [2000, 2001]);
+        assert!(!rejoin.iter().any(|m| m.is(crate::Opcode::ItemGrant)));
+    }
 
     #[tokio::test]
     async fn own_slots_swap_twice_without_replay_or_hidden_fanout() {

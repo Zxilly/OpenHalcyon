@@ -52,6 +52,7 @@ impl Room {
         }
         let mut records = self.recommended_paths(None);
         records.push(messages::world_clock(self.world.tick));
+        aral::inventory::append_starters(self, &mut records);
         records.push(halcyon_protocol::StartMatchBody.encode());
         let marker = transport::TeamBatch::new(records);
         for peer in self.seats.iter().filter_map(Seat::gameplay_peer) {

@@ -1,9 +1,18 @@
 use crate::replication::slots::tower_aggro;
-use crate::replication::{Batch, messages, messages::wire_id};
+use crate::replication::{Batch, SeatTickFrame, messages, messages::wire_id};
 use crate::{Message, Room, transport};
 use halcyon_protocol::{ActorResource, ItemAction, ItemActivationMode, ResourceChange};
 use halcyon_sim::ItemEvent;
 use halcyon_sim::{BasicItem, Event, World};
+
+fn consume_infusion(actor: u32, instance: u32) -> Message {
+    halcyon_protocol::ConsumeItemBody {
+        actor: u32::from(wire_id(actor)),
+        instance,
+        flags: 1,
+    }
+    .encode()
+}
 
 /// The ARAL camera recorded other actors' transactions from either team.
 fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
@@ -81,12 +90,7 @@ fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
                     active,
                     application,
                     infusion_level(target, instance, level)?,
-                    halcyon_protocol::ConsumeItemBody {
-                        actor: target,
-                        instance: item,
-                        flags: 1,
-                    }
-                    .encode(),
+                    consume_infusion(actor, item),
                 ],
             ))
         }
@@ -456,8 +460,60 @@ fn witnessed(view: &mut tower_aggro::View, event: &Event) -> bool {
         _ => true,
     }
 }
+fn activated_on_purchase(events: &[Event], actor: u32, event: &Event) -> bool {
+    let instance = match *event {
+        Event::Item(
+            ItemEvent::ItemActivated { instance, .. }
+            | ItemEvent::VisionDeployed { instance, .. }
+            | ItemEvent::ReflexActivated { item: instance, .. }
+            | ItemEvent::InfusionApplied { item: instance, .. },
+        ) => instance,
+        _ => return false,
+    };
+    events.iter().any(|e| {
+        matches!(e, Event::Item(ItemEvent::Purchase(receipt))
+            if receipt.actor == actor && receipt.granted.instance == instance)
+    })
+}
+
+/// An AI can buy and activate in the same simulation step. Phase 1 already
+/// emits the purchase once. Keep the request, 044C and its effects together
+/// after that 043D (ff8a37e1 #84585-84586).
+#[derive(Default)]
+pub(crate) struct AfterPurchases<'a> {
+    seats: Vec<(usize, Batch)>,
+    hidden_infusions: Vec<(usize, u32, u32)>,
+    observers: Vec<(u32, Batch, &'a Event)>,
+}
+
+impl AfterPurchases<'_> {
+    pub(crate) fn append(self, room: &mut Room, frames: &mut [SeatTickFrame]) {
+        for (seat, batch) in self.seats {
+            frames[seat].phase1_declare_aoi.extend(batch);
+        }
+        // Phase 1 also grants purchases in fog. Remove an actually consumed
+        // infusion only if this seat received its grant. Never reveal the
+        // hidden cast or create a witness for later effect updates.
+        for (seat, actor, item) in self.hidden_infusions {
+            let mirror = &mut room.scene_views[seat].mirror;
+            if mirror
+                .get(actor)
+                .is_some_and(|owner| owner.inventory_instances.contains(&item))
+            {
+                let remove = consume_infusion(actor, item);
+                mirror.observe_sent(&remove, room.world.tick);
+                frames[seat].phase1_declare_aoi.push(remove);
+            }
+        }
+        for (actor, batch, event) in self.observers {
+            room.publish_observer_actor_if(actor, &batch, |view| witnessed(view, event));
+        }
+    }
+}
+
 impl Room {
-    pub(crate) fn publish_aral_items(&mut self, events: &[Event]) {
+    pub(crate) fn publish_aral_items<'a>(&mut self, events: &'a [Event]) -> AfterPurchases<'a> {
+        let mut pending = AfterPurchases::default();
         for event in events {
             if let Event::Item(ItemEvent::ItemCooldownUpdated {
                 actor,
@@ -501,6 +557,7 @@ impl Room {
             }
             let is_sale = matches!(event, Event::Item(ItemEvent::ItemSold(_)));
             let legacy_aral = self.legacy_aral();
+            let defer = legacy_aral && activated_on_purchase(events, id, event);
             for (i, (seat, viewer)) in self.seats.iter().zip(&self.world.entities).enumerate() {
                 let team = viewer.team;
                 let ch1 = seat.peers[1].is_some();
@@ -510,6 +567,15 @@ impl Room {
                 let visible_ok = (!legacy_aral && is_sale && (declared || ch1))
                     || (self.visible[usize::from(team)].contains(&id)
                         && self.world.visible(team, &entity));
+                if legacy_aral
+                    && stream_ready
+                    && declared
+                    && !visible_ok
+                    && seat.gameplay_peer().is_some()
+                    && let Event::Item(ItemEvent::InfusionApplied { item, .. }) = *event
+                {
+                    pending.hidden_infusions.push((i, id, item));
+                }
                 if matches!(event, Event::Item(ItemEvent::VisionDeployed{device,..}) if team!=device.team && !self.world.sees_position(team,device.point))
                     || (viewer.id == id
                         && !matches!(
@@ -539,14 +605,25 @@ impl Room {
                             ),
                     );
                     let slice = &batch[start..];
+                    // Keep the original witness and mirror update before frame
+                    // assembly so a Reflex barrier cannot be credited twice.
                     self.scene_views[i]
                         .mirror
                         .observe_batch(slice, self.world.tick);
-                    peer.send(transport::Delivery::Private(slice.to_vec()));
+                    if defer {
+                        pending.seats.push((i, slice.to_vec()));
+                    } else {
+                        peer.send(transport::Delivery::Private(slice.to_vec()));
+                    }
                 }
             }
-            self.publish_observer_actor_if(id, &batch, |view| witnessed(view, event));
+            if defer {
+                pending.observers.push((id, batch, event));
+            } else {
+                self.publish_observer_actor_if(id, &batch, |view| witnessed(view, event));
+            }
         }
+        pending
     }
 }
 
