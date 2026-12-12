@@ -11,6 +11,27 @@ use std::{
 
 type Inventory = BTreeMap<u32, BTreeMap<u32, u32>>;
 
+/// Modern checkpoints and previously hidden heroes at settlement carry
+/// equipment in 0x03F3 itself. Legacy streams can still use 0x043D grants.
+pub(super) fn embedded_items(spawn: &HeroSpawnBody) -> io::Result<BTreeMap<u32, u32>> {
+    let count = spawn.item_count as usize;
+    require(count <= spawn.item_ids.len(), "invalid hero item count")?;
+    let mut items = BTreeMap::new();
+    for index in 0..count {
+        let handle = spawn.item_handles[index];
+        let item = spawn.item_ids[index];
+        require(
+            handle != 0 && item != 0 && spawn.item_stacks[index] > 0,
+            "invalid embedded hero item",
+        )?;
+        require(
+            items.insert(handle, item).is_none(),
+            "duplicate embedded item instance",
+        )?;
+    }
+    Ok(items)
+}
+
 pub(super) fn project(source: &Path, output: &Path, segment_name: &str) -> io::Result<()> {
     let mut manifest: ReplayManifest =
         serde_json::from_slice(&fs::read(source.join("replay_manifest.json"))?)?;
@@ -148,7 +169,7 @@ fn opening_checkpoint(records: &[ReplayRecord]) -> io::Result<Option<OpeningChec
                 slots.insert(body.actor, index).is_none(),
                 "duplicate checkpoint hero",
             )?;
-            checkpoint.insert(index, (body.actor, BTreeMap::new()));
+            checkpoint.insert(index, (body.actor, embedded_items(&body)?));
         } else if message.is(Opcode::ItemGrant) {
             let (body, _) = ItemGrantBody::read_with_padding(&message.body)?;
             if let Some((_, items)) = slots
@@ -229,7 +250,10 @@ fn observe_inventory(record: &ReplayRecord, inventory: &mut Inventory) -> io::Re
     match message.known_opcode() {
         Some(Opcode::HeroSpawn) => {
             let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body)?;
-            inventory.entry(spawn.actor).or_default();
+            inventory
+                .entry(spawn.actor)
+                .or_default()
+                .extend(embedded_items(&spawn)?);
         }
         Some(Opcode::DestroyEntity) => {
             let (body, _) = DestroyEntityBody::read_with_padding(&message.body)?;
@@ -263,7 +287,10 @@ fn apply(
     match message.known_opcode() {
         Some(Opcode::HeroSpawn) => {
             let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body)?;
-            continuous.entry(spawn.actor).or_default();
+            continuous
+                .entry(spawn.actor)
+                .or_default()
+                .extend(embedded_items(&spawn)?);
         }
         Some(Opcode::DestroyEntity) => {
             let (body, _) = DestroyEntityBody::read_with_padding(&message.body)?;
@@ -340,6 +367,67 @@ fn remove(time: f32, actor: u32, instance: u32) -> ReplayRecord {
 mod tests {
     use super::*;
     use halcyon_protocol::{Message, ZoneAction};
+
+    #[test]
+    fn embedded_gear_survives_checkpoint_and_deduplicates_later_grants() {
+        let mut hero = HeroSpawnBody::new(440, 0, 1515, 1, 15);
+        hero.item_count = 2;
+        hero.item_ids[..2].copy_from_slice(&[457, 526]);
+        hero.item_handles[..2].copy_from_slice(&[2000, 2001]);
+        hero.item_stacks[..2].fill(1);
+        let record = |message| ReplayRecord {
+            time: 10.0,
+            message,
+        };
+        let mut records: Vec<_> = (0..HERO_COUNT)
+            .map(|_| record(Message::known(Opcode::PlayerInfo, [])))
+            .collect();
+        records.extend([
+            record(Message::known(Opcode::MatchSettings, [])),
+            record(Message::known(Opcode::SceneSettings, [])),
+            record(WorldClockBody { seconds: 10.0 }.encode()),
+            record(hero.encode()),
+            record(Message::known(Opcode::SceneLoadedDismiss, [])),
+            record(
+                ItemGrantBody {
+                    actor: 1515,
+                    instance: 2001,
+                    item: 526,
+                }
+                .encode(),
+            ),
+        ]);
+        let mut live = Inventory::from([(1515, BTreeMap::from([(2000, 457), (2002, 513)]))]);
+        let projected = project_chunk(records, &mut live, &mut BTreeSet::new()).unwrap();
+        assert_eq!(live[&1515], BTreeMap::from([(2000, 457), (2001, 526)]));
+        assert!(!projected.iter().any(|r| r.message.is(Opcode::ItemGrant)));
+        let removals: Vec<_> = projected
+            .iter()
+            .filter(|r| r.message.is(Opcode::ConsumeItem))
+            .map(|r| {
+                ConsumeItemBody::read_with_padding(&r.message.body)
+                    .unwrap()
+                    .0
+                    .instance
+            })
+            .collect();
+        assert_eq!(removals, [2002]);
+    }
+
+    #[test]
+    fn malformed_embedded_inventory_is_rejected() {
+        let mut hero = HeroSpawnBody::new(440, 0, 1515, 1, 15);
+        hero.item_count = 11;
+        assert!(embedded_items(&hero).is_err());
+        hero.item_count = 2;
+        hero.item_ids[..2].copy_from_slice(&[457, 526]);
+        hero.item_handles[..2].copy_from_slice(&[2000, 2000]);
+        hero.item_stacks[..2].fill(1);
+        assert!(embedded_items(&hero).is_err());
+        hero.item_handles[1] = 2001;
+        hero.item_stacks[1] = 0;
+        assert!(embedded_items(&hero).is_err());
+    }
 
     #[test]
     fn zone_projection_pairs_lifetimes_across_chunks() {

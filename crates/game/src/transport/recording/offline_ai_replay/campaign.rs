@@ -1,16 +1,116 @@
 use super::*;
 use crate::protocol_invariants_tests::confirm_seeded_solo_room;
 use halcyon_data::{EntityTemplate, playable_hero_ability_profiles};
-use halcyon_protocol::{ActorResource, MoveToBody, ResourceChange, ServerMoveBody};
+use halcyon_protocol::{
+    ActorResource, AttributeChange, DeathBody, ImpactBody, MoveToBody, ResourceChange,
+    ServerMoveBody,
+};
 use halcyon_sim::{AbilitySlot, BotDiagnostics, CastTarget, HeroAbilityEvent, Kind};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{BufWriter, Write};
 
+mod hero_events;
+
 const MODE: &str = "blitz_bots_solo";
 const DIFFICULTY: BotDifficulty = BotDifficulty::Medium;
 const MAX_TICKS: u64 = 3600 * TICK_HZ;
 const HEALTH_WITNESS_INTERVAL: u64 = TICK_HZ / 4;
+// An independent bound on unreported trickle healing between whole-second
+// regeneration updates. The projection must agree exactly at each refresh.
+const MAX_PENDING_HP: f32 = 0.5;
+
+/// Decode the recorded stream independently of the room's per-seat mirror.
+/// Checkpoint HP sets anchor playback. Live combat and purchases use deltas.
+fn observe_health(hp: &mut BTreeMap<u32, f32>, message: &Message) {
+    let (actor, delta) = match message.known_opcode() {
+        Some(Opcode::HeroSpawn) => {
+            let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body).unwrap();
+            hp.insert(spawn.actor, spawn.hp);
+            return;
+        }
+        Some(Opcode::ModifyActorResource) => {
+            let change = ResourceChange::read(message).unwrap();
+            if change.resource() != ActorResource::Hp {
+                return;
+            }
+            if change.set_mode != 0 {
+                hp.insert(change.actor, change.value);
+                return;
+            }
+            (change.actor, change.value)
+        }
+        Some(Opcode::ModifyActorAttribute) => {
+            let change = AttributeChange::read(message).unwrap();
+            if change.index != halcyon_sim::NativeItemStat::Health.wire_index()
+                || change.layer != halcyon_sim::NativeItemStat::Health.layer()
+                || change.set_mode != 0
+                || hp.get(&change.actor).is_none_or(|&value| value <= 0.0)
+            {
+                return;
+            }
+            (change.actor, change.value)
+        }
+        Some(Opcode::HealthImpact) => {
+            let impact = ImpactBody::read_body(&message.body).unwrap();
+            (impact.target, impact.operand)
+        }
+        Some(Opcode::ActorDeath) => {
+            let death = DeathBody::read_body(&message.body).unwrap();
+            if let Some(current) = hp.get_mut(&death.victim) {
+                *current = 0.0;
+            }
+            return;
+        }
+        _ => return,
+    };
+    if let Some(current) = hp.get_mut(&actor) {
+        *current = (*current + delta).max(0.0);
+    }
+}
+
+#[test]
+fn recorded_hp_follows_native_item_impact_and_regeneration_deltas() {
+    // c65272bb, Inara (1515). Between the 10.042s and 20.044s hero
+    // snapshots only this 15.028s item modifier changes her HP.
+    let mut hp = BTreeMap::from([(1515, 805.0)]);
+    let mut mirror = crate::replication::mirror::ClientActorMirror::default();
+    let mut spawn = HeroSpawnBody::new(440, 0, 1515, 1, 15);
+    spawn.hp = 805.0;
+    mirror.observe_declaration(&spawn.encode(), 0, true);
+    let item = Message::known(
+        Opcode::ModifyActorAttribute,
+        [
+            0, 0, 5, 235, 255, 255, 255, 255, 67, 22, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+        ],
+    );
+    observe_health(&mut hp, &item);
+    mirror.observe_sent(&item, 1);
+    mirror.observe_flush(&[item], 1);
+    assert_eq!(hp[&1515], 955.0);
+    assert_eq!(mirror.get(16).unwrap().last_known_hp, 955.0);
+
+    // Same actor, 35.757s impact then 36.146s passive regeneration.
+    let combat = [
+        Message::known(
+            Opcode::HealthImpact,
+            [
+                0, 0, 5, 235, 0, 0, 5, 242, 193, 236, 236, 79, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        ),
+        Message::known(
+            Opcode::ModifyActorResource,
+            [0, 0, 5, 235, 64, 112, 0, 0, 0, 0, 1, 0, 0, 0],
+        ),
+    ];
+    for m in &combat {
+        observe_health(&mut hp, m);
+    }
+    mirror.observe_flush(&combat, 2);
+    let expected = 955.0 + f32::from_bits(0xc1ec_ec4f) + 3.75;
+    assert_eq!(hp[&1515], expected);
+    assert_eq!(mirror.get(16).unwrap().last_known_hp, expected);
+}
 
 #[derive(Serialize)]
 struct HeroHealthWitness {
@@ -72,6 +172,9 @@ struct SlotCoverage {
 #[derive(Debug, PartialEq, Serialize)]
 struct HeroCoverage {
     hero: &'static str,
+    template: u16,
+    wire_actor: u32,
+    special: hero_events::HeroEvidence,
     seat: u8,
     team: u8,
     initial_hp: f32,
@@ -223,7 +326,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
     println!("{id}: seed offset {seed}, roster {roster:?}");
     rooms.set_replay_directory(root).unwrap();
     let mut health_timeline = Vec::new();
-    let (outcome, batches, metadata, settlement, owner_wire) = {
+    let (mut outcome, batches, metadata, settlement, owner_wire) = {
         let mut room = shared.lock().unwrap();
         assert_eq!(room.world.tick, 0);
         assert!(
@@ -251,6 +354,9 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             .enumerate()
             .map(|(seat, hero)| HeroCoverage {
                 hero,
+                template: room.world.entities[seat].type_id,
+                wire_actor: u32::from(wire_id(actors[seat])),
+                special: Default::default(),
                 seat: seat as u8,
                 team: room.world.entities[seat].team,
                 initial_hp: room.world.entities.hp(seat),
@@ -261,6 +367,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             })
             .collect::<Vec<_>>();
         let mut digest = Sha256::new();
+        let mut effects = hero_events::SimulationWitness::default();
         let mut replay_health = crate::transport::recording::health::ReplayHealth::default();
         let mut locomotion = crate::transport::recording::locomotion::ReplayLocomotion::default();
         replay_health.append(&room, 0, &mut opening, true);
@@ -276,8 +383,10 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             digest.update(tick.to_be_bytes());
             serde_json::to_writer(&mut digest, &events).unwrap();
             for event in events {
+                effects.observe(&mut coverage, &actors, &event, tick);
                 observe(&event, &actors, &mut coverage, &room.world, id);
             }
+            effects.observe_children(&mut coverage, &actors, &room.world);
             for (seat, actor) in actors.iter().enumerate() {
                 let view = room.world.entities.view(seat);
                 assert_eq!(room.world.entities[seat].id, *actor);
@@ -438,22 +547,26 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
         while let Some(frame) =
             stream.next_if(|row| (row.time * TICK_HZ as f32).round() as u64 <= sample.tick)
         {
-            if let Some(change) = ResourceChange::read(&frame.message)
-                && change.resource() == ActorResource::Hp
-                && change.set_mode != 0
-            {
-                replay_hp.insert(change.actor, change.value);
-            }
+            observe_health(&mut replay_hp, &frame.message);
         }
         if sample.tick < outcome.final_tick {
             for actor in sample.actors.iter().filter(|actor| actor.visible) {
-                assert_eq!(
-                    replay_hp.get(&actor.actor),
-                    Some(&actor.hp),
-                    "{id} tick {} actor {} HP projection",
-                    sample.tick,
-                    actor.actor
-                );
+                let projected = replay_hp[&actor.actor];
+                if sample.tick.is_multiple_of(TICK_HZ) {
+                    assert_eq!(
+                        projected, actor.hp,
+                        "{id} tick {} actor {} HP projection",
+                        sample.tick, actor.actor
+                    );
+                } else {
+                    assert!(
+                        (projected - actor.hp).abs() < MAX_PENDING_HP,
+                        "{id} tick {} actor {} HP projection {projected} vs {}",
+                        sample.tick,
+                        actor.actor,
+                        actor.hp
+                    );
+                }
             }
         }
         serde_json::to_writer(&mut health_file, sample).unwrap();
@@ -463,7 +576,10 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
     let health_witness_sha256 =
         format!("{:x}", Sha256::digest(std::fs::read(health_path).unwrap()));
     let mut payload = ReplayWriter::new(Sha256::new());
+    let mut replay = hero_events::ReplayWitness::default();
     for record in &records {
+        let tick = (record.time * TICK_HZ as f32).round() as u64;
+        replay.observe(&mut outcome.heroes, &record.message, tick);
         payload.write_record(record.time, &record.message).unwrap();
     }
     MatchEvidence {

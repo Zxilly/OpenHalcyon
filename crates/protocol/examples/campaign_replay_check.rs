@@ -195,7 +195,10 @@ fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
                         *all_spawned.entry(spawn.actor).or_insert(identity) == identity,
                         "hero changed team or skin between snapshots",
                     )?;
-                    actors.entry(spawn.actor).or_default();
+                    actors
+                        .entry(spawn.actor)
+                        .or_default()
+                        .extend(continuous_inventory::embedded_items(&spawn)?);
                 }
                 Some(Opcode::DestroyEntity) => {
                     let (body, _) = DestroyEntityBody::read_with_padding(&message.body)?;

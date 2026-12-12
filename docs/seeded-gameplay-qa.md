@@ -21,6 +21,18 @@ and maximum health, and planar position. The witness stays on the host. Compare 
 actor ID and replay time before interpreting UI readings. Host packet checks do not certify the
 native overhead bar or spectator HUD; capture and verify those separately on the device.
 
+The campaign reconstructs current HP from hero declarations, flat item-health changes,
+resource sets and additions, health impacts and deaths. The CE Solo recording `c65272bb`
+shows Inara at 805 HP at 10.042 s and 955 HP at 20.044 s. A single `0x041C` flat health
+addition of 150 at 15.028 s accounts for the difference. A decoder that only follows
+`0x041D` absolute values misses this purchase.
+
+For standard Blitz the host accumulates small, unreported heals until the difference reaches
+0.5 HP or the next one-second regeneration update. This batching policy follows the host's
+Blitz regeneration clock. The campaign requires exact HP at each whole second and an
+absolute difference below 0.5 HP at the intervening samples for visible, living heroes
+before settlement. The Solo recording does not establish a Blitz-specific batching period.
+
 The final `.vgr.partial` can contain a complete natural ending because the game ended before the next
 rotation boundary. Verify archives with `complete: true` in `campaign.json`. The verifier
 recomputes ordered VGR payload SHA-256, checks the manifest and
@@ -28,6 +40,51 @@ header, and reads the final Blitz score sets, hero inventory and result using th
 types. Its JSON includes an inventory of all ten rooms and the natural A/B/C coverage by layer.
 A typed simulation effect is a separate criterion from a cast attempt, acceptance or execution.
 The report keeps the missing hero/slot pairs for each criterion.
+
+### Special events by hero
+
+Generate the client and simulator inventory alongside the campaign. Choose a new output file.
+
+```powershell
+$env:HALCYON_QA_HERO_INVENTORY = 'D:/Temp/hero-inventory.json'
+cargo +1.100.0 test --locked -p halcyon-sim --lib hero_special_event_inventory
+Remove-Item Env:HALCYON_QA_HERO_INVENTORY
+```
+
+Join each inventory `profile.template` to `matches[].outcome.heroes[].template` in
+`campaign.json`. The inventory includes four non-playable templates. The client definition
+list can contain internal effects, talents and disabled actions. Only the selector table
+provides indices for that array. A runtime variant can share a primary action or use
+a separately observed selector. Perk hooks describe the registered callbacks and static
+modifiers. Some heroes also have mechanics in the combat engine.
+
+Every seat has a `wire_actor` and a `special` section with three independent observations.
+
+* `named` retains the tick and the full hero event, including passive activation, consumption,
+  reboot and recovery. Alpha owns her reboot event even when another actor caused the damage.
+* `simulation` counts distinct effects by source and records their first tick. It includes
+  active child instances, buffs, forced movement, channel pulses, overrides and projectiles.
+  Cast projectile references already present in the event stream count once.
+* `replay` counts decoded records visible to seat zero, including ability selectors, charge
+  updates, replacements, projectiles, child lifetimes, zone lifetimes and buff mutations.
+  Fire records refer to the shooter's current connection slot. A buff mutation inherits the
+  source of its original application through the target and instance pair.
+
+The first tick in a recording uses the replay clock. A declaration during visibility recovery
+can repeat an existing effect. Common item and team effects can also appear in these counts.
+Check the definition, recipient and trigger before treating any of them as a hero mechanic.
+An absent action in a bot match leaves that branch unverified. Keep native Solo and live
+multiplayer samples separate when comparing these observations to client captures.
+
+The live virtual player submits purchases and ability ranks before choosing its combat order.
+For example, Adagio B costs 155 energy at rank three and 180 at rank four. With 174 energy
+on the upgrade tick the controller must choose another action. Diagnostics count main orders
+at submission, once per decision. This includes the automated owner. Purchases, ranks and
+concurrent active items do not count as extra combat decisions.
+
+The range audit takes positions and ability ranges from the same pre-tick state. Releasing
+Inara's second B consumes the 15-unit follow-up and restores the 5-unit kick. Reading the
+range after the tick would flag a legal follow-up as out of range.
 
 To compare a separate run of the same seed, set a second fresh directory and run the generator
 again, then pass `--compare D:/Temp/gameplay-campaign-repeat` to the verification script. Both

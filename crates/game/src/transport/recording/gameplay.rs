@@ -134,8 +134,10 @@ pub(super) fn recordable(m: &Message) -> bool {
         Opcode::FaceDir => {
             matches!(m.body.len(), 16 | 18)
                 && m.body[4..16]
-                    .chunks_exact(4)
-                    .all(|w| f32::from_be_bytes(w.try_into().unwrap()).is_finite())
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|&w| f32::from_be_bytes(w).is_finite())
                 && zero(&m.body[16..])
         }
         Opcode::StopActor => StopActorBody::read_with_padding(&m.body)

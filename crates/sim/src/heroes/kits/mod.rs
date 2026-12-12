@@ -18,6 +18,8 @@ pub(crate) use mages::{
     skaarf_burn, skaarf_ignite_goop, varya_chain, varya_chain_charge, warhawk_fire_barrage,
 };
 #[cfg(test)]
+mod event_inventory;
+#[cfg(test)]
 mod tests;
 mod warriors_brawlers;
 

@@ -41,7 +41,7 @@ pub enum AbilityForm {
 }
 
 /// Semantic role of an entry inside a hero's CFF0 `AbilitySet` array.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum AbilityEntryKind {
     /// Primary A/B/C slot (including Malene Light form `A1`/`B1`/`C1` and Ozo `A1`).
     Primary(AbilitySlot),
@@ -54,7 +54,7 @@ pub enum AbilityEntryKind {
 }
 
 /// One 0-based slot in a hero's CFF0 `AbilitySet` array.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct AbilitySetEntry {
     pub index: u8,
     pub ability_id: &'static str,
