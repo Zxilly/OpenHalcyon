@@ -159,6 +159,14 @@ const fn ranged(
     }
 }
 
+/// 8033dd36, actor 1502, skin 0xc860f103. All 35 tracked shots use
+/// Mouth. No other Celeste skin occurs in the recording.
+pub const CELESTE_QUEEN_T3_PROJECTILE: BasicProjectileProfile = BasicProjectileProfile {
+    muzzle_primary: fnv1a_32_const("Mouth"),
+    muzzle_alt: fnv1a_32_const("Mouth"),
+    operand: 16,
+};
+
 /// ARAL 8033dd36, actor 1503. All 41 tracked shots pair one target play
 /// with a distinct muzzle and operand, including the alternating basic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,6 +472,7 @@ pub fn is_valid_hero_basic_projectile(profile_word: u32, operand: u16) -> bool {
     matches_proj(IDRIS_RANGED_PROJECTILE)
         || matches_proj(IDRIS_EMPOWERED_PROJECTILE)
         || matches_proj(GWEN_BOOMSTICK_PROJECTILE)
+        || matches_proj(CELESTE_QUEEN_T3_PROJECTILE)
         || matches_proj(YlvaAttack::Alternate.projectile())
         || matches_proj(YlvaAttack::Charging.projectile())
         || matches_proj(YlvaAttack::Charged.projectile())

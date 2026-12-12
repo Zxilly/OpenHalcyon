@@ -18,6 +18,41 @@ pub(super) fn tick_peers(
 }
 
 #[tokio::test]
+async fn celeste_queen_t3_uses_the_recorded_locator_on_both_hands_and_both_seats() {
+    // ARAL 8033dd36: 03F3(template 285, skin c860f103), 22 shots after
+    // selector 7 and 13 after selector 8. The default rig stays unchanged.
+    for (skin, locator) in [(0xc860_f103, 0x4620_047c), (0x01df_88f9, 0x6b4d_121e)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Celeste.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world
+            .select_hero(0, "Celeste", halcyon_data::GameData::builtin())
+            .unwrap();
+        room.picks[0].skin = skin;
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[5].id;
+        room.world
+            .command(source, halcyon_sim::Command::Attack(target))
+            .unwrap();
+        for peer in tick_peers(&mut room, &mut owner, &mut ally, 60) {
+            let mut shots = 0;
+            for m in peer {
+                if let Ok(Fields::Projectile(ProjectileAction::FireTracked(f))) = m.fields()
+                    && f.slots[0] == 16
+                {
+                    assert_eq!((f.profile_word, f.operand), (locator, 16));
+                    assert!(crate::transport::recording::is_recordable_message(
+                        m.clone()
+                    ));
+                    shots += 1;
+                }
+            }
+            assert!(shots >= 2);
+        }
+    }
+}
+
+#[tokio::test]
 async fn idris_shroudstep_sends_the_dash_pair_or_one_blink_on_both_seats() {
     // ARAL 01, Idris 1500. The two point plays share the exact aim, including Y.
     let aim = [0xc1b710f5, 0x3cac83c9, 0xbea6be1c].map(f32::from_bits);

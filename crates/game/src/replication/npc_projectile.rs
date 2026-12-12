@@ -400,6 +400,15 @@ pub(crate) fn collect_into_frames(
                 && room.ability_wire.idris_empowered_projectile(shot.source)
             {
                 shot.operand = halcyon_data::IDRIS_EMPOWERED_PROJECTILE.operand;
+            } else if shot.operand == halcyon_data::CELESTE_QUEEN_T3_PROJECTILE.operand
+                && let Some(index) = room.world.entities.gameplay_index(shot.source)
+                && room.world.entities[index].type_id == EntityTemplate::Celeste.as_raw()
+                && room
+                    .picks
+                    .get(index)
+                    .is_some_and(|p| p.skin == halcyon_types::skin_hash("Celeste_Skin_Queen_T3"))
+            {
+                shot.profile = halcyon_data::CELESTE_QUEEN_T3_PROJECTILE.muzzle_primary;
             }
             shots.push(shot);
         }
