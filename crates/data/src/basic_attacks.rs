@@ -159,6 +159,35 @@ const fn ranged(
     }
 }
 
+/// ARAL 8033dd36, actor 1503. All 41 tracked shots pair one target play
+/// with a distinct muzzle and operand, including the alternating basic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum YlvaAttack {
+    Charged = 9,
+    Charging = 10,
+    Default = 11,
+    Alternate = 12,
+}
+
+impl YlvaAttack {
+    #[must_use]
+    pub const fn projectile(self) -> BasicProjectileProfile {
+        let (muzzle, operand) = match self {
+            Self::Charged => ("ChargedAttack_Spawn", 192),
+            Self::Charging => ("ChargingAttack_Spawn", 191),
+            Self::Default => ("DefaultAttack_Spawn", 188),
+            Self::Alternate => ("AltAttack_Spawn", 189),
+        };
+        let hash = fnv1a_32_const(muzzle);
+        BasicProjectileProfile {
+            muzzle_primary: hash,
+            muzzle_alt: hash,
+            operand,
+        }
+    }
+}
+
 /// Complete verified basic-attack table across all 61 `HeroManifest` hero templates.
 pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
     ranged(
@@ -386,15 +415,13 @@ pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
         207,
     ),
     melee(EntityTemplate::Yates, 12, 12, 13),
-    ranged(
-        EntityTemplate::Ylva,
-        11,
-        12,
-        13,
-        "DefaultAttack_Spawn",
-        "AltAttack_Spawn",
-        188,
-    ),
+    HeroBasicAttackProfile {
+        template: EntityTemplate::Ylva,
+        default_selector: YlvaAttack::Default as u8,
+        alt_selector: YlvaAttack::Alternate as u8,
+        crit_selector: 13,
+        projectile: Some(YlvaAttack::Default.projectile()),
+    },
 ];
 
 /// Looks up the verified [`HeroBasicAttackProfile`] for a typed [`EntityTemplate`].
@@ -437,6 +464,9 @@ pub fn is_valid_hero_basic_projectile(profile_word: u32, operand: u16) -> bool {
     matches_proj(IDRIS_RANGED_PROJECTILE)
         || matches_proj(IDRIS_EMPOWERED_PROJECTILE)
         || matches_proj(GWEN_BOOMSTICK_PROJECTILE)
+        || matches_proj(YlvaAttack::Alternate.projectile())
+        || matches_proj(YlvaAttack::Charging.projectile())
+        || matches_proj(YlvaAttack::Charged.projectile())
         || HERO_BASIC_ATTACKS
             .iter()
             .filter_map(|p| p.projectile)

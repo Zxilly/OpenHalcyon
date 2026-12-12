@@ -2179,6 +2179,9 @@ pub(crate) struct HeroKitState {
     #[serde(default, skip_serializing_if = "is_zero_u64_3")]
     pub recast_ready_at: [u64; 3],
     pub recast_target: [u32; 3],
+    /// Validated, CDR-adjusted ticks to start when Charge Shot closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ylva_cooldown: Option<u64>,
     pub charges: [u8; 3],
     pub charges_initialized: [bool; 3],
     pub charge_regen_at: [u64; 3],
@@ -2440,10 +2443,6 @@ pub(crate) enum HomingImpact {
     SawMadCannon {
         damage: f32,
         radius: f32,
-    },
-    YlvaChargedShot {
-        damage: f32,
-        stun: f32,
     },
     VisualOnly,
 }

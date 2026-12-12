@@ -2154,6 +2154,15 @@ enum Area {
         minion_multiplier: f32,
     },
 }
+/// Snapshot when the basic is committed. An older shot already in flight
+/// cannot consume a newly started charge or gain a stun during travel.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct YlvaCharge {
+    pub damage: f32,
+    pub stun: f32,
+    pub item_damage: f32,
+}
+
 #[derive(bevy_ecs::prelude::Component, Clone, Copy, Debug, Serialize)]
 pub(crate) struct SpellEffect {
     due: u64,
@@ -2175,6 +2184,17 @@ pub(crate) struct SpellEffect {
     trigger_kit_basic_hit: bool,
 }
 impl SpellEffect {
+    pub(crate) fn with_ylva_charge(mut self, position: Position, charge: YlvaCharge) -> Self {
+        let speed = if charge.stun > 0. { 42. } else { 28. };
+        self.projectile.as_mut().expect("committed basic").flight = Flight::Homing {
+            position,
+            step: speed / TICK_HZ as f32,
+            charge: Some(charge),
+        };
+        self.due = self.basic_projectile_release_tick.expect("released basic") + 1;
+        self
+    }
+
     pub(crate) fn launched(mut self, id: crate::ProjectileId, target: u32) -> Self {
         self.projectile = Some(TargetedProjectile {
             id,
@@ -2670,7 +2690,36 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 return true;
             }
             world.resolve_projectile(shot.id, events, |world, events| {
-                self.resolve_effect(world, events)
+                // 8033dd36 records 13404..13408: crystal bonus, weapon
+                // impact and stun all belong to the same tracked arrival.
+                if let Flight::Homing {
+                    charge: Some(charge),
+                    ..
+                } = shot.flight
+                    && let Some(source) = world.index(self.src)
+                {
+                    let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, source);
+                    ctx.deal_damage(victim, charge.damage, DamageSchool::Crystal, 0.0, false);
+                    if world.entities.hp(victim) > 0. {
+                        self.resolve_effect(world, events);
+                    }
+                    if charge.stun > 0. && world.entities.hp(victim) > 0. {
+                        crate::heroes::engine::HeroKitContext::new(world, events, source)
+                            .apply_stun(victim, charge.stun);
+                    }
+                    if charge.item_damage > 0. && world.entities.hp(victim) > 0. {
+                        world.hurt_item(
+                            self.src,
+                            self.team,
+                            victim,
+                            charge.item_damage,
+                            DamageSchool::Crystal,
+                            events,
+                        );
+                    }
+                } else {
+                    self.resolve_effect(world, events);
+                }
             });
             shot.end(
                 self.src,
@@ -3122,6 +3171,7 @@ impl SpellEffect {
                 shot.flight = Flight::Homing {
                     position,
                     step: distance / ticks as f32,
+                    charge: None,
                 };
                 self.due = world.tick + 1;
             }

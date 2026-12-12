@@ -20,6 +20,8 @@ pub(super) enum Flight {
     Homing {
         position: Position,
         step: f32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        charge: Option<super::YlvaCharge>,
     },
     // Separately ordered bonus damage belongs to the same physical projectile.
     Bonus,
@@ -48,7 +50,7 @@ impl TargetedProjectile {
     }
 
     pub fn advance(&mut self, destination: Position) -> bool {
-        if let Flight::Homing { position, step } = &mut self.flight {
+        if let Flight::Homing { position, step, .. } = &mut self.flight {
             if position.dist(destination) > *step + 1e-5 {
                 *position = position.advance(destination, *step);
                 return false;

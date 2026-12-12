@@ -19,6 +19,7 @@ pub use ability_slots::{
     lookup_hero_ability_slots_by_raw,
 };
 mod basic_attacks;
+pub use basic_attacks::YlvaAttack;
 pub use basic_attacks::{
     BasicProjectileProfile, GWEN_BOOMSTICK_PROJECTILE, HERO_BASIC_ATTACKS, HeroBasicAttackProfile,
     IDRIS_EMPOWERED_PROJECTILE, IDRIS_RANGED_PROJECTILE, IdrisBasicAttack, fnv1a_32_const,

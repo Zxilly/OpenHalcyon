@@ -3534,43 +3534,42 @@ fn ylva_cancel_charge(
     Ok(ctx.end_ylva_charge())
 }
 
-fn ylva_perk_attack(
+pub(crate) fn ylva_release_charge(
     ctx: &mut HeroKitContext<'_, '_>,
-    target: usize,
-    _base: f32,
-    _crit: bool,
-) -> (f32, DamageSchool) {
-    if ctx.mark_stacks(ctx.caster, marks::YLVA_CHARGING) > 0 {
-        let rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
-        let vars = ctx.vars("Ability__Ylva__A", rank);
-        let full = vars.var("FullChargeTime", [1.6, 1.6, 1.6, 1.6, 1.2]);
-        let elapsed = ctx.tick.saturating_sub(ctx.kit().unwrap().timers[2]);
-        let progress = (elapsed as f32 / TICK_HZ as f32 / full).clamp(0.0, 1.0);
-        let damage = vars.var_cp("BonusDamage", [80.0, 120.0, 160.0, 200.0, 240.0], 1.0)
-            * progress
-            * ctx.talent_dmg_mult(AbilitySlot::A);
-        let (definition, speed, stun) = if elapsed >= seconds_to_ticks(full) {
-            (
-                ProjectileDefinition::YlvaChargedShot,
-                42.0,
-                vars.var("StunDuration", [1.0; 5]),
-            )
-        } else {
-            (ProjectileDefinition::YlvaChargingShot, 28.0, 0.0)
-        };
-        let _ = ylva_cancel_charge(ctx, AbilitySlot::A, rank, CastTarget::SelfCast);
-        if ctx.room.entities.hp(target) > 0.0 {
-            ctx.launch_homing(
-                target,
-                None,
-                Some(AbilitySlot::A),
-                definition,
-                speed,
-                HomingImpact::YlvaChargedShot { damage, stun },
-            );
-        }
+    projectile: crate::ProjectileId,
+    item_damage: f32,
+) -> Option<crate::combat::YlvaCharge> {
+    if ctx.mark_stacks(ctx.caster, marks::YLVA_CHARGING) == 0 {
+        return None;
     }
-    (0.0, DamageSchool::Weapon)
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
+    let vars = ctx.vars("Ability__Ylva__A", rank);
+    let full = vars.var("FullChargeTime", [1.6, 1.6, 1.6, 1.6, 1.2]);
+    let elapsed = ctx.tick.saturating_sub(ctx.kit().unwrap().timers[2]);
+    let progress = (elapsed as f32 / TICK_HZ as f32 / full).clamp(0.0, 1.0);
+    let damage = vars.var_cp("BonusDamage", [80.0, 120.0, 160.0, 200.0, 240.0], 1.0)
+        * progress
+        * ctx.talent_dmg_mult(AbilitySlot::A);
+    let fully_charged = elapsed >= seconds_to_ticks(full);
+    let stun = if fully_charged {
+        vars.var("StunDuration", [1.0; 5])
+    } else {
+        0.0
+    };
+    ctx.events.push(
+        crate::HeroAbilityEvent::YlvaChargeShot {
+            source: ctx.caster_id(),
+            projectile,
+            fully_charged,
+        }
+        .into(),
+    );
+    ctx.end_ylva_charge();
+    Some(crate::combat::YlvaCharge {
+        damage,
+        stun,
+        item_damage,
+    })
 }
 
 fn ylva_b_cast(
@@ -3673,9 +3672,7 @@ fn ylva_c_cast(
 
 pub(super) static YLVA: HeroKitSpec = HeroKitSpec::new(
     T::Ylva,
-    HeroicPerkSpec::new("Perk__Ylva")
-        .on_tick(ylva_perk_tick)
-        .on_attack(ylva_perk_attack),
+    HeroicPerkSpec::new("Perk__Ylva").on_tick(ylva_perk_tick),
     slot(T::Ylva, S::A, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::constant(5.5))

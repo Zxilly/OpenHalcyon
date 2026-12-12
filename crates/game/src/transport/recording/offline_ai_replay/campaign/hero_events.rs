@@ -118,6 +118,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | ChillWinds { source, .. }
         | DoubleDown { source, .. }
         | GwenBoomstick { source, .. }
+        | YlvaChargeShot { source, .. }
         | MobileBulwarkStart { source, .. }
         | MobileBulwarkEnd { source, .. }
         | VoxDash { source, .. }

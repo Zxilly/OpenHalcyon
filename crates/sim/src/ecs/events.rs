@@ -834,6 +834,12 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
     },
+    /// Charge Shot modifies the already committed basic projectile.
+    YlvaChargeShot {
+        source: u32,
+        projectile: ProjectileId,
+        fully_charged: bool,
+    },
     MobileBulwarkStart {
         source: u32,
         anchor: u32,

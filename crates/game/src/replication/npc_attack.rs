@@ -11,6 +11,34 @@ use halcyon_sim::{Event, Kind, World};
 const GWEN_BOOMSTICK_SELECTOR: u8 = 0;
 const BARON_QUICK_ATTACK_SELECTOR: u8 = 0;
 
+pub(crate) fn ylva_attack(
+    projectile: Option<halcyon_sim::ProjectileId>,
+    alternate: bool,
+    events: &[Event],
+) -> halcyon_data::YlvaAttack {
+    use halcyon_data::YlvaAttack;
+    for event in events {
+        if let Event::HeroAbility(HeroAbilityEvent::YlvaChargeShot {
+            projectile: shot,
+            fully_charged,
+            ..
+        }) = *event
+            && Some(shot) == projectile
+        {
+            return if fully_charged {
+                YlvaAttack::Charged
+            } else {
+                YlvaAttack::Charging
+            };
+        }
+    }
+    if alternate {
+        YlvaAttack::Alternate
+    } else {
+        YlvaAttack::Default
+    }
+}
+
 pub(super) fn gwen_boomstick(source: u32, target: u32, events: &[Event]) -> bool {
     events.iter().any(|event| {
         matches!(*event,
@@ -41,7 +69,12 @@ pub(crate) fn release_with_override(
     frame_events: &[Event],
     visible: impl Fn(u32) -> bool,
 ) -> Option<Message> {
-    let Event::Combat(CombatEvent::Attack { source, target, .. }) = *event else {
+    let Event::Combat(CombatEvent::Attack {
+        source,
+        target,
+        projectile,
+    }) = *event
+    else {
         return None;
     };
     if source == target || !visible(source) || !visible(target) {
@@ -97,6 +130,8 @@ pub(crate) fn release_with_override(
                     && gwen_boomstick(source, target, frame_events)
                 {
                     GWEN_BOOMSTICK_SELECTOR
+                } else if template == EntityTemplate::Ylva {
+                    ylva_attack(projectile, alt_swing, frame_events) as u8
                 } else {
                     hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
                 }

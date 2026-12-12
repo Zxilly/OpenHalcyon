@@ -300,12 +300,6 @@ impl KitEffect {
                                 ctx.deal_damage(j, damage, DamageSchool::Crystal, 0.0, false);
                             }
                         }
-                        HomingImpact::YlvaChargedShot { damage, stun } => {
-                            ctx.deal_damage(victim, damage, DamageSchool::Crystal, 0.0, false);
-                            if stun > 0.0 {
-                                ctx.apply_stun(victim, stun);
-                            }
-                        }
                         HomingImpact::VisualOnly => {}
                     }
                 });

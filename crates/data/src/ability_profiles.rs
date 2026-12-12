@@ -1498,7 +1498,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Ylva",
         [Some(192), None, None],
         SlotWireSpec::new("Ability__Ylva__A", [8.0, 7.5, 7.0, 6.5, 6.0])
-            .recast(RecastWireSpec::new(6.0, 1))
+            .recast(RecastWireSpec::new(6.0, 1).cd_on_recast())
             .muzzle("ChargedAttack_Spawn")
             .hit(hit_cc(CcKind::Stun, 1.0, None)),
         SlotWireSpec::new("Ability__Ylva__B", [10.0, 9.5, 9.0, 8.5, 8.0]).motion(

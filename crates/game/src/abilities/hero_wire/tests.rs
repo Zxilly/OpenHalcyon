@@ -5240,6 +5240,7 @@ mod idris_attacks;
 mod idris_lockout;
 mod leo;
 mod shin_recasts;
+mod ylva_attacks;
 
 #[tokio::test]
 async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_snapshot() {

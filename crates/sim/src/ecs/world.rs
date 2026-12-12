@@ -4838,6 +4838,18 @@ impl Room<'_> {
                     if boomstick {
                         events.push(HeroAbilityEvent::GwenBoomstick { source, target: id }.into());
                     }
+                    let ylva_charge = if self.entities[i].type_id == EntityTemplate::Ylva.as_raw()
+                        && let Some(shot) = projectile
+                        && self.hero_kit_enabled()
+                    {
+                        crate::heroes::kits::ylva_release_charge(
+                            &mut crate::heroes::engine::HeroKitContext::new(self, events, i),
+                            shot,
+                            bonus_crystal,
+                        )
+                    } else {
+                        None
+                    };
                     let target_team = self.entities[j].team;
                     self.reveal_attacker_to_team(i, target_team);
                     if let Some(instance) = double_down {
@@ -4977,14 +4989,17 @@ impl Room<'_> {
                         } else {
                             SpellEffect::impact
                         };
-                        self.entities.spawn_spell(
+                        let basic =
                             impact(self.tick + travel.max(1), source, team, id, damage, school)
                                 .with_critical(was_crit)
                                 .with_kit_basic_hit()
                                 .launched(projectile.expect("ranged attack"), id)
                                 .with_basic_projectile_release(self.tick)
-                                .with_baron_splash(baron_splash),
-                        );
+                                .with_baron_splash(baron_splash);
+                        self.entities.spawn_spell(match ylva_charge {
+                            Some(charge) => basic.with_ylva_charge(e_pos, charge),
+                            None => basic,
+                        });
                     } else if impact_basic {
                         self.basic_hit_with_critical(
                             source,
@@ -5039,6 +5054,7 @@ impl Room<'_> {
                         }
                     }
                     if bonus_crystal > 0.
+                        && ylva_charge.is_none()
                         && !deferred_gwen
                         && !deferred_ringo
                         && !deferred_kestrel

@@ -1293,6 +1293,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
         self.consume_mark(self.caster, marks::YLVA_WINDUP);
         self.consume_mark(self.caster, marks::YLVA_CHARGED);
+        self.room.finish_ylva_cooldown(self.caster);
         self.clear_recast(AbilitySlot::A);
         true
     }
@@ -2939,6 +2940,12 @@ impl Room<'_> {
             let between = seconds_to_ticks(between_sec);
             let tick = self.tick;
             self.entities.cooldown_mut(i)[slot.idx()] = tick + between;
+        } else if self.entities[i].type_id == halcyon_data::EntityTemplate::Ylva.as_raw()
+            && slot == AbilitySlot::A
+        {
+            // 8033dd36: all six 0428s follow the shot or the end of
+            // the window, including a death. The cancel remains usable.
+            self.entities.hero_kit_or_insert(i).ylva_cooldown = Some(cd_ticks);
         } else {
             let tick = self.tick;
             self.entities.cooldown_mut(i)[slot.idx()] = tick + cd_ticks;
@@ -3377,6 +3384,11 @@ impl Room<'_> {
 
             for (slot_idx, expired) in expired_recasts.into_iter().enumerate() {
                 if expired {
+                    if type_id == halcyon_data::EntityTemplate::Ylva.as_raw()
+                        && slot_idx == AbilitySlot::A.idx()
+                    {
+                        self.finish_ylva_cooldown(i);
+                    }
                     events.push(
                         crate::CombatEvent::AbilityOverrideChanged {
                             source: self.entities[i].id,
@@ -4070,6 +4082,17 @@ impl Room<'_> {
         HeroKitContext::new(self, &mut Vec::new(), i).end_rona_whirlwind()
     }
 
+    fn finish_ylva_cooldown(&mut self, i: usize) {
+        if let Some(duration) = self
+            .entities
+            .hero_kit_mut(i)
+            .and_then(|kit| kit.ylva_cooldown.take())
+        {
+            let ready = self.tick + duration;
+            self.entities.cooldown_mut(i)[AbilitySlot::A.idx()] = ready;
+        }
+    }
+
     /// End Ylva's Charge Shot stance when the client presses its cancel selector.
     pub fn cancel_ylva_charge(&mut self, actor_id: u32) -> bool {
         let Some(index) = self.index(actor_id) else {
@@ -4737,6 +4760,9 @@ impl Room<'_> {
             return;
         }
         let type_id = self.entities[i].type_id;
+        if type_id == halcyon_data::EntityTemplate::Ylva.as_raw() {
+            self.finish_ylva_cooldown(i);
+        }
         let tick = self.tick;
         let Some(k) = self.entities.hero_kit_mut(i) else {
             return;

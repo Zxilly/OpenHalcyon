@@ -3952,10 +3952,16 @@ fn collect_tick_frames_with_scope(
                     Some(ProjectileDefinition::SilvernailDoubleShot) => {
                         fnv1a_32_const("BasicAttack_RightHand")
                     }
-                    Some(
-                        ProjectileDefinition::YlvaChargingShot
-                        | ProjectileDefinition::YlvaChargedShot,
-                    ) => fnv1a_32_const("ChargedAttack_Spawn"),
+                    Some(ProjectileDefinition::YlvaChargingShot) => {
+                        halcyon_data::YlvaAttack::Charging
+                            .projectile()
+                            .muzzle_primary
+                    }
+                    Some(ProjectileDefinition::YlvaChargedShot) => {
+                        halcyon_data::YlvaAttack::Charged
+                            .projectile()
+                            .muzzle_primary
+                    }
                     Some(ProjectileDefinition::AdagioEmpoweredBolt) => {
                         fnv1a_32_const("BasicAttack_RightHand")
                     }

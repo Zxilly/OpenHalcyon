@@ -268,6 +268,8 @@ impl Shot {
                 .unwrap_or_else(|| super::npc_attack::gwen_boomstick(source, target, frame_events))
         {
             GWEN_BOOMSTICK_PROJECTILE
+        } else if template == EntityTemplate::Ylva {
+            super::npc_attack::ylva_attack(projectile, alt_swing, frame_events).projectile()
         } else {
             hero_basic_attack_profile(template)?.projectile?
         };

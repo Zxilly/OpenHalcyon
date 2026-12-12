@@ -837,7 +837,15 @@ pub(crate) fn step_and_audit(
                                     | (Some(EntityTemplate::Baptiste), 5)
                                     | (Some(EntityTemplate::Malene), 6..=10)
                             );
-                    let valid_basic = gwen_boomstick_basic
+                    let ylva_basic = actor.type_id == EntityTemplate::Ylva.as_raw()
+                        && body.target != u32::MAX
+                        && events.iter().any(|event| {
+                            matches!(*event, Event::Combat(CombatEvent::Attack { source, target, projectile })
+                                if source == actor_id && u32::from(wire_id(target)) == body.target
+                                && body.selector == crate::replication::npc_attack::ylva_attack(projectile, false, &events) as u8)
+                        });
+                    let valid_basic = ylva_basic
+                        || gwen_boomstick_basic
                         || empowered_override_basic
                         || hero_basic_attack_profile_by_raw(actor.type_id).is_some_and(|p| {
                             body.selector == p.selector_for_swing(false)
