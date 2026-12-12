@@ -21,6 +21,34 @@ UP = 0x0434, bytes.fromhex("000005e000000001000000000000")
 
 
 class HeroXpTests(unittest.TestCase):
+    def test_varya_fractional_xp_at_a_level_boundary(self):
+        # rise28 actor 1508, 1020.0 s baseline. Before the 1027.1 s
+        # payment the balance is 196.00006. Rounding all 71 increments
+        # individually would leave just 195.99989 and miss the level.
+        pair = [
+            resource("000005e43e99999a060000000000"),
+            resource("000005e43d75c290080001000000"),
+        ]
+        up = 0x0434, bytes.fromhex("000005e400000001000000000000")
+        prefix = [
+            (0x046F, RISE_SOLO_MODE),
+            (0x03F3, struct.pack(">I4xI282xf20xI", 413, 1508, 9, 0x4335A8FA)),
+            *(pair * 63),
+            resource("000005e4412147af080001000000"),
+            *(pair * 8),
+        ]
+        result = check([*prefix, *pair, up], aral=False)
+        self.assertEqual((result.levels, result.payments), (1, 72))
+        with self.assertRaisesRegex(ValueError, "without eligible"):
+            check([*prefix, up], aral=False)
+        with self.assertRaisesRegex(ValueError, "missing payment-triggered"):
+            check([*prefix, *pair, *pair, up], aral=False)
+        # Five ULP less at the declaration leaves the balance below 196.
+        prefix[1] = (0x03F3, struct.pack(">I4xI282xf20xI", 413, 1508, 9, 0x4335A8F5))
+        with self.assertRaisesRegex(ValueError, "without eligible"):
+            check([*prefix, *pair, up], aral=False)
+        self.assertEqual(check([*prefix, *pair, *pair, up], aral=False).levels, 1)
+
     def test_aral_uses_the_previous_balance_even_with_intervening_awards(self):
         over = resource("000005e042b40000080001000000")  # +90 XP
         extra = resource("000005e04099999a080001000000")  # +4.8 XP

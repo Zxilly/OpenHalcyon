@@ -176,6 +176,14 @@ def check(events, *, aral):
                 result.payments += 1
                 if hero.level < MAX_LEVEL and hero.xp >= threshold(hero.level, aral):
                     due, energy = actor, False
+                if hero.template == VARYA_TEMPLATE:
+                    # The ten wire fractions describe a whole payment.
+                    # Rounding after each fraction can put the running sum
+                    # on the wrong side of a threshold (rise28 at 1027.1 s).
+                    # Preserve the exact decoded deltas until a real award,
+                    # level or checkpoint updates the single-precision balance.
+                    hero.xp += amount
+                    continue
             elif pending and pending.credited:
                 pending.payouts.append((actor, hero.level, amount))
             hero.xp = f32(hero.xp + amount)
