@@ -42,10 +42,12 @@ BODY_BYTES = {
     0x0412: 14,
     0x044F: 22,
 }
+FOLD_BODY_BYTES = {**BODY_BYTES, 0x0439: 14}
 
 
 def verify_messages(log, mode):
     queue = QUEUES[mode]
+    sizes = FOLD_BODY_BYTES if mode == "3v3" else BODY_BYTES
     seen = set()
     for match in re.finditer(
         r"game shape queue=(\w+) channel=(\w+) opcode=(0x[A-F0-9]{4}) body_bytes=(\d+)\b",
@@ -55,14 +57,14 @@ def verify_messages(log, mode):
         if actual != queue:
             raise RuntimeError(f"entered {actual}, expected {queue}")
         opcode = int(code, 16)
-        if opcode in BODY_BYTES:
-            expected = BODY_BYTES[opcode]
+        if opcode in sizes:
+            expected = sizes[opcode]
             if channel != "Control" or int(size) != expected:
                 raise RuntimeError(
                     f"{code} got {channel} {size} bytes, expected Control {expected}"
                 )
             seen.add(opcode)
-    missing = [f"0x{op:04X}" for op in BODY_BYTES if op not in seen]
+    missing = [f"0x{op:04X}" for op in sizes if op not in seen]
     if missing:
         raise RuntimeError(f"{queue} missing measurements for {', '.join(missing)}")
 
@@ -218,6 +220,13 @@ def exercise(folder, finish, mode):
     click_until_sent(
         shot, click, "upgrade-b", (514, 513), "game first client opcode=0x0436"
     )
+    if mode == "3v3":
+        # The recommended build offers an affordable component in base.
+        # Never repeat a purchase while waiting for the server observation.
+        click(1002, 510)
+        expect("game first client opcode=0x0439", timeout=6)
+        cli("move", 885, 187)
+        shot("purchase")
     # The edge of the Rise platform can project onto scenery. Use a second
     # walkable location if the client never sent a move command.
     cli("right", 724, 216)

@@ -73,6 +73,7 @@ After preparation, stop any previous desktop and run
 ```powershell
 python scripts/check_windows_blitz.py --finish
 python scripts/check_windows_blitz.py --mode 3v3
+python scripts/check_windows_blitz.py --mode 3v3 --finish
 python scripts/check_windows_blitz.py --mode 5v5
 python scripts/check_windows_blitz.py --mode 5v5 --finish
 python scripts/check_windows_blitz.py --mode practice
@@ -86,6 +87,10 @@ The first `0x0463` ends draft input. The check then waits for the
 scene, chooses a build, upgrades B, moves, aims a point ability and
 sends the Vision quick message. It checks the queue, control stream,
 13 first-message lengths and the server's acceptance of the quick message.
+Fold also clicks the recommended item once before leaving base. It waits
+for a fourteenth control message, the `0x0439` purchase request with a
+14-byte body, and saves `purchase.png`. The request confirms the input.
+Check the inventory and gold in the frame for the result.
 With `--finish` a bot game also waits for results, clicks Finish and
 requires a successful `notifyExitPostMatch`. Practice has no scoreboard
 check. Each run saves PNGs and a filtered timeline under
@@ -200,6 +205,8 @@ a 9–18 defeat. During play the client sent a skill upgrade, movement,
 a point cast and a Vision ping that the server accepted. The stream
 drained at tick 12,629. Finish triggered a successful
 `notifyExitPostMatch` and the guest returned to the menu.
+In a second run the guest bought equipment, reached a 9–30 scoreboard
+at 12:44 and returned to the menu after tick 15,289.
 
 The client also reached early play on `5v5_practice`.
 Practice showed a single loading portrait and one hero

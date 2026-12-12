@@ -108,6 +108,7 @@ class WindowsFlowTests(unittest.TestCase):
             ("0000", 6),
             ("0485", 6),
             ("0436", 6),
+            ("0439", 14),
             ("03F4", 14),
             ("0412", 14),
             ("044F", 22),
@@ -117,6 +118,15 @@ class WindowsFlowTests(unittest.TestCase):
             for code, size in observed
         )
         windows.verify_messages(log, "3v3")
+        with self.assertRaisesRegex(RuntimeError, "missing measurements for 0x0439"):
+            windows.verify_messages(
+                "\n".join(line for line in log.splitlines() if "0x0439" not in line),
+                "3v3",
+            )
+        with self.assertRaisesRegex(RuntimeError, "0x0439 got Control 6 bytes"):
+            windows.verify_messages(
+                log.replace("0x0439 body_bytes=14", "0x0439 body_bytes=6"), "3v3"
+            )
         with self.assertRaisesRegex(RuntimeError, "expected 5v5_bots_solo"):
             windows.verify_messages(log, "5v5")
         with self.assertRaisesRegex(RuntimeError, "0x045E"):
