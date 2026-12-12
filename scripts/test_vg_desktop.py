@@ -163,6 +163,27 @@ class DesktopDiagnosticsTests(unittest.TestCase):
             [event],
         )
 
+    def test_solo_rise_requires_both_shops_and_dragon_skins(self):
+        bases = (
+            "game spawn template=329 skin=0xB53588B5 actor=6530\n"
+            "game spawn template=329 skin=0xB53588B5 actor=6531\n"
+        )
+        river = "game spawn template=330 skin=0xC10B41DA actor=6532\n"
+        windows.verify_rise_spawns(bases)
+        with self.assertRaisesRegex(RuntimeError, "6533"):
+            windows.verify_rise_spawns(bases + river)
+        shops = bases + river + river.replace("6532", "6533")
+        windows.verify_rise_spawns(shops)
+        with self.assertRaisesRegex(RuntimeError, "6532"):
+            windows.verify_rise_spawns(shops.replace("C10B41DA", "B53588B5"))
+        for template in (331, 332, 333):
+            dragon = f"game spawn template={template} skin=0x4DD5B7D0 actor=10621\n"
+            windows.verify_rise_spawns(shops + dragon)
+            with self.assertRaisesRegex(RuntimeError, f"dragon {template}"):
+                windows.verify_rise_spawns(
+                    shops + dragon.replace("4DD5B7D0", "EB39CE55")
+                )
+
     def test_client_frame_measurements_exclude_payloads_and_unstructured_lines(self):
         prefix = "DEBUG openhalcyon::client_message: first client message "
         fields = "channel=Control opcode=0x0412 body_bytes=16"

@@ -8,6 +8,7 @@ import sys
 import time
 
 import vg_desktop as desktop
+from rise_entities import RISE_BASE_SHOPS, RISE_RIVER_SHOPS, spawn_problem
 
 BOT_COLUMNS = {"5v5": 363, "blitz": 512, "3v3": 660}
 QUEUES = {
@@ -57,6 +58,23 @@ def verify_messages(log, mode):
     missing = [f"0x{op:04X}" for op in BODY_BYTES if op not in seen]
     if missing:
         raise RuntimeError(f"{queue} missing measurements for {', '.join(missing)}")
+
+
+def verify_rise_spawns(log):
+    seen = set()
+    for match in re.finditer(
+        r"game spawn template=(\d+) skin=0x([0-9A-F]{8}) actor=(\d+)\b", log
+    ):
+        template, skin, actor = match.groups()
+        actor = int(actor)
+        if issue := spawn_problem(actor, int(template), int(skin, 16)):
+            raise RuntimeError(f"Rise actor {actor} {issue}")
+        seen.add(actor)
+    expected = RISE_BASE_SHOPS
+    if seen & RISE_RIVER_SHOPS:
+        expected = expected | RISE_RIVER_SHOPS
+    if missing := expected - seen:
+        raise RuntimeError(f"missing Rise shop actors {sorted(missing)}")
 
 
 def cli(*args):
@@ -223,6 +241,8 @@ def exercise(folder, finish, mode):
         )
         time.sleep(5)
         shot("returned")
+    if mode == "5v5":
+        verify_rise_spawns(cli("logs"))
 
 
 def main():

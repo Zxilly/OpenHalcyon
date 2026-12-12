@@ -86,6 +86,7 @@ class RiseActorTests(unittest.TestCase):
 
     def test_detect_id_reuse_and_moves_without_a_second_spawn(self):
         for packet, reason in (
+            (self.spawn(333, 0xEB39CE55, 12487, 74), "12487 dragon 333"),
             (self.spawn(335, 0xEB39CE55, 6530, 63), "6530 template 335"),
             (frame(347.05, 0x03F8, struct.pack(">Bff", 57, 75, -5)), "6533 0x03f8"),
             (

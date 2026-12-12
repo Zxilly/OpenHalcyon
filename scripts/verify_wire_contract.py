@@ -96,6 +96,10 @@ from pathlib import Path
 import struct
 from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
 
+from rise_entities import (
+    RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
+)
+
 
 OP_ENTITY_SPAWN = 0x03F2
 OP_HERO_SPAWN = 0x03F3
@@ -550,22 +554,7 @@ class BarrageEvidence:
         )
 
 
-# Solo Rise c65272bb contains both base shops and all camp markers. The
-# reference stops before the river shops open. Their skin was checked on
-# Windows 102405 by changing just the template 330 skin at the four-minute mark.
 RISE_SOLO_MODE = b"*GameMode_5v5_SoloBots*"
-RISE_RIVER_OPEN_S = 240
-RISE_BASE_SHOPS = {6530, 6531}
-RISE_RIVER_SHOPS = {6532, 6533}
-RISE_MARKER_SKIN = 0x3DF641A9
-RISE_STATIC_ACTORS = {
-    **{a: (329, 0xB53588B5) for a in RISE_BASE_SHOPS},
-    **{a: (330, 0xC10B41DA) for a in RISE_RIVER_SHOPS},
-    6566: (351, RISE_MARKER_SKIN),
-    6567: (352, RISE_MARKER_SKIN),
-    **{a: (350 if a in {6584, 6585, 6588, 6589} else 349, RISE_MARKER_SKIN)
-       for a in range(6580, 6592)},
-}
 
 
 def rise_scene_check(records, scene_chunks):
@@ -589,8 +578,8 @@ def rise_scene_check(records, scene_chunks):
             slots[ci, body[116]] = actor
             if actor in RISE_STATIC_ACTORS:
                 seen[ci].add(actor)
-                if (tpl & 0xFFFF, skin) != RISE_STATIC_ACTORS[actor]:
-                    reject(ci, t, actor, f"template {tpl & 0xFFFF} skin {skin:#010x}")
+            if issue := spawn_problem(actor, tpl & 0xFFFF, skin):
+                reject(ci, t, actor, issue)
         elif op == OP_HERO_SPAWN and len(body) >= 746:
             slots[ci, body[745]] = struct.unpack_from(">I", body, 8)[0]
         elif op == OP_MOVE_CORR and len(body) >= 12:
