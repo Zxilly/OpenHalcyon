@@ -11,6 +11,7 @@ use crate::{Event, Kind, Position, Room, TICK_HZ};
 use halcyon_data::EntityTemplate;
 
 pub(crate) const SKYE_BARRAGE_RADIUS: f32 = 1.3;
+pub(crate) const MOONCLOAK_RADIUS: f32 = 200.0;
 const PROJECTILE_HIT_PADDING: f32 = 0.55;
 
 /// Distance along a Forward Barrage shot to first contact. A grazing unit
@@ -3161,7 +3162,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let dur = self.eval_var(ability_id, rank, duration).max(1.0);
                 let spd = self.eval_var(ability_id, rank, speed_bonus);
                 if affect_allies {
-                    let allies = self.allies_in_radius(origin, 200.0, true, true);
+                    let allies = self.allies_in_radius(origin, MOONCLOAK_RADIUS, true, true);
                     for a in allies {
                         self.set_stealth(a, crate::StealthKind::FlickerUltimate, dur, spd, 0.7);
                     }

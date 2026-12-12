@@ -175,6 +175,35 @@ impl Room<'_> {
         })
     }
 
+    fn mooncloak_rescue(&self, caster: usize) -> Option<Command> {
+        use crate::heroes::engine::effects::MOONCLOAK_RADIUS;
+
+        let slot = AbilitySlot::C;
+        let target = CastTarget::SelfCast;
+        if !self.can_cast(caster, slot, target) {
+            return None;
+        }
+        // Mooncloak takes a full second to start. Give a focused teammate
+        // more lead time than one retreating from a single attacker.
+        let origin = self.entities.position(caster);
+        self.lowest_ally(caster, |ally| {
+            let health = self.entities.hp(ally) / self.entities.max_hp(ally).max(1.);
+            if health > 0.65
+                || self.entities.is_rebooting(ally)
+                || origin.dist(self.entities.position(ally)) > MOONCLOAK_RADIUS
+                || self
+                    .entities
+                    .hero_kit(ally)
+                    .is_some_and(|k| k.stealth_until > self.tick)
+            {
+                return false;
+            }
+            let pressure = self.evaluate_threat(ally).enemy_heroes_in_attack_range;
+            pressure >= 2 || (pressure == 1 && health <= 0.45)
+        })?;
+        Some(Command::Cast { slot, target })
+    }
+
     pub(crate) fn fleeting_song_response(&self, caster: usize) -> Option<Command> {
         let slot = AbilitySlot::C;
         let target = CastTarget::SelfCast;
@@ -389,6 +418,11 @@ impl Room<'_> {
             && let Some(song) = self.viola_song_order(caster, bb.mode, threat)
         {
             return Some(song);
+        }
+        if template == Some(EntityTemplate::Flicker)
+            && let Some(rescue) = self.mooncloak_rescue(caster)
+        {
+            return Some(rescue);
         }
         if template == Some(EntityTemplate::Ardan)
             && let Some(rescue) = self.ardan_vanguard_rescue(caster, bb.mode)
@@ -1816,6 +1850,33 @@ mod tests {
         assert_ne!(choose(&w, Some(1)), song);
         w.entities.hero_kit_or_insert(0).musical_notes[0] = Some(Harmony);
         assert_eq!(choose(&w, Some(1)), song);
+    }
+
+    #[test]
+    fn flicker_cloaks_a_threatened_ally_before_focus_fire_becomes_lethal() {
+        let mut w = ready_hero("Flicker", AbilitySlot::C);
+        let rescue = Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::SelfCast,
+        };
+        w.entities.set_position(2, Position { x: 45., y: 0. });
+        w.entities.set_hp(2, w.entities.max_hp(2) * 0.6);
+        w.entities.set_position(1, Position { x: 46., y: 0. });
+        w.entities.set_position(3, Position { x: 65., y: 0. });
+        assert_eq!(choose(&w, None), None);
+        w.entities.set_position(3, Position { x: 44., y: 0. });
+        assert_eq!(choose(&w, None), Some(rescue));
+        w.entities.set_position(3, Position { x: 65., y: 0. });
+        w.entities.set_hp(2, w.entities.max_hp(2) * 0.4);
+        assert_eq!(choose(&w, None), Some(rescue));
+        w.entities.hero_kit_or_insert(2).stealth_until = w.tick + 20;
+        assert_eq!(choose(&w, None), None);
+        w.entities.hero_kit_or_insert(2).stealth_until = 0;
+        w.entities.set_position(1, Position { x: 65., y: 0. });
+        assert_eq!(choose(&w, None), None);
+        w.entities.set_position(1, Position { x: 46., y: 0. });
+        w.entities.set_energy(0, 0.);
+        assert_eq!(choose(&w, None), None);
     }
 
     #[test]
