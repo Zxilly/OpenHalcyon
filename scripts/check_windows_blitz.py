@@ -107,14 +107,14 @@ def lock_hero(shot, click):
                 raise
 
 
-def select_build(shot, click):
-    # On Rise the server can be running while the client still shows its
-    # spawn animation. Stop clicking as soon as the client sends the choice.
+def click_until_sent(shot, click, name, position, event, timeout=6):
+    # The Rise spawn animation and software rendering can swallow clicks.
+    # Stop as soon as the client sends the command. Never retry a disconnect.
     for attempt in range(3):
-        shot("spawn" if not attempt else f"build-{attempt}")
-        click(958, 389)
+        shot(name if not attempt else f"{name}-{attempt}")
+        click(*position)
         try:
-            expect("game first client opcode=0x0485", 6)
+            expect(event, timeout)
             return
         except TimeoutError:
             if attempt == 2:
@@ -167,14 +167,19 @@ def exercise(folder, finish, mode):
     expect("game phase=loading")
     time.sleep(3)
     shot("loading")
+    time.sleep(12)
+    shot("roster")
     expect("game first client opcode=0x046E", 150)
     expect("game first client opcode=0x0471")
     expect("game phase=running", 90)
     time.sleep(3)
-    select_build(shot, click)
+    click_until_sent(
+        shot, click, "spawn", (958, 389), "game first client opcode=0x0485"
+    )
     time.sleep(12)  # Let the preparation countdown finish
-    click(514, 513)  # Upgrade B
-    expect("game first client opcode=0x0436")
+    click_until_sent(
+        shot, click, "upgrade-b", (514, 513), "game first client opcode=0x0436"
+    )
     # The edge of the Rise platform can project onto scenery. Use a second
     # walkable location if the client never sent a move command.
     cli("right", 724, 216)
@@ -208,9 +213,14 @@ def exercise(folder, finish, mode):
         expect("game phase=ended", timeout=390 if mode == "blitz" else 3600, interval=3)
         expect("CE queue state=post_match has_endpoint=false")
         time.sleep(12)  # Results appear after the end-of-match animation.
-        shot("scoreboard")
-        click(959, 388)  # Finish
-        expect('CE RPC method="notifyExitPostMatch" success=true', 60)
+        click_until_sent(
+            shot,
+            click,
+            "scoreboard",
+            (959, 388),
+            'CE RPC method="notifyExitPostMatch" success=true',
+            timeout=20,
+        )
         time.sleep(5)
         shot("returned")
 

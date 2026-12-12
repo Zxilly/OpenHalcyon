@@ -90,6 +90,13 @@ requires a successful `notifyExitPostMatch`. Practice has no scoreboard
 check. Each run saves PNGs and a filtered timeline under
 `target/windows-<mode>/<timestamp>` and stops its own desktop.
 
+The check saves a roster frame during loading. Build selection, the B upgrade
+and Finish each get up to three clicks with a screenshot before each attempt.
+The first matching client message or post-match RPC ends the retries. A client
+exit fails the run. If the guest has written a minidump, the controller reports
+the exception code and, for a fault inside Vainglory.exe, the relative image
+offset. The disposable filesystem keeps paths and the dump out of the timeline.
+
 The check uses coordinates specific to this client and guest layout.
 Inspect the screenshots alongside the timeline. This is an opt-in local
 check that needs the Windows game files. CI runs the fixture tests only.

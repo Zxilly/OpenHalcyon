@@ -244,6 +244,56 @@ def start_server():
     raise RuntimeError("OpenHalcyon listeners did not start")
 
 
+def crash_summary(stream):
+    """Extract only the exception code and in-image offset from a guest minidump."""
+    header = stream.read(32)
+    if len(header) != 32 or header[:4] != b"MDMP":
+        return None
+    count, directory = struct.unpack_from("<II", header, 8)
+    if not 0 < count <= 128:
+        return None
+    stream.seek(directory)
+    directory = stream.read(12 * count)
+    if len(directory) != 12 * count:
+        return None
+    exception, image = None, None
+    for kind, size, offset in struct.iter_unpack("<III", directory):
+        if kind == 6 and size >= 32:  # MINIDUMP_EXCEPTION_STREAM
+            stream.seek(offset)
+            data = stream.read(32)
+            if len(data) == 32:
+                exception = struct.unpack_from("<8xI12xQ", data)
+        elif kind == 4 and size >= 112:  # MINIDUMP_MODULE_LIST
+            stream.seek(offset)
+            data = stream.read(min(size, 4 + 512 * 108))
+            if len(data) < 4:
+                continue
+            modules = min(struct.unpack_from("<I", data)[0], (len(data) - 4) // 108)
+            for i in range(modules):
+                base, length, name = struct.unpack_from("<QI8xI", data, 4 + 108 * i)
+                stream.seek(name)
+                prefix = stream.read(4)
+                if len(prefix) != 4:
+                    continue
+                n = struct.unpack("<I", prefix)[0]
+                if n > 2048 or n % 2:
+                    continue
+                raw = stream.read(n)
+                if len(raw) != n:
+                    continue
+                path = raw.decode("utf-16-le", errors="replace").replace("\\", "/")
+                if path.split("/")[-1].casefold() == "vainglory.exe":
+                    image = base, length
+                    break
+    if exception is None:
+        return None
+    code, pc = exception
+    result = f"client exception code=0x{code:08X}"
+    if image and image[0] <= pc < image[0] + image[1]:
+        result += f" image_rva=0x{pc - image[0]:X}"
+    return result
+
+
 def desktop(defer):
     """Only called as /qa.py in the private mount, PID and network namespaces."""
     if (
@@ -304,6 +354,17 @@ def desktop(defer):
             while time.monotonic() - last < IDLE_SECONDS:
                 report()
                 if game.poll() is not None:
+                    if game.returncode:
+                        for path in Path("/tmp/home").rglob("*.dmp"):
+                            if not path.is_file() or path.is_symlink():
+                                continue
+                            try:
+                                with path.open("rb") as dump:
+                                    summary = crash_summary(dump)
+                            except OSError:
+                                continue
+                            if summary:
+                                trace(summary)
                     trace(f"client exited code={game.returncode}")
                     return
                 if display.poll() is not None or (server and server.poll() is not None):

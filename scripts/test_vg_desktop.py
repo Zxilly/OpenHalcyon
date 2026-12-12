@@ -1,3 +1,4 @@
+import io
 import struct
 import unittest
 from unittest.mock import Mock, patch
@@ -5,6 +6,39 @@ import zlib
 
 import check_windows_blitz as windows
 import vg_desktop as vg
+
+
+class CrashSummaryTests(unittest.TestCase):
+    def dump(self, pc):
+        # Two MINIDUMP_DIRECTORY entries. The Windows image is relocated,
+        # so only its offset is useful for comparing separate guest runs.
+        blob = bytearray(430)
+        struct.pack_into("<4s4xII", blob, 0, b"MDMP", 2, 32)
+        struct.pack_into("<IIIIII", blob, 32, 4, 112, 56, 6, 168, 168)
+        struct.pack_into("<IQI8xI", blob, 56, 1, 0x210000, 0x900000, 336)
+        struct.pack_into("<I12xQ", blob, 176, 0xC0000005, pc)
+        name = r"C:\local-guest\Vainglory.exe".encode("utf-16-le")
+        struct.pack_into("<I", blob, 336, len(name))
+        blob[340 : 340 + len(name)] = name
+        return blob
+
+    def test_report_contains_no_paths_or_absolute_addresses(self):
+        self.assertEqual(
+            vg.crash_summary(io.BytesIO(self.dump(0x2A4D78))),
+            "client exception code=0xC0000005 image_rva=0x94D78",
+        )
+        for pc in (0x20FFFF, 0xB10000):
+            self.assertEqual(
+                vg.crash_summary(io.BytesIO(self.dump(pc))),
+                "client exception code=0xC0000005",
+            )
+
+    def test_incomplete_dump_does_not_hide_exit(self):
+        for n in (0, 8, 32, 56, 177, 199):
+            self.assertIsNone(vg.crash_summary(io.BytesIO(self.dump(0x2A4D78)[:n])))
+        malformed = self.dump(0x2A4D78)
+        struct.pack_into("<I", malformed, 8, 0xFFFFFFFF)
+        self.assertIsNone(vg.crash_summary(io.BytesIO(malformed)))
 
 
 class WindowsFlowTests(unittest.TestCase):
@@ -43,19 +77,22 @@ class WindowsFlowTests(unittest.TestCase):
                 windows.signal_vision(shot, click)
         self.assertEqual(click.call_count, 8)
 
-    def test_build_choice_stops_after_ack_and_never_retries_a_client_exit(self):
+    def test_click_stops_after_ack_and_never_retries_a_client_exit(self):
         shot, click = Mock(), Mock()
-        with patch.object(windows, "expect", side_effect=[TimeoutError(), None]):
-            windows.select_build(shot, click)
+        args = (shot, click, "upgrade-b", (514, 513), "game first client opcode=0x0436")
+        with patch.object(windows, "expect", side_effect=[TimeoutError(), None]) as ack:
+            windows.click_until_sent(*args)
+        ack.assert_called_with("game first client opcode=0x0436", 6)
+        click.assert_called_with(514, 513)
         self.assertEqual(click.call_count, 2)
-        shot.assert_called_with("build-1")
+        shot.assert_called_with("upgrade-b-1")
         with patch.object(windows, "expect", side_effect=RuntimeError("client exited")):
             with self.assertRaises(RuntimeError):
-                windows.select_build(shot, click)
+                windows.click_until_sent(*args)
         self.assertEqual(click.call_count, 3)
         with patch.object(windows, "expect", side_effect=TimeoutError()):
             with self.assertRaises(TimeoutError):
-                windows.select_build(shot, click)
+                windows.click_until_sent(*args)
         self.assertEqual(click.call_count, 6)
 
     def test_recorded_fold_measurements_require_correct_queue_channel_and_size(self):
