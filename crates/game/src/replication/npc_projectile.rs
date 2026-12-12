@@ -734,6 +734,7 @@ mod tests {
         let mut world = World::from_data(11, 10, data).unwrap();
         world.select_hero(0, "Baron", data).unwrap();
         world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.enable_builtin_hero_kits();
         world.entities.set_ability_ranks(0, [1, 0, 0]);
         let source = world.entities[0].id;
         let target = world
@@ -749,6 +750,15 @@ mod tests {
         }
         .into();
         let mut next = 30_000;
+        assert!(Shot::from_hero_attack(&world, &attack, false, &[], &mut next).is_none());
+        assert_eq!(next, 30_000);
+        let attack = CombatEvent::BaronProjectile {
+            projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
+            source,
+            target,
+            release_tick: 41,
+        }
+        .into();
         let shot = Shot::from_hero_attack(&world, &attack, false, &[], &mut next).unwrap();
         let mut view = View::default();
         register(&mut view, source, 23);

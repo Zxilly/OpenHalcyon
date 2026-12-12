@@ -12,7 +12,15 @@ pub(super) struct TargetedProjectile {
 #[derive(Debug, Clone, Copy, Serialize)]
 pub(super) enum Flight {
     Scheduled,
-    Homing { position: Position, step: f32 },
+    /// A launched rocket still bursts when a lane minion dies in flight.
+    /// Its ECS handle may have been removed before the scheduled arrival.
+    RiseRocket {
+        aim: Position,
+    },
+    Homing {
+        position: Position,
+        step: f32,
+    },
     // Separately ordered bonus damage belongs to the same physical projectile.
     Bonus,
 }

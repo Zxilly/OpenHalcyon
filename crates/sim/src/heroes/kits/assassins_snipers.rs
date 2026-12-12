@@ -245,6 +245,15 @@ pub(crate) fn baron_rocket_splash(
     splash: f32,
 ) {
     let tpos = ctx.room.entities.position(target_idx);
+    baron_rocket_splash_at(ctx, tpos, Some(target_idx), splash);
+}
+
+pub(crate) fn baron_rocket_splash_at(
+    ctx: &mut HeroKitContext<'_, '_>,
+    tpos: Position,
+    primary: Option<usize>,
+    splash: f32,
+) {
     let standard_blitz = ctx.room.uses_standard_blitz_basic_attack_phases();
     let enemies = ctx.enemies_in_range_of(tpos, false, |enemy| {
         const SPLASH_RADIUS: f32 = 2.2;
@@ -257,7 +266,7 @@ pub(crate) fn baron_rocket_splash(
         }
     });
     for j in enemies {
-        if j != target_idx {
+        if Some(j) != primary {
             let m = if ctx.room.entities[j].kind == Kind::Hero {
                 1.0
             } else {

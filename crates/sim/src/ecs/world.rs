@@ -28,6 +28,8 @@ pub fn rules_digest(_data: Option<&GameData>) -> String {
 pub const TICK_HZ: u64 = 20;
 pub(crate) const BASIC_ATTACK_WINDUP_TICKS: u64 = 3;
 const STANDARD_BARON_BASIC_COOLDOWN_TICKS: f32 = 23.;
+// Solo c65272bb, 20 tracked shots. Median 0415 to 040D is 0.410 s.
+const RISE_BARON_LAUNCH_TICKS: u64 = 8;
 
 pub(crate) fn basic_attack_travel_ticks(distance: f32) -> u64 {
     (distance * TICK_HZ as f32 / 18.0).ceil() as u64
@@ -477,9 +479,10 @@ pub(crate) fn base(team: u8) -> Position {
 impl Room<'_> {
     pub fn uses_baron_rocket_impact(&self) -> bool {
         self.hero_kit_enabled()
-            && self
-                .blitz_state()
-                .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
+            && (self.is_5v5_enabled()
+                || self
+                    .blitz_state()
+                    .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard))
     }
 
     /// Tick spacing between rapid Jump Jets follow-up rockets (`3 ticks = 0.15s` at 20 Hz).
@@ -2136,7 +2139,9 @@ impl Room<'_> {
         let base_interval = if haste && twirl.is_none() {
             10.0
         } else if e.type_id == EntityTemplate::Baron.as_raw() && self.uses_baron_rocket_impact() {
-            // Stationary level-nine openings showed roughly 25 ticks from
+            // In Rise the plays against 1518 at 78.606..85.068 s
+            // and the minion wave at 120..124 s are about 26 ticks apart.
+            // Stationary level-nine Blitz openings showed roughly 25 ticks from
             // release to release. Apply the same attack-speed scaling and
             // three-tick basic preparation used by ordinary hero attacks.
             STANDARD_BARON_BASIC_COOLDOWN_TICKS
@@ -4576,6 +4581,9 @@ impl Room<'_> {
                         .then(|| {
                             if baron_quick_volley.is_some() {
                                 return 2;
+                            }
+                            if self.is_5v5_enabled() {
+                                return RISE_BARON_LAUNCH_TICKS;
                             }
                             let clock = self.entities.combat_clock(i);
                             let previous_ready = clock.next_attack;

@@ -2625,6 +2625,12 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 shot.end(self.src, None, crate::ProjectileEnd::MatchEnded, events);
                 return false;
             }
+            if let Flight::RiseRocket { aim } = &mut shot.flight
+                && let Some(victim) = world.index(shot.target)
+            {
+                *aim = world.entities.position(victim);
+                self.projectile = Some(shot);
+            }
             if self.due > world.tick {
                 return true;
             }
@@ -2632,6 +2638,21 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 .index(shot.target)
                 .filter(|&i| world.entities.hp(i) > 0.)
             else {
+                // c65272bb at 124.874 s: 040D/3f96 is already in flight.
+                // Mortar kills 2d9b. The rocket only hits 2e01 with splash.
+                // Do not run item passives or the primary kit callback.
+                if let Flight::RiseRocket { aim } = shot.flight
+                    && let Some(splash) = self.baron_splash
+                    && let Some(caster) = world.index(self.src)
+                {
+                    world.resolve_projectile(shot.id, events, |world, events| {
+                        let mut ctx =
+                            crate::heroes::engine::HeroKitContext::new(world, events, caster);
+                        crate::heroes::kits::baron_rocket_splash_at(&mut ctx, aim, None, splash);
+                    });
+                    shot.end(self.src, Some(aim), crate::ProjectileEnd::Arrived, events);
+                    return false;
+                }
                 shot.end(
                     self.src,
                     world.index(shot.target).map(|i| world.entities.position(i)),
@@ -2956,6 +2977,15 @@ impl SpellEffect {
                 Area::Target(target, school)
             };
             *self = self.launched(id, target);
+            if matches!(projectile, HeroWindup::Baron)
+                && world.is_5v5_enabled()
+                && world.entities[b].kind == Kind::Minion
+                && let Some(shot) = &mut self.projectile
+            {
+                shot.flight = Flight::RiseRocket {
+                    aim: world.entities.position(b),
+                };
+            }
             if bonus_crystal > 0. {
                 let impact = if basic {
                     Self::item_impact
@@ -3250,6 +3280,112 @@ mod tests {
         w.entities.set_position(1, Position { x: 29., y: 0. });
         w
     }
+    #[test]
+    fn rise_baron_mortar_can_overtake_a_rocket_without_suppressing_its_splash() {
+        use crate::ecs::world::Stats;
+        use crate::heroes::engine::{KitEffect, KitEffectKind};
+        use crate::{ProjectileEnd, ProjectileId};
+        let data = GameData::builtin();
+        // c65272bb 82.045 s: splash precedes mortar. At 124.874 s
+        // the mortar kills the rocket's primary before the splash lands.
+        for (blast_first, expected) in [
+            (
+                true,
+                [ImpactEffect::BaronMortar, ImpactEffect::BaronRocketSplash],
+            ),
+            (
+                false,
+                [ImpactEffect::BaronRocketSplash, ImpactEffect::BaronMortar],
+            ),
+        ] {
+            let mut world = World::from_data(77, 10, data).unwrap();
+            world.select_hero(0, "Baron", data).unwrap();
+            world.use_sovereigns_rise_5v5(None).unwrap();
+            world.enable_builtin_hero_kits();
+            world.entities.set_position(0, Position { x: 0., y: 0. });
+            let source = world.entities[0].id;
+            let team = world.entities[0].team;
+            let center = Position { x: 5., y: 0. };
+            let minion = Stats::new(EntityTemplate::TankMinion, 600., 1., 0., 0., 0.);
+            let target = world.spawn_with_stats(1 - team, Kind::Minion, minion, center, false);
+            let other = world.spawn_with_stats(
+                1 - team,
+                Kind::Minion,
+                minion,
+                Position { x: 5., y: 1. },
+                false,
+            );
+            let mut events = Vec::new();
+            world
+                .kit_execute_release(0, AbilitySlot::A, 1, CastTarget::Point(center), &mut events)
+                .unwrap();
+            let blast = world
+                .entities
+                .spells::<KitEffect>()
+                .find_map(|k| match k.kind {
+                    KitEffectKind::DelayedBlast { release_tick, .. } => Some(release_tick),
+                    _ => None,
+                })
+                .unwrap();
+            let arrival = if blast_first { blast + 1 } else { blast - 1 };
+            let launch = arrival - crate::ecs::world::basic_attack_travel_ticks(5.);
+            let rocket = ProjectileId::Hero(7);
+            let attack =
+                SpellEffect::basic_impact(launch, source, team, target, 10., DamageSchool::Weapon)
+                    .with_baron_splash(Some(63.9))
+                    .with_kit_basic_hit()
+                    .defer_baron_projectile(rocket, launch - 8, 0.);
+            world.entities.spawn_spell(attack);
+            if blast_first {
+                let primary = world.index(target).unwrap();
+                world.entities.set_hp(primary, 1.);
+            }
+            for tick in launch..=blast.max(arrival) + 1 {
+                world.tick = tick;
+                world.advance_spell_family::<SpellEffect>(&mut events);
+                world.advance_spell_family::<KitEffect>(&mut events);
+                if tick == blast && blast_first {
+                    assert_eq!(world.entities.hp(world.index(target).unwrap()), 0.);
+                    world.entities.retain(|actor| actor.id != target);
+                }
+            }
+            let hits: Vec<_> = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Combat(CombatEvent::Damage {
+                        target,
+                        effect,
+                        projectile,
+                        ..
+                    }) if *target == other => {
+                        if *effect == ImpactEffect::BaronRocketSplash {
+                            assert_eq!(*projectile, Some(rocket));
+                        }
+                        Some(*effect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(hits, expected);
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Combat(CombatEvent::Damage {
+                target: victim, projectile: Some(id), .. }) if *victim == target && *id == rocket))
+                    .count(),
+                usize::from(!blast_first)
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Combat(CombatEvent::ProjectileEnded {
+                projectile, reason: ProjectileEnd::Arrived,.. }) if *projectile == rocket))
+                    .count(),
+                1
+            );
+        }
+    }
+
     #[test]
     fn ringo_rank_controls_release_debit_range_and_ready_tick() {
         let mut w = duel();
