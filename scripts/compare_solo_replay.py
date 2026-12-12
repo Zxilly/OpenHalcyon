@@ -35,6 +35,9 @@ PREAMBLE = [(PLAYER_INFO, 216)] * len(SLOTS) + [
     (SCENE_SETTINGS, 69),
 ]
 READY = (0x046E, 0x0471, DISMISS, 0x046D, DISMISS, 0x03EF)
+SOLO_MODE = b"*GameMode_5v5_SoloBots*".ljust(64, b"\0")
+MATCH_LAYOUT = struct.Struct(">I28s64s4sB")
+SCENE_LAYOUT = struct.Struct(">64sfB")
 
 
 @dataclass
@@ -46,6 +49,8 @@ class Stream:
     events: dict = field(default_factory=lambda: defaultdict(Counter))
     damage: dict = field(default_factory=lambda: defaultdict(list))
     last_time: float = 0.0
+    viewer: tuple[int, int] | None = None
+    elapsed: float = 0.0
 
     def declare(self, body):
         template, _, actor, team = struct.unpack_from(">IIII", body)
@@ -109,6 +114,29 @@ class Stream:
             raise ValueError(
                 "expected compact ten-player roster, match and scene settings"
             )
+        # Check the complete compact settings, including the zero pick words.
+        # Actor IDs are local and the world clock starts after scene loading.
+        actor, fields, mode, level, team = MATCH_LAYOUT.unpack(records[len(SLOTS)][3])
+        if (
+            not actor
+            or team not in (1, 2)
+            or self.viewer not in (None, (actor, team))
+            or fields != bytes(28)
+            or mode != SOLO_MODE
+            or level != bytes(4)
+        ):
+            raise ValueError("invalid compact Solo match settings")
+        scene, elapsed, flag = SCENE_LAYOUT.unpack(records[len(SLOTS) + 1][3])
+        if (
+            scene != mode
+            or flag != 1
+            or not math.isfinite(elapsed)
+            or elapsed < self.elapsed
+            or (first and elapsed != 0)
+        ):
+            raise ValueError("invalid compact Solo scene settings")
+        self.viewer = actor, team
+        self.elapsed = elapsed
         header = True
         ready = []
         for i, (_, timestamp, op, body) in enumerate(records):

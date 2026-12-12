@@ -1760,7 +1760,14 @@ mod offline_ai_replay {
             }
             // c65272bb records a 13-message opening before the first live roster.
             assert!(roster.iter().all(|m| m.body.len() == 216));
-            assert_eq!(checkpoint[10].body.len(), 101);
+            // Independent compact 03E9 fixture, repeated at each c65272bb boundary.
+            let mut settings = [0_u8; 101];
+            settings[..4].copy_from_slice(&1500_u32.to_be_bytes());
+            let mode = b"*GameMode_5v5_SoloBots*";
+            settings[32..32 + mode.len()].copy_from_slice(mode);
+            settings[100] = 1;
+            assert!(checkpoint[10].is(Opcode::MatchSettings));
+            assert_eq!(checkpoint[10].body, settings);
             assert_eq!(checkpoint[11].body.len(), 69);
             assert_eq!(checkpoint.last().unwrap().body, [0]);
             assert!(live.iter().all(|m| m.body.len() % 8 == 6));
@@ -1812,12 +1819,18 @@ mod offline_ai_replay {
     async fn offline_ai_5v5_reference_roster() {
         let root = PathBuf::from(std::env::var_os("HALCYON_QA_AI_REPLAY_DIR").unwrap());
         assert!(root.is_absolute());
+        let difficulty = match std::env::var("HALCYON_QA_SOLO_DIFFICULTY") {
+            Ok(name) => BotDifficulty::from_wire(&name).expect("unknown Solo bot difficulty"),
+            Err(std::env::VarError::NotPresent) => BotDifficulty::Medium,
+            Err(error) => panic!("invalid Solo bot difficulty: {error}"),
+        };
         std::fs::create_dir(&root).expect("choose a fresh QA output directory");
+        eprintln!("Solo Rise reference difficulty {}", difficulty.as_str());
         run_match(
             &root,
             "5v5_bots_solo",
             Some(&SOLO_RISE_ROSTER),
-            BotDifficulty::Medium,
+            difficulty,
             false,
             3600 * TICK_HZ,
         )

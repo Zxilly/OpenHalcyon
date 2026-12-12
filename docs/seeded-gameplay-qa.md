@@ -128,7 +128,9 @@ cargo +1.100.0 run --quiet --locked -p halcyon-protocol --example campaign_repla
 ## Compare a Solo Rise match with the reference lineup
 
 Use the original ordered VGR chunks for `c65272bb` and a fresh output directory.
-The regression runs the ten-seat draft with medium bots and seed 20261124. It
+The regression runs the ten-seat draft with seed 20261124. The default is
+`medium`. Set `HALCYON_QA_SOLO_DIFFICULTY` to a lobby value such as
+`very_easy` to test another setting in a separate output directory. The run
 stops on victory or at one simulated hour. The player's seat becomes a bot
 after scene confirmation. The reference player's decisions and input timing
 are not reproduced.
@@ -143,8 +145,9 @@ python -B scripts/verify_wire_contract.py --strict --include-partial $match
 
 Run both readers after the recorder closes. A short last chunk retains its
 `.vgr.partial` extension even when it contains the statistics and end messages.
-The comparison checks each chunk's compact roster and scene boundary, then
-checks transport alignment on live messages. It separates casts, projectile
+The comparison checks each chunk's compact roster, stable viewer, empty pick
+fields, Solo mode and advancing scene clock. It checks the scene boundary and
+transport alignment on live messages. It separates casts, projectile
 types, cooldown keys, update modes and source effects by team and scene slot.
 For each health impact it compares the sign, presentation word, damage class
 and flags. This distinguishes Baron's splash from a primary rocket and both

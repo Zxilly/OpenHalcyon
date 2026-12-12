@@ -8,7 +8,13 @@ from compare_solo_replay import Stream, read_stream, report
 
 def opening(base):
     rows = [(0, 0, 0x3EE, bytes(216))] * 10
-    rows += [(0, 0, 0x3E9, bytes(101)), (0, 0, 0x46F, bytes(69)), (0, 0, 0x470, b"\0")]
+    mode = b"*GameMode_5v5_SoloBots*".ljust(64, b"\0")
+    settings = base.to_bytes(4, "big") + bytes(28) + mode + bytes(4) + b"\x01"
+    rows += [
+        (0, 0, 0x3E9, settings),
+        (0, 0, 0x46F, mode + bytes(4) + b"\x01"),
+        (0, 0, 0x470, b"\0"),
+    ]
     rows += [(0, 0, 0x3EE, bytes(222))] * 10
     for slot in range(14, 24):
         template = 397 if slot in (17, 21) else slot
@@ -27,6 +33,20 @@ def barrier(actor):
 
 
 class SoloComparison(unittest.TestCase):
+    def test_compact_settings_do_not_inherit_live_picks_or_change_viewer(self):
+        for row, offset in [(10, 8), (10, 12), (10, 96), (10, 100), (11, 0), (11, 68)]:
+            rows = opening(1500)
+            chunk, t, op, raw = rows[row]
+            body = bytearray(raw)
+            body[offset] ^= 1
+            rows[row] = chunk, t, op, body
+            with self.assertRaisesRegex(ValueError, "compact Solo"):
+                Stream().chunk(rows, True)
+        stream = Stream()
+        stream.chunk(opening(1500), True)
+        with self.assertRaisesRegex(ValueError, "compact Solo"):
+            stream.chunk(opening(1300)[:13], False)
+
     def test_hits_and_timers_distinguish_missing_components_and_modes(self):
         # c65272bb: Baron 83.248 s, Inara 35.020 s, Stormguard 48.629 s.
         stream = Stream()

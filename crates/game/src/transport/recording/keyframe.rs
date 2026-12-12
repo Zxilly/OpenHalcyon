@@ -10,7 +10,8 @@ use crate::replication::{self, Batch, compact, messages, slots::actor_slots::Act
 use halcyon_protocol::{
     AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix,
     ConsumeItemBody, CooldownMode, DestroyEntityBody, Fields, HeroSpawnBody, InitCooldownBody,
-    ItemGrantBody, Message, ModifyCooldownBody, Opcode, PlayerInfoBody,
+    ItemGrantBody, MatchSettingsBody, Message, ModifyCooldownBody, Opcode, PlayerInfoBody,
+    ce::KnownQueue,
 };
 use halcyon_sim::{Kind, TICK_HZ};
 use std::{
@@ -37,9 +38,23 @@ impl Snapshot {
         let profile = replication::ReplicationModeProfile::for_room(room);
         let native_dynamic = room.world.is_5v5_enabled()
             || (profile.mode == replication::ReplicationMode::FiveVFive && profile.control_stream);
-        let mut settings = messages::world_settings(seat, &room.queue);
-        super::super::reconnect::populate_world_settings(&mut settings, viewer, &room.picks[seat]);
-        let solo_rise = room.known_queue == Some(halcyon_protocol::ce::KnownQueue::SoloBots);
+        let solo_rise = room.known_queue == Some(KnownQueue::SoloBots);
+        let settings = if solo_rise {
+            // All 14 c65272bb checkpoints leave the two local pick words
+            // empty. Live loading and reconnect still need the selected pick.
+            let actor = u32::from(messages::wire_id(viewer.id));
+            let mut body = MatchSettingsBody::world(actor, KnownQueue::SoloBots.asset());
+            body.team = viewer.team + 1;
+            body.encode()
+        } else {
+            let mut message = messages::world_settings(seat, &room.queue);
+            super::super::reconnect::populate_world_settings(
+                &mut message,
+                viewer,
+                &room.picks[seat],
+            );
+            message
+        };
         let roster = (0..room.picks.len())
             .map(|seat| messages::info(&room.world, &room.players, &room.picks, seat, !solo_rise))
             .filter_map(|message| {
