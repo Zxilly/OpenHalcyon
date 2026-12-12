@@ -381,7 +381,7 @@ fn actors_for_event(event: &Event) -> Option<(u32, u32)> {
             | ProgressionEvent::PassiveIncomePulse { id, .. }
             | ProgressionEvent::AmbientGold { id, .. }
             | ProgressionEvent::XpGain { id, .. }
-            | ProgressionEvent::Assist { id }
+            | ProgressionEvent::Assist { id, .. }
             | ProgressionEvent::CreepScore { id, .. }
             | ProgressionEvent::Level { id, .. }
             | ProgressionEvent::Bloodrage { id, .. }

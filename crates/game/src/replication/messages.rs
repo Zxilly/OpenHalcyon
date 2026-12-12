@@ -1060,6 +1060,35 @@ pub(crate) fn append_combat_with_source(
     {
         const KILL_COUNT_ATTRIBUTE: u8 = 41;
         const DEATH_COUNT_ATTRIBUTE: u8 = 42;
+        if world.uses_incremental_counters() {
+            let Some(victim) = world.player_score(id) else {
+                return;
+            };
+            out.push(hero_counter(id, DEATH_COUNT_ATTRIBUTE));
+            // The two uncredited tower kills of Alpha in c65272bb only
+            // change the death total. A credited kill also changes streaks.
+            if id == killer || world.player_score(killer).is_none() {
+                return;
+            }
+            use hero_progress::counter_change;
+            let cleared = victim.cleared_streaks;
+            out.push(counter_change(id, ActorResource::DeathStreak, 1.));
+            for (reset, resource) in [
+                (cleared.kills, ActorResource::KillStreak),
+                (cleared.assists, ActorResource::AssistStreak),
+                (cleared.creeps, ActorResource::CreepScoreStreak),
+            ] {
+                if reset {
+                    out.push(counter_change(id, resource, 0.));
+                }
+            }
+            out.push(hero_counter(killer, KILL_COUNT_ATTRIBUTE));
+            out.push(counter_change(killer, ActorResource::KillStreak, 1.));
+            if cleared.deaths {
+                out.push(counter_change(killer, ActorResource::DeathStreak, 0.));
+            }
+            return;
+        }
         out.push(hero_counter(id, DEATH_COUNT_ATTRIBUTE));
         if (1..=10).contains(&killer) && killer != id {
             out.push(hero_counter(killer, KILL_COUNT_ATTRIBUTE));

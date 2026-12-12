@@ -119,7 +119,8 @@ impl Room<'static> {
                 .unwrap_or(events.len());
             events.splice(end..end, self.finish_projectiles());
         }
-        super::score::tally_combat_counters(&mut self.state.scores, &events);
+        let native_seats = self.native_counter_seats();
+        super::score::tally_combat_counters(&mut self.state.scores, &events, native_seats);
         events.extend(human_attackers.into_iter().filter_map(|actor| {
             let idx = self.entities.gameplay_index(actor)?;
             self.entities.attack_target(idx).is_none().then_some(

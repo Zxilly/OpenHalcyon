@@ -92,12 +92,28 @@ pub struct CombatCounters {
     pub creep_score_streak: u32,
 }
 
+/// Nonzero native streaks. An uncredited tower kill in c65272bb changes the
+/// death total alone, so these cannot be inferred from the bounty counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Streaks {
+    pub kills: bool,
+    pub deaths: bool,
+    pub assists: bool,
+    pub creeps: bool,
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlayerScore {
-    // Replication counters do not participate in gameplay or settlement statistics.
+    // Kill and death streaks also feed the bounty calculation.
     #[serde(skip)]
     pub combat_counters: CombatCounters,
+    #[serde(skip)]
+    active_streaks: Streaks,
+    /// Stored on the victim so that a double kill clears the attacker's
+    /// death streak on the first kill only, even in a single tick.
+    #[serde(skip)]
+    pub cleared_streaks: Streaks,
     pub gold_income: GoldIncome,
     pub turret_deaths: u32,
     #[serde(skip_serializing_if = "is_zero")]
@@ -142,11 +158,18 @@ impl PlayerScore {
     }
 }
 
-pub(super) fn tally_combat_counters(scores: &mut [PlayerScore], events: &[Event]) {
+pub(super) fn tally_combat_counters(
+    scores: &mut [PlayerScore],
+    events: &[Event],
+    native_seats: usize,
+) {
     fn counter(scores: &mut [PlayerScore], id: u32) -> Option<&mut CombatCounters> {
         scores
             .get_mut(id.checked_sub(1)? as usize)
             .map(|score| &mut score.combat_counters)
+    }
+    for player in &mut scores[..native_seats] {
+        player.cleared_streaks = Streaks::default();
     }
     for event in events {
         match *event {
@@ -162,12 +185,30 @@ pub(super) fn tally_combat_counters(scores: &mut [PlayerScore], events: &[Event]
                         attacker.kill_streak += 1;
                         attacker.death_streak = 0;
                     }
+                    if (1..=native_seats).contains(&(killer as usize))
+                        && (id as usize) <= native_seats
+                        && id != killer
+                    {
+                        let killer_streaks = &mut scores[killer as usize - 1].active_streaks;
+                        killer_streaks.kills = true;
+                        let clear_deaths = std::mem::take(&mut killer_streaks.deaths);
+                        let victim = &mut scores[id as usize - 1];
+                        victim.cleared_streaks = Streaks {
+                            deaths: clear_deaths,
+                            ..victim.active_streaks
+                        };
+                        victim.active_streaks = Streaks {
+                            deaths: true,
+                            ..Streaks::default()
+                        };
+                    }
                 }
             }
-            Event::Progression(ProgressionEvent::Assist { id }) => {
+            Event::Progression(ProgressionEvent::Assist { id, .. }) => {
                 if let Some(actor) = counter(scores, id) {
                     actor.assists += 1;
                     actor.assist_streak += 1;
+                    scores[id as usize - 1].active_streaks.assists = true;
                 }
             }
             Event::Progression(ProgressionEvent::CreepScore { id, ambient }) => {
@@ -177,6 +218,7 @@ pub(super) fn tally_combat_counters(scores: &mut [PlayerScore], events: &[Event]
                     } else {
                         actor.creep_score += 1;
                         actor.creep_score_streak += 1;
+                        scores[id as usize - 1].active_streaks.creeps = true;
                     }
                 }
             }
@@ -206,6 +248,20 @@ impl PassiveIncome {
 }
 
 impl Room<'_> {
+    pub(super) fn native_counter_seats(&self) -> usize {
+        if self.is_5v5_enabled() {
+            10
+        } else if matches!(self.layout, Layout::Aral { .. }) {
+            6
+        } else {
+            0
+        }
+    }
+
+    pub fn uses_incremental_counters(&self) -> bool {
+        self.native_counter_seats() != 0
+    }
+
     fn passive_income(&self) -> Option<PassiveIncome> {
         let (first_second, gold, xp) = match self.layout {
             Layout::SoloMid { .. } => (40, 3, 0.6),
@@ -371,6 +427,76 @@ mod tests {
     use crate::combat::SpellEffect;
     use crate::ecs::world::base;
     #[test]
+    fn counter_resets_follow_each_kill_in_a_tick_without_changing_bounties() {
+        let mut scores = [PlayerScore::default(); 10];
+        let death = |id, killer| crate::LifecycleEvent::Death { id, killer }.into();
+        let last_hit = |id| ProgressionEvent::CreepScore { id, ambient: false }.into();
+        // A tower alone gets no streak credit. The next hero death must
+        // still clear the victim's last hit, kill and assist streaks.
+        tally_combat_counters(
+            &mut scores,
+            &[
+                death(2, 5),
+                last_hit(5),
+                ProgressionEvent::Assist {
+                    id: 5,
+                    shared: true,
+                }
+                .into(),
+                death(5, 7),
+            ],
+            6,
+        );
+        assert_eq!(scores[4].combat_counters.death_streak, 1);
+        assert_eq!(scores[4].combat_counters.kill_streak, 0);
+        assert_eq!(scores[4].cleared_streaks, Streaks::default());
+        // ff8a37e1, row 38008: actor 1504 clears resources 9, 12, 15
+        // and the credited killer 1501 clears resource 10 only once.
+        tally_combat_counters(&mut scores, &[death(5, 2), death(3, 2)], 6);
+        assert_eq!(
+            scores[4].cleared_streaks,
+            Streaks {
+                kills: true,
+                deaths: true,
+                assists: true,
+                creeps: true,
+            }
+        );
+        assert_eq!(scores[2].cleared_streaks, Streaks::default());
+        assert_eq!(scores[1].combat_counters.kill_streak, 2);
+        assert_eq!(scores[4].combat_counters.death_streak, 2);
+        tally_combat_counters(&mut scores, &[], 6);
+        assert_eq!(scores[4].cleared_streaks, Streaks::default());
+    }
+
+    #[test]
+    fn aral_shared_assists_are_scoped_to_each_victim() {
+        let mut world = World::new(15, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 1, 0, 1, 1]).unwrap();
+        world.use_aral_lane().unwrap();
+        for i in 0..6 {
+            world
+                .entities
+                .set_position(i, crate::Position { x: 0., y: 0. });
+        }
+        let mut events = Vec::new();
+        world.hurt(6, 1, 0, 100_000., DamageSchool::True, &mut events);
+        world
+            .entities
+            .set_position(4, crate::Position { x: 30., y: 0. });
+        world.hurt(6, 1, 1, 100_000., DamageSchool::True, &mut events);
+        let assists = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Progression(ProgressionEvent::Assist { id, shared }) => Some((*id, *shared)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(assists, [(3, true), (5, true), (3, false)]);
+    }
+
+    #[test]
     fn native_resource_counters_keep_totals_and_reset_only_the_observed_streaks() {
         use crate::LifecycleEvent;
 
@@ -380,7 +506,11 @@ mod tests {
             &mut scores,
             &[
                 death(2, 1),
-                ProgressionEvent::Assist { id: 1 }.into(),
+                ProgressionEvent::Assist {
+                    id: 1,
+                    shared: false,
+                }
+                .into(),
                 ProgressionEvent::CreepScore {
                     id: 1,
                     ambient: false,
@@ -392,6 +522,7 @@ mod tests {
                 }
                 .into(),
             ],
+            10,
         );
         assert_eq!(
             scores[0].combat_counters,
@@ -405,7 +536,7 @@ mod tests {
                 ..CombatCounters::default()
             }
         );
-        tally_combat_counters(&mut scores, &[death(1, 2), death(12, 1), death(1, 1)]);
+        tally_combat_counters(&mut scores, &[death(1, 2), death(12, 1), death(1, 1)], 10);
         assert_eq!(
             scores[0].combat_counters,
             CombatCounters {

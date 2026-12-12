@@ -305,14 +305,23 @@ pub(crate) fn append(
                 out.push(reward_change(id, amount, ActorResource::Experience, reward));
             }
         }
-        Event::Progression(ProgressionEvent::Assist { id }) => {
+        Event::Progression(ProgressionEvent::Assist { id, shared }) => {
             if previously_declared(id) {
-                append_counters(
-                    out,
-                    world,
-                    id,
-                    &[ActorResource::Assists, ActorResource::AssistStreak],
-                );
+                if world.uses_incremental_counters() {
+                    out.push(counter_change(id, ActorResource::Assists, 1.));
+                    out.push(counter_change(
+                        id,
+                        ActorResource::AssistStreak,
+                        if shared { 0.5 } else { 1. },
+                    ));
+                } else {
+                    append_counters(
+                        out,
+                        world,
+                        id,
+                        &[ActorResource::Assists, ActorResource::AssistStreak],
+                    );
+                }
             }
         }
         Event::Progression(ProgressionEvent::CreepScore { id, ambient }) => {
@@ -322,7 +331,11 @@ pub(crate) fn append(
                 } else {
                     &[ActorResource::CreepScore, ActorResource::CreepScoreStreak]
                 };
-                append_counters(out, world, id, resources);
+                if world.uses_incremental_counters() {
+                    out.extend(resources.iter().map(|&r| counter_change(id, r, 1.)));
+                } else {
+                    append_counters(out, world, id, resources);
+                }
             }
         }
         Event::Progression(ProgressionEvent::Level { id, level }) => {
@@ -350,6 +363,9 @@ pub(crate) fn append(
     true
 }
 
+#[cfg(test)]
+mod counter_tests;
+
 const COUNTER_RESOURCES: [ActorResource; 7] = [
     ActorResource::KillStreak,
     ActorResource::DeathStreak,
@@ -359,6 +375,19 @@ const COUNTER_RESOURCES: [ActorResource; 7] = [
     ActorResource::CreepScore,
     ActorResource::CreepScoreStreak,
 ];
+
+/// c65272bb and the three ARAL streams use deltas for positive counts.
+/// Zero is an absolute streak reset. Both forms carry the same two flags.
+pub(super) fn counter_change(id: u32, resource: ActorResource, value: f32) -> Message {
+    ResourceChange {
+        actor: u32::from(wire_id(id)),
+        value,
+        index: resource.raw(),
+        set_mode: u8::from(value == 0.),
+        flags: [1, 0],
+    }
+    .message()
+}
 
 fn counter_message(
     id: u32,
@@ -447,7 +476,10 @@ pub(super) fn append_counter_snapshot(out: &mut Vec<Message>, world: &World, id:
         );
         out.push(ambient_stacks(id, ambient.first_instance, ambient.stacks));
     }
-    if let Some(score) = world.player_score(id)
+    // The observed checkpoints use the declaration's assist and creep
+    // totals. Replaying the increments would count those kills twice.
+    if !world.uses_incremental_counters()
+        && let Some(score) = world.player_score(id)
         && score.combat_counters != halcyon_sim::CombatCounters::default()
     {
         out.extend(

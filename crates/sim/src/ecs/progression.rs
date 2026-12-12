@@ -1182,8 +1182,16 @@ impl Room<'_> {
             }
             if publish_native_counters && enemy && a_id != src {
                 match kind {
-                    Kind::Hero if hero_kill => {
-                        events.push(ProgressionEvent::Assist { id: a_id }.into());
+                    Kind::Hero
+                        if hero_kill && !matches!(self.state.layout, Layout::Aral { .. }) =>
+                    {
+                        events.push(
+                            ProgressionEvent::Assist {
+                                id: a_id,
+                                shared: false,
+                            }
+                            .into(),
+                        );
                     }
                     Kind::Minion => {
                         events.push(
@@ -1199,6 +1207,20 @@ impl Room<'_> {
             }
             allies[count] = j;
             count += 1;
+        }
+        if matches!(self.state.layout, Layout::Aral { .. })
+            && enemy
+            && kind == Kind::Hero
+            && hero_kill
+        {
+            // Resolve this death's helpers before distributing resource 12.
+            // The killer can be dead or out of range when a projectile lands.
+            let helpers = allies[..count]
+                .iter()
+                .map(|&j| self.entities[j].id)
+                .filter(|&id| id != src);
+            let shared = helpers.clone().count() == 2;
+            events.extend(helpers.map(|id| ProgressionEvent::Assist { id, shared }.into()));
         }
         if kind == Kind::Minion
             && self.uses_standard_blitz_basic_attack_phases()

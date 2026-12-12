@@ -605,6 +605,9 @@ pub enum ProgressionEvent {
     },
     Assist {
         id: u32,
+        /// ARAL splits the streak increment between two assisting heroes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        shared: bool,
     },
     CreepScore {
         id: u32,
