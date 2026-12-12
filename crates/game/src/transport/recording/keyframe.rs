@@ -599,22 +599,41 @@ impl Effects {
                         .map(|(previous, next)| previous.max(next));
                     continue;
                 }
-                if matches!(
-                    BuffDefinition::from_raw(app.prefix.definition),
-                    Some(
-                        BuffDefinition::SpeedDecayingUsingBuffVar
-                            | BuffDefinition::RevealToBestowersTeam
-                            | BuffDefinition::IdrisABarrierLockout
-                            | BuffDefinition::SkyeLockedOnSkye
-                            | BuffDefinition::SkyeLockedOnTarget
-                            | BuffDefinition::SkyeCircleStrafing
-                            | BuffDefinition::SkyeJumpJetsPending
-                    )
-                ) && let Some(active) = self.buffs.values_mut().find(|b| {
-                    b.prefix.target == app.prefix.target
-                        && b.prefix.source == app.prefix.source
-                        && b.prefix.definition == app.prefix.definition
-                }) {
+                // c65272bb: compact 61/66 attack pulses allocate fresh IDs,
+                // but each overlapping series has one checkpoint instance.
+                // Other reveal durations and permanent vision stay independent.
+                let attack_reveal = app.extras.is_none()
+                    && app.prefix.source == app.prefix.target
+                    && app.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
+                    && matches!(
+                        BuffDefinition::from_raw(app.prefix.definition),
+                        Some(BuffDefinition::Revealed | BuffDefinition::GloballyVisible)
+                    );
+                let refresh = attack_reveal
+                    || matches!(
+                        BuffDefinition::from_raw(app.prefix.definition),
+                        Some(
+                            BuffDefinition::SpeedDecayingUsingBuffVar
+                                | BuffDefinition::RevealToBestowersTeam
+                                | BuffDefinition::IdrisABarrierLockout
+                                | BuffDefinition::SkyeLockedOnSkye
+                                | BuffDefinition::SkyeLockedOnTarget
+                                | BuffDefinition::SkyeCircleStrafing
+                                | BuffDefinition::SkyeJumpJetsPending
+                        )
+                    );
+                if refresh
+                    && let Some((_, active)) = self
+                        .buffs
+                        .range_mut((app.prefix.target, 0)..=(app.prefix.target, u32::MAX))
+                        .find(|(_, b)| {
+                            b.prefix.source == app.prefix.source
+                                && b.prefix.definition == app.prefix.definition
+                                && (!attack_reveal
+                                    || (b.extras.is_none()
+                                        && b.prefix.duration_bits == app.prefix.duration_bits))
+                        })
+                {
                     active.end = end;
                     active.extras = app.extras;
                     continue;
@@ -1545,6 +1564,123 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert!(
             matches!(out[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance == 9511)
+        );
+    }
+
+    #[test]
+    fn attack_reveal_checkpoints_keep_the_first_instance_and_latest_duration() {
+        use BuffDefinition::{GloballyVisible, Revealed};
+        // Solo c65272bb actor 1515, 35.020..39.644s rounded to 20 Hz.
+        // At 40.032s both 043F rows have duration 0x3f3f and stacks=1.
+        let pulse = |definition: BuffDefinition, instance| {
+            BuffApplication {
+                prefix: BuffPrefix {
+                    target: 1515,
+                    source: 1515,
+                    duration_bits: 0x4066,
+                    instance,
+                    definition: definition.as_raw(),
+                },
+                extras: None,
+                suffix: &[0; 6],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let mut effects = Effects::default();
+        effects.observe(700, &[pulse(Revealed, 8741)]);
+        for (tick, id) in [
+            (715, 8767),
+            (731, 8805),
+            (752, 8844),
+            (772, 8884),
+            (793, 8935),
+        ] {
+            effects.observe(tick, &[pulse(Revealed, id), pulse(GloballyVisible, id + 1)]);
+        }
+        let visible = BTreeSet::from([1515]);
+        let mut out = vec![];
+        effects.append_snapshot(801, &visible, &mut out, true);
+        assert_eq!(out.len(), 2);
+        for (record, (definition, instance)) in
+            out.iter().zip([(Revealed, 8741), (GloballyVisible, 8768)])
+        {
+            let Fields::BuffApplication(app) = record.fields().unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                (app.prefix.definition, app.prefix.instance),
+                (definition.as_raw(), instance)
+            );
+            assert_eq!(
+                app.extras,
+                Some(BuffExtras {
+                    stacks: 1,
+                    words: [0; 4]
+                })
+            );
+            assert!((app.prefix.duration() - 1.8115234).abs() < 1. / TICK_HZ as f32);
+        }
+        let next = 793 + halcyon_sim::ATTACK_REVEAL_TICKS;
+        effects.observe(next, &[pulse(Revealed, 8999)]);
+        out.clear();
+        effects.append_snapshot(next, &visible, &mut out, true);
+        assert_eq!(out.len(), 1);
+        assert!(
+            matches!(out[0].fields(), Ok(Fields::BuffApplication(app)) if app.prefix.instance == 8999)
+        );
+    }
+
+    #[test]
+    fn attack_reveals_do_not_replace_other_visibility_effects() {
+        use BuffDefinition::{GloballyVisible, Revealed};
+        let apply = |source, instance, definition, duration| {
+            let mut prefix = BuffPrefix::timed_self(1500, instance, definition, duration);
+            prefix.source = source;
+            BuffApplication {
+                prefix,
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let mut effects = Effects::default();
+        effects.observe(
+            0,
+            &[
+                apply(1500, 1, GloballyVisible, -1.),
+                apply(1500, 2, Revealed, 4.),
+                apply(1501, 3, Revealed, 2.2),
+                apply(1500, 4, Revealed, 2.2),
+                apply(1500, 5, GloballyVisible, 2.2),
+            ],
+        );
+        effects.observe(
+            1,
+            &[
+                apply(1500, 6, Revealed, 2.2),
+                apply(1500, 7, GloballyVisible, 2.2),
+            ],
+        );
+        let mut out = vec![];
+        let visible = BTreeSet::from([1500, 1501]);
+        effects.append(2, &visible, &mut out);
+        let ids = out
+            .iter()
+            .map(|message| {
+                let Fields::BuffApplication(app) = message.fields().unwrap() else {
+                    panic!()
+                };
+                app.prefix.instance
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [1, 2, 3, 4, 5]);
+        out.clear();
+        effects.append(5 * TICK_HZ, &visible, &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(
+            matches!(out[0].fields(), Ok(Fields::BuffApplication(app)) if app.prefix.instance == 1)
         );
     }
 
