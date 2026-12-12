@@ -860,6 +860,8 @@ pub enum HeroAbilityEvent {
         projectile: ProjectileId,
         critical: bool,
         twirling: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        split: Option<CastProjectile>,
     },
     /// Charge Shot modifies the already committed basic projectile.
     YlvaChargeShot {

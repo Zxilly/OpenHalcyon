@@ -2291,30 +2291,72 @@ pub(super) static REZA: HeroKitSpec = HeroKitSpec::new(
 // 40. Ringo (tid=243)
 // ============================================================================
 
+fn ringo_split_target(
+    ctx: &HeroKitContext<'_, '_>,
+    target_idx: usize,
+    base_damage: f32,
+) -> Option<(usize, f32)> {
+    if ctx.talent_special() != TalentSpecial::RingoSplitShotB {
+        return None;
+    }
+    let range = ctx.talent_mod("SEARCH_RANGE").unwrap_or(4.0);
+    let multiplier = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.875);
+    let target = ctx.room.entities.position(target_idx);
+    let aral = matches!(ctx.room.layout, crate::ecs::rules::Layout::Aral { .. });
+    let team = ctx.caster_team();
+    let secondary = ctx
+        .enemies_in_radius(target, range, false)
+        .into_iter()
+        .find(|&j| {
+            j != target_idx
+                && (!aral || (!ctx.room.is_untargetable(j) && ctx.room.visible_index(team, j)))
+        })?;
+    Some((secondary, base_damage * multiplier))
+}
+
+/// ARAL b98d3255, 5582/5583. Lock the secondary at launch and let the
+/// two shots arrive independently. The secondary never triggers another basic.
+pub(crate) fn ringo_split_shot(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target_idx: usize,
+    base_damage: f32,
+) -> Option<crate::CastProjectile> {
+    let (index, damage) = ringo_split_target(ctx, target_idx, base_damage)?;
+    let team = ctx.caster_team();
+    if damage <= 0. || !damage.is_finite() {
+        return None;
+    }
+    let target = ctx.room.entities[index].id;
+    let distance = ctx.caster_pos().dist(ctx.room.entities.position(index));
+    let due = ctx.tick + crate::ecs::world::basic_attack_travel_ticks(distance).max(1);
+    let id = ctx.room.next_hero_projectile();
+    let effect =
+        crate::combat::SpellEffect::ringo_split(due, ctx.caster_id(), team, target, damage);
+    ctx.room.entities.spawn_spell(effect.launched(id, target));
+    Some(crate::CastProjectile {
+        id,
+        target: CastTarget::Entity(target),
+    })
+}
+
 fn ringo_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
     base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
-    if ctx.talent_special() == TalentSpecial::RingoSplitShotB {
+    // ARAL already committed the independent shot at release.
+    if !matches!(ctx.room.layout, crate::ecs::rules::Layout::Aral { .. })
+        && ctx.talent_special() == TalentSpecial::RingoSplitShotB
+    {
         let b_active = ctx.room.entities.status(ctx.caster).haste_until > ctx.tick
             || ctx.kit().is_some_and(|k| {
                 k.buffs
                     .iter()
                     .any(|b| b.stat == BuffStatKind::AttackSpeed && ctx.tick < b.until)
             });
-        if b_active {
-            let search_r = ctx.talent_mod("SEARCH_RANGE").unwrap_or(4.0);
-            let mult = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.875);
-            let tpos = ctx.room.entities.position(target_idx);
-            if let Some(sec) = ctx
-                .enemies_in_radius(tpos, search_r, false)
-                .into_iter()
-                .find(|&j| j != target_idx)
-            {
-                ctx.deal_damage(sec, base_damage * mult, DamageSchool::Weapon, 0.0, false);
-            }
+        if b_active && let Some((sec, damage)) = ringo_split_target(ctx, target_idx, base_damage) {
+            ctx.deal_damage(sec, damage, DamageSchool::Weapon, 0.0, false);
         }
     }
     (0.0, DamageSchool::Weapon)

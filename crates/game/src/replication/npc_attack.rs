@@ -26,6 +26,7 @@ pub(super) fn ringo_attack(
             projectile: shot,
             critical,
             twirling,
+            ..
         }) if (shooter, shot) == (source, projectile) => Some((critical, twirling)),
         _ => None,
     })?;

@@ -4,8 +4,9 @@ mod assassins_snipers;
 pub(crate) use assassins_snipers::{
     anka_dagger_impact, baron_rocket_splash, baron_rocket_splash_at, caine_execution_impact,
     caine_fire_basic, idris_unlocked_paths_for_room, inara_treant_leap, kinetic_plasma_impact,
-    miho_apply_keen_eye, ringo_hellfire_impact, ringo_spiked_brew_bounce, silvernail_bolt_impact,
-    vox_resonance_bounce, vox_resonance_impact, vox_sonic_zoom_volley, ylva_release_charge,
+    miho_apply_keen_eye, ringo_hellfire_impact, ringo_spiked_brew_bounce, ringo_split_shot,
+    silvernail_bolt_impact, vox_resonance_bounce, vox_resonance_impact, vox_sonic_zoom_volley,
+    ylva_release_charge,
 };
 mod captains_supports;
 pub(crate) use captains_supports::{

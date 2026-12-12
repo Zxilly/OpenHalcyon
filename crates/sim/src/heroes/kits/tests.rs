@@ -69,6 +69,41 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
 }
 
 #[test]
+fn aral_ringo_split_skips_a_hidden_or_untargetable_first_candidate() {
+    let data = GameData::builtin();
+    for hidden in [true, false] {
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.use_aral_lane().unwrap();
+        world.enable_builtin_hero_kits();
+        world
+            .set_named_talent(
+                1,
+                Some(("Talent_Ringo_BulletSplit", NonZeroU8::new(10).unwrap())),
+                data,
+            )
+            .unwrap();
+        for (index, x) in [(0, 0.), (1, 2.), (3, 4.), (5, 5.)] {
+            world.entities.set_position(index, Position { x, y: 2. });
+        }
+        let mut events = Vec::new();
+        let mut candidate = HeroKitContext::new(&mut world, &mut events, 3);
+        if hidden {
+            candidate.set_stealth(3, crate::StealthKind::TakaSmokeBomb, 4., 1., 0.);
+            assert!(!world.visible_index(0, 3));
+        } else {
+            candidate.set_untargetable(3, 4.);
+            assert!(world.is_untargetable(3));
+        }
+        let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        let split = super::ringo_split_shot(&mut ctx, 1, 100.).unwrap();
+        assert_eq!(split.target, CastTarget::Entity(6));
+    }
+}
+
+#[test]
 fn ally_barriers_allow_range_leeway_only_at_release() {
     for (hero, slot, range) in [
         ("Viola", AbilitySlot::A, 11.0),

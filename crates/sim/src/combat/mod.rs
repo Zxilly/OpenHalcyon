@@ -2120,6 +2120,7 @@ enum Area {
     LyraWindup(lyra::Windup),
     LyraImpact(u32, lyra::Missile),
     ItemTarget(u32, DamageSchool),
+    RingoSplit(u32),
     Target(u32, DamageSchool),
     NpcWindup {
         target: u32,
@@ -2410,6 +2411,12 @@ impl SpellEffect {
             baron_splash: None,
             trigger_kit_basic_hit: false,
         }
+    }
+
+    pub(crate) fn ringo_split(due: u64, src: u32, team: u8, target: u32, damage: f32) -> Self {
+        let mut effect = Self::impact(due, src, team, target, damage, DamageSchool::Weapon);
+        effect.area = Area::RingoSplit(target);
+        effect
     }
 
     pub fn basic_impact(
@@ -3231,6 +3238,21 @@ impl SpellEffect {
             }
             return false;
         }
+        if let Area::RingoSplit(id) = self.area {
+            if let Some(source) = world.index(self.src)
+                && let Some(target) = world.index(id)
+                && world.entities[target].team != self.team
+            {
+                crate::heroes::engine::HeroKitContext::new(world, events, source).deal_damage(
+                    target,
+                    self.damage,
+                    DamageSchool::Weapon,
+                    0.0,
+                    false,
+                );
+            }
+            return false;
+        }
         if let Area::ItemTarget(id, school) = self.area {
             if let Some(i) = world.index(id) {
                 world.hurt_item(self.src, self.team, i, self.damage, school, events);
@@ -3306,6 +3328,7 @@ impl SpellEffect {
                 | Area::LyraWindup(_)
                 | Area::LyraImpact(..)
                 | Area::ItemTarget(..)
+                | Area::RingoSplit(..)
                 | Area::Target(..)
                 | Area::AchillesImpact { .. }
                 | Area::MeleeSwing { .. }

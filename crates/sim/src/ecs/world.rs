@@ -4800,6 +4800,16 @@ impl Room<'_> {
                             status.double_down = None;
                         }
                     }
+                    let ringo_split =
+                        if ranged && ringo_shot == Some(true) && self.hero_kit_enabled() {
+                            crate::heroes::kits::ringo_split_shot(
+                                &mut crate::heroes::engine::HeroKitContext::new(self, events, i),
+                                j,
+                                damage,
+                            )
+                        } else {
+                            None
+                        };
                     let projectile = ranged.then(|| self.next_hero_projectile());
                     events.push(
                         CombatEvent::Attack {
@@ -4872,6 +4882,7 @@ impl Room<'_> {
                                 projectile,
                                 critical: was_crit,
                                 twirling,
+                                split: ringo_split,
                             }
                             .into(),
                         );

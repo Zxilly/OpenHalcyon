@@ -186,6 +186,13 @@ pub enum RingoAttack {
 }
 
 impl RingoAttack {
+    /// b98d3255, 33 secondary shots immediately before the main 91/92.
+    pub const SPLIT: BasicProjectileProfile = BasicProjectileProfile {
+        muzzle_primary: crate::DEFAULT_MUZZLE_LOCATOR_HASH,
+        muzzle_alt: crate::DEFAULT_MUZZLE_LOCATOR_HASH,
+        operand: 89,
+    };
+
     #[must_use]
     pub const fn projectile(self, twirling: bool) -> BasicProjectileProfile {
         let (muzzle, operand) = match (self, twirling) {
@@ -523,6 +530,7 @@ pub fn is_valid_hero_basic_projectile(profile_word: u32, operand: u16) -> bool {
         || matches_proj(CELESTE_QUEEN_T3_PROJECTILE)
         || matches_proj(RingoAttack::Critical.projectile(false))
         || matches_proj(RingoAttack::TWIRLING)
+        || matches_proj(RingoAttack::SPLIT)
         || matches_proj(RingoAttack::Critical.projectile(true))
         || matches_proj(YlvaAttack::Alternate.projectile())
         || matches_proj(YlvaAttack::Charging.projectile())

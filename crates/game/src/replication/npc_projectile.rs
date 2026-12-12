@@ -20,8 +20,13 @@ use crate::{Message, Room};
 const TOWER_PROFILE: u32 = 403_962_522;
 const MINION_PROFILE: u32 = 6_148_364;
 const DRAGON_MOUTH_PROFILE: u32 = 0x4620_047c;
+const FIRST_HERO_SHOT: u32 = 30_000;
+const LAST_HERO_SHOT: u32 = 60_000;
 
+#[derive(Clone)]
 pub(crate) struct Shot {
+    /// A secondary cannot be presented without its visible primary.
+    ringo_primary: Option<u32>,
     lyra_heavy: Option<halcyon_sim::LyraHeavyRelease>,
     perk_timer: Option<BuffPrefix>,
     unlearned_jump_jets: bool,
@@ -135,6 +140,71 @@ fn profile(source: &Entity, target: &Entity) -> Option<(u32, f32, u16)> {
 }
 
 impl Shot {
+    fn allocate_id(next: &mut u32) -> u32 {
+        let id = *next;
+        *next = if id >= LAST_HERO_SHOT {
+            FIRST_HERO_SHOT
+        } else {
+            id + 1
+        };
+        id
+    }
+
+    fn ringo_split(&mut self, world: &World, events: &[Event], next: &mut u32) -> Option<Self> {
+        use halcyon_data::RingoAttack;
+        use halcyon_sim::{CastProjectile, CastTarget, HeroAbilityEvent};
+        if self.operand != RingoAttack::Default.projectile(true).operand
+            && self.operand != RingoAttack::Critical.projectile(true).operand
+        {
+            return None;
+        }
+        let (projectile, target) = events.iter().find_map(|event| match *event {
+            Event::HeroAbility(HeroAbilityEvent::RingoBasicShot {
+                source,
+                projectile,
+                twirling: true,
+                split:
+                    Some(CastProjectile {
+                        id,
+                        target: CastTarget::Entity(target),
+                    }),
+                ..
+            }) if source == self.source
+                && Some(projectile) == self.projectile
+                && id != projectile =>
+            {
+                Some((id, target))
+            }
+            _ => None,
+        })?;
+        let (_, owner) = entity_by_id(world, self.source)?;
+        let (_, secondary) = entity_by_id(world, target)?;
+        if owner.type_id != EntityTemplate::Ringo.as_raw()
+            || owner.team == secondary.team
+            || target == self.target
+            || secondary.hp() <= 0.
+        {
+            return None;
+        }
+        // Keep the pair consecutive even when the allocator wraps. All
+        // recipients see the same IDs, even those missing the second target.
+        let wire_id = if self.wire_id == LAST_HERO_SHOT {
+            Self::allocate_id(next)
+        } else {
+            self.wire_id
+        };
+        self.wire_id = Self::allocate_id(next);
+        Some(Self {
+            wire_id,
+            target,
+            projectile: Some(projectile),
+            profile: RingoAttack::SPLIT.muzzle_primary,
+            operand: RingoAttack::SPLIT.operand,
+            ringo_primary: Some(self.target),
+            ..self.clone()
+        })
+    }
+
     fn from_event(world: &World, event: &Event) -> Option<Self> {
         let Event::Combat(CombatEvent::NpcProjectile {
             id,
@@ -148,6 +218,7 @@ impl Shot {
         let (_, a) = entity_by_id(world, source)?;
         if let Some(scalar) = committed_lane_weapon {
             return Some(Self {
+                ringo_primary: None,
                 lyra_heavy: None,
                 perk_timer: None,
                 unlearned_jump_jets: false,
@@ -185,6 +256,7 @@ impl Shot {
             }
         }
         Some(Self {
+            ringo_primary: None,
             lyra_heavy: None,
             perk_timer: None,
             unlearned_jump_jets: false,
@@ -294,13 +366,9 @@ impl Shot {
         } else {
             hero_basic_attack_profile(template)?.projectile?
         };
-        let wire_id = *next_wire_id;
-        *next_wire_id = if *next_wire_id >= 60_000 {
-            30_000
-        } else {
-            *next_wire_id + 1
-        };
+        let wire_id = Self::allocate_id(next_wire_id);
         Some(Self {
+            ringo_primary: None,
             lyra_heavy,
             perk_timer: None,
             unlearned_jump_jets: template == EntityTemplate::Baron
@@ -323,6 +391,11 @@ impl Shot {
         }
         let a = view.slot(self.source)?;
         let b = view.slot(self.target)?;
+        if let Some(primary) = self.ringo_primary
+            && (!visible(primary) || view.slot(primary)? == b)
+        {
+            return None;
+        }
         ProjectileAction::FireTracked(ProjectileFire {
             projectile: self.wire_id,
             profile_word: self.profile,
@@ -461,6 +534,11 @@ pub(crate) fn collect_into_frames(
                     .is_some_and(|p| p.skin == halcyon_types::skin_hash("Celeste_Skin_Queen_T3"))
             {
                 shot.profile = halcyon_data::CELESTE_QUEEN_T3_PROJECTILE.muzzle_primary;
+            }
+            if let Some(split) =
+                shot.ringo_split(&room.world, events, &mut room.next_hero_projectile_wire_id)
+            {
+                shots.push(split);
             }
             shots.push(shot);
         }
@@ -1219,6 +1297,7 @@ mod tests {
             let got = profile(&neutral, target).expect("ranged neutral projectile profile");
             assert_eq!(got, (expected_profile, 0.0, expected_opd), "{template:?}");
             let shot = Shot {
+                ringo_primary: None,
                 lyra_heavy: None,
                 perk_timer: None,
                 unlearned_jump_jets: false,
