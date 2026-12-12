@@ -6350,6 +6350,8 @@ async fn mage_wire_skaarf_updates_goop_child_from_491_to_492() {
     assert!(ignited && burn);
 }
 
+mod rise_reveals;
+
 #[tokio::test]
 async fn mage_wire_varya_projects_live_beam_hops_and_only_unexpired_visible_instances() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(
@@ -6397,12 +6399,14 @@ async fn mage_wire_varya_projects_live_beam_hops_and_only_unexpired_visible_inst
             .iter()
             .all(|(_, batch)| defs(batch) == [961])
     );
-    assert!(
-        first
-            .impact_and_cleanup
-            .iter()
-            .all(|(_, batch)| defs(batch) == [962])
-    );
+    for (delivery, batch) in &first.impact_and_cleanup {
+        let expected = if matches!(delivery, TargetedDelivery::Observers { .. }) {
+            63
+        } else {
+            962
+        };
+        assert_eq!(defs(batch), [expected]);
+    }
     let mark = |target, instance, kind| {
         Event::Combat(CombatEvent::BuffApplied {
             buff: ActiveSimBuff {
@@ -6457,10 +6461,12 @@ async fn mage_wire_varya_projects_live_beam_hops_and_only_unexpired_visible_inst
         state.reconnect_frames(&room.world, &room.scene_views[seat], 0)
     };
     let snapshot = reconnect(&room, &state, 0);
-    assert_eq!(defs(&snapshot), [962, 962, 55, 963, 964]);
+    // Both enemy hits have one-second reveals. The synthetic allied
+    // secondary above exercises drawing only and never reveals a teammate.
+    assert_eq!(defs(&snapshot), [962, 962, 55, 963, 964, 63, 63]);
     assert_eq!(defs(&reconnect(&room, &state, 1)), [55]);
     assert!(
-        matches!(snapshot.last().unwrap().fields(), Ok(Fields::BuffApplication(b)) if b.extras==hop.extras && b.prefix.instance==hop.prefix.instance)
+        matches!(snapshot[4].fields(), Ok(Fields::BuffApplication(b)) if b.extras==hop.extras && b.prefix.instance==hop.prefix.instance)
     );
     room.world.tick += 8;
     let expired = collect(
@@ -6480,7 +6486,7 @@ async fn mage_wire_varya_projects_live_beam_hops_and_only_unexpired_visible_inst
         ],
     );
     assert!(expired.impact_and_cleanup.is_empty());
-    assert_eq!(defs(&reconnect(&room, &state, 0)), [55]);
+    assert_eq!(defs(&reconnect(&room, &state, 0)), [55, 63, 63]);
     let refresh = collect(
         &room,
         &mut state,

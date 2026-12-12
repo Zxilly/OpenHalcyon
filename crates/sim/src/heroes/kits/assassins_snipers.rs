@@ -1113,7 +1113,14 @@ fn inara_a_cast(
         } else {
             0.6
         };
-        ctx.deal_damage(j, dmg * m, DamageSchool::Weapon, 0.0, false);
+        ctx.deal_damage_with_effect(
+            j,
+            dmg * m,
+            DamageSchool::Weapon,
+            0.0,
+            false,
+            crate::ImpactEffect::InaraDanceOfLeaves,
+        );
         ctx.apply_slow(j, slow, 1.5);
     }
     Ok(true)

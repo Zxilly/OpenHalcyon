@@ -808,13 +808,21 @@ fn combat_event_with_source(
             const VARYA_CHAIN_SECONDARY_PRESENTATION: u16 = 0;
             let blitz_splash = effect == halcyon_sim::ImpactEffect::BaronRocketSplash
                 && world.uses_standard_blitz_basic_attack_phases();
+            // c65272bb: 23 mortar and 32 Dance of Leaves primary impacts use
+            // 74 with their respective crystal and weapon damage classes.
+            let rise_area_hit = world.is_5v5_enabled()
+                && matches!(
+                    effect,
+                    halcyon_sim::ImpactEffect::BaronMortar
+                        | halcyon_sim::ImpactEffect::InaraDanceOfLeaves
+                );
             let crystal_ability = presentation.is_some_and(|damage| {
                 damage.origin == halcyon_sim::DamageOrigin::Ability
                     && damage.school == DamageSchool::Crystal
             });
             let presentation_word = if blitz_splash {
                 BARON_ROCKET_SPLASH_PRESENTATION
-            } else if knockback {
+            } else if knockback || rise_area_hit {
                 KNOCKBACK_PRESENTATION
             } else if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
                 ACHILLES_SHOT_PRESENTATION

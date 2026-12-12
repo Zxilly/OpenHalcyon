@@ -32,6 +32,9 @@ pub(crate) type Batch = Vec<Message>;
 /// always precedes `0x041E` impacts and deaths, and cleanup/clock closes the tick.
 #[derive(Clone, Default)]
 pub(crate) struct SeatTickFrame {
+    /// Actors who died this tick and were actually in sight immediately
+    /// beforehand. A retained declaration or visibility hold does not qualify.
+    pub(crate) visible_deaths: Vec<u32>,
     /// Phase 1: Declarations (`0x03F3`/`0x03F2`), Enter-AoI 4-step prefix
     /// (`0x0409(0)`, `0x042E(pos)`, `0x042B`), fog-penetrating hero state
     /// (items, `0x041C(attr=18)` move speed, travel speed, counters, shields, active buffs).
@@ -714,6 +717,20 @@ impl Room {
             facing_targets,
         };
         let mut seat_frames = vec![SeatTickFrame::default(); self.seats.len()];
+        if self.world.is_5v5_enabled() && !frame.fallen.is_empty() {
+            // Team visibility below drops dead actors and clears their holds.
+            for (delivery, viewer) in seat_frames.iter_mut().zip(&self.world.entities) {
+                let team = usize::from(viewer.team);
+                if team < self.visible.len() {
+                    delivery
+                        .visible_deaths
+                        .extend(frame.fallen.iter().copied().filter(|id| {
+                            self.visible[team].contains(id)
+                                && !self.visibility_hold_until[team].contains_key(id)
+                        }));
+                }
+            }
+        }
         let team_visible = self.compute_team_visibility(profile);
         for (team, camps) in team_camps.iter().enumerate() {
             self.replicate_team_into_frames(team, &frame, &team_visible, camps, &mut seat_frames);

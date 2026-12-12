@@ -33,6 +33,7 @@ mod idris;
 pub(crate) mod inara;
 pub(crate) mod packets;
 pub(crate) mod profiles;
+mod reveal;
 mod skye;
 mod stealth;
 #[cfg(test)]
@@ -232,6 +233,7 @@ pub(crate) struct AbilityTickFrames {
     pub(crate) impact_and_cleanup: Vec<(TargetedDelivery, Vec<Message>)>,
     observer_launches: Vec<PendingProjectileFire>,
     observer_beams: Vec<varya::Pulse>,
+    rise_hits: Vec<reveal::Hit>,
 }
 
 impl AbilityTickFrames {
@@ -319,6 +321,7 @@ const fn is_vision_reveal_buff(def: BuffDefinition) -> bool {
         def,
         BuffDefinition::Revealed
             | BuffDefinition::RevealToBestowersTeam
+            | BuffDefinition::RevealToBestowersTeamTrueSight
             | BuffDefinition::RevealedThroughBrushAndWalls
             | BuffDefinition::GloballyVisible
             | BuffDefinition::GloballyVisibleTrueSight
@@ -716,6 +719,7 @@ pub(crate) struct AbilityWireState {
     zones: Vec<ActiveZone>,
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
     varya_pulses: Vec<varya::Pulse>,
+    rise_reveals: Vec<reveal::Active>,
     aa_overrides: BTreeMap<(u32, u32), EmpoweredAaOverride>,
     gwen_boomstick: BTreeMap<u32, u32>,
     malene_dark_form_buff: BTreeMap<u32, u32>,
@@ -754,6 +758,7 @@ impl Default for AbilityWireState {
             zones: Vec::new(),
             sim_buffs: BTreeMap::new(),
             varya_pulses: Vec::new(),
+            rise_reveals: Vec::new(),
             aa_overrides: BTreeMap::new(),
             gwen_boomstick: BTreeMap::new(),
             malene_dark_form_buff: BTreeMap::new(),
@@ -870,6 +875,9 @@ impl AbilityWireState {
             {
                 out.push(message);
             }
+        }
+        for reveal in &self.rise_reveals {
+            out.extend(reveal.snapshot(world, view, viewer_team));
         }
         // 3. Active authoritative buffs (`0x043E` + `0x0443` stacks).
         for (&(target_id, _), active) in &self.sim_buffs {
@@ -4899,6 +4907,9 @@ fn collect_tick_frames_with_scope(
     }
 
     skye::collect(world, state, views, events, scope, &mut frames);
+    if scope == ProjectileScope::FullMap && world.is_5v5_enabled() {
+        reveal::collect(world, state, events, deliveries, &mut frames);
+    }
     sync_combat_children(world, state, seats, views, &mut frames);
     collect_housekeeping(world, state, seats, &mut frames);
     frames

@@ -87,6 +87,17 @@ impl Pulse {
             }
     }
 
+    pub(super) fn hit(self) -> Option<(u32, u32, Def)> {
+        let marker = match self.effect {
+            Effect::Damage => Def::VaryaBeamDamage,
+            Effect::Primary => Def::VaryaChainBeamPrimary,
+            Effect::Secondary { .. } => Def::VaryaChainBeamSecondary,
+            Effect::Impact => Def::VaryaSpearImpact,
+            Effect::Watch | Effect::Beam | Effect::Speed { .. } => return None,
+        };
+        Some((self.source, self.target, marker))
+    }
+
     fn encode(self, remaining: Option<f32>) -> Message {
         let mut prefix = self.prefix;
         if let Some(seconds) = remaining {

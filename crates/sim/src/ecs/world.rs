@@ -181,6 +181,8 @@ pub enum ImpactEffect {
     BaronRocketSplash,
     VaryaChainPrimary,
     VaryaChainSecondary,
+    BaronMortar,
+    InaraDanceOfLeaves,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Stats {

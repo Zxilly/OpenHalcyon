@@ -1065,6 +1065,36 @@ mod tests {
     }
 
     #[test]
+    fn rise_camp_reveal_checkpoints_refresh_the_first_instance_for_declared_actors() {
+        // c65272bb, 48.629 s. Hits 9526 and 9559 extend the lifetime
+        // of 9490 in the 50.042 s extended declaration.
+        let first = Message::known(
+            Opcode::ApplyBuffCompact,
+            [
+                0, 0, 0x23, 0xf3, 0, 0, 5, 0xed, 0x40, 0x66, 0, 0, 0x25, 0x12, 0, 62, 0, 0, 0, 0,
+                0, 0,
+            ],
+        );
+        let mut refresh = first.clone();
+        refresh.body[10..14].copy_from_slice(&9559_u32.to_be_bytes());
+        let mut effects = Effects::default();
+        effects.observe(0, &[first]);
+        effects.observe(TICK_HZ, &[refresh]);
+        let mut out = vec![];
+        for actor in [1517, 9203] {
+            effects.append_snapshot(2 * TICK_HZ, &BTreeSet::from([actor]), &mut out, true);
+            assert!(out.is_empty());
+        }
+        let both = BTreeSet::from([1517, 9203]);
+        effects.append_snapshot(2 * TICK_HZ, &both, &mut out, true);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].body.len(), 34);
+        assert!(matches!(out[0].fields(), Ok(Fields::BuffApplication(b))
+            if b.prefix.instance == 9490 && (b.prefix.duration() - 1.2).abs() < 0.002
+                && b.extras == Some(BuffExtras { stacks: 1, words: [0; 4] })));
+    }
+
+    #[test]
     fn rise_overlapping_refreshes_keep_the_first_instance_until_expiry() {
         // Solo c65272bb, Skye 1519 at 43.537 and 44.78. A compact
         // application has a fresh ID each time, even within one lifetime.

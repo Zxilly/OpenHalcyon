@@ -510,6 +510,7 @@ impl Room {
         for (delivery, batch) in &ability_frames.impact_and_cleanup {
             self.route_ability_delivery_to_seats(*delivery, batch, false, seat_frames);
         }
+        ability_frames.place_rise_reveals(&self.world, &self.scene_views, seat_frames);
 
         // Coalesce all observer frames for this tick into one batch per observer.
         let has_observer_work = !extra_observer.is_empty()

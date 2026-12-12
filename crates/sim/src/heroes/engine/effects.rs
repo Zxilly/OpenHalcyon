@@ -659,7 +659,14 @@ impl KitEffect {
                         ctx.add_mark(j, marks::SKYE_MISSILE_HIT, 1, 1, 0.1);
                     }
                     let mult = ctx.talent_dmg_mult(slot);
-                    ctx.deal_damage(j, raw * mult, *school, 0.0, false);
+                    let effect = if ctx.caster_type() == EntityTemplate::Baron.as_raw()
+                        && slot == AbilitySlot::A
+                    {
+                        crate::ImpactEffect::BaronMortar
+                    } else {
+                        crate::ImpactEffect::Standard
+                    };
+                    ctx.deal_damage_with_effect(j, raw * mult, *school, 0.0, false, effect);
                     if *stun_ticks > 0 {
                         ctx.apply_stun_ticks(j, *stun_ticks);
                     }
