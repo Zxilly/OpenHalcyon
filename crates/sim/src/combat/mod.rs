@@ -2787,7 +2787,11 @@ impl SpellEffect {
                     let tick = world.state.tick;
                     let status = world.entities.status(source);
                     let kit_cc = world.entities.hero_kit(source).is_some_and(|k| {
-                        tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
+                        // Taunt forces Attack(taunter). Cancel the old victim's
+                        // swing once, then let that forced order land.
+                        tick < k.fear_until
+                            || tick < k.sleep_until
+                            || (tick < k.taunt_until && k.taunt_target != target)
                     });
                     let recalling = self
                         .src
@@ -3344,6 +3348,52 @@ mod tests {
             } else {
                 assert!(launches.is_empty());
                 assert_eq!(w.basic_attack_interval(0, 1.), 10, "{hero}");
+            }
+        }
+    }
+
+    #[test]
+    fn taunt_interrupts_a_different_target_but_allows_the_forced_melee_swing() {
+        use crate::heroes::engine::HeroKitContext;
+
+        // Solo Rise seed 20261124. Tony starts his second punch on Ardan,
+        // then the opposing Tony taunts him. Only the original target is lost.
+        for redirect in [false, true] {
+            let mut w = rise_attack_duel("Tony");
+            let taunter = if redirect { 3 } else { 1 };
+            let forced = w.entities[taunter].id;
+            w.entities.set_position(taunter, Position { x: 1.5, y: 0. });
+            w.entities.set_hp(taunter, 5000.);
+            assert!(w.step().iter().any(|event| matches!(
+                event,
+                Event::Combat(CombatEvent::AttackSwingStarted {
+                    source: 1,
+                    target: 2,
+                    ..
+                })
+            )));
+            HeroKitContext::new(&mut w, &mut vec![], taunter).apply_taunt(0, 3.);
+            let mut cancelled = Vec::new();
+            let mut hits = Vec::new();
+            for _ in 0..30 {
+                for event in w.step() {
+                    match event {
+                        Event::Combat(CombatEvent::AttackSwingCancelled { source: 1, target }) => {
+                            cancelled.push(target)
+                        }
+                        Event::Combat(CombatEvent::Damage {
+                            source: 1, target, ..
+                        }) => hits.push(target),
+                        _ => {}
+                    }
+                }
+            }
+            if redirect {
+                assert_eq!(cancelled, [2]);
+                assert_eq!(hits, [forced]);
+            } else {
+                assert!(cancelled.is_empty());
+                assert_eq!(hits, [forced, forced]);
             }
         }
     }
