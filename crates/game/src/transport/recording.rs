@@ -236,7 +236,7 @@ impl Recorder {
                     {
                         batch.retain(|message| !snapshot.covers_opening_record(message));
                     }
-                    Some((snapshot.tick, snapshot.render(&effects)))
+                    Some((snapshot.tick, snapshot.render_before(&effects, &batch)))
                 } else {
                     None
                 }

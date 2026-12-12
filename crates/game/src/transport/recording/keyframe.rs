@@ -1,4 +1,5 @@
 mod ability_timers;
+mod children;
 
 use self::ability_timers::RiseAbilityTimers;
 use crate::Room;
@@ -286,7 +287,12 @@ impl Snapshot {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn render(&self, effects: &Effects) -> Batch {
+        self.render_before(effects, &[])
+    }
+
+    pub(super) fn render_before(&self, effects: &Effects, deltas: &[Message]) -> Batch {
         let mut out = self.roster.clone();
         out.push(self.settings());
         out.push(self.scene.clone());
@@ -314,7 +320,9 @@ impl Snapshot {
                 );
             }
         }
-        effects.append_snapshot(self.tick, &self.visible, &mut out, self.solo_rise);
+        let mut visible = self.visible.clone();
+        effects.children.append(&mut visible, &mut out, deltas);
+        effects.append_snapshot(self.tick, &visible, &mut out, self.solo_rise);
         if self.solo_rise {
             scene::rise_snapshot::order(&mut out);
         }
@@ -490,6 +498,7 @@ impl SharedEffects {
 /// Maintains the remaining effects observed on the already sanitized player stream.
 #[derive(Default)]
 pub(super) struct Effects {
+    children: children::CombatChildren,
     buffs: BTreeMap<(u32, u32), ActiveBuff>,
     // The 5v5 recording keeps each hero's 048A presets in declaration order
     // after its 03F3, even when the remaining time has reached zero.
@@ -520,6 +529,10 @@ impl Effects {
         self.standalone_timers.retain(|_, until| *until > now);
 
         for message in batch {
+            if message.is(Opcode::EntitySpawn) || message.is(Opcode::TeleportTo) {
+                self.children.observe(message);
+                continue;
+            }
             if !matches!(
                 message.known_opcode(),
                 Some(
@@ -684,6 +697,7 @@ impl Effects {
                 };
             }
             if let Ok(Fields::ActorDeath { victim, .. }) = message.fields() {
+                self.children.remove(victim);
                 self.buffs.retain(|(target, _), buff| {
                     *target != victim || scene::rise_passives::persists_through_death(buff.prefix)
                 });
@@ -692,6 +706,7 @@ impl Effects {
                 && let Ok(body) =
                     halcyon_protocol::DestroyEntityBody::read_exact_or_padded(&message.body)
             {
+                self.children.remove(body.actor);
                 self.buffs.retain(|(target, _), _| *target != body.actor);
                 self.initializers.remove(&body.actor);
                 self.standalone_timers
@@ -755,7 +770,8 @@ impl Effects {
             let mut stacks = buff.stacks;
             // All 3,111 checkpoint effects are 34-byte extended declarations,
             // even when the live application was compact.
-            if solo_rise {
+            let extended = solo_rise || self.children.contains(prefix.target);
+            if extended {
                 extras.get_or_insert(BuffExtras {
                     stacks: 1,
                     words: [0; 4],
@@ -763,7 +779,7 @@ impl Effects {
             }
             // A zero level still declares the meter. All thirteen subsequent
             // Solo checkpoints carry its count inside 043F instead of a new 0443.
-            if (meter || solo_rise)
+            if (meter || extended)
                 && let Some(extra) = extras.as_mut()
                 && let Some(count) = stacks.and_then(|n| u16::try_from(n).ok())
             {
