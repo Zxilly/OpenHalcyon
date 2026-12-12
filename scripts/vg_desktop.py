@@ -107,6 +107,12 @@ def frame_png(data: bytes) -> bytes:
 EVENTS = (
     (
         re.compile(
+            r"\bgame spawn template=[0-9]{1,10} skin=0x[0-9A-F]{8} actor=[0-9]{1,10}\b"
+        ),
+        r"\g<0>",
+    ),
+    (
+        re.compile(
             r'\bCE (?:bootstrap revision=[0-9]{1,10}|RPC method="[A-Za-z0-9_]{1,80}" success=(?:true|false))\b'
         ),
         r"\g<0>",
@@ -231,7 +237,8 @@ def start_server():
                 RUST_LOG=(
                     "warn,openhalcyon::application=info,halcyon_ce_platform::rpc::dispatch=debug,"
                     "openhalcyon::ce_queue=debug,halcyon_game::room::state=debug,"
-                    "openhalcyon::game_stream=debug,openhalcyon::client_message=debug"
+                    "openhalcyon::game_stream=debug,openhalcyon::client_message=debug,"
+                    "openhalcyon::scene_spawn=debug"
                 ),
             ),
         )

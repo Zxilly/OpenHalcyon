@@ -111,6 +111,16 @@ impl Delivery {
 fn encode(cipher: &MatchCipher, messages: &[Message], buffer: &mut Vec<u8>) -> io::Result<()> {
     for message in messages {
         cipher.encode_into(message, buffer)?;
+        if message.is(crate::Opcode::EntitySpawn)
+            && tracing::enabled!(target: "openhalcyon::scene_spawn", tracing::Level::DEBUG)
+            && let Ok((body, _)) = halcyon_protocol::EntitySpawnBody::read_padded(&message.body)
+        {
+            tracing::debug!(
+                target: "openhalcyon::scene_spawn",
+                "game spawn template={} skin=0x{:08X} actor={}",
+                body.template, body.skin, body.actor
+            );
+        }
     }
     Ok(())
 }

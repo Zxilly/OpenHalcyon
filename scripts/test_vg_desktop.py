@@ -147,6 +147,22 @@ class DesktopDiagnosticsTests(unittest.TestCase):
             ],
         )
 
+    def test_scene_trace_only_retains_numeric_spawn_identity(self):
+        event = "game spawn template=333 skin=0x4DD5B7D0 actor=17342"
+        self.assertEqual(
+            list(
+                vg.observations(
+                    [
+                        "DEBUG openhalcyon::scene_spawn: " + event + " body=omitted",
+                        event.replace("333", "unstructured"),
+                        event.replace("17342", "17342suffix"),
+                        event.replace("4DD5B7D0", "4DD5B7D012"),
+                    ]
+                )
+            ),
+            [event],
+        )
+
     def test_client_frame_measurements_exclude_payloads_and_unstructured_lines(self):
         prefix = "DEBUG openhalcyon::client_message: first client message "
         fields = "channel=Control opcode=0x0412 body_bytes=16"
