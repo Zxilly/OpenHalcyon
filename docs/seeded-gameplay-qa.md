@@ -221,6 +221,13 @@ coverage. The separate strict checks cover timing and cross-message invariants.
   A second `0428` on the B release tick can update A without a new A cast.
   The host uses the simulation deadline. The available Solo recording
   contains no Skye A or B release to confirm the original update mode.
+- A Warhawk missile can damage the player just before `0410` appears in
+  the same frame. The check pairs the `040E` projectile ID, profile,
+  definition 201 and landing coordinates with that impact. It counts
+  recurring burns only after a matching player hit and two or more
+  equal smaller hits spaced half a second apart within the eight-second
+  zone. This verifies backing events in the recording. Rendering still
+  needs a client check.
 - A Vanguard application contributes movement distance only for its active
   time. A checkpoint carries the speed layers last sent to that seat so the
   next incremental update has the same starting point after a seek.

@@ -158,12 +158,13 @@ TONY_TEMPLATE = 397
 TONY_PERK_BARRIER = 858
 HERO_BARRIER = 347
 MINION_TEMPLATES = {286, 287, 288, 289, 290, 318, 335, 336, 337, 338, 364, 365, 366, 367, 368}
-# Exhaustive 32 `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
+# All 43 `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
 # that must never spawn with `skin_hash == 0` (Android `0xc567f0` EMPTY_SKIN crash).
 COMBAT_CHILD_AND_PET_TEMPLATES = {
-    247, 248, 262, 263, 264, 270, 272, 277, 278, 283, 284,
-    374, 377, 378, 379, 380, 381, 383, 386, 387, 394, 398,
-    405, 410, 431, 433, 437, 448, 918, 920, 921, 923,
+    247, 248, 262, 263, 264, 270, 271, 272, 277, 278, 283, 284,
+    374, 375, 377, 378, 379, 380, 381, 382, 383, 386, 387, 394, 398,
+    402, 405, 407, 410, 411, 414, 415, 416, 417, 431, 433, 437, 438,
+    448, 918, 920, 921, 923,
 }
 # Child-entity-only controller buffs (e.g. `712` Buff_Lyra_SpiritFlame dereferencing target->owner
 # at `0xd30668`) that must never be applied to hero actors.
@@ -593,6 +594,83 @@ class BarrageEvidence:
         )
 
 
+WARHAWK_TEMPLATE = 916
+WARHAWK_BARRAGE_PROJECTILE = 201
+WARHAWK_BARRAGE_PROFILE = 0x11A1FF52
+WARHAWK_FLIGHT_TICKS = (16, 18, 20, 22, 24)
+WARHAWK_BURN_STEP = REPLAY_TICK_HZ // 2
+WARHAWK_BURN_DURATION = 8 * REPLAY_TICK_HZ
+CHANNEL_VISUAL_TICKS = 9  # 450 ms on the simulation clock
+
+
+def simulation_tick(t):
+    """Only exact f32 tick labels may be compared as integer steps."""
+    if not math.isfinite(t) or t < 0:
+        return None
+    tick = round(t * REPLAY_TICK_HZ)
+    return tick if struct.unpack(">f", struct.pack(">f", tick / REPLAY_TICK_HZ))[0] == t else None
+
+
+def outside_channel_window(previous, now):
+    start, end = simulation_tick(previous), simulation_tick(now)
+    if start is not None and end is not None:
+        return end - start > CHANNEL_VISUAL_TICKS
+    return now - previous > 0.45
+
+
+class WarhawkEvidence:
+    """Connect a player's crystal damage to missile impacts and recurring burns."""
+
+    def __init__(self):
+        self.pending = {}
+        self.impacts = Counter()
+        self.hits = defaultdict(list)
+
+    def fire(self, actor, t, body):
+        pid, profile = struct.unpack_from(">II", body)
+        tick = simulation_tick(t)
+        if (profile == WARHAWK_BARRAGE_PROFILE and body[26] == body[27]
+                and tick is not None and struct.unpack_from(">H", body, 24)[0] == WARHAWK_BARRAGE_PROJECTILE):
+            self.pending[pid] = actor, tick, body[8:12], body[16:20]
+
+    def detonate(self, t, body):
+        shot = self.pending.pop(struct.unpack_from(">I", body)[0], None)
+        if not shot:
+            return
+        actor, fired, x, z = shot
+        tick = simulation_tick(t)
+        # Three missiles (five with the talent) arrive 0.8s after release,
+        # staggered at 0.1s. The vertical offset changes at impact.
+        if (tick is not None and tick - fired in WARHAWK_FLIGHT_TICKS
+                and body[16] == 1 and body[4:8] == x and body[12:16] == z):
+            self.impacts[actor, tick] += 1
+
+    def hit(self, actor, t, value, index):
+        tick = simulation_tick(t)
+        if tick is not None:
+            self.hits[actor, tick].append((value, index))
+
+    def confirmed(self):
+        # Impacts can precede 0410 within their tick. Match after reading
+        # the recording, requiring a unique same-target hit on each tick.
+        result = set()
+        for (actor, start), count in self.impacts.items():
+            initial = self.hits.get((actor, start), ())
+            if count != 1 or len(initial) != 1:
+                continue
+            damage, index = initial[0]
+            result.add(index)
+            burns = []
+            for elapsed in range(WARHAWK_BURN_STEP, WARHAWK_BURN_DURATION + 1, WARHAWK_BURN_STEP):
+                hits = self.hits.get((actor, start + elapsed), ())
+                if len(hits) != 1 or hits[0][0] >= damage or (burns and hits[0][0] != burns[0][0]):
+                    break
+                burns.append(hits[0])
+            if len(burns) >= 2:
+                result.update(index for _, index in burns)
+        return result
+
+
 RISE_SOLO_MODE = b"*GameMode_5v5_SoloBots*"
 
 
@@ -918,6 +996,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     proj_owner_fire_t: Dict[int, Tuple[int, float]] = {}
     det_prior_proj_ticks: set = set()
     barrage = BarrageEvidence()
+    warhawk = WarhawkEvidence()
     impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
     impact_000a_tgts_by_tick: Dict[Tuple[int, float, int], set] = defaultdict(set)
     impact_000a_all_hits: Dict[Tuple[int, int], List[Tuple[int, float, float]]] = defaultdict(list)
@@ -1096,7 +1175,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         st[0], st[1], st[2], st[5] = sx, sz, ts, mv_s
         return (sx, sz)
 
-    for ci, t, op, body in records:
+    for record_index, (ci, t, op, body) in enumerate(records):
         if checkpoint_barriers:
             if op == OP_ACTOR_DEATH and len(body) >= 4:
                 checkpoint_barriers.pop(struct.unpack_from(">I", body)[0], None)
@@ -1850,6 +1929,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 24)[0]
             shooter = dyn_slot_to_actor.get(body[26])
+            if hero_meta.get(shooter, {}).get("template") == WARHAWK_TEMPLATE:
+                warhawk.fire(shooter, t, body)
             mark_src_visual(shooter, t)
             proj_fire_t[pid] = t
             proj_opd_hist[opd] += 1
@@ -1885,6 +1966,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             det_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
             barrage.detonate(pid, t, body[4:17])
+            warhawk.detonate(t, body)
             det_per_pid[pid] += 1
             ft = proj_fire_t.get(pid)
             if ft is not None and abs(t - ft) < 0.001:
@@ -1928,17 +2010,22 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         turret_nonhero_hits[src].append(t)
                 if player_actor is not None and tgt == player_actor and src != player_actor:
                     player_dmg_total += 1
+                    if (word == CRYSTAL_IMPACT_WORD and ty == 1 and body[15] == 0
+                            and hero_meta.get(src, {}).get("template") == WARHAWK_TEMPLATE):
+                        warhawk.hit(src, t, -val, record_index)
                     if t - last_player_hit_t.get(src, -999.0) > 0.08:
                         src_hits_since_vis[src] += 1
                     last_player_hit_t[src] = t
-                    dt_vis = t - last_src_visual.get(src, -999.0)
+                    last_visual = last_src_visual.get(src, -999.0)
+                    dt_vis = t - last_visual
                     has_debuff = t <= src_debuff_on_player_until.get(src, -999.0)
                     no_vis_2s = dt_vis > 2.0 and not has_debuff
                     unbacked_channel = (
-                        src_hits_since_vis[src] >= 2 and dt_vis > 0.45 and not has_debuff
+                        src_hits_since_vis[src] >= 2 and outside_channel_window(last_visual, t) and not has_debuff
                     )
                     if no_vis_2s or unbacked_channel:
                         orphan_player_hits.append({
+                            "record": record_index,
                             "t": round(t, 3),
                             "src": src,
                             "hero": hero_meta[src]["name"] if src in hero_meta else str(src),
@@ -2218,6 +2305,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     impact_000a_ty0_pct = (
         impact_000a_ty0 / impact_000a_total * 100.0 if impact_000a_total else 0.0
     )
+    warhawk_backed = warhawk.confirmed()
+    orphan_player_hits = [hit for hit in orphan_player_hits if hit["record"] not in warhawk_backed]
     orphan_player_dmg_pct = (
         len(orphan_player_hits) / player_dmg_total * 100.0 if player_dmg_total else 0.0
     )
@@ -2950,6 +3039,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "player_actor": player_actor,
                 "player_dmg_total": player_dmg_total,
                 "orphan_player_dmg_count": len(orphan_player_hits),
+                "warhawk_confirmed_player_hits": len(warhawk_backed),
                 "orphan_player_dmg_pct": round(orphan_player_dmg_pct, 2),
                 "sample_orphan_player_hits": orphan_player_hits[:6],
                 "mana_hero_abc_casts": mana_hero_abc_casts,

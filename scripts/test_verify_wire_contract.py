@@ -54,6 +54,106 @@ def frame(t, op, body):
     return struct.pack(">fIH", t, len(body) + 2, op) + body
 
 
+class CombatChildTests(unittest.TestCase):
+    def test_skin_check_covers_the_full_child_catalog(self):
+        import re
+        from verify_wire_contract import COMBAT_CHILD_AND_PET_TEMPLATES
+
+        source = (
+            Path(__file__).resolve().parents[1] / "crates/data/src/ability_profiles.rs"
+        )
+        enum = (
+            source.read_text(encoding="utf-8")
+            .split("pub enum CombatChildTemplate {", 1)[1]
+            .split("}", 1)[0]
+        )
+        ids = {int(raw) for raw in re.findall(r"(?m)^\s*\w+\s*=\s*(\d+),", enum)}
+        self.assertEqual(COMBAT_CHILD_AND_PET_TEMPLATES, ids)
+        data = frame(0, 0x03F3, hero(413, 1500, 1, 14))
+        for i, template in enumerate(sorted(ids)):
+            data += frame(
+                1, 0x03F2, struct.pack(">III104xB5x", template, 0, 40000 + i, 200 + i)
+            )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "children.vgr"
+            path.write_bytes(data)
+            result = verify_replay(path)
+        check = result["checks"]["combat_child_and_pet_skin_nonzero"]
+        self.assertFalse(check["pass"])
+        self.assertTrue(check["value"].startswith(f"{len(ids)}/{len(ids)} "))
+
+
+class WarhawkTests(unittest.TestCase):
+    def audit(
+        self,
+        *,
+        contact=2210,
+        slot=22,
+        template=916,
+        effect=201,
+        x=7.0,
+        target=1500,
+        delay=0.5,
+        second=-7.45,
+    ):
+        # A delayed impact is written before the detonation in the same tick.
+        # Burns carry the target and source but no copy of the missile ID.
+        def damage(t, victim, amount):
+            return frame(
+                t, 0x041E, struct.pack(">IIfHB7x", victim, 1505, amount, 10, 1)
+            )
+
+        data = (
+            frame(29, 0x03F3, hero(439, 1500, 1, 17))
+            + frame(29, 0x03F3, hero(template, 1505, 2, 22))
+            + frame(
+                30,
+                0x040E,
+                struct.pack(
+                    ">II4fHBB", 2210, 0x11A1FF52, 7, 0, 3, 2.8, effect, slot, slot
+                ),
+            )
+            + damage(30.8, target, -395.3)
+            + frame(30.8, 0x0410, struct.pack(">I3fB", contact, x, 0.5, 3, 1))
+            + damage(30.8 + delay, 1500, -7.45)
+            + damage(31.8, 1500, second)
+        )
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "barrage.vgr"
+            path.write_bytes(data)
+            return verify_replay(path)["metrics"]["combat"]
+
+    def test_repeated_burn_matches_only_a_confirmed_player_impact(self):
+        result = self.audit()
+        self.assertEqual(result["warhawk_confirmed_player_hits"], 3)
+        self.assertEqual(result["orphan_player_dmg_count"], 0)
+        for changed in (
+            dict(contact=2211),
+            dict(slot=17),
+            dict(template=265),
+            dict(effect=110),
+            dict(x=8),
+            dict(target=1501),
+        ):
+            with self.subTest(changed=changed):
+                result = self.audit(**changed)
+                self.assertEqual(result["warhawk_confirmed_player_hits"], 0)
+                self.assertGreater(result["orphan_player_dmg_count"], 0)
+        for changed in (dict(delay=0.45), dict(second=-7.4)):
+            result = self.audit(**changed)
+            self.assertEqual(result["warhawk_confirmed_player_hits"], 1)
+            self.assertGreater(result["orphan_player_dmg_count"], 0)
+
+    def test_exact_nine_tick_projectile_flight_is_inside_visual_window(self):
+        from verify_wire_contract import outside_channel_window
+
+        fired = struct.unpack(">f", struct.pack(">f", 31.55))[0]
+        self.assertGreater(32.0 - fired, 0.45)
+        self.assertFalse(outside_channel_window(fired, 32.0))
+        self.assertTrue(outside_channel_window(fired, 32.05))
+        self.assertTrue(outside_channel_window(31.5499, 32.0))
+
+
 class RiseActorTests(unittest.TestCase):
     @staticmethod
     def spawn(template, skin, actor, slot, at=250.0):
