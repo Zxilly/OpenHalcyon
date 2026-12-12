@@ -802,6 +802,19 @@ class TurretBarrierTests(unittest.TestCase):
         }
         metrics = self.audit(rows, True)
         self.assertEqual(metrics["turret_shielded_bursts"][0]["shielded_damage"], 225.0)
+        # Relative 041D grants and removals use the same balance as a
+        # snapshot. Damage already carried by 041E must be consumed once.
+        def delta(value):
+            return 0x041D, struct.pack(">IfBBBB2x", 1506, value, 4, 0, 1, 0)
+
+        relative = rows | {721.75: delta(335.8333), 722.15: delta(-225.)}
+        self.audit(relative, True)
+        self.audit(relative | {722.15: delta(-224.)}, False)
+        earlier = {
+            710.: delta(100.),
+            711.: (0x041E, struct.pack(">IIfHB7x", 1506, 1500, -100., 5, 0)),
+        }
+        self.audit(earlier | rows | {721.75: delta(335.8333)}, True)
         stale = rows.copy()
         stale[721.5] = stale.pop(721.45)
         for case, altered in [

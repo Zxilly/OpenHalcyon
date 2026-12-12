@@ -1112,6 +1112,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     turret_projectiles: Dict[int, List[Tuple[float, int, int]]] = defaultdict(list)
     turret_unverified_shots = defaultdict(list)
     hero_barriers = defaultdict(list)
+    barrier_balance = {}
     tony_stats = {}
     pending_tony_grants = {}
     tony_barrier_pairs = defaultdict(list)
@@ -1258,6 +1259,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         return (sx, sz)
 
     for record_index, (ci, t, op, body) in enumerate(records):
+        if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
+            barrier_balance.pop(struct.unpack_from(">I", body)[0], None)
         if checkpoint_barriers:
             if op == OP_ACTOR_DEATH and len(body) >= 4:
                 checkpoint_barriers.pop(struct.unpack_from(">I", body)[0], None)
@@ -1323,6 +1326,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             x, _y, z = struct.unpack_from(">3f", body, 18)
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
+            barrier_balance.pop(a, None)
             checkpoint_barriers.pop(a, None)
             pending_tony_grants.pop(a, None)
             if entity_tpl.get(a) == TONY_TEMPLATE:
@@ -1834,8 +1838,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 ridx, sm = body[8], body[9]
                 if ridx == 2:
                     hero_res2_total += 1
-                elif ridx == 4 and sm == 1:
+                elif ridx == 4 and sm in (0, 1):
                     value = struct.unpack_from(">f", body, 4)[0]
+                    if sm == 0:
+                        value = max(0.0, barrier_balance.get(a, 0.0) + value)
+                    barrier_balance[a] = value
                     hero_barriers[a].append((t, value))
                     # Consume the checkpoint balance on the very next change.
                     # Pairs up to one second apart are already counted above.
@@ -1856,6 +1863,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                                         grant.granted, sampled, grant.amount - before, t, before - value
                                     ))
                 elif ridx == 4:
+                    barrier_balance.pop(a, None)
                     checkpoint_barriers.pop(a, None)
                     pending_tony_grants.pop(a, None)
                 elif ridx == 0 and sm == 0:
@@ -2097,6 +2105,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 if tgt == src and val < 10.0:
                     impact_self_small_heal += 1
             elif val < 0.0:
+                if tgt in barrier_balance:
+                    # 041E already consumes a barrier. Keep the balance for
+                    # later deltas, without manufacturing a second loss record.
+                    barrier_balance[tgt] = max(0.0, barrier_balance[tgt] + val)
                 if word == CRYSTAL_IMPACT_WORD:
                     impact_000a_total += 1
                     if ty == 0:
