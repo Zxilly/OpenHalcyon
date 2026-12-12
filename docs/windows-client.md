@@ -74,6 +74,7 @@ After preparation, stop any previous desktop and run
 python scripts/check_windows_blitz.py --finish
 python scripts/check_windows_blitz.py --mode 3v3
 python scripts/check_windows_blitz.py --mode 5v5
+python scripts/check_windows_blitz.py --mode 5v5 --finish
 python scripts/check_windows_blitz.py --mode practice
 ```
 
@@ -96,6 +97,37 @@ The first matching client message or post-match RPC ends the retries. A client
 exit fails the run. If the guest has written a minidump, the controller reports
 the exception code and, for a fault inside Vainglory.exe, the relative image
 offset. The disposable filesystem keeps paths and the dump out of the timeline.
+
+For `0x03F2` the timeline records the outgoing template, skin hash and actor
+number. The 5v5 check verifies the two base shops and both river shops if
+either river shop appears. It also checks the skin of each observed dragon.
+With `--finish`, the final server tick determines whether both river shops,
+Ghostwing and neutral Blackclaw must have appeared. A captured Blackclaw
+depends on the match. The five-row scoreboard places Finish 50 pixels lower
+than the three-row one in this guest layout.
+These lines describe messages encoded by the server. Use subsequent client
+input, a screenshot or a successful post-match return to confirm progress.
+
+| Rise actor | Template | Skin hash |
+| --- | --- | --- |
+| Base shop, actors 6530 and 6531 | 329 | `B53588B5` |
+| River shop, actors 6532 and 6533 | 330 | `C10B41DA` |
+| Ghostwing, neutral Blackclaw, captured Blackclaw | 331, 332, 333 | `4DD5B7D0` |
+
+Windows 102405 exited near four minutes when the river shop used the
+base shop skin. Changing only the skin to `Structure_DefaultSkin` let
+the match continue. The 19-byte lane-minion skin name also disagreed
+with the 25-byte name allocated for captured Blackclaw, including the
+terminator. All three dragon templates use `JungleMinion_DefaultSkin`.
+An isolated server fixture scheduled those three declarations at 3, 6
+and 9 seconds. The unmodified client then selected a build, upgraded B,
+moved, cast and sent the Vision message. Normal matches retain the
+9-minute and 15-minute neutral spawns and the capture-dependent descent.
+
+The static shop and minimap IDs also stay reserved when the host creates
+minions, wards or neutral camps. A reused ID can cause a movement packet
+to address a shop even if a second declaration is missing. The VGR check
+in `scripts/verify_wire_contract.py` checks both declarations and moves.
 
 The check uses coordinates specific to this client and guest layout.
 Inspect the screenshots alongside the timeline. This is an opt-in local
@@ -154,12 +186,20 @@ scene request and confirmation (`0x046E`, `0x0471`), build selection
 The match reached `post_match` and returned to the menu. This verifies
 the full Blitz flow for one guest.
 
-The same Windows build reached play on `solo_bots` (Fold),
-`5v5_bots_solo` (Rise) and `5v5_practice`. Practice showed a single
-loading portrait and one hero on the Rise map. Its wire roster keeps
-the standard 16 slots with the unused entries empty. The checks cover
-early play in these modes. They do not establish post-match behavior
-for every queue or validate every hero on a live client.
+The same build completed a Very Easy `5v5_bots_solo` (Rise) match as
+Celeste. The normal server declared both river shops at four minutes,
+Ghostwing at nine minutes and neutral Blackclaw at fifteen minutes.
+The scoreboard showed 29:31 and an 84–30 victory. The game stream
+finished at tick 35,427 with `FinalWriteDrained`. One click on Finish
+produced a successful `notifyExitPostMatch` and the menu reappeared.
+There was no captured Blackclaw in this match. Its client check used
+the separate early-spawn fixture above.
+
+The client also reached early play on `solo_bots` (Fold) and
+`5v5_practice`. Practice showed a single loading portrait and one hero
+on the Rise map. Its wire roster keeps the standard 16 slots with the
+unused entries empty. Post-match behavior in other queues and full
+hero coverage still require separate checks.
 
 For independent offline checks, use the following with your own extracted
 data and VGR chunk directory.
