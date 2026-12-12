@@ -90,6 +90,7 @@ impl Snapshot {
             if wire == u16::MAX {
                 continue;
             }
+            let mut published_waypoint = None;
             let declaration = if actor.kind == Kind::Hero {
                 let mut body = messages::hero_spawn_body(
                     Some(&room.world),
@@ -126,9 +127,18 @@ impl Snapshot {
                         body.visibility_aux = hero.aux;
                         body.death_state = hero.death;
                         if !in_sight {
-                            // Never substitute a hidden simulation position or HP.
+                            // Retain progress on a public route, without adding
+                            // a pursuit target or an unannounced navigation goal.
                             body.position = hero.position;
                             if actor.hp() > 0. {
+                                published_waypoint = hero.waypoint.filter(|point| {
+                                    [point.x, point.y] != [hero.position[0], hero.position[2]]
+                                        && room
+                                            .world
+                                            .entities
+                                            .movement_step(index, room.world.tick)
+                                            .is_some()
+                                });
                                 if sent.last_known_hp <= 0. {
                                     continue;
                                 }
@@ -199,7 +209,9 @@ impl Snapshot {
                     messages::append_hero_snapshot(&mut actors, &room.world, actor);
                     fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
                 }
-                if solo_rise
+                if let Some(point) = published_waypoint {
+                    actors.push(replication::slots::point_move::destination(slot, point));
+                } else if solo_rise
                     && in_sight
                     && let Some((waypoint, pursuit)) =
                         room.world.entities.movement_step(index, room.world.tick)
@@ -1012,6 +1024,111 @@ mod tests {
                 .any(|h| h.actor == actor)
         );
         assert!(!next.visible.contains(&actor));
+    }
+
+    #[tokio::test]
+    async fn rise_seek_keeps_a_shielded_hero_after_public_impact_without_sampling_idle_hp() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let index = room
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team != room.world.entities[0].team)
+            .unwrap();
+        assert!(!room.world.visible_index(0, index));
+        let id = room.world.entities[index].id;
+        let actor = u32::from(messages::wire_id(id));
+        // As in c65272bb Tony, the barrier absorbs the three 19.2 hits.
+        // Subtracting the full operands from this low HP would drop the hero.
+        room.world.entities.set_hp(index, 42.);
+        room.scene_views[0]
+            .mirror
+            .get_mut(id)
+            .unwrap()
+            .last_known_hp = 42.;
+        let hits = vec![Message::health_impact(actor, 1500, -19.2, 5, 0, 0); 3];
+        let crate::Room {
+            scene_views, world, ..
+        } = &mut *room;
+        scene_views[0].mirror.observe_flush(&hits, 100);
+        assert_eq!(scene_views[0].mirror.get(id).unwrap().last_known_hp, 0.);
+        scene_views[0].mirror.observe_rise_frame(world, &hits);
+        world.entities.set_hp(index, 1.);
+        let other = Message::health_impact(1500, actor, -15., 5, 0, 0);
+        scene_views[0].mirror.observe_rise_frame(world, &[other]);
+        let snapshot = Snapshot::capture(&room, 0, 200);
+        let heroes = checkpoint_heroes(&snapshot.actors);
+        let hidden = heroes.iter().find(|h| h.actor == actor).unwrap();
+        assert_eq!(
+            (hidden.hp, hidden.death_state),
+            (42., HeroDeathState::Alive)
+        );
+    }
+
+    #[tokio::test]
+    async fn rise_seek_advances_hidden_walks_only_on_the_last_sent_corner() {
+        use crate::transport::Delivery;
+        use halcyon_protocol::MoveToBody;
+        let (_rooms, _, shared, mut rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let mut sent = BTreeMap::new();
+        // All five hidden enemies are walking in c65272bb chunk 2. A seek
+        // restores their progress and repeats the previous live 03F8 corner.
+        for _ in 0..20 * TICK_HZ {
+            room.tick();
+            for message in
+                std::iter::from_fn(|| rx.try_recv().ok()).flat_map(Delivery::into_records)
+            {
+                if message.is(Opcode::MoveTo) {
+                    let row = MoveToBody::read_body(&message.body).unwrap();
+                    sent.insert(row.selector, (row.x, row.y));
+                }
+            }
+        }
+        let (index, actor, slot, destination) = room
+            .world
+            .entities
+            .iter_views()
+            .enumerate()
+            .filter(|(i, actor)| actor.kind == Kind::Hero && !room.world.visible_index(0, *i))
+            .find_map(|(i, actor)| {
+                let slot = room.scene_views[0].slot(actor.id)?;
+                let (point, _) = room.world.entities.movement_step(i, room.world.tick)?;
+                (sent.get(&slot) == Some(&(point.x, point.y)) && point != actor.position())
+                    .then_some((i, actor.id, slot, point))
+            })
+            .expect("at least one moving hidden bot with a published waypoint");
+        let walked = room
+            .world
+            .entities
+            .walked_position(index, room.world.tick)
+            .unwrap();
+        let actor = u32::from(messages::wire_id(actor));
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick);
+        let hero = checkpoint_heroes(&snapshot.actors)
+            .into_iter()
+            .find(|h| h.actor == actor)
+            .unwrap();
+        assert_eq!([hero.position[0], hero.position[2]], [walked.x, walked.y]);
+        assert_eq!(hero.visibility_mask[1], MASK_HIDDEN);
+        let route = replication::slots::point_move::destination(slot, destination);
+        assert_eq!(snapshot.actors.iter().filter(|m| **m == route).count(), 1);
+        // A direct, unpublished displacement cannot leak into a later snapshot.
+        room.world
+            .entities
+            .set_position(index, halcyon_sim::Position { x: 90., y: 1. });
+        let next = Snapshot::capture(&room, 0, room.world.tick);
+        assert_eq!(
+            checkpoint_heroes(&next.actors)
+                .iter()
+                .find(|h| h.actor == actor)
+                .unwrap()
+                .position,
+            hero.position,
+        );
     }
 
     #[tokio::test]

@@ -12,10 +12,10 @@
 use super::{Batch, VisibilityRow, messages::wire_id};
 use halcyon_protocol::{
     ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
-    BuffMutation, BuffPrefix, BuffStack, ConsumeItemBody, DeathBody, EntitySpawnBody, Fields,
-    ForcedMove, ForcedMoveMode, HeroDeathState, HeroSpawnBody, ImpactBody, ItemGrantBody, Message,
-    MoveToBody, Opcode, PositionBody, ResourceChange, ServerMoveBody, StopActorBody,
-    TeleportToBody, VisibilityBody, ce::KnownQueue,
+    BuffDefinition, BuffMutation, BuffPrefix, BuffStack, ConsumeItemBody, DeathBody,
+    EntitySpawnBody, Fields, ForcedMove, ForcedMoveMode, HeroDeathState, HeroSpawnBody, ImpactBody,
+    ItemGrantBody, Message, MoveToBody, Opcode, PositionBody, ResourceChange, ServerMoveBody,
+    StopActorBody, TeleportToBody, VisibilityBody, ce::KnownQueue,
 };
 use halcyon_sim::{
     ActiveSimBuff, ActorShieldState, ForcedMoveKind, Kind, MoveSpeedSnapshot, Position,
@@ -423,6 +423,8 @@ pub(crate) struct HeroPresentation {
     pub(crate) template: u32,
     pub(crate) team: u32,
     pub(crate) position: [f32; 3],
+    /// Only 03F8 and 03F9 actually delivered to this seat establish a route.
+    pub(crate) waypoint: Option<Position>,
     pub(crate) death: HeroDeathState,
     pub(crate) required: [u8; 8],
     pub(crate) mask: [u8; 8],
@@ -554,6 +556,7 @@ impl ClientActorMirror {
                         template: spawn.template,
                         team: spawn.team,
                         position: spawn.position,
+                        waypoint: None,
                         death: spawn.death_state,
                         required: spawn.visibility_required,
                         mask: spawn.visibility_mask,
@@ -761,6 +764,7 @@ impl ClientActorMirror {
                     };
                     if let Some(hero) = &mut actor.hero {
                         hero.position = body.position;
+                        hero.waypoint = None;
                     }
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
@@ -801,6 +805,7 @@ impl ClientActorMirror {
                     };
                     if let Some(hero) = &mut actor.hero {
                         hero.position = body.values;
+                        hero.waypoint = None;
                     }
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
@@ -820,6 +825,7 @@ impl ClientActorMirror {
                     };
                     if let Some(hero) = &mut actor.hero {
                         hero.position = body.destination;
+                        hero.waypoint = None;
                     }
                     let flight_ticks =
                         forced_move_flight_ticks(actor.last_known_pos, pos, body.speed, 0.0);
@@ -843,6 +849,9 @@ impl ClientActorMirror {
                         x: body.x,
                         y: body.y,
                     };
+                    if let Some(hero) = &mut actor.hero {
+                        hero.waypoint = Some(destination);
+                    }
                     actor.advance_prediction(tick);
                     let speed = actor
                         .active_move
@@ -866,6 +875,9 @@ impl ClientActorMirror {
                         x: body.values[0],
                         y: body.values[2],
                     };
+                    if let Some(hero) = &mut actor.hero {
+                        hero.waypoint = Some(destination);
+                    }
                     actor.advance_prediction(tick);
                     let (speed, target) = actor
                         .active_move
@@ -892,6 +904,7 @@ impl ClientActorMirror {
                     actor.last_known_hp = -1.0;
                     if let Some(hero) = &mut actor.hero {
                         hero.position = body.position;
+                        hero.waypoint = None;
                         hero.death = HeroDeathState::Alive;
                         if let Some(hp) = hero.pending_respawn_hp.take() {
                             actor.last_known_hp = hp;
@@ -915,6 +928,7 @@ impl ClientActorMirror {
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
                     if let Some(hero) = &mut actor.hero {
+                        hero.waypoint = None;
                         hero.death = HeroDeathState::Dead;
                     }
                     actor.dead = true;
@@ -1011,6 +1025,84 @@ impl ClientActorMirror {
                     continue;
                 }
                 _ => self.observe_sent(message, tick),
+            }
+        }
+    }
+
+    /// c65272bb advances all 31 moving, hidden heroes along published paths.
+    /// Track ordinary walk steps only. A later placement without its own
+    /// announcement must never replace a receiver's last position.
+    pub(crate) fn observe_rise_frame(&mut self, world: &World, batch: &[Message]) {
+        // A 041E operand includes damage absorbed by barriers. In c65272bb
+        // Tony's 60-point barrier absorbs three 19.2 impacts before expiring
+        // with 2.4 left. Sample the result only for a published health event,
+        // including implicit health changes on level-up and Alpha's reboot.
+        for message in batch {
+            let wire = match message.known_opcode() {
+                Some(Opcode::HealthImpact) => {
+                    ImpactBody::read_body(&message.body).ok().map(|b| b.target)
+                }
+                Some(Opcode::ModifyActorResource) => ResourceChange::read(message)
+                    .filter(|r| r.resource() == ActorResource::Hp)
+                    .map(|r| r.actor),
+                Some(Opcode::ModifyActorAttribute) => AttributeChange::read(message)
+                    .filter(|r| r.index == halcyon_sim::NativeItemStat::Health.wire_index())
+                    .map(|r| r.actor),
+                Some(Opcode::LevelUp) => {
+                    halcyon_protocol::LevelUpBody::read_exact_or_padded(&message.body)
+                        .ok()
+                        .map(|b| b.actor)
+                }
+                Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
+                    let Ok(Fields::BuffApplication(b)) = message.fields() else {
+                        continue;
+                    };
+                    (b.prefix.source == b.prefix.target
+                        && matches!(
+                            BuffDefinition::from_raw(b.prefix.definition),
+                            Some(BuffDefinition::Rebooting | BuffDefinition::RebootCooldown)
+                        ))
+                    .then_some(b.prefix.target)
+                }
+                _ => None,
+            };
+            if let Some(id) = wire.and_then(|a| a.checked_sub(u32::from(wire_id(0))))
+                && let Some(sent) = self.actors.get_mut(&id)
+                && sent.is_hero
+                && !sent.dead
+                && let Some(index) = world.entities.gameplay_index(id)
+                && world.entities.hp(index) > 0.
+            {
+                sent.last_known_hp = world.entities.hp(index);
+            }
+        }
+        for (index, actor) in world
+            .entities
+            .iter_views()
+            .enumerate()
+            .take_while(|(_, a)| a.kind == Kind::Hero)
+        {
+            let Some(sent) = self.actors.get_mut(&actor.id) else {
+                continue;
+            };
+            if let Some(hero) = &mut sent.hero
+                && let Some(waypoint) = hero.waypoint
+                && sent.active_move.is_some_and(|m| m.destination == waypoint)
+                && let Some(position) = world.entities.walked_position(index, world.tick)
+                && let Some((goal, _)) = world.entities.movement_step(index, world.tick)
+            {
+                // A changed pursuit may be coalesced before publication. Until
+                // then the receiver still walks toward the previous corner.
+                let pos = if goal == waypoint {
+                    position
+                } else {
+                    sent.predicted_pos
+                };
+                hero.position = [
+                    pos.x,
+                    super::messages::spawn_stage_height(world, pos, 0.),
+                    pos.y,
+                ];
             }
         }
     }

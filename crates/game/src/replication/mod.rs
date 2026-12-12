@@ -793,6 +793,9 @@ impl Room {
             }
             if let Some(view) = self.scene_views.get_mut(seat_idx) {
                 view.mirror.observe_flush(&combined, tick);
+                if self.known_queue == Some(KnownQueue::SoloBots) && self.world.is_5v5_enabled() {
+                    view.mirror.observe_rise_frame(&self.world, &combined);
+                }
                 if sync_hp && self.seats[seat_idx].gameplay_peer().is_some() {
                     hero_progress::reconcile_hp(&self.world, &mut view.mirror, &mut combined);
                 }
