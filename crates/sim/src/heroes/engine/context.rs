@@ -918,6 +918,17 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         distance: f32,
         wall_stun_sec: f32,
     ) -> bool {
+        self.knockback_with_speed(target_idx, from, distance, wall_stun_sec, None)
+    }
+
+    pub(crate) fn knockback_with_speed(
+        &mut self,
+        target_idx: usize,
+        from: Position,
+        distance: f32,
+        wall_stun_sec: f32,
+        speed: Option<f32>,
+    ) -> bool {
         if distance <= 0.0 || target_idx >= self.room.entities.len() {
             return false;
         }
@@ -934,21 +945,8 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         });
         let clear = self.room.spell_motion_clear(tpos, dest);
         let target_id = self.room.entities[target_idx].id;
-        if clear {
-            self.room.place_spell_actor(target_idx, dest, self.events);
-            let moved_dist = tpos.dist(dest);
-            if moved_dist > 0.01 {
-                self.emit_forced_move(
-                    target_id,
-                    crate::ForcedMoveKind::Knockback,
-                    tpos,
-                    dest,
-                    (moved_dist / 0.25).max(12.0),
-                    0.0,
-                    0.25,
-                );
-            }
-            false
+        let destination = if clear {
+            dest
         } else {
             // Sample the exact walkable `.navmesh` boundary along the knockback ray via binary search
             // instead of a coarse half-step approximation; stun if wall stun is configured.
@@ -968,24 +966,32 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     hi = mid;
                 }
             }
-            let moved_dist = tpos.dist(best);
-            if moved_dist > 0.01 {
-                self.room.place_spell_actor(target_idx, best, self.events);
-                self.emit_forced_move(
-                    target_id,
-                    crate::ForcedMoveKind::Knockback,
-                    tpos,
-                    best,
-                    (moved_dist / 0.25).max(12.0),
-                    0.0,
-                    0.25,
-                );
-            }
-            if wall_stun_sec > 0.0 {
-                self.apply_stun(target_idx, wall_stun_sec);
-            }
-            true
+            best
+        };
+        let moved_dist = tpos.dist(destination);
+        if clear || moved_dist > 0.01 {
+            self.room
+                .place_spell_actor(target_idx, destination, self.events);
         }
+        if moved_dist > 0.01 {
+            let (speed, duration) = match speed {
+                Some(speed) if speed.is_finite() && speed > 0.0 => (speed, moved_dist / speed),
+                _ => ((moved_dist / 0.25).max(12.0), 0.25),
+            };
+            self.emit_forced_move(
+                target_id,
+                crate::ForcedMoveKind::Knockback,
+                tpos,
+                destination,
+                speed,
+                0.0,
+                duration,
+            );
+        }
+        if !clear && wall_stun_sec > 0.0 {
+            self.apply_stun(target_idx, wall_stun_sec);
+        }
+        !clear
     }
 
     pub(crate) fn pull_toward(&mut self, target_idx: usize, toward: Position, distance: f32) {

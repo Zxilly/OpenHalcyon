@@ -7077,6 +7077,23 @@ mod warrior_captain_mechanics {
     }
 
     #[test]
+    fn gythian_wall_keeps_its_declared_knockback_speed() {
+        let (mut world, _, _, enemy) = matchup("Lance");
+        let actor_id = world.entities[enemy].id;
+        let aim = world.entities.position(enemy);
+        let events = release(&mut world, AbilitySlot::B, CastTarget::Point(aim));
+        // ff8a37e1 i=46617 and i=75887: both long and clipped 0403 moves use 15 u/s.
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor, kind: ForcedMoveKind::Knockback, origin, destination, speed,
+                duration_seconds, ..
+            }) if *actor == actor_id && *speed == 15.0
+                && (origin.dist(*destination) - duration_seconds * speed).abs() < 1e-5
+        )));
+    }
+
+    #[test]
     fn grumpjaw_living_armor_sheds_on_hero_hit_and_stuffed_spit_emits_forced_move() {
         let (mut world, _, _, enemy) = matchup("Grumpjaw");
         let enemy_id = world.entities[enemy].id;

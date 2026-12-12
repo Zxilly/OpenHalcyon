@@ -1285,7 +1285,7 @@ fn lance_b_cast(
         }
     }
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, wall_stun) = {
+    let (dmg, wall_stun, distance, speed) = {
         let v = ctx.vars("Ability__Lance__B", rank);
         (
             v.var_scaled(
@@ -1297,14 +1297,16 @@ fn lance_b_cast(
                 0.0,
             ) * d_mult,
             v.var_cp("WallStunDuration", [0.6, 0.7, 0.8, 0.9, 1.2], 0.002)
-                .min(1.6),
+                .min(v.var("WallStunDurationCap", [1.6; 5])),
+            v.var("KnockbackDistance", [4.2; 5]),
+            v.var("KnockbackSpeed", [15.0; 5]),
         )
     };
     let aim = ctx.resolve_target_pos(target, 4.5);
     let origin = ctx.caster_pos();
     for j in ctx.enemies_in_radius(aim, 3.0, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-        ctx.knockback(j, origin, 4.2, wall_stun);
+        ctx.knockback_with_speed(j, origin, distance, wall_stun, Some(speed));
     }
     Ok(true)
 }
