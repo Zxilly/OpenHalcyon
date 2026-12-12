@@ -1,5 +1,58 @@
 # Seeded gameplay QA and original-client replay evidence
 
+## Run the full protocol comparison
+
+Run this from the repository root with Rust 1.100.0 and Python 3.10 or newer.
+Use the ordered original Solo VGR directory and all three existing decoded
+ARAL previews. The reference files stay outside the repository. Each new
+suite and each output directory must have a fresh name.
+
+```powershell
+$references = @(
+    '--solo-reference', '../vg/_ana/vgr',
+    '--aral-reference',
+    '../vg/_ana/HackedGlory/reports/decoded_matches/20260403_150848_ff8a37e1.jsonl',
+    '../vg/_ana/HackedGlory/reports/decoded_matches/20260403_192414_8033dd36.jsonl',
+    '../vg/_ana/HackedGlory/reports/decoded_matches/20260403_213752_b98d3255.jsonl'
+)
+python -B scripts/run_protocol_parity.py @references --generate --suite target/parity-a --output target/report-a
+python -B scripts/run_protocol_parity.py @references --generate --suite target/parity-b --output target/report-b --baseline target/report-a
+```
+
+Omit `--generate` to scan a saved suite. The command pins the observed
+reference frames by SHA-256. It checks queue, receiving seat, team and hero
+template in every slot before comparing events. A failed check is recorded
+alongside results for the other matches. Keep the output local.
+
+| Sample | Compared input | Limits |
+| --- | --- | --- |
+| Solo Rise `c65272bb` | Original VGR against two local VGRs with medium and very easy bots | The same reference appears in both pairs. Count it once when totaling original observations. |
+| Casual ARAL `ff8a37e1`, `8033dd36`, `b98d3255` | Three local six-seat rooms, each recorded from the corresponding receiving seat | The live file contains the receiver's match settings and scene traffic. The full draft and transport prelude have different coverage. Only the first 46 body bytes are comparable. |
+| Blitz Solo | Ten seeded matches, each executed twice and checked against the typed replay reader | Measures local skill execution and wire invariants for 57 playable templates. The four reference inputs supply no Blitz pair. |
+
+The ARAL recorder also writes ordinary replay chunks. The comparison uses
+`live.vgr` to keep synthetic checkpoint restores out of the live message
+sequence. The local bots choose their own actions. Items, talents, skins,
+visibility, game duration and the sequence of player inputs can differ.
+
+Start with `summary.md` and use the following reports together.
+
+| Report | How to read it |
+| --- | --- |
+| `checks.json` | Independent validation outcomes, including wire rules, checkpoint recovery and progression. |
+| `contrasts.tsv` | Comparable contexts with observations on both sides and no common encoding. Rows are ordered by the smaller sample count. A skin or a different ability variant can explain a contrast. |
+| `review.tsv` | Differences grouped by queue. The evidence column distinguishes a missing observation in one pair from absence across the whole queue sample. |
+| `differences.tsv`, `features.tsv` | Per-pair details and complete support counts. Body offsets start after the two-byte opcode. Constant-byte candidates require at least three observations on each side. A constant within one recording may be a dynamic value. |
+| `coverage.tsv`, `opcodes.tsv`, `rpc.tsv` | Observed widths and decoded fields, the entire Rust opcode inventory and the separate platform evidence table. A server stream cannot certify client requests or platform RPC implementations. |
+| `heroes.md`, `ai.json` | Per-template registrations, local actions, overrides, effects, missing selectors and execution counts. Hero sequence entries describe nearby messages within 16 records. They do not establish causality. |
+| `new.tsv`, `not-seen.tsv` | Added and disappeared difference keys against the supplied baseline. Inspect the trigger before treating a disappeared observation as a fix. |
+
+Exit status 1 indicates an incomplete or failing validation. Status 2
+indicates a successful run with new difference keys against the baseline.
+Status 0 means the checks passed and the baseline comparison, if requested,
+found no new keys. The first scan can have many differences even at status 0.
+Differences in occurrence counts alone remain visible in `features.tsv`.
+
 ## Generate and verify
 
 Use a new absolute output directory under an existing parent. The ignored test runs ten six-seat

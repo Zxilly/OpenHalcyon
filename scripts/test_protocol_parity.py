@@ -1,0 +1,192 @@
+import json
+from pathlib import Path
+import struct
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from protocol_parity import Profile, compare, previews
+from record_protocol_suite import generate
+from run_protocol_parity import Scan, contrasts, differences, review, rooms, table
+
+
+def frame(op, body):
+    return op, len(body) + 2, body
+
+
+def empty(events, *, aral):
+    return {}
+
+
+def profile(ops=(), *, preview=False, short=False, team=1):
+    scene = frame(0x46F, b"*GameMode_Aral_Casual*".ljust(70, b"\0"))
+    spawn = bytearray(750)
+    struct.pack_into(">IIII", spawn, 0, 269, 0, 1500, team)
+    spawn[745] = 16
+    records = [
+        frame(0x3E9, struct.pack(">I", 1500)),
+        scene,
+        frame(0x3F3, bytes(spawn)),
+        *ops,
+    ]
+    if preview:
+        records = [(op, size, body[:46]) for op, size, body in records]
+    return Profile().inspect(
+        records, preview=preview, short=short or preview, fields=empty, heroes=empty
+    )
+
+
+class Parity(unittest.TestCase):
+    def test_recorders_isolate_settings_and_report_all_missing_tests(self):
+        from subprocess import CompletedProcess
+
+        def record(cmd, cwd, env, stdout, stderr):
+            self.assertNotIn("HALCYON_QA_UNRELATED", env)
+            if "HALCYON_QA_SOLO_DIFFICULTY" in env:
+                self.assertEqual(
+                    Path(env["HALCYON_QA_AI_REPLAY_DIR"]).name,
+                    env["HALCYON_QA_SOLO_DIFFICULTY"],
+                )
+            else:
+                stdout.write(b"test result: ok. 1 passed; 0 failed;")
+            return CompletedProcess(cmd, 0)
+
+        with (
+            TemporaryDirectory() as td,
+            patch.dict("os.environ", {"HALCYON_QA_UNRELATED": "1"}),
+            patch("record_protocol_suite.subprocess.run", side_effect=record) as invoke,
+        ):
+            root = Path(td) / "fresh"
+            self.assertEqual(generate(root), ["record-2.log", "record-3.log"])
+            self.assertEqual(invoke.call_count, 5)
+            with self.assertRaises(FileExistsError):
+                generate(root)
+
+    def test_disjoint_modes_are_one_contrast_not_two_missing_resources(self):
+        key = "273 / resource / index=3 / "
+        rows = [
+            ("medium", "heroes", "reference only", key + "mode=0 / positive", 1531, 0),
+            ("medium", "heroes", "local only", key + "mode=1 / positive", 0, 7924),
+            (
+                "medium",
+                "heroes",
+                "reference only",
+                "268 / resource / index=3 / mode=0",
+                27,
+                0,
+            ),
+        ]
+        (finding,) = contrasts(rows)
+        self.assertEqual(
+            finding[:5], ("medium", "heroes", "273 / resource / index=3", 1531, 7924)
+        )
+        rows.append(("medium", "heroes", "both", key + "mode=1 / zero", 1, 1))
+        self.assertEqual(contrasts(rows), [])
+
+    def test_manifest_for_each_seat_does_not_duplicate_a_match(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            seat = root / "room" / "seat-0"
+            seat.mkdir(parents=True)
+            for path in (seat, seat.parent):
+                (path / "replay_manifest.json").touch()
+            self.assertEqual(rooms(root, 1), [seat.parent])
+
+    def test_all_disjoint_events_and_both_orderings_recorded(self):
+        a, b, c = frame(0x401, b"\1"), frame(0x402, b"\2"), frame(0x401, b"\1\0")
+        left, right = profile([a, b] * 3), profile([b, c] * 3)
+        results = list(compare(left, right))
+        self.assertEqual(left.records, 9)
+        self.assertEqual(left.prelude, {("03E9", "6"): 1})
+        self.assertIn(("shapes", "reference only", ("0401", "3"), 3, 0), results)
+        self.assertIn(("shapes", "local only", ("0401", "4"), 0, 3), results)
+        self.assertIn(("transitions", "both", ("0401", "0402"), 3, 2), results)
+        self.assertIn(
+            ("transitions", "reference only", ("03F3", "0401"), 1, 0), results
+        )
+
+    def test_byte_variation_and_unseen_tails(self):
+        prefix = bytes(42)
+        left = profile(
+            [frame(0x450, prefix + bytes([n, 1, 2, 3, 4])) for n in range(3)],
+            preview=True,
+        )
+        right = profile(
+            [frame(0x450, prefix + bytes([0, 2, n, 3, 9])) for n in range(3)],
+            short=True,
+        )
+        self.assertEqual(left.truncated, 5)
+        offsets = [
+            (s, k[-1]) for area, s, k, *_ in compare(left, right) if area == "bytes"
+        ]
+        self.assertCountEqual(
+            offsets,
+            [
+                ("different constants", "43"),
+                ("variable only in reference", "42"),
+                ("variable only locally", "44"),
+            ],
+        )
+        self.assertEqual(left.slots, right.slots)
+
+    def test_mixed_queue_and_swapped_team_cannot_compare(self):
+        with self.assertRaisesRegex(ValueError, "ordered roster"):
+            list(compare(profile(), profile(team=2)))
+        with self.assertRaisesRegex(ValueError, "mixed queue"):
+            profile([frame(0x46F, b"*GameMode_5v5_SoloBots*")])
+        with self.assertRaisesRegex(ValueError, "receiving actor changed"):
+            profile([frame(0x3E9, struct.pack(">I", 1502))])
+
+    def test_preview_skips_metadata_preserves_unknown_and_rejects_record_loss(self):
+        with TemporaryDirectory() as td:
+            path = Path(td) / "preview.jsonl"
+
+            def write(index):
+                rows = [
+                    dict(dir="S->C", i=0, op=6, sz=20),
+                    dict(dir="C->S", i=1),
+                    dict(dir="S->C", i=1, op=0x46F, sz=72, dec="046f" + "00" * 46),
+                    dict(dir="S->C", i=index, op=0x7777, sz=4, dec="7777abcd"),
+                ]
+                path.write_text(
+                    "ignored\n" + "\n".join(map(json.dumps, rows)), encoding="utf-8"
+                )
+
+            write(2)
+            records = list(previews(path))
+            self.assertEqual(records[0], (6, 20, b""))
+            self.assertEqual(records[-1], (0x7777, 4, b"\xab\xcd"))
+            write(3)
+            with self.assertRaisesRegex(ValueError, "sequence"):
+                list(previews(path))
+
+    def test_queue_rollup_preserves_per_pair_gaps_and_direction(self):
+        rows = [
+            ("medium", "heroes", "reference only", "269 / cast", 3, 0),
+            ("very_easy", "heroes", "both", "269 / cast", 3, 2),
+            ("aral-a", "heroes", "reference only", "269 / cast", 1, 0),
+            ("aral-b", "heroes", "reference only", "269 / cast", 2, 0),
+        ]
+        grouped = list(review(rows))
+        self.assertEqual(len(grouped), 2)
+        self.assertIn("one-sided", grouped[0][-2])
+        self.assertEqual(grouped[0][-1], "aral-a, aral-b")
+        self.assertIn("both sides", grouped[1][-2])
+
+    def test_one_failed_rule_does_not_mask_another_or_change_the_baseline(self):
+        with TemporaryDirectory() as td:
+            out = Path(td)
+            scan = Scan(out)
+            scan.check("bad", int, "no")
+            scan.check("good", int, "4")
+            self.assertEqual(scan.checks["good"], "ok")
+            self.assertIn("ValueError", scan.checks["bad"])
+            target = out / "observations.tsv"
+            table(
+                target,
+                ["pair", "area", "status", "feature", "counts"],
+                [("medium", "shapes", "local only", "0401 / 3", 7)],
+            )
+            self.assertEqual(
+                differences(target), {("medium", "shapes", "local only", "0401 / 3")}
+            )
