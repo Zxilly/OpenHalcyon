@@ -59,6 +59,15 @@ A cast under a replacement may have zero records at its original index.
 For example, a weapon-path Idris can execute A under selector 2 with a
 recorded replacement from 0 to 2. The report keeps those observations separate.
 
+Add `--reference D:/Temp/one-match` to include an independent VGR recording.
+Use the chunks from a single match. The comparison joins by hero template and
+distinguishes target casts (`0x0415`) from point casts (`0x0416`) even when their
+selector numbers match. It counts each combination once across repeated picks.
+It also lists buff IDs attributed to a source hero only in the reference.
+Queue rules, items, team vision and the chosen build can all affect these
+differences. Review the original records for timing, instance IDs and stack
+changes before treating any difference as a missing effect.
+
 Join each inventory `profile.template` to `matches[].outcome.heroes[].template` in
 `campaign.json`. The inventory includes four non-playable templates. The client definition
 list can contain internal effects, talents and disabled actions. Only the selector table
