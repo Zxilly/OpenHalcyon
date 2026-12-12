@@ -67,6 +67,8 @@ or a single `.vgr` file):
 
 7. Buff, Charge, Regen & Numeric Fidelity Cleanliness:
    - `0x0441 ModifyBuffDuration`: non-stack-refresh rate `<= 15.0/min` and `0` `def=61` floods.
+   - Each seek checkpoint keeps at most one self attack reveal per actor and definition
+     (`61` or `66`), traced to a compact live application with duration `0x4066`.
    - `0x0446 TimeoutBuff`: `0` generic buff timeout emissions (excluding official callback defs).
    - `0x041E HealthImpact`: `0` self-regen micro-heals (`src==tgt`, `0 < val < 1.0`) and total
      micro-heal rate `<= 5.0/min`.
@@ -141,6 +143,7 @@ OP_CANCEL_BUFF = 0x0445
 OP_TIMEOUT_BUFF = 0x0446
 OP_ITEM_ACTIVATED = 0x044C
 OP_SCENE_SETTINGS = 0x046F
+OP_SCENE_LOADED_DISMISS = 0x0470
 OP_SET_MINIMAP_SPAWN_PHASE = 0x0478
 OP_INIT_COOLDOWN = 0x048A
 
@@ -153,6 +156,10 @@ REPLAY_CHUNK_SECONDS = 10  # transport::recording::CHUNK_TICKS / TICK_HZ
 FLAT_RAMP_MAX_DRIFT = 0.1  # mirror.rs::projected_flat_bonus, in world units
 PRIOR_PROJECTILE_MIN_TICKS = 3  # 150 ms
 VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
+ATTACK_REVEAL_DEFS = {61, 66}
+ATTACK_REVEAL_DURATION_BITS = 0x4066
+BUFF_PREFIX = struct.Struct(">IIHIH")
+SINGLE_STACK_EXTRAS = struct.pack(">H4I", 1, 0, 0, 0, 0)
 TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
 TURRET_PROJECTILE_PROFILE = 0x1813FA9A
 TURRET_PROJECTILE_OPERANDS = {112, 113}  # Fold and Rise towers, excluding crystals.
@@ -734,6 +741,77 @@ def rise_scene_check(records, scene_chunks, *, simulation_clock=False):
         "pass": errors == 0,
         "value": f"{errors} conflicts in {len(seen)} scenes" + (" — " + ", ".join(samples) if samples else ""),
         "threshold": "Both shops per active pair, scheduled local dragon spawns, matching templates and skins, no moves for fixed Rise actors",
+    }
+
+
+def attack_reveal_checkpoint_check(records):
+    """Count only checkpoint rows traced to the same live attack reveal shape."""
+    origins = defaultdict(dict)
+    checked = duplicates = 0
+    samples = []
+    chunk = None
+    for ci, t, op, body in records:
+        if ci != chunk:
+            chunk, start = ci, t
+            snapshot = None
+        if ci and t == start and op == OP_SCENE_SETTINGS:
+            snapshot = Counter()
+            continue
+        if snapshot is not None:
+            # Same-tick live applications after 0470 are separate refreshes.
+            # A partial scene without that closing marker is inconclusive.
+            if t != start:
+                snapshot = None
+            elif op == OP_SCENE_LOADED_DISMISS:
+                for (actor, definition), count in snapshot.items():
+                    checked += count
+                    duplicates += count - 1
+                    if count > 1 and len(samples) < 3:
+                        samples.append(
+                            f"chunk {ci} actor {actor} def {definition} x{count}"
+                        )
+                snapshot = None
+                continue
+        if op in (OP_ACTOR_DEATH, OP_DESTROY_ENTITY) and len(body) >= 4:
+            origins.pop(struct.unpack_from(">I", body)[0], None)
+        if (
+            op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION)
+            and len(body) >= 8
+        ):
+            actor, instance = struct.unpack_from(">II", body)
+            origins.get(actor, {}).pop(instance, None)
+        if (
+            op not in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED)
+            or len(body) < BUFF_PREFIX.size
+        ):
+            continue
+        target, source, duration, instance, definition = BUFF_PREFIX.unpack_from(body)
+        tail = body[BUFF_PREFIX.size :]
+        compact = op == OP_APPLY_BUFF_COMPACT and tail in (b"", bytes(6))
+        reveal = target == source and definition in ATTACK_REVEAL_DEFS
+        if snapshot is None:
+            if reveal and compact and duration == ATTACK_REVEAL_DURATION_BITS:
+                origins[target][instance] = definition
+            else:
+                origins.get(target, {}).pop(instance, None)
+            continue
+        # A short remaining duration alone cannot distinguish these pulses
+        # from other grants, including permanent GloballyVisible.
+        if (
+            reveal
+            and 0 < duration <= ATTACK_REVEAL_DURATION_BITS
+            and (
+                compact
+                or (op == OP_APPLY_BUFF_EXTENDED and tail == SINGLE_STACK_EXTRAS)
+            )
+            and origins.get(target, {}).get(instance) == definition
+        ):
+            snapshot[target, definition] += 1
+    return {
+        "pass": duplicates == 0,
+        "value": f"{duplicates}/{checked} duplicate attack reveal rows"
+        + (" — " + ", ".join(samples) if samples else ""),
+        "threshold": "0 duplicate self attack reveals per checkpoint actor and definition (61 or 66)",
     }
 
 
@@ -2718,6 +2796,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "value": f"{proj_opd14}/{proj_total} ({proj_opd14_pct:.1f}%)",
             "threshold": "<= 5.0% placeholder operand==14",
         },
+        "checkpoint_attack_reveals_unique": attack_reveal_checkpoint_check(records),
         "buff_0441_no_flood": {
             "pass": buff_0441_non_stack_per_min <= 15.0 and buff_0441_def61 == 0,
             "value": f"{buff_0441_non_stack} non-stack ({buff_0441_non_stack_per_min:.1f}/min, def61={buff_0441_def61}, raw={buff_0441_total})",

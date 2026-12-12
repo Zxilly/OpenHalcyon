@@ -82,6 +82,127 @@ class ChargeTests(unittest.TestCase):
         self.assertFalse(result["checks"]["charges_0429_no_spam"]["pass"])
 
 
+class AttackRevealCheckpointTests(unittest.TestCase):
+    @staticmethod
+    def effect(
+        t,
+        instance,
+        *,
+        actor=1515,
+        source=None,
+        definition=61,
+        duration=0x4066,
+        extended=False,
+        padded=False,
+    ):
+        body = struct.pack(
+            ">IIHIH",
+            actor,
+            actor if source is None else source,
+            duration,
+            instance,
+            definition,
+        )
+        if extended:
+            body += struct.pack(">H4I", 1, 0, 0, 0, 0)
+        if padded:
+            body += bytes(4 if extended else 6)
+        return frame(t, 0x043F if extended else 0x043E, body)
+
+    def audit(self, live, restored, *, after=b"", closed=True):
+        first = frame(35, 0x03F3, hero(440, 1515, 1, 14)) + live
+        second = frame(40, 0x046F, bytes(69)) + frame(
+            40, 0x03F3, hero(440, 1515, 1, 14)
+        )
+        second += restored
+        if closed:
+            second += frame(40, 0x0470, b"\0")
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "0.vgr").write_bytes(first)
+            (root / "1.vgr").write_bytes(second + after)
+            return verify_replay(root)["checks"]["checkpoint_attack_reveals_unique"]
+
+    def test_each_visibility_definition_has_one_instance_per_checkpoint(self):
+        # c65272bb, actor 1515: 35.020..39.644s, both first IDs survive at 40.032s.
+        for extended in (True, False):
+            for definition, first, last in ((61, 8741, 8935), (66, 8768, 8936)):
+                with self.subTest(extended=extended, definition=definition):
+                    live = b"".join(
+                        self.effect(t, i, definition=definition, padded=extended)
+                        for t, i in ((35.76, first), (37.59, first + 80), (39.64, last))
+                    )
+                    restored = self.effect(
+                        40,
+                        first,
+                        definition=definition,
+                        duration=0x3F3F,
+                        extended=extended,
+                    )
+                    final = self.effect(
+                        40,
+                        last,
+                        definition=definition,
+                        duration=0x3F3F,
+                        extended=extended,
+                    )
+                    good = self.audit(live, restored, after=final)
+                    self.assertTrue(good["pass"])
+                    self.assertIn("0/1", good["value"])
+                    for duplicate in (restored, final):
+                        bad = self.audit(live, restored + duplicate)
+                        self.assertFalse(bad["pass"])
+                        self.assertIn("1/2", bad["value"])
+                        self.assertIn("1515", bad["value"])
+                    self.assertTrue(
+                        self.audit(live, restored + final, closed=False)["pass"]
+                    )
+
+    def test_only_prior_compact_attack_reveals_establish_provenance(self):
+        live = (
+            self.effect(39, 1)
+            + self.effect(39, 2, definition=66)
+            + self.effect(39, 3, duration=0x4400)
+            + self.effect(39, 4, definition=66, duration=0xBC00)
+            + self.effect(39, 5, source=1516)
+            + self.effect(39, 6, actor=1516)
+            + self.effect(39, 7, extended=True)
+        )
+        restored = b"".join(
+            self.effect(40, i, duration=0x3C00, extended=True, **fields)
+            for i, fields in (
+                (1, {}),
+                (2, {"definition": 66}),
+                (3, {}),
+                (4, {"definition": 66}),
+                (5, {"source": 1516}),
+                (6, {"actor": 1516}),
+                (7, {}),
+                (8, {}),
+            )
+        )
+        result = self.audit(live, restored)
+        self.assertTrue(result["pass"])
+        self.assertIn("0/3", result["value"])
+
+    def test_cancelled_reassigned_or_modified_instances_are_not_evidence(self):
+        previous = self.effect(39, 1) + self.effect(39, 2)
+        restored = self.effect(40, 1, duration=0x3C00) + self.effect(
+            40, 2, duration=0x3C00
+        )
+        for reset in (
+            frame(39.5, 0x0445, struct.pack(">II6x", 1515, 2)),
+            frame(39.5, 0x0446, struct.pack(">II6x", 1515, 2)),
+            frame(39.5, 0x0441, struct.pack(">IIf", 1515, 2, 1.5)),
+            self.effect(39.5, 2, duration=0x4400),
+            self.effect(39.5, 2, definition=66),
+        ):
+            with self.subTest(reset=reset):
+                check = self.audit(previous + reset, restored)
+                self.assertTrue(check["pass"])
+                self.assertIn("0/1", check["value"])
+
+
 class CombatChildTests(unittest.TestCase):
     def test_skin_check_covers_the_full_child_catalog(self):
         import re
