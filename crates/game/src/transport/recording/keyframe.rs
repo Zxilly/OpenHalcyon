@@ -315,6 +315,9 @@ impl Snapshot {
             }
         }
         effects.append_snapshot(self.tick, &self.visible, &mut out, self.solo_rise);
+        if self.solo_rise {
+            scene::rise_snapshot::order(&mut out);
+        }
         out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
         out
     }
@@ -892,6 +895,18 @@ mod tests {
             let snapshot = Snapshot::capture(&room, 0, tick);
             let replay = snapshot.render(&effects);
             let restored = keepers(&replay);
+            let fixed_slots = replay
+                .iter()
+                .filter(|m| m.is(Opcode::EntitySpawn))
+                .map(|m| EntitySpawnBody::read_body(&m.body).unwrap().slot)
+                .filter(|slot| (36..=51).contains(slot))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                fixed_slots,
+                [
+                    51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36
+                ]
+            );
             let expected = if tick < river_tick {
                 vec![6531, 6530]
             } else {
@@ -915,6 +930,7 @@ mod tests {
                     (0, 450., 450., 2.5)
                 );
                 assert_eq!(keeper.visibility_mask[usize::from(keeper.team_index)], 15);
+                assert_eq!(keeper.visibility_required, [1; 8]);
             }
             let rows = replay
                 .iter()

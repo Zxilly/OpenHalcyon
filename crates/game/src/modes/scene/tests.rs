@@ -336,6 +336,7 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         let mut variables = Vec::new();
         let mut full_structures = Vec::new();
         let mut compact_structures = Vec::new();
+        let mut compact_slots = Vec::new();
         loop {
             let m = next(&mut socket, &cipher).await;
             if m.is(crate::Opcode::ApplyBuffCompact) {
@@ -359,10 +360,11 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 break;
             }
             if m.is(crate::Opcode::EntitySpawn) {
-                let template = u32::from_be_bytes(m.body[..4].try_into().unwrap());
-                compact_structures.push(template);
-                if reconnect && matches!(template, 339..=341) {
-                    let actor = u32::from_be_bytes(m.body[8..12].try_into().unwrap());
+                let (body, _) = halcyon_protocol::EntitySpawnBody::read_padded(&m.body).unwrap();
+                compact_structures.push(body.template);
+                compact_slots.push(body.slot);
+                if reconnect && matches!(body.template, 339..=341) {
+                    let actor = body.actor;
                     let expected = match actor {
                         2008 => (8, 3000f32),
                         2009 => (9, 3000.),
@@ -375,8 +377,8 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                         2079 => (29, 5000.),
                         _ => panic!("unexpected friendly tower {actor}"),
                     };
-                    assert_eq!(m.body[116], expected.0);
-                    assert_eq!(m.body[36..40], expected.1.to_be_bytes());
+                    assert_eq!(body.slot, expected.0);
+                    assert_eq!(body.hp, expected.1);
                 }
             }
             if m.is(crate::Opcode::ApplyBuffExtended) {
@@ -449,9 +451,18 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         if reconnect {
             assert!(fountain.is_empty());
             assert!(variables.is_empty());
+            // Only the friendly half of the checkpoint's structure sequence
+            // survives this seat's fog filter.
+            assert_eq!(
+                compact_slots,
+                [
+                    51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41, 40, 39, 38, 37, 36, 0, 1, 2, 6, 8,
+                    24, 25, 9, 26, 27, 10, 28, 29,
+                ]
+            );
             assert_eq!(
                 restored_shops,
-                [(6530, 177), (6530, 27), (6531, 177), (6531, 27)]
+                [(6531, 177), (6531, 27), (6530, 177), (6530, 27)]
             );
             assert_eq!(restored.len(), 49);
             assert_eq!(

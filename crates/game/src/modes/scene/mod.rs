@@ -2,6 +2,7 @@
 pub(crate) mod mode_variables;
 pub(crate) mod rise_passives;
 pub(crate) mod rise_shop;
+pub(crate) mod rise_snapshot;
 pub(crate) mod spawn_common;
 pub(crate) mod spawn_stage;
 use crate::abilities::cooldowns as native_cooldown;
@@ -313,6 +314,9 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
         structure_effects::append_turret_reductions(&mut out, room.world.tick);
         room.camp_markers
             .append_opening(&mut out, &room.world, team + 1);
+        if room.known_queue == Some(KnownQueue::SoloBots) && room.world.is_5v5_enabled() {
+            rise_snapshot::order(&mut out);
+        }
     }
     out.extend(room.recommended_paths(Some(team)));
     Ok(out)

@@ -202,14 +202,13 @@ pub(crate) fn declare(
     view.declarations_at(&out[start..], world.tick);
 }
 
-/// The first and all later post-opening checkpoints in c65272bb restore
-/// 6531 before 6530, then their extended self effects in the same order.
+/// Collect the keepers already registered for this viewer. The snapshot
+/// orders their effects with the rest of the scene after visibility filtering.
 pub(crate) fn append_checkpoint(view: &View, actors: &mut Batch, visible: &mut BTreeSet<u32>) {
-    let mut effects = Batch::new();
     let mut append = |actor, message: Message| {
         if visible.insert(actor) {
             actors.push(message);
-            effects.extend(SoloStructure::shopkeeper_snapshot_buffs(actor));
+            actors.extend(SoloStructure::shopkeeper_snapshot_buffs(actor));
         }
     };
     for (right, actor) in RIVERS.into_iter().rev() {
@@ -217,14 +216,13 @@ pub(crate) fn append_checkpoint(view: &View, actors: &mut Batch, visible: &mut B
             append(actor, SoloStructure::river_shopkeeper(right, slot).1);
         }
     }
-    for team in [1, 0] {
+    for team in [0, 1] {
         if let Some((actor, slot, message)) = SoloStructure::base_shopkeeper(team)
             && keeper_slot(view, actor) == Some(slot)
         {
             append(actor, message);
         }
     }
-    actors.extend(effects);
 }
 
 pub(crate) fn keeper_self_effect(prefix: BuffPrefix) -> bool {

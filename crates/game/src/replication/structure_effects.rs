@@ -81,6 +81,10 @@ impl Opening {
         self.actor
     }
 
+    pub(crate) fn first_instance(self) -> u32 {
+        self.first_instance
+    }
+
     fn prefixes(self) -> impl Iterator<Item = BuffPrefix> {
         self.definitions
             .iter()
