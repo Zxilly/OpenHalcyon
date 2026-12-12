@@ -56,6 +56,24 @@ tests. The captures and offline reader evidence do not establish exact
 native behavior for every modifier, mode or client build.
 
 
+## Combat counters
+
+The Solo recording and three ARAL previews contain 934 increments and
+68 resets for hero resources 9–15. Both forms use flags `01 00`.
+Increments are relative. Resets set a nonempty streak to zero. A hero
+credited with a kill gets the kill increment even if a tower finished
+the attack. Two uncredited tower kills in Solo update the death total
+alone. In ARAL, a solo assist adds one to resource 12 and two helpers
+each gain half. Both helpers receive a full assist on resource 11.
+
+Solo checkpoints carry assists and creep score in the hero declaration.
+ARAL uses the same restoration rule pending a separate rejoin capture.
+An already declared fallen hero on a full Rise broadcast still gets
+passive income and awards for projectiles that land after death.
+
+Run `python -B scripts/verify_combat_counters.py --solo D:/Temp/c65272bb --aral D:/Temp/ff8a37e1.jsonl`
+to check the pairs, flags, assist splits and streak resets.
+
 ## Passive income
 
 The Solo replay's 0x03EF start marker occurs at 5.12 seconds. Near replay

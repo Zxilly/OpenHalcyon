@@ -6,6 +6,22 @@ Both teams use the same five local slots, 3–7. Across all seven matches the at
 
 The room emits these applications once in each seat's initial unfiltered scene batch, using only towers declared in that batch. Restored scenes and visibility refreshes leave them out. The archive provides no gameplay effect names or gameplay semantics for these definitions, and the simulation adds no tower modifiers. The encrypted scene test checks field bytes, attachment order, and reentry behavior.
 
+## Tower levels
+
+Three batches in two ARAL recordings contain ten consecutive `0434`
+increments each. Each batch names 2011–2015, then 2003–2007. Even a
+destroyed tower can appear if the connection still has its declaration.
+There is no accompanying XP setter. The host schedules these batches at
+240.1 and 360.1 seconds, estimated from adjacent `0451` clocks and the
+fractional income updates between them. The recordings end before the
+next possible interval. They do not establish a further repetition or a
+specific tower stat increase.
+
+Solo ARAL spectators use slots 1 and 9 for the crystals, 3–7 and 11–15
+for towers, and 16–21 for heroes. The Solo dynamic pool begins at 52.
+The loopback test connects spectators before and after one tower falls.
+Only the first connection receives its level increments.
+
 ## Tower death and structure stack decrements
 
 Across the same seven openings, definition 205 appeared on ten structures per match, after that structure's other opening effects and before the first mode variables. Each application was self-sourced with duration bits `bc00` and four zero words. Each of the two crystals started with two stacks. The other eight structures started with one. The instance IDs below are for local side zero. Side one adds 8 to each slot and 35 to each instance.

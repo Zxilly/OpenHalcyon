@@ -69,6 +69,18 @@ An override is listed only when recorded for that index. These labels explain
 what to investigate. They neither establish the cause of a missing record nor
 add to direct coverage.
 
+The following local tests cover cases that need specific circumstances.
+
+- Viola's Harmony scales with bonus health and stacks twice. The caster
+  aims through an ally who can gain barrier. Three Harmony notes prepare
+  Fleeting Song, which the client description allows during a stun or
+  silence. The player and both bot controllers exercise this exception.
+  The available reference recordings do not show the cleanse.
+- Baptiste's Fearsome Shade can apply fear and knockback together. The
+  fear timer starts at impact, but the victim waits for the forced move
+  to land before walking. The regression checks all five flight ticks
+  and the first step away from the caster.
+
 Add `--reference D:/Temp/one-match` to include an independent VGR recording.
 Use the chunks from a single match. The comparison joins by hero template and
 distinguishes target casts (`0x0415`) from point casts (`0x0416`) even when their
@@ -184,6 +196,11 @@ coverage. The separate strict checks cover timing and cross-message invariants.
   0.2 in that calculation. Their declarations show no attack speed bonus.
   The host keeps the committed deadline. Samples taken during the first
   fraction of a new swing can still show the previous timer in the reference.
+- At 75.251 seconds in the Solo recording, Tony's third Jawbreaker punch
+  and a Stormguard Banner proc hit neutral 9205 in that order. The
+  controlled test makes the passive ready after the second punch and
+  checks for the single extra 250 true damage on the third. It does
+  not count as a direct match in an independently played recording.
 - The median delay across 20 paired Baron plays and launches is about
   0.41 seconds. Rise uses eight ticks. If the primary minion dies after
   launch, the rocket can still damage nearby units at its last location.
