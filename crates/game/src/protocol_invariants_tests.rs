@@ -325,6 +325,20 @@ pub(crate) fn confirm_seeded_solo_room(
     difficulty: Option<BotDifficulty>,
     seed_offset: Option<u64>,
 ) -> ConfirmedRoom {
+    confirm_solo_roster(
+        mode,
+        team_heroes.as_ref().map(<[_; 6]>::as_slice),
+        difficulty,
+        seed_offset,
+    )
+}
+
+pub(crate) fn confirm_solo_roster(
+    mode: &str,
+    team_heroes: Option<&[&str]>,
+    difficulty: Option<BotDifficulty>,
+    seed_offset: Option<u64>,
+) -> ConfirmedRoom {
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
@@ -409,10 +423,15 @@ pub(crate) fn confirm_seeded_solo_room(
         let mut confirm = [0u8; 6];
         confirm[..4].copy_from_slice(&wire_hero.to_be_bytes());
         confirm[4..].copy_from_slice(&[1, 0]);
-        let opening = room
+        let mut opening = room
             .receive(0, 0, Message::known(Opcode::ConfirmSceneOwner, confirm))
             .unwrap();
-        let _ = room.receive(0, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]));
+        // The socket writer sends both deliveries. StartMatch and the first
+        // meter updates are part of the seat's recording as well.
+        opening.extend(
+            room.receive(0, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
+                .unwrap(),
+        );
         room.seats[0].world_actor_written = true;
         room.seats[0].control_world = true;
         if seed_offset.is_some() {

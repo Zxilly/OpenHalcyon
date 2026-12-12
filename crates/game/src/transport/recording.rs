@@ -1562,7 +1562,7 @@ mod tests {
 #[cfg(test)]
 mod offline_ai_replay {
     use super::*;
-    use crate::protocol_invariants_tests::confirm_solo_room;
+    use crate::protocol_invariants_tests::confirm_solo_roster;
     use crate::replication::messages::wire_id;
     use halcyon_protocol::{Fields, HealthImpactType, HeroSpawnBody, ReplayParticipantSummary};
     use halcyon_sim::{CombatEvent, Event, LifecycleEvent, TICK_HZ};
@@ -1654,6 +1654,29 @@ mod offline_ai_replay {
         .await;
     }
 
+    // c65272bb has slots 14..18 on blue and 19..23 on red. Room seats
+    // alternate teams. Both teams field Tony, with independent actor state.
+    const SOLO_RISE_ROSTER: [&str; 10] = [
+        "Amael", "Skye", "Inara", "Alpha", "Ardan", "Tony", "Tony", "Idris", "Varya", "Baron",
+    ];
+
+    #[tokio::test]
+    #[ignore = "explicit 5v5 reference roster QA; set HALCYON_QA_AI_REPLAY_DIR"]
+    async fn offline_ai_5v5_reference_roster() {
+        let root = PathBuf::from(std::env::var_os("HALCYON_QA_AI_REPLAY_DIR").unwrap());
+        assert!(root.is_absolute());
+        std::fs::create_dir(&root).expect("choose a fresh QA output directory");
+        run_match(
+            &root,
+            "5v5_bots_solo",
+            Some(&SOLO_RISE_ROSTER),
+            BotDifficulty::Medium,
+            false,
+            600 * TICK_HZ,
+        )
+        .await;
+    }
+
     #[tokio::test]
     #[ignore = "explicit offline QA batch; set HALCYON_QA_AI_REPLAY_DIR"]
     async fn offline_ai_behavior_batch() {
@@ -1664,7 +1687,7 @@ mod offline_ai_replay {
         std::fs::create_dir(&root).expect("choose a fresh QA output directory");
         for (heroes, difficulty) in audit::ROSTERS {
             for mode in ["standard_bots_solo", "blitz_bots_solo"] {
-                run_match(&root, mode, Some(heroes), difficulty, true, 3600 * TICK_HZ).await;
+                run_match(&root, mode, Some(&heroes), difficulty, true, 3600 * TICK_HZ).await;
             }
         }
     }
@@ -1675,13 +1698,14 @@ mod offline_ai_replay {
     async fn run_match(
         root: &Path,
         mode: &str,
-        heroes: Option<[&str; 6]>,
+        heroes: Option<&[&str]>,
         difficulty: BotDifficulty,
         write_audit: bool,
         max_ticks: u64,
     ) {
+        let seed = (mode == "5v5_bots_solo" && heroes.is_some()).then_some(20261124);
         let (rooms, id, shared, mut rx, mut opening) =
-            confirm_solo_room(mode, heroes, Some(difficulty));
+            confirm_solo_roster(mode, heroes, Some(difficulty), seed);
         let mut audit = write_audit.then(|| audit::Audit::new(root, id, mode, difficulty));
         rooms.set_replay_directory(root).unwrap();
 
@@ -1798,6 +1822,15 @@ mod offline_ai_replay {
         let owner = &manifest.participants[0];
         assert_eq!((owner.slot, owner.team, owner.bot), (0, 0, true));
         assert!(manifest.participants.iter().all(|actor| actor.bot));
+        if let Some(roster) = heroes {
+            assert!(
+                manifest
+                    .participants
+                    .iter()
+                    .map(|p| p.hero.as_str())
+                    .eq(roster.iter().copied())
+            );
+        }
         assert!(records.windows(2).all(|pair| pair[0].time <= pair[1].time));
         assert!(records.iter().any(|record| {
             record.time == 0.0
