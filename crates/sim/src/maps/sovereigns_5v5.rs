@@ -913,16 +913,29 @@ impl Room<'_> {
     /// a corresponding sim entity. A projectile or effect can advance next_id
     /// into the middle of a reserved range before the next unit or ward spawns.
     pub(crate) fn next_actor_id(&self) -> u32 {
-        const WIRE_OFFSET: u32 = 1499;
-        if !self.is_5v5_enabled() {
-            return self.next_id;
+        if self.is_5v5_enabled() {
+            self.next_rise_actor_id()
+        } else {
+            self.next_id
         }
+    }
+
+    fn next_rise_actor_id(&self) -> u32 {
+        const WIRE_OFFSET: u32 = 1499;
         match self.next_id.saturating_add(WIRE_OFFSET) {
             LEFT_BASE_SHOP..=RIGHT_RIVER_SHOP => RIGHT_RIVER_SHOP + 1 - WIRE_OFFSET,
             BLACKCLAW_PIT_MARKER..=GHOSTWING_PIT_MARKER => GHOSTWING_PIT_MARKER + 1 - WIRE_OFFSET,
             FIRST_CAMP_MARKER..=LAST_CAMP_MARKER => LAST_CAMP_MARKER + 1 - WIRE_OFFSET,
             _ => self.next_id,
         }
+    }
+
+    /// During advance_5v5 the map is held locally, so the generic spawner
+    /// cannot infer the map from self.map_5v5. Check each member of a camp
+    /// independently in case a pair straddles the start of a reserved range.
+    fn spawn_rise_unit(&mut self, team: u8, kind: Kind, stats: Stats, pos: Position) -> u32 {
+        self.next_id = self.next_rise_actor_id();
+        self.spawn_with_stats(team, kind, stats, pos, false)
     }
 
     /// Capture the opening player's side once. Bot takeover and reconnects
@@ -2076,7 +2089,7 @@ impl Room<'_> {
                     let base = map.palette.stats_for_raw(template.as_raw());
                     let (scaled, max_hp) = scaled_unit_stats(base, camp_level);
                     let pos = map.camps[idx].spawns[u_i.min(1)];
-                    let id = self.spawn_with_stats(NEUTRAL_TEAM, Kind::Neutral, scaled, pos, false);
+                    let id = self.spawn_rise_unit(NEUTRAL_TEAM, Kind::Neutral, scaled, pos);
                     let spawned_idx = self.entities.len() - 1;
                     self.entities.set_level(spawned_idx, camp_level);
                     let mut v = self.entities.vitals(spawned_idx);
@@ -2105,13 +2118,7 @@ impl Room<'_> {
             let level = camp_level_at(tick, 360, 10);
             let (scaled, max_hp) =
                 scaled_unit_stats(map.palette.stats_for_raw(TEMPLATE_GHOSTWING), level);
-            let id = self.spawn_with_stats(
-                NEUTRAL_TEAM,
-                Kind::Neutral,
-                scaled,
-                GHOSTWING_PIT_POS,
-                false,
-            );
+            let id = self.spawn_rise_unit(NEUTRAL_TEAM, Kind::Neutral, scaled, GHOSTWING_PIT_POS);
             let spawned_idx = self.entities.len() - 1;
             self.entities.set_level(spawned_idx, level);
             let mut v = self.entities.vitals(spawned_idx);
@@ -2146,13 +2153,7 @@ impl Room<'_> {
                 map.palette.stats_for_raw(TEMPLATE_BLACKCLAW_UNCAPTURED),
                 level,
             );
-            let id = self.spawn_with_stats(
-                NEUTRAL_TEAM,
-                Kind::Neutral,
-                scaled,
-                BLACKCLAW_PIT_POS,
-                false,
-            );
+            let id = self.spawn_rise_unit(NEUTRAL_TEAM, Kind::Neutral, scaled, BLACKCLAW_PIT_POS);
             let spawned_idx = self.entities.len() - 1;
             self.entities.set_level(spawned_idx, level);
             let mut v = self.entities.vitals(spawned_idx);
@@ -2195,7 +2196,7 @@ impl Room<'_> {
             }
             let pos = Position { x: 0.0, y: 0.0 };
             let goal = self.layout.objective(1 - team);
-            let id = self.spawn_with_stats(team, Kind::Minion, scaled, pos, false);
+            let id = self.spawn_rise_unit(team, Kind::Minion, scaled, pos);
             let spawned_idx = self.entities.len() - 1;
             self.entities.set_level(spawned_idx, effective_level);
             let mut v = self.entities.vitals(spawned_idx);
@@ -3051,6 +3052,56 @@ mod tests {
             assert_eq!(id + 1499, last + 1);
             assert_eq!(world.next_id, id + 1);
         }
+    }
+
+    #[test]
+    fn rise_camp_and_boss_spawns_skip_reserved_ids_during_map_updates() {
+        // Solo 306.600 s: Big Bears at (34.47, 18.42) and (34.44, 14.97)
+        // were correcting the two existing minimap icons 6586 and 6587.
+        for (first, expected) in [(6586, [6592, 6593]), (6579, [6579, 6592])] {
+            let (mut world, _) = setup_5v5_world();
+            let tick = 3066 * TICK_HZ / 10;
+            world.tick = tick;
+            world.next_id = first - 1499;
+            let map = world.map_5v5.as_mut().unwrap();
+            let camp = map.camps.iter_mut().find(|c| c.actor_id == 6586).unwrap();
+            camp.next_spawn_tick = Some(tick);
+            world.advance_5v5(&mut Vec::new());
+            let map = world.map_5v5.as_ref().unwrap();
+            let camp = map.camps.iter().find(|c| c.actor_id == 6586).unwrap();
+            assert_eq!(
+                camp.alive_ids
+                    .iter()
+                    .map(|id| id + 1499)
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            for (i, &id) in camp.alive_ids.iter().enumerate() {
+                let index = world.index(id).unwrap();
+                assert_eq!(
+                    world.entities[index].type_id,
+                    EntityTemplate::BigBear.as_raw()
+                );
+                assert_eq!(world.entities.position(index), camp.spawns[i]);
+            }
+        }
+        let (mut world, _) = setup_5v5_world();
+        world.tick = GHOSTWING_SPAWN_TICK;
+        world.next_id = 6532 - 1499;
+        world.advance_5v5(&mut Vec::new());
+        assert_eq!(world.ghostwing_status().unwrap().0.unwrap() + 1499, 6534);
+        world.tick = BLACKCLAW_SPAWN_TICK;
+        world.next_id = 6566 - 1499;
+        world.advance_5v5(&mut Vec::new());
+        assert_eq!(world.blackclaw_status().unwrap().0.unwrap() + 1499, 6568);
+
+        let (mut world, _) = setup_5v5_world();
+        let tick = BLACKCLAW_SPAWN_TICK + 15 * TICK_HZ;
+        world.tick = tick;
+        world.next_id = 6581 - 1499;
+        world.map_5v5.as_mut().unwrap().blackclaw.pending_descent = Some((tick, 0, 1));
+        world.advance_5v5(&mut Vec::new());
+        assert_eq!(world.blackclaw_status().unwrap().1.unwrap() + 1499, 6592);
     }
 
     #[test]
