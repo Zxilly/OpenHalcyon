@@ -647,6 +647,7 @@ impl Room {
             return;
         }
         let mut out = vec![];
+        let mut recall_cleanup = Vec::new();
         let aral = self.legacy_aral();
         let postgame = result_frames::lost_crystal(&self.world);
         let spawned = |actor| {
@@ -760,9 +761,13 @@ impl Room {
                         position,
                         0.0,
                     );
-                    crate::replication::mirror::encode_recall_complete(
-                        id, position, height, &mut out,
-                    );
+                    recall_cleanup.extend(crate::replication::mirror::encode_recall_complete(
+                        self.known_queue,
+                        id,
+                        position,
+                        height,
+                        &mut out,
+                    ));
                 }
                 Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
                     out.push(Message::position(wire_id(id), position.x, position.y))
@@ -826,6 +831,7 @@ impl Room {
                 }
             }
         }
+        out.extend(recall_cleanup);
         for actor in self.world.entities.iter_views() {
             let current = actor.shield_state();
             let previous = self

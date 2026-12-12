@@ -15,7 +15,7 @@ use halcyon_protocol::{
     BuffMutation, BuffPrefix, BuffStack, ConsumeItemBody, DeathBody, EntitySpawnBody, Fields,
     ForcedMove, ForcedMoveMode, HeroDeathState, HeroSpawnBody, ImpactBody, ItemGrantBody, Message,
     MoveToBody, Opcode, PositionBody, ResourceChange, ServerMoveBody, StopActorBody,
-    TeleportToBody,
+    TeleportToBody, ce::KnownQueue,
 };
 use halcyon_sim::{
     ActiveSimBuff, ActorShieldState, ForcedMoveKind, Kind, MoveSpeedSnapshot, Position,
@@ -124,23 +124,52 @@ pub(crate) fn encode_recall_cancel_buffs(actor_id: u32, out: &mut Batch) {
     }
 }
 
-/// Encodes official Recall completion (`0x0419 Effect_Withdraw_Finish` + `0x0409 TeleportTo`).
+/// Encodes Recall completion and returns any cancellation to flush after landing heals.
+/// In Solo Rise (c65272bb at 120.872s), only Withdraw (25) gets a timeout callback
+/// before the finish effect and a cancellation later that tick. Its companion (26)
+/// expires locally. A channel interrupt still cancels both without a callback.
 pub(crate) fn encode_recall_complete(
+    queue: Option<KnownQueue>,
     actor_id: u32,
     destination: Position,
     height: f32,
     out: &mut Batch,
-) {
+) -> Option<Message> {
+    const SOLO_RISE_LANDING_FLAG: u8 = 0;
+    const DEFAULT_LANDING_FLAG: u8 = 1;
+
     let wire = wire_id(actor_id);
     if wire == u16::MAX {
-        return;
+        return None;
     }
     let wire_actor = u32::from(wire);
+    let solo_rise = queue == Some(KnownQueue::SoloBots);
+    let cleanup = solo_rise.then(|| {
+        let timeout = BuffMutation {
+            target: wire_actor,
+            instance: recall_buff_instances(actor_id)[0],
+            change: BuffChange::Timeout,
+            padding: &[0; 6],
+        };
+        out.push(timeout.to_message().expect("fixed Withdraw timeout body"));
+        BuffMutation {
+            change: BuffChange::Cancel,
+            ..timeout
+        }
+        .to_message()
+        .expect("fixed Withdraw cancellation body")
+    });
     let pos = [destination.x, height, destination.y];
     out.push(
         crate::abilities::hero_wire::packets::play_withdraw_finish_pfx(wire_actor, destination),
     );
-    out.push(Message::actor_relocation(wire_actor, pos, 1));
+    let flag = if solo_rise {
+        SOLO_RISE_LANDING_FLAG
+    } else {
+        DEFAULT_LANDING_FLAG
+    };
+    out.push(Message::actor_relocation(wire_actor, pos, flag));
+    cleanup
 }
 
 /// Permanent buff duration encoding (`-1.0` in IEEE-754 binary16).
@@ -1660,7 +1689,14 @@ mod tests {
 
         let home = Position { x: -45.0, y: 0.0 };
         let mut complete_out = Vec::new();
-        encode_recall_complete(hero.id, home, 0.0, &mut complete_out);
+        let cleanup = encode_recall_complete(
+            Some(KnownQueue::Blitz),
+            hero.id,
+            home,
+            0.0,
+            &mut complete_out,
+        );
+        assert!(cleanup.is_none());
         assert_eq!(complete_out.len(), 2);
         assert_eq!(
             complete_out[0].known_opcode(),
@@ -1670,6 +1706,83 @@ mod tests {
         let (tp, _) = TeleportToBody::read_with_padding(&complete_out[1].body).expect("0x0409");
         assert_eq!(tp.actor, u32::from(wire_id(hero.id)));
         assert_eq!(tp.flag, 1);
+    }
+
+    #[tokio::test]
+    async fn solo_rise_recall_times_out_only_withdraw_then_cancels_it_after_the_heal() {
+        use halcyon_sim::{ActorDeltaBatch, CombatEvent, Event, HealKind, LifecycleEvent};
+
+        let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
+            KnownQueue::SoloBots.as_str(),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        let id = room.world.entities[0].id;
+        let position = room.world.entities.position(0);
+        let target = u32::from(wire_id(id));
+        let duration_ticks = 4 * TICK_HZ;
+        let mut project = |events: &[Event]| {
+            room.build_replication_frames(
+                events,
+                &ActorDeltaBatch::default(),
+                &[Vec::new(), Vec::new()],
+                &[],
+                &[],
+            )
+            .remove(0)
+            .into_combined()
+        };
+        let start = project(&[LifecycleEvent::RecallStarted { id, duration_ticks }.into()]);
+        let channels = start
+            .iter()
+            .filter_map(|m| match m.fields().ok()? {
+                Fields::BuffApplication(b)
+                    if b.prefix.target == target && matches!(b.prefix.definition, 25 | 26) =>
+                {
+                    Some((b.prefix.definition, b.prefix.instance))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(channels.len(), 2);
+        assert_eq!((channels[0].0, channels[1].0), (25, 26));
+
+        let completed = project(&[
+            LifecycleEvent::RecallComplete { id, position }.into(),
+            CombatEvent::Heal {
+                source: id,
+                target: id,
+                amount: 194.25,
+                hp: 777.0,
+                kind: HealKind::Fountain,
+            }
+            .into(),
+        ]);
+        let terminals = completed
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let b = m.buff_mutation()?;
+                (b.target == target).then_some((i, b))
+            })
+            .collect::<Vec<_>>();
+        let [(first, timeout), (last, cancel)] = terminals[..] else {
+            panic!("expected just the two primary callbacks: {terminals:?}");
+        };
+        assert_eq!(timeout.change, BuffChange::Timeout);
+        assert_eq!(cancel.change, BuffChange::Cancel);
+        assert_eq!(timeout.instance, channels[0].1);
+        assert_eq!(cancel.instance, timeout.instance);
+        assert_eq!(timeout.padding, [0; 6]);
+        assert_eq!(cancel.padding, [0; 6]);
+        let effect = completed[first + 1].play_pfx_at_location().unwrap();
+        assert_eq!((effect.effect_key, effect.actor), (0x48d9_5353, target));
+        let landing = &completed[first + 2];
+        assert!(landing.is(Opcode::TeleportTo));
+        let (tp, _) = TeleportToBody::read_with_padding(&landing.body).unwrap();
+        assert_eq!((tp.actor, tp.flag), (target, 0));
+        assert!(completed[first + 3..last].iter().any(|m| m.is(Opcode::HealthImpact)));
     }
 
     #[test]

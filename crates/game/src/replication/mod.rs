@@ -1499,13 +1499,22 @@ impl Room {
                 Event::Lifecycle(LifecycleEvent::RecallComplete { id, position }) => {
                     let mut complete_buf = Vec::new();
                     let height = messages::spawn_stage_height(&self.world, position, 0.0);
-                    mirror::encode_recall_complete(id, position, height, &mut complete_buf);
+                    let cleanup = mirror::encode_recall_complete(
+                        self.known_queue,
+                        id,
+                        position,
+                        height,
+                        &mut complete_buf,
+                    );
                     for &seat in &team_seats {
                         if self.scene_views[seat].knows(id) || self.seats[seat].peers[1].is_some() {
                             if stream_set.contains(&id) {
                                 seat_frames[seat]
                                     .phase2_movement
                                     .extend(complete_buf.iter().cloned());
+                                seat_frames[seat]
+                                    .phase5_cleanup_clock
+                                    .extend(cleanup.iter().cloned());
                             }
                             self.scene_views[seat]
                                 .mirror
