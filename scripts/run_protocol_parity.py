@@ -236,20 +236,21 @@ class Scan:
                 if preview
                 else hero_event_report.vgr_events(path, include_partial=True)
             )
-            if live_aral:
-                # match_aral has checked the scene already. Feed the same
-                # gameplay vocabulary as aral_events, preserving launch adjacency.
+            if live_aral and module is not verify_hero_shots:
+                # match_aral has checked the scene already. The shot audit
+                # uses all VGR records to preserve release evidence indices.
                 stream = (
                     (op, body)
                     for op, body in stream
                     if op != hero_event_report.SCENE_SETTINGS
-                    and (
-                        module is verify_hero_shots
-                        or op in hero_event_report.ARAL_FRAME_BYTES
-                    )
+                    and op in hero_event_report.ARAL_FRAME_BYTES
                 )
             if module is verify_hero_shots:
-                result = module.audit(stream, aral=aral)
+                result = (
+                    module.audit_live_aral(path)
+                    if live_aral
+                    else module.audit(stream, aral=aral)
+                )
                 if result.issues:
                     raise ValueError(f"{dict(result.issues)} at {result.first_error}")
             else:

@@ -12,6 +12,8 @@ use halcyon_types::{MatchHost, Reservation};
 use std::time::Instant;
 use tokio::sync::watch;
 
+mod lyra;
+
 struct Reference {
     sample: u32,
     // 03F3 in wire actor order. Teams below are zero-based simulation teams.
@@ -189,9 +191,11 @@ async fn play(root: &Path, reference: &Reference) {
         .unwrap();
     let shared = rooms.room(id).unwrap();
     let viewer = reference.viewer;
+    let mut energy = lyra::Evidence::default();
     let (tick, metadata, settings, batches) = {
         let mut room = shared.lock().unwrap();
         let (mut streams, settings, opening) = enter_scene(&mut room, reference);
+        let mut live_records = 1 + opening.len(); // MatchSettings precedes the opening.
         let mut batches = vec![(
             0,
             opening,
@@ -202,9 +206,11 @@ async fn play(root: &Path, reference: &Reference) {
             let checkpoint = next
                 .is_multiple_of(CHUNK_TICKS)
                 .then(|| keyframe::Snapshot::capture(&room, viewer, next));
-            room.tick();
+            let events = room.tick_capturing_events();
             assert_eq!(room.world.tick, next);
             let messages = drain(&mut streams, viewer);
+            energy.observe(&room.scene_views[viewer], &events, &messages, live_records);
+            live_records += messages.len();
             if checkpoint.is_some() || !messages.is_empty() {
                 batches.push((next, messages, checkpoint));
             }
@@ -241,6 +247,7 @@ async fn play(root: &Path, reference: &Reference) {
     let live = live_stream(settings, &batches);
     let (manifest, records) = record_replay(&rooms, root, id, tick, metadata, batches, None).await;
     let path = root.join(id.to_string()).join("live.vgr");
+    energy.write(&path, &live);
     std::fs::write(&path, live).unwrap();
     let opening = || {
         records

@@ -158,6 +158,7 @@ impl SpellEffect {
                 world.next_hero_projectile(),
                 Missile::Heavy,
                 Some(LyraHeavyRelease {
+                    energy_before: energy,
                     energy_spent,
                     cooldown_seconds,
                 }),

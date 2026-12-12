@@ -1,4 +1,8 @@
+import hashlib
+import json
+from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 import unittest
 
 from verify_hero_shots import (
@@ -10,6 +14,7 @@ from verify_hero_shots import (
     OP_MOD_RES,
     OP_PLAY_TGT_ABILITY,
     audit,
+    audit_live_aral,
 )
 
 
@@ -26,6 +31,91 @@ def play(actor, target, selector):
 
 
 class HeroShots(unittest.TestCase):
+    def test_local_lyra_requires_exact_pre_debit_evidence_for_partial_payment(self):
+        # suite37, ff8a37e1 records 14136, 14150 and 14256..14258. The
+        # simulated pre-debit f32 is a separate input from the wire amount.
+        events = [
+            (0x046F, b""),
+            hero(269, 1502, 18),
+            *[(OP_LEVEL_UP, struct.pack(">II6x", 1502, 1))] * 3,
+            play(1502, 0x091C, 9),
+            (
+                OP_FIRE_PROJ,
+                bytes.fromhex("0000759a4a1db8d600000000003f12121a0000000000"),
+            ),
+            (OP_MOD_RES, bytes.fromhex("000005dec1886b58020001000000")),
+            (
+                OP_FIRE_PROJ,
+                bytes.fromhex("0000759b4a1db8d600000000004012121a0000000000"),
+            ),
+            (OP_MODIFY_COOLDOWN, bytes.fromhex("000005ded60c580b3f8036b50100")),
+        ]
+        with TemporaryDirectory() as tmp:
+            replay = Path(tmp) / "live.vgr"
+            witness = replay.with_name("lyra-energy.json")
+
+            def write_replay(stream):
+                replay.write_bytes(
+                    b"".join(
+                        struct.pack(">fIH", i / 20, len(b) + 2, op) + b
+                        for i, (op, b) in enumerate(stream)
+                    )
+                )
+
+            shot = {
+                "record": 9,
+                "actor": 1502,
+                "projectile": 0x759B,
+                "energy_bits": 0x41886B58,
+            }
+
+            def write_evidence(*shots):
+                witness.write_text(
+                    json.dumps(
+                        {
+                            "live_sha256": hashlib.sha256(
+                                replay.read_bytes()
+                            ).hexdigest(),
+                            "shots": shots,
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+
+            write_replay(events)
+            mismatch = {"Lyra energy cost at level": 1}
+            self.assertEqual(audit_live_aral(replay).issues, mismatch)
+            write_evidence(shot)
+            result = audit_live_aral(replay)
+            self.assertFalse(result.issues)
+            self.assertEqual(result.extra["Lyra balance-limited debit"], 1)
+            self.assertEqual(audit(events, aral=True).issues, mismatch)
+            for bits in (0x41886B57, 0x41886B59, 0x43000000):
+                write_evidence(dict(shot, energy_bits=bits))
+                self.assertEqual(audit_live_aral(replay).issues, mismatch)
+            for row in (
+                dict(shot, record=8),
+                dict(shot, actor=1501),
+                dict(shot, projectile=0x759A),
+                dict(shot, energy_bits=0x7FC00000),
+            ):
+                write_evidence(row)
+                with self.assertRaises(ValueError):
+                    audit_live_aral(replay)
+            write_evidence(shot, shot)
+            with self.assertRaises(ValueError):
+                audit_live_aral(replay)
+            write_evidence(shot)
+            write_replay(events[:7] + events[8:])
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                audit_live_aral(replay)
+            write_evidence(dict(shot, record=8))
+            self.assertEqual(
+                audit_live_aral(replay).issues, {"missing Lyra energy debit": 1}
+            )
+            write_evidence(dict(shot, record=8, energy_bits=0))
+            self.assertFalse(audit_live_aral(replay).issues)
+
     def test_lyra_heavy_reuses_target_and_requires_energy_and_timer(self):
         # ff8a37e1. The heavy follows a primary without a second 0415.
         events = [

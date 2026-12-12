@@ -305,6 +305,9 @@ impl HealKind {
 /// Spent only when Lyra actually launches the second missile.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct LyraHeavyRelease {
+    /// Authoritative balance immediately before the debit, without rounding or clamping.
+    #[serde(default)]
+    pub energy_before: f32,
     pub energy_spent: f32,
     pub cooldown_seconds: f32,
 }

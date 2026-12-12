@@ -153,6 +153,7 @@ fn lyra_aral_pair_uses_distinct_projectiles_crystal_damage_and_a_single_reset() 
     let (second, release) = fire.iter().find_map(launch).unwrap();
     assert_ne!(first, second);
     let release = release.unwrap();
+    assert_eq!(release.energy_before, 200.);
     assert_eq!(release.energy_spent, 16.35);
     assert!((release.cooldown_seconds - f32::from_bits(0x3f8b_c370)).abs() < 0.00001);
     assert!((w.entities.energy(0) - 183.65).abs() < 0.0001);
@@ -270,9 +271,9 @@ fn lyra_can_cancel_before_either_muzzle_and_low_energy_never_blocks_the_heavy() 
                 .iter()
                 .filter_map(launch)
                 .filter_map(|(_, h)| h)
-                .map(|h| h.energy_spent)
+                .map(|h| (h.energy_before, h.energy_spent))
                 .collect::<Vec<_>>(),
-            [energy]
+            [(energy, energy)]
         );
         assert_eq!(w.entities.energy(0), 0.);
         assert!(!has_slow(&events));

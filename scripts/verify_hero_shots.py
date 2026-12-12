@@ -1,6 +1,8 @@
 """Check targeted hero shots and secondary launches in ARAL previews and VGRs."""
 
 import argparse
+import hashlib
+import json
 import math
 from collections import Counter
 from dataclasses import dataclass, field
@@ -70,6 +72,7 @@ LYRA_ARAL_DEBITS = (
     0xC19F999A,
 )
 WORD = struct.Struct(">I")
+FLOAT = struct.Struct(">f")
 TIMER = struct.Struct(">IIfBB")
 RESOURCE = struct.Struct(">IfBBBB")
 SPAWN = struct.Struct(">III")
@@ -93,7 +96,39 @@ class Audit:
             self.first_error = f"event {index}, actor {actor}, {reason}"
 
 
-def audit(events, *, aral=False):
+def audit_live_aral(path):
+    """Use pre-debit simulation evidence only for its exact offline VGR."""
+    proof = path.with_name("lyra-energy.json")
+    events = vgr_events(path, include_partial=True)
+    if not proof.is_file():
+        return audit(events, aral=True)
+    data = json.loads(proof.read_text(encoding="utf-8"))
+    if (
+        not isinstance(data, dict)
+        or data.get("live_sha256") != hashlib.sha256(path.read_bytes()).hexdigest()
+    ):
+        raise ValueError("Lyra evidence does not match live VGR")
+    if not isinstance(data.get("shots"), list) or not data["shots"]:
+        raise ValueError("missing Lyra evidence rows")
+    balances = {}
+    for row in data["shots"]:
+        if (
+            not isinstance(row, dict)
+            or row.keys() != {"record", "actor", "projectile", "energy_bits"}
+            or any(type(v) is not int or not 0 <= v <= 0xFFFFFFFF for v in row.values())
+        ):
+            raise ValueError("invalid Lyra evidence row")
+        index = row["record"]
+        balance = FLOAT.unpack(WORD.pack(row["energy_bits"]))[0]
+        if index == 0 or index in balances or not 0 <= balance < math.inf:
+            raise ValueError("invalid Lyra record or balance")
+        balances[index] = row["actor"], row["projectile"], balance
+    # Keep every record, including the scene setup. The witness counts from
+    # the first VGR record, before any filtering for a particular validator.
+    return audit(events, aral=True, _balances=balances)
+
+
+def audit(events, *, aral=False, _balances=None):
     result = Audit()
     slots, heroes, pending = {}, {}, {}
     lyra_targets = {}
@@ -173,6 +208,12 @@ def audit(events, *, aral=False):
                     actor, None
                 ) != target_slot:
                     result.fail(index, actor, "Lyra follow-up muzzle or target")
+                balance = None
+                if _balances is not None:
+                    evidence = _balances.pop(index, None)
+                    if evidence is None or evidence[:2] != (actor, projectile):
+                        raise ValueError(f"unpaired Lyra evidence at record {index}")
+                    balance = evidence[2]
                 payment = (
                     RESOURCE.unpack_from(previous[1])
                     if previous and previous[0] == OP_MOD_RES
@@ -183,14 +224,19 @@ def audit(events, *, aral=False):
                         result.fail(index, actor, "Lyra energy fields")
                     elif aral:
                         gained = lyra_levels_gained[actor]
-                        if (
-                            gained >= len(LYRA_ARAL_DEBITS)
-                            or WORD.unpack_from(previous[1], WORD.size)[0]
-                            != LYRA_ARAL_DEBITS[gained]
-                        ):
+                        if gained >= len(LYRA_ARAL_DEBITS):
                             result.fail(index, actor, "Lyra energy cost at level")
+                        else:
+                            full = FLOAT.unpack(WORD.pack(LYRA_ARAL_DEBITS[gained]))[0]
+                            expected = full if balance is None else max(full, -balance)
+                            # Both operands are exact wire f32s. Even a one-bit
+                            # difference in a partial debit must remain a failure.
+                            if payment[1] != expected:
+                                result.fail(index, actor, "Lyra energy cost at level")
+                            elif expected != full:
+                                result.extra["Lyra balance-limited debit"] += 1
                     result.extra["Lyra energy debit"] += 1
-                elif aral:
+                elif aral and balance != 0:
                     result.fail(index, actor, "missing Lyra energy debit")
                 # At zero energy a local shot may have no payable debit.
                 result.extra["Lyra heavy"] += 1
@@ -218,6 +264,8 @@ def audit(events, *, aral=False):
         result.fail("end", due_timer, "Lyra follow-up cooldown")
     if split:
         result.fail("end", split[0], "missing Ringo primary")
+    if _balances:
+        raise ValueError("unused Lyra evidence")
     return result
 
 
