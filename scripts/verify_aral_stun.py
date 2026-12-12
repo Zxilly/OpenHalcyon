@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""Check stun cancellation groups against existing ARAL gameplay previews."""
+
+import argparse
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+import re
+import struct
+
+from hero_event_report import ARAL_FRAME_BYTES, aral_events
+import verify_wire_contract as wire
+
+STUN = 22
+MODIFY_COOLDOWN = 0x0428
+CONSUME_ITEM = 0x044B
+FIRST_ITEM_INSTANCE = 2000
+STACK_GRANT = 0xFFFFFFFF
+ACTOR_WORD = struct.Struct(">I")
+REFERENCE = struct.Struct(">4xI")
+BUFF_DEFINITION = struct.Struct(">14xH")
+HERO_IDENTITY = struct.Struct(">I4xI")
+CANCEL = struct.Struct(">IIBB4s")
+# Sizes include the opcode and transport padding. Only the two original
+# preview fields used by aral_events (scene and hero) may be truncated.
+WIDTHS = {
+    wire.OP_APPLY_BUFF_COMPACT: ARAL_FRAME_BYTES[wire.OP_APPLY_BUFF_COMPACT],
+    wire.OP_MOVE_CORR: 16,
+    wire.OP_CANCEL_BUFF: 16,
+    MODIFY_COOLDOWN: 16,
+    wire.OP_CANCEL_ABILITY: 16,
+    wire.OP_ITEM_GRANT: 16,
+    CONSUME_ITEM: 16,
+    wire.OP_ITEM_ACTIVATED: 24,
+}
+
+
+def attack_limits():
+    """Read the host's selector triples independently of the observed cancels."""
+    root = Path(__file__).resolve().parents[1] / "crates/data/src"
+    templates = (root / "entity_template.rs").read_text(encoding="utf-8")
+    ids = dict(re.findall(r"(?m)^\s*(\w+)\s*=\s*(\d+),", templates))
+    profiles = (root / "basic_attacks.rs").read_text(encoding="utf-8")
+    triples = re.findall(
+        r"EntityTemplate::(\w+),\s*(?:default_selector:\s*)?(\d+),\s*"
+        r"(?:alt_selector:\s*)?(\d+),\s*(?:crit_selector:\s*)?(\d+)[,)]",
+        profiles,
+    )
+    limits = {int(ids[name]): max(map(int, values)) for name, *values in triples}
+    if len(limits) != len(triples) or limits.keys() != wire.HERO_TEMPLATE_NAMES.keys():
+        raise ValueError("cannot resolve the complete basic-attack catalog")
+    return limits
+
+
+def read_match(path):
+    # Reuse scene, roster and server sequence checks. aral_events filters out
+    # inventory and movement, so recover these by the original server index.
+    heroes = {}
+    for opcode, body in aral_events(path):
+        if opcode == wire.OP_HERO_SPAWN:
+            template, actor = HERO_IDENTITY.unpack_from(body)
+            heroes[actor] = template & 0xFFFF
+    records = {}
+    declared = set()
+    with path.open(encoding="utf-8") as source:
+        next(source, None)
+        for line in source:
+            row = json.loads(line)
+            if row["dir"] != "S->C":
+                continue
+            if row["op"] == wire.OP_HERO_SPAWN:
+                _, actor = HERO_IDENTITY.unpack_from(bytes.fromhex(row["dec"])[2:])
+                declared.add(actor)
+                continue
+            if row["op"] not in WIDTHS:
+                continue
+            opcode, index = row["op"], row["i"]
+            frame = bytes.fromhex(row["dec"])
+            if (
+                row["sz"] != WIDTHS[opcode]
+                or len(frame) != WIDTHS[opcode]
+                or int.from_bytes(frame[:2], "big") != opcode
+            ):
+                raise ValueError(f"invalid {opcode:04X} frame at server record {index}")
+            actor = ACTOR_WORD.unpack_from(frame, 2)[0]
+            if actor in heroes:
+                if actor not in declared:
+                    raise ValueError(
+                        f"gameplay before hero declaration at server record {index}"
+                    )
+                records[index] = (opcode, actor, frame[2:])
+    return heroes, records
+
+
+@dataclass
+class Block:
+    where: str
+    template: int
+    held: dict[int, int]
+    items: list[int]
+    selectors: int
+    cleanup: bool
+
+
+@dataclass
+class Audit:
+    roster: set[int] = field(default_factory=set)
+    activated: Counter = field(default_factory=Counter)
+    unpaired: Counter = field(default_factory=Counter)
+    blocks: list[Block] = field(default_factory=list)
+    issues: list[str] = field(default_factory=list)
+
+    def observe(self, path, number, limits):
+        heroes, records = read_match(path)
+        self.roster.update(heroes.values())
+        held = defaultdict(dict)
+        granted = {}
+        grouped = set()
+
+        def matches(index, opcode, actor):
+            return records.get(index, ())[:2] == (opcode, actor)
+
+        for i, (op, actor, body) in records.items():
+            template = heroes[actor]
+            where = f"match {number} record {i} template {template}"
+            if op == wire.OP_ITEM_GRANT:
+                _, item, instance = struct.unpack_from(">III", body)
+                if instance != STACK_GRANT:
+                    held[actor][instance] = item
+                    granted[actor, instance] = item
+            elif op == CONSUME_ITEM:
+                held[actor].pop(REFERENCE.unpack_from(body)[0], None)
+            elif op == wire.OP_ITEM_ACTIVATED:
+                # An activation can follow removal of a stacked consumable.
+                instance = REFERENCE.unpack_from(body)[0]
+                if (actor, instance) in granted:
+                    self.activated[granted[actor, instance]] += 1
+                else:
+                    self.issues.append(
+                        f"{where} activation without grant for {instance}"
+                    )
+            elif op == wire.OP_CANCEL_ABILITY and i not in grouped:
+                if REFERENCE.unpack_from(body)[0] >= FIRST_ITEM_INSTANCE:
+                    self.issues.append(
+                        f"{where} item cancellation outside a stun group"
+                    )
+            elif (
+                op == wire.OP_APPLY_BUFF_COMPACT
+                and BUFF_DEFINITION.unpack_from(body)[0] == STUN
+            ):
+                if not matches(i + 1, wire.OP_MOVE_CORR, actor):
+                    self.unpaired[template] += 1
+                    continue
+                start = i + 2
+                cleanup = (wire.OP_CANCEL_BUFF, wire.OP_CANCEL_BUFF, MODIFY_COOLDOWN)
+                if all(
+                    matches(start + n, opcode, actor)
+                    for n, opcode in enumerate(cleanup)
+                ):
+                    start += len(cleanup)
+                end = limits[template] + 1
+                refs = []
+                while matches(start + len(refs), wire.OP_CANCEL_ABILITY, actor):
+                    index = start + len(refs)
+                    grouped.add(index)
+                    _, ref, first, second, pad = CANCEL.unpack(records[index][2])
+                    if (first, second) != (0, int(len(refs) >= end)) or any(pad):
+                        self.issues.append(
+                            f"{where} invalid flags or padding at {index}"
+                        )
+                    refs.append(ref)
+                if refs[:end] != list(range(end)):
+                    self.issues.append(
+                        f"{where} expected selectors 0..{end - 1}, got {refs[:end]}"
+                    )
+                self.blocks.append(
+                    Block(
+                        where,
+                        template,
+                        held[actor].copy(),
+                        refs[end:],
+                        end,
+                        start != i + 2,
+                    )
+                )
+
+    def check_items(self):
+        # Reverse check with independent 044C activations, including those
+        # observed in another match. Instance ownership always stays local.
+        for block in self.blocks:
+            expected = {
+                key for key, item in block.held.items() if item in self.activated
+            }
+            actual = set(block.items)
+            if (
+                not block.items
+                or block.items != sorted(actual)
+                or block.items[0] < FIRST_ITEM_INSTANCE
+            ):
+                self.issues.append(
+                    f"{block.where} expected increasing 2000+ item references"
+                )
+            if missing := expected - actual:
+                self.issues.append(
+                    f"{block.where} missing active instances {sorted(missing)}"
+                )
+            if absent := actual - block.held.keys():
+                self.issues.append(
+                    f"{block.where} ungranted or removed instances {sorted(absent)}"
+                )
+            if unknown := (actual & block.held.keys()) - expected:
+                self.issues.append(
+                    f"{block.where} no activation evidence for instances {sorted(unknown)}"
+                )
+
+
+def verify(paths):
+    limits = attack_limits()
+    audit = Audit()
+    for number, path in enumerate(paths, 1):
+        audit.observe(path, number, limits)
+    audit.check_items()
+    return audit
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "previews", type=Path, nargs="+", help="one decoded ARAL JSONL per match"
+    )
+    args = parser.parse_args()
+    if len(set(p.resolve() for p in args.previews)) != len(args.previews):
+        parser.error("duplicate preview path")
+    try:
+        audit = verify(args.previews)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        parser.error(str(exc))
+    groups = Counter(b.template for b in audit.blocks)
+    unknown = wire.HERO_TEMPLATE_NAMES.keys() - groups.keys()
+    print(
+        f"{len(audit.blocks)} candidate groups, {sum(b.cleanup for b in audit.blocks)} with cleanup"
+    )
+    print(
+        f"{sum(b.selectors for b in audit.blocks)} expected selectors, {sum(len(b.items) for b in audit.blocks)} item references"
+    )
+    print("Groups by template", dict(sorted(groups.items())))
+    print(
+        f"{sum(audit.activated.values())} activations across {len(audit.activated)} item templates"
+    )
+    items = Counter(b.held[h] for b in audit.blocks for h in b.items if h in b.held)
+    print("Item references by granted template", dict(sorted(items.items())))
+    print("Stuns without immediate correction", dict(sorted(audit.unpaired.items())))
+    print(
+        f"Unknown for {len(unknown)} templates, including roster templates {sorted(audit.roster & unknown)}"
+    )
+    for issue in audit.issues:
+        print(issue)
+    if audit.issues or not groups:
+        raise SystemExit(1)
+    print("All observed groups matched selectors, flags, grants and activations")
+
+
+if __name__ == "__main__":
+    main()
