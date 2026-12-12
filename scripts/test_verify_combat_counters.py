@@ -38,6 +38,7 @@ def credited(victim, killer, *resets):
         attribute(victim, 42),
         counter(victim, 10),
         *resets,
+        counter(killer, 6, 375),
         attribute(killer, 41),
         counter(killer, 9),
     ]
@@ -55,10 +56,13 @@ class CombatCounterTests(unittest.TestCase):
             death(1500, 2007),
             (0x41C, bytes.fromhex("000005dcffffffff3f8000002a000000000000000000")),
             (0x41D, bytes.fromhex("000005dc3f8000000a0001000000")),
+            (0x41D, bytes.fromhex("000005e143bb8000060001000000")),
             (0x41C, bytes.fromhex("000005e1ffffffff3f80000029000000000000000000")),
             (0x41D, bytes.fromhex("000005e13f800000090001000000")),
+            (0x41D, bytes.fromhex("000005e042bb8000060001000000")),
             (0x41D, bytes.fromhex("000005e03f8000000b0001000000")),
             (0x41D, bytes.fromhex("000005e03f0000000c0001000000")),
+            (0x41D, bytes.fromhex("000005de42bb8000060001000000")),
             (0x41D, bytes.fromhex("000005de3f8000000b0001000000")),
             (0x41D, bytes.fromhex("000005de3f0000000c0001000000")),
         ]
@@ -71,6 +75,7 @@ class CombatCounterTests(unittest.TestCase):
             result = check(aral_events(path), aral=True)
             self.assertEqual(result.issues, {})
             self.assertEqual(result.assisted_kills, {(0.5, 0.5): 1})
+            self.assertEqual((result.kill_payments, result.assist_payments), (1, 2))
             self.assertEqual(result.modes, {(0, 1, 0): 6})
             write_preview(path, entries[:-2])
             self.assertIn(
@@ -145,18 +150,43 @@ class CombatCounterTests(unittest.TestCase):
             hero(1501),
             hero(1502),
             *credited(1500, 1501),
+            counter(1502, 6, 187.5),
             counter(1502, 11),
             counter(1502, 12),
             *credited(1501, 1500, counter(1501, 9, 0, 1)),
             counter(1500, 10, 0, 1),
+            counter(1502, 6, 187.5),
             counter(1502, 11),
             counter(1502, 12),
         ]
         result = check(rows, aral=True)
         self.assertEqual(result.issues, {})
         self.assertEqual(result.assisted_kills, {(1.0,): 2})
-        rows[-3] = counter(1501, 10, 0, 1)
+        rows[-4] = counter(1501, 10, 0, 1)
         self.assertIn("incorrect killer reset", check(rows, aral=True).issues)
+
+    def test_kill_and_assist_require_the_actual_payee_and_share(self):
+        rows = credited(1500, 1501)
+        for bad in [
+            counter(1501, 6, 3, flags=(0, 0)),
+            counter(1501, 6, 35, flags=(0, 0)),
+            counter(1500, 6, 375),
+            counter(1501, 6, -375),
+        ]:
+            self.assertIn(
+                "missing preceding kill gold", solo(*rows[:-3], bad, *rows[-2:]).issues
+            )
+        for bad in [counter(1502, 6, 187), counter(1500, 6, 187.5)]:
+            entries = [
+                hero(1500),
+                hero(1501),
+                hero(1502),
+                *rows,
+                bad,
+                counter(1502, 11),
+                counter(1502, 12),
+            ]
+            self.assertIn("wrong ARAL assist gold", check(entries, aral=True).issues)
 
     def test_missing_required_resets_are_not_hidden_by_the_next_kill(self):
         rows = [

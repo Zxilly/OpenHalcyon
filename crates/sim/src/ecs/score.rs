@@ -21,6 +21,20 @@ pub struct GoldIncome {
     pub last_hit_bounties: u64,
     pub lane_proximity_awards: u64,
     pub passive_awards: u64,
+    /// ARAL grants one half of the kill bounty, divided between helpers.
+    /// Keep fractional coins across purchases and subsequent awards.
+    #[serde(skip_serializing_if = "no_assists")]
+    pub assist_quarter_coins: u64,
+}
+
+fn no_assists(coins: &u64) -> bool {
+    *coins == 0
+}
+
+impl GoldIncome {
+    pub fn assist_fraction(self) -> f32 {
+        (self.assist_quarter_coins % 4) as f32 / 4.
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -248,6 +262,20 @@ impl PassiveIncome {
 }
 
 impl Room<'_> {
+    pub(super) fn aral_assist_gold(&mut self, index: usize, bounty: u32, shared: bool) -> f32 {
+        // One helper gets two quarters per coin. Two helpers get one each.
+        let balance = self.entities.gold(index);
+        let income = &mut self.state.scores[index].gold_income;
+        let remainder = income.assist_quarter_coins % 4;
+        let quarters = u64::from(bounty) * if shared { 1 } else { 2 };
+        let available = (4 * u64::from(u32::MAX - balance)).saturating_sub(remainder);
+        let paid = quarters.min(available);
+        income.assist_quarter_coins += paid;
+        self.entities
+            .set_gold(index, balance + ((remainder + paid) / 4) as u32);
+        paid as f32 / 4.
+    }
+
     pub(super) fn native_counter_seats(&self) -> usize {
         if self.is_5v5_enabled() {
             10
@@ -441,6 +469,7 @@ mod tests {
                 ProgressionEvent::Assist {
                     id: 5,
                     shared: true,
+                    gold: None,
                 }
                 .into(),
                 death(5, 7),
@@ -489,11 +518,37 @@ mod tests {
         let assists = events
             .iter()
             .filter_map(|event| match event {
-                Event::Progression(ProgressionEvent::Assist { id, shared }) => Some((*id, *shared)),
+                Event::Progression(ProgressionEvent::Assist { id, shared, gold }) => {
+                    Some((*id, *shared, *gold))
+                }
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(assists, [(3, true), (5, true), (3, false)]);
+        assert_eq!(
+            assists,
+            [
+                (3, true, Some(93.75)),
+                (5, true, Some(93.75)),
+                (3, false, Some(125.))
+            ]
+        );
+        assert_eq!(world.entities.gold(2), 2218);
+        assert_eq!(world.entities.gold(4), 2093);
+        assert_eq!(
+            world
+                .player_score(3)
+                .unwrap()
+                .gold_income
+                .assist_quarter_coins,
+            875
+        );
+        // Spending whole coins leaves the three quarters in the account.
+        world.entities.set_gold(2, 0);
+        assert_eq!(world.aral_assist_gold(2, 115, true), 28.75);
+        assert_eq!(world.entities.gold(2), 29);
+        let income = world.player_score(3).unwrap().gold_income;
+        assert_eq!(income.assist_quarter_coins, 990);
+        assert_eq!(income.assist_fraction(), 0.5);
     }
 
     #[test]
@@ -509,6 +564,7 @@ mod tests {
                 ProgressionEvent::Assist {
                     id: 1,
                     shared: false,
+                    gold: None,
                 }
                 .into(),
                 ProgressionEvent::CreepScore {

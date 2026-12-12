@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter
 from dataclasses import dataclass, field
+import math
 from pathlib import Path
 import struct
 
@@ -30,11 +31,23 @@ class Audit:
     issues: Counter = field(default_factory=Counter)
     examples: dict = field(default_factory=dict)
     confirmed_resets: int = 0
+    kill_payments: int = 0
+    assist_payments: int = 0
     assisted_kills: Counter = field(default_factory=Counter)
 
     def fail(self, reason, index, actor):
         self.issues[reason] += 1
         self.examples.setdefault(reason, (index, actor))
+
+
+def preceding_bounty(previous, actor):
+    """Gold immediately before a kill or ARAL assist. Ignore timed income."""
+    if previous is None or previous[0] != OP_MOD_RES:
+        return None
+    owner, value, resource, mode, first, second, padding = RESOURCE.unpack(previous[1])
+    if (owner, resource, mode, first, second, padding) != (actor, 6, 0, 1, 0, bytes(2)):
+        return None
+    return value if math.isfinite(value) and value > 0 else None
 
 
 def check(events, *, aral):
@@ -47,6 +60,7 @@ def check(events, *, aral):
     pending = None
     assists = []
     victim = killer = None
+    prior = kill_gold = assist_gold = None
     death_run = kill_run = False
     last_reset = 0
 
@@ -63,6 +77,7 @@ def check(events, *, aral):
 
     index = 0
     for index, (op, body) in enumerate(events, 1):
+        previous, prior = prior, (op, body)
         if op == SCENE_SETTINGS:
             if aral or body[:64].rstrip(b"\0") != RISE_SOLO_MODE:
                 raise ValueError("expected Solo Rise scene")
@@ -96,6 +111,7 @@ def check(events, *, aral):
         if op in (SCENE_SETTINGS, OP_ACTOR_DEATH):
             finish_death()
             victim = killer = None
+            kill_gold = assist_gold = None
             death_run = kill_run = False
             last_reset = 0
             if pending:
@@ -114,6 +130,11 @@ def check(events, *, aral):
                 totals[actor, DEATH_RUN] += 1
             elif body[12] == KILLS:
                 killer = actor
+                kill_gold = preceding_bounty(previous, actor)
+                if kill_gold is None:
+                    result.fail("missing preceding kill gold", index, actor)
+                else:
+                    result.kill_payments += 1
                 totals[actor, KILL_RUN] += 1
                 if any(
                     (victim, r) in active for r in (KILL_RUN, ASSIST_RUN, CREEP_RUN)
@@ -174,7 +195,15 @@ def check(events, *, aral):
             kill_run = True
         elif resource == ASSIST_RUN:
             assists.append(amount)
+            if aral:
+                if kill_gold is None or assist_gold != kill_gold * 0.5 * amount:
+                    result.fail("wrong ARAL assist gold", index, actor)
+                else:
+                    result.assist_payments += 1
+                assist_gold = None
         elif resource in (ASSISTS, CREEPS):
+            if aral and resource == ASSISTS:
+                assist_gold = preceding_bounty(previous, actor)
             pending = actor, ASSIST_RUN if resource == ASSISTS else CREEP_RUN
             totals[pending] += 1
     finish_death()
@@ -208,6 +237,9 @@ def main():
                 f"{audit.confirmed_resets} confirmed resets"
             )
             print("  (mode, flag1, flag2)", dict(sorted(audit.modes.items())))
+            print(
+                f"  {audit.kill_payments} kill payments, {audit.assist_payments} verified ARAL assist payments"
+            )
             print("  assist increments grouped by death", dict(audit.assisted_kills))
             for reason, count in audit.issues.items():
                 index, actor = audit.examples[reason]

@@ -156,6 +156,7 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         let worth = u64::from(income.starting_balance)
             + income.passive_awards
             + income.last_hit_bounties
+            + income.assist_quarter_coins / 4
             + income.lane_proximity_awards;
         let fraction = if world
             .ambient_gold_5v5(actor.id)
@@ -165,6 +166,7 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         } else {
             0.
         };
+        let fraction = fraction + income.assist_fraction();
         body.set_gold(
             actor.gold() as f32 + fraction + pending_gold,
             worth as f32 + fraction + pending_gold,
@@ -299,9 +301,43 @@ pub(crate) fn append(
                 out.push(reward_change(id, amount, ActorResource::Experience, reward));
             }
         }
-        Event::Progression(ProgressionEvent::Assist { id, shared }) => {
+        Event::Progression(ProgressionEvent::GoldAward {
+            id,
+            amount,
+            reward: RewardSource::HeroKill { victim },
+        }) => {
+            if previously_declared(id) {
+                // All 36 credited deaths in c65272bb and the three ARAL
+                // streams place the killer's payment immediately before 41.
+                out.push(reward_change(
+                    id,
+                    amount as f32,
+                    ActorResource::SpendableGold,
+                    RewardSource::HeroKill { victim },
+                ));
+                out.push(super::messages::hero_kill_count(id));
+                out.push(counter_change(id, ActorResource::KillStreak, 1.));
+                if world
+                    .player_score(victim)
+                    .is_some_and(|s| s.cleared_streaks.deaths)
+                {
+                    out.push(counter_change(id, ActorResource::DeathStreak, 0.));
+                }
+            }
+        }
+        Event::Progression(ProgressionEvent::Assist { id, shared, gold }) => {
             if previously_declared(id) {
                 if world.uses_incremental_counters() {
+                    if let Some(amount) = gold
+                        && amount > 0.
+                    {
+                        out.push(reward_change(
+                            id,
+                            amount,
+                            ActorResource::SpendableGold,
+                            RewardSource::Bounty,
+                        ));
+                    }
                     out.push(counter_change(id, ActorResource::Assists, 1.));
                     out.push(counter_change(
                         id,
@@ -489,7 +525,7 @@ pub(crate) fn reward_change(
     reward: RewardSource,
 ) -> Message {
     let flagged = match reward {
-        RewardSource::Bounty => true,
+        RewardSource::Bounty | RewardSource::HeroKill { .. } => true,
         RewardSource::PeriodicIncome => resource == ActorResource::Experience,
         RewardSource::Passive | RewardSource::LaneLastHit => false,
     };

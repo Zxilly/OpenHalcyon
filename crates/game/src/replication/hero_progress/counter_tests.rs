@@ -29,7 +29,12 @@ async fn rise_dead_enemy_receives_delayed_last_hit_and_income_only_after_declara
         }
         .into(),
         ProgressionEvent::Level { id, level: 2 }.into(),
-        ProgressionEvent::Assist { id, shared: false }.into(),
+        ProgressionEvent::Assist {
+            id,
+            shared: false,
+            gold: None,
+        }
+        .into(),
         ProgressionEvent::PassiveIncomePulse {
             id,
             gold: 0.3,
@@ -85,20 +90,35 @@ fn aral_credited_death_and_shared_assist_preserve_pair_order() {
     let mut out = Vec::new();
     let death = LifecycleEvent::Death { id: 1, killer: 6 }.into();
     append_combat(&mut out, &world, &death, |_| true);
+    let kill = ProgressionEvent::GoldAward {
+        id: 6,
+        amount: 375,
+        reward: RewardSource::HeroKill { victim: 1 },
+    }
+    .into();
+    assert!(append(&world, &mut out, &kill, |_| true));
     for id in [5, 3] {
-        let assist = ProgressionEvent::Assist { id, shared: true }.into();
+        let assist = ProgressionEvent::Assist {
+            id,
+            shared: true,
+            gold: Some(93.75),
+        }
+        .into();
         assert!(append(&world, &mut out, &assist, |_| true));
     }
-    // ff8a37e1 #9434, retaining only the two counter opcodes.
+    // ff8a37e1 #9434, retaining the observed gold and counter records.
     assert_frames(
         &out[1..],
         &[
             (0x41c, "000005dcffffffff3f8000002a000000000000000000"),
             (0x41d, "000005dc3f8000000a0001000000"),
+            (0x41d, "000005e143bb8000060001000000"),
             (0x41c, "000005e1ffffffff3f80000029000000000000000000"),
             (0x41d, "000005e13f800000090001000000"),
+            (0x41d, "000005e042bb8000060001000000"),
             (0x41d, "000005e03f8000000b0001000000"),
             (0x41d, "000005e03f0000000c0001000000"),
+            (0x41d, "000005de42bb8000060001000000"),
             (0x41d, "000005de3f8000000b0001000000"),
             (0x41d, "000005de3f0000000c0001000000"),
         ],
@@ -107,6 +127,7 @@ fn aral_credited_death_and_shared_assist_preserve_pair_order() {
     let assist = ProgressionEvent::Assist {
         id: 2,
         shared: false,
+        gold: Some(230.),
     }
     .into();
     assert!(append(&world, &mut out, &assist, |_| false));
@@ -116,8 +137,89 @@ fn aral_credited_death_and_shared_assist_preserve_pair_order() {
     assert_frames(
         &out,
         &[
+            (0x41d, "000005dd43660000060001000000"),
             (0x41d, "000005dd3f8000000b0001000000"),
             (0x41d, "000005dd3f8000000c0001000000"),
+        ],
+    );
+}
+
+#[test]
+fn aral_redeclaration_preserves_assist_gold_without_a_second_payment() {
+    let mut world = World::new(15, 6);
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 0, 1, 0, 1, 1]).unwrap();
+    world.use_aral_lane().unwrap();
+    for i in 0..6 {
+        world.entities.set_position(
+            i,
+            Position {
+                x: (i % 2) as f32,
+                y: 0.,
+            },
+        );
+    }
+    world.entities.set_hp(0, 0.1);
+    world.command(6, Command::Attack(1)).unwrap();
+    let assist = (0..16)
+        .flat_map(|_| world.step())
+        .find(|ev| {
+            matches!(
+                ev,
+                Event::Progression(ProgressionEvent::Assist { id: 3, .. })
+            )
+        })
+        .expect("shared assist");
+    let mut body = HeroSpawnBody::default();
+    set_spawn(&world, &mut body, world.entities.view(2));
+    assert_eq!((body.gold, body.cumulative_gold), (2093.75, 2093.75));
+    let mut out = Vec::new();
+    assert!(append(&world, &mut out, &assist, |_| false));
+    assert!(out.is_empty());
+    world.entities.set_gold(2, 93);
+    set_spawn(&world, &mut body, world.entities.view(2));
+    assert_eq!((body.gold, body.cumulative_gold), (93.75, 2093.75));
+}
+
+#[test]
+fn rise_two_kill_awards_do_not_consume_passive_or_lane_credits() {
+    let mut world = World::new(15, 10);
+    world.use_sovereigns_rise_5v5(None).unwrap();
+    let mut out = Vec::new();
+    for (victim, amount) in [(2, 375), (4, 250)] {
+        let reward = ProgressionEvent::GoldAward {
+            id: 1,
+            amount,
+            reward: RewardSource::HeroKill { victim },
+        }
+        .into();
+        assert!(append(&world, &mut out, &reward, |_| false));
+        let before = out.len();
+        for source in [
+            RewardSource::PeriodicIncome,
+            RewardSource::LaneLastHit,
+            RewardSource::Bounty,
+        ] {
+            let other = ProgressionEvent::GoldAward {
+                id: 1,
+                amount,
+                reward: source,
+            }
+            .into();
+            assert!(!append(&world, &mut out, &other, |_| true));
+        }
+        assert_eq!(out.len(), before);
+        assert!(append(&world, &mut out, &reward, |_| true));
+    }
+    assert_frames(
+        &out,
+        &[
+            (0x41d, "000005dc43bb8000060001000000"),
+            (0x41c, "000005dcffffffff3f80000029000000000000000000"),
+            (0x41d, "000005dc3f800000090001000000"),
+            (0x41d, "000005dc437a0000060001000000"),
+            (0x41c, "000005dcffffffff3f80000029000000000000000000"),
+            (0x41d, "000005dc3f800000090001000000"),
         ],
     );
 }
@@ -169,16 +271,30 @@ fn rise_death_resets_only_a_nonempty_streak_and_never_replays_it() {
         world
             .command(killer as u32, Command::Attack(victim as u32))
             .unwrap();
-        let death =
+        let events =
             (0..12)
-                .find_map(|_| {
-                    world.step().into_iter().find(|e| matches!(e,
+                .map(|_| world.step())
+                .find(|frame| {
+                    frame.iter().any(|event| matches!(event,
                 Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == victim as u32
             ))
                 })
                 .expect("hero death");
         let mut live = Vec::new();
-        append_combat(&mut live, &world, &death, |_| true);
+        for ev in events {
+            match ev {
+                Event::Lifecycle(LifecycleEvent::Death { .. }) => {
+                    append_combat(&mut live, &world, &ev, |_| true)
+                }
+                Event::Progression(ProgressionEvent::GoldAward {
+                    reward: RewardSource::HeroKill { .. },
+                    ..
+                }) => {
+                    assert!(append(&world, &mut live, &ev, |_| true));
+                }
+                _ => {}
+            }
+        }
         if victim == 1 {
             assert_frames(
                 &live[1..],
@@ -186,6 +302,7 @@ fn rise_death_resets_only_a_nonempty_streak_and_never_replays_it() {
                     (0x41c, "000005dcffffffff3f8000002a000000000000000000"),
                     (0x41d, "000005dc3f8000000a0001000000"),
                     (0x41d, "000005dc00000000090101000000"),
+                    (0x41d, "000005df437a0000060001000000"),
                     (0x41c, "000005dfffffffff3f80000029000000000000000000"),
                     (0x41d, "000005df3f800000090001000000"),
                 ],

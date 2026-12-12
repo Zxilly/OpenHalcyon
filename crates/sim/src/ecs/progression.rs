@@ -1098,6 +1098,8 @@ impl Room<'_> {
         // travelled beyond the project assist radius after release.
         let killer_kind = self.index(src).map(|j| self.entities[j].kind);
         let hero_kill = killer_kind == Some(Kind::Hero);
+        let credited_kill =
+            kind == Kind::Hero && hero_kill && src != id && self.uses_incremental_counters();
         if kind == Kind::Hero && team < 2 && self.entities[i].team != team {
             let scoring_team = &mut self.team_scores[usize::from(team)];
             match killer_kind {
@@ -1159,7 +1161,9 @@ impl Room<'_> {
                     ProgressionEvent::GoldAward {
                         id: a_id,
                         amount,
-                        reward: if Some(j) == rise_last_hit {
+                        reward: if credited_kill && a_id == src {
+                            crate::RewardSource::HeroKill { victim: id }
+                        } else if Some(j) == rise_last_hit {
                             crate::RewardSource::LaneLastHit
                         } else {
                             crate::RewardSource::Bounty
@@ -1182,13 +1186,12 @@ impl Room<'_> {
             }
             if publish_native_counters && enemy && a_id != src {
                 match kind {
-                    Kind::Hero
-                        if hero_kill && !matches!(self.state.layout, Layout::Aral { .. }) =>
-                    {
+                    Kind::Hero if hero_kill && !credited_kill => {
                         events.push(
                             ProgressionEvent::Assist {
                                 id: a_id,
                                 shared: false,
+                                gold: None,
                             }
                             .into(),
                         );
@@ -1208,19 +1211,23 @@ impl Room<'_> {
             allies[count] = j;
             count += 1;
         }
-        if matches!(self.state.layout, Layout::Aral { .. })
-            && enemy
-            && kind == Kind::Hero
-            && hero_kill
-        {
+        if credited_kill && enemy {
             // Resolve this death's helpers before distributing resource 12.
             // The killer can be dead or out of range when a projectile lands.
-            let helpers = allies[..count]
-                .iter()
-                .map(|&j| self.entities[j].id)
-                .filter(|&id| id != src);
-            let shared = helpers.clone().count() == 2;
-            events.extend(helpers.map(|id| ProgressionEvent::Assist { id, shared }.into()));
+            let aral = matches!(self.state.layout, Layout::Aral { .. });
+            let shared = aral
+                && allies[..count]
+                    .iter()
+                    .filter(|&&j| self.entities[j].id != src)
+                    .count()
+                    == 2;
+            for &j in &allies[..count] {
+                let id = self.entities[j].id;
+                if id != src {
+                    let gold = aral.then(|| self.aral_assist_gold(j, bounty, shared));
+                    events.push(ProgressionEvent::Assist { id, shared, gold }.into());
+                }
+            }
         }
         if kind == Kind::Minion
             && self.uses_standard_blitz_basic_attack_phases()

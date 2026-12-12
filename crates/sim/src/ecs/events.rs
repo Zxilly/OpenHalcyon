@@ -551,6 +551,10 @@ impl From<LifecycleEvent> for Event {
 pub enum RewardSource {
     #[default]
     Bounty,
+    /// Carries the scored victim so simultaneous kills reset the right streak.
+    HeroKill {
+        victim: u32,
+    },
     LaneLastHit,
     Passive,
     /// Rise and ARAL scheduled payments have distinct XP flags from gold.
@@ -608,6 +612,8 @@ pub enum ProgressionEvent {
         /// ARAL splits the streak increment between two assisting heroes.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         shared: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gold: Option<f32>,
     },
     CreepScore {
         id: u32,

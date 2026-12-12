@@ -1926,9 +1926,12 @@ impl Room {
                         continue;
                     }
                     let out = &mut seat_frames[seat].phase4_impacts_health;
-                    if let Event::Progression(ProgressionEvent::GoldAward {
-                        amount, reward, ..
-                    }) = *ev
+                    if !hero_progress::append(&self.world, out, ev, |_| true)
+                        && let Event::Progression(ProgressionEvent::GoldAward {
+                            amount,
+                            reward,
+                            ..
+                        }) = *ev
                     {
                         out.push(hero_progress::reward_change(
                             id,
@@ -1936,8 +1939,6 @@ impl Room {
                             halcyon_protocol::ActorResource::SpendableGold,
                             reward,
                         ));
-                    } else {
-                        hero_progress::append(&self.world, out, ev, |_| true);
                     }
                 }
                 continue;

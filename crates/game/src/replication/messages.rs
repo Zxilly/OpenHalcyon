@@ -1058,7 +1058,6 @@ pub(crate) fn append_combat_with_source(
     if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event
         && (1..=10).contains(&id)
     {
-        const KILL_COUNT_ATTRIBUTE: u8 = 41;
         const DEATH_COUNT_ATTRIBUTE: u8 = 42;
         if world.uses_incremental_counters() {
             let Some(victim) = world.player_score(id) else {
@@ -1082,16 +1081,12 @@ pub(crate) fn append_combat_with_source(
                     out.push(counter_change(id, resource, 0.));
                 }
             }
-            out.push(hero_counter(killer, KILL_COUNT_ATTRIBUTE));
-            out.push(counter_change(killer, ActorResource::KillStreak, 1.));
-            if cleared.deaths {
-                out.push(counter_change(killer, ActorResource::DeathStreak, 0.));
-            }
+            // The scored killer's counters follow the typed gold award.
             return;
         }
         out.push(hero_counter(id, DEATH_COUNT_ATTRIBUTE));
         if (1..=10).contains(&killer) && killer != id {
-            out.push(hero_counter(killer, KILL_COUNT_ATTRIBUTE));
+            out.push(hero_kill_count(killer));
             hero_progress::append_counters(
                 out,
                 world,
@@ -1135,6 +1130,11 @@ pub(crate) fn append_dead_hero_reconnect_state(out: &mut Vec<Message>, world: &W
     out.push(Message::actor_death(wire_actor, u32::MAX));
     out.push(halcyon_protocol::ActorDeadBody { actor: wire_actor }.encode_padded());
     append_respawn_timer(out, world, actor);
+}
+
+pub(super) fn hero_kill_count(id: u32) -> Message {
+    const KILL_COUNT_ATTRIBUTE: u8 = 41;
+    hero_counter(id, KILL_COUNT_ATTRIBUTE)
 }
 
 fn hero_counter(id: u32, stat: u8) -> Message {
