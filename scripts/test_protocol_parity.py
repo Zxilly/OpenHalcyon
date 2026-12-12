@@ -28,7 +28,7 @@ def empty(events, *, aral):
     return {}
 
 
-def profile(ops=(), *, preview=False, short=False, team=1):
+def profile(ops=(), *, preview=False, short=False, team=1, **options):
     scene = frame(0x46F, b"*GameMode_Aral_Casual*".ljust(70, b"\0"))
     spawn = bytearray(750)
     struct.pack_into(">IIII", spawn, 0, 269, 0, 1500, team)
@@ -42,7 +42,12 @@ def profile(ops=(), *, preview=False, short=False, team=1):
     if preview:
         records = [(op, size, body[:46]) for op, size, body in records]
     return Profile().inspect(
-        records, preview=preview, short=short or preview, fields=empty, heroes=empty
+        records,
+        preview=preview,
+        short=short or preview,
+        fields=empty,
+        heroes=empty,
+        **options,
     )
 
 

@@ -96,7 +96,9 @@ class Profile:
     def roster(self):
         return tuple(self.slots[k] for k in sorted(self.slots))
 
-    def inspect(self, records, *, preview, short, fields, heroes):
+    def inspect(
+        self, records, *, preview, short, fields, heroes, codec=None, layout_only=False
+    ):
         digest = hashlib.sha256()
         events = []
         previous = None
@@ -130,10 +132,14 @@ class Profile:
                 ):
                     raise ValueError("scene slot changed team or template")
             digest.update(body)
-            events.append((op, body))
+            if codec is not None:
+                codec.push(self.records - 1, op, size, body)
             if len(body) + OPCODE_BYTES < size:
                 self.truncated += 1
             self.shapes[f"{op:04X}", str(size)] += 1
+            if layout_only:
+                continue
+            events.append((op, body))
             if previous is not None:
                 self.transitions[previous, op] += 1
             previous = op
@@ -150,6 +156,8 @@ class Profile:
         self.digest = digest.hexdigest()
         if not self.scene or not self.slots or self.viewer is None:
             raise ValueError("missing scene, roster or receiving seat")
+        if layout_only:
+            return self
         # Read the real local seat assignment above, then limit both decoders
         # to the same visible prefix. In particular, full VGR declarations
         # can otherwise leak extra item handles into the hero comparison.
@@ -161,7 +169,9 @@ class Profile:
         return self
 
 
-def read_profile(path: Path, *, preview=False, short=False):
+def read_profile(
+    path: Path, *, preview=False, short=False, codec=None, layout_only=False
+):
     import protocol_parity_fields
     import protocol_parity_heroes
 
@@ -171,6 +181,8 @@ def read_profile(path: Path, *, preview=False, short=False):
         short=short or preview,
         fields=protocol_parity_fields.collect,
         heroes=protocol_parity_heroes.collect,
+        codec=codec,
+        layout_only=layout_only,
     )
 
 

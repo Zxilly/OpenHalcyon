@@ -15,9 +15,27 @@ $references = @(
     '../vg/_ana/HackedGlory/reports/decoded_matches/20260403_192414_8033dd36.jsonl',
     '../vg/_ana/HackedGlory/reports/decoded_matches/20260403_213752_b98d3255.jsonl'
 )
+# Check all complete original gameplay messages with the Rust codecs.
+python -B scripts/run_protocol_parity.py @references --codec-only --output target/codec-report
+# Run simulations for changes to the server or AI.
 python -B scripts/run_protocol_parity.py @references --generate --suite target/parity-a --output target/report-a
+# Reuse the saved matches after changing a decoder or validation rule.
+python -B scripts/run_protocol_parity.py @references --suite target/parity-a --output target/rescan-a
 python -B scripts/run_protocol_parity.py @references --generate --suite target/parity-b --output target/report-b --baseline target/report-a
 ```
+
+`--codec-only` reads the same four pinned inputs and requires no local game.
+After scene setup it sends complete messages through a local pipe to the
+`codec_matrix` example. The example reads the production field projection,
+rebuilds the typed body and compares the opcode, length and bytes. It
+continues after individual failures. It omits truncated previews and never
+fills in missing bytes. A lost typed writer on a pinned complete gameplay
+record fails the scan. Only aggregate counts and zero-based record numbers
+are written to the report. The full scan also checks the five local streams.
+
+This detects changes to known codecs without waiting for the AI to reproduce
+a situation. Matching bytes cannot establish semantics, server decisions,
+timing or event order. Use the full comparison for those questions.
 
 `--generate` builds the test binaries once and runs private copies with at
 most three recording workers. Omit it to scan a saved suite. The command pins the observed
@@ -53,6 +71,7 @@ Start with `summary.md` and use the following reports together.
 | `heroes.md`, `ai.json` | Per-template registrations, local actions, overrides, effects, missing selectors and execution counts. Hero sequence entries describe nearby messages within 16 records. They do not establish causality. |
 | `new.tsv`, `not-seen.tsv` | Added and disappeared difference keys against the supplied baseline. Inspect the trigger before treating a disappeared observation as a fix. |
 | `evidence-changes.tsv` | Changes in shared widths, field values and hero actions for the same reference context. `disjoint` means both sides triggered without a common form. `not observed` means the local trigger is absent. `gained` and `lost` track individual reference forms even when others still match. A changed reference calls for rescanning the old suite with the same decoder. |
+| `codecs.tsv` | Per-stream opcode and width counts for typed rebuilds, decode-only, opaque, failed and short messages. Width includes the opcode. Rebuilt bytes exclude the opcode and suffixes retained outside the typed prefix. A field may itself contain opaque bytes. The first failing record is indexed before prelude and short-record filtering. |
 
 Exit status 1 indicates an incomplete or failing validation. Status 2
 indicates a successful run with new difference keys against the baseline.

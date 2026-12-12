@@ -7,9 +7,11 @@ import json
 import re
 from pathlib import Path
 import sys
+import tempfile
 
 import compare_solo_replay
 import hero_event_report
+import protocol_codecs
 import verify_aral_stun
 import verify_cast_energy
 import verify_combat_counters
@@ -237,6 +239,8 @@ class Scan:
         self.rows = []
         self.pairs = []
         self.cast_energy = []
+        self.binaries = {}
+        self.codec_rows = []
 
     def check(self, name, function, *args, **kwargs):
         # Each validator and each recording are independent. A broken capture
@@ -338,14 +342,37 @@ class Scan:
         ):
             self.check(f"{module.__name__}/{label}", validate, module)
 
-    def pinned(self, path, preview):
-        profile = read_profile(path, preview=preview)
+    def audit_codec(self, label, batch):
+        if not self.binaries:
+            return
+
+        def check():
+            rows = batch.inspect(self.binaries["codec_matrix"], label)
+            self.codec_rows.extend(rows)
+            failures = [r for r in rows if r.failed]
+            if failures:
+                first = min(failures, key=lambda row: row.first_record)
+                raise ValueError(
+                    f"{sum(row.failed for row in failures)} codec failures, "
+                    f"first {first.opcode} at record {first.first_record} ({first.stage})"
+                )
+            if label in REFERENCES and any(r.decoded_only or r.opaque for r in rows):
+                raise ValueError("missing typed rebuild for a pinned gameplay layout")
+
+        self.check(f"codec/{label}", check)
+
+    def pinned(self, path, preview, *, layout_only=False):
+        batch = protocol_codecs.Batch()
+        profile = read_profile(
+            path, preview=preview, codec=batch, layout_only=layout_only
+        )
         name = next((k for k, v in REFERENCES.items() if v == profile.digest), None)
         if not name or preview != (name != "c65272bb"):
             raise ValueError("reference digest or format changed")
         if name in self.profiles:
             raise ValueError(f"duplicate reference {name}")
         self.profiles[name] = profile
+        self.audit_codec(name, batch)
         return name
 
     def aral(self, paths, *, live=False, evidence=None):
@@ -370,7 +397,8 @@ class Scan:
         return audit
 
     def match_aral(self, path):
-        candidate = read_profile(path / "live.vgr", short=True)
+        batch = protocol_codecs.Batch()
+        candidate = read_profile(path / "live.vgr", short=True, codec=batch)
         names = [
             name
             for name in REFERENCES
@@ -385,11 +413,14 @@ class Scan:
         if label in self.profiles:
             raise ValueError("duplicate ARAL lineup")
         self.profiles[label] = candidate
+        self.audit_codec(label, batch)
         self.pair(label, self.profiles[name], candidate)
         self.rules(label, path / "live.vgr", live_aral=True)
 
     def campaign(self, root, inventory, solo, previews):
-        campaign, details = verify_hero_campaign.verify(root, "1.100.0")
+        campaign, details = verify_hero_campaign.verify(
+            root, "1.100.0", executable=self.binaries.get("campaign_replay_check")
+        )
         if campaign["seed"] != 20261124:
             raise ValueError("unexpected campaign seed")
         stats = details["natural_ability_coverage"]
@@ -419,7 +450,33 @@ class Scan:
 
         self.check("shots/blitz", shots)
 
-    def run(self, suite, solo, previews):
+    def run(self, suite, solo, previews, *, reference_only=False):
+        with tempfile.TemporaryDirectory(dir=self.output) as directory:
+            self.binaries = (
+                self.check(
+                    "codec/build",
+                    protocol_codecs.build,
+                    Path(directory),
+                    reference_only=reference_only,
+                )
+                or {}
+            )
+            if reference_only:
+                for index, path in enumerate([solo, *previews]):
+                    self.check(
+                        f"reference/{index}",
+                        self.pinned,
+                        path,
+                        index != 0,
+                        layout_only=True,
+                    )
+            else:
+                self.compare_suite(suite, solo, previews)
+        table(
+            self.output / "codecs.tsv", protocol_codecs.HEADER, sorted(self.codec_rows)
+        )
+
+    def compare_suite(self, suite, solo, previews):
         self.check("reference/solo", self.pinned, solo, False)
         self.check("wire/solo", self.wire, "solo", solo)
         self.rules("solo", solo)
@@ -435,9 +492,11 @@ class Scan:
             if not files:
                 continue
             path = files[0]
-            candidate = self.check(f"scan/{label}", read_profile, path)
+            batch = protocol_codecs.Batch()
+            candidate = self.check(f"scan/{label}", read_profile, path, codec=batch)
             if candidate:
                 self.profiles[label] = candidate
+                self.audit_codec(label, batch)
                 if "c65272bb" in self.profiles:
                     self.check(
                         f"pair/{label}",
@@ -462,6 +521,20 @@ class Scan:
         files = self.check("inputs/blitz", rooms, root, 10)
         for index, path in enumerate(files or ()):
             self.check(f"wire/blitz-{index}", self.wire, f"blitz-{index}", path)
+
+    def finish_codecs(self):
+        (self.output / "checks.json").write_text(
+            json.dumps(self.checks, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        total = sum(row.records for row in self.codec_rows)
+        short = sum(row.short_previews for row in self.codec_rows)
+        rebuilt = sum(row.rebuilt for row in self.codec_rows)
+        failed = [v for v in self.checks.values() if v != "ok"]
+        print(
+            f"{len(self.profiles)}/4 references, {total} gameplay records, "
+            f"{short} truncated, {rebuilt} typed rebuilds, {len(failed)} failed checks."
+        )
+        return int(bool(failed) or set(self.profiles) != REFERENCES.keys())
 
     def finish(self, baseline=None):
         from protocol_parity_fields import COVERED, PREVIEW_COVERED
@@ -613,6 +686,9 @@ class Scan:
             "## Review",
             "",
             *inventory,
+            "[Rust codec coverage](codecs.tsv) separates typed reconstruction of complete gameplay records "
+            "from decode-only, opaque and truncated inputs. Rebuilt byte totals exclude retained suffixes.",
+            "",
             "",
             f"[Contrasting encodings](contrasts.tsv) lists {len(distinct)} contexts seen on both sides with no "
             "observed form in common. Each row has counts and values for that pair. Check the largest repeated "
@@ -654,7 +730,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--solo-reference", required=True, type=Path)
     parser.add_argument("--aral-reference", required=True, nargs=3, type=Path)
-    parser.add_argument("--suite", required=True, type=Path)
+    parser.add_argument("--suite", type=Path)
+    parser.add_argument(
+        "--codec-only",
+        action="store_true",
+        help="check the four pinned original gameplay streams without running a simulation",
+    )
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument(
         "--generate",
@@ -663,6 +744,11 @@ def main():
     )
     parser.add_argument("--baseline", type=Path)
     args = parser.parse_args()
+    if args.codec_only:
+        if args.generate or args.suite or args.baseline:
+            parser.error("--codec-only accepts references and output only")
+    elif not args.suite:
+        parser.error("--suite is required for a full comparison")
     if args.generate and args.suite.exists():
         parser.error("--generate needs a new suite directory")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -671,7 +757,14 @@ def main():
         failures = scan.check("record", generate, args.suite)
         if failures:
             scan.checks["record"] = ", ".join(failures)
-    scan.run(args.suite, args.solo_reference, args.aral_reference)
+    scan.run(
+        args.suite,
+        args.solo_reference,
+        args.aral_reference,
+        reference_only=args.codec_only,
+    )
+    if args.codec_only:
+        return scan.finish_codecs()
     return scan.finish(args.baseline)
 
 

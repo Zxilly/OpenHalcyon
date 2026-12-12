@@ -39,7 +39,7 @@ def verify_archive(room_dir, entry):
     return dict(room=room_dir.name, payload_sha256=digest.hexdigest(), segment=segments[0].name)
 
 
-def verify(root, toolchain):
+def verify(root, toolchain, *, executable=None):
     campaign = load(root / "campaign.json")
     matches = campaign["matches"]
     if (campaign.get("complete") is not True or not campaign["repeat_verified"]
@@ -79,8 +79,11 @@ def verify(root, toolchain):
         raise ValueError("invalid distinct room or hero coverage")
 
     source_root = Path(__file__).resolve().parents[1]
-    command = ["cargo", "+" + toolchain, "run", "--locked", "--quiet", "-p", "halcyon-protocol",
-               "--example", "campaign_replay_check", "--", *(str(p.resolve()) for p in rooms)]
+    command = [executable] if executable else [
+        "cargo", "+" + toolchain, "run", "--locked", "--quiet", "-p", "halcyon-protocol",
+        "--example", "campaign_replay_check", "--",
+    ]
+    command.extend(str(p.resolve()) for p in rooms)
     typed = json.loads(subprocess.check_output(command, cwd=source_root, text=True))
     for row, entry in zip(typed, matches, strict=True):
         outcome = entry["outcome"]
