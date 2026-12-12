@@ -33,6 +33,66 @@ def barrier(actor):
 
 
 class SoloComparison(unittest.TestCase):
+    def test_income_records_separate_effects_in_one_flush_without_inventing_ticks(self):
+        def income(actor=1518, mode=0):
+            return 0, 1.0, 0x041D, struct.pack(">IfBB4x", actor, 0.3, 6, mode)
+
+        def mark(definition, t=1.0, target=80):
+            return (
+                0,
+                t,
+                0x043F,
+                struct.pack(">IIeIHH20x", target, 1518, 0.4, 9021, definition, 1),
+            )
+
+        def hit(word):
+            return 0, 1.0, 0x041E, struct.pack(">IIfHBB6x", 80, 1518, -1.0, word, 1, 0)
+
+        a, b = Stream(), Stream()
+        for stream in (a, b):
+            stream.chunk(opening(1500), True)
+            stream.roster[18] = (413, 1518)
+        for _, t, op, body in [
+            income(),
+            hit(5),
+            mark(961),
+            mark(962),
+            income(),
+            income(),
+            income(),
+            mark(962),
+            income(1518, 1),
+            income(9999),
+            income(),
+            income(),
+            mark(963),
+            hit(1),
+        ]:
+            a.last_time = t
+            a.event(op, body)
+        for _, t, op, body in [
+            mark(961),
+            mark(962),
+            mark(962, 1.3),
+            mark(963, 1.5, 81),  # other target
+            mark(961, 2),
+            mark(962, 2),
+            mark(962, 2.3),
+            mark(963, 2.5),
+        ]:
+            b.last_time = t
+            b.event(op, body)
+        self.assertEqual(a.chains.increments, {(3, 5): 1})
+        self.assertEqual(a.chains.intervals, {(0, 0): 1})
+        self.assertEqual(b.chains.intervals, {(300, 500): 1})
+        self.assertEqual(b.chains.increments, {(0, 0): 1})
+        text = report(a, b)
+        self.assertIn("Shared 0 of 1 reference sequences", text)
+        self.assertIn("none | — | 5 |", text)
+        self.assertIn("Candidate | 1 | (300, 500) | 1", text)
+        a.event(*income(1521)[2:])
+        self.assertNotIn("none | — | 5 |", report(a, b))
+
     def test_compact_settings_do_not_inherit_live_picks_or_change_viewer(self):
         for row, offset in [(10, 8), (10, 12), (10, 96), (10, 100), (11, 0), (11, 68)]:
             rows = opening(1500)

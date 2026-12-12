@@ -189,6 +189,17 @@ coverage. The separate strict checks cover timing and cross-message invariants.
   launch, the rocket can still damage nearby units at its last location.
   The combat regression checks both orders of mortar and splash damage.
   The replay comparison still requires the exact same timestamp.
+- A recorder can group several updates under a single timestamp. In
+  `c65272bb`, the Varya damage sequence at 107.874 s contains five
+  intermediate 0.3-gold updates to the same player. The Baron sequence at
+  124.874 s contains one. The comparison reports those counts separately.
+  They provide evidence of ordering within a batch and do not add matches.
+- Across 33 complete Varya beam groups, 29 have three fractional income
+  updates from 961 to the second 962 and five to 963. Rise models the
+  refresh after six ticks and the charge after ten. The initial hit delay
+  of one tick is an estimate. The shared timer starts at the charge.
+  If the initial hit killed its target, the beam can continue to nearby
+  targets without dealing primary damage a second time.
 - A tower can fire before a shield appears and hit after it appears. The
   ramp check requires projectile and shield evidence before counting a
   fully absorbed hit. It also checks subsequent damage ratios.
