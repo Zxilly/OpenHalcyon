@@ -22,6 +22,7 @@ pub struct ActiveCombatChild {
     pub id: u64,
     pub owner: u32,
     pub template: halcyon_data::CombatChildTemplate,
+    pub armed_at: Option<u64>,
     pub position: Position,
     pub remaining_seconds: f32,
     pub active_phase: bool,
@@ -170,6 +171,12 @@ pub enum SimBuffKind {
     ChurnwalkerChain,
     YatesLandingBarrier,
     SanfengCounterSuccess,
+    RingoHellfireBurn,
+    RonaSecondHitAvailable,
+    RonaAttackFasterAfterSecondB,
+    YlvaChargeControl,
+    YlvaCharged,
+    YlvaAdrenaline,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -696,8 +703,23 @@ impl From<ObjectiveEvent> for Event {
     }
 }
 
+/// A charged first dash unlocks a single ordinary return dash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ArcRecursionPhase {
+    Early,
+    Charged,
+    Redash,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HeroAbilityEvent {
+    AlphaDash {
+        source: u32,
+        target: u32,
+    },
+    AlphaSelfDestruct {
+        source: u32,
+    },
     RebootStarted {
         actor: u32,
         source: u32,
@@ -791,6 +813,17 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
         id: u32,
+    },
+    /// Sonic Zoom's successful dash, before the optional delayed pair of shots.
+    VoxDash {
+        source: u32,
+        point: Position,
+        has_target: bool,
+    },
+    VaryaDash {
+        source: u32,
+        point: Position,
+        phase: ArcRecursionPhase,
     },
 }
 

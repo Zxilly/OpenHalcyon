@@ -108,7 +108,11 @@ fn all_61_heroes_wire_selectors_convert_0411_0412_to_0415_0416_043c() {
                     intent,
                     CatalogCastIntent::Cancel {
                         slot: entry.role.slot(),
-                        reply: cancel_message(1500, entry.selector, true),
+                        reply: match (profile.type_id, entry.selector) {
+                            (436, 1) | (260, 5) =>
+                                Message::ability_target_used(1500, u32::MAX, entry.selector),
+                            _ => cancel_message(1500, entry.selector, true),
+                        },
                     },
                     "hero {} cancel selector {}",
                     profile.hero_id,

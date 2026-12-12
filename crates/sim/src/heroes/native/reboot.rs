@@ -33,6 +33,12 @@ impl crate::Room<'_> {
         }
         self.entities.status_mut(index).alpha_detonation = None;
         self.entities.sync_shield_state(index, self.tick);
+        events.push(
+            HeroAbilityEvent::AlphaSelfDestruct {
+                source: self.entities[index].id,
+            }
+            .into(),
+        );
         {
             let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, index);
             for target in ctx.enemies_in_radius(ctx.caster_pos(), detonation.radius, false) {

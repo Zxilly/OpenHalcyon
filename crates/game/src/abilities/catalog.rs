@@ -349,10 +349,11 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
         hero_id: "Amael",
         learn_slots: [0, 1, 2],
         selectors: &[
-            p(0, AbilitySlot::A, CatalogInputKind::Point),
+            p(0, AbilitySlot::A, CatalogInputKind::SelfOnly),
             p(1, AbilitySlot::B, CatalogInputKind::Point),
-            p(2, AbilitySlot::C, CatalogInputKind::Point),
-            c(3, AbilitySlot::A),
+            p(2, AbilitySlot::C, CatalogInputKind::TargetActor),
+            // Despite the A_Cancel definition name, ARAL-02/03 play a dash here.
+            r(3, AbilitySlot::A, CatalogInputKind::Point),
         ],
     },
     HeroCatalogSpec {
@@ -395,7 +396,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
         selectors: &[
             p(0, AbilitySlot::A, CatalogInputKind::AllyOrSelf),
             p(1, AbilitySlot::B, CatalogInputKind::PointOrTarget),
-            p(2, AbilitySlot::C, CatalogInputKind::PointOrTarget),
+            p(2, AbilitySlot::C, CatalogInputKind::Point),
         ],
     },
     HeroCatalogSpec {
@@ -830,7 +831,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
             r(1, AbilitySlot::A, CatalogInputKind::Point),
             r(2, AbilitySlot::A, CatalogInputKind::Point),
             r(3, AbilitySlot::A, CatalogInputKind::Point),
-            p(4, AbilitySlot::B, CatalogInputKind::Point),
+            p(4, AbilitySlot::B, CatalogInputKind::SelfOnly),
             r(5, AbilitySlot::B, CatalogInputKind::Point),
             r(6, AbilitySlot::B, CatalogInputKind::Point),
             r(7, AbilitySlot::B, CatalogInputKind::Point),
@@ -1049,7 +1050,7 @@ pub(super) fn primary_selector(type_id: u16, slot: AbilitySlot) -> Option<u8> {
         .map(|entry| entry.selector)
 }
 
-fn reply_selector(reply: &Message) -> Option<u8> {
+pub(super) fn reply_selector(reply: &Message) -> Option<u8> {
     if reply.is(Opcode::PlayPointAbility) {
         halcyon_protocol::PlayPointAbilityBody::read_body(&reply.body)
             .ok()
@@ -1161,11 +1162,7 @@ pub(super) fn cast_message_with_selector(
                 CastTarget::Point(p) => nearest_wire_target(p, caster_team),
                 CastTarget::Entity(_) | CastTarget::SelfCast => u32::MAX,
             };
-            Some(Message::ability_target_used(
-                actor_wire,
-                wire_target,
-                selector,
-            ))
+            Some(target_reply(type_id, actor_wire, wire_target, selector))
         }
         Some(CatalogInputKind::PointOrSelf) => match target {
             CastTarget::Point(point) => Some(Message::ability_point_used(
@@ -1334,6 +1331,31 @@ fn quick_point_for_target(
     })
 }
 
+fn target_reply(hero: u16, actor: u32, target: u32, selector: u8) -> Message {
+    // ARAL-06 Vanguard names the caster explicitly when self-shielding.
+    let target = if target == u32::MAX
+        && hero == halcyon_data::EntityTemplate::Ardan.as_raw()
+        && primary_selector(hero, AbilitySlot::A) == Some(selector)
+    {
+        actor
+    } else {
+        target
+    };
+    Message::ability_target_used(actor, target, selector)
+}
+
+// Explicit cancel buttons in ARAL-06 and ARAL-09 play a self action.
+// An interrupted cast or a RequestCancelAbility still uses 043C.
+fn cancel_button_reply(hero: u16, wire: u32, selector: u8) -> Message {
+    use halcyon_data::EntityTemplate;
+    match EntityTemplate::from_raw(hero) {
+        Some(EntityTemplate::Ylva | EntityTemplate::Rona) => {
+            Message::ability_target_used(wire, u32::MAX, selector)
+        }
+        _ => cancel_message(wire, selector, true),
+    }
+}
+
 pub(super) fn decode_cast_intent(
     hero: u16,
     caster_id: u32,
@@ -1389,7 +1411,7 @@ pub(super) fn decode_cast_intent(
             Some(CatalogCastIntent::Cast {
                 slot: spec.role.slot(),
                 target: cast_target,
-                reply: Message::ability_target_used(wire, reply_target, selector),
+                reply: target_reply(hero, wire, reply_target, selector),
             })
         }
         Some(Opcode::RequestTargetAbility) => {
@@ -1401,7 +1423,7 @@ pub(super) fn decode_cast_intent(
             if matches!(spec.role, CatalogSlotRole::Cancel(_)) {
                 return Some(CatalogCastIntent::Cancel {
                     slot: spec.role.slot(),
-                    reply: cancel_message(wire, selector, true),
+                    reply: cancel_button_reply(hero, wire, selector),
                 });
             }
             if !spec.input.accepts_target() {
@@ -1417,7 +1439,7 @@ pub(super) fn decode_cast_intent(
             Some(CatalogCastIntent::Cast {
                 slot: spec.role.slot(),
                 target: cast_target,
-                reply: Message::ability_target_used(wire, reply_target, selector),
+                reply: target_reply(hero, wire, reply_target, selector),
             })
         }
         Some(Opcode::RequestActivateAbilityUnseen) => {
@@ -1436,7 +1458,7 @@ pub(super) fn decode_cast_intent(
             if matches!(spec.role, CatalogSlotRole::Cancel(_)) {
                 return Some(CatalogCastIntent::Cancel {
                     slot: spec.role.slot(),
-                    reply: cancel_message(wire, selector, true),
+                    reply: cancel_button_reply(hero, wire, selector),
                 });
             }
             let vector = [
@@ -1455,7 +1477,7 @@ pub(super) fn decode_cast_intent(
                 return Some(CatalogCastIntent::Cast {
                     slot: spec.role.slot(),
                     target: cast_target,
-                    reply: Message::ability_target_used(wire, reply_target, selector),
+                    reply: target_reply(hero, wire, reply_target, selector),
                 });
             }
             if spec.input.accepts_point() && has_finite_point {
@@ -1475,7 +1497,7 @@ pub(super) fn decode_cast_intent(
                 return Some(CatalogCastIntent::Cast {
                     slot: spec.role.slot(),
                     target: cast_target,
-                    reply: Message::ability_target_used(wire, reply_target, selector),
+                    reply: target_reply(hero, wire, reply_target, selector),
                 });
             }
             if spec.input == CatalogInputKind::Point {
@@ -1589,6 +1611,16 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             };
             match intent {
                 CatalogCastIntent::Cancel { slot, reply } => {
+                    if hero == halcyon_data::EntityTemplate::Ylva.as_raw()
+                        && !room.world.cancel_ylva_charge(id)
+                    {
+                        return Vec::new();
+                    }
+                    if hero == halcyon_data::EntityTemplate::Rona.as_raw()
+                        && !room.world.rona_whirlwind_active(id)
+                    {
+                        return Vec::new();
+                    }
                     if hero == halcyon_data::EntityTemplate::Skye.as_raw() && slot == AbilitySlot::A
                     {
                         room.world.cancel_skye_barrage(id);
@@ -1718,9 +1750,10 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             });
             let actor_wire = u32::from(wire_id(source));
             let is_pending = pending_reply.is_some();
-            let Some(reply) = pending_reply
-                .or_else(|| default_cast_message(&room.world, source, hero, slot, target))
-            else {
+            let Some(reply) = pending_reply.or_else(|| {
+                room.ability_wire
+                    .automated_cast_message(&room.world, source, hero, slot, target)
+            }) else {
                 return;
             };
             let role = reply_selector(&reply)

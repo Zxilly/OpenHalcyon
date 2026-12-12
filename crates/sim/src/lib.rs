@@ -25,10 +25,10 @@ pub use ecs::components::{
     ActorVitals,
 };
 pub use ecs::events::{
-    ActiveCombatChild, ActiveSimBuff, CastProjectile, CombatEvent, DamagePresentation, Event,
-    ForcedMoveKind, HealKind, HeroAbilityEvent, ItemEvent, LifecycleEvent, ObjectiveEvent,
-    ProgressionEvent, ProjectileDefinition, ProjectileEnd, ProjectileId, ProjectileLaunchKind,
-    RewardSource, SimBuffKind,
+    ActiveCombatChild, ActiveSimBuff, ArcRecursionPhase, CastProjectile, CombatEvent,
+    DamagePresentation, Event, ForcedMoveKind, HealKind, HeroAbilityEvent, ItemEvent,
+    LifecycleEvent, ObjectiveEvent, ProgressionEvent, ProjectileDefinition, ProjectileEnd,
+    ProjectileId, ProjectileLaunchKind, RewardSource, SimBuffKind,
 };
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
 pub use ecs::score::{CombatCounters, DamageSchool, PlayerScore, TeamScore};

@@ -106,6 +106,12 @@ pub(crate) mod marks {
     pub const OZO_BOUNCE_SPEED: u8 = 76;
     pub const OZO_ROLLING: u8 = 77;
     pub const SANFENG_COUNTER_SUCCESS: u8 = 78;
+    pub const RINGO_HELLFIRE_BURN: u8 = 79;
+    pub const RONA_SECOND_HIT: u8 = 80;
+    pub const RONA_ATTACK_FASTER: u8 = 81;
+    pub const YLVA_WINDUP: u8 = 82;
+    pub const YLVA_CHARGED: u8 = 83;
+    pub const YLVA_ADRENALINE: u8 = 84;
 }
 
 pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
@@ -132,7 +138,10 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::CAINE_EMPTY => SimBuffKind::CaineOutOfAmmo,
         marks::FORTRESS_PREY => SimBuffKind::FortressPrey,
         marks::CHARGED_KINETIC => SimBuffKind::KineticChargedPlasma,
-        marks::YLVA_CHARGING => SimBuffKind::YlvaCharging,
+        marks::YLVA_CHARGING => SimBuffKind::YlvaChargeControl,
+        marks::YLVA_WINDUP => SimBuffKind::YlvaCharging,
+        marks::YLVA_CHARGED => SimBuffKind::YlvaCharged,
+        marks::YLVA_ADRENALINE => SimBuffKind::YlvaAdrenaline,
         marks::BANISHING_MARK => SimBuffKind::InaraBanishMark,
         marks::INARA_TREANT => SimBuffKind::InaraTreantMarked,
         marks::WEAKNESS => SimBuffKind::KrulSpectralSmiteDebuff,
@@ -157,6 +166,9 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::CHURNWALKER_TETHER => SimBuffKind::ChurnwalkerChain,
         marks::YATES_LANDING_BARRIER => SimBuffKind::YatesLandingBarrier,
         marks::SANFENG_COUNTER_SUCCESS => SimBuffKind::SanfengCounterSuccess,
+        marks::RINGO_HELLFIRE_BURN => SimBuffKind::RingoHellfireBurn,
+        marks::RONA_SECOND_HIT => SimBuffKind::RonaSecondHitAvailable,
+        marks::RONA_ATTACK_FASTER => SimBuffKind::RonaAttackFasterAfterSecondB,
         _ => return None,
     })
 }
@@ -164,6 +176,7 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
 /// Resource bar model used by a hero.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub(crate) enum ResourceKind {
     Energy,
     Stamina,
@@ -177,6 +190,7 @@ pub(crate) enum ResourceKind {
 /// Logical slot including recast, secondary form, and chord variants.
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub(crate) enum HeroSlot {
     A,
     B,
@@ -200,6 +214,7 @@ impl HeroSlot {
 
 /// How player targets resolve on cast validation and range checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(test, derive(serde::Serialize))]
 pub(crate) enum CastTargeting {
     InstantSelf,
     TargetEnemy,

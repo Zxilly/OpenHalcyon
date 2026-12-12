@@ -2501,6 +2501,26 @@ fn varya_b_dash(
     if !ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, 30.0, 0.0) {
         return Ok(true);
     }
+    // The same move can come from a recast or an ordinary movement order.
+    // Capture the phase before the recast window changes.
+    let phase = if stage > 1 {
+        crate::ArcRecursionPhase::Redash
+    } else if full_charge {
+        crate::ArcRecursionPhase::Charged
+    } else {
+        crate::ArcRecursionPhase::Early
+    };
+    ctx.events.push(
+        crate::HeroAbilityEvent::VaryaDash {
+            source: ctx.caster_id(),
+            point: match target {
+                CastTarget::Point(point) => point,
+                _ => dest,
+            },
+            phase,
+        }
+        .into(),
+    );
     let v = ctx.vars("Ability__Varya__B", rank);
     let search_radius = v.var("TARGET_SEARCH_RADIUS", [7.3, 7.3, 7.3, 7.3, 8.3]);
     let damage = v.dmg_cp(0, [40., 70., 100., 130., 190.], 0.6) * ctx.talent_dmg_mult(slot);
@@ -2532,7 +2552,7 @@ fn varya_b_dash(
         ctx.room.entities.set_vitals(ctx.caster, vitals);
     }
     ctx.kit_or_insert().timers[1] = ctx.tick + seconds_to_ticks(quick_window);
-    if stage == 1 && full_charge {
+    if phase == crate::ArcRecursionPhase::Charged {
         ctx.open_recast(slot, 2, 0, redash);
     } else {
         ctx.clear_recast(slot);

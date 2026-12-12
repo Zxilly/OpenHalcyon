@@ -212,7 +212,7 @@ static AMAEL_VARIANTS: &[AbilityVariantSpec] = &[variant(
 pub(super) static AMAEL: HeroKitSpec = HeroKitSpec::new(
     T::Amael,
     HeroicPerkSpec::new("Pump It Up"),
-    slot(T::Amael, S::A, CastTargeting::Directional)
+    slot(T::Amael, S::A, CastTargeting::InstantSelf)
         .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 11.0]))
         .with_cost(ValueSpec::var(
             "ENERGY COST",
@@ -286,7 +286,6 @@ fn alpha_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let stacks = ctx.consume_mark(ctx.caster, marks::CORE_OVERLOAD);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
     let (range, base_dmg, per_stack, slow) = {
         let v = ctx.vars("Ability__Alpha__A", rank);
@@ -304,8 +303,51 @@ fn alpha_a_cast(
             v.var("Slow", [0.4, 0.5, 0.6, 0.7, 0.8]),
         )
     };
-    let goal = ctx.resolve_target_pos(target, range);
-    ctx.move_self(goal);
+    // Prime Directive scans for the nearest enemy along the ray. ARAL-01
+    // includes a turret (2015) among the nine hits and one scan with no dash.
+    let (origin, (dx, dy), end) = ctx.aim_ray(target, range);
+    let victim = ctx
+        .room
+        .entities
+        .iter()
+        .enumerate()
+        .filter_map(|(j, unit)| {
+            if unit.team == ctx.caster_team()
+                || !matches!(
+                    unit.kind,
+                    Kind::Hero | Kind::Minion | Kind::Neutral | Kind::Tower
+                )
+                || ctx.room.entities.hp(j) <= 0.0
+                || ctx.room.is_untargetable(j)
+            {
+                return None;
+            }
+            let pos = ctx.room.entities.position(j);
+            let along = (pos.x - origin.x) * dx + (pos.y - origin.y) * dy;
+            let radius = crate::ecs::world::basic_attack_collision_radius(unit);
+            (along >= 0.0
+                && crate::heroes::engine::point_to_segment_dist(pos, origin, end) <= radius)
+                .then_some((origin.dist(pos), unit.id, pos))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let Some((_, target, goal)) = victim else {
+        return Ok(true);
+    };
+    let move_event = ctx.events.len();
+    if !ctx.move_self(goal) {
+        return Ok(true);
+    }
+    // A blocked leap must not advertise a dash. Queue a successful play
+    // immediately before the movement it produced.
+    ctx.events.insert(
+        move_event,
+        crate::HeroAbilityEvent::AlphaDash {
+            source: ctx.caster_id(),
+            target,
+        }
+        .into(),
+    );
+    let stacks = ctx.consume_mark(ctx.caster, marks::CORE_OVERLOAD);
     let total = (base_dmg + per_stack * f32::from(stacks)) * d_mult;
     for j in ctx.enemies_in_radius(ctx.caster_pos(), 4.5, false) {
         let m = if ctx.room.entities[j].kind == Kind::Hero {
@@ -2394,6 +2436,7 @@ fn rona_b_cast(
     }
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.5, 3.0);
     let target_id = tj.map_or(0, |j| ctx.room.entities[j].id);
+    ctx.add_mark(ctx.caster, marks::RONA_SECOND_HIT, 1, 1, win);
     ctx.open_recast(AbilitySlot::B, 1, target_id, win);
     Ok(true)
 }
@@ -2405,6 +2448,7 @@ fn rona_b_followup(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     ctx.end_rona_whirlwind();
+    ctx.consume_mark(ctx.caster, marks::RONA_SECOND_HIT);
     ctx.clear_recast(AbilitySlot::B);
     let rage_frac = if ctx.talent_special() == TalentSpecial::RonaMaxBloodrage {
         (ctx.resource() / 100.0).clamp(0.25, 2.5)
@@ -2438,6 +2482,7 @@ fn rona_b_followup(
         ctx.apply_mortal_wound(tj, 3.0);
     }
     ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, aspd, adur);
+    ctx.add_mark(ctx.caster, marks::RONA_ATTACK_FASTER, 1, 1, adur);
     Ok(true)
 }
 

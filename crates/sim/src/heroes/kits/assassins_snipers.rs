@@ -2101,6 +2101,9 @@ pub(crate) fn ringo_hellfire_impact(
     let pos = ctx.room.entities.position(target);
     for victim in ctx.enemies_in_radius(pos, radius, false) {
         ctx.deal_damage(victim, impact, DamageSchool::Crystal, 1.0, false);
+        // The native burn starts on impact. Only the damage scheduler needs
+        // the extra tick to include the final damage pulse.
+        ctx.add_mark(victim, marks::RINGO_HELLFIRE_BURN, 1, 1, duration);
         spawn_single_hit_dot(
             ctx,
             AbilitySlot::C,
@@ -3043,6 +3046,20 @@ fn vox_a_cast(
     let travel = ctx.caster_pos().dist(dest);
     let speed = distance / duration;
     if ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, speed, 0.0) {
+        // Select the dash animation at the landing position. The delayed volley
+        // still resolves a live target when its projectiles actually launch.
+        let has_target = vox_sonic_zoom_target(ctx, rank).is_some();
+        ctx.events.push(
+            crate::HeroAbilityEvent::VoxDash {
+                source: ctx.caster_id(),
+                point: match target {
+                    CastTarget::Point(point) => point,
+                    _ => dest,
+                },
+                has_target,
+            }
+            .into(),
+        );
         ctx.spawn_effect(
             KitEffectKind::VoxSonicZoomVolley {
                 release_tick: ctx.tick + seconds_to_ticks(travel / speed),
@@ -3055,14 +3072,12 @@ fn vox_a_cast(
     Ok(true)
 }
 
-pub(crate) fn vox_sonic_zoom_volley(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
+fn vox_sonic_zoom_target(ctx: &HeroKitContext<'_, '_>, rank: u8) -> Option<usize> {
     let vars = ctx.vars("Ability__Vox__A", rank);
-    let scale = vars.var("Damage Scaling", [0.5, 0.6, 0.7, 0.8, 1.0]);
     let range = ctx.room.entities[ctx.caster].stats.range
         + vars.var("Dash Shot Additional Range", [2.0; 5]);
     let origin = ctx.caster_pos();
-    let target = ctx
-        .enemies_in_radius(origin, range, false)
+    ctx.enemies_in_radius(origin, range, false)
         .into_iter()
         .filter(|&j| ctx.mark_stacks(j, marks::RESONANCE) > 0 && !ctx.room.is_untargetable(j))
         .min_by(|&a, &b| {
@@ -3071,8 +3086,14 @@ pub(crate) fn vox_sonic_zoom_volley(ctx: &mut HeroKitContext<'_, '_>, rank: u8) 
                 .position(a)
                 .dist(origin)
                 .total_cmp(&ctx.room.entities.position(b).dist(origin))
-        });
-    if let Some(target) = target {
+        })
+}
+
+pub(crate) fn vox_sonic_zoom_volley(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
+    if let Some(target) = vox_sonic_zoom_target(ctx, rank) {
+        let scale = ctx
+            .vars("Ability__Vox__A", rank)
+            .var("Damage Scaling", [0.5, 0.6, 0.7, 0.8, 1.0]);
         let damage = ctx.eval_inputs().wp * scale * ctx.talent_dmg_mult(AbilitySlot::A);
         for _ in 0..2 {
             ctx.launch_homing(
@@ -3193,6 +3214,16 @@ pub(super) static VOX: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 fn ylva_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    if let Some(until) = ctx
+        .kit()
+        .and_then(|kit| kit.marks.get(&marks::YLVA_CHARGING))
+        .map(|m| m.until)
+        && ctx.tick < until
+        && ctx.mark_stacks(ctx.caster, marks::YLVA_WINDUP) == 0
+        && ctx.mark_stacks(ctx.caster, marks::YLVA_CHARGED) == 0
+    {
+        ctx.add_mark_ticks(ctx.caster, marks::YLVA_CHARGED, 1, 1, until - ctx.tick);
+    }
     if !ctx.tick.is_multiple_of(5) {
         return;
     }
@@ -3221,12 +3252,14 @@ fn ylva_a_cast(
 ) -> Result<bool, &'static str> {
     let vars = ctx.vars("Ability__Ylva__A", rank);
     let duration = vars.var("Duration", [6.0; 5]);
+    let windup = vars.var("FullChargeTime", [1.6, 1.6, 1.6, 1.6, 1.2]);
     let slow = vars.var("SelfSlowPercent", [0.2; 5]);
     let tick = ctx.tick;
     let kit = ctx.kit_or_insert();
     kit.timers[2] = tick;
     kit.values[2] = slow;
     ctx.add_mark(ctx.caster, marks::YLVA_CHARGING, 1, 1, duration);
+    ctx.add_mark(ctx.caster, marks::YLVA_WINDUP, 1, 1, windup);
     ctx.open_recast(AbilitySlot::A, 1, 0, duration);
     Ok(true)
 }
@@ -3237,9 +3270,7 @@ fn ylva_cancel_charge(
     _rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    ctx.consume_mark(ctx.caster, marks::YLVA_CHARGING);
-    ctx.clear_recast(AbilitySlot::A);
-    Ok(true)
+    Ok(ctx.end_ylva_charge())
 }
 
 fn ylva_perk_attack(
@@ -3312,11 +3343,15 @@ fn ylva_b_cast(
     if ctx.talent_special() == TalentSpecial::YlvaDropMineOnB {
         let c_rank = ctx.room.entities.ability_ranks(ctx.caster)[2].max(1);
         let c_dmg = ctx.dmg3_cp("Ability__Ylva__C", c_rank, 0, [300.0, 450.0, 600.0], 1.5);
-        ctx.spawn_effect(
+        let arm = ctx
+            .vars("Ability__Ylva__C", c_rank)
+            .var3("ArmDuration", [2.0; 3]);
+        let expires = ctx.tick + seconds_to_ticks(45.0);
+        ctx.spawn_child_effect(
             KitEffectKind::trap_zone(
                 2,
-                ctx.tick + seconds_to_ticks(1.2),
-                ctx.tick + seconds_to_ticks(45.0),
+                ctx.tick + seconds_to_ticks(arm),
+                expires,
                 2.5,
                 6.0,
                 c_dmg,
@@ -3326,6 +3361,9 @@ fn ylva_b_cast(
             .with_reveal(1),
             origin,
             origin,
+            halcyon_data::CombatChildTemplate::YlvaShatteredFangTrap,
+            ctx.tick,
+            expires,
         );
     }
     ctx.move_self(dest);
@@ -3338,6 +3376,7 @@ fn ylva_b_cast(
     );
     ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, aspd, bdur);
     ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, ms, bdur);
+    ctx.add_mark(ctx.caster, marks::YLVA_ADRENALINE, 1, 1, bdur);
     Ok(true)
 }
 

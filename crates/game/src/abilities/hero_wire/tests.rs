@@ -187,6 +187,441 @@ fn all_57_playable_heroes_and_61_templates_have_complete_wire_profiles() {
     }
 }
 
+// Actor template, logical slot, first play and follow-up from CE ARAL 01/02/03/06/09.
+// These transitions have no 041A/041B on the primary key.
+const DIRECT_RECAST_FIXTURES: [(u16, AbilitySlot, u8, u8); 6] = [
+    (260, AbilitySlot::B, 1, 4),
+    (440, AbilitySlot::C, 2, 3),
+    (269, AbilitySlot::A, 0, 1),
+    (273, AbilitySlot::C, 4, 5),
+    (413, AbilitySlot::B, 4, 5),
+    (925, AbilitySlot::A, 0, 3),
+];
+
+#[tokio::test]
+async fn aral_target_and_point_plays_for_amael_and_ardan() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(925, 257, 243);
+    let room = shared.lock().unwrap();
+    let world = &room.world;
+    let amael = world.entities[0].id;
+    let ardan = world.entities[1].id;
+    let enemy = world.entities[5].id;
+    let victim = CastTarget::Entity(enemy);
+    let self_cast = CastTarget::SelfCast;
+    let play = |source, hero, slot, selector, target| {
+        catalog::cast_message_with_selector(world, source, hero, slot, selector, target).unwrap()
+    };
+    for (msg, actor, target, selector) in [
+        (
+            play(amael, 925, AbilitySlot::A, None, self_cast),
+            1500,
+            u32::MAX,
+            0,
+        ),
+        (
+            play(amael, 925, AbilitySlot::C, None, victim),
+            1500,
+            1505,
+            2,
+        ),
+        (
+            play(ardan, 257, AbilitySlot::A, None, self_cast),
+            1501,
+            1501,
+            0,
+        ),
+        (
+            play(ardan, 257, AbilitySlot::A, None, CastTarget::Entity(amael)),
+            1501,
+            1500,
+            0,
+        ),
+    ] {
+        assert!(msg.is(Opcode::PlayTargetAbility));
+        let m = PlayTargetAbilityBody::read_body(&msg.body).unwrap();
+        assert_eq!((m.actor, m.target, m.selector), (actor, target, selector));
+    }
+    for (msg, actor, selector) in [
+        (play(amael, 925, AbilitySlot::A, Some(3), victim), 1500, 3),
+        (play(ardan, 257, AbilitySlot::C, None, victim), 1501, 2),
+    ] {
+        assert!(msg.is(Opcode::PlayPointAbility));
+        let m = PlayPointAbilityBody::read_body(&msg.body).unwrap();
+        assert_eq!((m.actor, m.selector), (actor, selector));
+        assert_eq!(m.coordinates, [13.0, 0.0, 0.0]);
+    }
+}
+
+#[tokio::test]
+async fn direct_recasts_preserve_selection_without_primary_overrides_on_reconnect_or_close() {
+    for (hero, slot, primary, followup) in DIRECT_RECAST_FIXTURES {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(hero, 244, 243);
+        let room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let mut state = AbilityWireState::default();
+        let change = |state: &mut AbilityWireState, stage| {
+            let event = Event::Combat(CombatEvent::AbilityOverrideChanged {
+                source,
+                slot,
+                stage,
+                remaining_seconds: 2.0,
+            });
+            collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, &[event])
+        };
+        let is_primary_override = |m: &Message| {
+            let key = u32::from(primary);
+            (m.is(Opcode::OverrideAbility)
+                && OverrideAbilityBody::read_body(&m.body)
+                    .is_ok_and(|body| body.actor == 1500 && body.key == key))
+                || (m.is(Opcode::ClearAbilityOverride)
+                    && ClearAbilityOverrideBody::read_body(&m.body)
+                        .is_ok_and(|body| body.actor == 1500 && body.key == key))
+        };
+        let selected = |state: &AbilityWireState| {
+            let target = CastTarget::Point(room.world.entities.position(5));
+            let msg = state
+                .automated_cast_message(&room.world, source, hero, slot, target)
+                .unwrap();
+            catalog::reply_selector(&msg).unwrap()
+        };
+        let open = change(&mut state, 1);
+        assert_eq!(selected(&state), followup, "{hero} {slot:?}");
+        let snapshot = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+        let close = change(&mut state, 0);
+        assert_eq!(selected(&state), primary, "{hero} {slot:?}");
+        assert!(
+            !snapshot.iter().any(is_primary_override),
+            "{hero} reconnect"
+        );
+        for frames in [open, close] {
+            assert!(
+                !frames
+                    .cast_and_launch
+                    .iter()
+                    .chain(&frames.impact_and_cleanup)
+                    .flat_map(|(_, batch)| batch)
+                    .any(is_primary_override),
+                "{hero} {slot:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn all_57_bot_cast_selectors_follow_live_overrides_excluding_cancel_buttons() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(243, 244, 245);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let target = CastTarget::Point(room.world.entities.position(5));
+    let mut windows = 0;
+    let mut plays = 0;
+    for profile in profiles::playable_wire_profiles() {
+        let hero = profile.type_id();
+        room.world.entities[0].type_id = hero;
+        for slot in ALL_SLOTS {
+            let primary = catalog::primary_selector(hero, slot).unwrap();
+            let mut state = AbilityWireState::default();
+            let start = Event::Combat(CombatEvent::CastStarted {
+                source,
+                slot,
+                target,
+                selector_override: None,
+                windup_ticks: 1,
+            });
+            let emit = |state: &mut AbilityWireState, events: &[Event]| {
+                collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events)
+            };
+            let play = |state: &mut AbilityWireState| {
+                let frames = emit(state, std::slice::from_ref(&start));
+                frames
+                    .cast_and_launch
+                    .iter()
+                    .flat_map(|(_, batch)| batch)
+                    .filter_map(catalog::reply_selector)
+                    .collect::<Vec<_>>()
+            };
+            let expected = match (EntityTemplate::from_raw(hero), slot) {
+                (Some(EntityTemplate::Idris | EntityTemplate::Varya), AbilitySlot::A) => vec![0, 1],
+                _ => vec![primary],
+            };
+            assert_eq!(play(&mut state), expected, "{hero} {slot:?}");
+            plays += 1;
+            let Some(recast) = profile.slot(data_slot(slot), 0).recast else {
+                continue;
+            };
+            windows += 1;
+            let change = |stage| {
+                Event::Combat(CombatEvent::AbilityOverrideChanged {
+                    source,
+                    slot,
+                    stage,
+                    remaining_seconds: 2.0,
+                })
+            };
+            emit(&mut state, &[change(1)]);
+            let selector = recast.override_selector;
+            let expected = match catalog::selector_spec(hero, selector).map(|s| s.role) {
+                Some(CatalogSlotRole::Recast(s)) if s == slot => selector,
+                Some(CatalogSlotRole::Cancel(s)) if s == slot => primary,
+                role => panic!("unmapped override {hero} {slot:?} -> {selector} ({role:?})"),
+            };
+            assert_eq!(play(&mut state), [expected], "{hero} {slot:?}");
+            if hero == EntityTemplate::Ozo.as_raw() && slot == AbilitySlot::A {
+                emit(&mut state, &[change(2)]);
+                assert_eq!(play(&mut state), [2]);
+            }
+            emit(&mut state, &[change(0)]);
+            assert_eq!(play(&mut state), [primary], "{hero} {slot:?}");
+        }
+    }
+    assert_eq!((plays, windows), (171, 21));
+}
+
+#[tokio::test]
+async fn aral_01_point_sub_abilities_copy_all_three_coordinates_and_respect_quick_spear() {
+    // ARAL 01, 0x0416: Varya (1504) and Idris (1500) each play two selectors
+    // with the same point. Idris's nonzero Y distinguishes this from a rebuilt aim.
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let varya = EntityTemplate::Varya.as_raw();
+    for (hero, actor, coordinates, prefix) in [
+        (
+            varya,
+            1504,
+            [0xc0e83716, 0, 0x40206810],
+            [0, 0, 5, 224, 192, 232, 55, 22, 0, 0, 0, 0, 64, 32, 104, 16],
+        ),
+        (
+            EntityTemplate::Idris.as_raw(),
+            1500,
+            [0xc1b710f5, 0x3cac83c9, 0xbea6be1c],
+            [
+                0, 0, 5, 220, 193, 183, 16, 245, 60, 172, 131, 201, 190, 166, 190, 28,
+            ],
+        ),
+    ] {
+        let start = Message::ability_point_used(actor, coordinates.map(f32::from_bits), 0);
+        let follow = point_sub_ability(&room.world, source, hero, AbilitySlot::A, &start).unwrap();
+        assert!(follow.is(Opcode::PlayPointAbility));
+        assert_eq!(&follow.body[..16], &prefix);
+        assert_eq!(follow.body[16], 1);
+        assert!(point_sub_ability(&room.world, source, hero, AbilitySlot::A, &follow).is_none());
+    }
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    mage_cast(&mut room, AbilitySlot::B, CastTarget::SelfCast);
+    let mut state = AbilityWireState::default();
+    for _ in 0..8 {
+        mage_tick(&mut room, &mut state);
+        if room.world.varya_quick_spear_ready(source) {
+            break;
+        }
+    }
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::CastStarted {
+            source,
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(room.world.entities.position(5)),
+            selector_override: None,
+            windup_ticks: 1,
+        })],
+    );
+    let plays: Vec<_> = frames
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, batch)| batch)
+        .filter_map(catalog::reply_selector)
+        .collect();
+    assert_eq!(plays, [0, 2]);
+}
+
+#[tokio::test]
+async fn varya_arc_recursion_matches_the_two_aral_sequences_for_move_and_cast() {
+    for (charged, move_order) in [(false, true), (true, true), (false, false), (true, false)] {
+        let (shared, _, _, _) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let actor = u32::from(wire_id(source));
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let mut state = AbilityWireState::default();
+        let mut plays = Vec::new();
+        let mut advance = |room: &mut Room, ticks: usize| {
+            for _ in 0..ticks {
+                let (_, frames) = mage_tick(room, &mut state);
+                for (_, messages) in frames.cast_and_launch {
+                    for msg in messages {
+                        if msg.is(Opcode::PlayTargetAbility) {
+                            let m = PlayTargetAbilityBody::read_body(&msg.body).unwrap();
+                            if m.actor == actor {
+                                assert_eq!(m.target, u32::MAX);
+                                plays.push((m.selector, None));
+                            }
+                        } else if msg.is(Opcode::PlayPointAbility) {
+                            let m = PlayPointAbilityBody::read_body(&msg.body).unwrap();
+                            if m.actor == actor {
+                                plays.push((m.selector, Some(m.coordinates)));
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        mage_cast(&mut room, AbilitySlot::B, CastTarget::SelfCast);
+        advance(&mut room, if charged { 24 } else { 4 });
+        let dash = |room: &mut Room, x| {
+            let point = Position { x, y: 0.0 };
+            if move_order {
+                room.world
+                    .command(source, halcyon_sim::Command::MoveTo(point))
+                    .unwrap();
+            } else {
+                mage_cast(room, AbilitySlot::B, CastTarget::Point(point));
+            }
+        };
+        dash(&mut room, 12.0);
+        advance(&mut room, 8);
+        let first = Some([12.0, 0.0, 0.0]);
+        let mut expected = vec![(4, None), (5, first), (if charged { 7 } else { 6 }, first)];
+        if charged {
+            dash(&mut room, 14.0);
+            advance(&mut room, 8);
+            expected.push((6, Some([14.0, 0.0, 0.0])));
+        }
+        assert_eq!(plays, expected, "charged={charged} move_order={move_order}");
+    }
+}
+
+#[tokio::test]
+async fn warhawk_bot_aims_twice_without_clearing_or_reopening_the_same_window() {
+    let (shared, _, _, _) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Warhawk.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let mut state = AbilityWireState::default();
+    for (index, selector) in [2, 5, 5].into_iter().enumerate() {
+        mage_cast(
+            &mut room,
+            AbilitySlot::C,
+            CastTarget::Point(Position { x: 13.0, y: 0.0 }),
+        );
+        let mut messages = Vec::new();
+        for _ in 0..12 {
+            let (events, frames) = mage_tick(&mut room, &mut state);
+            messages.extend(
+                frames
+                    .cast_and_launch
+                    .into_iter()
+                    .chain(frames.impact_and_cleanup)
+                    .flat_map(|(_, batch)| batch),
+            );
+            if events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Combat(CombatEvent::CastReleased {
+                        slot: AbilitySlot::C,
+                        ..
+                    })
+                )
+            }) {
+                break;
+            }
+        }
+        let plays: Vec<_> = messages
+            .iter()
+            .filter(|m| m.is(Opcode::PlayPointAbility))
+            .collect();
+        assert_eq!(plays.len(), 1);
+        // 1500, (13, 0, 0), C or C_Aim. Check the bytes independently of the encoder.
+        assert_eq!(
+            &plays[0].body[..17],
+            &[0, 0, 5, 220, 65, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, selector]
+        );
+        let count = |op| {
+            messages
+                .iter()
+                .filter(|m| m.is(op) && m.body[4..8] == 2u32.to_be_bytes())
+                .count()
+        };
+        assert_eq!(count(Opcode::OverrideAbility), usize::from(index == 0));
+        assert_eq!(count(Opcode::ClearAbilityOverride), usize::from(index == 2));
+        assert_eq!(state.recasts.len(), usize::from(index < 2));
+    }
+}
+
+#[tokio::test]
+async fn malene_shadow_bot_plays_and_cancels_the_selected_ability_and_clears_on_death() {
+    let hero = EntityTemplate::Malene.as_raw();
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(hero, 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let mut state = AbilityWireState::default();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::SelfCast);
+    for _ in 0..8 {
+        mage_tick(&mut room, &mut state);
+    }
+    assert_eq!(room.world.kit_form(source), 1);
+    for (slot, selector) in ALL_SLOTS.into_iter().zip([1, 3, 5]) {
+        let target = CastTarget::SelfCast;
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[
+                Event::Combat(CombatEvent::CastStarted {
+                    source,
+                    slot,
+                    target,
+                    selector_override: None,
+                    windup_ticks: 1,
+                }),
+                Event::Combat(CombatEvent::CastCancelled { source, slot }),
+            ],
+        );
+        let plays: Vec<_> = frames
+            .cast_and_launch
+            .iter()
+            .flat_map(|(_, batch)| batch)
+            .filter_map(catalog::reply_selector)
+            .collect();
+        assert_eq!(plays, [selector]);
+        let cancel = frames
+            .impact_and_cleanup
+            .iter()
+            .flat_map(|(_, batch)| batch)
+            .find(|m| m.is(Opcode::CancelAbility))
+            .unwrap();
+        assert_eq!(&cancel.body[..8], &[0, 0, 5, 220, 0, 0, 0, selector]);
+    }
+    room.world.entities.set_hp(0, 0.0);
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[Event::Lifecycle(LifecycleEvent::Death {
+            id: source,
+            killer: 6,
+        })],
+    );
+    let keys: Vec<_> = frames
+        .impact_and_cleanup
+        .iter()
+        .flat_map(|(_, batch)| batch)
+        .filter(|m| m.is(Opcode::ClearAbilityOverride))
+        .map(|m| ClearAbilityOverrideBody::read_body(&m.body).unwrap().key)
+        .filter(|&key| key <= 4)
+        .collect();
+    assert_eq!(keys, [0, 2, 4]);
+    assert!(state.malene_dark_form_buff.is_empty());
+}
+
 #[tokio::test]
 async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
     let playable_ids: Vec<u16> = profiles::playable_wire_profiles()
@@ -486,14 +921,26 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
                 );
             }
             if let Some(recast) = slot_spec.recast {
-                assert!(
+                let direct = type_id == EntityTemplate::Ylva.as_raw() && slot == AbilitySlot::A
+                    || DIRECT_RECAST_FIXTURES.contains(&(
+                        type_id,
+                        slot,
+                        expected_sel,
+                        recast.override_selector,
+                    ));
+                assert_eq!(
                     caster_msgs.iter().any(|m| {
                         m.is(Opcode::OverrideAbility)
                             && OverrideAbilityBody::read_with_padding(&m.body).is_ok_and(
-                                |(b, _)| b.replacement == u32::from(recast.override_selector),
+                                |(b, _)| {
+                                    b.actor == 1500
+                                        && b.key == u32::from(expected_sel)
+                                        && b.replacement == u32::from(recast.override_selector)
+                                },
                             )
                     }),
-                    "{hero_name} {slot:?} missing OverrideAbility recast open"
+                    !direct,
+                    "{hero_name} {slot:?} unexpected primary override behavior"
                 );
             }
             for m in &caster_msgs {
@@ -1315,6 +1762,96 @@ async fn smoke_bomb_uses_native_buff_and_both_allied_cloak_rows() {
     }));
 }
 #[tokio::test]
+async fn alpha_scan_plays_target_dash_only_on_an_actual_hit() {
+    for hit in [false, true] {
+        let (shared, _, _, _) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+        let origin = room.world.entities.position(0);
+        let target = room.world.entities.position(5);
+        let aim = if hit {
+            Position {
+                x: target.x + 3.0,
+                y: target.y,
+            }
+        } else {
+            Position {
+                x: origin.x,
+                y: origin.y + 4.0,
+            }
+        };
+        mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(aim));
+        let mut state = AbilityWireState::default();
+        let mut plays = Vec::new();
+        for _ in 0..15 {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            for msg in frames.cast_and_launch.iter().flat_map(|(_, batch)| batch) {
+                if msg.is(Opcode::PlayPointAbility) {
+                    let m = PlayPointAbilityBody::read_body(&msg.body).unwrap();
+                    if m.actor == 1500 {
+                        plays.push((m.selector, None));
+                    }
+                } else if msg.is(Opcode::PlayTargetAbility) {
+                    let m = PlayTargetAbilityBody::read_body(&msg.body).unwrap();
+                    if m.actor == 1500 {
+                        plays.push((m.selector, Some(m.target)));
+                    }
+                }
+            }
+        }
+        if hit {
+            assert_eq!(plays, [(0, None), (3, Some(1505))]);
+        } else {
+            assert_eq!(plays, [(0, None)]);
+            assert_eq!(room.world.entities.position(0), origin);
+        }
+    }
+}
+
+#[tokio::test]
+async fn alpha_self_destruct_plays_at_detonation_only() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [0, 0, 1]);
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::SelfCast);
+    let mut state = AbilityWireState::default();
+    let mut plays = Vec::new();
+    for _ in 0..4 * TICK_HZ {
+        let (events, frames) = mage_tick(&mut room, &mut state);
+        let reboot = events.iter().any(|e| {
+            matches!(
+                e,
+                Event::HeroAbility(HeroAbilityEvent::RebootStarted { actor: 1, .. })
+            )
+        });
+        for msg in frames.cast_and_launch.iter().flat_map(|(_, batch)| batch) {
+            if msg.is(Opcode::PlayTargetAbility) {
+                let m = PlayTargetAbilityBody::read_body(&msg.body).unwrap();
+                if m.actor == 1500 {
+                    plays.push((m.selector, m.target, reboot));
+                }
+            }
+        }
+    }
+    assert_eq!(plays, [(2, u32::MAX, false), (4, u32::MAX, true)]);
+    let passive = Event::HeroAbility(HeroAbilityEvent::RebootStarted {
+        actor: 1,
+        source: 6,
+        instance: 8,
+        cooldown_seconds: 85.,
+    });
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[passive],
+    );
+    assert!(frames.cast_and_launch.is_empty());
+}
+
+#[tokio::test]
 async fn alpha_core_charge_places_world_at_standoff_without_speculative_double_dash() {
     let (shared, mut caster, mut ally, _) =
         setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
@@ -2012,6 +2549,174 @@ async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero()
         .map(|b| b.key)
         .collect();
     assert_eq!(ringo_clears, vec![3, 8, 9, 10]);
+}
+
+#[tokio::test]
+async fn full_map_warhawk_barrage_launches_before_all_three_hidden_detonations() {
+    let (shared, mut enemy, mut undeclared, _owner) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Saw.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Warhawk.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[5].id;
+    let destination = Position { x: 37., y: 30. };
+    room.world
+        .entities
+        .set_position(5, Position { x: 40., y: 33. });
+    room.visible[0].remove(&source);
+    assert!(!room.world.visible_index(0, 5));
+    assert!(!point_visible_to_team(&room.world, 0, destination));
+    assert!(room.scene_views[1].release_effect(source));
+
+    let missiles = [
+        ProjectileId::Hero(1),
+        ProjectileId::Hero(2),
+        ProjectileId::Hero(3),
+    ];
+    let launches = missiles.map(|projectile| {
+        Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile,
+            source,
+            slot: Some(AbilitySlot::C),
+            origin_actor: None,
+            def_override: Some(halcyon_sim::ProjectileDefinition::WarhawkBarrage),
+            kind: ProjectileLaunchKind::Point {
+                destination,
+                radius: 2.8,
+            },
+        })
+    });
+    // The legacy sight-limited bridge must still omit the same hidden launches.
+    on_combat_event(&mut room, &launches[0]);
+    assert!(
+        !drain_deliveries(&mut enemy)
+            .iter()
+            .any(|msg| msg.is(Opcode::FirePointProjectile))
+    );
+
+    let mut state = AbilityWireState::default();
+    let mut publish = |room: &mut Room, events: &[Event]| {
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            events,
+        );
+        let mut seats = vec![crate::replication::SeatTickFrame::default(); room.seats.len()];
+        room.route_ability_tick_frames(frames, &mut seats);
+        room.flush_seat_frames(seats);
+    };
+    publish(&mut room, &launches);
+    let ids: Vec<_> = drain_deliveries(&mut enemy)
+        .iter()
+        .filter_map(|msg| {
+            let Ok(Fields::Projectile(ProjectileAction::FirePoint(shot))) = msg.fields() else {
+                return None;
+            };
+            assert_eq!(shot.operand, 201);
+            assert_eq!(shot.slots, [21, 21]);
+            assert_eq!(shot.values, [37., 0., 30., 2.8]);
+            Some(shot.projectile)
+        })
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(ids.iter().collect::<BTreeSet<_>>().len(), 3);
+    for (i, projectile) in missiles.into_iter().enumerate() {
+        room.world.tick += if i == 0 { 16 } else { 2 };
+        publish(
+            &mut room,
+            &[Event::Combat(CombatEvent::ProjectileEnded {
+                projectile,
+                source,
+                target: None,
+                position: Some(destination),
+                reason: ProjectileEnd::Arrived,
+            })],
+        );
+        let detonations: Vec<_> = drain_deliveries(&mut enemy)
+            .iter()
+            .filter_map(|msg| match msg.fields() {
+                Ok(Fields::Projectile(ProjectileAction::Detonate { projectile, .. })) => {
+                    Some(projectile)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(detonations, [ids[i]]);
+    }
+    assert!(
+        !drain_deliveries(&mut undeclared)
+            .iter()
+            .any(|msg| msg.is(Opcode::FirePointProjectile) || msg.is(Opcode::DetonateProjectile))
+    );
+}
+
+#[tokio::test]
+async fn full_map_still_gates_an_unseen_projectile_from_a_cloaked_source() {
+    let (shared, _own, _ally, _enemy) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Kestrel.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Warhawk.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    for i in 0..10 {
+        room.world.entities[i].bot = false;
+    }
+    room.world
+        .entities
+        .set_position(0, Position { x: -40., y: 30. });
+    room.world
+        .command(source, halcyon_sim::Command::Learn(AbilitySlot::B))
+        .unwrap();
+    room.world
+        .command(
+            source,
+            halcyon_sim::Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    for _ in 0..50 {
+        room.world.step();
+        if room.world.is_stealthed(0) {
+            break;
+        }
+    }
+    assert!(room.world.is_stealthed(0));
+    assert!(!room.world.visible_index(1, 0));
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut AbilityWireState::default(),
+        &room.seats,
+        &room.scene_views,
+        &[Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: ProjectileId::Hero(1),
+            source,
+            slot: Some(AbilitySlot::A),
+            origin_actor: None,
+            def_override: None,
+            kind: ProjectileLaunchKind::Directed {
+                origin: room.world.entities.position(0),
+                direction: [-1., 0.],
+                speed: 30.,
+                range: 10.,
+            },
+        })],
+    );
+    let sent = |seat| {
+        frames.cast_and_launch.iter().any(|(delivery, batch)| {
+            *delivery == TargetedDelivery::PrivateSeat(seat)
+                && batch
+                    .iter()
+                    .any(|msg| msg.is(Opcode::FireDirectedProjectile))
+        })
+    };
+    assert!(sent(0) && sent(1));
+    assert!(!sent(5));
 }
 
 #[tokio::test]
@@ -3376,6 +4081,11 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
             Hero::Ringo,
         ),
         (
+            BuffDefinition::SawRoadieRun,
+            [(9, 0), (10, 0), (11, 0)],
+            Hero::Saw,
+        ),
+        (
             BuffDefinition::GlaiveAfterburnKnockbackWindUp,
             [(9, 1), (10, 1), (11, 1)],
             Hero::Glaive,
@@ -3619,6 +4329,19 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
     assert_eq!(state.active_aa_override_selector(cath), Some(0));
     assert_eq!(state.active_aa_override_selector(ringo), Some(3));
     assert_eq!(state.active_aa_override_selector(baptiste), Some(3));
+    let restored = |state: &AbilityWireState| {
+        state
+            .reconnect_frames(&room.world, &room.scene_views[0], 0)
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(app)) if app.prefix.definition == 379 => {
+                    Some(app.prefix.instance)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(restored(&state), [1504]);
 
     // Consume Ringo Double Down + expire Catherine & Baptiste -> 0x041B clears all overrides.
     let clear_events = vec![
@@ -3648,6 +4371,38 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
     assert_eq!(state.active_aa_override_selector(cath), None);
     assert_eq!(state.active_aa_override_selector(ringo), None);
     assert_eq!(state.active_aa_override_selector(baptiste), None);
+    assert!(restored(&state).is_empty());
+
+    // Losing the armed passive on death must also remove the very same buff instance.
+    let death = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[
+            Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+                source: ringo,
+                instance: 6,
+                attack_target: None,
+            }),
+            Event::Lifecycle(LifecycleEvent::Death {
+                id: ringo,
+                killer: baptiste,
+            }),
+        ],
+    );
+    assert_eq!(
+        death
+            .impact_and_cleanup
+            .iter()
+            .flat_map(|(_, batch)| batch)
+            .filter(|m| m.is(Opcode::CancelBuff)
+                && matches!(m.fields(), Ok(Fields::BuffAction { key: 1505, .. })))
+            .count(),
+        1
+    );
+    assert!(restored(&state).is_empty());
+    assert_eq!(state.active_aa_override_selector(ringo), None);
 }
 
 #[test]
@@ -4034,6 +4789,120 @@ async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_sn
         .map(|(b, _)| (b.key, b.replacement))
         .collect();
     assert_eq!(snap_ovs, vec![(0, 2), (14, 7), (15, 8)]);
+}
+
+#[tokio::test]
+async fn vox_dash_plays_precede_their_own_dash_without_moving_other_actors() {
+    use halcyon_protocol::{ForcedMove, ForcedMoveMode};
+
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Vox.as_raw(), 244, 243);
+    let room = shared.lock().unwrap();
+    let motion = |actor, mode| {
+        ForcedMove {
+            actor,
+            speed: 9.5,
+            destination: [12.0, 0.0, 0.0],
+            mode,
+        }
+        .encode()
+    };
+    let dash = motion(1500, ForcedMoveMode::Dash);
+    let ally = motion(1501, ForcedMoveMode::Dash);
+    let ally_play = Message::ability_point_used(1501, [1.0, 0.0, 2.0], 4);
+    // ARAL 08, first 0416/0 and /4. Retain the original nonzero elevation.
+    let point = [0x3ff509a2, 0x3b127edb, 0x40afd838].map(f32::from_bits);
+    let primary = Message::ability_point_used(1500, point, 0);
+    for selector in [3, 4] {
+        let play = Message::ability_point_used(1500, point, selector);
+        let mut batch = vec![
+            dash.clone(),
+            ally.clone(),
+            primary.clone(),
+            ally_play.clone(),
+            play.clone(),
+        ];
+        order_vox_dash_plays(&room.world, &mut batch);
+        assert_eq!(
+            batch,
+            [
+                primary.clone(),
+                ally.clone(),
+                play.clone(),
+                ally_play.clone(),
+                dash.clone()
+            ]
+        );
+        let mut late = vec![dash.clone(), ally_play.clone(), play.clone()];
+        order_vox_dash_plays(&room.world, &mut late);
+        assert_eq!(late, [play.clone(), ally_play.clone(), dash.clone()]);
+        let unchanged = vec![
+            motion(1500, ForcedMoveMode::Knockback),
+            play,
+            ally.clone(),
+            ally_play.clone(),
+        ];
+        let mut batch = unchanged.clone();
+        order_vox_dash_plays(&room.world, &mut batch);
+        assert_eq!(batch, unchanged);
+    }
+}
+
+#[tokio::test]
+async fn vox_sonic_zoom_plays_one_dash_and_only_targets_a_real_volley() {
+    for resonant in [false, true] {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+            EntityTemplate::Vox.as_raw(),
+            EntityTemplate::Catherine.as_raw(),
+            EntityTemplate::Ringo.as_raw(),
+        );
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let mut state = AbilityWireState::default();
+        if resonant {
+            mage_cast(&mut room, AbilitySlot::B, CastTarget::SelfCast);
+            for _ in 0..6 {
+                mage_tick(&mut room, &mut state);
+            }
+        }
+        mage_cast(
+            &mut room,
+            AbilitySlot::A,
+            CastTarget::Point(Position { x: 12.0, y: 0.0 }),
+        );
+        let mut points = Vec::new();
+        let mut volleys = Vec::new();
+        let mut shots = 0;
+        for tick in 0..20 {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            for m in frames.cast_and_launch.iter().flat_map(|(_, batch)| batch) {
+                if m.is(Opcode::PlayPointAbility) {
+                    points.push((tick, PlayPointAbilityBody::read_body(&m.body).unwrap()));
+                } else if m.is(Opcode::PlayTargetAbility) && catalog::reply_selector(m) == Some(5) {
+                    volleys.push((tick, PlayTargetAbilityBody::read_body(&m.body).unwrap()));
+                }
+            }
+            for m in frames.project_observer_launches(&room.scene_views[0]) {
+                if matches!(m.fields(), Ok(Fields::Projectile(ProjectileAction::FireTracked(shot))) if shot.operand == 119)
+                {
+                    assert_eq!(volleys.len(), 1);
+                    assert_eq!(volleys[0].0, tick);
+                    shots += 1;
+                }
+            }
+        }
+        // ARAL 08: 0416/0 repeats all coordinates as /4 before a volley, /3 otherwise.
+        assert_eq!(points.len(), 2);
+        assert_eq!(points[0].1.selector, 0);
+        assert_eq!(points[0].1.coordinates, points[1].1.coordinates);
+        assert_eq!(points[1].1.selector, if resonant { 4 } else { 3 });
+        assert_eq!(shots, if resonant { 2 } else { 0 });
+        assert_eq!(volleys.len(), usize::from(resonant));
+        if let Some((tick, volley)) = volleys.first() {
+            assert!(*tick > points[1].0);
+            assert_eq!(volley.actor, 1500);
+            assert_eq!(volley.target, 1505);
+        }
+    }
 }
 
 #[tokio::test]
@@ -4632,6 +5501,172 @@ fn skin_checked_child(frames: &AbilityTickFrames, template: CombatChildTemplate)
 }
 
 #[tokio::test]
+async fn ylva_charge_and_cancel_use_distinct_control_windup_and_ready_states() {
+    for full in [false, true] {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(436, 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let mut state = AbilityWireState::default();
+        mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
+        let mut observed = Vec::new();
+        for _ in 0..if full { 42 } else { 10 } {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            for (_, batch) in frames
+                .cast_and_launch
+                .iter()
+                .chain(&frames.impact_and_cleanup)
+            {
+                for message in batch {
+                    if let Ok(Fields::BuffApplication(buff)) = message.fields()
+                        && buff.prefix.target == 1500
+                        && (1047..=1049).contains(&buff.prefix.definition)
+                    {
+                        observed.push((buff.prefix.definition, buff.prefix.duration_bits));
+                    }
+                }
+            }
+        }
+        let mut expected = vec![(1047, 0x4600), (1048, 0x3e66)];
+        if full {
+            expected.push((1049, 0xbc00));
+        }
+        assert_eq!(observed, expected);
+        let cancel = RequestTargetAbilityBody {
+            target: u32::MAX,
+            selector: 1,
+        }
+        .encode_padded();
+        let replies = catalog::receive(&mut room, 0, cancel.clone());
+        assert_eq!(
+            replies.last(),
+            Some(&Message::ability_target_used(1500, u32::MAX, 1))
+        );
+        assert!(catalog::receive(&mut room, 0, cancel).is_empty());
+        assert!(
+            !room
+                .world
+                .active_actor_buffs(room.world.entities[0].id)
+                .iter()
+                .any(|b| matches!(
+                    b.kind,
+                    SimBuffKind::YlvaCharging
+                        | SimBuffKind::YlvaChargeControl
+                        | SimBuffKind::YlvaCharged
+                ))
+        );
+    }
+}
+
+#[tokio::test]
+async fn ylva_trap_transitions_once_and_reconnects_in_its_current_phase() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(436, 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let mut state = AbilityWireState::default();
+    mage_cast(
+        &mut room,
+        AbilitySlot::C,
+        CastTarget::Point(Position { x: 7., y: 0. }),
+    );
+    let mut actor = None;
+    let mut observed = Vec::new();
+    let status = |m: &Message| match m.fields() {
+        Ok(Fields::BuffApplication(b)) if (1051..=1053).contains(&b.prefix.definition) => {
+            Some((b.prefix.target, b.prefix.definition, b.prefix.duration_bits))
+        }
+        _ => None,
+    };
+    for _ in 0..60 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        actor = actor.or_else(|| skin_checked_child(&frames, CombatChildTemplate::YlvaTrap));
+        for (delivery, batch) in frames
+            .cast_and_launch
+            .iter()
+            .chain(&frames.impact_and_cleanup)
+        {
+            if matches!(
+                delivery,
+                TargetedDelivery::PrivateSeat(0) | TargetedDelivery::AllDeclared { .. }
+            ) {
+                observed.extend(batch.iter().filter_map(status));
+            }
+        }
+    }
+    let child = actor.unwrap();
+    assert_eq!(
+        observed,
+        [
+            (child, 1051, 0xbc00),
+            (child, 1052, 0x4000),
+            (child, 1053, 0xbc00)
+        ]
+    );
+    let snapshot = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+    assert_eq!(
+        snapshot.iter().filter_map(status).collect::<Vec<_>>(),
+        [(child, 1051, 0xbc00), (child, 1053, 0xbc00)]
+    );
+}
+
+#[tokio::test]
+async fn ylva_reports_arming_before_instant_trigger_but_not_on_early_removal() {
+    use halcyon_protocol::DestroyEntityBody;
+
+    for early_removal in [false, true] {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(436, 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let mut state = AbilityWireState::default();
+        let enemy = room.world.entities.position(5);
+        mage_cast(&mut room, AbilitySlot::C, CastTarget::Point(enemy));
+        let mut actor = None;
+        let mut destroyed = false;
+        for _ in 0..60 {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            let Some(child) = actor else {
+                actor = skin_checked_child(&frames, CombatChildTemplate::YlvaTrap);
+                if actor.is_some() && early_removal {
+                    // Make the declared mine absent from the next live effect set.
+                    state
+                        .active_children
+                        .iter_mut()
+                        .find(|c| Some(c.actor_id) == actor)
+                        .unwrap()
+                        .simulation_id = Some(u64::MAX);
+                }
+                continue;
+            };
+            let mut armed = false;
+            for m in frames
+                .impact_and_cleanup
+                .iter()
+                .flat_map(|(_, batch)| batch)
+            {
+                if let Ok(Fields::BuffApplication(b)) = m.fields()
+                    && b.prefix.target == child
+                    && b.prefix.definition == 1053
+                {
+                    assert!(!armed && !early_removal);
+                    armed = true;
+                }
+                if m.is(Opcode::DestroyEntity)
+                    && DestroyEntityBody::read_padded_zero(&m.body).is_ok_and(|b| b.actor == child)
+                {
+                    assert_eq!(armed, !early_removal);
+                    destroyed = true;
+                }
+            }
+            if destroyed {
+                assert!(!state.active_children.iter().any(|c| c.actor_id == child));
+                break;
+            }
+            assert!(!armed, "occupied mine should trigger as soon as it arms");
+        }
+        assert!(destroyed);
+    }
+}
+
+#[tokio::test]
 async fn mage_wire_magnus_mark_and_secondary_arrival_use_verified_opcodes() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(
         EntityTemplate::Magnus.as_raw(),
@@ -4917,6 +5952,126 @@ fn wire_applied(frames: &AbilityTickFrames, target: u32, definition: u16) -> Opt
         })
 }
 
+#[test]
+fn aral_06_hellfire_and_second_hit_match_native_compact_prefixes() {
+    // Independent CE bodies for instances 5312, 4122 and 4160, before the
+    // transport appends six zero bytes of block padding.
+    for (kind, target, source, instance, duration, expected) in [
+        (
+            SimBuffKind::RingoHellfireBurn,
+            1500,
+            1503,
+            5312,
+            4.0,
+            [
+                0, 0, 5, 0xdc, 0, 0, 5, 0xdf, 0x44, 0, 0, 0, 0x14, 0xc0, 1, 0x7e,
+            ],
+        ),
+        (
+            SimBuffKind::RonaSecondHitAvailable,
+            1501,
+            1501,
+            4122,
+            3.0,
+            [
+                0, 0, 5, 0xdd, 0, 0, 5, 0xdd, 0x42, 0, 0, 0, 0x10, 0x1a, 2, 0x42,
+            ],
+        ),
+        (
+            SimBuffKind::RonaAttackFasterAfterSecondB,
+            1501,
+            1501,
+            4160,
+            4.0,
+            [
+                0, 0, 5, 0xdd, 0, 0, 5, 0xdd, 0x44, 0, 0, 0, 0x10, 0x40, 2, 0x3c,
+            ],
+        ),
+    ] {
+        let definition = sim_buff_to_wire(kind).unwrap();
+        let message = packets::apply_buff(target, source, instance, definition, duration).unwrap();
+        assert!(message.is(Opcode::ApplyBuffCompact));
+        assert_eq!(&message.body[..], &expected);
+    }
+}
+
+#[tokio::test]
+async fn rona_second_hit_replaces_attacks_until_consumption_or_timeout() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Rona.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let room = shared.lock().unwrap();
+    let actor = room.world.entities[0].id;
+    let wire = u32::from(wire_id(actor));
+    let apply = |kind, instance, remaining_seconds| {
+        Event::Combat(CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                target: actor,
+                source: actor,
+                instance,
+                kind,
+                remaining_seconds,
+                stacks: 1,
+            },
+        })
+    };
+    let project = |state: &mut AbilityWireState, events: &[Event]| {
+        let frames =
+            collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events);
+        frames
+            .cast_and_launch
+            .into_iter()
+            .chain(frames.impact_and_cleanup)
+            .flat_map(|(_, batch)| batch)
+            .collect::<Vec<_>>()
+    };
+    for timed_out in [true, false] {
+        let mut state = AbilityWireState::default();
+        let start = project(
+            &mut state,
+            &[apply(SimBuffKind::RonaSecondHitAvailable, 4122, 3.)],
+        );
+        let overrides = start
+            .iter()
+            .filter(|m| m.is(Opcode::OverrideAbility))
+            .map(|m| OverrideAbilityBody::read_exact_or_padded(&m.body).unwrap())
+            .map(|b| (b.actor, b.key, b.replacement))
+            .collect::<Vec<_>>();
+        assert_eq!(overrides, [(wire, 10, 3), (wire, 11, 3), (wire, 12, 3)]);
+        assert_eq!(state.active_aa_override_selector(actor), Some(3));
+        let mut events = vec![Event::Combat(CombatEvent::BuffRemoved {
+            target: actor,
+            instance: 4122,
+            timed_out,
+        })];
+        if !timed_out {
+            events.push(apply(SimBuffKind::RonaAttackFasterAfterSecondB, 4160, 4.));
+        }
+        let end = project(&mut state, &events);
+        assert_eq!(state.active_aa_override_selector(actor), None);
+        let observed = end
+            .iter()
+            .filter_map(Message::known_opcode)
+            .filter(|op| {
+                matches!(
+                    op,
+                    Opcode::ClearAbilityOverride
+                        | Opcode::CancelBuff
+                        | Opcode::TimeoutBuff
+                        | Opcode::ApplyBuffCompact
+                )
+            })
+            .collect::<Vec<_>>();
+        if timed_out {
+            assert!(observed.is_empty());
+        } else {
+            assert_eq!(observed, [Opcode::CancelBuff, Opcode::ApplyBuffCompact]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn mage_wire_samuel_empowered_bolts_and_oblivion_warning() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(
@@ -4941,13 +6096,22 @@ async fn mage_wire_samuel_empowered_bolts_and_oblivion_warning() {
     assert!(cloud.is_some() && empowered);
     mage_cast(&mut room, AbilitySlot::A, aim);
     let mut bolts = 0;
+    let mut plays = Vec::new();
     for _ in 0..40 {
         let (_, frames) = mage_tick(&mut room, &mut state);
+        plays.extend(
+            frames
+                .cast_and_launch
+                .iter()
+                .flat_map(|(_, batch)| batch)
+                .filter_map(catalog::reply_selector),
+        );
         bolts += frames.project_observer_launches(&room.scene_views[0]).iter().filter(|msg| matches!(
             msg.fields(), Ok(Fields::Projectile(ProjectileAction::FireDirected(shot))) if shot.operand == 99
         )).count();
     }
     assert_eq!(bolts, 2);
+    assert_eq!(plays, [2]);
     for _ in 0..85 {
         mage_tick(&mut room, &mut state);
     }

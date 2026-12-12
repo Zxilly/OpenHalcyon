@@ -497,12 +497,18 @@ pub(crate) fn step_and_audit(
         .filter(|e| e.hp() > 0.0 || e.kind == Kind::Hero)
         .map(|e| (e.id, e.position()))
         .collect();
-    let pre_bot: HashMap<u32, bool> = room
+    // A release may consume a recast (e.g. Inara B's 15-unit leap turns
+    // back into the 5-unit kick). Snapshot its reach alongside the actors.
+    let pre_bot_ranges: HashMap<u32, _> = room
         .world
         .entities
         .iter_views()
-        .filter(|e| e.kind == Kind::Hero)
-        .map(|e| (e.id, e.bot))
+        .filter(|e| e.kind == Kind::Hero && e.bot)
+        .map(|e| {
+            let ranges = [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C]
+                .map(|slot| room.world.effective_cast_range(e.id, slot));
+            (e.id, ranges)
+        })
         .collect();
 
     let events = room.tick_capturing_events();
@@ -520,16 +526,16 @@ pub(crate) fn step_and_audit(
         else {
             continue;
         };
-        if !pre_bot.get(&source).copied().unwrap_or(false) {
+        let Some(ranges) = pre_bot_ranges.get(&source) else {
             continue;
-        }
+        };
         counters.bot_casts_checked += 1;
         let Some(src_pos) = pre_pos.get(&source).copied() else {
             continue;
         };
-        let Some(eff_range) = room.world.effective_cast_range(source, slot) else {
-            continue;
-        };
+        let eff_range = ranges[slot as usize].unwrap_or_else(|| {
+            panic!("[{mode}] tick={tick} bot {source} {slot:?} released without a known range")
+        });
         if eff_range >= 180.0 {
             continue;
         }
@@ -656,6 +662,30 @@ pub(crate) fn step_and_audit(
                     let valid_ability =
                         catalog::is_valid_catalog_selector(actor.type_id, body.selector)
                             || (legacy_aral && ringo::references(m).is_some());
+                    // ARAL 08/09 server plays have no corresponding player input.
+                    // Require the matching launch or talent mine in the simulation.
+                    const SONIC_ZOOM_VOLLEY: u8 = 5;
+                    const SHATTERED_FANG: u8 = 4;
+                    let hero = EntityTemplate::from_raw(actor.type_id);
+                    let valid_auxiliary = match (hero, body.selector) {
+                        (Some(EntityTemplate::Vox), SONIC_ZOOM_VOLLEY) => events.iter().any(|ev| {
+                            matches!(ev, Event::Combat(CombatEvent::ProjectileSpawned {
+                                source,
+                                kind: halcyon_sim::ProjectileLaunchKind::Tracked { target },
+                                def_override: Some(halcyon_sim::ProjectileDefinition::VoxSonicZoom),
+                                ..
+                            }) if *source == actor_id && u32::from(wire_id(*target)) == body.target)
+                        }),
+                        (Some(EntityTemplate::Ylva), SHATTERED_FANG) => {
+                            use halcyon_data::CombatChildTemplate::YlvaShatteredFangTrap;
+                            body.target == u32::MAX
+                                && room.world.active_combat_children().any(|child| {
+                                    child.owner == actor_id
+                                        && child.template == YlvaShatteredFangTrap
+                                })
+                        }
+                        _ => false,
+                    };
                     let valid_recall = body.target == u32::MAX
                         && crate::replication::mirror::withdraw_selector(actor.type_id)
                             == Some(body.selector)
@@ -669,7 +699,7 @@ pub(crate) fn step_and_audit(
                             )
                         });
                     assert!(
-                        valid_basic || valid_ability || valid_recall,
+                        valid_basic || valid_ability || valid_auxiliary || valid_recall,
                         "[{mode}] hero {actor_id} (tid={}) emitted invalid 0x0415 selector={}",
                         actor.type_id,
                         body.selector

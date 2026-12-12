@@ -1800,6 +1800,37 @@ mod wave_a_hero_kit_gap_tests {
         }
     }
 
+    #[test]
+    fn ylva_shattered_fang_uses_a_separate_mine_at_the_departure_point() {
+        let spec = kit_spec_by_hero_id("Ylva").unwrap();
+        for talent in [true, false] {
+            let (mut w, actor, _, enemy) = setup_matchup(spec, 37);
+            learn_all_round_robin(&mut w, actor);
+            if talent {
+                equip_special(&mut w, 0, TalentSpecial::YlvaDropMineOnB);
+            }
+            let start = w.entities.position(0);
+            w.kit_execute_release(
+                0,
+                AbilitySlot::B,
+                1,
+                CastTarget::Entity(enemy),
+                &mut Vec::new(),
+            )
+            .unwrap();
+            let mines = w
+                .active_combat_children()
+                .filter(|child| child.owner == actor)
+                .collect::<Vec<_>>();
+            assert_eq!(mines.len(), usize::from(talent));
+            if let Some(mine) = mines.first() {
+                assert_eq!(mine.template.as_raw(), 438);
+                assert_eq!(mine.position, start);
+                assert_eq!(mine.armed_at, Some(w.tick + 2 * crate::TICK_HZ));
+            }
+        }
+    }
+
     fn equip_special(w: &mut World, entity_idx: usize, special: TalentSpecial) {
         let tid = find_talent_id(special).to_owned();
         let state = w.entities.hero_kit_or_insert(entity_idx);
@@ -5568,6 +5599,55 @@ mod warrior_captain_mechanics {
             .active_actor_buffs(world.entities[actor].id)
             .iter()
             .any(|buff| buff.kind == kind)
+    }
+
+    #[test]
+    fn hellfire_burn_starts_at_impact_and_expires_after_four_seconds() {
+        let (mut world, caster, _, enemy) = matchup("Ringo");
+        let target = world.entities[enemy].id;
+        release(&mut world, AbilitySlot::C, CastTarget::Entity(target));
+        assert!(!has_buff(&world, enemy, SimBuffKind::RingoHellfireBurn));
+        let events = step_ticks(&mut world, 2 * crate::TICK_HZ as usize);
+        let burns = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::BuffApplied { buff })
+                    if buff.kind == SimBuffKind::RingoHellfireBurn && buff.target == target =>
+                {
+                    Some((buff.source, buff.remaining_seconds))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(burns, [(caster, 4.0)]);
+        assert!(has_buff(&world, enemy, SimBuffKind::RingoHellfireBurn));
+        step_ticks(&mut world, 4 * crate::TICK_HZ as usize);
+        assert!(!has_buff(&world, enemy, SimBuffKind::RingoHellfireBurn));
+    }
+
+    #[test]
+    fn rona_second_hit_window_is_consumed_only_by_the_followup() {
+        for follow_up in [false, true] {
+            let (mut world, caster, _, enemy) = matchup("Hero016");
+            let target = CastTarget::Entity(world.entities[enemy].id);
+            let events = release(&mut world, AbilitySlot::B, target);
+            assert!(events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::BuffApplied{buff})
+                    if buff.kind == SimBuffKind::RonaSecondHitAvailable && buff.target == caster
+                    && buff.source == caster && buff.remaining_seconds == 3.0)));
+            assert!(has_buff(&world, 0, SimBuffKind::RonaSecondHitAvailable));
+            if follow_up {
+                step_ticks(&mut world, crate::TICK_HZ as usize);
+                release(&mut world, AbilitySlot::B, target);
+            } else {
+                step_ticks(&mut world, 3 * crate::TICK_HZ as usize + 1);
+            }
+            assert!(!has_buff(&world, 0, SimBuffKind::RonaSecondHitAvailable));
+            assert_eq!(
+                has_buff(&world, 0, SimBuffKind::RonaAttackFasterAfterSecondB),
+                follow_up
+            );
+        }
     }
 
     #[test]

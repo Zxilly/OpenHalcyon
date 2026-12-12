@@ -1207,6 +1207,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             .map_or(0, |m| m.stacks)
     }
 
+    pub(crate) fn end_ylva_charge(&mut self) -> bool {
+        if self.consume_mark(self.caster, marks::YLVA_CHARGING) == 0 {
+            return false;
+        }
+        self.consume_mark(self.caster, marks::YLVA_WINDUP);
+        self.consume_mark(self.caster, marks::YLVA_CHARGED);
+        self.clear_recast(AbilitySlot::A);
+        true
+    }
+
     pub(crate) fn consume_mark(&mut self, target_idx: usize, mark: u8) -> u8 {
         if target_idx >= self.room.entities.len() {
             return 0;
@@ -1497,6 +1507,19 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn spawn_effect(&mut self, kind: KitEffectKind, position: Position, goal: Position) {
+        if let KitEffectKind::TrapZone { end_tick, .. } = kind
+            && self.caster_type() == halcyon_data::EntityTemplate::Ylva.as_raw()
+        {
+            self.spawn_child_effect(
+                kind,
+                position,
+                goal,
+                halcyon_data::CombatChildTemplate::YlvaTrap,
+                self.tick,
+                end_tick,
+            );
+            return;
+        }
         self.spawn_effect_with_projectile(kind, position, goal, None);
     }
 
@@ -2817,6 +2840,21 @@ impl Room<'_> {
         Ok(true)
     }
 
+    /// Varya uses the quick Stormforged Spear animation during Arc Recursion
+    /// and for the short window after a dash. Snapshot it at cast start.
+    pub fn varya_quick_spear_ready(&self, actor_id: u32) -> bool {
+        self.index(actor_id)
+            .is_some_and(|i| self.varya_quick_spear_at(i))
+    }
+
+    fn varya_quick_spear_at(&self, i: usize) -> bool {
+        self.entities[i].type_id == halcyon_data::EntityTemplate::Varya.as_raw()
+            && self.entities.hero_kit(i).is_some_and(|kit| {
+                self.tick < kit.timers[1]
+                    || kit.step_stage[1] > 0 && self.tick < kit.recast_until[1]
+            })
+    }
+
     pub(crate) fn kit_windup_ticks(&self, i: usize, slot: AbilitySlot) -> u64 {
         let Some(ab) = self.active_ability_spec(i, slot) else {
             return 0;
@@ -2834,13 +2872,7 @@ impl Room<'_> {
         } else {
             ab.startup.eval_fallback(rank, inputs)
         };
-        if self.entities[i].type_id == halcyon_data::EntityTemplate::Varya.as_raw()
-            && slot == AbilitySlot::A
-            && self.entities.hero_kit(i).is_some_and(|kit| {
-                self.tick < kit.timers[1]
-                    || kit.step_stage[1] > 0 && self.tick < kit.recast_until[1]
-            })
-        {
+        if slot == AbilitySlot::A && self.varya_quick_spear_at(i) {
             let startup = super::ValueSpec::var("FAST_STARTUP", [0.5; 5]);
             sec = self.abilities.hero_kits.as_ref().map_or(0.5, |book| {
                 book.eval_value(
@@ -3720,6 +3752,10 @@ impl Room<'_> {
                         id: id.to_bits(),
                         owner: effect.owner_id,
                         template: visual.template,
+                        armed_at: match effect.kind {
+                            KitEffectKind::TrapZone { armed_at, .. } => Some(armed_at),
+                            _ => None,
+                        },
                         position: effect.position,
                         remaining_seconds: (visual.until.saturating_sub(self.tick)) as f32
                             / TICK_HZ as f32,
@@ -3819,10 +3855,9 @@ impl Room<'_> {
         }
         let mut events = Vec::new();
         let mut ctx = HeroKitContext::new(self, &mut events, index);
-        if ctx.consume_mark(index, marks::YLVA_CHARGING) == 0 {
+        if !ctx.end_ylva_charge() {
             return false;
         }
-        ctx.clear_recast(AbilitySlot::A);
         self.state.pending_item_events.extend(events);
         true
     }

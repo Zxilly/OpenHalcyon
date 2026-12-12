@@ -267,6 +267,13 @@ pub(super) fn apply_buff(
     definition: BuffDefinition,
     seconds: f32,
 ) -> Option<Message> {
+    // The control window drives expiry. The fully charged visual persists
+    // until the shot, an explicit cancel or the control window closing.
+    let seconds = if definition == BuffDefinition::YlvaACharged {
+        -1.0
+    } else {
+        seconds
+    };
     apply_buff_raw(target, source, instance, definition.as_raw(), seconds)
 }
 
@@ -347,6 +354,9 @@ pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
             | BuffDefinition::SamuelBStandingInDarkField
             | BuffDefinition::LorelaiWaterSourceEmpowered
             | BuffDefinition::SkaarfBurn
+            | BuffDefinition::RingoHellfireBrewBurn
+            // The follow-up cancels 578 before granting 572 in the same tick.
+            | BuffDefinition::RonaAttackFasterAfterSecondB
             | BuffDefinition::TakaMortalWound
             | BuffDefinition::RezaVolatileSpark
             | BuffDefinition::BlackfeatherHeartThrob
@@ -361,6 +371,8 @@ pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
             | BuffDefinition::FortressBleeding
             | BuffDefinition::SkyeLockedOnTarget
             | BuffDefinition::YlvaACharging
+            | BuffDefinition::YlvaAChargeControl
+            | BuffDefinition::YlvaACharged
             | BuffDefinition::KineticChargedPlasma
             | BuffDefinition::InaraBIsMarkedHero
             | BuffDefinition::InaraPMarkedTreant
