@@ -107,7 +107,12 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
             body.item_handles[slot_idx] = slot.handle;
             // CE ActionSpawnHero (0xc03b80) requires item_stacks >= 1 for equipped items (#253).
             body.item_stacks[slot_idx] = 1;
-            body.item_cooldowns[slot_idx] = slot.cooldown_remaining.max(0.0);
+            // Stormguard is a passive. Its timer is entirely in 048A, even
+            // mid-cooldown (c65272bb, hero 1517, 50.042 s).
+            if !world.is_5v5_enabled() || !crate::abilities::cooldowns::is_stormguard(slot.item_id)
+            {
+                body.item_cooldowns[slot_idx] = slot.cooldown_remaining.max(0.0);
+            }
             body.item_charges[slot_idx] = u32::from(slot.charges);
         }
 

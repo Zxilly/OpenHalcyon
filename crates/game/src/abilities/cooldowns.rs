@@ -107,6 +107,71 @@ const fn row(name: &str, preset: Preset) -> Row {
     Row::raw(fnv1a_32(name), preset)
 }
 
+const FLASK_KEY: u32 = fnv1a_32("Ability__Item__HealingFlask");
+const TOTEM_KEY: u32 = fnv1a_32("Ability__Item__VisionTotem");
+const SPRINT_KEY: u32 = fnv1a_32("Ability__Item__SprintBoots");
+const ITEM_COOLDOWN_GROUP: u8 = 2;
+
+pub(crate) fn is_stormguard(template: u32) -> bool {
+    use halcyon_sim::BasicItem;
+    matches!(
+        BasicItem::from_template(template),
+        Some(BasicItem::StormguardBanner | BasicItem::Stormcrown)
+    )
+}
+
+pub(crate) fn rise_inventory_key(key: u32) -> bool {
+    matches!(
+        key,
+        FLASK_KEY | TOTEM_KEY | SPRINT_KEY | halcyon_sim::STORMGUARD_COOLDOWN_KEY
+    )
+}
+
+/// The client registers purchased timers ahead of the two starters and the
+/// intrinsic hero presets. A shared passive keeps one timer through upgrades.
+pub(crate) fn rise_inventory(world: &halcyon_sim::World, index: usize, out: &mut Batch) {
+    use halcyon_sim::{AralStarter, BasicItem, STORMGUARD_COOLDOWN_KEY, TICK_HZ};
+    let owner = u32::from(wire_id(world.entities[index].id));
+    let mut keys = Vec::new();
+    for slot in world.hero_item_wire_slots(index).into_iter().rev() {
+        let value = slot.cooldown_remaining;
+        let (key, config, charges, capacity) =
+            if slot.item_id == AralStarter::HealingFlask.grant().template {
+                let Some(ticks) = world.flask_cooldown_ticks() else {
+                    continue;
+                };
+                (FLASK_KEY, ticks, slot.charges, 1)
+            } else if slot.item_id == AralStarter::VisionTotem.grant().template {
+                let Some((capacity, ticks)) = world.cam_recharge_rules(index) else {
+                    continue;
+                };
+                (TOTEM_KEY, ticks, slot.charges, capacity)
+            } else if slot.item_id == BasicItem::SprintBoots.template() {
+                let Some(ticks) = world.sprint_boots_cooldown_ticks() else {
+                    continue;
+                };
+                (SPRINT_KEY, ticks, slot.charges, 1)
+            } else if is_stormguard(slot.item_id) {
+                (STORMGUARD_COOLDOWN_KEY, 0, u8::from(value == 0.), 1)
+            } else {
+                continue;
+            };
+        if !keys.contains(&key) {
+            keys.push(key);
+            out.push(
+                halcyon_protocol::InitCooldownBody {
+                    owner,
+                    key,
+                    value,
+                    config_value: config as f32 / TICK_HZ as f32,
+                    flags: [charges, capacity, ITEM_COOLDOWN_GROUP, 0, 0, 0],
+                }
+                .encode(),
+            );
+        }
+    }
+}
+
 /// Called immediately after a hero declaration on the initial native scene.
 pub(crate) fn opening(batch: &mut Batch, actor: &Entity, mode: NativeMode) {
     if actor.kind != Kind::Hero {
@@ -147,6 +212,51 @@ pub(crate) fn recordable(msg: &Message) -> bool {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn rise_inventory_matches_native_checkpoint_order_charges_and_configuration() {
+        use halcyon_sim::BasicItem;
+        let data = halcyon_data::GameData::builtin();
+        let mut world = halcyon_sim::World::from_data(28, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.purchase(1, BasicItem::SprintBoots).unwrap();
+        world.purchase(2, BasicItem::StormguardBanner).unwrap();
+        // c65272bb at 10.04 and 20.04, actors 1516/1517 remapped to 1500/1501.
+        let mut rows = Batch::new();
+        rise_inventory(&world, 0, &mut rows);
+        assert_eq!(rows.len(), 3);
+        for (row, expected) in rows.iter().zip([
+            [
+                0x8c, 0x2e, 0xef, 0x5b, 0, 0, 0, 0, 0x43, 0x16, 0, 0, 1, 1, 2, 0, 0, 0,
+            ],
+            [
+                0x6b, 0x3e, 0xbf, 0x4f, 0, 0, 0, 0, 0x43, 0x16, 0, 0, 2, 2, 2, 0, 0, 0,
+            ],
+            [
+                0x1b, 0x18, 0x4a, 0xdf, 0, 0, 0, 0, 0x42, 0xf0, 0, 0, 1, 1, 2, 0, 0, 0,
+            ],
+        ]) {
+            assert!(row.is(crate::Opcode::InitCooldown));
+            assert_eq!(&row.body[..4], &[0, 0, 5, 0xdc]);
+            assert_eq!(&row.body[4..], &expected);
+        }
+        rows.clear();
+        rise_inventory(&world, 1, &mut rows);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(
+            &rows[0].body[..],
+            &[
+                0, 0, 5, 0xdd, 0xdb, 0x16, 0x19, 0x49, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 0, 0, 0
+            ]
+        );
+        world.activate_healing_flask(1, 2000).unwrap();
+        rows.clear();
+        rise_inventory(&world, 0, &mut rows);
+        assert_eq!(
+            &rows[2].body[8..],
+            &[0x42, 0xf0, 0, 0, 0x42, 0xf0, 0, 0, 0, 1, 2, 0, 0, 0]
+        );
+    }
 
     #[test]
     fn native_initializers_match_original_aral_and_first_solo_chunk() {

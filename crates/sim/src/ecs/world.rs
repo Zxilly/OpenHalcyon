@@ -932,7 +932,11 @@ impl Room<'_> {
             |ready_tick: u64| -> f32 { ready_tick.saturating_sub(tick) as f32 / TICK_HZ as f32 };
         let slot_state = |template: u32| -> (f32, u8) {
             if template == crate::AralStarter::HealingFlask.grant().template {
-                return (rem_secs(e.item_stats.flask_ready), 0);
+                let remaining = rem_secs(e.item_stats.flask_ready);
+                return (
+                    remaining,
+                    u8::from(self.is_5v5_enabled() && remaining == 0.),
+                );
             }
             if template == crate::AralStarter::VisionTotem.grant().template {
                 let (avail, rem) = self.cam_charge_snapshot(index);
@@ -942,11 +946,18 @@ impl Room<'_> {
                 return (0.0, 0);
             };
             match kind {
+                BasicItem::SprintBoots if self.is_5v5_enabled() => {
+                    let remaining = rem_secs(e.item_stats.sprint_ready);
+                    (remaining, u8::from(remaining == 0.))
+                }
                 BasicItem::SprintBoots
                 | BasicItem::TravelBoots
                 | BasicItem::JourneyBoots
                 | BasicItem::HalcyonChargers => (rem_secs(e.item_stats.sprint_ready), 0),
                 BasicItem::WarTreads => (rem_secs(rt.map_or(0, |r| r.war_treads_ready)), 0),
+                BasicItem::StormguardBanner | BasicItem::Stormcrown if self.is_5v5_enabled() => {
+                    (rem_secs(rt.map_or(0, |r| r.stormguard_ready)), 0)
+                }
                 BasicItem::TeleportBoots => (rem_secs(rt.map_or(0, |r| r.teleport_ready)), 0),
                 BasicItem::ReflexBlock | BasicItem::Aegis => {
                     (rem_secs(e.item_stats.reflex_ready.unwrap_or(0)), 0)

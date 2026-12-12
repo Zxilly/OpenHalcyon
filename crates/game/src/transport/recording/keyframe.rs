@@ -123,6 +123,10 @@ impl Snapshot {
             if let Some(declaration) = declaration {
                 visible.insert(u32::from(wire));
                 actors.push(declaration);
+                if actor.kind == Kind::Hero {
+                    messages::append_hero_snapshot(&mut actors, &room.world, actor);
+                    fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
+                }
                 if solo_rise
                     && let Some((waypoint, pursuit)) =
                         room.world.entities.movement_step(index, room.world.tick)
@@ -134,10 +138,6 @@ impl Snapshot {
                     })
                 {
                     actors.push(replication::slots::point_move::destination(slot, waypoint));
-                }
-                if actor.kind == Kind::Hero {
-                    messages::append_hero_snapshot(&mut actors, &room.world, actor);
-                    fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
                 }
                 let special_visibility = replication::append_special_hero_visibility(
                     &mut actors,
@@ -256,13 +256,20 @@ impl Snapshot {
         if !self.solo_rise {
             out.push(messages::world_clock(self.tick));
         }
-        for message in &self.actors {
+        let mut actors = self.actors.iter().peekable();
+        while let Some(message) = actors.next() {
             out.push(message.clone());
             if message.is(Opcode::HeroSpawn)
                 && let Ok(hero) = HeroSpawnBody::read_summary_prefix(&message.body)
                 && self.visible.contains(&hero.actor)
             {
-                effects.append_initializers(self.tick, hero.actor, &mut out);
+                // Dynamic inventory timers precede the hero's built-in presets.
+                while let Some(timer) =
+                    actors.next_if(|row| self.solo_rise && row.is(Opcode::InitCooldown))
+                {
+                    out.push(timer.clone());
+                }
+                effects.append_initializers(self.tick, hero.actor, &mut out, self.solo_rise);
             }
         }
         effects.append_snapshot(self.tick, &self.visible, &mut out, self.solo_rise);
@@ -648,14 +655,20 @@ impl Effects {
         }
     }
 
-    fn append_initializers(&self, tick: u64, owner: u32, out: &mut Batch) {
+    fn append_initializers(&self, tick: u64, owner: u32, out: &mut Batch, solo_rise: bool) {
         if let Some(rows) = self.initializers.get(&owner) {
             let now = seconds(tick);
-            out.extend(rows.iter().map(|row| {
-                let mut init = row.init;
-                init.value = (row.until - now).max(0.) as f32;
-                init.encode()
-            }));
+            out.extend(
+                rows.iter()
+                    .filter(|row| {
+                        !solo_rise || !crate::abilities::cooldowns::rise_inventory_key(row.init.key)
+                    })
+                    .map(|row| {
+                        let mut init = row.init;
+                        init.value = (row.until - now).max(0.) as f32;
+                        init.encode()
+                    }),
+            );
         }
     }
 
@@ -738,6 +751,9 @@ impl Effects {
             }
         }
         for (&(owner, key), &until) in &self.standalone_timers {
+            if solo_rise && crate::abilities::cooldowns::rise_inventory_key(key) {
+                continue;
+            }
             if visible.contains(&owner) && until > now {
                 let value = (until - now) as f32;
                 out.push(

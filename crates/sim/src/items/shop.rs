@@ -1703,6 +1703,14 @@ impl Room<'_> {
     pub(crate) fn flask_available(&self, index: usize) -> bool {
         self.shop.flask.is_some() && self.tick >= self.entities[index].item_stats.flask_ready
     }
+
+    pub fn flask_cooldown_ticks(&self) -> Option<u64> {
+        self.shop.flask.map(|rule| rule.cooldown)
+    }
+
+    pub fn sprint_boots_cooldown_ticks(&self) -> Option<u64> {
+        self.shop.sprint.map(|rule| rule.cooldown)
+    }
     pub(crate) fn flask_instance(&self, index: usize) -> Option<u32> {
         self.entities[index]
             .aral_inventory

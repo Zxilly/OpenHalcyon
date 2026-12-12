@@ -563,6 +563,13 @@ pub(crate) fn item_grant(actor: u32, item: u32, instance: u32) -> Message {
     .encode()
 }
 pub(crate) fn append_hero_snapshot(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
+    if world.is_5v5_enabled()
+        && world.tick > 0
+        && entity.kind == Kind::Hero
+        && let Some(index) = world.entities.gameplay_index(entity.id)
+    {
+        crate::abilities::cooldowns::rise_inventory(world, index, out);
+    }
     append_inventory(out, world, entity);
     if entity.kind == Kind::Hero {
         hero_progress::append_counter_snapshot(out, world, entity.id);

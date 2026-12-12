@@ -166,10 +166,9 @@ impl Charges {
     }
 }
 impl Room<'_> {
-    pub(crate) fn cam_charge_snapshot(&self, index: usize) -> (u8, u64) {
-        let Some(hero) = self.entities.get(index) else {
-            return (0, 0);
-        };
+    /// Maximum charges and ticks per charge, shared by casting and snapshots.
+    pub fn cam_recharge_rules(&self, index: usize) -> Option<(u8, u64)> {
+        let hero = self.entities.get(index)?;
         let active_rules = &self.state.shop.effect_rules.active;
         let bonus_charges = if hero.has_item(BasicItem::SuperScout2000) {
             active_rules.super_scout_bonus_charges
@@ -186,7 +185,17 @@ impl Room<'_> {
             0
         };
         let max_charges = self.state.shop.vision.charges.saturating_add(bonus_charges);
-        let period = (180 * TICK_HZ).saturating_sub(cd_reduction).max(TICK_HZ);
+        // The Rise 048A preset for Ability__Item__VisionTotem (c65272bb,
+        // 10.04s) shows 150 seconds. ARAL has a different recharge period.
+        let base = if self.is_5v5_enabled() { 150 } else { 180 };
+        let period = (base * TICK_HZ).saturating_sub(cd_reduction).max(TICK_HZ);
+        Some((max_charges, period))
+    }
+
+    pub(crate) fn cam_charge_snapshot(&self, index: usize) -> (u8, u64) {
+        let Some((max_charges, period)) = self.cam_recharge_rules(index) else {
+            return (0, 0);
+        };
         let charges = self
             .state
             .vision_charges
@@ -364,20 +373,6 @@ impl Room<'_> {
         } else {
             (VisionDeviceKind::ScoutTrap, hero_pos)
         };
-        let bonus_charges = if hero.has_item(BasicItem::SuperScout2000) {
-            active_rules.super_scout_bonus_charges
-        } else if hero.has_item(BasicItem::ScoutPak) {
-            active_rules.scout_pak_bonus_charges
-        } else {
-            0
-        };
-        let cd_reduction = if hero.has_item(BasicItem::SuperScout2000) {
-            active_rules.super_scout_cd_reduction
-        } else if hero.has_item(BasicItem::ScoutPak) {
-            active_rules.scout_pak_cd_reduction
-        } else {
-            0
-        };
         let extra_hits = if hero.has_item(BasicItem::SuperScout2000) {
             active_rules.super_scout_bonus_hits
         } else if hero.has_item(BasicItem::ScoutTuff) {
@@ -399,8 +394,8 @@ impl Room<'_> {
         let mut device_expires = 0;
         match kind {
             VisionDeviceKind::ScoutCam => {
-                let period = (180 * TICK_HZ).saturating_sub(cd_reduction);
-                let max_charges = vision_rules.charges.saturating_add(bonus_charges);
+                let (max_charges, period) =
+                    self.cam_recharge_rules(i).ok_or("unknown cam owner")?;
                 let c = if let Some(c) = self.state.vision_charges.get_mut(i) {
                     c
                 } else {
@@ -758,6 +753,27 @@ mod tests {
         assert!(w.vision_devices().len() == 0);
         assert_eq!(w.entities.status(enemy).reveal_until, 166);
         assert_eq!(w.entities.status(0).reveal_until, 0);
+    }
+
+    #[test]
+    fn rise_totem_recovers_each_charge_after_150_seconds() {
+        let mut w = World::new(31, 10);
+        w.use_sovereigns_rise_5v5(None).unwrap();
+        let point = Position { x: 2., y: 20. };
+        w.entities.set_position(0, point);
+        w.command(
+            1,
+            Command::DeployVisionTotem {
+                instance: AralStarter::VisionTotem.grant().instance,
+                point,
+            },
+        )
+        .unwrap();
+        assert_eq!(w.cam_charge_snapshot(0), (1, 150 * TICK_HZ));
+        w.tick += 150 * TICK_HZ - 1;
+        assert_eq!(w.cam_charge_snapshot(0), (1, 1));
+        w.tick += 1;
+        assert_eq!(w.cam_charge_snapshot(0), (2, 0));
     }
 
     #[test]
