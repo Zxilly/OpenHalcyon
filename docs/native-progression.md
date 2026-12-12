@@ -33,6 +33,16 @@ XP and level, so the player replication path suppresses duplicate deltas.
 Native XP still accumulates at level 12 and while a hero is dead. A level
 gain while dead does not revive the actor.
 
+Alpha adds two messages between the level increment and threshold setter.
+The server adds the change in base Reboot capacity to attribute 44 and
+sets resource 1 to the new full pool. The Solo replay (c65272bb) shows
+zero current and 600 maximum alternate HP at level one, then 781.818176
+for both after the first level gain. The ARAL stream (ff8a37e1) shows
+the same ordering at every increase from level 4 through 12, including
+one during Rebooting. Rounding each interpolated capacity to a float
+before subtracting the previous capacity reproduces all nine observed
+deltas. The current body's HP is a separate resource.
+
 Generic layouts retain their existing economy and thresholds. The
 replication ordering and snapshot field values are covered by local
 tests. The captures and offline reader evidence do not establish exact

@@ -19,6 +19,24 @@ pub(crate) struct Detonation {
 }
 
 impl crate::Room<'_> {
+    /// (Change in base capacity, new full pool) for one Alpha level event.
+    /// One XP award can cross several levels before events are published.
+    pub fn alpha_reboot_level(&self, actor_id: u32, level: u8) -> Option<(f32, f32)> {
+        let index = self.index(actor_id)?;
+        let actor = &self.entities[index];
+        if actor.kind != Kind::Hero
+            || actor.type_id != EntityTemplate::Alpha.as_raw()
+            || !(2..=12).contains(&level)
+        {
+            return None;
+        }
+        let base = base_reboot_hp(level);
+        Some((
+            base - base_reboot_hp(level - 1),
+            base + bonus_reboot_hp(&self.entities, index),
+        ))
+    }
+
     /// The active Termination Protocol barrier has its own lifetime, independent
     /// of any other barrier or the passive reboot that can follow it.
     pub fn alpha_detonation_deadline(&self, actor_id: u32) -> Option<u64> {
@@ -88,11 +106,21 @@ pub(crate) enum Phase {
 }
 
 pub(crate) fn max_reboot_hp(actors: &Actors<'_>, index: usize) -> f32 {
+    base_reboot_hp(actors.level(index)) + bonus_reboot_hp(actors, index)
+}
+
+fn base_reboot_hp(level: u8) -> f32 {
+    // Round the whole interpolation once. Rounding the growth term first
+    // changes the observed 041D at levels 6, 10 and 11 (ff8a37e1).
+    (600. + 2000. * f64::from(level.clamp(1, 12) - 1) / 11.) as f32
+}
+
+fn bonus_reboot_hp(actors: &Actors<'_>, index: usize) -> f32 {
     let level = f32::from(actors.level(index).clamp(1, 12) - 1);
     let max_energy = actors.max_energy(index);
     let actor = &actors[index];
     let base_energy = actor.stats.energy + level * actor.stats.growth.energy;
-    600. + 2000. * level / 11. + 0.65 * (max_energy - base_energy).max(0.)
+    0.65 * (max_energy - base_energy).max(0.)
 }
 
 pub(crate) fn on_lethal(
@@ -121,17 +149,9 @@ pub(crate) fn on_lethal(
         Some(Phase::Recharging { until }) if tick < until => return false,
         _ => {}
     }
-    let actor_id = {
-        let level = f32::from(actors.level(index).clamp(1, 12) - 1);
-        let max_energy = actors.max_energy(index);
-        let actor = &actors[index];
-        let base_energy = actor.stats.energy + level * actor.stats.growth.energy;
-        let id = actor.id;
-        let hp = 600. + 2000. * level / 11. + 0.65 * (max_energy - base_energy).max(0.);
-        actors.set_hp(index, hp);
-        actors.set_order(index, Command::Stop);
-        id
-    };
+    let actor_id = actors[index].id;
+    actors.set_hp(index, max_reboot_hp(actors, index));
+    actors.set_order(index, Command::Stop);
     {
         let ability = actors.ability_runtime_mut(index);
         ability.cast = None;

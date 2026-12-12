@@ -8,6 +8,8 @@ use halcyon_sim::{ProgressionEvent, RewardSource};
 
 use super::messages::{append_combat, wire_id};
 
+mod alpha;
+
 const ATTRIBUTE_XP_REQUIRED: u8 = 39;
 /// Minimum incremental `0x041D` resource delta (`>= 0.2`) to allow valid Lv1 5v5 natural HP/Energy
 /// regen (`~0.28..0.31/s`) while filtering per-tick `+0.006..+0.091` micro-spam (`#213`/`#219`).
@@ -138,7 +140,13 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
         body.move_speed_bonus = world.blitz_travel_speed(actor.id);
     }
     if let Some((current, maximum)) = world.actor_alt_hp(actor.id) {
-        body.alt_hp = current;
+        // c65272bb declares an empty level-one pool up to the first level
+        // event, including the keyframes following Alpha's deaths.
+        body.alt_hp = if world.is_5v5_enabled() && actor.level() == 1 {
+            0.
+        } else {
+            current
+        };
         body.max_alt_hp = maximum;
     }
     if let Some((current, maximum)) = world.actor_secondary_resource(actor.id) {
@@ -323,6 +331,7 @@ pub(crate) fn append(
             };
             if previously_declared(id) {
                 append_combat(out, world, event, |_| true);
+                alpha::append_level(out, world, id, level);
                 out.push(
                     AttributeChange {
                         actor: u32::from(wire_id(id)),
