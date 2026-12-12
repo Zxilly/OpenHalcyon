@@ -84,6 +84,29 @@ def expect(event, timeout=30, interval=0.5):
     raise TimeoutError(f"timed out waiting for {event}")
 
 
+def lock_hero(shot, click):
+    # A bot can reserve Amael before the draft appears. These five cards
+    # have a point/direction B for the later 0412 probe. At most four
+    # allied bots can occupy them, and the 102405 draft allows mirrors.
+    choices = (
+        ("Amael", 240, 480),
+        ("Celeste", 703, 480),
+        ("Joule", 550, 302),
+        ("Lorelai", 240, 198),
+        ("Baptiste", 393, 480),
+    )
+    for index, (name, x, y) in enumerate(choices):
+        shot("draft" if index == 0 else f"draft-{name}")
+        click(x, y)
+        click(513, 545)
+        try:
+            expect("game first client opcode=0x0463", 5)
+            return
+        except TimeoutError:
+            if index == len(choices) - 1:
+                raise
+
+
 def select_build(shot, click):
     # On Rise the server can be running while the client still shows its
     # spawn animation. Stop clicking as soon as the client sends the choice.
@@ -140,10 +163,7 @@ def exercise(folder, finish, mode):
     expect("game phase=hero_select")
     expect("game first client opcode=0x045E")
     time.sleep(2)
-    shot("draft")
-    click(240, 480)  # Amael in the first laner slot
-    click(513, 545)  # Lock in
-    expect("game first client opcode=0x0463")
+    lock_hero(shot, click)
     expect("game phase=loading")
     time.sleep(3)
     shot("loading")

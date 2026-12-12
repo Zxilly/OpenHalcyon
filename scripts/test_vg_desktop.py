@@ -8,6 +8,26 @@ import vg_desktop as vg
 
 
 class WindowsFlowTests(unittest.TestCase):
+    def test_draft_tries_another_card_only_until_lock_in(self):
+        shot, click = Mock(), Mock()
+        with patch.object(windows, "expect", side_effect=[TimeoutError(), None]) as ack:
+            windows.lock_hero(shot, click)
+        self.assertEqual(
+            [c.args for c in click.call_args_list],
+            [(240, 480), (513, 545), (703, 480), (513, 545)],
+        )
+        self.assertEqual(ack.call_count, 2)
+        ack.assert_called_with("game first client opcode=0x0463", 5)
+        shot.assert_called_with("draft-Celeste")
+        with patch.object(windows, "expect", side_effect=RuntimeError("client exited")):
+            with self.assertRaises(RuntimeError):
+                windows.lock_hero(shot, click)
+        self.assertEqual(click.call_count, 6)
+        with patch.object(windows, "expect", side_effect=TimeoutError()):
+            with self.assertRaises(TimeoutError):
+                windows.lock_hero(shot, click)
+        self.assertEqual(click.call_count, 16)
+
     def test_vision_retries_only_an_unsent_command(self):
         shot, click = Mock(), Mock()
         with patch.object(windows, "expect", side_effect=[TimeoutError(), None, None]):
