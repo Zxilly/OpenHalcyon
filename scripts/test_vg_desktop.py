@@ -1,5 +1,6 @@
 import struct
 import unittest
+from unittest.mock import Mock, patch
 import zlib
 
 import check_windows_blitz as windows
@@ -7,6 +8,21 @@ import vg_desktop as vg
 
 
 class WindowsFlowTests(unittest.TestCase):
+    def test_build_choice_stops_after_ack_and_never_retries_a_client_exit(self):
+        shot, click = Mock(), Mock()
+        with patch.object(windows, "expect", side_effect=[TimeoutError(), None]):
+            windows.select_build(shot, click)
+        self.assertEqual(click.call_count, 2)
+        shot.assert_called_with("build-1")
+        with patch.object(windows, "expect", side_effect=RuntimeError("client exited")):
+            with self.assertRaises(RuntimeError):
+                windows.select_build(shot, click)
+        self.assertEqual(click.call_count, 3)
+        with patch.object(windows, "expect", side_effect=TimeoutError()):
+            with self.assertRaises(TimeoutError):
+                windows.select_build(shot, click)
+        self.assertEqual(click.call_count, 6)
+
     def test_recorded_fold_measurements_require_correct_queue_channel_and_size(self):
         # 102405 Solo Bots Fold. Optional traffic may be interleaved.
         observed = (

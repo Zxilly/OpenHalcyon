@@ -84,6 +84,20 @@ def expect(event, timeout=30, interval=0.5):
     raise TimeoutError(f"timed out waiting for {event}")
 
 
+def select_build(shot, click):
+    # On Rise the server can be running while the client still shows its
+    # spawn animation. Stop clicking as soon as the client sends the choice.
+    for attempt in range(3):
+        shot("spawn" if not attempt else f"build-{attempt}")
+        click(958, 389)
+        try:
+            expect("game first client opcode=0x0485", 6)
+            return
+        except TimeoutError:
+            if attempt == 2:
+                raise
+
+
 def exercise(folder, finish, mode):
     def shot(name):
         cli("shot", folder / f"{name}.png")
@@ -120,9 +134,7 @@ def exercise(folder, finish, mode):
     expect("game first client opcode=0x0471")
     expect("game phase=running", 90)
     time.sleep(3)
-    shot("spawn")
-    click(958, 389)  # Select the recommended build
-    expect("game first client opcode=0x0485")
+    select_build(shot, click)
     time.sleep(12)  # Let the preparation countdown finish
     click(514, 513)  # Upgrade B
     expect("game first client opcode=0x0436")
