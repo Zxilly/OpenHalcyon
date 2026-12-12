@@ -2543,7 +2543,7 @@ impl Room<'_> {
             rt.flare_spent += 1;
             rt.flare_cast_ready = tick + rules.contraption_cast_cd;
         }
-        let id = self.next_id;
+        let id = self.next_actor_id();
         self.state.next_id = id.checked_add(1).ok_or("entity id exhausted")?;
         let owner = self.entities[i].id;
         let team = self.entities[i].team;
@@ -2579,7 +2579,7 @@ impl Room<'_> {
         duration: u64,
         rules: &ActiveRules,
     ) -> Result<(), &'static str> {
-        let id = self.next_id;
+        let id = self.next_actor_id();
         self.state.next_id = id.checked_add(1).ok_or("entity id exhausted")?;
         let tick = self.state.tick;
         let owner = self.entities[i].id;

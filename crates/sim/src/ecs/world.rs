@@ -2430,8 +2430,8 @@ impl Room<'_> {
         position: Position,
         bot: bool,
     ) -> u32 {
-        let id = self.next_id;
-        self.next_id += 1;
+        let id = self.next_actor_id();
+        self.next_id = id + 1;
         let starting_gold = 0;
         if kind == Kind::Hero {
             self.scores[(id - 1) as usize].gold_income.starting_balance = starting_gold;

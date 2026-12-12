@@ -354,6 +354,12 @@ const ORDINARY_CAMPS: [CampPlacement5v5; 12] = [
 
 pub const BLACKCLAW_PIT_MARKER: u32 = 6566;
 pub const GHOSTWING_PIT_MARKER: u32 = 6567;
+const LEFT_BASE_SHOP: u32 = 6530;
+const RIGHT_BASE_SHOP: u32 = 6531;
+const LEFT_RIVER_SHOP: u32 = 6532;
+const RIGHT_RIVER_SHOP: u32 = 6533;
+const FIRST_CAMP_MARKER: u32 = ORDINARY_CAMPS[0].actor_id;
+const LAST_CAMP_MARKER: u32 = ORDINARY_CAMPS[ORDINARY_CAMPS.len() - 1].actor_id;
 const BLACKCLAW_PIT_POS: Position = Position { x: 2.85, y: -29.77 };
 const GHOSTWING_PIT_POS: Position = Position { x: -2.85, y: 29.77 };
 
@@ -903,6 +909,22 @@ impl Room<'_> {
         self.map_5v5.is_some()
     }
 
+    /// Shopkeepers and minimap markers live in the client actor table without
+    /// a corresponding sim entity. A projectile or effect can advance next_id
+    /// into the middle of a reserved range before the next unit or ward spawns.
+    pub(crate) fn next_actor_id(&self) -> u32 {
+        const WIRE_OFFSET: u32 = 1499;
+        if !self.is_5v5_enabled() {
+            return self.next_id;
+        }
+        match self.next_id.saturating_add(WIRE_OFFSET) {
+            LEFT_BASE_SHOP..=RIGHT_RIVER_SHOP => RIGHT_RIVER_SHOP + 1 - WIRE_OFFSET,
+            BLACKCLAW_PIT_MARKER..=GHOSTWING_PIT_MARKER => GHOSTWING_PIT_MARKER + 1 - WIRE_OFFSET,
+            FIRST_CAMP_MARKER..=LAST_CAMP_MARKER => LAST_CAMP_MARKER + 1 - WIRE_OFFSET,
+            _ => self.next_id,
+        }
+    }
+
     /// Capture the opening player's side once. Bot takeover and reconnects
     /// must not move the assistance to another side or remove it.
     pub fn configure_solo_rise_owner(&mut self, seat: usize) {
@@ -1056,10 +1078,18 @@ impl Room<'_> {
             .as_ref()
             .is_some_and(|map| map.at_river_shop(self.tick, hero_pos))
         {
-            return Some(if hero_pos.x < 0. { 6532 } else { 6533 });
+            return Some(if hero_pos.x < 0. {
+                LEFT_RIVER_SHOP
+            } else {
+                RIGHT_RIVER_SHOP
+            });
         }
         if self.at_item_shop(hero_idx) {
-            return Some(if hero.team == 0 { 6530 } else { 6531 });
+            return Some(if hero.team == 0 {
+                LEFT_BASE_SHOP
+            } else {
+                RIGHT_BASE_SHOP
+            });
         }
         None
     }
@@ -3002,6 +3032,25 @@ mod tests {
         }
         world.use_sovereigns_rise_5v5(data).unwrap();
         (world, data)
+    }
+
+    #[test]
+    fn rise_actor_ids_skip_scene_only_keepers_and_markers_even_mid_range() {
+        let (mut world, _) = setup_5v5_world();
+        let mut other = World::new(42, 10);
+        for (first, last) in [(6530, 6533), (6566, 6567), (6580, 6591)] {
+            for wire in first - 1..=last + 1 {
+                world.next_id = wire - 1499;
+                other.next_id = wire - 1499;
+                assert_eq!(other.next_actor_id() + 1499, wire);
+                let expected = if wire < first { wire } else { last + 1 };
+                assert_eq!(world.next_actor_id() + 1499, expected);
+            }
+            world.next_id = first - 1499;
+            let id = world.spawn(0, Kind::Minion, 0, Position::default(), false);
+            assert_eq!(id + 1499, last + 1);
+            assert_eq!(world.next_id, id + 1);
+        }
     }
 
     #[test]

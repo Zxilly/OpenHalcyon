@@ -387,7 +387,7 @@ impl Room<'_> {
         } else {
             0
         };
-        let id = self.next_id;
+        let id = self.next_actor_id();
         let next = id.checked_add(1).ok_or("entity id exhausted")?;
         let tick = self.state.tick;
         let vision_rules = self.shop.vision;
@@ -753,6 +753,24 @@ mod tests {
         assert!(w.vision_devices().len() == 0);
         assert_eq!(w.entities.status(enemy).reveal_until, 166);
         assert_eq!(w.entities.status(0).reveal_until, 0);
+    }
+
+    #[test]
+    fn rise_totem_skips_keeper_ids_only_after_successful_deployment() {
+        let mut w = World::new(31, 10);
+        w.use_sovereigns_rise_5v5(None).unwrap();
+        let point = Position { x: 2., y: 20. };
+        w.entities.set_position(0, point);
+        let deploy = |point| Command::DeployVisionTotem {
+            instance: AralStarter::VisionTotem.grant().instance,
+            point,
+        };
+        w.next_id = 6531 - 1499;
+        assert!(w.command(1, deploy(Position { x: 80., y: 0. })).is_err());
+        assert_eq!(w.next_id + 1499, 6531);
+        w.command(1, deploy(point)).unwrap();
+        assert_eq!(w.vision_devices().next().unwrap().id + 1499, 6534);
+        assert_eq!(w.next_id + 1499, 6535);
     }
 
     #[test]
