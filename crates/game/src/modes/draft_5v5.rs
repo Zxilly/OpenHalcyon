@@ -3,6 +3,7 @@
 use crate::replication::messages::wire_id;
 use crate::{Pick, Seat};
 use halcyon_data::{EntityTemplate, GameData};
+use halcyon_protocol::DraftHeroChoice;
 use halcyon_protocol::ce::{KnownQueue, NativeMode};
 use halcyon_protocol::draft::{
     DraftAction, RankedDraftSeat, RankedDraftStatePacket, RankedWirePhase,
@@ -485,7 +486,9 @@ impl Draft5v5 {
                     echo: true,
                 })
             }
-            DraftAction::SelectHero { hero_id, flags } => {
+            DraftAction::SelectHero { .. } | DraftAction::SelectHeroWithSkin { .. } => {
+                let (hero_id, choice) =
+                    action.hero_selection().ok_or(Draft5v5Error::InvalidHero)?;
                 if !matches!(self.phase, Draft5v5Phase::Pick { .. }) {
                     return Err(Draft5v5Error::WrongPhase);
                 }
@@ -509,7 +512,7 @@ impl Draft5v5 {
                 if !self.ownership.is_hero_usable(seat, &name, is_bot) {
                     return Err(Draft5v5Error::HeroNotOwned);
                 }
-                apply_hero_selection(seat, &name, hero_id, flags, world, picks, data)?;
+                apply_hero_selection(seat, &name, hero_id, choice, world, picks, data)?;
                 if let Some(pick) = picks.get_mut(seat) {
                     self.ownership.sanitize_pick_skin(seat, is_bot, pick, data);
                 }
@@ -1128,7 +1131,15 @@ fn lock_fallback_hero(
 ) -> Result<(), Draft5v5Error> {
     let (tid, name) = first_available_hero(seat, &policy, world, seats, picks, data)
         .ok_or(Draft5v5Error::InvalidHero)?;
-    apply_hero_selection(seat, &name, tid, 0, world, picks, data)?;
+    apply_hero_selection(
+        seat,
+        &name,
+        tid,
+        DraftHeroChoice::Flags(0),
+        world,
+        picks,
+        data,
+    )?;
     if let Some(s) = seats.get_mut(seat) {
         s.locked = true;
     }
@@ -1217,7 +1228,7 @@ fn apply_hero_selection(
     seat: usize,
     name: &str,
     hero_id: u32,
-    flags: u16,
+    choice: DraftHeroChoice,
     world: &mut World,
     picks: &mut [Pick],
     data: Option<&GameData>,
@@ -1231,17 +1242,23 @@ fn apply_hero_selection(
     } else {
         world.entities[seat].type_id = hero_id as u16;
     }
-    let skin = data
-        .and_then(|d| d.indexed_skin(name, None))
-        .unwrap_or_else(|| halcyon_data::skins::default_skin_hash(name));
+    let skin = match choice {
+        DraftHeroChoice::Flags(flags) if flags != 0 && picks[seat].name == name => picks[seat].skin,
+        DraftHeroChoice::Skin(requested) if requested != 0 && data.is_some() => data
+            .and_then(|d| d.indexed_skin(name, Some(requested)))
+            .unwrap_or_else(|| {
+                if is_catalog_skin_for_hero(data, name, requested) {
+                    requested
+                } else {
+                    default_skin_for(data, name)
+                }
+            }),
+        _ => default_skin_for(data, name),
+    };
     picks[seat] = Pick {
         preferences: picks[seat].preferences,
         name: name.to_owned(),
-        skin: if picks[seat].name == name && flags != 0 {
-            picks[seat].skin
-        } else {
-            skin
-        },
+        skin,
         selected: true,
         locked: false,
     };
@@ -1580,7 +1597,7 @@ mod ownership_tests {
             0,
             "Ringo",
             ringo_tpl,
-            0,
+            DraftHeroChoice::Flags(0),
             &mut world,
             &mut picks,
             Some(&data),
@@ -1593,7 +1610,7 @@ mod ownership_tests {
             2,
             "Catherine",
             catherine_tpl,
-            0,
+            DraftHeroChoice::Flags(0),
             &mut world,
             &mut picks,
             Some(&data),

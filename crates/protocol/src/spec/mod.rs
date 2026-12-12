@@ -99,7 +99,19 @@ pub struct View<'a> {
 
 impl Message {
     pub fn spec_view(&self) -> Option<View<'_>> {
-        let layout = Entry::lookup(self.opcode)?.layout?;
+        const HERO_WITH_SKIN: Layout = Layout {
+            body_bytes: crate::draft::HERO_WITH_SKIN_LEN,
+            fields: &[
+                Field::new("hero_id", 0, 4, FieldType::U32),
+                Field::new("skin_id", 4, 4, FieldType::U32),
+            ],
+        };
+        let catalog = Entry::lookup(self.opcode)?.layout?;
+        let layout = if self.is(Opcode::DraftSelectHero) && self.body.len() != catalog.body_bytes {
+            HERO_WITH_SKIN
+        } else {
+            catalog
+        };
         let native = layout.body_bytes;
         let padded = (native + 2).next_multiple_of(8) - 2;
         (self.body.len() == native || self.body.len() == padded).then_some(View {

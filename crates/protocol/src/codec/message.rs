@@ -16,7 +16,6 @@ use crate::{
     SceneReadinessRowsBody, SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody,
     StartMatchBody, StaticAction, StopActorBody, TeleportToBody, VisibilityBody, ZoneAction,
 };
-use binrw::BinRead;
 use std::io;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -477,33 +476,12 @@ impl Message {
                     item: body.item,
                 }
             }
-            Some(Opcode::DraftSelectHero) => {
-                #[derive(BinRead)]
-                #[br(big)]
-                struct SelectHeroWithFlags {
-                    template: u32,
-                    flags: u16,
-                }
-                #[derive(BinRead)]
-                #[br(big)]
-                struct SelectHeroWithSkin {
-                    template: u32,
-                    skin: u32,
-                }
-                if b.len() == 6 {
-                    let parsed: SelectHeroWithFlags = fixed_body::read(b)?;
-                    Fields::HeroSelection {
-                        template: parsed.template,
-                        choice: DraftHeroChoice::Flags(parsed.flags),
-                    }
-                } else {
-                    let parsed: SelectHeroWithSkin = fixed_body::read(b)?;
-                    Fields::HeroSelection {
-                        template: parsed.template,
-                        choice: DraftHeroChoice::Skin(parsed.skin),
-                    }
-                }
-            }
+            Some(Opcode::DraftSelectHero) => self
+                .draft_action()
+                .and_then(crate::DraftAction::hero_selection)
+                .map_or(Fields::Opaque(b), |(template, choice)| {
+                    Fields::HeroSelection { template, choice }
+                }),
             Some(Opcode::HeroSpawn) => {
                 let prefix = HeroSpawnBody::read_summary_prefix(b)?;
                 Fields::Spawn {

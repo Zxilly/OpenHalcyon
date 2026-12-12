@@ -1,8 +1,8 @@
 //! Typed decoders and encoders for 5v5 draft actions (`0x045D`–`0x046B`)
 //! and Ranked Ban/Pick/Swap draft state snapshots (`0x045B`).
 
-use crate::codec::invalid;
-use crate::{AndroidLayout, Message, Opcode, wire_opcode};
+use crate::codec::{fixed_body, invalid};
+use crate::{AndroidLayout, DraftHeroChoice, Message, Opcode, wire_opcode};
 use binrw::{BinRead, BinWrite};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Cursor, Read, Seek, Write};
@@ -70,6 +70,12 @@ pub enum DraftAction {
     SelectSlotOrTeam { slot: u8 },
     /// `0x045E`: hover/select hero template (`u32 BE hero_id`, `u16 BE flags`).
     SelectHero { hero_id: u32, flags: u16 },
+    /// `0x045E`: native hero and skin words, optionally followed by six padding bytes.
+    SelectHeroWithSkin {
+        hero_id: u32,
+        skin_id: u32,
+        padding: Option<[u8; 6]>,
+    },
     /// `0x045F`: select skin hash (`u32 BE skin_id`, `u16 BE flags`).
     SelectSkin { skin_id: u32, flags: u16 },
     /// `0x0460`: select role/selector byte (`u8`).
@@ -110,6 +116,16 @@ struct DraftHeroSkinPayload {
     id: u32,
     flags: u16,
 }
+
+#[derive(BinRead, BinWrite)]
+#[brw(big)]
+struct DraftHeroWithSkinPayload {
+    hero_id: u32,
+    skin_id: u32,
+}
+
+pub(crate) const HERO_WITH_SKIN_LEN: usize = 8;
+const HERO_WITH_FLAGS_LEN: usize = 6;
 
 #[derive(BinRead, BinWrite)]
 #[brw(big)]
@@ -159,6 +175,17 @@ impl Message {
 }
 
 impl DraftAction {
+    /// Resolve both observed hero selection layouts without interpreting skin bits as flags.
+    pub fn hero_selection(self) -> Option<(u32, DraftHeroChoice)> {
+        match self {
+            Self::SelectHero { hero_id, flags } => Some((hero_id, DraftHeroChoice::Flags(flags))),
+            Self::SelectHeroWithSkin {
+                hero_id, skin_id, ..
+            } => Some((hero_id, DraftHeroChoice::Skin(skin_id))),
+            _ => None,
+        }
+    }
+
     pub fn decode(message: &Message) -> Option<Self> {
         Self::decode_raw(message.opcode, &message.body)
     }
@@ -173,11 +200,23 @@ impl DraftAction {
                     slot: (payload.word & 0xff) as u8,
                 })
             }
-            wire_opcode::DraftSelectHero if matches!(body.len(), 6 | 8) => {
+            wire_opcode::DraftSelectHero if body.len() == HERO_WITH_FLAGS_LEN => {
                 let payload: DraftHeroSkinPayload = read_prefix(body)?;
                 Some(Self::SelectHero {
                     hero_id: payload.id,
                     flags: payload.flags,
+                })
+            }
+            wire_opcode::DraftSelectHero => {
+                let (payload, tail): (DraftHeroWithSkinPayload, _) =
+                    fixed_body::read_with_padding(body, HERO_WITH_SKIN_LEN).ok()?;
+                Some(Self::SelectHeroWithSkin {
+                    hero_id: payload.hero_id,
+                    skin_id: payload.skin_id,
+                    padding: match tail {
+                        [] => None,
+                        bytes => Some(bytes.try_into().ok()?),
+                    },
                 })
             }
             wire_opcode::DraftSelectSkin if matches!(body.len(), 4 | 6 | 8) => {
@@ -297,6 +336,17 @@ impl DraftAction {
                 Opcode::DraftSelectHero,
                 &DraftHeroSkinPayload { id: hero_id, flags },
             ),
+            Self::SelectHeroWithSkin {
+                hero_id,
+                skin_id,
+                padding,
+            } => fixed_body::message_with_padding(
+                Opcode::DraftSelectHero,
+                &DraftHeroWithSkinPayload { hero_id, skin_id },
+                HERO_WITH_SKIN_LEN,
+                padding.as_ref().map_or(&[][..], |bytes| &bytes[..]),
+            )
+            .expect("hero selection has zero or six padding bytes"),
             Self::SelectSkin { skin_id, flags } => encode_padded_6(
                 Opcode::DraftSelectSkin,
                 &DraftHeroSkinPayload { id: skin_id, flags },
@@ -592,6 +642,66 @@ impl RankedDraftStatePacket {
 mod tests {
     use super::*;
     use crate::StaticActionLayout;
+
+    #[test]
+    fn draft_select_hero_preserves_flags_or_full_skin_and_transport_tail() {
+        use crate::{Fields, spec::Value};
+        // The Windows practice and solo logs establish a 14-byte body. Synthetic
+        // words and nonzero suffix distinguish both halves of the skin and padding.
+        let native = [0, 0, 0, 0xf3, 0x83, 0x99, 0x71, 0x54];
+        let extension = [0, 2, 3, 4, 5, 0xf1];
+        for padding in [None, Some([0; 6]), Some(extension)] {
+            let mut body = native.to_vec();
+            if let Some(tail) = padding {
+                body.extend(tail);
+            }
+            let message = Message::known(Opcode::DraftSelectHero, body);
+            let action = message.draft_action().unwrap();
+            assert_eq!(
+                action,
+                DraftAction::SelectHeroWithSkin {
+                    hero_id: 243,
+                    skin_id: 0x8399_7154,
+                    padding,
+                }
+            );
+            assert_eq!(action.encode(), message);
+            assert!(matches!(
+                message.fields(),
+                Ok(Fields::HeroSelection {
+                    template: 243,
+                    choice: DraftHeroChoice::Skin(0x8399_7154)
+                })
+            ));
+            let view = message.spec_view().unwrap();
+            assert_eq!(view.padding(), padding.as_slice().as_flattened());
+            assert_eq!(
+                view.fields().map(|(f, v)| (f.name, v)).collect::<Vec<_>>(),
+                [
+                    ("hero_id", Value::Unsigned(243)),
+                    ("skin_id", Value::Unsigned(0x8399_7154))
+                ]
+            );
+        }
+        let legacy = Message::known(Opcode::DraftSelectHero, [0, 0, 0, 0xf3, 0x83, 0x99]);
+        let action = legacy.draft_action().unwrap();
+        assert_eq!(
+            action,
+            DraftAction::SelectHero {
+                hero_id: 243,
+                flags: 0x8399
+            }
+        );
+        assert_eq!(action.encode(), legacy);
+        for len in [5, 7, 9, 13, 15] {
+            let message = Message::known(Opcode::DraftSelectHero, vec![0x31; len]);
+            assert!(message.draft_action().is_none());
+            assert!(message.spec_view().is_none());
+            assert!(
+                matches!(message.fields(), Ok(Fields::Opaque(raw)) if raw == &message.body[..])
+            );
+        }
+    }
 
     #[test]
     fn draft_actions_roundtrip_all_opcodes_045d_through_046b() {

@@ -80,6 +80,42 @@ async fn casual_5v5_ten_human_lifecycle_and_live_042c_camp_visibility() {
         draft_rxs.push(rx);
     }
 
+    // Both inline skin words and opaque padding must survive a Windows-width echo.
+    // Only advertised skins may change the authoritative roster.
+    {
+        let data = data.as_deref().unwrap();
+        let hero = data
+            .cosmetics()
+            .unwrap()
+            .heroes
+            .iter()
+            .find(|h| h.hero_id == "Ringo")
+            .unwrap();
+        let custom = hero
+            .skins
+            .iter()
+            .map(|skin| skin.skin_hash_u32)
+            .find(|&id| {
+                id != hero.default_skin_hash_u32 && data.indexed_skin("Ringo", Some(id)) == Some(id)
+            })
+            .unwrap();
+        let mut room = shared.lock().unwrap();
+        for (requested, expected) in [
+            (custom, custom),
+            (u32::MAX, hero.default_skin_hash_u32),
+            (0, hero.default_skin_hash_u32),
+        ] {
+            let mut body = vec![0, 0, 0, 0xf3];
+            body.extend(requested.to_be_bytes());
+            body.extend([0, 2, 3, 4, 5, 6]);
+            let select = Message::known(Opcode::DraftSelectHero, body);
+            let reply = room.receive(0, 0, select.clone()).unwrap();
+            assert!(reply.contains(&select));
+            assert_eq!(room.picks[0].name, "Ringo");
+            assert_eq!(room.picks[0].skin, expected);
+        }
+    }
+
     // Hover & lock Ringo across all 10 casual seats -> transitions HeroSelect -> Loading + 0x046C.
     let ringo_tpl = u32::from(EntityTemplate::Ringo.as_raw());
     for (seat, _) in players.iter().enumerate() {
@@ -282,6 +318,23 @@ async fn ranked_5v5_bp_swap_draft_lifecycle_045d_to_046a_and_045b() {
         vec![u32::from(EntityTemplate::Ringo.as_raw())]
     };
     let ban_a = catalog_ids[0];
+    // A Windows-width 045E must be processed by the ranked draft. The generic
+    // scene selection path would mutate the seat and echo the request during bans.
+    {
+        let mut room = shared.lock().unwrap();
+        let pick = &room.picks[0];
+        let before = (pick.selected, pick.name.clone(), pick.skin);
+        let select = Message::known(
+            Opcode::DraftSelectHero,
+            [0, 0, 0, 0xf3, 0x83, 0x99, 0x71, 0x54, 0, 0, 0, 0, 0, 0],
+        );
+        assert!(room.receive(0, 0, select).unwrap().is_empty());
+        let after = &room.picks[0];
+        assert_eq!(
+            (after.selected, &after.name, after.skin),
+            (before.0, &before.1, before.2)
+        );
+    }
     let ban_b = *catalog_ids.get(1).unwrap_or(&ban_a);
     let ban_c = *catalog_ids.get(2).unwrap_or(&ban_a);
     let unique_heroes = catalog_ids.len() >= 14;
@@ -628,7 +681,16 @@ fn draft_selection_resolves_client_lookup2_default_skins_for_all_playable_heroes
         .collect();
     for hero in &data.hero_names {
         let tid = u32::from(data.type_id(hero).expect("manifest entry"));
-        apply_hero_selection(0, hero, tid, 0, &mut world, &mut picks, Some(&data)).unwrap();
+        apply_hero_selection(
+            0,
+            hero,
+            tid,
+            DraftHeroChoice::Flags(0),
+            &mut world,
+            &mut picks,
+            Some(&data),
+        )
+        .unwrap();
         assert_eq!(
             picks[0].skin,
             halcyon_data::skins::default_skin_hash(hero),
@@ -644,7 +706,16 @@ fn draft_selection_resolves_client_lookup2_default_skins_for_all_playable_heroes
         ("Hero016", 0x7bd2_186c),
     ] {
         let tid = u32::from(data.type_id(hero).expect("manifest entry"));
-        apply_hero_selection(0, hero, tid, 0, &mut world, &mut picks, Some(&data)).unwrap();
+        apply_hero_selection(
+            0,
+            hero,
+            tid,
+            DraftHeroChoice::Flags(0),
+            &mut world,
+            &mut picks,
+            Some(&data),
+        )
+        .unwrap();
         assert_eq!(picks[0].skin, expected, "{hero}");
     }
 }

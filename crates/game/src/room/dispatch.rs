@@ -393,7 +393,8 @@ impl Room {
         sync_after_pick: bool,
     ) -> Option<Batch> {
         let action = halcyon_protocol::draft::DraftAction::decode(m)?;
-        if let halcyon_protocol::draft::DraftAction::SelectHero { hero_id, .. } = action
+        let selection = action.hero_selection();
+        if let Some((hero_id, _)) = selection
             && self
                 .known_queue
                 .is_some_and(|q| q.mode() == halcyon_types::NativeMode::Aram)
@@ -406,21 +407,16 @@ impl Room {
             }
             return Some(Vec::new());
         }
-        if fun_modes::locks_manual_hero_selection(self)
-            && matches!(
-                action,
-                halcyon_protocol::draft::DraftAction::SelectHero { .. }
-            )
-        {
+        if fun_modes::locks_manual_hero_selection(self) && selection.is_some() {
             return Some(Vec::new());
         }
         if !fun_modes::allows_reroll_or_swap(self)
-            && matches!(
-                action,
-                halcyon_protocol::draft::DraftAction::SelectHero { .. }
-                    | halcyon_protocol::draft::DraftAction::SwapRequest { .. }
-                    | halcyon_protocol::draft::DraftAction::SwapResponse { .. }
-            )
+            && (selection.is_some()
+                || matches!(
+                    action,
+                    halcyon_protocol::draft::DraftAction::SwapRequest { .. }
+                        | halcyon_protocol::draft::DraftAction::SwapResponse { .. }
+                ))
         {
             return Some(Vec::new());
         }
