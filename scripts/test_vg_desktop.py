@@ -8,6 +8,21 @@ import vg_desktop as vg
 
 
 class WindowsFlowTests(unittest.TestCase):
+    def test_vision_retries_only_an_unsent_command(self):
+        shot, click = Mock(), Mock()
+        with patch.object(windows, "expect", side_effect=[TimeoutError(), None, None]):
+            windows.signal_vision(shot, click)
+        self.assertEqual(click.call_count, 4)
+        shot.assert_called_with("ping")
+        with patch.object(windows, "expect", side_effect=[None, TimeoutError()]):
+            with self.assertRaises(TimeoutError):
+                windows.signal_vision(shot, click)
+        self.assertEqual(click.call_count, 6)
+        with patch.object(windows, "expect", side_effect=RuntimeError("client exited")):
+            with self.assertRaises(RuntimeError):
+                windows.signal_vision(shot, click)
+        self.assertEqual(click.call_count, 8)
+
     def test_build_choice_stops_after_ack_and_never_retries_a_client_exit(self):
         shot, click = Mock(), Mock()
         with patch.object(windows, "expect", side_effect=[TimeoutError(), None]):

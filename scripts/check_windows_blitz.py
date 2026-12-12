@@ -98,6 +98,23 @@ def select_build(shot, click):
                 raise
 
 
+def signal_vision(shot, click):
+    # The client can miss the panel toggle or the selection on a slow frame.
+    # Once the command is sent, a missing acknowledgement must surface.
+    for attempt in range(3):
+        click(1005, 14)
+        shot(f"quick-panel-{attempt}")
+        click(869, 210)
+        try:
+            expect("game first client opcode=0x044F", 5)
+            break
+        except TimeoutError:
+            if attempt == 2:
+                raise
+    expect("game quick selector=Vision outcome=Accepted")
+    shot("ping")
+
+
 def exercise(folder, finish, mode):
     def shot(name):
         cli("shot", folder / f"{name}.png")
@@ -165,11 +182,7 @@ def exercise(folder, finish, mode):
             if attempt == 2:
                 raise
     shot("cast")
-    click(1005, 14)
-    click(869, 210)  # We need vision.
-    expect("game first client opcode=0x044F")
-    expect("game quick selector=Vision outcome=Accepted")
-    shot("ping")
+    signal_vision(shot, click)
     verify_messages(cli("logs"), mode)
     if finish:
         expect("game phase=ended", timeout=390 if mode == "blitz" else 3600, interval=3)
