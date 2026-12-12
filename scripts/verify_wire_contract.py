@@ -150,6 +150,7 @@ TURRET_PROJECTILE_PROFILE = 0x1813FA9A
 TURRET_PROJECTILE_OPERANDS = {112, 113}  # Fold and Rise towers, excluding crystals.
 TONY_TEMPLATE = 397
 TONY_PERK_BARRIER = 858
+HERO_BARRIER = 347
 MINION_TEMPLATES = {286, 287, 288, 289, 290, 318, 335, 336, 337, 338, 364, 365, 366, 367, 368}
 # Exhaustive 32 `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
 # that must never spawn with `skin_hash == 0` (Android `0xc567f0` EMPTY_SKIN crash).
@@ -364,12 +365,13 @@ class AbsorbedTurretShot(NamedTuple):
 
 
 def confirmed_turret_barrier(
-    hero, burst, shots, hits, resets, barriers, perk_losses, previous_cap
+    hero, burst, shots, hits, resets, barriers, verified_losses, previous_cap
 ) -> Optional[AbsorbedTurretShot]:
     """Recover one fully absorbed tower shot using releases and measured shield loss.
 
     Towers stack per launch, across hero targets. A shield can be present
-    at launch or arrive in flight. Both samples must be fresh at impact.
+    at launch or arrive in flight. Require recent samples or a verified
+    grant that is still active when the damage lands.
     Require a distinct tracked projectile, a positive residual shield (not an
     expiry), no HP impact and numeric agreement with two actual HP hits.
     """
@@ -391,10 +393,10 @@ def confirmed_turret_barrier(
         for (raised, before), (t, after) in zip(values, values[1:])
         if 0 < t - raised <= 1.0 and start < t < current and t - start <= 1.0 and 0 < after < before
     ]
-    # Tony's first 041D can already be the residual after this impact.
+    # A known grant or checkpoint barrier can establish the previous value.
     if target == hero:
         drops.extend(
-            loss for granted, t, loss in perk_losses.get(target, ())
+            loss for granted, t, loss in verified_losses.get(target, ())
             if granted <= start < t < current and t - start <= 1.0
         )
 
@@ -755,7 +757,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_barriers = defaultdict(list)
     tony_stats = {}
     pending_tony_grants = {}
-    tony_barrier_losses = defaultdict(list)
+    living_checkpoint = {}
+    checkpoint_barriers = {}
+    verified_barrier_losses = defaultdict(list)
     turret_nonhero_hits: Dict[int, List[float]] = defaultdict(list)
     turret_nonhero_shots: Dict[int, List[float]] = defaultdict(list)
 
@@ -896,6 +900,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         return (sx, sz)
 
     for ci, t, op, body in records:
+        if checkpoint_barriers:
+            if op == OP_ACTOR_DEATH and len(body) >= 4:
+                checkpoint_barriers.pop(struct.unpack_from(">I", body)[0], None)
+            elif op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+                actor, instance = struct.unpack_from(">II", body)
+                if actor in checkpoint_barriers and checkpoint_barriers[actor][0] == instance:
+                    del checkpoint_barriers[actor]
         if vanguard_active and op == OP_ACTOR_DEATH and len(body) >= 4:
             victim = struct.unpack_from(">I", body)[0]
             for key in [key for key in vanguard_active if key[0] == victim]:
@@ -952,6 +963,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             x, _y, z = struct.unpack_from(">3f", body, 18)
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
+            checkpoint_barriers.pop(a, None)
             if entity_tpl.get(a) == TONY_TEMPLATE:
                 level = struct.unpack_from(">f", body, 294)[0]
                 bonus_hp = struct.unpack_from(">f", body, 50)[0]
@@ -967,6 +979,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             sample_t = tick_start(t) if checkpoint else t
             if checkpoint:
                 checkpoint_samples.add((a, sample_t))
+            if checkpoint and death_state_03f3 == 0:
+                living_checkpoint[a] = (ci, t)
+            else:
+                living_checkpoint.pop(a, None)
             continuing_dash = (
                 checkpoint and death_state_03f3 == 0
                 and on_forced_path(a, sample_t, x, z, checkpoint=True)
@@ -1318,6 +1334,18 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
             buff_inst_to_def[(tgt, inst)] = df
             is_chunk_kf_buff = ci > 0 and (t - chunk_start_t[ci]) <= 0.25
+            if df == HERO_BARRIER:
+                checkpoint_barriers.pop(tgt, None)
+                # Long-lived barriers can go many seconds without a change.
+                # Only accept an explicit balance, living hero declaration
+                # and remaining lifetime from the very same seek checkpoint.
+                if (op == OP_APPLY_BUFF_EXTENDED and src == tgt
+                        and living_checkpoint.get(tgt) == (ci, t)
+                        and hero_barriers.get(tgt) and hero_barriers[tgt][-1][0] == t):
+                    duration = struct.unpack_from(">e", body, 8)[0]
+                    amount = hero_barriers[tgt][-1][1]
+                    if math.isfinite(duration) and duration > 0 and amount > 0:
+                        checkpoint_barriers[tgt] = (inst, t, t + duration, amount)
             if tgt in hero_set and not is_chunk_kf_buff:
                 dur_h = struct.unpack(">e", struct.pack(">H", dur_b))[0]
                 if df == TONY_PERK_BARRIER and tgt == src and dur_h == 2.0 and tgt in tony_stats:
@@ -1421,10 +1449,18 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 elif ridx == 4 and sm == 1:
                     value = struct.unpack_from(">f", body, 4)[0]
                     hero_barriers[a].append((t, value))
+                    # Consume the checkpoint balance on the very next change.
+                    # Pairs up to one second apart are already counted above.
+                    if a in checkpoint_barriers:
+                        _, sampled, until, amount = checkpoint_barriers.pop(a)
+                        if sampled + 1.0 < t < until and 0 < value < amount:
+                            verified_barrier_losses[a].append((sampled, t, amount - value))
                     if a in pending_tony_grants:
                         _, granted, amount = pending_tony_grants.pop(a)
                         if 0 < t - granted < 2.0 and 0 < value < amount:
-                            tony_barrier_losses[a].append((granted, t, amount - value))
+                            verified_barrier_losses[a].append((granted, t, amount - value))
+                elif ridx == 4:
+                    checkpoint_barriers.pop(a, None)
                 elif ridx == 0 and sm == 0:
                     val_r = struct.unpack_from(">f", body, 4)[0]
                     if 0.0 < abs(val_r) < 0.2:
@@ -2118,7 +2154,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 return
             max_d = max(d for _, d in b)
             absorbed = confirmed_turret_barrier(
-                hero_a, b, shots, all_t_hits, resets, hero_barriers, tony_barrier_losses, previous_cap
+                hero_a, b, shots, all_t_hits, resets, hero_barriers, verified_barrier_losses, previous_cap
             )
             if absorbed and not absorbed.already_capped:
                 first_d = absorbed.damage

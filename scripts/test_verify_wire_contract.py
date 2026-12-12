@@ -360,6 +360,87 @@ class TurretBarrierTests(unittest.TestCase):
         self.assertEqual(len(metrics["turret_unramped_bursts"]), 0 if passes else 1)
         return metrics
 
+    def test_long_barrier_requires_a_live_checkpoint_and_the_next_balance(self):
+        # Baron versus the Rise tower at 692.15 s. A 90-second barrier
+        # was declared again at 690 s with 55.75 seconds left.
+        tower = bytearray(120)
+        struct.pack_into(">III", tower, 0, 340, 0, 2008)
+        tower[116] = 8
+        baron = hero(261, 1509, 2, 23)
+        first = frame(680, 0x03F3, baron)
+
+        def checkpoint(dead):
+            actor = bytearray(baron[:746])
+            struct.pack_into(">I", actor, 330, int(dead))
+            return (
+                frame(690, 0x03F2, tower)
+                + frame(690, 0x03F3, actor)
+                + frame(690, *self.shield(242.095535, 1509))
+            )
+
+        instance = 0x400A14
+
+        def barrier(duration):
+            body = struct.pack(">IIeIHH16x", 1509, 1509, duration, instance, 347, 1)
+            return frame(690, 0x043F, body)
+
+        shots = b""
+        for fired, hit, pid, amount in [
+            (692.15, 692.45, 12335, 53.530151),
+            (693.15, 693.45, 12340, 306.418762),
+            (694.15, 694.65, 12353, 424.272125),
+            (697.5, 697.9, 12365, 424.272125),
+        ]:
+            shots += frame(
+                fired,
+                0x040D,
+                struct.pack(">IIIHBBB5x", pid, 0x1813FA9A, 0, 113, 8, 8, 23),
+            )
+            if pid == 12335:
+                shots += frame(hit, *self.shield(amount, 1509))
+            else:
+                shots += frame(
+                    hit, 0x041E, struct.pack(">IIfHB7x", 1509, 2008, -amount, 5, 3)
+                )
+        for label, rows, ok in [
+            ("active", barrier(55.75), True),
+            ("dead", barrier(55.75), False),
+            (
+                "delta",
+                barrier(55.75)
+                + frame(691, 0x041D, struct.pack(">IfBB4x", 1509, -0.5, 4, 0)),
+                False,
+            ),
+            ("no grant", b"", False),
+            ("expired", barrier(2.0), False),
+            (
+                "cancelled",
+                barrier(55.75)
+                + frame(691, 0x0445, struct.pack(">II6x", 1509, instance)),
+                False,
+            ),
+            (
+                "balance changed",
+                barrier(55.75) + frame(691, *self.shield(242.0, 1509)),
+                False,
+            ),
+        ]:
+            with self.subTest(case=label), TemporaryDirectory() as temp:
+                paths = [Path(temp) / name for name in ("first.vgr", "second.vgr")]
+                paths[0].write_bytes(first)
+                paths[1].write_bytes(checkpoint(label == "dead") + rows + shots)
+                with patch(
+                    "verify_wire_contract.resolve_vgr_files",
+                    return_value=("manifest:5v5_bots_solo", paths),
+                ):
+                    result = verify_replay(Path(temp))
+                self.assertEqual(
+                    result["checks"]["turret_damage_ramps_on_heroes"]["pass"], ok
+                )
+                if ok:
+                    burst = result["metrics"]["combat"]["turret_fresh_bursts"][0]
+                    self.assertEqual(burst["shielded_damage"], 188.565)
+
     def test_cap_survives_a_shielded_launch_at_exactly_five_seconds(self):
         # 213402, chunks 71-72. The visible HP impacts are 6.30s apart.
         rows = {
