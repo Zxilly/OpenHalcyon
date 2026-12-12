@@ -466,7 +466,7 @@ async fn all_57_bot_cast_selectors_follow_live_overrides_excluding_cancel_button
             assert_eq!(play(&mut state), [primary], "{hero} {slot:?}");
         }
     }
-    assert_eq!((plays, windows), (171, 18));
+    assert_eq!((plays, windows), (171, 17));
 }
 
 #[tokio::test]
@@ -5245,6 +5245,7 @@ mod cancel_buttons;
 mod conditional_casts;
 mod dash_recasts;
 mod idris_lockout;
+mod leo;
 mod shin_recasts;
 
 #[tokio::test]

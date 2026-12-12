@@ -2452,14 +2452,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         SlotWireSpec::new("Ability__Leo__B", [10.0, 9.5, 9.0, 8.5, 8.0])
             .motion(MotionKind::Dash, 8.0, 24.0, 0.0)
             .hit(hit_cc(CcKind::Taunt, 1.3, Some(FlyoutKind::Taunted))),
+        // A nearby enemy hero triggers Lion's Fury automatically on release.
         SlotWireSpec::new("Ability__Leo__C", cd3(80.0, 65.0, 50.0))
             .motion(MotionKind::Dash, 6.0, 24.0, 1.8)
-            .hit(hit_bounce(Some((CcKind::Stun, 1.2)), 4.0, 3.5, 0.8))
-            .recast(
-                RecastWireSpec::new(2.5, 3)
-                    .motion(MotionKind::Dash, 6.0, 24.0, 1.5)
-                    .hit(hit_kb(None, 3.5, None)),
-            ),
+            .hit(hit_bounce(Some((CcKind::Stun, 1.2)), 4.0, 3.5, 0.8)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Ozo,

@@ -614,12 +614,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
         type_id: 913,
         hero_id: "Leo",
         learn_slots: [0, 1, 2],
-        selectors: &[
-            p(0, AbilitySlot::A, CatalogInputKind::Point),
-            p(1, AbilitySlot::B, CatalogInputKind::Point),
-            p(2, AbilitySlot::C, CatalogInputKind::Point),
-            r(3, AbilitySlot::C, CatalogInputKind::PointOrSelf),
-        ],
+        selectors: SEL_PPP_012,
     },
     HeroCatalogSpec {
         type_id: 409,

@@ -187,6 +187,7 @@ class ReferenceTests(unittest.TestCase):
             ("Ability__Vox__DashToLocation", Trigger.AUTOMATIC),
             ("Ability__Alpha__Dash", Trigger.CONDITIONAL),
             ("Ability__Taka__C_TalentC", Trigger.TALENT),
+            ("Ability__Leo__C_Cyclone", Trigger.AUTOMATIC),
             ("Ability__Ozo__C_Finisher", Trigger.AUTOMATIC),
             ("Ability__Glaive__A_Talent_AfterburnAnyDistance", Trigger.TALENT),
             ("Ability__Varya__A_Queue", Trigger.INTERNAL),

@@ -61,7 +61,7 @@ def selector_trigger(ability, category, actions):
         case "Ability__Amael__A_Cancel":
             return Trigger.ACTIVE, "Directional second cast after the initial charge"
         case "Ability__Leo__C_Cyclone":
-            return Trigger.CONDITIONAL, "Cyclone follow-up during the ultimate"
+            return Trigger.AUTOMATIC, "A nearby enemy hero triggers Lion's Fury"
         case (
             "Ability__Vox__DashToLocation"
             | "Ability__Vox__DashAndFire_Dash"
