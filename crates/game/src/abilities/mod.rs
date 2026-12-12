@@ -29,7 +29,9 @@ pub(crate) fn recordable_skedaddle(m: &Message) -> bool {
 pub(crate) fn recordable_chill_winds(m: &Message) -> bool {
     legacy::chill_winds::recordable_pfx(m)
 }
-use legacy::{amael, chakram_motion, chill_winds, mobile_bulwark, projectile, reboot, skedaddle};
+use legacy::{
+    amael, chakram_motion, chill_winds, energy, mobile_bulwark, projectile, reboot, skedaddle,
+};
 
 const AMAEL: u16 = EntityTemplate::Amael.as_raw();
 const IDRIS: u16 = EntityTemplate::Idris.as_raw();
@@ -313,6 +315,22 @@ pub(crate) fn witness(
     message: &Message,
     ally_release: Option<(u8, std::sync::Arc<TeamBatch>)>,
 ) {
+    witness_batch(
+        room,
+        source,
+        target,
+        std::slice::from_ref(message),
+        ally_release,
+    );
+}
+
+fn witness_batch(
+    room: &mut Room,
+    source: u32,
+    target: Option<u32>,
+    messages: &[Message],
+    ally_release: Option<(u8, std::sync::Arc<TeamBatch>)>,
+) {
     let needs_spire_registration = source
         .checked_sub(1)
         .and_then(|seat| room.world.entities.get_view(seat as usize))
@@ -333,12 +351,12 @@ pub(crate) fn witness(
             {
                 release
             } else {
-                shared.get_or_insert_with(|| TeamBatch::new(vec![message.clone()]))
+                shared.get_or_insert_with(|| TeamBatch::new(messages.to_vec()))
             };
             peer.send(Delivery::Team(batch.clone()));
         }
     }
-    room.publish_observers(std::slice::from_ref(message));
+    room.publish_observers(messages);
 }
 
 pub(crate) fn deliver_registered(
@@ -397,6 +415,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
         return;
     }
     for event in events {
+        energy::publish(room, event);
         if matches!(
             event,
             Event::HeroAbility(HeroAbilityEvent::MobileBulwarkStart { .. })
@@ -452,11 +471,14 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             && caster.id == source
             && caster.type_id == EntityTemplate::Lyra.as_raw()
         {
-            let batch = vec![Message::ability_target_used(
+            let mut batch: Batch = energy::before_play(events, source, AbilitySlot::B)
+                .into_iter()
+                .collect();
+            batch.push(Message::ability_target_used(
                 u32::from(wire_id(source)),
                 u32::MAX,
                 2,
-            )];
+            ));
             let enemy_team = 1 - caster.team;
             deliver_registered(room, source, enemy_team, None, &batch);
             room.publish_observer_actor(source, &batch);
@@ -467,9 +489,9 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             heading,
         }) = *event
         {
-            chill_winds::publish(room, source, position, heading);
+            chill_winds::publish(room, source, position, heading, events);
         }
-        skedaddle::publish(room, event);
+        skedaddle::publish(room, event, events);
     }
 }
 
@@ -515,7 +537,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                 Event::HeroAbility(HeroAbilityEvent::Skedaddle { .. })
             )
         {
-            skedaddle::publish(room, event);
+            skedaddle::publish(room, event, &[]);
             continue;
         }
         if let Event::HeroAbility(HeroAbilityEvent::RebootRecovered {
@@ -690,7 +712,13 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                 }) => Message::ability_point_used(actor_wire, [p.x, 0., p.y], 0),
                 _ => continue,
             };
-            witness(room, source, None, &msg, None);
+            if matches!(event, Event::Combat(CombatEvent::Cast { .. }))
+                && let Some(charge) = energy::before_play(events, source, slot)
+            {
+                witness_batch(room, source, None, &[charge, msg], None);
+            } else {
+                witness(room, source, None, &msg, None);
+            }
             continue;
         }
         let Event::Combat(CombatEvent::Cast { target, .. }) = *event else {
@@ -771,6 +799,9 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         };
         let team = actor.team;
         let position = actor.position();
+        let charge = aral
+            .then(|| energy::before_play(events, source, slot))
+            .flatten();
         let mut stop = None;
         if let Some(seat) = room.seats.get_mut(index)
             && let Some(pending) = seat.native_abilities.cast.take()
@@ -785,7 +816,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                 stop = chakram_motion::stop(actor_wire, position);
             }
             message = pending.reply;
-            let mut batch = vec![message.clone()];
+            let mut batch: Batch = charge.iter().cloned().chain([message.clone()]).collect();
             if aral
                 && hero == LORELAI
                 && slot == AbilitySlot::C
@@ -828,9 +859,11 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         if cast == NativeCast::AmaelC
             && let Some(victim) = target_id
         {
-            let release: Batch = std::iter::once(message).chain(lunge).collect();
+            let release: Batch = charge.into_iter().chain([message]).chain(lunge).collect();
             deliver_registered(room, source, 1 - team, Some(victim), &release);
             room.publish_observer_actors(&[source, victim], &release);
+        } else if let Some(charge) = charge {
+            witness_batch(room, source, target_id, &[charge, message], ally_release);
         } else {
             witness(room, source, target_id, &message, ally_release);
         }

@@ -10,7 +10,7 @@ const BUCKSHOT_BONANZA: u32 = 0x35421f5b;
 const SELF_CLEANSE: u16 = 806;
 const ACTIVE_SPEED: u16 = 813;
 
-pub(crate) fn publish(room: &mut Room, event: &Event) {
+pub(crate) fn publish(room: &mut Room, event: &Event, events: &[Event]) {
     let Event::HeroAbility(HeroAbilityEvent::Skedaddle {
         source,
         immunity_instance,
@@ -42,6 +42,10 @@ pub(crate) fn publish(room: &mut Room, event: &Event) {
         return;
     };
     if room.legacy_aral() {
+        let batch: Batch = super::energy::before_play(events, source, halcyon_sim::AbilitySlot::B)
+            .into_iter()
+            .chain(batch)
+            .collect();
         deliver_registered(room, source, enemy, None, &batch);
         room.publish_observer_actor(source, &batch);
     } else {

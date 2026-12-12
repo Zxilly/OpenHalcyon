@@ -368,14 +368,24 @@ async fn authenticated_amael_learns_and_confirms_the_registered_enemy_kick() {
     }
     assert_eq!(hits, 1);
     let release = rx.try_recv().unwrap().into_records();
-    assert_eq!(release.len(), 2);
-    assert_eq!(release[0], Message::ability_target_used(1500, 1501, 2));
-    let motion = release[1].forced_move().unwrap();
+    assert_eq!(release.len(), 3);
+    assert_amael_payment(&release[0]);
+    assert_eq!(release[1], Message::ability_target_used(1500, 1501, 2));
+    let motion = release[2].forced_move().unwrap();
     assert_eq!(motion.actor, 1500);
     assert_eq!(motion.mode, halcyon_protocol::ForcedMoveMode::Dash);
     assert!((motion.speed - 3.2 / 0.30).abs() < 0.001);
     assert!((motion.destination[0] - 21.92).abs() < 0.001);
     assert!((motion.destination[2] - 3.56).abs() < 0.001);
+}
+
+fn assert_amael_payment(msg: &Message) {
+    // 8033dd36 #18227, with the caster remapped from 1504 to 1500.
+    assert!(msg.is(crate::Opcode::ModifyActorResource));
+    assert_eq!(
+        msg.body,
+        [0, 0, 5, 0xdc, 0xc2, 0xa0, 0, 0, 2, 0, 1, 0, 0, 0]
+    );
 }
 
 #[tokio::test]
@@ -618,9 +628,17 @@ async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidd
     let ally_msgs = drain(&mut ally_rx);
     let enemy_msgs = drain(&mut enemy_rx);
 
-    // Owner received 0415 + 0403 lunge release.
-    assert_eq!(owner_msgs[0], Message::ability_target_used(1500, 1501, 2));
-    assert!(owner_msgs[1].forced_move().is_some());
+    // The opponent also received the earlier learn grant.
+    assert_amael_payment(&owner_msgs[0]);
+    for messages in [&owner_msgs, &enemy_msgs] {
+        let play = messages
+            .iter()
+            .position(|m| *m == Message::ability_target_used(1500, 1501, 2))
+            .unwrap();
+        assert_amael_payment(&messages[play - 1]);
+        assert!(messages[play + 1].forced_move().is_some());
+        assert_eq!(messages.iter().filter(|m| **m == owner_msgs[0]).count(), 1);
+    }
 
     // Bounce actor references per stream:
     let bounced_actors = |msgs: &[Message]| -> Vec<u32> {
@@ -775,6 +793,14 @@ async fn lorelai_learns_three_selectors_and_confirms_only_released_ally_or_point
             }
         }
         let batch = rx.try_recv().unwrap().into_records();
+        let charge = halcyon_protocol::ResourceChange::read(&batch[0]).unwrap();
+        assert_eq!(charge.actor, 1500);
+        assert_eq!(charge.resource(), halcyon_protocol::ActorResource::Energy);
+        assert_eq!(
+            (charge.value, charge.set_mode, charge.flags),
+            ([-60., -50., -100.][selector as usize], 0, [1, 0])
+        );
+        let batch = &batch[1..];
         assert_eq!(batch[0], expected);
         if selector == 2 {
             assert_eq!(batch.len(), 2);

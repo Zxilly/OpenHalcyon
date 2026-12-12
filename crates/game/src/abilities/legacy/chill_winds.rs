@@ -8,7 +8,13 @@ use halcyon_sim::Position;
 const CHILL_WINDS_RANGE: u32 = 0xe91e17d5;
 const EFFECT_HEIGHT: f32 = f32::from_bits(0x3d192e1f);
 
-pub(crate) fn publish(room: &mut Room, source: u32, position: Position, heading: Option<f32>) {
+pub(crate) fn publish(
+    room: &mut Room,
+    source: u32,
+    position: Position,
+    heading: Option<f32>,
+    events: &[halcyon_sim::Event],
+) {
     if !room.legacy_aral() {
         return;
     }
@@ -21,7 +27,10 @@ pub(crate) fn publish(room: &mut Room, source: u32, position: Position, heading:
     };
     let team = actor.team;
     let wire = u32::from(wire_id(source));
-    let mut out = vec![Message::ability_target_used(wire, u32::MAX, 1)];
+    let mut out: Vec<_> = super::energy::before_play(events, source, halcyon_sim::AbilitySlot::B)
+        .into_iter()
+        .collect();
+    out.push(Message::ability_target_used(wire, u32::MAX, 1));
     if let Some(heading) = heading {
         out.push(
             PlayPfxAtLocation {
