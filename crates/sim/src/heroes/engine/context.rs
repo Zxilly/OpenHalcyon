@@ -9,6 +9,12 @@ use crate::ecs::score::DamageSchool;
 use crate::heroes::talents::{self, ActiveTalentState, TalentSpecial, find_talent};
 use crate::{Event, Kind, Position, Room, StealthKind, StealthSource, TICK_HZ};
 
+pub(crate) struct ValidatedKitCast {
+    pub(crate) rank: u8,
+    pub(crate) cost: f32,
+    pub(crate) cooldown_ticks: u64,
+}
+
 /// Safe, ergonomic runtime execution context handed to declarative primitives and custom callbacks.
 pub(crate) struct HeroKitContext<'a, 'w> {
     pub room: &'a mut Room<'w>,
@@ -2466,7 +2472,7 @@ impl Room<'_> {
         i: usize,
         slot: AbilitySlot,
         target: CastTarget,
-    ) -> Result<(u8, f32, f32, u64, bool), &'static str> {
+    ) -> Result<ValidatedKitCast, &'static str> {
         self.kit_castable_with_leeway(i, slot, target, 0.0)
     }
 
@@ -2476,7 +2482,7 @@ impl Room<'_> {
         slot: AbilitySlot,
         target: CastTarget,
         extra_range: f32,
-    ) -> Result<(u8, f32, f32, u64, bool), &'static str> {
+    ) -> Result<ValidatedKitCast, &'static str> {
         if !self.hero_kit_enabled() {
             return Err("ability unavailable");
         }
@@ -2790,26 +2796,27 @@ impl Room<'_> {
         }
         let cdr = e.item_stats.cooldown + bonus.cooldown_accel;
         let cd_ticks = seconds_to_ticks(crate::combat::apply_linear_cdr(cd_sec, cdr));
-        let windup_ticks = self.kit_windup_ticks(i, slot);
-
-        Ok((
-            eval_rank,
+        Ok(ValidatedKitCast {
+            rank: eval_rank,
             cost,
-            range,
-            cd_ticks,
-            windup_ticks == 0 || is_recast,
-        ))
+            cooldown_ticks: cd_ticks,
+        })
     }
 
     /// Execute a validated HeroKit cast on entity `i`.
-    pub(crate) fn kit_begin_or_release_cast(
+    pub(crate) fn kit_commit_cast(
         &mut self,
         i: usize,
         slot: AbilitySlot,
         target: CastTarget,
+        validated: ValidatedKitCast,
         events: &mut Vec<Event>,
     ) -> Result<bool, &'static str> {
-        let (eval_rank, cost, _range, cd_ticks, _immediate) = self.kit_castable(i, slot, target)?;
+        let ValidatedKitCast {
+            rank: eval_rank,
+            cost,
+            cooldown_ticks: cd_ticks,
+        } = validated;
         let ab = self
             .active_ability_spec(i, slot)
             .ok_or("ability unavailable")?;

@@ -69,6 +69,56 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
 }
 
 #[test]
+fn ally_barriers_allow_range_leeway_only_at_release() {
+    for (hero, slot, range) in [
+        ("Viola", AbilitySlot::A, 11.0),
+        ("Lorelai", AbilitySlot::C, 12.0),
+    ] {
+        for (drift, released) in [(1.5, true), (1.51, false)] {
+            let spec = kit_spec_by_hero_id(hero).unwrap();
+            let (mut world, caster, ally, _) = prepare_hero_matchup(spec, 156);
+            let recipient = world.index(ally).unwrap();
+            world.entities[0].bot = false;
+            world.entities[recipient].bot = false;
+            world.command(caster, Command::Learn(slot)).unwrap();
+            let target = CastTarget::Entity(ally);
+            let cast = Command::Cast { slot, target };
+            let start_limit = world.entities.position(0).x + range + 0.75;
+            let position = |offset| Position {
+                x: start_limit + offset,
+                y: 0.0,
+            };
+            world.entities.set_position(recipient, position(0.01));
+            assert!(!world.can_cast(0, slot, target));
+            assert_eq!(world.command(caster, cast), Err("cast out of range"));
+            world.entities.set_position(recipient, position(0.0));
+            assert!(world.can_cast(0, slot, target));
+            world.command(caster, cast).unwrap();
+            world.entities.set_position(recipient, position(drift));
+            let ticks = (world.entities.cast(0).unwrap().release - world.tick).max(1);
+            let events = step_ticks(&mut world, ticks as usize);
+            assert_eq!(events.iter().any(|event| matches!(
+                event, Event::Combat(CombatEvent::CastReleased { source, .. }) if *source == caster
+            )), released, "{hero}");
+            assert_eq!(events.iter().any(|event| matches!(
+                event, Event::Combat(CombatEvent::CastCancelled { source, .. }) if *source == caster
+            )), !released, "{hero}");
+            assert_eq!(
+                world.entities.status(recipient).barrier > 0.0,
+                released,
+                "{hero}"
+            );
+            assert_eq!(world.entities.energy(0) < 2000.0, released, "{hero}");
+            assert_eq!(
+                world.entities.cooldown(0)[slot.idx()] > world.tick,
+                released,
+                "{hero}"
+            );
+        }
+    }
+}
+
+#[test]
 fn joule_heavy_plating_follows_walk_and_basic_attack_facing() {
     let spec = kit_spec_by_hero_id("Joule").unwrap();
     let (mut world, joule, _, enemy) = prepare_hero_matchup(spec, 156);
@@ -1989,11 +2039,11 @@ mod batch_b_tests {
             assert_eq!(w.viola_song_selector(hid), Some(selector));
             for (rank, seconds) in (1..=3).zip(cooldowns) {
                 w.entities.set_ability_ranks(0, [1, 1, rank]);
-                let (_, energy, _, cooldown_ticks, _) = w
+                let cast = w
                     .kit_castable(0, AbilitySlot::C, CastTarget::SelfCast)
                     .unwrap();
-                assert_eq!(energy, [40.0, 50.0, 60.0][usize::from(rank - 1)]);
-                assert_eq!(cooldown_ticks, seconds * crate::TICK_HZ);
+                assert_eq!(cast.cost, [40.0, 50.0, 60.0][usize::from(rank - 1)]);
+                assert_eq!(cast.cooldown_ticks, seconds * crate::TICK_HZ);
             }
             w.entities.set_energy(0, 59.0);
             assert!(matches!(

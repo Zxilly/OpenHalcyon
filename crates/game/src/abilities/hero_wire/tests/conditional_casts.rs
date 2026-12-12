@@ -72,6 +72,76 @@ async fn idris_shroudstep_sends_the_dash_pair_or_one_blink_on_both_seats() {
 }
 
 #[tokio::test]
+async fn viola_moving_ally_release_matches_charges_and_cooldown_for_both_peers() {
+    // Local Blitz, 162.65 s: the ally was ~11.9 units away when Viola A released.
+    // The accepted cast used to send the 3 s recharge time and spend no charge.
+    const VIOLA_A: u32 = 0x16fa_5609;
+    for (distance, released) in [(11.9, true), (13.26, false)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Viola.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [5, 0, 0]);
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[1].id;
+        let origin = room.world.entities.position(0);
+        let at = |distance| Position {
+            x: origin.x + distance,
+            y: origin.y,
+        };
+        room.world.entities.set_position(1, at(11.75));
+        tick_peers(&mut room, &mut owner, &mut ally, 1);
+        assert_eq!(room.world.kit_ammo(source, AbilitySlot::A), 2);
+        mage_cast(&mut room, AbilitySlot::A, CastTarget::Entity(target));
+        room.world.entities.set_position(1, at(distance));
+        let batches = tick_peers(&mut room, &mut owner, &mut ally, 1);
+        assert_eq!(
+            room.world.kit_ammo(source, AbilitySlot::A),
+            if released { 1 } else { 2 }
+        );
+        for batch in batches {
+            let charges: Vec<_> = batch
+                .iter()
+                .filter(|m| m.is(Opcode::ModifyAbilityCharges))
+                .map(|m| ModifyAbilityChargesBody::read_exact_or_padded(&m.body).unwrap())
+                .filter(|c| c.owner == 1500 && c.ability_slot == 0)
+                .map(|c| (c.operand, c.mode))
+                .collect();
+            let cooldowns: Vec<_> = batch
+                .iter()
+                .filter(|m| m.is(Opcode::ModifyCooldown))
+                .map(|m| ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap())
+                .filter(|cd| cd.owner == 1500 && cd.key == VIOLA_A)
+                .map(|cd| (cd.value, cd.cooldown_mode()))
+                .collect();
+            assert_eq!(
+                batch.iter().any(|m| matches!(m.fields(),
+                    Ok(Fields::BuffApplication(b)) if b.prefix.target == 1500
+                        && b.prefix.definition == BuffDefinition::ViolaHarmonyNotes.as_raw()
+                )),
+                released
+            );
+            assert_eq!(
+                batch.iter().any(|m| m.is(Opcode::CancelAbility)
+                    && CancelAbilityBody::read_exact_or_padded(&m.body)
+                        .is_ok_and(|c| c.actor == 1500 && c.reference == 0)),
+                !released
+            );
+            if released {
+                assert_eq!(charges, [(1, 1)]);
+                assert_eq!(cooldowns, [(0.3, Some(CooldownMode::Set))]);
+                assert!(batch.iter().any(|m| {
+                    m.is(Opcode::PlayPointAbility)
+                        && PlayPointAbilityBody::read_exact_or_padded(&m.body)
+                            .is_ok_and(|play| play.actor == 1500 && play.selector == 0)
+                }));
+            } else {
+                assert!(charges.is_empty() && cooldowns.is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn viola_primary_request_plays_the_current_chord_only_after_three_notes() {
     // Build AAA, then roll the same notes through AAB, ABB and BBB.
     for (extra_notes, expected) in [(0, 3), (1, 4), (2, 5), (3, 6)] {

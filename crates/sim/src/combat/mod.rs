@@ -1042,7 +1042,7 @@ impl Room<'_> {
             return Err("cast in progress");
         }
         if self.modeled_skill(self.entities[i].type_id, slot).is_none() {
-            let (rank, _, _, _, _) = self.kit_castable(i, slot, target)?;
+            let rank = self.kit_castable(i, slot, target)?.rank;
             let windup = self.kit_windup_ticks(i, slot);
             let castable_during_move = self
                 .active_ability_spec(i, slot)
@@ -1253,10 +1253,12 @@ impl Room<'_> {
         self.entities.take_cast(i, self.state.tick);
         if c.hero_kit_rank.is_some() {
             let src = self.entities[i].id;
-            if self
-                .kit_castable_with_leeway(i, c.slot, c.target, 1.5)
-                .is_err()
-            {
+            // Allow movement during windup only at release. Commit the same check
+            // that authorizes the release events, including costs and cooldown.
+            const RELEASE_RANGE_LEEWAY: f32 = 1.5;
+            let Ok(validated) =
+                self.kit_castable_with_leeway(i, c.slot, c.target, RELEASE_RANGE_LEEWAY)
+            else {
                 events.push(
                     CombatEvent::CastCancelled {
                         source: src,
@@ -1265,7 +1267,7 @@ impl Room<'_> {
                     .into(),
                 );
                 return;
-            }
+            };
             events.push(
                 CombatEvent::CastReleased {
                     source: src,
@@ -1284,7 +1286,7 @@ impl Room<'_> {
                 .into(),
             );
             if self
-                .kit_begin_or_release_cast(i, c.slot, c.target, events)
+                .kit_commit_cast(i, c.slot, c.target, validated, events)
                 .unwrap_or(false)
             {
                 let tick = self.state.tick;

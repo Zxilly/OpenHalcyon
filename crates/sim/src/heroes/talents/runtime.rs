@@ -795,14 +795,13 @@ mod sprint8_talent_audit_tests {
             }
             w.entities.set_ability_ranks(0, [1, 1, 1]);
             w.entities.set_position(0, Position { x: 0.0, y: 0.0 });
-            let (_, cost, _, _, _) = w
-                .kit_castable(
-                    0,
-                    AbilitySlot::C,
-                    CastTarget::Point(Position { x: 5.0, y: 0.0 }),
-                )
-                .unwrap();
-            cost
+            w.kit_castable(
+                0,
+                AbilitySlot::C,
+                CastTarget::Point(Position { x: 5.0, y: 0.0 }),
+            )
+            .unwrap()
+            .cost
         };
         assert!(
             run_bf_c_cost(true) < run_bf_c_cost(false) * 0.2,
