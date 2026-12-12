@@ -44,7 +44,8 @@ Start with `summary.md` and use the following reports together.
 | Report | How to read it |
 | --- | --- |
 | `checks.json` | Independent validation outcomes, including wire rules, checkpoint recovery and progression. |
-| `aral-stun.txt` | Local stun, cancellation and activation observations. The reference rule looks for an explicit `043D` item grant. Check the inventory in the full local `03F3` spawn before counting a missing grant as a defect. The original previews omit that part of the spawn. |
+| `aral-stun.txt`, `stun-items.tsv` | Stun order, missing grants and incorrect cancellations. The table counts locally cancelled items without both activation and cancellation evidence in the original matches. |
+| `cast-energy.tsv` | Per-actor skill coverage. `paired` counts plays with a matching debit on a known cast form. It splits into `reference_cost` and `unseen_cost` by amount. `no_reference_cast` counts payments with no original cast for comparison. Neither an unseen fee nor a matching amount establishes the correct rank or talent. |
 | `contrasts.tsv` | Comparable contexts with observations on both sides and no common encoding. Rows are ordered by the smaller sample count. A skin or a different ability variant can explain a contrast. |
 | `review.tsv` | Differences grouped by queue. The evidence column distinguishes a missing observation in one pair from absence across the whole queue sample. |
 | `differences.tsv`, `features.tsv` | Per-pair details and complete support counts. Body offsets start after the two-byte opcode. Constant-byte candidates require at least three observations on each side. A constant within one recording may be a dynamic value. |
@@ -57,6 +58,32 @@ indicates a successful run with new difference keys against the baseline.
 Status 0 means the checks passed and the baseline comparison, if requested,
 found no new keys. The first scan can have many differences even at status 0.
 Differences in occurrence counts alone remain visible in `features.tsv`.
+
+### Casual ARAL evidence
+
+The original `ff8a37e1` records 11582–11585 show a dead hero receiving
+gold, XP, a level and the next XP threshold. The three local receiving seats
+check this progression independently of sight. Newly declared heroes already
+have the updated balance in their declaration.
+
+The three original streams contain 295 paid casts across 27 forms. The debit
+comes immediately before play, or before the same caster's stop. Amael A can
+also have a position correction after that stop. Keep the movement records
+in the input. Lyra's second missile and Varya's basic attack chain use
+separate debits. The recorder saves the pre-shot energy for visible Lyra
+missiles in `lyra-energy.json` beside the matching `live.vgr`. The audit
+checks the file digest, record number, actor and projectile before accepting
+an exact remaining-balance debit. Older recordings without this evidence
+still require the full fee.
+
+The three original openings grant both starter items explicitly, then
+apply a permanent self buff per hero before match start. The previews
+end before the inventory fields in `03F3`. Empty initial slots are an
+inference to avoid double grants. Reconnects retain their inventory.
+The live stun check can reuse an item template only after the pinned
+originals show both its activation and a cancellation while held. Grant
+instances, consumption, and the order of references come from each local
+recording. Inspect `stun-items.tsv` even when the check passes.
 
 ## Generate and verify
 

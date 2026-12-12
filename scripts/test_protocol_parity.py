@@ -88,7 +88,8 @@ class Parity(unittest.TestCase):
             scan = Scan(Path("."))
             scan.rules("live", Path("live.vgr"), live_aral=True)
             self.assertIn("broken", scan.checks["verify_combat_counters/live"])
-            self.assertEqual(len(scan.checks), 5)
+            self.assertIn("verify_cast_energy/live", scan.checks)
+            self.assertEqual(len(scan.checks), 6)
             self.assertIs(xp.call_args.kwargs["aral"], True)
             self.assertEqual(list(xp.call_args.args[0]), [])
 

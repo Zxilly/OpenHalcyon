@@ -11,6 +11,7 @@ import sys
 import compare_solo_replay
 import hero_event_report
 import verify_aral_stun
+import verify_cast_energy
 import verify_combat_counters
 import verify_hero_campaign
 import verify_hero_levels
@@ -191,6 +192,7 @@ class Scan:
         self.profiles = {}
         self.rows = []
         self.pairs = []
+        self.cast_energy = []
 
     def check(self, name, function, *args, **kwargs):
         # Each validator and each recording are independent. A broken capture
@@ -227,6 +229,31 @@ class Scan:
 
     def rules(self, label, path, preview=False, *, live_aral=False):
         aral = preview or live_aral
+
+        def casts():
+            result = verify_cast_energy.audit_path(path, preview=preview)
+            self.cast_energy.extend(
+                (
+                    label,
+                    row.actor,
+                    row.template,
+                    row.slot,
+                    row.play,
+                    row.casts,
+                    row.paired,
+                    row.observed,
+                    row.novel,
+                    row.unverified,
+                    row.reason,
+                    row.first,
+                )
+                for row in result.coverage
+            )
+            if result.issues:
+                raise ValueError(f"{dict(result.issues)} at {result.first_error}")
+
+        if aral:
+            self.check(f"verify_cast_energy/{label}", casts)
 
         def validate(module):
             stream = (
@@ -277,13 +304,18 @@ class Scan:
         self.profiles[name] = profile
         return name
 
-    def aral(self, paths, *, live=False):
+    def aral(self, paths, *, live=False, evidence=None):
         audit = (
-            verify_aral_stun.verify_live(paths)
+            verify_aral_stun.verify_live(paths, evidence=evidence)
             if live
             else verify_aral_stun.verify(paths)
         )
         if live:
+            table(
+                self.output / "stun-items.tsv",
+                ("template", "cancellations_without_reference"),
+                sorted(audit.unconfirmed_items.items()),
+            )
             (self.output / "aral-stun.txt").write_text(
                 "\n".join(map(str, audit.issues)) + "\n", encoding="utf-8"
             )
@@ -291,6 +323,7 @@ class Scan:
             raise ValueError(
                 f"{len(audit.blocks)} stun groups, {len(audit.issues)} issues"
             )
+        return audit
 
     def match_aral(self, path):
         candidate = read_profile(path / "live.vgr", short=True)
@@ -349,7 +382,9 @@ class Scan:
         for index, path in enumerate(previews):
             name = self.check(f"reference/aral-{index}", self.pinned, path, True)
             self.rules(name or f"preview-{index}", path, preview=True)
-        self.check("aral/stun", self.aral, previews)
+        evidence = self.check("aral/stun", self.aral, previews)
+        if not REFERENCES.keys() <= self.profiles.keys():
+            evidence = None
         ref = self.check("checkpoints/solo", compare_solo_replay.read_stream, solo)
         for label in DIFFICULTIES:
             files = self.check(f"inputs/{label}", rooms, suite / label, 1)
@@ -375,7 +410,7 @@ class Scan:
         for index, path in enumerate(files or ()):
             self.check(f"pair/aral-{index}", self.match_aral, path)
         if files:
-            self.check("aral/live-stun", self.aral, files, live=True)
+            self.check("aral/live-stun", self.aral, files, live=True, evidence=evidence)
         root = suite / "blitz"
         self.check(
             "campaign", self.campaign, root, suite / "inventory.json", solo, previews
@@ -392,6 +427,24 @@ class Scan:
         deltas = [row for row in self.rows if row[2] != "both"]
         table(self.output / "features.tsv", header, self.rows)
         table(self.output / "differences.tsv", header, deltas)
+        table(
+            self.output / "cast-energy.tsv",
+            (
+                "recording",
+                "actor",
+                "template",
+                "slot",
+                "play",
+                "casts",
+                "paired",
+                "reference_cost",
+                "unseen_cost",
+                "no_reference_cast",
+                "evidence",
+                "first_failure",
+            ),
+            sorted(self.cast_energy),
+        )
         grouped = list(review(self.rows))
         distinct = contrasts(self.rows)
         table(
@@ -528,6 +581,9 @@ class Scan:
             "",
             "[Hero inventory](heroes.md) and [AI execution](ai.json) describe separate local Blitz coverage. "
             "No matching original Blitz game was supplied.",
+            "",
+            "[ARAL cast energy](cast-energy.tsv) distinguishes observed charges from unplayed casts and unverified variants. "
+            "[Item cancellations](stun-items.tsv) lists local templates without an observed original activation and held cancellation.",
             "",
             *[f"- Failed `{key}` — {self.checks[key]}" for key in failed],
         ]

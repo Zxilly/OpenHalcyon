@@ -63,6 +63,12 @@ def write_live(path, entries):
     path.write_bytes(b"".join(frame(op, body) for op, body in entries))
 
 
+def append_tick(path, seconds, entries):
+    with path.open("ab") as stream:
+        for op, body in entries:
+            stream.write(struct.pack(">fIH", seconds, len(body) + 2, op) + body)
+
+
 class StunTests(unittest.TestCase):
     def test_live_file_and_room_match_the_preview_rules(self):
         matches = [
@@ -104,6 +110,103 @@ class StunTests(unittest.TestCase):
             self.assertEqual(sum("outside" in s for s in audit.issues), 2)
             self.assertTrue(any("activation without grant" in s for s in audit.issues))
             self.assertTrue(any("ungranted or removed" in s for s in audit.issues))
+
+    def test_next_tick_swing_cancel_does_not_extend_live_stun_group(self):
+        entries = [grant(457, 2000), activated(2000), *group(2000)]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "live.vgr"
+            write_live(path, live_intro())
+            append_tick(path, 554.15, entries)
+            append_tick(path, 554.20, [cancel(9)])
+            audit = verify_live([path])
+            self.assertFalse(audit.issues)
+            self.assertEqual(audit.blocks[0].items, [2000])
+            # Do not discard next-tick item cancels or renumber diagnostics.
+            append_tick(path, 554.20, [cancel(2000, b"\0\1")])
+            audit = verify_live([path])
+            self.assertEqual(len(audit.issues), 1)
+            self.assertIn("record 24 ", audit.issues[0])
+            self.assertIn("outside a stun group", audit.issues[0])
+
+    def test_same_tick_extra_cancel_and_preview_tail_still_fail(self):
+        entries = [grant(457, 2000), activated(2000), *group(2000), cancel(9)]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "live.vgr"
+            write_live(path, live_intro() + entries)
+            for audit in (verify_live([path]), check(entries)):
+                self.assertEqual(audit.blocks[0].items, [2000, 9])
+                self.assertTrue(any("invalid flags" in s for s in audit.issues))
+
+    def test_live_group_cannot_borrow_a_later_correction_or_item(self):
+        intro = live_intro() + [grant(457, 2000), activated(2000)]
+        records = group(2000)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "live.vgr"
+            for split in [1, -1]:
+                write_live(path, intro + records[:split])
+                append_tick(path, 2.05, records[split:])
+                audit = verify_live([path])
+                self.assertTrue(any("outside a stun group" in s for s in audit.issues))
+                if split == 1:
+                    self.assertEqual(audit.unpaired, {925: 1})
+                else:
+                    self.assertTrue(any("missing active" in s for s in audit.issues))
+            write_live(path, intro)
+            append_tick(path, float("nan"), records)
+            with self.assertRaisesRegex(ValueError, "invalid frame time"):
+                verify_live([path])
+
+    def test_live_reference_requires_granted_activation_and_held_cancel(self):
+        # 487 is activated in the reference but never held during a stun.
+        original = check(
+            [
+                grant(477, 2002),
+                activated(2002),
+                *group(2002),
+                grant(487, 2003),
+                activated(2003),
+            ]
+        )
+        self.assertEqual(original.proven_items(), {477})
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "live.vgr"
+            entries = live_intro() + [grant(477, 2010), grant(487, 2011)]
+            write_live(path, entries + group(2010, 2011))
+            self.assertIn("[2010, 2011]", verify_live([path]).issues[0])
+            audit = verify_live([path], evidence=original)
+            self.assertIn(
+                "no activation evidence for instances [2011]", audit.issues[0]
+            )
+            self.assertEqual(audit.activated, {})
+            write_live(path, entries + [activated(2011)] + group(2010, 2011))
+            audit = verify_live([path], evidence=original)
+            self.assertFalse(audit.issues)
+            self.assertEqual(audit.activated, {487: 1})
+            self.assertEqual(audit.unconfirmed_items, {487: 1})
+            self.assertEqual(audit.proven_items(), {487})
+            self.assertEqual(original.activated, {477: 1, 487: 1})
+
+    def test_live_reference_never_supplies_a_handle_or_replaces_an_invalid_audit(self):
+        original = check([grant(477, 2002), activated(2002), *group(2002)])
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "live.vgr"
+            for entries in [
+                [],
+                [grant(477, 2002, 1501)],
+                [grant(477, 2002), (0x044B, struct.pack(">IIH4x", 1500, 2002, 1))],
+            ]:
+                write_live(
+                    path, live_intro() + entries + [activated(2003)] + group(2002)
+                )
+                issues = verify_live([path], evidence=original).issues
+                self.assertTrue(any("ungranted or removed" in s for s in issues))
+                self.assertTrue(any("activation without grant" in s for s in issues))
+            for invalid in [
+                check(group(2002)),
+                check([grant(477, 2002), activated(2002)]),
+            ]:
+                with self.assertRaisesRegex(ValueError, "successful stun audit"):
+                    verify_live([path], evidence=invalid)
 
     def test_live_rejects_wrong_scene_checkpoints_bad_width_and_incomplete_file(self):
         intro = live_intro()

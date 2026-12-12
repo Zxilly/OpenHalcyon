@@ -5,11 +5,12 @@ import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import re
 import struct
 
-from hero_event_report import ARAL_FRAME_BYTES, ARAL_SCENE, aral_events, vgr_events
+from hero_event_report import ARAL_FRAME_BYTES, ARAL_SCENE, aral_events
 import verify_wire_contract as wire
 
 STUN = 22
@@ -65,6 +66,16 @@ def attack_limits():
     return limits
 
 
+@dataclass(frozen=True, slots=True)
+class Record:
+    opcode: int
+    actor: int
+    body: bytes
+    # Original previews have server indices only. Live VGRs also distinguish
+    # an independent cancel emitted by the next simulation step.
+    frame_time: float | None = None
+
+
 def read_match(path):
     # Reuse scene, roster and server sequence checks. aral_events filters out
     # inventory and movement, so recover these by the original server index.
@@ -101,7 +112,7 @@ def read_match(path):
                     raise ValueError(
                         f"gameplay before hero declaration at server record {index}"
                     )
-                records[index] = (opcode, actor, frame[2:])
+                records[index] = Record(opcode, actor, frame[2:])
     return heroes, records
 
 
@@ -115,7 +126,13 @@ def read_live(path):
     declarations = {}
     records = {}
     scene = False
-    for index, (op, body) in enumerate(vgr_events(path)):
+    # Keep the VGR timestamp and the original server indices for diagnostics.
+    entries = wire.read_all_records([path])
+    if not entries or sum(10 + len(b) for _, _, _, b in entries) != path.stat().st_size:
+        raise ValueError(f"incomplete reference chunk {path.name}")
+    for index, (_, frame_time, op, body) in enumerate(entries):
+        if not math.isfinite(frame_time):
+            raise ValueError(f"invalid frame time at server record {index}")
         if op == wire.OP_SCENE_SETTINGS:
             if (
                 scene
@@ -141,13 +158,13 @@ def read_live(path):
         if len(body) + 2 != WIDTHS[op]:
             raise ValueError(f"invalid {op:04X} frame at server record {index}")
         actor = ACTOR_WORD.unpack_from(body)[0]
-        records[index] = (op, actor, body)
+        records[index] = Record(op, actor, body, frame_time)
     if len(heroes) != 6:
         raise ValueError("expected six ARAL hero declarations")
     # NPC messages still consume server indices and break adjacency.
     selected = {}
     for index, record in records.items():
-        actor = record[1]
+        actor = record.actor
         if actor in heroes:
             if index < declarations[actor]:
                 raise ValueError(
@@ -171,6 +188,7 @@ class Block:
 class Audit:
     roster: set[int] = field(default_factory=set)
     activated: Counter = field(default_factory=Counter)
+    unconfirmed_items: Counter = field(default_factory=Counter)
     unpaired: Counter = field(default_factory=Counter)
     blocks: list[Block] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
@@ -182,10 +200,17 @@ class Audit:
         granted = {}
         grouped = set()
 
-        def matches(index, opcode, actor):
-            return records.get(index, ())[:2] == (opcode, actor)
+        def matches(index, opcode, origin):
+            candidate = records.get(index)
+            return (
+                candidate is not None
+                and candidate.opcode == opcode
+                and candidate.actor == origin.actor
+                and candidate.frame_time == origin.frame_time
+            )
 
-        for i, (op, actor, body) in records.items():
+        for i, record in records.items():
+            op, actor, body = record.opcode, record.actor, record.body
             template = heroes[actor]
             where = f"match {number} record {i} template {template}"
             if op == wire.OP_ITEM_GRANT:
@@ -213,22 +238,22 @@ class Audit:
                 op == wire.OP_APPLY_BUFF_COMPACT
                 and BUFF_DEFINITION.unpack_from(body)[0] == STUN
             ):
-                if not matches(i + 1, wire.OP_MOVE_CORR, actor):
+                if not matches(i + 1, wire.OP_MOVE_CORR, record):
                     self.unpaired[template] += 1
                     continue
                 start = i + 2
                 cleanup = (wire.OP_CANCEL_BUFF, wire.OP_CANCEL_BUFF, MODIFY_COOLDOWN)
                 if all(
-                    matches(start + n, opcode, actor)
+                    matches(start + n, opcode, record)
                     for n, opcode in enumerate(cleanup)
                 ):
                     start += len(cleanup)
                 end = limits[template] + 1
                 refs = []
-                while matches(start + len(refs), wire.OP_CANCEL_ABILITY, actor):
+                while matches(start + len(refs), wire.OP_CANCEL_ABILITY, record):
                     index = start + len(refs)
                     grouped.add(index)
-                    _, ref, first, second, pad = CANCEL.unpack(records[index][2])
+                    _, ref, first, second, pad = CANCEL.unpack(records[index].body)
                     if (first, second) != (0, int(len(refs) >= end)) or any(pad):
                         self.issues.append(
                             f"{where} invalid flags or padding at {index}"
@@ -249,14 +274,32 @@ class Audit:
                     )
                 )
 
-    def check_items(self):
+    def proven_items(self) -> frozenset[int]:
+        """Only templates with both a granted activation and a held cancellation."""
+        if self.issues or not self.blocks:
+            raise ValueError("expected a successful stun audit for reference evidence")
+        return frozenset(
+            block.held[key]
+            for block in self.blocks
+            for key in block.items
+            if key in block.held and block.held[key] in self.activated
+        )
+
+    def check_items(self, *, evidence=None):
         # Reverse check with independent 044C activations, including those
-        # observed in another match. Instance ownership always stays local.
+        # observed in another match. An optional original audit contributes
+        # only proven template IDs, never grant handles or activation counts.
+        reference = evidence.proven_items() if evidence is not None else frozenset()
+        active = self.activated.keys() | reference
         for block in self.blocks:
-            expected = {
-                key for key, item in block.held.items() if item in self.activated
-            }
+            expected = {key for key, item in block.held.items() if item in active}
             actual = set(block.items)
+            if evidence is not None:
+                self.unconfirmed_items.update(
+                    block.held[key]
+                    for key in block.items
+                    if key in block.held and block.held[key] not in reference
+                )
             if (
                 not block.items
                 or block.items != sorted(actual)
@@ -279,12 +322,12 @@ class Audit:
                 )
 
 
-def _verify(paths, reader):
+def _verify(paths, reader, *, evidence=None):
     limits = attack_limits()
     audit = Audit()
     for number, path in enumerate(paths, 1):
         audit.observe(path, number, limits, reader=reader)
-    audit.check_items()
+    audit.check_items(evidence=evidence)
     return audit
 
 
@@ -292,12 +335,12 @@ def verify(paths):
     return _verify(paths, read_match)
 
 
-def verify_live(paths):
+def verify_live(paths, *, evidence=None):
     """Accept live.vgr files or their room directories, never checkpoint chunks."""
     files = [path / "live.vgr" if path.is_dir() else path for path in paths]
     if len({path.resolve() for path in files}) != len(files):
         raise ValueError("duplicate live VGR path")
-    return _verify(files, read_live)
+    return _verify(files, read_live, evidence=evidence)
 
 
 def main():
