@@ -272,13 +272,14 @@ pub struct HeroSpawnBody {
     pub item_cooldowns: [f32; 10],
     /// Equipped item remaining charges (`514..554`, `0x202..0x22a`, 10 entries).
     pub item_charges: [u32; 10],
-    /// Ability slot indices (`554..566`, `0x22a..0x236`, `[0, 1, 2]` on heroes).
+    /// Hero-specific ability indices (`554..566`, `0x22a..0x236`, e.g. Baron's `[1, 2, 3]`).
     pub ability_slots: [u32; 3],
     /// Ability upgrade ranks (`566..578`, `0x236..0x242`, A/B/C ranks).
     pub ability_levels: [u32; 3],
-    /// Ability remaining cooldown seconds (`578..590`, `0x242..0x24e`).
+    /// Seconds to the next charge or regular cooldown expiry (`578..590`, `0x242..0x24e`).
     pub ability_cooldowns: [f32; 3],
-    /// Ability cooldown ready flags (`590..593`, `0x24e..0x251`; `1` when rank >= 1 and ready).
+    /// Available charges (`590..593`, `0x24e..0x251`). A multi-charge skill can still
+    /// have charges while its timer runs. The field name is kept for source compatibility.
     pub ability_cooldown_flags: [u8; 3],
     /// Populated ability count (`593..597`, `0x251..0x255`, big-endian `0..=3`).
     pub ability_count: u32,
@@ -602,6 +603,69 @@ impl HeroSpawnBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn baron_ability_snapshot_preserves_two_charges_and_partial_recharge() {
+        // Solo c65272bb, chunks 2, 4 and 8. The A charge count in 03F3
+        // agrees with byte 16 of the following 048A for key 0x865ec0c2.
+        const ABILITIES: std::ops::Range<usize> = 554..597;
+        const BARON_A_KEY: u32 = 0x865e_c0c2;
+        for (seconds_bits, charges, cast_wait_bits, abilities, init) in [
+            (
+                0u32,
+                2,
+                0u32,
+                [
+                    0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 3,
+                ],
+                [
+                    0, 0, 5, 0xf3, 0x86, 0x5e, 0xc0, 0xc2, 0, 0, 0, 0, 0x40, 0xa0, 0, 0, 2, 2, 1,
+                    0, 1, 0,
+                ],
+            ),
+            (
+                0x408d_0e01,
+                1,
+                0,
+                [
+                    0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x40,
+                    0x8d, 0x0e, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 3,
+                ],
+                [
+                    0, 0, 5, 0xf3, 0x86, 0x5e, 0xc0, 0xc2, 0, 0, 0, 0, 0x40, 0xa0, 0, 0, 1, 2, 1,
+                    0, 1, 0,
+                ],
+            ),
+            (
+                0x3eea_f165,
+                0,
+                0x3eea_f165,
+                [
+                    0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0x3e,
+                    0xea, 0xf1, 0x65, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3,
+                ],
+                [
+                    0, 0, 5, 0xf3, 0x86, 0x5e, 0xc0, 0xc2, 0x3e, 0xea, 0xf1, 0x65, 0x40, 0xa0, 0,
+                    0, 0, 2, 1, 0, 1, 0,
+                ],
+            ),
+        ] {
+            let mut raw = [0; HeroSpawnBody::UNPADDED_LEN];
+            raw[ABILITIES].copy_from_slice(&abilities);
+            let spawn = HeroSpawnBody::read_unpadded_or_padded(&raw).unwrap();
+            let cooldown = crate::InitCooldownBody::read_exact(&init).unwrap();
+            assert_eq!(spawn.ability_slots, [1, 2, 3]);
+            assert_eq!(spawn.ability_levels, [1, 0, 0]);
+            assert_eq!(spawn.ability_cooldowns[0].to_bits(), seconds_bits);
+            assert_eq!(spawn.ability_cooldown_flags, [charges, 0, 0]);
+            assert_eq!(spawn.ability_count, 3);
+            assert_eq!(cooldown.key, BARON_A_KEY);
+            assert_eq!(cooldown.flags[0], spawn.ability_cooldown_flags[0]);
+            assert_eq!(cooldown.value.to_bits(), cast_wait_bits);
+            assert_eq!(&spawn.to_vec()[ABILITIES], &raw[ABILITIES]);
+        }
+    }
 
     #[test]
     fn roundtrips_observed_hero_spawn_and_arbitrary_reserved_bytes_losslessly() {

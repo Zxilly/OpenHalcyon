@@ -345,10 +345,15 @@ pub(crate) fn populate_hero_world_fields(
             body.creep_score = (score.lane_last_hits + score.jungle_last_hits) as f32;
         }
         if let Some(cooldowns) = w.actor_cooldowns(e.id) {
-            for (slot, rank) in ranks.into_iter().enumerate() {
-                let remaining = cooldowns[slot].saturating_sub(w.tick);
+            use halcyon_sim::AbilitySlot::{A, B, C};
+            for (slot, ability) in [A, B, C].into_iter().enumerate() {
+                let (charges, remaining) =
+                    w.ability_charge_state(e.id, ability).unwrap_or_else(|| {
+                        let remaining = cooldowns[slot].saturating_sub(w.tick);
+                        (u8::from(ranks[slot] > 0 && remaining == 0), remaining)
+                    });
                 body.ability_cooldowns[slot] = remaining as f32 / TICK_HZ as f32;
-                body.ability_cooldown_flags[slot] = u8::from(rank >= 1 && remaining == 0);
+                body.ability_cooldown_flags[slot] = charges;
             }
         } else {
             body.ability_cooldown_flags = ranks.map(|rank| u8::from(rank >= 1));
@@ -1066,6 +1071,50 @@ mod combat_tests {
     use super::*;
     use halcyon_protocol::Fields;
     use halcyon_sim::Event;
+
+    #[test]
+    fn baron_spawn_tracks_charges_while_the_next_shell_reloads() {
+        use halcyon_sim::{AbilitySlot, CastTarget, Command, Position};
+
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.select_hero(0, "Baron", data).unwrap();
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.entities.set_skill_points(0, 1);
+        let snapshot =
+            |world: &World| hero_spawn_body(Some(world), world.entities.view(0), &[], Some(data));
+        assert_eq!(snapshot(&world).ability_cooldown_flags, [0; 3]);
+        world.command(1, Command::Learn(AbilitySlot::A)).unwrap();
+        let full = snapshot(&world);
+        assert_eq!(full.ability_slots, [1, 2, 3]);
+        assert_eq!(full.ability_cooldown_flags, [2, 0, 0]);
+        assert_eq!(full.ability_cooldowns[0], 0.0);
+        for expected in [1, 0] {
+            world
+                .command(
+                    1,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target: CastTarget::Point(Position { x: 4., y: 0. }),
+                    },
+                )
+                .unwrap();
+            for _ in 0..10 {
+                world.step();
+            }
+            let reloading = snapshot(&world);
+            assert_eq!(reloading.ability_cooldown_flags, [expected, 0, 0]);
+            assert!(reloading.ability_cooldowns[0] > 0.);
+        }
+        for _ in 0..12 * TICK_HZ {
+            world.step();
+        }
+        let restored = snapshot(&world);
+        assert_eq!(restored.ability_cooldown_flags, [2, 0, 0]);
+        assert_eq!(restored.ability_cooldowns[0], 0.0);
+    }
+
     #[test]
     fn blitz_spawn_reports_level_nine_base_attack_speed() {
         let data = halcyon_data::GameData::builtin();

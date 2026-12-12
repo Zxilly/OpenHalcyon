@@ -3775,6 +3775,34 @@ impl Room<'_> {
             .map_or(0, |k| k.form)
     }
 
+    /// Remaining casts and ticks until the next charge for a learned, charge-based skill.
+    /// The timer for the next charge is independent of the interval between casts.
+    pub fn ability_charge_state(&self, actor_id: u32, slot: AbilitySlot) -> Option<(u8, u64)> {
+        let i = self.index(actor_id)?;
+        let idx = slot.idx();
+        if !self.hero_kit_enabled() || self.entities.ability_ranks(i)[idx] == 0 {
+            return None;
+        }
+        let capacity = self.kit_max_charges(i, slot);
+        if capacity == 0 {
+            return None;
+        }
+        let Some(kit) = self
+            .entities
+            .hero_kit(i)
+            .filter(|k| k.charges_initialized[idx])
+        else {
+            return Some((capacity, 0));
+        };
+        let available = kit.charges[idx].min(capacity);
+        let remaining = if available < capacity {
+            kit.charge_regen_at[idx].saturating_sub(self.tick)
+        } else {
+            0
+        };
+        Some((available, remaining))
+    }
+
     /// Telemetry helper: query active charges on `slot` (or Caine's Peacemaker ammo clip on slot A).
     pub fn kit_ammo(&self, actor_id: u32, slot: AbilitySlot) -> u8 {
         self.index(actor_id).map_or(0, |i| {
