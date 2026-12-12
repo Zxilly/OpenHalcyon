@@ -7,9 +7,11 @@ import unittest
 
 from hero_event_report import (
     Observations,
+    Trigger,
     compare_reference,
     reference_observations,
     report,
+    selector_trigger,
 )
 
 
@@ -66,12 +68,28 @@ class ReferenceTests(unittest.TestCase):
     def test_variant_is_an_observed_slot_without_a_primary_cast(self):
         item = dict(
             profile=dict(hero_id="Idris", template=273, is_playable=True),
+            actions=[dict(ability_id="Ability__Idris__A", slot="A")],
             selectors=[
-                dict(index=0, kind=dict(Primary="A")),
-                dict(index=2, kind=dict(SubAbility="A")),
+                dict(index=0, kind=dict(Primary="A"), ability_id="Ability__Idris__A"),
+                dict(
+                    index=1,
+                    kind=dict(SubAbility="A"),
+                    ability_id="Ability__Idris__A_Dash",
+                ),
+                dict(
+                    index=2,
+                    kind=dict(SubAbility="A"),
+                    ability_id="Ability__Idris__A_Blink",
+                ),
             ],
         )
-        special = dict(named=[], replay=[dict(event=dict(Point=2), count=3)])
+        special = dict(
+            named=[],
+            replay=[
+                dict(event=dict(Override=dict(key=0, replacement=2)), count=1),
+                dict(event=dict(Point=2), count=3),
+            ],
+        )
         hero = dict(
             hero="Idris", template=273, abilities=[dict(executed=3)], special=special
         )
@@ -81,7 +99,30 @@ class ReferenceTests(unittest.TestCase):
         text = report(campaign, [item])
         self.assertIn("1/1 slots appeared", text)
         self.assertIn("Primary 0/1", text)
-        self.assertIn("SubAbility 1/1", text)
+        self.assertIn("SubAbility 1/2", text)
+        self.assertIn("Selectors without a direct record (2)", text)
+        self.assertIn("Observed override 0→2", text)
+        self.assertIn("`A+1` | `Ability__Idris__A_Dash` | Conditional", text)
+        self.assertNotIn("Ability__Idris__A_Blink", text)
+
+    def test_trigger_uses_ability_identity_and_registered_actions(self):
+        for ability, trigger in [
+            ("Ability__Ylva__A_Cancel", Trigger.CANCEL),
+            ("Ability__Ozo__C_Finisher", Trigger.AUTOMATIC),
+            ("Ability__Glaive__A_Talent_AfterburnAnyDistance", Trigger.TALENT),
+            ("Ability__Varya__A_Queue", Trigger.INTERNAL),
+            ("Ability__Viola__C0", Trigger.INTERNAL),
+            ("Ability__Lyra__A_Detonate", Trigger.ACTIVE),
+            ("Ability__Viola__C2", Trigger.CONDITIONAL),
+        ]:
+            actions = {"Ability__Lyra__A_Detonate": "A2", "Ability__Viola__C2": "C2"}
+            with self.subTest(ability=ability):
+                actual, reason = selector_trigger(ability, "SubAbility", actions)
+                self.assertIs(actual, trigger)
+                if ability == "Ability__Viola__C2":
+                    self.assertIn("AAB", reason)
+        with self.assertRaisesRegex(ValueError, "unclassified selector"):
+            selector_trigger("Unknown_Cancel", "SubAbility", {})
 
 
 if __name__ == "__main__":

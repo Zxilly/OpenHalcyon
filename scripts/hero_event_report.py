@@ -3,6 +3,7 @@
 import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 import struct
 
@@ -16,6 +17,84 @@ from verify_wire_contract import (
     read_all_records,
     resolve_vgr_files,
 )
+
+
+class Trigger(Enum):
+    ACTIVE = "Active"
+    CONDITIONAL = "Conditional"
+    CANCEL = "Cancel"
+    AUTOMATIC = "Automatic"
+    TALENT = "Talent"
+    INTERNAL = "Internal"
+
+
+def selector_trigger(ability, category, actions):
+    """Describe how an inventory entry is reached, never why a specific cast was absent."""
+    match ability:
+        case (
+            "Ability__SAW__B_Cancel"
+            | "Ability__Skye__A_Cancel"
+            | "Ability__Ylva__A_Cancel"
+        ):
+            return Trigger.CANCEL, "Explicitly end an active ability"
+        case "Ability__Glaive__A_Talent_AfterburnAnyDistance":
+            return Trigger.TALENT, "Talent-specific Afterburn definition"
+        case "Ability__Catherine__B_ReflectDamage":
+            return Trigger.AUTOMATIC, "Stormguard reflects incoming damage"
+        case (
+            "Ability__Glaive__A_KnockbackDefAttack"
+            | "Ability__Grumpjaw__B_FrenzyAttack"
+        ):
+            return Trigger.AUTOMATIC, "Empowered basic attack"
+        case "Ability__Tony__A1" | "Ability__Tony__A2" | "Ability__Tony__A3":
+            return Trigger.AUTOMATIC, "Successive Jawbreaker basic attacks"
+        case "Ability__Idris__A" | "Ability__Idris__A_Dash":
+            return (
+                Trigger.CONDITIONAL,
+                "Base cast and dash before the weapon path unlock",
+            )
+        case "Ability__Idris__A_Blink":
+            return Trigger.CONDITIONAL, "Weapon path replaces the base cast with blink"
+        case "Ability__Ozo__A3":
+            return Trigger.ACTIVE, "Third strike through the second A action"
+        case (
+            "Ability__Ozo__B_IntermediateBounce"
+            | "Ability__Ozo__B_FinalBounce"
+            | "Ability__Ozo__B_EndingAttack"
+        ):
+            return Trigger.AUTOMATIC, "Acrobounce landing after a queued hop"
+        case "Ability__Ozo__C_Finisher":
+            return Trigger.AUTOMATIC, "Bangarang arrival effect"
+        case "Ability__Samuel__A_Empowered":
+            return Trigger.CONDITIONAL, "Malice and Verdict inside Drifting Dark"
+        case "Ability__Varya__A_Queue":
+            return (
+                Trigger.INTERNAL,
+                "Spear queue definition also used by cooldown records",
+            )
+        case "Ability__Varya__A_Default" | "Ability__Varya__A_Quick":
+            return Trigger.CONDITIONAL, "Spear speed depends on recent Arc Recursion"
+        case "Ability__Varya__B_Move_Default" | "Ability__Varya__B_Move_Charged":
+            return Trigger.CONDITIONAL, "Arc Recursion movement phase and charge"
+        case "Ability__Viola__C0":
+            return Trigger.INTERNAL, "Power Ballad placeholder before three notes"
+        case (
+            "Ability__Viola__C"
+            | "Ability__Viola__C2"
+            | "Ability__Viola__C3"
+            | "Ability__Viola__C4"
+        ):
+            notes = {"C": "AAA", "C2": "AAB", "C3": "ABB", "C4": "BBB"}[
+                actions[ability]
+            ]
+            return Trigger.CONDITIONAL, f"Three notes matching {notes} in any order"
+        case "Ability__Yates__A_Recoil":
+            return Trigger.AUTOMATIC, "Wolf's Maw return after a hook"
+    if category == "DualForm":
+        return Trigger.CONDITIONAL, "Alternate form"
+    if ability in actions:
+        return Trigger.ACTIVE, f"Registered cast {actions[ability]}"
+    raise ValueError(f"unclassified selector {ability}")
 
 
 @dataclass
@@ -144,6 +223,7 @@ def report(campaign, inventory, reference=None):
     seen = Counter()
     rows = []
     details = []
+    unseen = []
     executed_slots = 0
     recorded_slots = 0
     for template, item in sorted(
@@ -151,6 +231,7 @@ def report(campaign, inventory, reference=None):
     ):
         name = item["profile"]["hero_id"]
         obs = by_template[template]
+        actions = {action["ability_id"]: action["slot"] for action in item["actions"]}
         indices = set()
         selectors = []
         direct_slots = set()
@@ -170,6 +251,15 @@ def report(campaign, inventory, reference=None):
             seen[category] += int(count > 0)
             marker = {"Primary": "", "DualForm": "*", "SubAbility": "+"}[category]
             selectors.append(f"`{slot}{marker}{index}×{count}`")
+            if not count:
+                ability = entry["ability_id"]
+                trigger, condition = selector_trigger(ability, category, actions)
+                for source, replacement in sorted(obs.overrides):
+                    if source == index:
+                        condition += f". Observed override {source}→{replacement}"
+                unseen.append(
+                    f"| {name} | `{slot}{marker}{index}` | `{ability}` | {trigger.value} | {condition} |"
+                )
 
         executions = " / ".join(str(obs.executions[s]) for s in slots)
         executed_slots += sum(obs.executions[s] > 0 for s in slots)
@@ -210,6 +300,16 @@ def report(campaign, inventory, reference=None):
             "| Hero key | Template | Executions A / B / C | Selectors | Named events |",
             "|---|---:|---|---|---|",
             *rows,
+            "",
+            f"## Selectors without a direct record ({len(unseen)})",
+            "",
+            "Triggers describe the inventory. They do not prove a condition occurred, "
+            "a callback ran or the client expects a separate cast.",
+            "All entries below remain zero in direct coverage.",
+            "",
+            "| Hero key | Selector | Ability ID | Trigger | Condition or role |",
+            "|---|---|---|---|---|",
+            *unseen,
             "",
             "## Replay effects by source",
             "",

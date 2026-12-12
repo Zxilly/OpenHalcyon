@@ -59,6 +59,16 @@ A cast under a replacement may have zero records at its original index.
 For example, a weapon-path Idris can execute A under selector 2 with a
 recorded replacement from 0 to 2. The report keeps those observations separate.
 
+The **Selectors without a direct record** table lists each zero by inventory
+ability ID. Active entries are player actions. Conditional entries depend on
+the current form, path or ability state. For example, Viola's Tempo requires
+two Harmony notes and one Discord note in any order. Cancel entries end an
+active skill. Automatic entries describe effects such as Ozo's landing, while
+Talent and Internal entries identify talent variants, queues and placeholders.
+An override is listed only when recorded for that index. These labels explain
+what to investigate. They neither establish the cause of a missing record nor
+add to direct coverage.
+
 Add `--reference D:/Temp/one-match` to include an independent VGR recording.
 Use the chunks from a single match. The comparison joins by hero template and
 distinguishes target casts (`0x0415`) from point casts (`0x0416`) even when their
