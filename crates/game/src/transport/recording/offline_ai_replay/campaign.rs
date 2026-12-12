@@ -10,6 +10,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::io::{BufWriter, Write};
 
+mod aral;
 mod hero_events;
 
 const MODE: &str = "blitz_bots_solo";
