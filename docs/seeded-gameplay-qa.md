@@ -78,6 +78,19 @@ Queue rules, items, team vision and the chosen build can all affect these
 differences. Review the original records for timing, instance IDs and stack
 changes before treating any difference as a missing effect.
 
+Use `--aral first.jsonl second.jsonl` to include existing decoded iOS
+ARAL previews. This option also works alongside `--reference`. The reader
+skips the metadata line, checks the server record sequence, ARAL scene and
+six distinct declarations, then follows actor IDs within each match. Only
+the scene and hero declarations may use truncated prefixes. Casts and buffs
+require complete messages. Do not concatenate matches or treat the previews
+as timed VGR streams.
+
+The combined table counts unique template, cast type and selector triples.
+It distinguishes declared templates from those with observed skills.
+Auxiliary and unknown indices have a separate table. A recorded action in
+one queue does not demonstrate the same behavior in another queue.
+
 Join each inventory `profile.template` to `matches[].outcome.heroes[].template` in
 `campaign.json`. The inventory includes four non-playable templates. The client definition
 list can contain internal effects, talents and disabled actions. Only the selector table

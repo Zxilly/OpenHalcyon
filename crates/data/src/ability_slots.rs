@@ -3,8 +3,8 @@
 //! Each decrypted v7 hero `ActorDef` record stores an ordered `PTCH` pointer array of
 //! `AbilityDef` records whose 0-based indices match wire `0x043A` learn grants and
 //! `0x0412`/`0x0415`/`0x0416` ability selectors. Across all 61 `HeroManifest` entries,
-//! 41 heroes use standard `(A=0, B=1, C=2)` indices and 20 heroes have shifted,
-//! sub-ability, or dual-form indices.
+//! 41 heroes use standard `(A=0, B=1, C=2)` primary indices and 20 have shifted or
+//! dual-form indices. Either group can have follow-up actions and auxiliary entries.
 
 use crate::EntityTemplate;
 use serde::{Deserialize, Serialize};
@@ -176,7 +176,7 @@ const fn entry(index: u8, ability_id: &'static str, kind: AbilityEntryKind) -> A
 }
 
 macro_rules! standard_hero {
-    ($template:ident, $hero_id:literal, $prefix:literal) => {
+    ($template:ident, $hero_id:literal, $prefix:literal $(, $extra:expr)* $(,)?) => {
         HeroAbilitySlots {
             template: EntityTemplate::$template,
             hero_id: $hero_id,
@@ -200,11 +200,12 @@ macro_rules! standard_hero {
                     concat!("Ability__", $prefix, "__C"),
                     AbilityEntryKind::Primary(AbilitySlot::C),
                 ),
+                $($extra,)*
             ],
         }
     };
-    ($template:ident, $hero_id:literal) => {
-        standard_hero!($template, $hero_id, $hero_id)
+    ($template:ident, $hero_id:literal $(, $extra:expr)* $(,)?) => {
+        standard_hero!($template, $hero_id, $hero_id $(, $extra)*)
     };
 }
 
@@ -235,46 +236,147 @@ use AbilitySlot::{A, B, C};
 const HERO_ABILITY_SLOTS: [HeroAbilitySlots; 61] = [
     // 41 standard heroes: (A=0, B=1, C=2)
     standard_hero!(Adagio, "Adagio"),
-    standard_hero!(Alpha, "Alpha"),
-    standard_hero!(Amael, "Amael"),
+    standard_hero!(
+        Alpha,
+        "Alpha",
+        entry(3, "Ability__Alpha__Dash", SubAbility(A)),
+        entry(4, "Ability__Alpha__SelfDestruct", SubAbility(C)),
+    ),
+    standard_hero!(
+        Amael,
+        "Amael",
+        entry(3, "Ability__Amael__A_Cancel", SubAbility(A)),
+    ),
     standard_hero!(Ardan, "Ardan"),
     standard_hero!(Baptiste, "Baptiste"),
     standard_hero!(Blackfeather, "Blackfeather"),
-    standard_hero!(Caine, "Caine"),
+    standard_hero!(
+        Caine,
+        "Caine",
+        entry(3, "Ability__Caine__NoAmmo", Auxiliary),
+    ),
     standard_hero!(Celeste, "Celeste"),
-    standard_hero!(Churnwalker, "Churnwalker"),
+    standard_hero!(
+        Churnwalker,
+        "Churnwalker",
+        entry(
+            3,
+            "Ability__Churnwalker__SpideypersonTalentDash",
+            SubAbility(A)
+        ),
+    ),
     standard_hero!(Flicker, "Flicker"),
     standard_hero!(Fortress, "Fortress"),
     standard_hero!(Grace, "Grace"),
     standard_hero!(Hero009, "Hero009", "Krul"),
-    standard_hero!(Skaarf, "Hero010", "Skaarf"),
-    standard_hero!(Rona, "Hero016", "Rona"),
+    standard_hero!(
+        Skaarf,
+        "Hero010",
+        "Skaarf",
+        entry(3, "Ability__DoNothing", Auxiliary),
+        entry(4, "Ability__Skaarf__Talent_FlashFire", SubAbility(C)),
+    ),
+    standard_hero!(
+        Rona,
+        "Hero016",
+        "Rona",
+        entry(3, "Ability__Rona__BAttackOverride", Auxiliary),
+        entry(4, "Ability__Rona__B_FollowUp", SubAbility(B)),
+        entry(5, "Ability__Rona__CancelWhirlwind", SubAbility(C)),
+    ),
     standard_hero!(Hero062, "Hero062"),
     standard_hero!(Hero999, "Hero999"),
-    standard_hero!(Inara, "Inara"),
+    standard_hero!(
+        Inara,
+        "Inara",
+        entry(3, "Ability__Inara__C2", SubAbility(C)),
+        entry(4, "Ability__Inara__JungleAttack", Auxiliary),
+    ),
     standard_hero!(Ishtar, "Ishtar"),
     standard_hero!(Joule, "Joule"),
-    standard_hero!(Karas, "Karas"),
+    standard_hero!(
+        Karas,
+        "Karas",
+        entry(3, "Ability__Karas__A_Cancel", SubAbility(A)),
+    ),
     standard_hero!(Kensei, "Kensei"),
     standard_hero!(Kestrel, "Kestrel"),
     standard_hero!(Kinetic, "Kinetic"),
-    standard_hero!(Koshka, "Koshka"),
-    standard_hero!(Lance, "Lance"),
-    standard_hero!(LanceBallLance, "LanceBall_Lance"),
-    standard_hero!(Leo, "Leo"),
+    standard_hero!(
+        Koshka,
+        "Koshka",
+        entry(3, "Ability__Koshka__TwirlEmpoweredAttack", Auxiliary),
+        entry(4, "Ability__Koshka__Fakeout", Auxiliary),
+    ),
+    standard_hero!(
+        Lance,
+        "Lance",
+        entry(3, "Ability__Lance__EmpoweredAttack", Auxiliary),
+    ),
+    standard_hero!(
+        LanceBallLance,
+        "LanceBall_Lance",
+        entry(3, "Ability__LanceBall_Lance__ThrowBall", SubAbility(A)),
+    ),
+    standard_hero!(
+        Leo,
+        "Leo",
+        entry(3, "Ability__Leo__C_Cyclone", SubAbility(C)),
+    ),
     standard_hero!(Lorelai, "Lorelai"),
     standard_hero!(Magnus, "Magnus"),
-    standard_hero!(Miho, "Miho"),
+    standard_hero!(
+        Miho,
+        "Miho",
+        entry(3, "Ability__Miho__B_Slash", SubAbility(B)),
+        entry(4, "Ability__Miho__B_CancelStance", SubAbility(B)),
+    ),
     standard_hero!(Petal, "Petal"),
     standard_hero!(Phinn, "Phinn"),
     standard_hero!(Reim, "Reim"),
-    standard_hero!(Reza, "Reza"),
-    standard_hero!(Ringo, "Ringo"),
+    standard_hero!(
+        Reza,
+        "Reza",
+        entry(3, "Ability__Reza__C_NetherformAttack", Auxiliary),
+    ),
+    standard_hero!(
+        Ringo,
+        "Ringo",
+        entry(3, "Ability__Ringo__CritAttack_DoubleDown", Auxiliary),
+    ),
     standard_hero!(Sanfeng, "Sanfeng"),
-    standard_hero!(Sayoc, "Sayoc", "Taka"),
-    standard_hero!(Shin, "Shin"),
-    standard_hero!(Vox, "Vox"),
-    standard_hero!(Warhawk, "Warhawk"),
+    standard_hero!(
+        Sayoc,
+        "Sayoc",
+        "Taka",
+        entry(3, "Ability__Taka__MortalStrike", Auxiliary),
+        entry(4, "Ability__Taka__MortalStrike_Crit", Auxiliary),
+        entry(5, "Ability__Taka__C_TalentB", SubAbility(C)),
+        entry(6, "Ability__Taka__C_TalentC", SubAbility(C)),
+    ),
+    standard_hero!(
+        Shin,
+        "Shin",
+        entry(3, "Ability__Shin__A1", SubAbility(A)),
+        entry(4, "Ability__Shin__B1", SubAbility(B)),
+        entry(5, "Ability__Shin__C1", SubAbility(C)),
+        entry(6, "Ability__Shin__C2", SubAbility(C)),
+    ),
+    standard_hero!(
+        Vox,
+        "Vox",
+        entry(3, "Ability__Vox__DashToLocation", SubAbility(A)),
+        entry(4, "Ability__Vox__DashAndFire_Dash", SubAbility(A)),
+        entry(5, "Ability__Vox__DashAndFire_AnimateAndFire", SubAbility(A)),
+    ),
+    standard_hero!(
+        Warhawk,
+        "Warhawk",
+        entry(3, "Ability__Warhawk__B_Detonate", SubAbility(B)),
+        entry(4, "Ability__Warhawk__Enhanced_BasicAttack", Auxiliary),
+        entry(5, "Ability__Warhawk__C_Aim", SubAbility(C)),
+        entry(6, "Ability__Warhawk__C_Fire", SubAbility(C)),
+    ),
     // 20 non-standard heroes from `docs/native-abilities.md`
     custom_hero!(
         Anka,
@@ -743,6 +845,46 @@ mod tests {
             malene.ability_id_for_form(AbilitySlot::C, AbilityForm::Alternate),
             Some("Ability__Malene__C2")
         );
+    }
+
+    #[test]
+    fn ability_counts_match_android_and_windows_actor_tables() {
+        // Android 147219 and Windows 102405 agree on every template. In the
+        // v7 PTCH table, follow ActorDef +184 and count consecutive 8-byte
+        // pointer slots. The separate attack sets at +200 can also contribute
+        // entries to abilities.json, so its length is not the ability count.
+        const TEMPLATE_IDS_BY_COUNT: &[(usize, &[u16])] = &[
+            (
+                3,
+                &[
+                    244, 246, 253, 254, 257, 259, 266, 267, 279, 280, 285, 393, 399, 406, 409, 412,
+                    418, 420, 446, 912, 914, 922,
+                ],
+            ),
+            (
+                4,
+                &[
+                    243, 261, 269, 275, 395, 403, 408, 429, 435, 439, 443, 913, 915, 925, 926,
+                ],
+            ),
+            (
+                5,
+                &[242, 245, 249, 250, 255, 265, 268, 276, 432, 436, 440, 919],
+            ),
+            (6, &[258, 260, 273, 281, 396, 397]),
+            (7, &[256, 916, 924, 927]),
+            (9, &[413]),
+            (10, &[274]),
+        ];
+        let mut seen = BTreeSet::new();
+        for &(count, templates) in TEMPLATE_IDS_BY_COUNT {
+            for &template in templates {
+                assert!(seen.insert(template));
+                let slots = lookup_hero_ability_slots_by_raw(template).expect("client template");
+                assert_eq!(slots.entries.len(), count, "{}", slots.hero_id);
+            }
+        }
+        assert_eq!(seen.len(), all_hero_ability_slots().len());
     }
 
     #[test]

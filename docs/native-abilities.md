@@ -279,6 +279,20 @@ Mobile Bulwark moves the combat circle with Lyra and extends it using its named 
 
 ## CFF0 AbilitySet slot indices (61 heroes)
 
+The slot table includes 269 entries. To check its extent, compare the
+Windows 102405 and Android 147219 PTCH records for each hero. In the
+64-bit layout, the root pointer at byte 184 locates the array. Count
+consecutive eight-byte pointers there and check the name pointers at
+offset 8 within their destinations. Both clients have the same per-hero
+counts. The separate attack array at byte 200 can also contribute names
+to the supplementary definitions, so the length of that export alone
+cannot determine the last slot.
+
+Standard primary indices still allow later actions. Amael A and Inara C
+both play a directional follow-up at index 3 in the April ARAL captures.
+The name `Ability__Amael__A_Cancel` describes an action that actually
+launches the dash. The table below focuses on shifted primary indices.
+
 Each decrypted v7 hero `ActorDef` CFF0 record contains a contiguous `PTCH` pointer array of `AbilityDef` structs whose 0-based indices match observed `0x043A` grant operands and `0x0412` / `0x0415` / `0x0416` selectors (`Withdraw` / `Emote` entries sit outside this array, and `DefaultAttack` / `AltAttack` / `CritAttack` live in a separate `AttackSet` array). Across all 61 `HeroManifest` entries, 41 heroes use standard `(A=0, B=1, C=2)` indices and 20 heroes have shifted or sub-ability slots:
 
 | Hero | A / B / C indices | Complete CFF0 `AbilitySet` order |

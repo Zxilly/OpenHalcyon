@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from enum import Enum
+import json
 from pathlib import Path
 import struct
 
@@ -35,10 +36,37 @@ def selector_trigger(ability, category, actions):
             "Ability__SAW__B_Cancel"
             | "Ability__Skye__A_Cancel"
             | "Ability__Ylva__A_Cancel"
+            | "Ability__Karas__A_Cancel"
+            | "Ability__Miho__B_CancelStance"
+            | "Ability__Rona__CancelWhirlwind"
+            | "Ability__Shin__C1"
         ):
             return Trigger.CANCEL, "Explicitly end an active ability"
         case "Ability__Glaive__A_Talent_AfterburnAnyDistance":
             return Trigger.TALENT, "Talent-specific Afterburn definition"
+        case (
+            "Ability__Churnwalker__SpideypersonTalentDash"
+            | "Ability__Skaarf__Talent_FlashFire"
+            | "Ability__Taka__C_TalentB"
+            | "Ability__Taka__C_TalentC"
+        ):
+            return Trigger.TALENT, "Requires the corresponding talent"
+        case "Ability__Alpha__Dash":
+            return Trigger.CONDITIONAL, "Prime Directive connects and Alpha dashes"
+        case "Ability__Alpha__SelfDestruct":
+            return Trigger.AUTOMATIC, "Termination Protocol reaches detonation"
+        case "Ability__Amael__A_Cancel":
+            return Trigger.ACTIVE, "Directional second cast after the initial charge"
+        case "Ability__Leo__C_Cyclone":
+            return Trigger.CONDITIONAL, "Cyclone follow-up during the ultimate"
+        case (
+            "Ability__Vox__DashToLocation"
+            | "Ability__Vox__DashAndFire_Dash"
+            | "Ability__Vox__DashAndFire_AnimateAndFire"
+        ):
+            return Trigger.AUTOMATIC, "Sonic Zoom dash or attack phase"
+        case "Ability__Warhawk__C_Fire":
+            return Trigger.CONDITIONAL, "Release after aiming the ultimate"
         case "Ability__Catherine__B_ReflectDamage":
             return Trigger.AUTOMATIC, "Stormguard reflects incoming damage"
         case (
@@ -125,11 +153,9 @@ class Observations:
                     self.buffs.add(value)
 
 
-def reference_observations(path):
+def vgr_events(path):
     """Follow actor declarations across a single match's ordered VGR chunks."""
     _, chunks = resolve_vgr_files(path)
-    actors = {}
-    result = defaultdict(Observations)
     for chunk in chunks:
         records = read_all_records([chunk])
         if (
@@ -138,6 +164,75 @@ def reference_observations(path):
         ):
             raise ValueError(f"incomplete reference chunk {chunk.name}")
         for _, _, op, body in records:
+            yield op, body
+
+
+SCENE_SETTINGS = 0x046F
+ARAL_SCENE = b"*GameMode_Aral_Casual*"
+PREVIEW_BYTES = 48
+ARAL_FRAME_BYTES = {
+    SCENE_SETTINGS: 72,
+    OP_HERO_SPAWN: 752,
+    OP_PLAY_TGT_ABILITY: 16,
+    OP_PLAY_PT_ABILITY: 24,
+    OP_APPLY_BUFF_COMPACT: 24,
+    OP_APPLY_BUFF_EXTENDED: 40,
+}
+
+
+def aral_events(path):
+    """Read only public gameplay fields in an existing decoded iOS preview."""
+    scene = False
+    seats = set()
+    expected = 0
+    with path.open(encoding="utf-8") as source:
+        next(source, None)  # Skip metadata. Do not load or report it.
+        for line in source:
+            row = json.loads(line)
+            if row["dir"] != "S->C":
+                continue
+            if row["i"] != expected:
+                raise ValueError("missing or reordered ARAL server record")
+            expected += 1
+            op = row["op"]
+            if op not in ARAL_FRAME_BYTES:
+                continue
+            size = ARAL_FRAME_BYTES[op]
+            frame = bytes.fromhex(row["dec"])
+            if (
+                row["sz"] != size
+                or len(frame) != min(size, PREVIEW_BYTES)
+                or int.from_bytes(frame[:2], "big") != op
+            ):
+                raise ValueError(f"invalid ARAL preview for opcode {op:04X}")
+            body = frame[2:]
+            # The scene name and actor declarations are the only two
+            # truncated messages we use. All casts and buffs must be whole.
+            if op == SCENE_SETTINGS:
+                if scene or body != ARAL_SCENE.ljust(PREVIEW_BYTES - 2, b"\0"):
+                    raise ValueError("invalid ARAL scene")
+                scene = True
+                continue
+            if not scene:
+                raise ValueError("ARAL event before scene")
+            if op == OP_HERO_SPAWN:
+                actor = struct.unpack_from(">I", body, 8)[0]
+                if not actor or actor in seats:
+                    raise ValueError("invalid ARAL actor declaration")
+                seats.add(actor)
+            yield op, body
+    if len(seats) != 6:
+        raise ValueError("expected six ARAL hero declarations")
+
+
+def reference_observations(path, aral=()):
+    """Merge observations by template. Actor IDs are private to one match."""
+    result = defaultdict(Observations)
+    matches = [vgr_events(path)] if path is not None else []
+    matches.extend(aral_events(entry) for entry in aral)
+    for records in matches:
+        actors = {}
+        for op, body in records:
             if op == OP_HERO_SPAWN:
                 template, _, actor = struct.unpack_from(">III", body)
                 template &= 0xFFFF
@@ -157,20 +252,25 @@ def reference_observations(path):
                 _, source, _, _, definition = struct.unpack_from(">IIeIH", body)
                 if source in actors:
                     result[actors[source]].buffs.add(definition)
-    if not actors:
-        raise ValueError("reference contains no hero declarations")
+        if not actors:
+            raise ValueError("reference contains no hero declarations")
     return result
 
 
 def compare_reference(playable, by_template, reference):
     rows = []
+    outside = []
     overlap = 0
     total = 0
+    casting_templates = 0
     for template, observed in sorted(reference.items()):
+        if template not in playable:
+            raise ValueError(f"reference hero {template} is missing from the inventory")
         item = playable[template]
         local = by_template[template]
         indices = {s["index"] for s in item["selectors"] if s["kind"] != "Auxiliary"}
         casts = {form for form in observed.forms if form[1] in indices}
+        casting_templates += bool(casts)
         overlap += len(casts & local.forms)
         total += len(casts)
         missing = sorted(casts - local.forms)
@@ -179,11 +279,16 @@ def compare_reference(playable, by_template, reference):
         buffs = ", ".join(map(str, sorted(observed.buffs - local.buffs)))
         name = item["profile"]["hero_id"]
         rows.append(f"| {name} | {forms or '—'} | {gaps or '—'} | {buffs or '—'} |")
+        for kind, index in sorted(observed.forms - casts):
+            present = "yes" if (kind, index) in local.forms else "no"
+            outside.append(f"| {name} | {kind} {index} | {present} |")
     return [
-        "## Reference replay",
+        "## Reference observations",
         "",
         f"{len(rows)} distinct hero templates. The local recording contains {overlap}/{total} "
-        "observed combinations of hero, cast type and ability selector.",
+        "observed combinations of hero, cast type and catalogued ability selector.",
+        f"{casting_templates} templates have a catalogued cast in the reference. "
+        "A declaration alone only identifies the hero.",
         "This comparison does not check timing, frequency, targets or payload equality.",
         "Shared, item and mode buffs can differ between queues. A missing observation alone "
         "does not establish a server defect.",
@@ -192,10 +297,25 @@ def compare_reference(playable, by_template, reference):
         "|---|---|---|---|",
         *rows,
         "",
+        *(
+            [
+                "### Other reference selectors",
+                "",
+                "These include auxiliary actions and indices outside the ability inventory. "
+                "They do not contribute to the skill totals above.",
+                "",
+                "| Hero key | Reference selector | Also seen locally |",
+                "|---|---|---|",
+                *outside,
+                "",
+            ]
+            if outside
+            else []
+        ),
     ]
 
 
-def report(campaign, inventory, reference=None):
+def report(campaign, inventory, reference=None, sources=None):
     playable = {}
     for item in inventory:
         profile = item["profile"]
@@ -320,6 +440,7 @@ def report(campaign, inventory, reference=None):
             "|---|---|---|",
             *details,
             "",
+            *([sources, ""] if sources else []),
             *comparison,
         ]
     )
@@ -335,11 +456,34 @@ def main():
     parser.add_argument(
         "--reference", type=Path, help="VGR chunks from one reference match"
     )
+    parser.add_argument(
+        "--aral",
+        type=Path,
+        nargs="+",
+        help="decoded iOS ARAL JSONL previews, one per match",
+    )
     parser.add_argument("--output", required=True, type=Path, help="new Markdown file")
     args = parser.parse_args()
     campaign, _ = verify(args.root, args.toolchain)
-    reference = reference_observations(args.reference) if args.reference else None
-    text = report(campaign, load(args.inventory), reference)
+    reference = (
+        reference_observations(args.reference, args.aral or ())
+        if args.reference or args.aral
+        else None
+    )
+    sources = []
+    if args.reference:
+        sources.append("one VGR match")
+    if args.aral:
+        suffix = "" if len(args.aral) == 1 else "s"
+        sources.append(f"{len(args.aral)} iOS ARAL preview{suffix}")
+    text = report(
+        campaign,
+        load(args.inventory),
+        reference,
+        f"Reference inputs include {' and '.join(sources)}. Observations are combined by template."
+        if sources
+        else None,
+    )
     with args.output.open("x", encoding="utf-8") as output:
         output.write(text)
 
