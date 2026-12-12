@@ -69,6 +69,17 @@ fn entity_spawn(bytes: &[u8]) -> bool {
                 (0..=2, 1) | (3..=5, 2)
             );
     }
+    if template == EntityTemplate::BlackclawCaptured
+        && spawn.lane_index != EntitySpawnBody::NO_LANE_INDEX
+    {
+        return spawn.skin == EntitySpawnBody::MINION_SKIN
+            && spawn.slot >= 52
+            && spawn.flag117 == 0
+            && spawn.owner_actor().is_none()
+            && spawn.hp > 0.0
+            && spawn.hp <= spawn.max_hp
+            && matches!((spawn.lane_index, spawn.team_index), (1, 1) | (4, 2));
+    }
     spawn.lane_index == EntitySpawnBody::NO_LANE_INDEX
 }
 

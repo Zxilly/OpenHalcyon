@@ -119,9 +119,16 @@ impl ActorSlots {
     ) -> Option<Message> {
         match entity.kind {
             Kind::Minion => {
+                // Captured Blackclaw pushes mid as an unowned minion. Its live
+                // declaration must match the compact snapshot, not HeroSpawn.
+                let captured =
+                    entity.type_id == halcyon_data::EntityTemplate::BlackclawCaptured.as_raw();
                 if let Some(skin) =
                     crate::modes::scene::spawn_common::summon_skin_for_template(entity.type_id)
-                        .or_else(|| entity.owner.map(|_| EntitySpawnBody::MINION_SKIN))
+                        .or_else(|| {
+                            (entity.owner.is_some() || captured)
+                                .then_some(EntitySpawnBody::MINION_SKIN)
+                        })
                 {
                     return crate::modes::scene::spawn_common::dynamic_entity_spawn(
                         slot,

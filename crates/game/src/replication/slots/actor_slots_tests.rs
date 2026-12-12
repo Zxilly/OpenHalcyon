@@ -113,6 +113,45 @@ fn solo_birth_uses_route_defaults_and_rejoin_keeps_slot_with_current_health() {
 }
 
 #[test]
+fn captured_blackclaw_uses_the_same_mid_lane_entity_on_birth_and_rejoin() {
+    use crate::transport::recording::is_recordable_message;
+    use halcyon_data::EntityTemplate;
+
+    let mut world = World::new(7, 10);
+    world.use_solo_mid_lane().unwrap();
+    let mut slots = ActorSlots::from_roster(&world.entities);
+    for _ in 0..19 * halcyon_sim::TICK_HZ {
+        world.step();
+    }
+    for team in [0, 1] {
+        let index = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Minion && e.team == team)
+            .unwrap();
+        world.entities[index].type_id = EntityTemplate::BlackclawCaptured.as_raw();
+        world.entities.set_max_hp(index, 16000.);
+        world.entities.set_hp(index, 16000.);
+        let actor = world.entities.view(index);
+        let birth = slots
+            .declaration_at(&world, actor, &[], None, true)
+            .unwrap();
+        assert!(birth.is(crate::Opcode::EntitySpawn));
+        let mut body = EntitySpawnBody::read_body(&birth.body).unwrap();
+        assert_eq!(body.template, 333);
+        assert_eq!(body.skin, EntitySpawnBody::MINION_SKIN);
+        assert_eq!(body.actor, u32::from(messages::wire_id(actor.id)));
+        assert_eq!((body.lane_index, body.team_index), (1 + 3 * team, team + 1));
+        assert_eq!((body.hp, body.max_hp), (16000., 16000.));
+        assert!(is_recordable_message(birth));
+        let rejoin = slots.declaration(&world, actor, &[], None).unwrap();
+        assert_eq!(body.encode(), rejoin);
+        body.lane_index += 1;
+        assert!(!is_recordable_message(body.encode()));
+    }
+}
+
+#[test]
 fn solo_hero_declarations_keep_identity_separate_from_initial_team_flags() {
     let world = halcyon_sim::World::new(7, 1);
     let mut slots = ActorSlots::from_roster(&world.entities);
