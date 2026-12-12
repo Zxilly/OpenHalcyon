@@ -133,6 +133,7 @@ OP_MOD_BUFF_DURATION = 0x0441
 OP_CANCEL_BUFF = 0x0445
 OP_TIMEOUT_BUFF = 0x0446
 OP_ITEM_ACTIVATED = 0x044C
+OP_SCENE_SETTINGS = 0x046F
 OP_SET_MINIMAP_SPAWN_PHASE = 0x0478
 OP_INIT_COOLDOWN = 0x048A
 
@@ -465,6 +466,73 @@ def tick_start(t: float) -> float:
     return struct.unpack(">f", struct.pack(">f", (tick - 1) / REPLAY_TICK_HZ))[0]
 
 
+# Solo Rise c65272bb contains both base shops and all camp markers. The
+# reference stops before the river shops open. Their skin was checked on
+# Windows 102405 by changing just the template 330 skin at the four-minute mark.
+RISE_SOLO_MODE = b"*GameMode_5v5_SoloBots*"
+RISE_RIVER_OPEN_S = 240
+RISE_BASE_SHOPS = {6530, 6531}
+RISE_RIVER_SHOPS = {6532, 6533}
+RISE_MARKER_SKIN = 0x3DF641A9
+RISE_STATIC_ACTORS = {
+    **{a: (329, 0xB53588B5) for a in RISE_BASE_SHOPS},
+    **{a: (330, 0xC10B41DA) for a in RISE_RIVER_SHOPS},
+    6566: (351, RISE_MARKER_SKIN),
+    6567: (352, RISE_MARKER_SKIN),
+    **{a: (350 if a in {6584, 6585, 6588, 6589} else 349, RISE_MARKER_SKIN)
+       for a in range(6580, 6592)},
+}
+
+
+def rise_scene_check(records, scene_chunks):
+    """Check the actual stream, including moves that never redeclare a reused id."""
+    seen = defaultdict(set)
+    slots = {}
+    errors = 0
+    samples = []
+
+    def reject(chunk, when, actor, reason):
+        nonlocal errors
+        errors += 1
+        if len(samples) < 6:
+            samples.append(f"chunk {chunk} t={when:.3f} actor {actor} {reason}")
+
+    for ci, t, op, body in records:
+        if ci not in scene_chunks:
+            continue
+        if op == OP_ENTITY_SPAWN and len(body) >= 117:
+            tpl, skin, actor = struct.unpack_from(">III", body)
+            slots[ci, body[116]] = actor
+            if actor in RISE_STATIC_ACTORS:
+                seen[ci].add(actor)
+                if (tpl & 0xFFFF, skin) != RISE_STATIC_ACTORS[actor]:
+                    reject(ci, t, actor, f"template {tpl & 0xFFFF} skin {skin:#010x}")
+        elif op == OP_HERO_SPAWN and len(body) >= 746:
+            slots[ci, body[745]] = struct.unpack_from(">I", body, 8)[0]
+        elif op == OP_MOVE_CORR and len(body) >= 12:
+            actor = struct.unpack_from(">I", body)[0]
+            if actor in RISE_STATIC_ACTORS:
+                reject(ci, t, actor, "0x042E")
+        elif op in (OP_MOVE_TO, OP_SRV_MOVE) and len(body) >= 9:
+            actor = slots.get((ci, body[0]))
+            if actor in RISE_STATIC_ACTORS:
+                reject(ci, t, actor, f"{op:#06x} slot {body[0]}")
+
+    # A partial opening may contain settings but no static declarations yet.
+    for ci, actors in seen.items():
+        start = scene_chunks[ci]
+        expected = RISE_BASE_SHOPS
+        if start >= RISE_RIVER_OPEN_S or actors & RISE_RIVER_SHOPS:
+            expected = expected | RISE_RIVER_SHOPS
+        for actor in sorted(expected - actors):
+            reject(ci, start, actor, "missing shop")
+    return {
+        "pass": errors == 0,
+        "value": f"{errors} conflicts in {len(seen)} scenes" + (" — " + ", ".join(samples) if samples else ""),
+        "threshold": "Both shops per active pair, matching templates and skins, no moves for fixed Rise actors",
+    }
+
+
 def verify_replay(target: Path, include_partial: bool = False) -> dict:
     source_kind, files = resolve_vgr_files(target, include_partial=include_partial)
     records = read_all_records(files)
@@ -485,6 +553,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_spawn_count = 0
     hero_spawn_with_items = 0
     chunk_start_t: Dict[int, float] = {}
+    rise_scene_chunks = {}
     max_ci = 0
     p1_stop_ticks: Dict[int, set] = defaultdict(set)
     p1_first_spawn_t: Dict[int, float] = {}
@@ -498,6 +567,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             chunk_start_t[ci] = t
         if ci > max_ci:
             max_ci = ci
+        if op == OP_SCENE_SETTINGS and body[:64].rstrip(b"\0") == RISE_SOLO_MODE:
+            rise_scene_chunks[ci] = t
         if op == OP_HERO_SPAWN and len(body) >= 746:
             hero_spawn_count += 1
             tpl = struct.unpack_from(">I", body, 0)[0] & 0xFFFF
@@ -2587,6 +2658,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         },
     }
 
+    if rise_scene_chunks:
+        checks["rise_scene_actors"] = rise_scene_check(records, rise_scene_chunks)
     overall_pass = all(c["pass"] for c in checks.values())
     passed_count = sum(1 for c in checks.values() if c["pass"])
 

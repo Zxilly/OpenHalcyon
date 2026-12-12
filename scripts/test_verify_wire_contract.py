@@ -54,6 +54,51 @@ def frame(t, op, body):
     return struct.pack(">fIH", t, len(body) + 2, op) + body
 
 
+class RiseActorTests(unittest.TestCase):
+    @staticmethod
+    def spawn(template, skin, actor, slot):
+        body = bytearray(117)
+        struct.pack_into(">III", body, 0, template, skin, actor)
+        body[116] = slot
+        return frame(250.0, 0x03F2, body)
+
+    def scene(self, *, left_skin=0xC10B41DA, right=True, tail=b"", solo=True):
+        mode = b"*GameMode_5v5_SoloBots*" if solo else b"*GameMode_Blitz*"
+        data = (
+            frame(250.0, 0x046F, mode.ljust(69, b"\0"))
+            + frame(250.0, 0x03F3, hero(397, 1506, 1, 17))
+            + self.spawn(329, 0xB53588B5, 6531, 37)
+            + self.spawn(329, 0xB53588B5, 6530, 36)
+            + self.spawn(330, left_skin, 6532, 54)
+            + (self.spawn(330, 0xC10B41DA, 6533, 57) if right else b"")
+            + tail
+        )
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "scene.vgr"
+            path.write_bytes(data)
+            return verify_replay(path)["checks"].get("rise_scene_actors")
+
+    def test_both_keepers_must_be_restored_with_their_own_skin(self):
+        self.assertTrue(self.scene()["pass"])
+        self.assertIn("6532 template 330", self.scene(left_skin=0xB53588B5)["value"])
+        self.assertIn("6533 missing shop", self.scene(right=False)["value"])
+        self.assertIsNone(self.scene(left_skin=0xB53588B5, solo=False))
+
+    def test_detect_id_reuse_and_moves_without_a_second_spawn(self):
+        for packet, reason in (
+            (self.spawn(335, 0xEB39CE55, 6530, 63), "6530 template 335"),
+            (frame(347.05, 0x03F8, struct.pack(">Bff", 57, 75, -5)), "6533 0x03f8"),
+            (
+                frame(306.6, 0x042E, struct.pack(">IffH", 6586, 34.47, 18.42, 0)),
+                "6586 0x042E",
+            ),
+        ):
+            with self.subTest(reason=reason):
+                result = self.scene(tail=packet)
+                self.assertFalse(result["pass"])
+                self.assertIn(reason, result["value"])
+
+
 def checkpoint_metrics(first, second, source="manifest:5v5_bots_solo"):
     with TemporaryDirectory() as temp:
         paths = [Path(temp) / name for name in ("first.vgr", "second.vgr")]
