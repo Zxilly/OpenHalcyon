@@ -1242,6 +1242,8 @@ impl Room<'_> {
                     self.award_xp(seat, 1.75 * unit.xp_bounty, events);
                 }
             }
+        } else if credited_kill && enemy && count > 0 {
+            self.award_hero_kill_xp(src, dead_level, &allies[..count], events);
         } else if count > 0 {
             let shares = if count == 1 {
                 xp
@@ -1268,6 +1270,51 @@ impl Room<'_> {
             }
         }
     }
+
+    fn award_hero_kill_xp(
+        &mut self,
+        killer: u32,
+        victim_level: u8,
+        recipients: &[usize],
+        events: &mut Vec<Event>,
+    ) {
+        // Solo c65272bb and three ARAL matches: 6 XP at level one, +1.2 per
+        // victim level. Keep the shared pool wide until the first award.
+        let base = 1.2_f32.mul_add(f32::from(victim_level.saturating_sub(1)), 6.);
+        let pool = if recipients.len() == 1 {
+            f64::from(base)
+        } else {
+            f64::from(base) * f64::from(1.2_f32) / recipients.len() as f64
+        };
+        let aral = matches!(self.state.layout, Layout::Aral { .. });
+        let factor = |level: u8| {
+            // ARAL is the only sample with unequal levels. Limit the
+            // adjustment to the observed range and keep both extremes positive.
+            let gap = (i16::from(victim_level) - i16::from(level)).clamp(-2, 2);
+            1.0 + f64::from(0.45_f32 * f32::from(gap))
+        };
+        let mut shared = pool as f32;
+        if let Some(&j) = recipients.iter().find(|&&j| self.entities[j].id == killer) {
+            let amount = if aral {
+                (pool * factor(self.entities.level(j))) as f32
+            } else {
+                shared
+            };
+            self.award_xp(j, amount, events);
+        }
+        // The killer's multiplier is independent. ARAL pays the remaining
+        // seats in descending order, carrying the first helper's adjusted
+        // share into the next (e.g. 40f4fdf5, 40f4fdf6, 41319e85).
+        for &j in recipients.iter().rev() {
+            if self.entities[j].id == killer {
+                continue;
+            }
+            if aral {
+                shared = (f64::from(shared) * factor(self.entities.level(j))) as f32;
+            }
+            self.award_xp(j, shared, events);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1281,6 +1328,81 @@ mod tests {
     use crate::World;
     use crate::ecs::world::base;
     use halcyon_data::GameData;
+
+    fn kill_xp(events: &[Event]) -> Vec<(u32, u32)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Progression(ProgressionEvent::XpGain {
+                    id,
+                    amount,
+                    reward: crate::RewardSource::Bounty,
+                }) => Some((*id, amount.to_bits())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn aral_hero_kill_xp_matches_recorded_recipient_order_and_float_words() {
+        // 041D/8 words from the three ARAL previews. Reassign the killers
+        // to seat 3 to test that they precede the higher-numbered helpers.
+        for (victim, levels, words) in [
+            (4, [4, 0, 0], [0x4119999a, 0, 0]),
+            (4, [4, 4, 4], [0x4075c291; 3]),
+            (4, [5, 5, 5], [0x40072b03, 0x40072b03, 0x3f94af50]),
+            (7, [6, 6, 6], [0x40f4fdf5, 0x40f4fdf6, 0x41319e85]),
+            (8, [9, 7, 8], [0x404ac084, 0x4105a1cb, 0x4105a1cb]),
+            (8, [10, 10, 10], [0x3f1374bf, 0x3f1374bf, 0x3d6bee02]),
+            (10, [9, 8, 0], [0x4169db24, 0x4199374d, 0]),
+            (12, [11, 11, 11], [0x41322d0f, 0x41322d0f, 0x41812d78]),
+        ] {
+            let mut world = World::new(15, 6);
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 0, 1, 0, 1, 1]).unwrap();
+            world.use_aral_lane().unwrap();
+            world.entities.set_position(0, Position::default());
+            world.entities.set_level(0, victim);
+            let mut expected = Vec::new();
+            for ((id, level), word) in [3u32, 6, 5].into_iter().zip(levels).zip(words) {
+                let index = world.index(id).unwrap();
+                if level > 0 {
+                    world.entities.set_level(index, level);
+                    world.entities.set_position(index, Position::default());
+                    expected.push((id, word));
+                } else {
+                    world
+                        .entities
+                        .set_position(index, Position { x: 40., y: 0. });
+                }
+            }
+            let mut events = Vec::new();
+            world.hurt(3, 1, 0, 100_000., DamageSchool::True, &mut events);
+            assert_eq!(kill_xp(&events), expected, "victim level {victim}");
+        }
+    }
+
+    #[test]
+    fn solo_hero_kill_xp_uses_victim_level_only_on_rise() {
+        for (rise, level, expected) in [
+            (true, 1, 0x40c00000),
+            (true, 2, 0x40e66666),
+            (false, 1, 90_f32.to_bits()),
+        ] {
+            let mut world = World::new(11, 10);
+            world.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+            if rise {
+                world.use_sovereigns_rise_5v5(None).unwrap();
+            } else {
+                world.use_solo_mid_lane().unwrap();
+            }
+            world.entities.set_level(0, level);
+            world.entities.set_level(5, level);
+            let mut events = Vec::new();
+            world.hurt(6, 1, 0, 100_000., DamageSchool::True, &mut events);
+            assert_eq!(kill_xp(&events), [(6, expected)]);
+        }
+    }
 
     #[test]
     fn rise_ambient_gold_carries_half_coins_and_keeps_the_first_stack_instance() {
