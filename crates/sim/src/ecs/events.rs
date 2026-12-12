@@ -189,6 +189,8 @@ pub enum SimBuffKind {
     WarTreadsSpeed,
     AlphaCoreOverloadCost,
     TonyPerkBarrierControl,
+    CrystalTreantOrb,
+    WeaponTreantOrb,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

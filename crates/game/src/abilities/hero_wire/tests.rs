@@ -19,6 +19,26 @@ use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
 #[test]
+fn rise_crystal_orb_matches_killing_hero_and_native_duration() {
+    // c65272bb, 81.138 s. Killing actor 1517 receives its own buff.
+    let def = sim_buff_to_wire(SimBuffKind::CrystalTreantOrb).unwrap();
+    let message = packets::apply_buff(1517, 1517, 12193, def, 90.).unwrap();
+    assert!(message.is(Opcode::ApplyBuffCompact));
+    assert_eq!(
+        &message.body[..],
+        &[
+            0, 0, 5, 0xed, 0, 0, 5, 0xed, 0x55, 0xa0, 0, 0, 0x2f, 0xa1, 4, 0x2a
+        ]
+    );
+    assert_eq!(
+        sim_buff_to_wire(SimBuffKind::WeaponTreantOrb)
+            .unwrap()
+            .as_raw(),
+        1069
+    );
+}
+
+#[test]
 fn boot_sprints_have_distinct_native_definitions() {
     for (kind, definition) in [
         (SimBuffKind::SprintBootsSprint, 278),

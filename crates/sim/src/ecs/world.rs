@@ -1268,6 +1268,16 @@ impl Room<'_> {
             spawn_recharge_rem,
             1,
         );
+        if e.kind == Kind::Hero
+            && let Some(buffs) = self.hero_buffs_5v5(actor_id)
+        {
+            for (kind, until) in [
+                (SimBuffKind::CrystalTreantOrb, buffs.crystal_treant_until),
+                (SimBuffKind::WeaponTreantOrb, buffs.weapon_treant_until),
+            ] {
+                push_timed(&mut out, kind, actor_id, until.saturating_sub(tick), 1);
+            }
+        }
         let travel_stacks = self.blitz_travel_stacks(actor_id);
         if travel_stacks > 0 {
             out.push(ActiveSimBuff {

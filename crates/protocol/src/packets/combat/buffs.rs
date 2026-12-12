@@ -376,6 +376,8 @@ pub enum BuffDefinition {
     YlvaTrap = 1051,
     YlvaTrapArming = 1052,
     YlvaTrapArmed = 1053,
+    JungleCrystalOrb5v5 = 1066,
+    JungleWeaponOrb5v5 = 1069,
     KineticChargedPlasma = 1073,
     // Anka (*KindredBuffs* 1094..=1101)
     AnkaPerkReady = 1094,
@@ -820,6 +822,8 @@ impl BuffDefinition {
             1051 => Self::YlvaTrap,
             1052 => Self::YlvaTrapArming,
             1053 => Self::YlvaTrapArmed,
+            1066 => Self::JungleCrystalOrb5v5,
+            1069 => Self::JungleWeaponOrb5v5,
             1073 => Self::KineticChargedPlasma,
             1094 => Self::AnkaPerkReady,
             1096 => Self::AnkaADaggerMark,

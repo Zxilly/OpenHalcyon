@@ -61,7 +61,10 @@ pub const HOMEGUARD_MATCH_START_TICKS: u64 = 20 * TICK_HZ;
 /// River shop activation time (`4:00`).
 pub const RIVER_SHOP_SPAWN_TICK: u64 = 240 * TICK_HZ;
 
-const TREANT_BUFF_DURATION_TICKS: u64 = 70 * TICK_HZ;
+// Solo c65272bb: both Crystal Treant kills grant 0x55a0 (90 s).
+// The recording contains no Weapon Treant kill. Keep its own simulation timer.
+const CRYSTAL_TREANT_DURATION_TICKS: u64 = 90 * TICK_HZ;
+const WEAPON_TREANT_DURATION_TICKS: u64 = 70 * TICK_HZ;
 const WEAPON_TREANT_SLOW_TICKS: u64 = 2 * TICK_HZ;
 const WEAPON_TREANT_SLOW_FACTOR: f32 = 0.80;
 const WEAPON_TREANT_AMP: f32 = 0.15;
@@ -841,10 +844,14 @@ impl Room<'_> {
         None
     }
 
-    pub fn hero_5v5_status(&self, id: u32) -> Option<Hero5v5Status> {
+    pub(crate) fn hero_buffs_5v5(&self, id: u32) -> Option<&HeroBuffs5v5> {
         let map = self.map_5v5.as_ref()?;
         let idx = usize::try_from(id.checked_sub(1)?).ok()?;
-        let buffs = map.heroes.get(idx)?;
+        map.heroes.get(idx)
+    }
+
+    pub fn hero_5v5_status(&self, id: u32) -> Option<Hero5v5Status> {
+        let buffs = self.hero_buffs_5v5(id)?;
         let (e_idx, entity) = self.entities.iter().enumerate().find(|(_, e)| e.id == id)?;
         let pos = self.entities.position(e_idx);
         Some(Hero5v5Status {
@@ -1526,7 +1533,7 @@ impl Room<'_> {
             {
                 match EntityTemplate::from_raw(dead_type_id) {
                     Some(EntityTemplate::WeaponTreant) => {
-                        map.heroes[seat].weapon_treant_until = tick + TREANT_BUFF_DURATION_TICKS;
+                        map.heroes[seat].weapon_treant_until = tick + WEAPON_TREANT_DURATION_TICKS;
                         events.push(
                             ObjectiveEvent::CampBuffApplied {
                                 actor: killer_id,
@@ -1537,7 +1544,8 @@ impl Room<'_> {
                         );
                     }
                     Some(EntityTemplate::CrystalTreant) => {
-                        map.heroes[seat].crystal_treant_until = tick + TREANT_BUFF_DURATION_TICKS;
+                        map.heroes[seat].crystal_treant_until =
+                            tick + CRYSTAL_TREANT_DURATION_TICKS;
                         events.push(
                             ObjectiveEvent::CampBuffApplied {
                                 actor: killer_id,
@@ -3089,6 +3097,14 @@ mod tests {
         }
         let st = world.hero_5v5_status(1).unwrap();
         assert!(st.weapon_treant_active);
+        assert!(
+            world
+                .active_actor_buffs(1)
+                .iter()
+                .any(|b| b.kind == crate::SimBuffKind::WeaponTreantOrb
+                    && b.source == 1
+                    && b.target == 1)
+        );
         world.entities.set_position(5, Position { x: 0.0, y: 0.0 });
         world.entities.set_position(0, Position { x: -1.5, y: 0.0 });
         world.entities[0].stats.weapon = 100.;
@@ -3113,9 +3129,30 @@ mod tests {
         let cp_pos = world.entities.position(cpi);
         world.entities.set_position(0, cp_pos);
         world.command(1, Command::Attack(cp)).unwrap();
+        let mut grants = Vec::new();
         for _ in 0..35 {
-            world.step();
+            for event in world.step() {
+                if let Event::Combat(CombatEvent::BuffApplied { buff }) = event
+                    && buff.kind == crate::SimBuffKind::CrystalTreantOrb
+                {
+                    grants.push((world.tick, buff));
+                }
+            }
         }
+        let [(granted_at, orb)] = grants.as_slice() else {
+            panic!("expected a single crystal orb")
+        };
+        assert_eq!((orb.target, orb.source, orb.remaining_seconds), (1, 1, 90.));
+        let snapshot = world
+            .active_actor_buffs(1)
+            .into_iter()
+            .find(|b| b.kind == orb.kind)
+            .unwrap();
+        assert_eq!(snapshot.instance, orb.instance);
+        assert_eq!(
+            snapshot.remaining_seconds,
+            (granted_at + 90 * TICK_HZ - world.tick) as f32 / TICK_HZ as f32
+        );
         assert!(world.hero_5v5_status(1).unwrap().crystal_treant_active);
         let e_before = world.entities.energy(0);
         for _ in 0..20 {
