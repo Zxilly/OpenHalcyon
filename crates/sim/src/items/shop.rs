@@ -1470,6 +1470,32 @@ impl Room<'_> {
         {
             goals.copy_within(0..3, 1);
             goals[0] = Stormcrown;
+        } else if actor.type_id == EntityTemplate::Varya.as_raw()
+            && self.is_5v5_enabled()
+            && !self.is_5v5_jungler(i)
+            && self.has_rise_side_lanes()
+            && [
+                SprintBoots,
+                HalcyonChargers,
+                SwiftShooter,
+                BlazingSalvo,
+                AlternatingCurrent,
+            ]
+            .iter()
+            .all(|&item| self.shop.offers_item(item, true))
+            && (actor
+                .inventory
+                .iter()
+                .filter(|item| item.kind == CrystalBit)
+                .count()
+                == 2
+                || actor.inventory.iter().any(|item| {
+                    matches!(item.kind, SwiftShooter | BlazingSalvo | AlternatingCurrent)
+                }))
+        {
+            // Varya's chain attacks use attack speed. Allocate the flexible
+            // damage slot to a recipe that consumes the opening Salvo.
+            goals[3] = AlternatingCurrent;
         }
         goals
     }
@@ -1487,6 +1513,31 @@ impl Room<'_> {
                 .flatten();
         }
         let goals = self.bot_build_goals(i);
+        // Solo Rise c65272bb, slot 18: two Crystal Bits, then 477 and 460
+        // on returning to base, followed by the 460 -> 463 upgrade.
+        if goals[3] == AlternatingCurrent
+            && actor
+                .inventory
+                .iter()
+                .filter(|item| item.kind == CrystalBit)
+                .count()
+                == 2
+            && actor
+                .inventory
+                .iter()
+                .all(|item| matches!(item.kind, CrystalBit | SprintBoots | SwiftShooter))
+            && let Some(next) = [SprintBoots, SwiftShooter, BlazingSalvo]
+                .into_iter()
+                .find(|&item| !actor.has_item(item))
+        {
+            return self.shop.affordable_build_part(
+                next,
+                &actor.inventory,
+                &mut Vec::new(),
+                gold,
+                solo,
+            );
+        }
         if self.is_5v5_enabled()
             && goals[0] == FountainOfRenewal
             && actor.inventory.len() < 2
@@ -2155,6 +2206,87 @@ mod tests {
         assert_eq!(world.virtual_player_progression(3).0, Some(SprintBoots));
         world.configure_aram_mid_only(2000, 3).unwrap();
         assert!(!world.is_5v5_jungler(1));
+    }
+
+    #[test]
+    fn rise_lane_varya_buys_boots_then_upgrades_attack_speed_and_finishes_six_items() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(17, 10, data).unwrap();
+        let store = halcyon_data::items::StoreSettings::Five;
+        world.use_catalog_store(store);
+        world.use_item_store(data.store_for_settings(store.key()).unwrap());
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.select_hero(0, "Varya", data).unwrap();
+        world.set_5v5_jungle_assignment(0, false);
+        world.entities[0].bot = true;
+        for _ in 0..2 {
+            assert_eq!(world.bot_shop_purchase(0), Some(CrystalBit));
+            world.purchase(1, CrystalBit).unwrap();
+        }
+        world.entities.set_gold(0, 299);
+        assert_eq!(world.bot_shop_purchase(0), None);
+        world.entities.set_gold(0, 1000);
+        assert_eq!(world.bot_shop_purchase(0), Some(SprintBoots));
+        let boots = world.purchase(1, SprintBoots).unwrap();
+        assert_eq!(boots.paid, 300);
+        assert!(world.active_actor_buffs(1).iter().any(|buff| {
+            buff.kind == crate::SimBuffKind::SprintBootsEquipped
+                && (buff.target, buff.source, buff.remaining_seconds) == (1, 1, -1.)
+        }));
+        assert_eq!(world.bot_shop_purchase(0), Some(SwiftShooter));
+        let shooter = world.purchase(1, SwiftShooter).unwrap();
+        assert_eq!(shooter.paid, 300);
+        assert_eq!(world.bot_shop_purchase(0), Some(BlazingSalvo));
+        let salvo = world.purchase(1, BlazingSalvo).unwrap();
+        assert_eq!(salvo.paid, 400);
+        assert_eq!(salvo.consumed, [shooter.granted]);
+        assert_eq!(world.entities.gold(0), 0);
+
+        let goals = world.bot_build_goals(0);
+        assert!(goals.contains(&AlternatingCurrent));
+        world.entities.set_gold(0, 50_000);
+        for goal in goals {
+            assert_eq!(world.bot_shop_purchase(0), Some(goal));
+            let paid = world.purchase(1, goal).unwrap();
+            if goal == HalcyonChargers {
+                assert!(paid.consumed.contains(&boots.granted));
+            }
+            if goal == AlternatingCurrent {
+                assert!(paid.consumed.contains(&salvo.granted));
+            }
+        }
+        assert_eq!(world.entities[0].inventory.len(), 6);
+        assert!(goals.iter().all(|&item| world.entities[0].has_item(item)));
+        assert!(
+            !world
+                .active_actor_buffs(1)
+                .iter()
+                .any(|buff| { buff.kind == crate::SimBuffKind::SprintBootsEquipped })
+        );
+    }
+
+    #[test]
+    fn rise_lane_varya_build_does_not_override_jungle_aram_or_other_crystal_carries() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(17, 10, data).unwrap();
+        let store = halcyon_data::items::StoreSettings::Five;
+        world.use_catalog_store(store);
+        world.use_item_store(data.store_for_settings(store.key()).unwrap());
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        for (seat, name) in ["Varya", "Celeste"].into_iter().enumerate() {
+            world.select_hero(seat, name, data).unwrap();
+            world.set_5v5_jungle_assignment(seat, false);
+            for _ in 0..2 {
+                world.purchase(seat as u32 + 1, CrystalBit).unwrap();
+            }
+            world.entities.set_gold(seat, 5000);
+        }
+        assert_eq!(world.bot_shop_purchase(0), Some(SprintBoots));
+        assert_eq!(world.bot_shop_purchase(1), Some(Shatterglass));
+        world.set_5v5_jungle_assignment(0, true);
+        assert_eq!(world.bot_shop_purchase(0), Some(Stormcrown));
+        world.configure_aram_mid_only(5000, 3).unwrap();
+        assert_eq!(world.bot_shop_purchase(0), Some(Shatterglass));
     }
 
     #[test]

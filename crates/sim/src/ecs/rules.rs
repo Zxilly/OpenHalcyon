@@ -292,11 +292,7 @@ impl Room<'_> {
         if slot >= 5 {
             return;
         }
-        let aram_mid_only = !self
-            .entities
-            .iter()
-            .enumerate()
-            .any(|(idx, e)| e.kind == Kind::Tower && self.entities.position(idx).y.abs() > 6.0);
+        let aram_mid_only = !self.has_rise_side_lanes();
         for team in 0..2 {
             let enemy_team = 1 - team;
             let all_enemy_armories_down = self.living_armories(enemy_team) == 0;
@@ -942,6 +938,16 @@ impl Room<'_> {
         Ok(())
     }
 
+    fn is_rise_side_tower(&self, index: usize) -> bool {
+        const MID_LANE_HALF_WIDTH: f32 = 6.;
+        self.entities[index].kind == Kind::Tower
+            && self.entities.position(index).y.abs() > MID_LANE_HALF_WIDTH
+    }
+
+    pub(crate) fn has_rise_side_lanes(&self) -> bool {
+        (0..self.entities.len()).any(|i| self.is_rise_side_tower(i))
+    }
+
     /// Configure an already-initialized Sovereign's Rise 5v5 room for mid-only ARAM rules.
     pub fn configure_aram_mid_only(
         &mut self,
@@ -955,7 +961,7 @@ impl Room<'_> {
             .entities
             .iter()
             .enumerate()
-            .filter(|(idx, e)| e.kind == Kind::Tower && self.entities.position(*idx).y.abs() > 6.0)
+            .filter(|(idx, _)| self.is_rise_side_tower(*idx))
             .map(|(_, e)| e.id)
             .collect();
         self.entities.retain(|e| !remove_ids.contains(&e.id));
