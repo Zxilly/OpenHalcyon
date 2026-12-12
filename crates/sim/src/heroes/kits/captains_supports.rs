@@ -1628,35 +1628,6 @@ pub(super) static LORELAI: HeroKitSpec = HeroKitSpec::new(
 pub(crate) const LYRA_SIGIL_ZONE: u8 = 31;
 pub(crate) const LYRA_BULWARK_ZONE: u8 = 32;
 
-fn lyra_perk_attack(
-    ctx: &mut HeroKitContext<'_, '_>,
-    target_idx: usize,
-    _base_damage: f32,
-    _was_crit: bool,
-) -> (f32, DamageSchool) {
-    let inputs = ctx.eval_inputs();
-    let cp = inputs.cp;
-    let lvl = f32::from(ctx.room.entities.level(ctx.caster));
-    let twin = ctx.talent_special() == TalentSpecial::LyraTwinMissilesNoSlow;
-    let heavy = {
-        let st = ctx.kit_or_insert();
-        st.counters[0] = (st.counters[0] + 1) % 2;
-        st.counters[0] == 0
-    };
-    let mut bonus = if heavy {
-        22.0 + lvl * 5.0 + cp * 0.55
-    } else {
-        12.0 + lvl * 3.0 + cp * 0.3
-    };
-    if twin {
-        let mod_v = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.65);
-        bonus = (bonus + inputs.wp * 0.35) * (1.0 + mod_v);
-    } else if heavy {
-        ctx.apply_slow(target_idx, 0.3, 1.2);
-    }
-    (bonus, DamageSchool::Crystal)
-}
-
 fn lyra_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -1883,7 +1854,7 @@ static LYRA_VARIANTS: &[AbilityVariantSpec] = &[variant(
 
 pub(super) static LYRA: HeroKitSpec = HeroKitSpec::new(
     T::Lyra,
-    HeroicPerkSpec::new("Perk__Lyra").on_attack(lyra_perk_attack),
+    HeroicPerkSpec::new("Perk__Lyra").crystal_aa(),
     slot(T::Lyra, S::A, CastTargeting::GroundPoint)
         .with_startup(ValueSpec::var("Startup", [0.2; 5]))
         .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]))

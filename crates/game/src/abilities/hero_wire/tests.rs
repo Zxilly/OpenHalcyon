@@ -5239,6 +5239,7 @@ mod dash_recasts;
 mod idris_attacks;
 mod idris_lockout;
 mod leo;
+mod lyra;
 mod shin_recasts;
 mod ylva_attacks;
 

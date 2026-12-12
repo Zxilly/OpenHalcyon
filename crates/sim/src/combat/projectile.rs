@@ -67,7 +67,11 @@ impl Room<'_> {
     pub fn finish_projectiles(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
         while let Some(effect) = self.entities.remove_spell::<super::SpellEffect>(|e| {
-            e.projectile.is_some() || matches!(e.area, super::Area::HeroWindup { .. })
+            e.projectile.is_some()
+                || matches!(
+                    e.area,
+                    super::Area::HeroWindup { .. } | super::Area::LyraWindup(_)
+                )
         }) {
             if let Some(shot) = effect.projectile {
                 let position = match shot.flight {

@@ -3,6 +3,7 @@
 //! Windups and skill effects remain independently modeled.
 
 use crate::{CombatEvent, HeroAbilityEvent};
+mod lyra;
 pub(crate) mod native_combat;
 pub(crate) mod native_learn;
 pub(crate) mod persistent_spells;
@@ -547,6 +548,7 @@ impl AbilityBook {
         match EntityTemplate::from_raw(type_id) {
             Some(EntityTemplate::Celeste) => Some(attacks.celeste),
             Some(EntityTemplate::Ishtar) => Some(attacks.ishtar),
+            Some(EntityTemplate::Lyra) => Some(lyra::LIGHT),
             Some(EntityTemplate::Karas) => Some(LevelScaledDamage {
                 crystal_ratio: self.karas_basic_crystal_ratio,
                 ..attacks.karas
@@ -2115,6 +2117,8 @@ enum HeroWindup {
 enum Area {
     Kick(crate::heroes::native::amael::Flight),
     BasicTarget(u32, DamageSchool),
+    LyraWindup(lyra::Windup),
+    LyraImpact(u32, lyra::Missile),
     ItemTarget(u32, DamageSchool),
     Target(u32, DamageSchool),
     NpcWindup {
@@ -2805,7 +2809,13 @@ impl Room<'_> {
 
 impl SpellEffect {
     fn cancel_windup(self, events: &mut Vec<Event>) {
-        if let Area::HeroWindup { id, target, .. } = self.area {
+        if let Area::HeroWindup { id, target, .. }
+        | Area::LyraWindup(lyra::Windup {
+            light: Some(id),
+            target,
+            ..
+        }) = self.area
+        {
             events.push(
                 CombatEvent::ProjectileEnded {
                     projectile: id,
@@ -2819,10 +2829,51 @@ impl SpellEffect {
         }
     }
 
+    fn basic_windup_interrupted(
+        self,
+        world: &Room<'_>,
+        target: u32,
+        require_attack_order: bool,
+    ) -> bool {
+        match (world.index(self.src), world.index(target)) {
+            (Some(source), Some(victim)) => {
+                let tick = world.state.tick;
+                let status = world.entities.status(source);
+                let kit_cc = world.entities.hero_kit(source).is_some_and(|k| {
+                    // Taunt forces Attack(taunter). Cancel the old victim's
+                    // swing once, then let that forced order land.
+                    tick < k.fear_until
+                        || tick < k.sleep_until
+                        || (tick < k.taunt_until && k.taunt_target != target)
+                });
+                let recalling = self
+                    .src
+                    .checked_sub(1)
+                    .and_then(|s| usize::try_from(s).ok())
+                    .and_then(|s| world.state.recall_states.get(s))
+                    .is_some_and(Option::is_some);
+                world.entities.hp(source) <= 0.
+                    || world.entities.hp(victim) <= 0.
+                    || world.is_untargetable(victim)
+                    || world.entities.is_rebooting(source)
+                    || status.stun_until > tick
+                    || kit_cc
+                    || world.entities.cast(source).is_some()
+                    || recalling
+                    || (require_attack_order
+                        && world.entities.order(source) != crate::Command::Attack(target))
+            }
+            _ => true,
+        }
+    }
+
     fn resolve_effect(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
         if world.winner.is_some() {
             self.cancel_windup(events);
             return false;
+        }
+        if let Area::LyraWindup(windup) = self.area {
+            return self.advance_lyra(windup, world, events);
         }
         if let Area::MeleeSwing {
             target,
@@ -2833,37 +2884,7 @@ impl SpellEffect {
             require_attack_order,
         } = self.area
         {
-            let interrupted = match (world.index(self.src), world.index(target)) {
-                (Some(source), Some(victim)) => {
-                    let tick = world.state.tick;
-                    let status = world.entities.status(source);
-                    let kit_cc = world.entities.hero_kit(source).is_some_and(|k| {
-                        // Taunt forces Attack(taunter). Cancel the old victim's
-                        // swing once, then let that forced order land.
-                        tick < k.fear_until
-                            || tick < k.sleep_until
-                            || (tick < k.taunt_until && k.taunt_target != target)
-                    });
-                    let recalling = self
-                        .src
-                        .checked_sub(1)
-                        .and_then(|s| usize::try_from(s).ok())
-                        .and_then(|s| world.state.recall_states.get(s))
-                        .is_some_and(Option::is_some);
-                    world.entities.hp(source) <= 0.
-                        || world.entities.hp(victim) <= 0.
-                        || world.is_untargetable(victim)
-                        || world.entities.is_rebooting(source)
-                        || status.stun_until > tick
-                        || kit_cc
-                        || world.entities.cast(source).is_some()
-                        || recalling
-                        || (require_attack_order
-                            && world.entities.order(source) != crate::Command::Attack(target))
-                }
-                _ => true,
-            };
-            if interrupted {
+            if self.basic_windup_interrupted(world, target, require_attack_order) {
                 events.push(
                     CombatEvent::AttackSwingCancelled {
                         source: self.src,
@@ -3178,7 +3199,12 @@ impl SpellEffect {
             self.projectile = Some(shot);
             return true;
         }
-        if let Area::BasicTarget(id, school) = self.area {
+        let basic_target = match self.area {
+            Area::BasicTarget(id, school) => Some((id, school)),
+            Area::LyraImpact(id, _) => Some((id, DamageSchool::Crystal)),
+            _ => None,
+        };
+        if let Some((id, school)) = basic_target {
             if let Some(i) = world.index(id) {
                 let live_on_arrival = world.entities.hp(i) > 0.0;
                 world.basic_hit_with_critical(
@@ -3197,6 +3223,11 @@ impl SpellEffect {
                 }
                 self.finish_baron_rocket(world, i, live_on_arrival, events);
                 self.finish_basic_kit_hit(world, i, live_on_arrival, events);
+                if let Area::LyraImpact(_, missile) = self.area
+                    && world.entities.hp(i) > 0.
+                {
+                    self.finish_lyra(world, i, missile, events);
+                }
             }
             return false;
         }
@@ -3272,6 +3303,8 @@ impl SpellEffect {
                 Area::Line(a, b, r) => line_distance(e_pos, a, b) <= r,
                 Area::Kick(_)
                 | Area::BasicTarget(..)
+                | Area::LyraWindup(_)
+                | Area::LyraImpact(..)
                 | Area::ItemTarget(..)
                 | Area::Target(..)
                 | Area::AchillesImpact { .. }

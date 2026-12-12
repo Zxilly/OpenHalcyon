@@ -258,7 +258,8 @@ pub enum BuffDefinition {
     RebootCooldown = 684,
     AlphaSelfDestruct = 686,
     AlphaSelfDestructSelfSpeedBoost = 687,
-    // Lyra (*KindredBuffs* 706..=715)
+    // Lyra (*KindredBuffs* 701..=715)
+    LyraHeavyAttackSlow = 701,
     LyraPortalSpeedBoost = 706,
     /// Child-entity-only sigil controller (`Buff_Lyra_SpiritFlame`); dereferences `target->owner`
     /// unconditionally (`libGameKindred.so` `0xd30668`), so never apply to hero actors.
@@ -738,6 +739,7 @@ impl BuffDefinition {
             684 => Self::RebootCooldown,
             686 => Self::AlphaSelfDestruct,
             687 => Self::AlphaSelfDestructSelfSpeedBoost,
+            701 => Self::LyraHeavyAttackSlow,
             706 => Self::LyraPortalSpeedBoost,
             712 => Self::LyraSpiritFlame,
             713 => Self::LyraSpiritFlameSpeedBoost,
@@ -1659,6 +1661,7 @@ mod tests {
             (BuffDefinition::KestrelTrapPerkArming, 671),
             (BuffDefinition::KestrelStealth, 676),
             (BuffDefinition::LyraSpiritFlameHeal, 715),
+            (BuffDefinition::LyraHeavyAttackSlow, 701),
             (BuffDefinition::LanceEmpoweredAutoattackAvailable, 739),
             (BuffDefinition::LanceGuard, 741),
             (BuffDefinition::LanceImmobilize, 748),

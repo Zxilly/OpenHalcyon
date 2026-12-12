@@ -22,6 +22,7 @@ const MINION_PROFILE: u32 = 6_148_364;
 const DRAGON_MOUTH_PROFILE: u32 = 0x4620_047c;
 
 pub(crate) struct Shot {
+    lyra_heavy: Option<halcyon_sim::LyraHeavyRelease>,
     perk_timer: Option<BuffPrefix>,
     unlearned_jump_jets: bool,
     committed_lane: bool,
@@ -147,6 +148,7 @@ impl Shot {
         let (_, a) = entity_by_id(world, source)?;
         if let Some(scalar) = committed_lane_weapon {
             return Some(Self {
+                lyra_heavy: None,
                 perk_timer: None,
                 unlearned_jump_jets: false,
                 committed_lane: true,
@@ -183,6 +185,7 @@ impl Shot {
             }
         }
         Some(Self {
+            lyra_heavy: None,
             perk_timer: None,
             unlearned_jump_jets: false,
             committed_lane: false,
@@ -203,6 +206,7 @@ impl Shot {
         frame_events: &[Event],
         next_wire_id: &mut u32,
     ) -> Option<Self> {
+        let mut lyra_heavy = None;
         let (source, target, deferred_charge, projectile) = match *event {
             Event::Combat(CombatEvent::Attack {
                 source,
@@ -216,6 +220,15 @@ impl Shot {
                 projectile,
                 ..
             }) => (source, target, Some(charged), projectile),
+            Event::Combat(CombatEvent::LyraProjectile {
+                source,
+                target,
+                projectile,
+                heavy,
+            }) => {
+                lyra_heavy = heavy;
+                (source, target, Some(false), Some(projectile))
+            }
             Event::Combat(
                 CombatEvent::BaronProjectile {
                     source,
@@ -252,13 +265,16 @@ impl Shot {
         }
         if deferred_charge.is_none()
             && (template == EntityTemplate::Gwen && world.uses_deferred_gwen_projectile()
+                || template == EntityTemplate::Lyra
                 || template == EntityTemplate::Baron && world.uses_baron_rocket_impact()
                 || matches!(template, EntityTemplate::Ringo | EntityTemplate::Kestrel)
                     && world.uses_standard_blitz_basic_attack_phases())
         {
             return None;
         }
-        let proj = if template == EntityTemplate::Idris {
+        let proj = if template == EntityTemplate::Lyra && lyra_heavy.is_some() {
+            halcyon_data::LYRA_HEAVY_PROJECTILE
+        } else if template == EntityTemplate::Idris {
             // Crystal Path also allows melee swings. Only authoritative
             // ranged attacks launch a chakram (ARAL 01, selectors 10..=12).
             projectile?;
@@ -285,6 +301,7 @@ impl Shot {
             *next_wire_id + 1
         };
         Some(Self {
+            lyra_heavy,
             perk_timer: None,
             unlearned_jump_jets: template == EntityTemplate::Baron
                 && world.is_5v5_enabled()
@@ -325,7 +342,37 @@ impl Shot {
     ) -> bool {
         let shot = self.project(view, visible);
         let fired = shot.is_some();
+        // All 72 releases in ff8a37e1 put the actual energy debit immediately
+        // before tracked fire and the attack reset immediately after it.
+        if let Some(heavy) = self.lyra_heavy
+            && fired
+            && heavy.energy_spent > 0.
+        {
+            out.push(
+                halcyon_protocol::ResourceChange {
+                    actor: u32::from(super::wire_id(self.source)),
+                    value: -heavy.energy_spent,
+                    index: halcyon_protocol::ActorResource::Energy.raw(),
+                    set_mode: 0,
+                    flags: [1, 0],
+                }
+                .message(),
+            );
+        }
         out.extend(shot);
+        if let Some(heavy) = self.lyra_heavy
+            && fired
+        {
+            out.push(
+                halcyon_protocol::ModifyCooldownBody::from_mode(
+                    u32::from(super::wire_id(self.source)),
+                    crate::abilities::cooldowns::SHARED_ATTACK_KEY,
+                    heavy.cooldown_seconds,
+                    halcyon_protocol::CooldownMode::Set,
+                )
+                .encode_padded(),
+            );
+        }
         // c65272bb: 21 attack starts, but only the 20 visible rocket
         // launches carry the adjustment. Jump Jets was unlearned throughout.
         if fired && self.unlearned_jump_jets {
@@ -1172,6 +1219,7 @@ mod tests {
             let got = profile(&neutral, target).expect("ranged neutral projectile profile");
             assert_eq!(got, (expected_profile, 0.0, expected_opd), "{template:?}");
             let shot = Shot {
+                lyra_heavy: None,
                 perk_timer: None,
                 unlearned_jump_jets: false,
                 committed_lane: false,

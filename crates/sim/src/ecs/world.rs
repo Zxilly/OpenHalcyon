@@ -4214,6 +4214,14 @@ impl Room<'_> {
                         e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
                     let outside_range =
                         self.basic_attack_needs_approach(i, t, e_pos.dist(t_pos), eff_range);
+                    // A target leaving reach does not break Principle Arcanum.
+                    // Hold the original order until release or interruption.
+                    if e.type_id == EntityTemplate::Lyra.as_raw()
+                        && (outside_range || self.tick >= e_clock.next_attack)
+                        && self.lyra_channeling(e.id, id)
+                    {
+                        continue;
+                    }
                     use crate::maps::blitz::LaneContact;
                     let contact_goal = match self.blitz_lane_contact_goal(i, j) {
                         LaneContact::Cell(goal) => Some(goal),
@@ -4487,7 +4495,12 @@ impl Room<'_> {
                             1.
                         };
                         let perk_damage = crystal_basic_attack.map_or(0., |attack| {
-                            attack.at(self.entities.level(i), e.item_stats.crystal)
+                            let mut crystal = e.item_stats.crystal;
+                            if e.type_id == EntityTemplate::Lyra.as_raw() {
+                                // Mobile Bulwark raises the CP of both missiles.
+                                crystal += kit_atk.crystal_flat + crystal * kit_atk.crystal_pct;
+                            }
+                            attack.at(self.entities.level(i), crystal)
                         });
                         let soul_multiplier = if e.type_id == EntityTemplate::Baptiste.as_raw()
                             && self.kit_mark_stacks(
@@ -4624,6 +4637,7 @@ impl Room<'_> {
                             basic_attack_travel_ticks(e_pos.dist(t_pos))
                         };
                     let deferred_gwen = is_gwen && ranged;
+                    let lyra = ranged && e.type_id == EntityTemplate::Lyra.as_raw();
                     let standard_blitz = self.uses_standard_blitz_basic_attack_phases();
                     let opening_swing = e_clock.next_attack == 0;
                     let hero_windup = if opening_swing {
@@ -4910,6 +4924,18 @@ impl Room<'_> {
                             ) && (target_kind == Kind::Hero || target_lane_unit.is_some()))
                             .then_some(base_wp),
                         ));
+                    } else if lyra {
+                        let attack =
+                            SpellEffect::basic_impact(self.tick, source, team, id, damage, school)
+                                .with_critical(was_crit)
+                                .with_kit_basic_hit();
+                        self.start_lyra_attack(
+                            i,
+                            attack,
+                            projectile.expect("ranged attack"),
+                            bonus_crystal,
+                            events,
+                        );
                     } else if deferred_gwen {
                         // Stock 0415 precedes 040D by two ticks when charged,
                         // and by four ticks for the repeated basic.
@@ -5079,6 +5105,7 @@ impl Room<'_> {
                     }
                     if bonus_crystal > 0.
                         && ylva_charge.is_none()
+                        && !lyra
                         && !deferred_gwen
                         && !deferred_ringo
                         && !deferred_kestrel
@@ -6173,6 +6200,7 @@ mod tests {
         for (hero, min_damage, max_damage, cp_ratio) in [
             ("Celeste", 75., 125., 0.75),
             ("Ishtar", 75., 163., 0.28),
+            ("Lyra", 60., 94.991, 0.4),
             ("Karas", 70., 136., 0.6),
             ("Malene", 70., 136., 0.5),
             ("Varya", 70., 114., 0.25),

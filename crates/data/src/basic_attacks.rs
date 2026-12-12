@@ -96,6 +96,13 @@ pub const GWEN_BOOMSTICK_PROJECTILE: BasicProjectileProfile = BasicProjectilePro
     operand: 27,
 };
 
+/// ARAL ff8a37e1 7762 and 7925: both missiles leave the same locator.
+pub const LYRA_HEAVY_PROJECTILE: BasicProjectileProfile = BasicProjectileProfile {
+    muzzle_primary: fnv1a_32_const("Proj"),
+    muzzle_alt: fnv1a_32_const("Proj"),
+    operand: 64,
+};
+
 /// Verified basic-attack `AbilitySet` selectors and optional ranged projectile profile for one hero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeroBasicAttackProfile {
@@ -512,6 +519,7 @@ pub fn is_valid_hero_basic_projectile(profile_word: u32, operand: u16) -> bool {
     matches_proj(IDRIS_RANGED_PROJECTILE)
         || matches_proj(IDRIS_EMPOWERED_PROJECTILE)
         || matches_proj(GWEN_BOOMSTICK_PROJECTILE)
+        || matches_proj(LYRA_HEAVY_PROJECTILE)
         || matches_proj(CELESTE_QUEEN_T3_PROJECTILE)
         || matches_proj(RingoAttack::Critical.projectile(false))
         || matches_proj(RingoAttack::TWIRLING)

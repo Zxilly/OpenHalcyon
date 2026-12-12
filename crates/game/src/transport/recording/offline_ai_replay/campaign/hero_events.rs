@@ -114,6 +114,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | AmaelLunge { source, .. }
         | AmaelKick { source, .. }
         | BaronMortarSlow { source, .. }
+        | LyraHeavySlow { source, .. }
         | ChillWindsRoot { source, .. }
         | ChillWinds { source, .. }
         | DoubleDown { source, .. }

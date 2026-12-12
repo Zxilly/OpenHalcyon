@@ -302,6 +302,13 @@ impl HealKind {
     }
 }
 
+/// Spent only when Lyra actually launches the second missile.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LyraHeavyRelease {
+    pub energy_spent: f32,
+    pub cooldown_seconds: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CombatEvent {
     BasicTargetChanged {
@@ -336,6 +343,13 @@ pub enum CombatEvent {
         perk_recharge_seconds: Option<f32>,
         #[serde(skip)]
         release_tick: u64,
+    },
+    /// Both of Principle Arcanum's missiles belong to one attack play.
+    LyraProjectile {
+        projectile: ProjectileId,
+        source: u32,
+        target: u32,
+        heavy: Option<LyraHeavyRelease>,
     },
     /// Baron's tracked rocket has left the muzzle.
     BaronProjectile {
@@ -812,6 +826,12 @@ pub enum HeroAbilityEvent {
         instance: u32,
         seconds: f32,
         amount: f32,
+    },
+    LyraHeavySlow {
+        source: u32,
+        target: u32,
+        movement_instance: Option<u32>,
+        seconds: f32,
     },
     ChillWindsRoot {
         source: u32,

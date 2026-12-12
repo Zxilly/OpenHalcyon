@@ -352,6 +352,7 @@ fn actors_for_event(event: &Event) -> Option<(u32, u32)> {
         Event::Combat(
             CombatEvent::Attack { source, target, .. }
             | CombatEvent::GwenProjectile { source, target, .. }
+            | CombatEvent::LyraProjectile { source, target, .. }
             | CombatEvent::KestrelProjectile { source, target, .. }
             | CombatEvent::RingoProjectile { source, target, .. }
             | CombatEvent::BaronProjectile { source, target, .. }

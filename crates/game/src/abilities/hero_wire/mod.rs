@@ -32,6 +32,7 @@ pub(crate) mod alpha;
 mod arc_recursion;
 pub(crate) mod idris;
 pub(crate) mod inara;
+mod lyra;
 pub(crate) mod packets;
 pub(crate) mod profiles;
 mod reveal;
@@ -759,6 +760,7 @@ pub(crate) struct AbilityWireState {
     inara_observers: BTreeMap<(u32, u32), inara::Observer>,
     zones: Vec<ActiveZone>,
     sim_buffs: BTreeMap<(u32, u32), ActiveSimBuffWire>,
+    lyra_slows: Vec<lyra::Marker>,
     varya_pulses: Vec<varya::Pulse>,
     arc_recursions: BTreeMap<u32, arc_recursion::Window>,
     alpha_terminations: BTreeMap<u32, alpha::Termination>,
@@ -802,6 +804,7 @@ impl Default for AbilityWireState {
             inara_observers: BTreeMap::new(),
             zones: Vec::new(),
             sim_buffs: BTreeMap::new(),
+            lyra_slows: Vec::new(),
             varya_pulses: Vec::new(),
             arc_recursions: BTreeMap::new(),
             alpha_terminations: BTreeMap::new(),
@@ -926,6 +929,11 @@ impl AbilityWireState {
         for (&source, window) in &self.arc_recursions {
             if actor_visible(source) {
                 window.snapshot(tick, &mut out);
+            }
+        }
+        for slow in &self.lyra_slows {
+            if slow.expires > tick && actor_visible(slow.source) && actor_visible(slow.target) {
+                out.push(slow.application(tick, false));
             }
         }
         for pulse in &self.varya_pulses {
@@ -3569,9 +3577,10 @@ fn collect_tick_frames_with_scope(
     let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut churnwalker_cast_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut same_tick_attacker: BTreeMap<u32, u32> = BTreeMap::new();
-    let mut baron_slows = BTreeSet::new();
+    let mut impact_slows = BTreeSet::new();
     let mut grace_slam_pfx_emitted: BTreeSet<u32> = BTreeSet::new();
     let mut varya_dashes = BTreeMap::new();
+    state.lyra_slows.retain(|slow| slow.expires > world.tick);
     state
         .varya_pulses
         .retain(|pulse| pulse.expires > world.tick);
@@ -3583,10 +3592,17 @@ fn collect_tick_frames_with_scope(
     // so CC debuffs emitted with `source == target` attribute cleanly to the real enemy hero.
     for event in events {
         match *event {
-            Event::HeroAbility(HeroAbilityEvent::BaronMortarSlow {
-                target, instance, ..
-            }) => {
-                baron_slows.insert((target, instance));
+            Event::HeroAbility(
+                HeroAbilityEvent::BaronMortarSlow {
+                    target, instance, ..
+                }
+                | HeroAbilityEvent::LyraHeavySlow {
+                    target,
+                    movement_instance: Some(instance),
+                    ..
+                },
+            ) => {
+                impact_slows.insert((target, instance));
             }
             Event::HeroAbility(HeroAbilityEvent::VaryaDash { source, phase, .. }) => {
                 let key = (source, DataAbilitySlot::B);
@@ -4233,6 +4249,24 @@ fn collect_tick_frames_with_scope(
             }
             // `CombatEvent::ForcedMove` is encoded exclusively by Track 2 `phase2_movement`
             // (which also suppresses same-tick `0x042E`) to prevent duplicate `0x0403`/`0x0409`/`0x0402`.
+            Event::HeroAbility(HeroAbilityEvent::LyraHeavySlow {
+                source,
+                target,
+                movement_instance,
+                seconds,
+            }) => {
+                let slow = lyra::Marker {
+                    source,
+                    target,
+                    movement_instance,
+                    wire_instance: state.alloc_buff(),
+                    expires: world.tick + seconds_to_ticks(seconds),
+                };
+                frames
+                    .impact_and_cleanup
+                    .push((slow.delivery(), vec![slow.application(world.tick, true)]));
+                state.lyra_slows.push(slow);
+            }
             Event::HeroAbility(HeroAbilityEvent::BaronMortarSlow {
                 source,
                 target,
@@ -4276,7 +4310,7 @@ fn collect_tick_frames_with_scope(
                 ));
             }
             Event::Combat(CombatEvent::BuffApplied { buff }) => {
-                if baron_slows.contains(&(buff.target, buff.instance)) {
+                if impact_slows.contains(&(buff.target, buff.instance)) {
                     continue;
                 }
                 // Skye's 602 owns a paired indicator and two caster markers.
@@ -4465,7 +4499,7 @@ fn collect_tick_frames_with_scope(
                 remaining_seconds,
                 stacks,
             }) => {
-                if baron_slows.contains(&(target, instance)) {
+                if impact_slows.contains(&(target, instance)) {
                     continue;
                 }
                 if state
@@ -4550,6 +4584,21 @@ fn collect_tick_frames_with_scope(
                 instance,
                 timed_out,
             }) => {
+                // The movement effect can end early on cleanse. A marker with
+                // zero slow does not own any of the target's control effects.
+                state.lyra_slows.retain(|slow| {
+                    if slow.target != target || slow.movement_instance != Some(instance) {
+                        return true;
+                    }
+                    if let Some(message) =
+                        packets::end_buff(u32::from(wire_id(target)), slow.wire_instance, timed_out)
+                    {
+                        frames
+                            .impact_and_cleanup
+                            .push((slow.delivery(), vec![message]));
+                    }
+                    false
+                });
                 if let Some(active) = state.sim_buffs.remove(&(target, instance)) {
                     // In c65272bb, Varya's two-second Vanguard (15917/15918)
                     // expires locally. An interruption can still cancel it.
@@ -4927,6 +4976,7 @@ fn collect_tick_frames_with_scope(
                     }
                 }
                 state.idris_lockouts.remove(&id);
+                state.lyra_slows.retain(|slow| slow.target != id);
                 let dead_sim_buff_keys: Vec<(u32, u32)> = state
                     .sim_buffs
                     .keys()
