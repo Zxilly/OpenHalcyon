@@ -3690,6 +3690,8 @@ fn collect_tick_frames_with_scope(
             }
             Event::HeroAbility(
                 HeroAbilityEvent::VaryaBasicHit { .. }
+                | HeroAbilityEvent::VaryaBeamRefresh { .. }
+                | HeroAbilityEvent::VaryaFallenPrimary { .. }
                 | HeroAbilityEvent::VaryaSpearHit { .. }
                 | HeroAbilityEvent::VaryaSpeed { .. },
             )

@@ -3471,6 +3471,93 @@ mod tests {
     }
 
     #[test]
+    fn rise_varya_refreshes_the_beam_before_chaining_even_after_a_lethal_basic() {
+        use crate::DamageSchool::{Crystal, Weapon};
+        use crate::HeroAbilityEvent::{
+            VaryaBasicHit, VaryaBeamRefresh, VaryaFallenPrimary, VaryaSpeed,
+        };
+        use crate::ImpactEffect::{Standard, VaryaChainPrimary, VaryaChainSecondary};
+        use crate::ecs::world::Stats;
+
+        // c65272bb 51.172..51.667 s and 58.04..58.49 s on the same
+        // minion. Only the second basic kills it, both attacks chain.
+        for lethal in [false, true] {
+            let mut world = rise_attack_duel("Varya");
+            world.entities.set_position(1, Position { x: 20., y: 0. });
+            world.entities.set_energy(0, 950.);
+            let team = 1 - world.entities[0].team;
+            let minion = Stats::new(EntityTemplate::TankMinion, 600., 1., 0., 0., 0.);
+            let [primary, near, far] = [3., 5., 6.].map(|x| {
+                world.spawn_with_stats(team, Kind::Minion, minion, Position { x, y: 0. }, false)
+            });
+            if lethal {
+                world.entities.set_hp(world.index(primary).unwrap(), 1.);
+            }
+            world.command(1, Command::Attack(primary)).unwrap();
+            let mut basic = None;
+            let mut refreshes = Vec::new();
+            let mut releases = Vec::new();
+            let mut fallen = Vec::new();
+            let mut hits = Vec::new();
+            for _ in 0..24 {
+                for event in world.step() {
+                    match event {
+                        Event::HeroAbility(VaryaBasicHit { source: 1, target }) => {
+                            assert_eq!(target, primary);
+                            basic = Some(world.tick);
+                        }
+                        Event::HeroAbility(VaryaBeamRefresh { source: 1, target }) => {
+                            refreshes.push((world.tick, target));
+                        }
+                        Event::HeroAbility(VaryaSpeed {
+                            source: 1,
+                            chain_target,
+                            ..
+                        }) => {
+                            releases.push((world.tick, chain_target));
+                        }
+                        Event::HeroAbility(VaryaFallenPrimary { source: 1, target }) => {
+                            fallen.push((world.tick, target));
+                        }
+                        Event::Combat(CombatEvent::Damage {
+                            source: 1,
+                            target,
+                            presentation: Some(p),
+                            effect,
+                            ..
+                        }) => {
+                            hits.push((world.tick, target, p.school, effect));
+                        }
+                        _ => {}
+                    }
+                }
+                if basic.is_some_and(|tick| world.tick >= tick + 10) {
+                    break;
+                }
+            }
+            let hit = basic.expect("Varya should land her first attack");
+            assert_eq!(refreshes, [(hit + 6, primary)]);
+            assert_eq!(releases, [(hit + 10, Some(primary))]);
+            let mut expected = vec![(hit, primary, Crystal, Standard)];
+            if lethal {
+                assert!(world.index(primary).is_none());
+                assert_eq!(fallen, [(hit + 10, primary)]);
+            } else {
+                assert!(fallen.is_empty());
+                expected.extend([
+                    (hit + 10, primary, Crystal, VaryaChainPrimary),
+                    (hit + 10, primary, Weapon, Standard),
+                ]);
+            }
+            expected.extend([
+                (hit + 10, near, Crystal, VaryaChainSecondary),
+                (hit + 10, far, Crystal, VaryaChainSecondary),
+            ]);
+            assert_eq!(hits, expected);
+        }
+    }
+
+    #[test]
     fn rise_baron_mortar_can_overtake_a_rocket_without_suppressing_its_splash() {
         use crate::ecs::world::Stats;
         use crate::heroes::engine::{KitEffect, KitEffectKind};
@@ -3478,20 +3565,16 @@ mod tests {
         let data = GameData::builtin();
         // c65272bb 82.045 s: splash precedes mortar. At 124.874 s
         // the mortar kills the rocket's primary before the splash lands.
-        for (blast_first, expected) in [
-            (
-                true,
-                [ImpactEffect::BaronMortar, ImpactEffect::BaronRocketSplash],
-            ),
-            (
-                false,
-                [ImpactEffect::BaronRocketSplash, ImpactEffect::BaronMortar],
-            ),
-        ] {
+        // Both recording timestamps include intervening resource updates.
+        // Also exercise a true tie through the fixed tick schedule.
+        for arrival_offset in [-1, 0, 1] {
+            let blast_first = arrival_offset > 0;
             let mut world = World::from_data(77, 10, data).unwrap();
             world.select_hero(0, "Baron", data).unwrap();
             world.use_sovereigns_rise_5v5(None).unwrap();
             world.enable_builtin_hero_kits();
+            world.set_external_bot_driver(true);
+            world.tick = 60 * TICK_HZ;
             world.entities.set_position(0, Position { x: 0., y: 0. });
             let source = world.entities[0].id;
             let team = world.entities[0].team;
@@ -3517,7 +3600,7 @@ mod tests {
                     _ => None,
                 })
                 .unwrap();
-            let arrival = if blast_first { blast + 1 } else { blast - 1 };
+            let arrival = blast.checked_add_signed(arrival_offset).unwrap();
             let launch = arrival - crate::ecs::world::basic_attack_travel_ticks(5.);
             let rocket = ProjectileId::Hero(7);
             let attack =
@@ -3530,33 +3613,40 @@ mod tests {
                 let primary = world.index(target).unwrap();
                 world.entities.set_hp(primary, 1.);
             }
-            for tick in launch..=blast.max(arrival) + 1 {
-                world.tick = tick;
-                world.advance_spell_family::<SpellEffect>(&mut events);
-                world.advance_spell_family::<KitEffect>(&mut events);
-                if tick == blast && blast_first {
-                    assert_eq!(world.entities.hp(world.index(target).unwrap()), 0.);
-                    world.entities.retain(|actor| actor.id != target);
-                }
-            }
-            let hits: Vec<_> = events
-                .iter()
-                .filter_map(|e| match e {
-                    Event::Combat(CombatEvent::Damage {
+            world.tick = launch - 1;
+            let mut hits = vec![];
+            while world.tick <= blast.max(arrival) {
+                let frame = world.step();
+                for event in &frame {
+                    if let Event::Combat(CombatEvent::Damage {
                         target,
                         effect,
                         projectile,
                         ..
-                    }) if *target == other => {
+                    }) = event
+                        && *target == other
+                    {
                         if *effect == ImpactEffect::BaronRocketSplash {
                             assert_eq!(*projectile, Some(rocket));
                         }
-                        Some(*effect)
+                        hits.push((world.tick, *effect));
                     }
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(hits, expected);
+                }
+                events.extend(frame);
+                if world.tick == blast && blast_first {
+                    assert!(world.index(target).is_none());
+                }
+            }
+            let splash = (arrival, ImpactEffect::BaronRocketSplash);
+            let mortar = (blast, ImpactEffect::BaronMortar);
+            assert_eq!(
+                hits,
+                if blast_first {
+                    [mortar, splash]
+                } else {
+                    [splash, mortar]
+                }
+            );
             assert_eq!(
                 events
                     .iter()

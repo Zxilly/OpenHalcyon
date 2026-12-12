@@ -273,8 +273,8 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
         let sight = buff(&messages[reveal]).prefix;
         assert_eq!((sight.definition, sight.target), (63, target));
     }
-    // c65272bb at 107.874s has a regular beam and a primary chain on
-    // target 11672 in the same tick. Each owns a separate 63.
+    // c65272bb groups the regular beam and the primary chain on 11672
+    // at 107.874s. Even when projected together each owns a separate 63.
     room.world.tick += TICK_HZ;
     let basic = HeroAbilityEvent::VaryaBasicHit {
         source: 1,
@@ -307,6 +307,53 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
         [963, 63]
     );
     assert!(frames[0].phase4_impacts_health.is_empty());
+}
+
+#[tokio::test]
+async fn rise_varya_hop_uses_the_fallen_actor_only_for_views_that_still_know_it() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    room.world.entities.set_hp(5, 0.);
+    assert!(room.scene_views[1].release_effect(6));
+    // Origin 8410 in c65272bb is already dead when 963 and the first
+    // 964 arrive at 58.49 s. There is no new damage to that actor.
+    let events = [
+        HeroAbilityEvent::VaryaFallenPrimary {
+            source: 1,
+            target: 6,
+        }
+        .into(),
+        CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                target: 2,
+                source: 1,
+                instance: 732,
+                kind: SimBuffKind::VaryaChainBeamSecondary,
+                remaining_seconds: 0.4,
+                stacks: 1,
+            },
+        }
+        .into(),
+    ];
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &events,
+    );
+    let launch = frames.project_observer_launches(&room.scene_views[0]);
+    assert_eq!(launch.len(), 2);
+    assert_eq!(buff(&launch[0]).prefix.definition, 963);
+    let secondary = buff(&launch[1]);
+    assert_eq!(secondary.prefix.definition, 964);
+    assert_eq!(secondary.extras.unwrap().words, [0, 0, 1505, 0]);
+    assert!(
+        frames
+            .project_observer_launches(&room.scene_views[1])
+            .is_empty()
+    );
 }
 
 #[tokio::test]

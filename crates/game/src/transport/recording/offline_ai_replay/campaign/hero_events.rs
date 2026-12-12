@@ -104,6 +104,8 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | AlphaDash { source, .. }
         | AlphaSelfDestruct { source } => source,
         VaryaBasicHit { source, .. }
+        | VaryaBeamRefresh { source, .. }
+        | VaryaFallenPrimary { source, .. }
         | VaryaSpeed { source, .. }
         | VaryaSpearHit { source, .. }
         | VaryaDash { source, .. }

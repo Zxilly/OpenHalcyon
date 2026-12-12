@@ -2565,7 +2565,8 @@ pub(crate) enum KitEffectKind {
     },
     VaryaChain {
         target: u32,
-        release_tick: u64,
+        charge_tick: u64,
+        lethal_center: Option<Position>,
     },
     VaryaStrike {
         target: u32,

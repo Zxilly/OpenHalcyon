@@ -2338,6 +2338,8 @@ pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 const VARYA_BEAM_PULSE: f32 = 0.4;
+const VARYA_BEAM_REFRESH: f32 = 0.3;
+const RISE_VARYA_CHAIN_AFTER_REFRESH: f32 = 0.2;
 const VARYA_CHAIN_ENERGY: f32 = 170.0;
 const VARYA_CHAIN_COOLDOWN: f32 = 1.1;
 
@@ -2372,10 +2374,20 @@ fn varya_perk_attack(
     if ctx.room.entities.energy(ctx.caster) >= VARYA_CHAIN_ENERGY
         && ctx.kit().is_none_or(|k| ctx.tick >= k.timers[2])
     {
+        // In c65272bb, 8410 dies at 58.04 s but the chain still reaches
+        // 8470 and 8506. A removed minion cannot supply its position later.
+        let lethal_center = (ctx.room.is_5v5_enabled()
+            && ctx.room.entities.hp(target_idx) <= 0.
+            && matches!(
+                ctx.room.entities[target_idx].kind,
+                Kind::Hero | Kind::Minion
+            ))
+        .then(|| ctx.room.entities.position(target_idx));
         ctx.spawn_effect(
             KitEffectKind::VaryaChain {
                 target: ctx.room.entities[target_idx].id,
-                release_tick: ctx.tick + seconds_to_ticks(0.3),
+                charge_tick: ctx.tick + seconds_to_ticks(VARYA_BEAM_REFRESH),
+                lethal_center,
             },
             origin,
             origin,
@@ -2384,20 +2396,45 @@ fn varya_perk_attack(
     (0.0, DamageSchool::Crystal)
 }
 
-pub(crate) fn varya_chain_charge(ctx: &mut HeroKitContext<'_, '_>, origin: Position, target: u32) {
-    let Some(target) = ctx
+pub(crate) fn varya_chain_charge(
+    ctx: &mut HeroKitContext<'_, '_>,
+    origin: Position,
+    target: u32,
+    charge_tick: u64,
+    lethal_center: Option<Position>,
+) -> bool {
+    // c65272bb groups an entire charge at 107.874 s. The recurring
+    // 0x041D resource increments still separate its phases. In 29 Rise
+    // charges with continuous 10 Hz updates, the second 962 follows
+    // three increments and the 55/0428/963 group follows two more.
+    let rise = ctx.room.is_5v5_enabled();
+    if rise
+        && ctx.tick > charge_tick
+        && ctx.tick < charge_tick + seconds_to_ticks(RISE_VARYA_CHAIN_AFTER_REFRESH)
+    {
+        return true;
+    }
+    let primary = ctx
         .room
         .index(target)
-        .filter(|&idx| ctx.room.entities.hp(idx) > 0.0 && !ctx.room.is_untargetable(idx))
-    else {
-        return;
-    };
+        .filter(|&idx| ctx.room.entities.hp(idx) > 0.0 && !ctx.room.is_untargetable(idx));
     let energy = ctx.room.entities.energy(ctx.caster);
-    if ctx.caster_pos().dist(origin) > 0.1
+    if (primary.is_none() && lethal_center.is_none())
+        || ctx.caster_pos().dist(origin) > 0.1
         || energy < VARYA_CHAIN_ENERGY
         || ctx.kit().is_some_and(|kit| ctx.tick < kit.timers[2])
     {
-        return;
+        return false;
+    }
+    if rise && ctx.tick == charge_tick {
+        ctx.events.push(
+            crate::HeroAbilityEvent::VaryaBeamRefresh {
+                source: ctx.caster_id(),
+                target,
+            }
+            .into(),
+        );
+        return true;
     }
     ctx.room
         .entities
@@ -2409,15 +2446,39 @@ pub(crate) fn varya_chain_charge(ctx: &mut HeroKitContext<'_, '_>, origin: Posit
         .unwrap_or(1.0);
     let cooldown = VARYA_CHAIN_COOLDOWN / speed;
     ctx.kit_or_insert().timers[2] = ctx.tick + seconds_to_ticks(cooldown);
-    let chain_target = ctx.room.entities[target].id;
-    varya_speed(ctx, Some((chain_target, cooldown)));
+    varya_speed(ctx, Some((target, cooldown)));
     let cp = ctx.eval_inputs().cp;
-    varya_chain(ctx, target, 20.0 + cp * 0.25, Some(20.0 + cp * 0.35));
+    let damage = 20.0 + cp * 0.25;
+    let primary_damage = Some(20.0 + cp * 0.35);
+    if let Some(pos) = lethal_center {
+        ctx.events.push(
+            crate::HeroAbilityEvent::VaryaFallenPrimary {
+                source: ctx.caster_id(),
+                target,
+            }
+            .into(),
+        );
+        varya_chain_at(ctx, pos, None, damage, primary_damage);
+    } else if let Some(primary) = primary {
+        varya_chain(ctx, primary, damage, primary_damage);
+    }
+    false
 }
 
 pub(crate) fn varya_chain(
     ctx: &mut HeroKitContext<'_, '_>,
     primary: usize,
+    damage: f32,
+    primary_damage: Option<f32>,
+) {
+    let pos = ctx.room.entities.position(primary);
+    varya_chain_at(ctx, pos, Some(primary), damage, primary_damage);
+}
+
+fn varya_chain_at(
+    ctx: &mut HeroKitContext<'_, '_>,
+    pos: Position,
+    primary: Option<usize>,
     damage: f32,
     primary_damage: Option<f32>,
 ) {
@@ -2428,11 +2489,10 @@ pub(crate) fn varya_chain(
         ctx.vars("Ability__Varya__C", rank)
             .var3("PASSIVE_CHAIN_BONUS", [1., 2., 3.]) as usize
     };
-    let pos = ctx.room.entities.position(primary);
     let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
     let radius = 3.75 + 0.15 * (level - 1.0);
     let mut targets = ctx.enemies_in_radius(pos, radius, false);
-    targets.retain(|&target| target != primary);
+    targets.retain(|&target| Some(target) != primary);
     targets.sort_by(|&a, &b| {
         ctx.room
             .entities
@@ -2443,7 +2503,7 @@ pub(crate) fn varya_chain(
     });
     // The primary beam also plays on an isolated hero. Stormforged Spear
     // shares the bounce damage calculation but has its own impact effect.
-    if let Some(amount) = primary_damage {
+    if let (Some(primary), Some(amount)) = (primary, primary_damage) {
         ctx.add_mark(primary, marks::VARYA_CHAIN_PRIMARY, 1, 1, VARYA_BEAM_PULSE);
         ctx.deal_damage_with_effect(
             primary,

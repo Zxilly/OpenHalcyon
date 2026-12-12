@@ -867,6 +867,16 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
     },
+    /// Rise refreshes the beam before the chain spends energy and strikes.
+    VaryaBeamRefresh {
+        source: u32,
+        target: u32,
+    },
+    /// A lethal opening hit leaves a beam origin, not a living buff target.
+    VaryaFallenPrimary {
+        source: u32,
+        target: u32,
+    },
     VaryaSpeed {
         source: u32,
         chain_target: Option<u32>,

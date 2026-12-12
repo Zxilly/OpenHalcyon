@@ -6482,17 +6482,35 @@ async fn mage_wire_varya_projects_live_beam_hops_and_only_unexpired_visible_inst
         mark(secondary, 731, SimBuffKind::VaryaChainBeamSecondary),
     ];
     room.world.tick += 6;
+    let refreshed = collect(
+        &room,
+        &mut state,
+        &[HeroAbilityEvent::VaryaBeamRefresh {
+            source,
+            target: primary,
+        }
+        .into()],
+    );
+    let beams = refreshed.project_observer_launches(&room.scene_views[0]);
+    assert_eq!(defs(&beams), [962]);
+    assert_eq!(beams.len(), 1);
+    assert_ne!(wire_applied(&refreshed, 1505, 962).unwrap(), first_fx);
+    assert!(
+        refreshed
+            .project_observer_launches(&room.scene_views[1])
+            .is_empty()
+    );
+    room.world.tick += 4;
     let charged = collect(&room, &mut state, &chain);
     let all = charged.project_observer_launches(&room.scene_views[0]);
-    assert_eq!(defs(&all), [962, 55, 963, 964]);
-    assert_ne!(wire_applied(&charged, 1505, 962).unwrap(), first_fx);
+    assert_eq!(defs(&all), [55, 963, 964]);
     let speed = wire_applied(&charged, 1500, 55).unwrap();
-    let cd = ModifyCooldownBody::read_body(&all[2].body).unwrap();
+    let cd = ModifyCooldownBody::read_body(&all[1].body).unwrap();
     assert_eq!(
         (cd.owner, cd.key, cd.value, cd.cooldown_mode()),
         (1500, 0xd60c_580b, 1.1, Some(CooldownMode::Set))
     );
-    let Ok(Fields::BuffApplication(hop)) = all[4].fields() else {
+    let Ok(Fields::BuffApplication(hop)) = all[3].fields() else {
         panic!("secondary hop")
     };
     assert_eq!(hop.prefix.target, 1501);
@@ -6515,10 +6533,10 @@ async fn mage_wire_varya_projects_live_beam_hops_and_only_unexpired_visible_inst
     let snapshot = reconnect(&room, &state, 0);
     // Both enemy hits have one-second reveals. The synthetic allied
     // secondary above exercises drawing only and never reveals a teammate.
-    assert_eq!(defs(&snapshot), [962, 962, 55, 963, 964, 63, 63]);
+    assert_eq!(defs(&snapshot), [962, 55, 963, 964, 63, 63]);
     assert_eq!(defs(&reconnect(&room, &state, 1)), [55]);
     assert!(
-        matches!(snapshot[4].fields(), Ok(Fields::BuffApplication(b)) if b.extras==hop.extras && b.prefix.instance==hop.prefix.instance)
+        matches!(snapshot[3].fields(), Ok(Fields::BuffApplication(b)) if b.extras==hop.extras && b.prefix.instance==hop.prefix.instance)
     );
     room.world.tick += 8;
     let expired = collect(

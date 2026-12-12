@@ -124,8 +124,8 @@ impl Hit {
         let target = u32::from(wire_id(self.target));
         let impacts = &mut frame.phase4_impacts_health;
         let matching_hit = |msg: &Message| matches_damage(msg, source, target);
-        // At 107.874s a basic attack on the same actor precedes the
-        // primary chain in one tick. Only the chain's 1/crystal owns 963.
+        // At 107.874s a basic attack on the same actor precedes the chain
+        // under one recording timestamp. Only its 1/crystal owns 963.
         let primary = self.marker == Some(Def::VaryaChainBeamPrimary);
         let index = impacts.iter().position(|msg| {
             matching_hit(msg)

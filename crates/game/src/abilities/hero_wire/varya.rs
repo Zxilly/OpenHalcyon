@@ -159,6 +159,12 @@ pub(super) fn collect(
         Event::HeroAbility(HeroAbilityEvent::VaryaBasicHit { source, target }) => {
             (source, target, Effect::Damage)
         }
+        Event::HeroAbility(HeroAbilityEvent::VaryaBeamRefresh { source, target }) => {
+            (source, target, Effect::Beam)
+        }
+        Event::HeroAbility(HeroAbilityEvent::VaryaFallenPrimary { source, target }) => {
+            (source, target, Effect::Primary)
+        }
         Event::HeroAbility(HeroAbilityEvent::VaryaSpearHit { source, target }) => {
             (source, target, Effect::Impact)
         }
@@ -229,8 +235,8 @@ pub(super) fn collect(
             emit(Effect::Beam, target, true);
         }
         Effect::Speed { cooldown } => {
-            // Only a successful stationary charge produces a second beam.
-            if cooldown.is_some() {
+            // On Rise the second 962 already played before the chain.
+            if cooldown.is_some() && !world.is_5v5_enabled() {
                 emit(Effect::Beam, target, false);
             }
             emit(effect, source, false);

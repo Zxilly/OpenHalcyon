@@ -540,17 +540,19 @@ impl KitEffect {
             }
             KitEffectKind::VaryaChain {
                 target,
-                release_tick,
+                charge_tick,
+                lethal_center,
             } => {
-                if tick < *release_tick {
+                if tick < *charge_tick {
                     return true;
                 }
                 crate::heroes::kits::varya_chain_charge(
                     &mut HeroKitContext::new(world, events, owner_idx),
                     self.position,
                     *target,
-                );
-                false
+                    *charge_tick,
+                    *lethal_center,
+                )
             }
             KitEffectKind::VaryaStrike {
                 target,
