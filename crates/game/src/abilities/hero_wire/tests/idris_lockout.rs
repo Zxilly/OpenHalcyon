@@ -1,5 +1,130 @@
 use super::*;
 
+fn shroudstep_grants(records: &[Message]) -> Vec<halcyon_protocol::BuffPrefix> {
+    records
+        .iter()
+        .filter_map(|message| match message.fields() {
+            Ok(Fields::BuffApplication(app))
+                if app.prefix.target == 1500
+                    && app.prefix.source == 1500
+                    && matches!(app.prefix.definition, 818 | 820 | 828 | 829) =>
+            {
+                Some(app.prefix)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn shroudstep_dash_orders_both_plays_around_the_native_buffs_and_expires_each_timer() {
+    // ARAL 01 raw server records 9264..9273 and 27266..27276, projected
+    // onto the two 0416 selectors, the 043E markers and the 0403 dash.
+    for (crystal, consume) in [(false, false), (true, false), (true, true)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        if crystal {
+            room.world.entities[0].item_stats.crystal = 100.;
+        }
+        room.tick();
+        drain_deliveries(&mut owner);
+        drain_deliveries(&mut ally);
+        let request = RequestPointAbilityBody {
+            coordinates: [12., 0., 0.],
+            selector: 0,
+        }
+        .encode_padded();
+        room.receive(0, 1, request).unwrap();
+        room.tick();
+        let live = drain_deliveries(&mut owner);
+        let seen = drain_deliveries(&mut ally);
+        let grants = shroudstep_grants(&live);
+        let mut expected = vec![(828, 0x4400)];
+        if crystal {
+            expected.push((829, 0x4400));
+        }
+        expected.extend([(818, 0x38cc), (820, 0x4066)]);
+        assert_eq!(
+            grants
+                .iter()
+                .map(|p| (p.definition, p.duration_bits))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(shroudstep_grants(&seen), grants);
+        for records in [&live, &seen] {
+            let play = |selector| {
+                records
+                    .iter()
+                    .position(|m| {
+                        m.is(Opcode::PlayPointAbility)
+                            && PlayPointAbilityBody::read_body(&m.body)
+                                .is_ok_and(|p| p.actor == 1500 && p.selector == selector)
+                    })
+                    .unwrap()
+            };
+            let dash = records
+                .iter()
+                .position(|m| m.forced_move().is_some_and(|motion| motion.actor == 1500))
+                .unwrap();
+            let first = play(0);
+            let follow = play(1);
+            assert!(first < follow && follow < dash);
+            assert_eq!(shroudstep_grants(&records[first + 1..follow]), grants);
+        }
+        if consume {
+            let source = room.world.entities[0].id;
+            let target = room.world.entities[5].id;
+            room.world
+                .command(source, halcyon_sim::Command::Attack(target))
+                .unwrap();
+        }
+        let mut cancellations = Vec::new();
+        for elapsed in 1..=80 {
+            room.tick();
+            for message in drain_deliveries(&mut owner) {
+                if let Some(b) = message.buff_mutation()
+                    && b.target == 1500
+                    && b.change == halcyon_protocol::BuffChange::Cancel
+                    && grants.iter().any(|p| p.instance == b.instance)
+                {
+                    cancellations.push(b.instance);
+                }
+            }
+            if matches!(elapsed, 1 | 12 | 44 | 80) && !consume {
+                let snapshot =
+                    room.ability_wire
+                        .reconnect_frames(&room.world, &room.scene_views[0], 0);
+                let active = shroudstep_grants(&snapshot);
+                for grant in &grants {
+                    let lifetime = match grant.definition {
+                        818 => 12,
+                        820 => 44,
+                        _ => 80,
+                    };
+                    let rem = active
+                        .iter()
+                        .find(|p| p.instance == grant.instance)
+                        .map(|p| p.duration());
+                    assert_eq!(rem.is_some(), elapsed < lifetime);
+                    if let Some(seconds) = rem {
+                        assert!(
+                            (seconds - (lifetime - elapsed) as f32 / TICK_HZ as f32).abs() < 0.002
+                        );
+                    }
+                }
+            }
+        }
+        if consume {
+            assert_eq!(cancellations, [grants[0].instance, grants[1].instance]);
+        } else {
+            assert!(cancellations.is_empty());
+        }
+    }
+}
+
 fn damage(source: u32, target: u32, amount: f32) -> Event {
     CombatEvent::Damage {
         source,

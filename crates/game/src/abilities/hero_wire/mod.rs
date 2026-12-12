@@ -601,7 +601,7 @@ enum SonicZoomAction {
     Volley = 5,
 }
 
-/// ARAL 08 Sonic Zoom and Solo Rise Vanguard both play before 0403.
+/// ARAL 01 Shroudstep, ARAL 08 Sonic Zoom and Solo Rise Vanguard play before 0403.
 /// Reorder only the caster's own messages when both records are present.
 pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
     use halcyon_protocol::{ForcedMoveMode, Opcode, PlayPointAbilityBody, PlayTargetAbilityBody};
@@ -621,6 +621,10 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
         else {
             continue;
         };
+        if actor.type_id == EntityTemplate::Idris.as_raw() {
+            idris::order_dash(batch, motion.actor, i);
+            continue;
+        }
         if actor.type_id == EntityTemplate::Ardan.as_raw() && world.is_5v5_enabled() {
             // c65272bb 121.021: 0415/0(ally), reveal, 0403. A self shield
             // or Blood for Blood must never consume another dash.
@@ -728,6 +732,7 @@ pub(crate) struct AbilityWireState {
     malene_dark_form_buff: BTreeMap<u32, u32>,
     idris_paths: BTreeMap<u32, IdrisPathWireState>,
     idris_lockouts: BTreeMap<u32, idris::BarrierLockout>,
+    idris_shroudsteps: BTreeMap<u32, idris::Shroudstep>,
     legacy_buffs: Vec<ActiveLegacyBuff>,
     stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
     rona_whirlwinds: BTreeMap<u32, RonaWhirlwindWire>,
@@ -767,6 +772,7 @@ impl Default for AbilityWireState {
             malene_dark_form_buff: BTreeMap::new(),
             idris_paths: BTreeMap::new(),
             idris_lockouts: BTreeMap::new(),
+            idris_shroudsteps: BTreeMap::new(),
             legacy_buffs: Vec::new(),
             stealth_buffs: BTreeMap::new(),
             rona_whirlwinds: BTreeMap::new(),
@@ -883,6 +889,11 @@ impl AbilityWireState {
             out.extend(reveal.snapshot(world, view, viewer_team));
         }
         // 3. Active authoritative buffs (`0x043E` + `0x0443` stacks).
+        for (&actor, step) in &self.idris_shroudsteps {
+            if actor_visible(actor) {
+                step.snapshot(actor, tick, &mut out);
+            }
+        }
         for (&(target_id, _), active) in &self.sim_buffs {
             if !actor_visible(target_id) {
                 continue;
@@ -4268,7 +4279,17 @@ fn collect_tick_frames_with_scope(
                     def,
                     initial_seconds,
                 ) {
-                    batch.push(m);
+                    if matches!(
+                        def,
+                        BuffDefinition::IdrisAEmpoweredAttackAvailable
+                            | BuffDefinition::IdrisRangedEmpoweredAttackAvailable
+                    ) && buff.source == buff.target
+                        && !world.idris_unlocked_paths(buff.target).0
+                    {
+                        idris::shroudstep(state, world.tick, buff.target, def, m, &mut batch);
+                    } else {
+                        batch.push(m);
+                    }
                     if buff.stacks > 1
                         && let Some(stack_msg) =
                             packets::update_buff_stack(target_wire, wire_instance, buff.stacks)
@@ -4463,12 +4484,20 @@ fn collect_tick_frames_with_scope(
                         continue;
                     }
                     let mut batch = Vec::new();
+                    let consumed_pair = active.definition
+                        == BuffDefinition::IdrisRangedEmpoweredAttackAvailable
+                        && state
+                            .idris_shroudsteps
+                            .get_mut(&target)
+                            .is_some_and(|step| {
+                                step.finish_attack(active.target_wire, world.tick, &mut batch)
+                            });
                     if let Some(m) = packets::end_buff_for_def(
                         active.target_wire,
                         active.wire_instance,
                         active.definition,
                         active.initial_seconds,
-                        timed_out,
+                        timed_out && !consumed_pair,
                     ) {
                         batch.push(m);
                     }
@@ -4696,6 +4725,7 @@ fn collect_tick_frames_with_scope(
             }
             Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
                 let mut batch = Vec::new();
+                state.idris_shroudsteps.remove(&id);
                 let mut keep_buffs = Vec::with_capacity(state.legacy_buffs.len());
                 for b in state.legacy_buffs.drain(..) {
                     if b.target_id == id {

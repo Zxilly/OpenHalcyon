@@ -6,7 +6,168 @@ use super::{
     AbilityWireState, BuffDefinition, CombatEvent, EntityTemplate, Event, Kind, Message, TICK_HZ,
     World, wire_id,
 };
-use halcyon_protocol::{BuffApplication, BuffExtras, BuffPrefix, ImpactBody, Opcode};
+use halcyon_protocol::{
+    BuffApplication, BuffExtras, BuffPrefix, Fields, ImpactBody, Opcode, PlayPointAbilityBody,
+};
+
+// ARAL 01 (ff8a37e1). All nine Shroudstep dashes carry these two
+// independent timers. The observed 0.6 s field is 0x38cc.
+const DONT_CATCH_SECONDS: f32 = 0.599_609_4;
+const STAMINA_PAUSE_SECONDS: f32 = 2.2;
+const EMPOWERED_SECONDS: f32 = 4.;
+
+pub(super) struct Shroudstep {
+    started: u64,
+    dont_catch: u32,
+    stamina: u32,
+    melee: Option<u32>,
+}
+
+impl Shroudstep {
+    fn markers(&self) -> [(u32, BuffDefinition, f32); 2] {
+        [
+            (
+                self.dont_catch,
+                BuffDefinition::IdrisDontCatch,
+                DONT_CATCH_SECONDS,
+            ),
+            (
+                self.stamina,
+                BuffDefinition::IdrisStaminaPaused,
+                STAMINA_PAUSE_SECONDS,
+            ),
+        ]
+    }
+
+    pub(super) fn snapshot(&self, actor: u32, tick: u64, out: &mut Vec<Message>) {
+        let wire = u32::from(wire_id(actor));
+        let mut restore = |instance, definition, duration| {
+            let until = self.started + super::seconds_to_ticks(duration);
+            if tick < until {
+                let rem = (until - tick) as f32 / TICK_HZ as f32;
+                out.extend(super::packets::apply_buff(
+                    wire, wire, instance, definition, rem,
+                ));
+            }
+        };
+        if let Some(instance) = self.melee {
+            restore(
+                instance,
+                BuffDefinition::IdrisAEmpoweredAttackAvailable,
+                EMPOWERED_SECONDS,
+            );
+        }
+        for (id, def, duration) in self.markers() {
+            restore(id, def, duration);
+        }
+    }
+
+    pub(super) fn finish_attack(&mut self, wire: u32, tick: u64, batch: &mut Vec<Message>) -> bool {
+        let Some(instance) = self.melee.take() else {
+            return false;
+        };
+        let consumed = tick < self.started + super::seconds_to_ticks(EMPOWERED_SECONDS);
+        if consumed {
+            batch.extend(super::packets::end_buff(wire, instance, false));
+        }
+        consumed
+    }
+}
+
+pub(super) fn shroudstep(
+    state: &mut AbilityWireState,
+    tick: u64,
+    actor: u32,
+    def: BuffDefinition,
+    empowered: Message,
+    batch: &mut Vec<Message>,
+) {
+    // All six dashes during the Crystal Path marker (823) have both 828 and
+    // 829. Only 829 controls the live ranged attack override.
+    let wire = u32::from(wire_id(actor));
+    let step = Shroudstep {
+        started: tick,
+        melee: (def == BuffDefinition::IdrisRangedEmpoweredAttackAvailable)
+            .then(|| state.alloc_buff()),
+        dont_catch: state.alloc_buff(),
+        stamina: state.alloc_buff(),
+    };
+    if let Some(instance) = step.melee {
+        batch.extend(super::packets::apply_buff(
+            wire,
+            wire,
+            instance,
+            BuffDefinition::IdrisAEmpoweredAttackAvailable,
+            EMPOWERED_SECONDS,
+        ));
+    }
+    batch.push(empowered);
+    for (id, def, duration) in step.markers() {
+        batch.extend(super::packets::apply_buff(wire, wire, id, def, duration));
+    }
+    state.idris_shroudsteps.insert(actor, step);
+}
+
+/// Move only Idris's own plays, self buffs and dash. Do not pair a blink or
+/// an unrelated displacement with an incomplete Shroudstep.
+pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
+    let Some(slots) = super::lookup_hero_ability_slots_by_raw(EntityTemplate::Idris.as_raw())
+    else {
+        return;
+    };
+    let dash_selector = slots.index_of("Ability__Idris__A_Dash");
+    let Some(first) = batch[dash + 1..]
+        .windows(2)
+        .position(|pair| {
+            pair.iter().all(|m| m.is(Opcode::PlayPointAbility))
+                && matches!(
+                    (PlayPointAbilityBody::read_body(&pair[0].body),
+                     PlayPointAbilityBody::read_body(&pair[1].body)),
+                    (Ok(a), Ok(b)) if a.actor == actor && b.actor == actor
+                        && a.selector == slots.a && Some(b.selector) == dash_selector
+                        && a.coordinates == b.coordinates
+                )
+        })
+        .map(|offset| dash + 1 + offset)
+    else {
+        return;
+    };
+    let mut follow = first;
+    let mut motion = first + 1;
+    batch.swap(dash, first);
+    batch.swap(first, motion);
+    for index in motion + 1..batch.len() {
+        if !batch[index].is(Opcode::ApplyBuffCompact) {
+            continue;
+        }
+        let Ok(Fields::BuffApplication(app)) = batch[index].fields() else {
+            continue;
+        };
+        if app.prefix.target == actor
+            && app.prefix.source == actor
+            && matches!(
+                BuffDefinition::from_raw(app.prefix.definition),
+                Some(
+                    BuffDefinition::IdrisABarrier
+                        | BuffDefinition::IdrisAEmpoweredAttackAvailable
+                        | BuffDefinition::IdrisRangedEmpoweredAttackAvailable
+                        | BuffDefinition::IdrisDontCatch
+                        | BuffDefinition::IdrisStaminaPaused
+                )
+            )
+        {
+            // [sub-play, dash, buff] -> [buff, sub-play, dash].
+            let last = app.prefix.definition == BuffDefinition::IdrisStaminaPaused.as_raw();
+            batch.swap(follow, index);
+            batch.swap(motion, index);
+            follow = motion;
+            motion = index;
+            if last {
+                break;
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct BarrierLockout {
