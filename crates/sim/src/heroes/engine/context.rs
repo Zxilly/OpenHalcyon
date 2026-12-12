@@ -3900,6 +3900,22 @@ impl Room<'_> {
             .map_or(0, |kit| kit.counters[0])
     }
 
+    /// Time until this living hero can initiate another basic attack. Read
+    /// the committed deadline so attack resets and changes to haste after the
+    /// swing are reflected exactly as they are in the combat loop.
+    pub fn basic_attack_recovery_ticks(&self, actor_id: u32) -> Option<u64> {
+        let i = self.index(actor_id)?;
+        if self.entities[i].kind != Kind::Hero || self.entities.hp(i) <= 0. {
+            return None;
+        }
+        Some(
+            self.entities
+                .combat_clock(i)
+                .next_attack
+                .saturating_sub(self.tick),
+        )
+    }
+
     /// Maximum ready casts for a learned skill, including overdrives and talents.
     /// Ordinary single-use abilities carry one charge in the cooldown snapshot.
     pub fn ability_charge_capacity(&self, actor_id: u32, slot: AbilitySlot) -> Option<u8> {

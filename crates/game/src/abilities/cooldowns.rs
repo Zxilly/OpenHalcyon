@@ -113,6 +113,48 @@ const SPRINT_KEY: u32 = fnv1a_32("Ability__Item__SprintBoots");
 const ITEM_COOLDOWN_GROUP: u8 = 2;
 pub(crate) const SHARED_ATTACK_KEY: u32 = 0xd60c_580b;
 
+/// In c65272bb these five heroes have nonzero shared timers without a
+/// preceding 0428. The 22 ordinary attacks follow the attack period within
+/// one simulation tick. Tony's two empowered swings have shorter periods.
+/// Use the combat deadline, not the newest 0415 or the registration value:
+/// at 100.029 s Skye's new windup still shows the previous shot's timer.
+pub(crate) fn rise_attack_timer(
+    world: &halcyon_sim::World,
+    index: usize,
+) -> Option<halcyon_protocol::InitCooldownBody> {
+    use EntityTemplate::{Alpha, Idris, Inara, Skye, Tony};
+    let actor = &world.entities[index];
+    if !world.is_5v5_enabled()
+        || !matches!(
+            EntityTemplate::from_raw(actor.type_id),
+            Some(Alpha | Idris | Inara | Skye | Tony)
+        )
+    {
+        return None;
+    }
+    let ticks = world.basic_attack_recovery_ticks(actor.id)?;
+    if ticks == 0 {
+        return None;
+    }
+    let profile = profiles::ALL
+        .iter()
+        .find(|p| p.template.as_raw() == actor.type_id && p.modes.includes(NativeMode::SoloBots))?;
+    let shared = profile
+        .rows
+        .iter()
+        .find(|row| row.key == SHARED_ATTACK_KEY)?;
+    let (config_value, mut flags) = shared.preset.operands();
+    const READY: usize = 0;
+    flags[READY] = 0;
+    Some(halcyon_protocol::InitCooldownBody {
+        owner: u32::from(wire_id(actor.id)),
+        key: shared.key,
+        value: ticks as f32 / halcyon_sim::TICK_HZ as f32,
+        config_value,
+        flags,
+    })
+}
+
 pub(crate) fn is_stormguard(template: u32) -> bool {
     use halcyon_sim::BasicItem;
     matches!(

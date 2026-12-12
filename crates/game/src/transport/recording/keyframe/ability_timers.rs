@@ -11,7 +11,7 @@ const VARYA_A: u32 = fnv1a_32_const("Ability__Varya__A");
 const VARYA_A_QUEUE: u32 = fnv1a_32_const("Ability__Varya__A_Queue");
 const VARYA_QUEUE_SECONDS: f32 = 0.5;
 const ALPHA_REBOOT: u32 = fnv1a_32_const("Reboot");
-use crate::abilities::cooldowns::SHARED_ATTACK_KEY as SHARED_ATTACK;
+use crate::abilities::cooldowns::{SHARED_ATTACK_KEY as SHARED_ATTACK, rise_attack_timer};
 
 struct LearnedSkill {
     configured: f32,
@@ -23,11 +23,15 @@ struct LearnedSkill {
 #[derive(Default)]
 pub(super) struct RiseAbilityTimers {
     learned: BTreeMap<(u32, u32), LearnedSkill>,
+    attack_recovery: BTreeMap<u32, f32>,
 }
 
 impl RiseAbilityTimers {
     pub(super) fn capture(&mut self, world: &World, index: usize, hero: &HeroSpawnBody) {
         let actor = &world.entities[index];
+        if let Some(timer) = rise_attack_timer(world, index) {
+            self.attack_recovery.insert(hero.actor, timer.value);
+        }
         let Some(profile) = hero_ability_profile(actor.type_id) else {
             return;
         };
@@ -81,7 +85,12 @@ impl RiseAbilityTimers {
             init.flags[CHARGES] = u8::from(init.value == 0.);
             init.flags[CAPACITY] = 1;
         } else if matches!(init.key, ALPHA_REBOOT | SHARED_ATTACK) {
-            // Preserve the timer from 0428, including its expiry across seeks.
+            // A live 0428 (e.g. Alpha Core Charge) already owns this timer.
+            // Ordinary attacks have no such event. Use the deadline frozen
+            // with this hero's 03F3, without registering a second timer.
+            if init.key == SHARED_ATTACK && init.value == 0. {
+                init.value = self.attack_recovery.get(&init.owner).copied().unwrap_or(0.);
+            }
             init.flags[CHARGES] = u8::from(init.value == 0.);
         }
     }
@@ -246,6 +255,130 @@ mod tests {
                 (0., config, [2, 2, 1, 0, 1, 0])
             );
         }
+    }
+
+    #[test]
+    fn rise_implicit_shared_attack_preserves_native_flags_and_explicit_override() {
+        // c65272bb, Tony 1521. Chunk 4 is ready. At chunk 13, 130.021s,
+        // 0.268s after the swing, the remaining time exceeds config (0.7).
+        let ready = [
+            0, 0, 5, 241, 214, 12, 88, 11, 0, 0, 0, 0, 63, 51, 51, 51, 1, 1, 0, 0, 0, 1,
+        ];
+        let active = [
+            0, 0, 5, 241, 214, 12, 88, 11, 63, 54, 187, 16, 63, 51, 51, 51, 0, 1, 0, 0, 0, 1,
+        ];
+        let mut timers = RiseAbilityTimers::default();
+        let mut row = InitCooldownBody::read_exact(&ready).unwrap();
+        timers
+            .attack_recovery
+            .insert(1521, f32::from_bits(0x3f36_bb10));
+        timers.apply(&mut row);
+        assert_eq!(&row.encode().body[..], &active);
+        row.value = 0.35;
+        timers.apply(&mut row);
+        assert_eq!(row.value, 0.35);
+        assert_eq!(row.flags, [0, 1, 0, 0, 0, 1]);
+    }
+
+    fn begin_basic_attack(world: &mut World) -> u64 {
+        use halcyon_sim::{Command, Kind, Position};
+        world.tick = 40 * TICK_HZ;
+        let target = (1..world.entities.len())
+            .find(|&i| {
+                let e = &world.entities[i];
+                e.kind == Kind::Hero && e.team != world.entities[0].team
+            })
+            .unwrap();
+        let target_id = world.entities[target].id;
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world
+            .entities
+            .set_position(target, Position { x: 1., y: 0. });
+        world.command(1, Command::Attack(target_id)).unwrap();
+        for _ in 0..6 {
+            world.step();
+            if world.basic_attack_recovery_ticks(1).unwrap() > 0 {
+                break;
+            }
+        }
+        let ticks = world.basic_attack_recovery_ticks(1).unwrap();
+        assert!(ticks > 1);
+        ticks
+    }
+
+    #[test]
+    fn rise_implicit_attack_is_scoped_to_observed_heroes_and_map() {
+        let data = halcyon_data::GameData::builtin();
+        for (name, rise, has_timer) in [
+            ("Alpha", true, true),
+            ("Idris", true, true),
+            ("Tony", true, true),
+            ("Skye", true, true),
+            ("Baron", true, false),
+            ("Varya", true, false),
+            ("Inara", false, false),
+        ] {
+            let mut world = World::from_data(3, 10, data).unwrap();
+            if rise {
+                world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+            } else {
+                world.use_solo_mid_lane().unwrap();
+            }
+            world.select_hero(0, name, data).unwrap();
+            begin_basic_attack(&mut world);
+            assert_eq!(rise_attack_timer(&world, 0).is_some(), has_timer, "{name}");
+            world.entities.set_hp(0, 0.);
+            assert!(rise_attack_timer(&world, 0).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn rise_attack_recovery_is_frozen_on_seek_and_rejoined_only_while_active() {
+        let (_rooms, _, shared, _rx, opening) =
+            confirm_solo_roster("5v5_bots_solo", Some(&["Inara"]), None, None);
+        let mut room = shared.lock().unwrap();
+        let mut effects = Effects::default();
+        effects.observe(0, &opening);
+        let shared_rows = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(init)
+                .filter(|r| r.owner == 1500 && r.key == SHARED_ATTACK)
+                .collect::<Vec<_>>()
+        };
+        let [ready]: [InitCooldownBody; 1] = shared_rows(&opening).try_into().unwrap();
+        assert_eq!((ready.value, ready.flags), (0., [1, 1, 0, 0, 0, 1]));
+        let ticks = begin_basic_attack(&mut room.world);
+        let frozen = Snapshot::capture(&room, 0, room.world.tick);
+        let mut active = ready;
+        active.value = ticks as f32 / TICK_HZ as f32;
+        active.flags[0] = 0;
+        let rejoin = crate::modes::scene::solo_opening(&mut room, 0).unwrap();
+        assert_eq!(shared_rows(&rejoin), [active]);
+        let rows: Vec<_> = rejoin
+            .iter()
+            .filter_map(init)
+            .filter(|r| r.owner == 1500)
+            .collect();
+        assert_eq!(
+            rows.iter().map(|r| r.key).collect::<Vec<_>>(),
+            [0x6b3e_bf4f, 0x1b18_4adf, SHARED_ATTACK]
+        );
+        room.world.tick += ticks - 1;
+        let last = Snapshot::capture(&room, 0, room.world.tick);
+        room.world.tick += 1;
+        let expired = Snapshot::capture(&room, 0, room.world.tick);
+        let rejoin = crate::modes::scene::solo_opening(&mut room, 0).unwrap();
+        assert!(shared_rows(&rejoin).is_empty());
+        assert_eq!(shared_rows(&expired.render(&effects)), [ready]);
+        assert_eq!(
+            shared_rows(&last.render(&effects)),
+            [InitCooldownBody {
+                value: 1. / TICK_HZ as f32,
+                ..active
+            }]
+        );
+        assert_eq!(shared_rows(&frozen.render(&effects)), [active]);
     }
 
     #[test]

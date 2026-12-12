@@ -566,12 +566,24 @@ pub(crate) fn item_grant(actor: u32, item: u32, instance: u32) -> Message {
     .encode()
 }
 pub(crate) fn append_hero_snapshot(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
+    append_hero_snapshot_with_attack_timer(out, world, entity, None);
+}
+
+pub(crate) fn append_hero_snapshot_with_attack_timer(
+    out: &mut Vec<Message>,
+    world: &World,
+    entity: ActorView<'_>,
+    attack_timer: Option<halcyon_protocol::InitCooldownBody>,
+) {
     if world.is_5v5_enabled()
         && world.tick > 0
         && entity.kind == Kind::Hero
         && let Some(index) = world.entities.gameplay_index(entity.id)
     {
         crate::abilities::cooldowns::rise_inventory(world, index, out);
+        if let Some(timer) = attack_timer {
+            out.push(timer.encode());
+        }
     }
     append_inventory(out, world, entity);
     if entity.kind == Kind::Hero {

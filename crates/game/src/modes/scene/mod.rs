@@ -242,7 +242,21 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
                     native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::Aral);
                 }
             }
-            messages::append_hero_snapshot(&mut out, &room.world, e);
+            // Rejoin declares even fogged opponents for the scoreboard.
+            // An attack in progress is only observable for visible heroes.
+            let attack_timer =
+                if !initial && is_hero && visible && room.known_queue == Some(KnownQueue::SoloBots)
+                {
+                    native_cooldown::rise_attack_timer(&room.world, idx)
+                } else {
+                    None
+                };
+            messages::append_hero_snapshot_with_attack_timer(
+                &mut out,
+                &room.world,
+                e,
+                attack_timer,
+            );
             if is_hero {
                 rise_passives::append(&room.world, e, &mut out);
             }
