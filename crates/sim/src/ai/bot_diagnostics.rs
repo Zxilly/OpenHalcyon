@@ -48,7 +48,9 @@ impl BotDiagnostics {
         hero
     }
 
-    pub(crate) fn decision(
+    /// Record one main hero order and its submission result, including orders
+    /// from an external room driver that bypasses the fixed tick's AI stage.
+    pub fn decision(
         &mut self,
         actor: &Entity,
         elapsed: Duration,

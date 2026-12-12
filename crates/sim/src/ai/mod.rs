@@ -267,10 +267,8 @@ impl Room<'_> {
         if e_vitals.hp > e_vitals.max_hp * 0.22
             && let Some((_, crystal)) = self.entities.iter().enumerate().find(|&(ci, c)| {
                 c.kind == Kind::Crystal
-                    && c.team != e.team
-                    && self.entities.hp(ci) > 0.0
-                    && !self.solo_structure_protected(c)
                     && e_pos.dist(self.entities.position(ci)) <= 14.0
+                    && self.bot_can_target(e.team, ci)
             })
         {
             return Command::Attack(crystal.id);
@@ -295,11 +293,7 @@ impl Room<'_> {
             {
                 return self.turret_exit_order(i, t_pos, t.stats.range, home);
             }
-            let immediate_safe_execute = !threat.targeted_by_enemy_turret
-                && t.kind == Kind::Hero
-                && t_vitals.hp < t_vitals.max_hp * 0.18
-                && e_pos.dist(t_pos) <= e.stats.range
-                && e_vitals.hp > e_vitals.max_hp * 0.45;
+            let immediate_safe_execute = self.can_finish_under_turret(i, ti, threat);
             // If actively targeted by an enemy turret, immediately exit regardless of HP.
             if threat.targeted_by_enemy_turret {
                 return self.turret_exit_order(
@@ -324,7 +318,7 @@ impl Room<'_> {
             let chase_into_undefended_turret = t.kind == Kind::Hero
                 && !immediate_safe_execute
                 && self.point_inside_undefended_enemy_turret(e.team, t_pos)
-                && e_pos.dist(t_pos) > e.stats.range;
+                && self.bot_would_chase(i, ti);
             if ((threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret)
                 || chase_into_undefended_turret)
                 && !immediate_safe_execute
@@ -348,16 +342,18 @@ impl Room<'_> {
             {
                 return self.stabilized_move_to(i, self.retreat_step(i, home));
             }
-            let has_spatial_hazard =
-                threat.hazard_repulsion.x != 0.0 || threat.hazard_repulsion.y != 0.0;
-            let should_dodge_hazard = has_spatial_hazard
-                && threat.hazard_threat >= profile.hazard_dodge_threshold
+            let should_dodge_hazard = threat.needs_dodge(profile.hazard_dodge_threshold)
                 && !(t.kind == Kind::Hero && t_vitals.hp < t_vitals.max_hp * 0.18);
             // Only ranged heroes (`range >= 4.0`) orb-walk kite between auto-attacks, and only
             // when the enemy encroaches inside 65% of attack range (avoiding 3.2u ping-pong at max range).
             let is_ranged_hero = e.stats.range >= 4.0;
-            let attack_cooling = self.entities.combat_clock(i).next_attack
-                > self.tick + profile.kite_cooldown_margin;
+            // VeryEasy disables kiting with a u64::MAX margin.
+            let attack_cooling = self
+                .entities
+                .combat_clock(i)
+                .next_attack
+                .saturating_sub(self.tick)
+                > profile.kite_cooldown_margin;
             let hold_active = self.tick < bb.motion_hold_until;
             let kite_ratio = profile.kite_range_ratio.min(0.65);
             let should_kite = is_ranged_hero
@@ -391,9 +387,7 @@ impl Room<'_> {
             return support_cast;
         }
 
-        if (threat.hazard_repulsion.x != 0.0 || threat.hazard_repulsion.y != 0.0)
-            && threat.hazard_threat >= profile.hazard_dodge_threshold
-        {
+        if threat.needs_dodge(profile.hazard_dodge_threshold) {
             return self.stabilized_move_to(i, self.safe_kite_point(i, threat, home));
         }
 
@@ -609,6 +603,42 @@ mod tests {
     use halcyon_data::BotDifficulty;
 
     #[test]
+    fn bot_drivers_do_not_start_combat_during_native_prep() {
+        let data = halcyon_data::GameData::builtin();
+        let mut fold = World::from_data(3, 6, data).unwrap();
+        fold.use_six_human_roster().unwrap();
+        fold.use_halcyon_fold().unwrap();
+        let mut aral = World::from_data(4, 6, data).unwrap();
+        aral.use_six_human_roster().unwrap();
+        aral.use_aral_lane().unwrap();
+        let mut solo = World::from_data(5, 10, data).unwrap();
+        solo.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        for mut world in [fold, aral, solo] {
+            world.entities[0].bot = true;
+            let prep = world.match_prep_ticks().unwrap();
+            let start = world.entities.position(0);
+            while world.tick < prep - 1 {
+                let decision = world.plan_virtual_player_commands(1);
+                assert!(
+                    decision
+                        .iter()
+                        .all(|cmd| matches!(cmd, Command::Buy(_) | Command::Learn(_)))
+                );
+                world.step();
+                assert_eq!(world.entities.position(0), start);
+                assert_eq!(world.bot_bt_tick_count(1), None);
+            }
+            let evaluation = world.evaluate_hero_policy(1).unwrap();
+            assert_eq!(evaluation.order, Command::Stop);
+            assert!(evaluation.active_item.is_none());
+            for _ in 0..=world.decision_interval(&world.entities[0]) {
+                world.step();
+            }
+            assert!(world.bot_bt_tick_count(1).is_some());
+        }
+    }
+
+    #[test]
     fn modern_ai_zero_divergence_state_digest_across_solomid_aral_and_opted_in_validation() {
         // 1. SoloMid with Hard difficulty (3-tick BT cadence)
         let mut s1 = World::new(11, 0);
@@ -672,6 +702,7 @@ mod tests {
     fn modern_ai_performance_sanity_with_bot_diagnostics() {
         let mut w = World::new(23, 0);
         w.use_solo_mid_lane().unwrap();
+        w.tick = w.match_prep_ticks().unwrap();
         w.set_bot_difficulty(Some(BotDifficulty::VeryHard));
         let mut diag = BotDiagnostics::new(&w);
         let started = std::time::Instant::now();
@@ -700,6 +731,7 @@ mod tests {
         let run_hero_and_item = || {
             let mut w = World::new(31, 0);
             w.use_solo_mid_lane().unwrap();
+            w.tick = w.match_prep_ticks().unwrap();
             w.set_bot_difficulty(Some(BotDifficulty::VeryHard));
             w.enable_builtin_hero_kits();
 
@@ -710,7 +742,7 @@ mod tests {
             v0.max_energy = 400.0;
             v0.hp = v0.max_hp * 0.50;
             w.entities.set_vitals(0, v0);
-            w.entities.status_mut(0).slow_until = 50;
+            w.entities.status_mut(0).slow_until = w.tick + 50;
             w.entities.status_mut(0).slow_factor = 0.75;
             w.entities.set_gold(0, 5000);
             w.shop.enable_all_store_for_test();
@@ -750,6 +782,7 @@ mod tests {
         // 2. 5v5 free-roam AI bounds (Blackclaw/Ghostwing pits) + safe Recall channel completion.
         let mut w5 = World::new(37, 0);
         w5.use_sovereigns_rise_5v5(None).unwrap();
+        w5.tick = w5.match_prep_ticks().unwrap();
         w5.set_bot_difficulty(Some(BotDifficulty::VeryHard));
         assert!(w5.is_position_walkable(Position { x: 2.85, y: -29.77 }));
         assert!(w5.is_position_reachable(w5.entities.position(0), Position { x: -2.85, y: 29.77 }));
@@ -900,6 +933,7 @@ mod tests {
         let make_kite_world = |diff| {
             let mut w = World::new(43, 0);
             w.use_solo_mid_lane().unwrap();
+            w.tick = w.match_prep_ticks().unwrap();
             w.set_bot_difficulty(Some(diff));
             for idx in 2..w.entities.len() {
                 if matches!(w.entities[idx].kind, Kind::Hero | Kind::Minion) {

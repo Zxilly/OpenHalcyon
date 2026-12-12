@@ -619,7 +619,7 @@ impl Room<'_> {
             if !near_inner_defense {
                 continue;
             }
-            if !self.visible_index(hero.team, ei)
+            if !self.bot_can_target(hero.team, ei)
                 || !self.is_position_reachable(hero_pos, enemy_pos)
             {
                 continue;
@@ -673,7 +673,7 @@ impl Room<'_> {
             {
                 continue;
             }
-            if !self.visible_index(hero.team, ei)
+            if !self.bot_can_target(hero.team, ei)
                 || !self.is_position_reachable(hero_pos, enemy_pos)
             {
                 continue;
@@ -745,13 +745,13 @@ impl Room<'_> {
             }
             let camp_pos = self.entities.position(ci);
             let d = hero_pos.dist(camp_pos);
-            if d > 22.0 {
+            // Score only camps the team can actually target. Otherwise a bot
+            // can alternate between a hidden camp's anchor and its lane each
+            // time it crosses the arrival radius, with no legal attack.
+            if d > 22.0 || !self.bot_can_target(hero.team, ci) {
                 continue;
             }
             if !self.is_position_reachable(hero_pos, camp_pos) {
-                continue;
-            }
-            if !self.visible_index(hero.team, ci) && d > 16.0 {
                 continue;
             }
             // Don't leave an active close minion wave right next to us to farm a far camp.
@@ -801,7 +801,7 @@ impl Room<'_> {
                 eh.kind == Kind::Hero
                     && eh.team != hero.team
                     && eh_vitals.hp > 0.0
-                    && self.visible_index(hero.team, ei)
+                    && self.bot_can_target(hero.team, ei)
                     && self.entities.position(ei).dist(hero_pos) <= hero.stats.range + 2.5
                     && (eh_vitals.hp / eh_vitals.max_hp.max(1.0)) < hp_ratio * 0.65
                     && (eh_vitals.hp / eh_vitals.max_hp.max(1.0)) < 0.22
@@ -809,10 +809,9 @@ impl Room<'_> {
         let finishing_enemy_crystal = self.entities.iter().enumerate().any(|(ci, c)| {
             let c_vitals = self.entities.vitals(ci);
             c.kind == Kind::Crystal
-                && c.team != hero.team
-                && c_vitals.hp > 0.0
                 && c_vitals.hp < c_vitals.max_hp * 0.25
                 && hero_pos.dist(self.entities.position(ci)) <= 16.0
+                && self.bot_can_target(hero.team, ci)
         });
 
         MacroContext {
@@ -926,6 +925,58 @@ mod tests {
                     "{difficulty:?} at tick {tick}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn junglers_only_rank_camps_their_team_can_target() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(21, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        while world.tick < 25 * TICK_HZ {
+            world.step();
+        }
+        let hero = 2;
+        let anchor = Position { x: 14.85, y: 38.12 };
+        let camp = (0..world.entities.len())
+            .find(|&i| world.entities.position(i).dist(anchor) < 0.01)
+            .unwrap();
+        // These successive positions straddle the 1u arrival radius. A route
+        // can be projected onto the mesh, but the first member is out of sight.
+        let other = (0..world.entities.len())
+            .find(|&i| {
+                world
+                    .entities
+                    .position(i)
+                    .dist(Position { x: 12.89, y: 36.74 })
+                    < 0.01
+            })
+            .unwrap();
+        for pos in [
+            Position {
+                x: 14.426208,
+                y: 38.240627,
+            },
+            Position {
+                x: 13.936587,
+                y: 37.820755,
+            },
+        ] {
+            world.entities.set_position(hero, pos);
+            let threat = world.evaluate_threat(hero);
+            assert!(world.is_position_reachable(pos, anchor));
+            assert!(!world.visible_index(0, camp));
+            assert!(world.visible_index(0, other));
+            assert_eq!(
+                world.find_jungle_camp(hero, &threat).map(|(id, _)| id),
+                Some(world.entities[other].id)
+            );
+            world.entities.set_hp(other, 0.0);
+            assert!(world.find_jungle_camp(hero, &threat).is_none());
+            world.entities.set_hp(other, world.entities.max_hp(other));
         }
     }
 

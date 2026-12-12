@@ -2082,6 +2082,7 @@ mod tests {
         let mut w = World::new(17, 6);
         w.use_six_human_roster().unwrap();
         w.use_aral_lane().unwrap();
+        w.tick = w.match_prep_ticks().unwrap();
         w.entities.truncate(1);
         w.entities[0].bot = true;
         let tenth = 0.1 * w.entities.max_hp(0);

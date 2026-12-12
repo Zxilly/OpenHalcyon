@@ -21,6 +21,40 @@ enum Priority {
 }
 
 impl Room<'_> {
+    pub(super) fn bot_can_target(&self, team: u8, index: usize) -> bool {
+        let target = &self.entities[index];
+        target.team != team
+            && self.entities.hp(index) > 0.0
+            && !self.is_untargetable(index)
+            && !self.solo_structure_protected(target)
+            && self.visible_index(team, index)
+    }
+
+    pub(super) fn bot_would_chase(&self, caster: usize, target: usize) -> bool {
+        let t = &self.entities[target];
+        let range = self.entity_attack_range(caster)
+            + self.armed_pursuit(caster, t.kind).map_or(0., |p| p.range);
+        let distance = self
+            .entities
+            .position(caster)
+            .dist(self.entities.position(target));
+        self.basic_attack_needs_approach(caster, t, distance, range)
+    }
+
+    pub(super) fn can_finish_under_turret(
+        &self,
+        caster: usize,
+        target: usize,
+        threat: &ThreatAssessment,
+    ) -> bool {
+        self.entities[target].kind == Kind::Hero
+            && !threat.targeted_by_enemy_turret
+            && self.entities.hp(target) < self.entities.max_hp(target) * 0.18
+            && self.entities.hp(caster) > self.entities.max_hp(caster) * 0.45
+            && self.entities.combat_clock(caster).next_attack <= self.tick
+            && !self.bot_would_chase(caster, target)
+    }
+
     pub(crate) fn opening_ranged_march(&self, actor: usize) -> bool {
         self.entities.combat_clock(actor).lane_march_start.is_some()
             && matches!(
@@ -81,11 +115,10 @@ impl Room<'_> {
             };
             if d > sensor + sensor_edge
                 || !self.layout.clear(e_pos, t_tf.position)
-                || self.solo_structure_protected(t)
+                || !self
+                    .index(t.id)
+                    .is_some_and(|j| self.bot_can_target(e.team, j))
             {
-                return;
-            }
-            if !self.visible(e.team, t) {
                 return;
             }
             let hit_tick = self.tick + 3 + (d * TICK_HZ as f32 / 18.).ceil() as u64;
@@ -316,7 +349,6 @@ impl Room<'_> {
 
         let e = &self.entities[caster];
         let e_pos = self.entities.position(caster);
-        let e_vitals = self.entities.vitals(caster);
         let e_order = self.entities.order(caster);
         let profile = self.effective_bot_difficulty(caster).behavior_profile();
         let last_hit_cutoff = e.stats.weapon * profile.last_hit_threshold_mult;
@@ -335,11 +367,13 @@ impl Room<'_> {
             }
             let d = e_pos.dist(t_tf.position);
             let effective_sensor = if is_focus { sensor.max(18.0) } else { sensor };
-            if d > effective_sensor || self.solo_structure_protected(t) {
+            if d > effective_sensor || !self.combat_clear(e.kind, e_pos, t.kind, t_tf.position) {
                 return;
             }
-            if !self.combat_clear(e.kind, e_pos, t.kind, t_tf.position) || !self.visible(e.team, t)
-            {
+            let Some(target) = self.index(t.id) else {
+                return;
+            };
+            if !self.bot_can_target(e.team, target) {
                 return;
             }
 
@@ -365,11 +399,8 @@ impl Room<'_> {
                     && self.point_inside_enemy_turret_range(e.team, t_tf.position));
             let hero_in_tanked_enemy_turret =
                 hero_in_any_enemy_turret && !hero_in_undefended_turret;
-            let safe_execute_under_turret = t.kind == Kind::Hero
-                && t_vitals.hp < t_vitals.max_hp * 0.18
-                && e_vitals.hp > e_vitals.max_hp * 0.45
-                && d <= e.stats.range
-                && !threat.targeted_by_enemy_turret;
+            let safe_execute_under_turret =
+                hero_in_any_enemy_turret && self.can_finish_under_turret(caster, target, threat);
             if matches!(mode, MacroMode::Teamfight | MacroMode::LanePush)
                 && hero_in_any_enemy_turret
                 && !safe_execute_under_turret
@@ -382,7 +413,7 @@ impl Room<'_> {
                 MacroMode::Retreat => {
                     // Only finish an immediate lethal hero target while escaping if safe.
                     if t.kind == Kind::Hero
-                        && d <= e.stats.range
+                        && !self.bot_would_chase(caster, target)
                         && t_vitals.hp <= e.stats.weapon * 1.5
                         && !threat.in_enemy_turret_range
                         && !threat.targeted_by_enemy_turret
@@ -486,6 +517,7 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use crate::Position;
     use crate::World;
     #[derive(bevy_ecs::component::Component)]
@@ -493,6 +525,66 @@ mod tests {
     #[derive(bevy_ecs::component::Component)]
     #[component(storage = "SparseSet")]
     struct SparseBotMemory;
+
+    #[test]
+    fn an_untargetable_focus_cannot_mask_a_legal_attack() {
+        let mut world = World::new(2, 0);
+        world.entities.truncate(3);
+        world.set_modern_ai(true);
+        for i in 0..3 {
+            world.entities[i].team = u8::from(i != 0);
+            world
+                .entities
+                .set_position(i, Position { x: i as f32, y: 0. });
+        }
+        let focus = world.entities[1].id;
+        let other = world.entities[2].id;
+        let mut visibility = world.entities.visibility_state(1);
+        visibility.untargetable = true;
+        world.entities.set_visibility_state(1, visibility);
+        assert!(world.visible_index(0, 1));
+        assert_eq!(
+            world.command(1, Command::Attack(focus)),
+            Err("invalid target")
+        );
+        let threat = world.evaluate_threat(0);
+        assert_eq!(
+            world.choose_target_modern(0, MacroMode::Teamfight, Some(focus), &threat),
+            Some(2)
+        );
+        assert_eq!(world.choose_target(0), Some(2));
+        world.command(1, Command::Attack(other)).unwrap();
+        visibility.untargetable = false;
+        world.entities.set_visibility_state(1, visibility);
+        assert_eq!(
+            world.choose_target_modern(0, MacroMode::Teamfight, Some(focus), &threat),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_ready_hit_on_the_collision_edge_does_not_reverse_a_committed_heading() {
+        let mut world = World::new(5, 0);
+        world.use_solo_mid_lane().unwrap();
+        world.entities.truncate(2);
+        world.tick = 600;
+        world.entities[0].stats.range = 6.0;
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.entities.set_position(1, Position { x: -6.6, y: 0. });
+        world.entities.set_hp(1, 1.);
+        let threat = world.evaluate_threat(0);
+        world.step_bot_macro_bt(0, &threat);
+        let until = world.tick + 10;
+        let bb = world.bot_brains.blackboard_mut(1).unwrap();
+        bb.last_move_heading = Some((1., 0.));
+        bb.heading_locked_until = until;
+        assert!(world.can_finish_under_turret(0, 1, &threat));
+        assert_eq!(world.modern_hero_policy_order(0).0, Command::Attack(2));
+        world.entities.combat_clock_mut(0).next_attack = until;
+        assert!(!world.can_finish_under_turret(0, 1, &threat));
+        world.entities.set_position(1, Position { x: -7.5, y: 0. });
+        assert!(world.bot_would_chase(0, 1));
+    }
 
     #[test]
     fn standard_blitz_lane_minion_defends_a_nearby_hero_after_enemy_basic_impact() {

@@ -6,7 +6,7 @@ use crate::modes::{aral, fold_blitz, fun_modes, scene};
 use crate::replication::npc_projectile;
 use crate::transport;
 use halcyon_protocol::ce::{KnownQueue, NativeMode};
-use halcyon_sim::Event;
+use halcyon_sim::{BotDiagnostics, Event};
 use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
@@ -70,26 +70,23 @@ impl Room {
     }
 
     pub(crate) fn tick(&mut self) {
-        let _ = self.tick_inner(halcyon_sim::World::step);
+        let _ = self.tick_inner(None);
     }
 
     #[cfg(test)]
     pub(crate) fn tick_capturing_events(&mut self) -> Vec<Event> {
-        self.tick_inner(halcyon_sim::World::step)
+        self.tick_inner(None)
     }
 
     #[cfg(test)]
     pub(crate) fn tick_with_bot_diagnostics(
         &mut self,
-        diagnostics: &mut halcyon_sim::BotDiagnostics,
+        diagnostics: &mut BotDiagnostics,
     ) -> Vec<Event> {
-        self.tick_inner(|world| world.step_diagnosed(diagnostics))
+        self.tick_inner(Some(diagnostics))
     }
 
-    fn tick_inner(
-        &mut self,
-        step: impl FnOnce(&mut halcyon_sim::World) -> Vec<Event>,
-    ) -> Vec<Event> {
+    fn tick_inner(&mut self, mut diagnostics: Option<&mut BotDiagnostics>) -> Vec<Event> {
         if !self.admitted || *self.stop.borrow() {
             return Vec::new();
         }
@@ -160,8 +157,11 @@ impl Room {
             ));
         }
         self.world.set_external_bot_driver(true);
-        let mut virtual_events = self.drive_virtual_bot_players();
-        let mut events = step(&mut self.world);
+        let mut virtual_events = self.drive_virtual_bot_players(diagnostics.as_deref_mut());
+        let mut events = match diagnostics {
+            Some(diagnostics) => self.world.step_diagnosed(diagnostics),
+            None => self.world.step(),
+        };
         if !virtual_events.is_empty() {
             virtual_events.append(&mut events);
             events = virtual_events;
@@ -230,7 +230,10 @@ impl Room {
     /// Drives all AI hero seats (and any opted-in `qa-ai-owner` seat) as internal virtual
     /// players by submitting their planned `Command`s through the exact same `Room` command
     /// pipeline used by human TCP sessions before advancing the authoritative simulation step.
-    fn drive_virtual_bot_players(&mut self) -> Vec<Event> {
+    fn drive_virtual_bot_players(
+        &mut self,
+        mut diagnostics: Option<&mut BotDiagnostics>,
+    ) -> Vec<Event> {
         use halcyon_sim::{Command, ItemEvent, Kind, ProgressionEvent};
 
         #[cfg(feature = "qa-ai-owner")]
@@ -249,27 +252,39 @@ impl Room {
 
         let mut virtual_events = Vec::new();
         for (seat, actor_id) in virtual_seats {
-            let planned = self.world.plan_virtual_player_commands(actor_id);
+            let (purchase, learn) = self.world.virtual_player_progression(actor_id);
+            if let Some(item) = purchase
+                && fun_modes::allows_shop_purchase(self, seat, item.template())
+                && let Ok(Some(receipt)) = self.world.try_purchase(actor_id, item)
+            {
+                virtual_events.push(Event::Item(ItemEvent::Purchase(receipt)));
+            }
+            if let Some(slot) = learn
+                && self.submit_hero_command(seat, Command::Learn(slot)).is_ok()
+            {
+                virtual_events.push(Event::Progression(ProgressionEvent::Learned {
+                    source: actor_id,
+                    slot,
+                }));
+            }
+            let started = diagnostics.as_ref().map(|_| Instant::now());
+            let planned = self.world.plan_virtual_player_actions(actor_id);
+            let elapsed = started.map(|start| start.elapsed());
             for cmd in planned {
-                match cmd {
-                    Command::Buy(item) => {
-                        if fun_modes::allows_shop_purchase(self, seat, item.template())
-                            && let Ok(Some(receipt)) = self.world.try_purchase(actor_id, item)
-                        {
-                            virtual_events.push(Event::Item(ItemEvent::Purchase(receipt)));
-                        }
-                    }
-                    Command::Learn(slot) => {
-                        if self.submit_hero_command(seat, Command::Learn(slot)).is_ok() {
-                            virtual_events.push(Event::Progression(ProgressionEvent::Learned {
-                                source: actor_id,
-                                slot,
-                            }));
-                        }
-                    }
-                    other => {
-                        let _ = self.submit_hero_command(seat, other);
-                    }
+                let result = self.submit_hero_command(seat, cmd);
+                // The fixed tick skips externally driven heroes. Count only
+                // the main order, excluding concurrent item use.
+                if let (Some(diag), Some(elapsed)) = (diagnostics.as_deref_mut(), elapsed)
+                    && matches!(
+                        cmd,
+                        Command::Attack(_)
+                            | Command::MoveTo(_)
+                            | Command::Stop
+                            | Command::Recall
+                            | Command::Cast { .. }
+                    )
+                {
+                    diag.decision(&self.world.entities[seat], elapsed, cmd, result);
                 }
             }
         }
@@ -1073,8 +1088,9 @@ mod surrender_tail_tests {
         let mut saw_bot_learn = false;
         let mut saw_bot_move = false;
         let bot_id = room.world.entities[1].id;
+        let mut diagnostics = halcyon_sim::BotDiagnostics::new(&room.world);
         for _ in 0..(20 * halcyon_sim::TICK_HZ) {
-            let events = room.tick_capturing_events();
+            let events = room.tick_with_bot_diagnostics(&mut diagnostics);
             assert!(
                 room.world.external_bot_driver(),
                 "Room ticks must run with external_bot_driver enabled"
@@ -1111,5 +1127,6 @@ mod surrender_tail_tests {
             saw_bot_move,
             "virtual bot must move via unified Room pipeline"
         );
+        assert!(diagnostics.heroes()[&bot_id].decisions > 0);
     }
 }

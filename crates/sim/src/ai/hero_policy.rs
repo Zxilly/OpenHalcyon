@@ -6,6 +6,7 @@
 
 use crate::ecs::world::{Command, Kind, Room};
 use crate::{AbilitySlot, BasicItem, MacroMode};
+use halcyon_data::BotDifficultyExt;
 use serde::Serialize;
 
 /// Intentions produced by one evaluation of the built-in hero policy.
@@ -28,6 +29,22 @@ pub struct HeroPolicyDecision {
 }
 
 impl Room<'_> {
+    /// The AI waits for the same match-start delay that the scene advertises.
+    /// Shopping has its own cadence and remains available during the countdown.
+    pub(crate) fn bot_prep_active(&self) -> bool {
+        self.match_prep_ticks().is_some_and(|end| self.tick < end)
+    }
+
+    /// In the CE 5v5 Solo replay c65272bb every bot's first 0x043A is in
+    /// the same batch at the end of the opening countdown.
+    pub(crate) fn bot_learn_due(&self, offset: u64) -> bool {
+        if self.is_5v5_enabled() {
+            let end = crate::SOVEREIGNS_5V5_PREP_TICKS;
+            return self.tick == end || (self.tick > end && offset.is_multiple_of(5));
+        }
+        offset.is_multiple_of(5)
+    }
+
     /// Shop intention for an automated hero, honouring the bot shop deferral.
     pub(crate) fn bot_shop_intent(&self, i: usize) -> Option<BasicItem> {
         let shop_deferred = self.entities[i]
@@ -66,13 +83,26 @@ impl Room<'_> {
         let prev_order = self.entities.order(i);
         let hero_pos = self.entities.position(i);
         let hero_team = self.entities[i].team;
-        let hero_range = self.entities[i].stats.range;
         let mut cmd = self.decide_with_context(i, &bb, &threat);
         let actor_id = self.entities[i].id;
         let now_tick = self.tick;
         let urgent_move = threat.targeted_by_enemy_turret
             || bb.mode == MacroMode::Retreat
+            || threat.needs_dodge(
+                self.effective_bot_difficulty(i)
+                    .behavior_profile()
+                    .hazard_dodge_threshold,
+            )
             || (threat.in_enemy_turret_range && !threat.allied_minion_tanking_turret);
+
+        // Varya's perk interprets a move order during B as an immediate dash.
+        // Keep the charge unless a threat requires moving now.
+        if !urgent_move
+            && matches!(cmd, Command::MoveTo(_))
+            && self.ai_waiting_for_charge(i, AbilitySlot::B)
+        {
+            cmd = Command::Stop;
+        }
 
         // Suppress tiny <0.9u non-urgent standoff micro-steps into a clean Stop.
         if !urgent_move
@@ -89,7 +119,7 @@ impl Room<'_> {
                 Command::Attack(tid) => {
                     let j = room.index(tid)?;
                     let t_pos = room.entities.position(j);
-                    if hero_pos.dist(t_pos) > hero_range + 0.45 {
+                    if room.bot_would_chase(i, j) {
                         t_pos
                     } else {
                         return None;
@@ -121,8 +151,7 @@ impl Room<'_> {
                 }
                 Command::Attack(prev_id)
                     if self.index(prev_id).is_some_and(|j| {
-                        self.entities.hp(j) > 0.0
-                            && self.visible_index(hero_team, j)
+                        self.bot_can_target(hero_team, j)
                             && !self.point_inside_undefended_enemy_turret(
                                 hero_team,
                                 self.entities.position(j),
@@ -205,51 +234,78 @@ impl Room<'_> {
         (cmd, active_item)
     }
 
-    /// Evaluates the built-in hero AI controller for any living hero seat (`actor_id`) and
-    /// returns the ordered list of standard player [`Command`]s to submit for the current tick
-    /// through the unified [`Room::command`] pipeline.
-    ///
-    /// Respects decision cadence, Blitz prep lock, active basic-attack windup, dash flight lock,
-    /// and Kensei A bot recast pacing strictly inside the AI controller (never mutating physics
-    /// rules for bots).
-    pub fn plan_virtual_player_commands(&mut self, actor_id: u32) -> Vec<Command> {
-        let mut out = Vec::new();
+    fn ready_virtual_player(&self, actor_id: u32) -> Option<usize> {
         if self.winner.is_some() {
-            return out;
+            return None;
         }
-        let Some(i) = self.index(actor_id) else {
-            return out;
-        };
+        let i = self.index(actor_id)?;
         let e = &self.entities[i];
-        if e.kind != Kind::Hero || self.entities.hp(i) <= 0.0 {
-            return out;
+        // Alpha has a positive reboot health pool but cannot accept any orders yet.
+        if e.kind != Kind::Hero || self.entities.hp(i) <= 0.0 || self.entities.is_rebooting(i) {
+            return None;
         }
         if self.entities.status(i).stun_until > self.tick
             || self.entities.hero_kit(i).is_some_and(|k| {
                 self.tick < k.fear_until || self.tick < k.sleep_until || self.tick < k.taunt_until
             })
         {
-            return out;
+            return None;
         }
-        let offset = self.tick + u64::from(actor_id);
-        let winding = self.entities.combat_clock(i).winding.is_some();
-        let casting_or_channeling = self.entities.cast(i).is_some()
+        if self.entities.combat_clock(i).winding.is_some()
+            || self.entities.cast(i).is_some()
             || self.entities.status(i).channel_until >= self.tick
             || self
                 .entities
                 .item_runtime(i)
-                .is_some_and(|rt| rt.teleport_channel.is_some());
-        if !winding && !casting_or_channeling && offset.is_multiple_of(5) {
-            if let Some(item) = self.bot_shop_intent(i) {
-                out.push(Command::Buy(item));
-            }
-            if let Some(slot) = self.bot_learn_intent(i) {
-                out.push(Command::Learn(slot));
-            }
+                .is_some_and(|rt| rt.teleport_channel.is_some())
+        {
+            return None;
         }
-        if self.blitz_prep_active() || winding || casting_or_channeling {
+        Some(i)
+    }
+
+    /// Apply these intentions before planning combat. A rank change can
+    /// change both the reach and the energy cost on this very tick.
+    pub fn virtual_player_progression(
+        &self,
+        actor_id: u32,
+    ) -> (Option<BasicItem>, Option<AbilitySlot>) {
+        let Some(i) = self.ready_virtual_player(actor_id) else {
+            return (None, None);
+        };
+        let offset = self.tick + u64::from(actor_id);
+        let purchase = offset
+            .is_multiple_of(5)
+            .then(|| self.bot_shop_intent(i))
+            .flatten();
+        let learn = self
+            .bot_learn_due(offset)
+            .then(|| self.bot_learn_intent(i))
+            .flatten();
+        (purchase, learn)
+    }
+
+    /// Single-snapshot preview for callers without a live command driver.
+    /// Live rooms submit progression first, then evaluate actions once.
+    pub fn plan_virtual_player_commands(&mut self, actor_id: u32) -> Vec<Command> {
+        let (purchase, learn) = self.virtual_player_progression(actor_id);
+        let mut out = Vec::new();
+        out.extend(purchase.map(Command::Buy));
+        out.extend(learn.map(Command::Learn));
+        out.extend(self.plan_virtual_player_actions(actor_id));
+        out
+    }
+
+    /// Select active items and the main order at the updated rank.
+    pub fn plan_virtual_player_actions(&mut self, actor_id: u32) -> Vec<Command> {
+        let mut out = Vec::new();
+        let Some(i) = self.ready_virtual_player(actor_id) else {
+            return out;
+        };
+        if self.bot_prep_active() {
             return out;
         }
+        let offset = self.tick + u64::from(actor_id);
         let interval = self
             .bot_difficulty
             .map_or(5, halcyon_data::BotDifficulty::decision_ticks);
@@ -329,8 +385,17 @@ impl Room<'_> {
             return Err("layout uses the legacy policy");
         }
         let purchase = self.bot_shop_intent(i);
-        let learn = self.bot_learn_intent(i);
-        let (order, active_item) = self.modern_hero_policy_order(i);
+        let preparing = self.bot_prep_active();
+        let learn = if preparing && self.is_5v5_enabled() {
+            None
+        } else {
+            self.bot_learn_intent(i)
+        };
+        let (order, active_item) = if preparing {
+            (Command::Stop, None)
+        } else {
+            self.modern_hero_policy_order(i)
+        };
         Ok(HeroPolicyDecision {
             purchase,
             learn,

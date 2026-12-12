@@ -15,6 +15,78 @@ use crate::Room;
 use halcyon_data::EntityTemplate;
 
 impl Room<'_> {
+    fn ai_active_zone(&self, owner: u32, kind: u8) -> Option<(Position, f32, u64)> {
+        use crate::heroes::engine::{KitEffect, KitEffectKind};
+
+        self.entities.spells::<KitEffect>().find_map(|effect| {
+            if effect.owner_id == owner
+                && let KitEffectKind::GroundZone {
+                    zone_kind,
+                    radius,
+                    end_tick,
+                    ..
+                } = effect.kind
+                && zone_kind == kind
+                && self.tick < end_tick
+            {
+                Some((effect.position, radius, end_tick))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn ai_detonation_order(
+        &self,
+        caster: usize,
+        slot: AbilitySlot,
+        enemy: Option<usize>,
+    ) -> Option<Command> {
+        use crate::heroes::kits::{LYRA_SIGIL_ZONE, WARHAWK_GRENADE_ZONE};
+
+        let hero = &self.entities[caster];
+        let sigil = slot == AbilitySlot::A;
+        let kind = if sigil {
+            LYRA_SIGIL_ZONE
+        } else {
+            WARHAWK_GRENADE_ZONE
+        };
+        let (center, radius, end) = self.ai_active_zone(hero.id, kind)?;
+        let inside = |i| self.entities.position(i).dist(center) <= radius;
+        let rescue = sigil
+            && self
+                .lowest_ally(caster, inside)
+                .is_some_and(|i| self.entities.hp(i) < self.entities.max_hp(i) * 0.45);
+        // Match the native sigil's final three seconds. Early detonation
+        // trades its sustained healing and vision for a burst.
+        let hit = enemy.is_some_and(|ei| {
+            inside(ei)
+                && self.bot_can_target(hero.team, ei)
+                && (!sigil
+                    || end - self.tick <= 3 * crate::TICK_HZ
+                    || self.entities.hp(ei) < self.entities.max_hp(ei) * 0.18)
+        });
+        let target = CastTarget::SelfCast;
+        ((rescue || hit) && self.can_cast(caster, slot, target))
+            .then_some(Command::Cast { slot, target })
+    }
+
+    pub(super) fn ai_waiting_for_charge(&self, caster: usize, slot: AbilitySlot) -> bool {
+        self.entities.hero_kit(caster).is_some_and(|k| {
+            k.step_stage[slot.idx()] == 1
+                && self.tick < k.recast_until[slot.idx()]
+                && self.tick < k.timers[0]
+                && matches!(
+                    (
+                        EntityTemplate::from_raw(self.entities[caster].type_id),
+                        slot
+                    ),
+                    (Some(EntityTemplate::Amael), AbilitySlot::A)
+                        | (Some(EntityTemplate::Varya), AbilitySlot::B)
+                )
+        })
+    }
+
     /// Evaluates support/escape/combat abilities using Layer 4 response-curve utility
     /// while preserving all modeled hero-specific triggers.
     pub(crate) fn hero_utility_cast_order(
@@ -32,12 +104,39 @@ impl Room<'_> {
         let hero_pos = self.entities.position(caster);
         let hero_vitals = self.entities.vitals(caster);
         let hero_ranks = self.entities.ability_ranks(caster);
-        if self.entities.status(caster).silence_until > self.tick
+        if self.entities.is_rebooting(caster)
+            || self.entities.status(caster).silence_until > self.tick
             || self.has_active_channel_beam(hero.id)
         {
             return None;
         }
         let profile = self.effective_bot_difficulty(caster).behavior_profile();
+        let hero_kit = self.entities.hero_kit(caster);
+        let recast =
+            |slot: AbilitySlot| hero_kit.filter(|k| self.tick < k.recast_until[slot.idx()]);
+        let template = EntityTemplate::from_raw(hero.type_id);
+        let detonate = match template {
+            Some(EntityTemplate::Lyra) if recast(A).is_some() => Some(A),
+            Some(EntityTemplate::Warhawk) if recast(B).is_some() => Some(B),
+            _ => None,
+        };
+        if let Some(slot) = detonate
+            && let Some(order) = self.ai_detonation_order(caster, slot, enemy)
+        {
+            return Some(order);
+        }
+        // Both A and B also interrupt Red Mist. Keep spinning while the
+        // current victim is in its damage zone, unless withdrawing.
+        if template == Some(EntityTemplate::Rona)
+            && recast(C).is_some()
+            && bb.mode != MacroMode::Retreat
+            && let Some(ei) = enemy
+            && let Some((_, radius, _)) =
+                self.ai_active_zone(hero.id, crate::heroes::engine::RONA_WHIRLWIND_ZONE)
+            && hero_pos.dist(self.entities.position(ei)) <= radius
+        {
+            return None;
+        }
 
         // 1. High-priority modeled hero support/signature triggers (e.g. Adagio heal, Lorelai veil).
         if hero.type_id == EntityTemplate::Adagio.as_raw()
@@ -65,16 +164,19 @@ impl Room<'_> {
             });
         }
 
-        // 2. Data-driven 61-hero utility scoring across all primary slots [A, B, C].
+        // Use the same CFF0 form that the kit executor will release.
         let kit = self.classified_kit_for(hero.type_id, hero.stats.range);
+        let slots = if self.entities.hero_kit(caster).is_some_and(|k| k.form == 1) {
+            kit.alternate.as_ref().unwrap_or(&kit.primary)
+        } else {
+            &kit.primary
+        };
         let hero_hp_ratio = (hero_vitals.hp / hero_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
         let hero_energy_ratio = if hero_vitals.max_energy > 0.0 {
             (hero_vitals.energy / hero_vitals.max_energy).clamp(0.0, 1.0)
         } else {
             1.0
         };
-        let (lowest_ally_id, lowest_ally_hp_ratio, lowest_ally_dist) =
-            self.lowest_ally_snapshot(caster);
         let (enemy_kind, enemy_dist, enemy_hp_ratio, enemy_cluster_count) = match enemy {
             Some(ei) => {
                 let e = &self.entities[ei];
@@ -100,23 +202,70 @@ impl Room<'_> {
             enemy_dist,
             enemy_hp_ratio,
             enemy_cluster_count,
-            lowest_ally_hp_ratio,
-            lowest_ally_dist,
+            lowest_ally_hp_ratio: hero_hp_ratio,
+            lowest_ally_dist: 0.0,
         };
 
         let mut best_cast: Option<(f32, u8, Command)> = None;
-        for classified in &kit.primary {
+        for mut classified in slots.iter().copied() {
             let slot = classified.slot;
-            let kit_recast = self
-                .entities
-                .hero_kit(caster)
-                .is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
+            if detonate == Some(slot) {
+                continue;
+            }
+            let kit_recast = recast(slot);
+            if let Some(k) = kit_recast {
+                use crate::heroes::engine::marks;
+                match (template, slot) {
+                    // Legal second presses that only end the active skill.
+                    (Some(EntityTemplate::Skye | EntityTemplate::Ylva), A)
+                    | (Some(EntityTemplate::Rona), C) => continue,
+                    // Release at full range (Amael) or unlock the second dash (Varya).
+                    _ if bb.mode != MacroMode::Retreat
+                        && self.ai_waiting_for_charge(caster, slot) =>
+                    {
+                        continue;
+                    }
+                    // Anka blinks to the original victim regardless of the aim point.
+                    // Inara can leap to any enemy marked by her kick.
+                    (Some(EntityTemplate::Anka), A) | (Some(EntityTemplate::Inara), B) => {
+                        let Some(ei) = enemy else { continue };
+                        let mark = if slot == A {
+                            if self.entities[ei].id != k.recast_target[slot.idx()] {
+                                continue;
+                            }
+                            marks::ANKA_MARKED
+                        } else {
+                            marks::BANISHING_MARK
+                        };
+                        if !self.bot_can_target(hero.team, ei)
+                            || !self
+                                .entities
+                                .hero_kit(ei)
+                                .and_then(|v| v.marks.get(&mark))
+                                .is_some_and(|m| {
+                                    m.source_id == hero.id && m.until > self.tick && m.stacks > 0
+                                })
+                        {
+                            continue;
+                        }
+                        classified.primary_role = AbilityRole::Engage;
+                        classified.roles = classified.roles.with(AbilityRole::Engage);
+                    }
+                    (Some(EntityTemplate::Amael), A)
+                    | (Some(EntityTemplate::Miho | EntityTemplate::Varya), B)
+                    | (Some(EntityTemplate::Inara), C) => {
+                        classified.primary_role = AbilityRole::Engage;
+                        classified.roles = classified.roles.with(AbilityRole::Engage);
+                    }
+                    _ => {}
+                }
+            }
             let allow_lvl1_ult = slot == AbilitySlot::C
                 && self.hero_kit_enabled()
                 && crate::heroes::kits::kit_spec(hero.type_id)
                     .is_some_and(|s| s.ult_from_level_one);
             if (hero_ranks[slot.idx()] == 0 && !allow_lvl1_ult)
-                || (self.entities.cooldown(caster)[slot.idx()] > self.tick && !kit_recast)
+                || (self.entities.cooldown(caster)[slot.idx()] > self.tick && kit_recast.is_none())
             {
                 continue;
             }
@@ -136,7 +285,10 @@ impl Room<'_> {
                     continue;
                 }
             }
-            let eff_range = self.ai_effective_cast_range(caster, slot, Some(classified));
+            // The classifier's first-rank estimate can differ from the active rank,
+            // form and talent. Resolve the reach once for both aiming and scoring.
+            let eff_range = self.ai_effective_cast_range(caster, slot, Some(&classified));
+            classified.estimated_range = eff_range;
             let allow_out_of_range = matches!(
                 classified.primary_role,
                 AbilityRole::Heal | AbilityRole::Barrier
@@ -145,20 +297,34 @@ impl Room<'_> {
             if !allow_out_of_range && eff_range < 180.0 && enemy_dist > eff_range + 0.5 {
                 continue;
             }
-            let Some(target) = self.resolve_cast_target(
-                caster,
-                classified,
-                enemy,
-                lowest_ally_id,
-                hero.id,
-                profile.skillshot_lead_factor,
-            ) else {
+            let Some(target) =
+                self.resolve_cast_target(caster, &classified, enemy, profile.skillshot_lead_factor)
+            else {
                 continue;
             };
-            if !self.can_cast(caster, slot, target) {
-                continue;
+            let mut ctx = ctx;
+            let recipient = match target {
+                CastTarget::Entity(id) => self
+                    .index(id)
+                    .filter(|&i| self.entities[i].team == hero.team),
+                _ => None,
+            };
+            let ally = if recipient.is_some() {
+                classified.targeting = TargetPattern::AllyHeroOrSelf;
+                recipient
+            } else if classified.primary_role == AbilityRole::Peel {
+                self.lowest_ally(caster, |i| {
+                    hero_pos.dist(self.entities.position(i)) <= eff_range
+                })
+            } else {
+                None
+            };
+            if let Some(i) = ally {
+                let vitals = self.entities.vitals(i);
+                ctx.lowest_ally_hp_ratio = (vitals.hp / vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
+                ctx.lowest_ally_dist = hero_pos.dist(self.entities.position(i));
             }
-            let mut score = score_classified_ability(classified, &ctx);
+            let mut score = score_classified_ability(&classified, &ctx);
             if enemy.is_none()
                 && !classified.roles.contains(AbilityRole::Heal)
                 && !classified.roles.contains(AbilityRole::Barrier)
@@ -227,14 +393,16 @@ impl Room<'_> {
             return Some(cmd);
         }
 
-        // 3. Preserve generic modeled fallback casts for heroes without supplemental GameData.
-        if let Some(ei) = enemy {
+        // Generic orders must never override a classified skill's turret veto or score.
+        if self.ability_intents.kit_for(hero.type_id).is_none()
+            && let Some(ei) = enemy
+        {
             let enemy_entity = &self.entities[ei];
             let enemy_vitals = self.entities.vitals(ei);
             let distance = hero_pos.dist(self.entities.position(ei));
             let target = CastTarget::Entity(enemy_entity.id);
             let cast = |eligible, slot, t| {
-                (eligible && self.can_cast(caster, slot, t))
+                (eligible && recast(slot).is_none() && self.can_cast(caster, slot, t))
                     .then_some(Command::Cast { slot, target: t })
             };
             if bb.mode != MacroMode::Retreat {
@@ -364,6 +532,14 @@ impl Room<'_> {
             Some(EntityTemplate::Adagio) => {
                 cast(self.verse_reaches(caster, enemy_pos), C, SelfCast)
             }
+            Some(EntityTemplate::Lyra)
+                if self
+                    .entities
+                    .hero_kit(caster)
+                    .is_some_and(|k| self.tick < k.recast_until[A.idx()]) =>
+            {
+                cast(self.bulwark_reaches(caster, enemy_pos), B, SelfCast)
+            }
             Some(EntityTemplate::Lyra) => self
                 .sigil_order(caster, enemy_idx)
                 .or_else(|| cast(self.bulwark_reaches(caster, enemy_pos), B, SelfCast)),
@@ -450,13 +626,17 @@ impl Room<'_> {
         caster: usize,
         classified: &ClassifiedAbility,
         enemy: Option<usize>,
-        lowest_ally_id: Option<u32>,
-        self_id: u32,
         lead_factor: f32,
     ) -> Option<CastTarget> {
         let slot = classified.slot;
         let hero_pos = self.entities.position(caster);
-        let eff_range = self.ai_effective_cast_range(caster, slot, Some(classified));
+        let eff_range = classified.estimated_range;
+        let ally_target = || {
+            self.lowest_ally(caster, |i| {
+                self.can_cast(caster, slot, CastTarget::Entity(self.entities[i].id))
+            })
+            .map(|i| CastTarget::Entity(self.entities[i].id))
+        };
         let enemy_in_range = |ei: usize| {
             eff_range >= 180.0 || hero_pos.dist(self.entities.position(ei)) <= eff_range + 0.5
         };
@@ -498,20 +678,7 @@ impl Room<'_> {
                     return self.can_cast(caster, slot, cand).then_some(cand);
                 }
                 CastTargeting::TargetAlly | CastTargeting::TargetAllyOrSelf => {
-                    if let Some(ally_id) = lowest_ally_id
-                        && self.can_cast(caster, slot, CastTarget::Entity(ally_id))
-                    {
-                        return Some(CastTarget::Entity(ally_id));
-                    }
-                    if ab.targeting == CastTargeting::TargetAllyOrSelf {
-                        if self.can_cast(caster, slot, CastTarget::Entity(self_id)) {
-                            return Some(CastTarget::Entity(self_id));
-                        }
-                        if self.can_cast(caster, slot, CastTarget::SelfCast) {
-                            return Some(CastTarget::SelfCast);
-                        }
-                    }
-                    return None;
+                    return ally_target();
                 }
                 CastTargeting::TargetAnyHero => {
                     if let Some(ei) = enemy
@@ -522,31 +689,16 @@ impl Room<'_> {
                             return Some(cand);
                         }
                     }
-                    if let Some(ally_id) = lowest_ally_id
-                        && self.can_cast(caster, slot, CastTarget::Entity(ally_id))
-                    {
-                        return Some(CastTarget::Entity(ally_id));
-                    }
-                    return None;
+                    return ally_target();
                 }
                 CastTargeting::TargetLocationOrEntity => {}
             }
         }
         match classified.targeting {
-            TargetPattern::AllyHeroOrSelf => {
-                if let Some(ally_id) = lowest_ally_id
-                    && self.can_cast(caster, slot, CastTarget::Entity(ally_id))
-                {
-                    return Some(CastTarget::Entity(ally_id));
-                }
-                if self.can_cast(caster, slot, CastTarget::Entity(self_id)) {
-                    return Some(CastTarget::Entity(self_id));
-                }
-                if self.can_cast(caster, slot, CastTarget::SelfCast) {
-                    return Some(CastTarget::SelfCast);
-                }
-                None
-            }
+            TargetPattern::AllyHeroOrSelf => ally_target().or_else(|| {
+                self.can_cast(caster, slot, CastTarget::SelfCast)
+                    .then_some(CastTarget::SelfCast)
+            }),
             TargetPattern::SelfOnly => {
                 let defensive = matches!(
                     classified.primary_role,
@@ -596,28 +748,26 @@ impl Room<'_> {
         }
     }
 
-    fn lowest_ally_snapshot(&self, caster: usize) -> (Option<u32>, f32, f32) {
+    fn lowest_ally(&self, caster: usize, eligible: impl Fn(usize) -> bool) -> Option<usize> {
         let hero = &self.entities[caster];
-        let hero_pos = self.entities.position(caster);
-        let mut best: Option<(f32, u32, f32)> = None;
+        let mut best: Option<(f32, u32, usize)> = None;
         for (ai, ally) in self.entities.iter().enumerate() {
+            if ally.kind != Kind::Hero || ally.team != hero.team {
+                continue;
+            }
             let ally_vitals = self.entities.vitals(ai);
-            if ally.kind != Kind::Hero || ally.team != hero.team || ally_vitals.hp <= 0.0 {
+            if ally_vitals.hp <= 0.0 {
                 continue;
             }
             let ratio = (ally_vitals.hp / ally_vitals.max_hp.max(1.0)).clamp(0.0, 1.0);
-            let dist = hero_pos.dist(self.entities.position(ai));
             let better = best.is_none_or(|(br, bid, _)| {
                 ratio.total_cmp(&br).then_with(|| ally.id.cmp(&bid)) == std::cmp::Ordering::Less
             });
-            if better {
-                best = Some((ratio, ally.id, dist));
+            if better && eligible(ai) {
+                best = Some((ratio, ally.id, ai));
             }
         }
-        match best {
-            Some((ratio, id, dist)) => (Some(id), ratio, dist),
-            None => (Some(hero.id), 1.0, 0.0),
-        }
+        best.map(|(_, _, i)| i)
     }
 
     fn count_enemies_near(&self, my_team: u8, center: Position, radius: f32) -> u8 {
@@ -704,5 +854,298 @@ impl Room<'_> {
             })
             .or_else(|| cast(true, A, target))
             .or_else(|| cast(distance <= hero.stats.range, B, SelfCast))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::World;
+
+    fn ready_hero(name: &str, slot: AbilitySlot) -> World {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(37, 1, data).unwrap();
+        world.select_hero(0, name, data).unwrap();
+        world.enable_builtin_hero_kits();
+        world.set_modern_ai(true);
+        world.entities.set_level(0, 9);
+        world.command(1, Command::Learn(slot)).unwrap();
+        world.entities[0].bot = true;
+        world.entities.set_position(0, Position { x: 25.0, y: 0.0 });
+        world.tick = 100;
+        world
+    }
+
+    fn choose(world: &World, enemy: Option<usize>) -> Option<Command> {
+        let threat = ThreatAssessment::default();
+        let mut bb = world.evaluate_macro_bt_readonly(0, &threat);
+        bb.mode = MacroMode::LanePush;
+        world.hero_utility_cast_order(0, enemy, &threat, &bb)
+    }
+
+    #[test]
+    fn alpha_waits_for_reboot_recovery_before_planning_commands() {
+        use crate::heroes::native::reboot::Phase;
+
+        let mut w = ready_hero("Alpha", AbilitySlot::A);
+        w.tick = 104; // Actor 1 has a decision due.
+        w.entities.set_position(1, Position { x: 28.0, y: 0.0 });
+        w.entities.set_reboot(
+            0,
+            Some(Phase::Rebooting {
+                until: 110,
+                instance: 42,
+            }),
+        );
+        assert!(w.entities.hp(0) > 0.0);
+        assert_eq!(w.command(1, Command::Stop), Err("hero is rebooting"));
+        assert!(w.plan_virtual_player_commands(1).is_empty());
+        assert_eq!(choose(&w, Some(1)), None);
+
+        w.entities
+            .set_reboot(0, Some(Phase::Recharging { until: 1500 }));
+        assert!(!w.plan_virtual_player_commands(1).is_empty());
+    }
+
+    #[test]
+    fn skye_does_not_score_barrage_cancellation_as_another_attack() {
+        let mut w = ready_hero("Skye", AbilitySlot::A);
+        w.entities.set_position(1, Position { x: 30.0, y: 0.0 });
+        let cast = choose(&w, Some(1)).expect("Forward Barrage");
+        assert!(matches!(
+            cast,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(_)
+            }
+        ));
+        w.entities[0].bot = false;
+        w.entities[1].bot = false;
+        w.command(1, cast).unwrap();
+        for _ in 0..crate::TICK_HZ {
+            w.step();
+            if w.entities
+                .hero_kit(0)
+                .is_some_and(|k| k.recast_until[0] > w.tick)
+            {
+                break;
+            }
+        }
+        let end = w.entities.hero_kit(0).unwrap().recast_until[0];
+        assert!(end > w.tick);
+        for _ in w.tick..end {
+            assert!(w.can_cast(0, AbilitySlot::A, CastTarget::SelfCast));
+            assert_eq!(choose(&w, Some(1)), None);
+            w.step();
+        }
+        assert!(!w.can_cast(0, AbilitySlot::A, CastTarget::SelfCast));
+    }
+
+    #[test]
+    fn ylva_and_rona_keep_their_charge_and_whirlwind_active() {
+        for (name, slot) in [("Ylva", AbilitySlot::A), ("Hero016", AbilitySlot::C)] {
+            let mut w = ready_hero(name, slot);
+            w.entities.set_position(1, Position { x: 26.0, y: 0.0 });
+            if slot == AbilitySlot::C {
+                // Rona's other two abilities can also stop the whirlwind.
+                w.entities.set_ability_ranks(0, [1, 1, 1]);
+            }
+            let k = w.entities.hero_kit_or_insert(0);
+            k.resource_initialized = true;
+            k.resource = 100.0;
+            let cast = Command::Cast {
+                slot,
+                target: CastTarget::SelfCast,
+            };
+            w.entities[0].bot = false;
+            w.entities[1].bot = false;
+            w.command(1, cast).unwrap();
+            for _ in 0..crate::TICK_HZ {
+                if w.entities.hero_kit(0).unwrap().recast_until[slot.idx()] > w.tick {
+                    break;
+                }
+                w.step();
+            }
+            assert!(
+                w.entities.hero_kit(0).unwrap().recast_until[slot.idx()] > w.tick,
+                "{name}"
+            );
+            assert!(w.can_cast(0, slot, CastTarget::SelfCast), "{name}");
+            assert_eq!(choose(&w, Some(1)), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn lyra_and_warhawk_only_detonate_their_existing_zone() {
+        for (name, slot) in [("Lyra", AbilitySlot::A), ("Warhawk", AbilitySlot::B)] {
+            let mut w = ready_hero(name, slot);
+            // Solo uses the unified HeroKit while ARAL has its own native Lyra field.
+            w.tick = 0;
+            w.use_solo_mid_lane().unwrap();
+            w.tick = 350;
+            w.entities.set_position(0, Position { x: 25.0, y: 0.0 });
+            w.entities[0].bot = false;
+            w.entities[1].bot = false;
+            let center = Position { x: 30.0, y: 0.0 };
+            w.entities.set_position(1, Position { x: 26.0, y: 0.0 });
+            w.command(
+                1,
+                Command::Cast {
+                    slot,
+                    target: CastTarget::Point(center),
+                },
+            )
+            .unwrap();
+            for _ in 0..crate::TICK_HZ {
+                if w.entities
+                    .hero_kit(0)
+                    .is_some_and(|k| k.recast_until[slot.idx()] > w.tick)
+                {
+                    break;
+                }
+                w.step();
+            }
+            assert!(
+                w.entities.hero_kit(0).unwrap().recast_until[slot.idx()] > w.tick,
+                "{name}"
+            );
+            assert!(w.can_cast(0, slot, CastTarget::SelfCast), "{name}");
+            assert_eq!(choose(&w, Some(1)), None, "{name}");
+            w.entities.set_position(1, center);
+            if slot == AbilitySlot::A {
+                assert_eq!(choose(&w, Some(1)), None);
+                w.entities.set_position(2, center);
+                w.entities.set_hp(2, w.entities.max_hp(2) * 0.25);
+            }
+            assert_eq!(
+                choose(&w, Some(1)),
+                Some(Command::Cast {
+                    slot,
+                    target: CastTarget::SelfCast
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn anka_and_inara_only_recast_onto_their_marked_target() {
+        use crate::heroes::engine::{HeroKitContext, marks};
+
+        for (name, slot, mark) in [
+            ("Anka", AbilitySlot::A, marks::ANKA_MARKED),
+            ("Inara", AbilitySlot::B, marks::BANISHING_MARK),
+        ] {
+            let mut w = ready_hero(name, slot);
+            let pos = Position { x: 29.0, y: 0.0 };
+            w.entities.set_position(1, pos);
+            w.entities.set_position(3, pos);
+            let mut events = Vec::new();
+            let mut ctx = HeroKitContext::new(&mut w, &mut events, 0);
+            ctx.open_recast(slot, 1, 2, 3.0);
+            ctx.add_mark(1, mark, 1, 1, 3.0);
+            let target = if slot == AbilitySlot::A {
+                CastTarget::Point(pos)
+            } else {
+                CastTarget::Entity(2)
+            };
+            assert_eq!(
+                choose(&w, Some(1)),
+                Some(Command::Cast { slot, target }),
+                "{name}"
+            );
+            assert_eq!(choose(&w, Some(3)), None, "{name}");
+            // Inara can mark several victims, Anka's recast is fixed to one id.
+            HeroKitContext::new(&mut w, &mut events, 0).add_mark(3, mark, 1, 1, 3.0);
+            assert_eq!(choose(&w, Some(3)).is_some(), slot == AbilitySlot::B);
+            HeroKitContext::new(&mut w, &mut events, 0).consume_mark(1, mark);
+            assert_eq!(choose(&w, Some(1)), None, "{name}");
+            HeroKitContext::new(&mut w, &mut events, 2).add_mark(1, mark, 1, 1, 3.0);
+            assert_eq!(choose(&w, Some(1)), None, "{name} foreign mark");
+        }
+    }
+
+    #[test]
+    fn amael_and_varya_wait_for_their_actual_charge_timer() {
+        for (name, slot) in [("Amael", AbilitySlot::A), ("Varya", AbilitySlot::B)] {
+            let mut w = ready_hero(name, slot);
+            let pos = Position { x: 28.0, y: 0.0 };
+            w.entities.set_position(1, pos);
+            let mut events = Vec::new();
+            let target = CastTarget::Point(pos);
+            w.kit_execute_release(0, slot, 1, CastTarget::SelfCast, &mut events)
+                .unwrap();
+            let charged_at = w.entities.hero_kit(0).unwrap().timers[0];
+            assert!(charged_at > w.tick, "{name}");
+            w.tick = charged_at - 1;
+            assert!(w.can_cast(0, slot, target), "{name}");
+            assert_eq!(choose(&w, Some(1)), None, "{name}");
+            w.tick = charged_at;
+            assert_eq!(
+                choose(&w, Some(1)),
+                Some(Command::Cast { slot, target }),
+                "{name}"
+            );
+            w.kit_execute_release(0, slot, 1, target, &mut events)
+                .unwrap();
+            let stage = w.entities.hero_kit(0).unwrap().step_stage[slot.idx()];
+            assert_eq!(stage, if slot == AbilitySlot::B { 2 } else { 0 }, "{name}");
+        }
+    }
+
+    #[test]
+    fn grace_scores_the_lowest_castable_ally_at_actual_ultimate_range() {
+        let mut w = ready_hero("Grace", AbilitySlot::C);
+        // Grace C reaches 9 units. Its generic ally-target estimate is only 7.
+        w.entities.set_position(2, Position { x: 40.0, y: 0.0 });
+        w.entities.set_position(4, Position { x: 33.5, y: 0.0 });
+        w.entities.set_hp(2, w.entities.max_hp(2) * 0.05);
+        w.entities.set_hp(4, w.entities.max_hp(4) * 0.2);
+        assert!(!w.can_cast(0, AbilitySlot::C, CastTarget::Entity(3)));
+        assert!(w.can_cast(0, AbilitySlot::C, CastTarget::Entity(5)));
+        assert_eq!(
+            choose(&w, None),
+            Some(Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Entity(5),
+            })
+        );
+        // A remote injury alone must not trigger an ultimate on the healthy caster.
+        w.entities.set_hp(4, w.entities.max_hp(4));
+        assert_eq!(choose(&w, None), None);
+    }
+
+    #[test]
+    fn malene_scores_shadow_b_as_a_ground_cast_instead_of_light_barrier() {
+        let mut w = ready_hero("Malene", AbilitySlot::B);
+        let position = Position { x: 30.0, y: 0.0 };
+        w.entities.set_position(1, position);
+        assert_eq!(choose(&w, Some(1)), None);
+        w.entities.hero_kit_or_insert(0).form = 1;
+        assert_eq!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(position),
+            })
+        );
+    }
+
+    #[test]
+    fn generic_fallback_cannot_reissue_a_vetoed_dive() {
+        let mut w = ready_hero("Blackfeather", AbilitySlot::A);
+        w.entities.set_position(0, Position { x: 37.0, y: 0.0 });
+        w.entities.set_position(1, Position { x: 42.0, y: 0.0 });
+        assert!(w.point_inside_undefended_enemy_turret(0, w.entities.position(1)));
+        assert!(w.can_cast(0, AbilitySlot::A, CastTarget::Entity(2)));
+        assert_eq!(choose(&w, Some(1)), None);
+        w.entities.set_position(1, Position { x: 32.0, y: 0.0 });
+        assert_eq!(
+            choose(&w, Some(1)),
+            Some(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Entity(2),
+            })
+        );
     }
 }

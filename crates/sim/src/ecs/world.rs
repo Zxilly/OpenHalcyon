@@ -2380,6 +2380,52 @@ impl Room<'_> {
         e.stats.range + bonus
     }
 
+    pub(crate) fn armed_pursuit(
+        &self,
+        attacker: usize,
+        target: Kind,
+    ) -> Option<crate::heroes::native::pursuit::PursuitAttack> {
+        self.entities
+            .status(attacker)
+            .captain_effects
+            .read()
+            .pursuit
+            .filter(|p| {
+                p.armed_until > self.tick
+                    && matches!(target, Kind::Hero | Kind::Minion | Kind::Neutral)
+            })
+    }
+
+    /// Both the policy and the fixed tick must agree whether an attack
+    /// turns the actor around or can be made from the current position.
+    pub(crate) fn basic_attack_needs_approach(
+        &self,
+        attacker: usize,
+        target: &Entity,
+        distance: f32,
+        range: f32,
+    ) -> bool {
+        let actor = &self.entities[attacker];
+        let edge = distance - self.basic_attack_collision_allowance(actor, target);
+        if actor.kind != Kind::Hero
+            || matches!(self.layout, Layout::Validation)
+            || self.tick >= self.entities.combat_clock(attacker).next_attack
+        {
+            return edge > range;
+        }
+        // Keep closing during recovery if already walking. A stationary
+        // attacker can wait for a slightly wider gap before resuming pursuit.
+        if self
+            .entities
+            .walked_position(attacker, self.tick.saturating_sub(1))
+            .is_some()
+        {
+            edge > (range - 0.55).max(0.25)
+        } else {
+            edge > range + 0.45
+        }
+    }
+
     pub(crate) fn basic_attack_collision_allowance(
         &self,
         attacker: &Entity,
@@ -3770,6 +3816,7 @@ impl Room<'_> {
             // First contact occurs on the same update for opposing units born together.
             const BLITZ_MARCH_SCAN_TICKS: u64 = 3 * TICK_HZ / 10;
             let decide = automated
+                && (e.kind != Kind::Hero || !self.bot_prep_active())
                 && (turret_aggro_dropped
                     || self.entities.combat_clock(i).lane_march_start.map_or_else(
                         || offset.is_multiple_of(self.decision_interval(e)),
@@ -3791,13 +3838,15 @@ impl Room<'_> {
                 }
             }
             let e = &self.entities[i];
-            if automated && e.bot && offset.is_multiple_of(5) {
-                if let Some(item) = self.bot_shop_intent(i)
+            if automated && e.bot {
+                if offset.is_multiple_of(5)
+                    && let Some(item) = self.bot_shop_intent(i)
                     && let Ok(receipt) = self.buy(i, item)
                 {
                     events.push(ItemEvent::Purchase(receipt).into());
                 }
-                if let Some(slot) = self.bot_learn_intent(i)
+                if self.bot_learn_due(offset)
+                    && let Some(slot) = self.bot_learn_intent(i)
                     && self.learn(i, slot).is_ok()
                 {
                     events.push(
@@ -3974,10 +4023,7 @@ impl Room<'_> {
                         self.entities.combat_clock_mut(i).winding = None;
                         continue;
                     }
-                    let pursuit = e_status.captain_effects.read().pursuit.filter(|p| {
-                        p.armed_until > self.tick
-                            && matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-                    });
+                    let pursuit = self.armed_pursuit(i, t.kind);
                     let catherine_hero_approach = e.type_id == EntityTemplate::Catherine.as_raw()
                         && t.kind == Kind::Hero
                         && pursuit.is_none()
@@ -3986,31 +4032,8 @@ impl Room<'_> {
                         });
                     let eff_range =
                         e.stats.range + kit_atk.attack_range + pursuit.map_or(0., |p| p.range);
-                    let dist_to_target =
-                        e_pos.dist(t_pos) - self.basic_attack_collision_allowance(e, t);
-                    // Unified all-hero (human and AI identically) attack-recovery chase
-                    // hysteresis eliminates 10 Hz `0x03F9 <-> 0x03FB` stutter on the
-                    // `eff_range` razor edge while keeping attacks 0-delay when ready:
-                    // - stationary on recovery: hold steady until target exceeds `eff_range + 0.45u`;
-                    // - already chasing on recovery: close smoothly until `eff_range - 0.55u`;
-                    // - attack ready (`tick >= next_attack`): exact `eff_range`, immediate swing.
-                    let hero_recovery_chase = e.kind == Kind::Hero
-                        && !matches!(self.layout, Layout::Validation)
-                        && self.tick < e_clock.next_attack;
-                    let was_chasing = hero_recovery_chase
-                        && self
-                            .entities
-                            .walked_position(i, self.tick.saturating_sub(1))
-                            .is_some();
-                    let outside_range = if hero_recovery_chase {
-                        if was_chasing {
-                            dist_to_target > (eff_range - 0.55).max(0.25)
-                        } else {
-                            dist_to_target > eff_range + 0.45
-                        }
-                    } else {
-                        dist_to_target > eff_range
-                    };
+                    let outside_range =
+                        self.basic_attack_needs_approach(i, t, e_pos.dist(t_pos), eff_range);
                     use crate::maps::blitz::LaneContact;
                     let contact_goal = match self.blitz_lane_contact_goal(i, j) {
                         LaneContact::Cell(goal) => Some(goal),

@@ -3569,8 +3569,12 @@ mod tests {
         let tower_idx = world
             .entities
             .iter()
-            .position(|e| {
-                e.kind == Kind::Tower && e.team == 1 && !world.solo_structure_protected(e)
+            .enumerate()
+            .position(|(i, e)| {
+                e.kind == Kind::Tower
+                    && e.team == 1
+                    && world.entities.hp(i) > 0.0
+                    && !world.solo_structure_protected(e)
             })
             .unwrap();
         let tower_id = world.entities[tower_idx].id;

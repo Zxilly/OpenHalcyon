@@ -36,6 +36,13 @@ pub struct ThreatAssessment {
     pub total_threat: f32,
 }
 
+impl ThreatAssessment {
+    pub(super) fn needs_dodge(&self, threshold: f32) -> bool {
+        self.hazard_threat >= threshold
+            && (self.hazard_repulsion.x != 0.0 || self.hazard_repulsion.y != 0.0)
+    }
+}
+
 impl Default for ThreatAssessment {
     fn default() -> Self {
         Self {

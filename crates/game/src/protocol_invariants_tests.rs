@@ -434,6 +434,108 @@ pub(crate) fn confirm_seeded_solo_room(
     (rooms, id, shared, rx, opening)
 }
 
+#[tokio::test]
+async fn virtual_player_checks_energy_at_the_rank_learned_this_tick() {
+    // In the seeded Blitz run Adagio had 174 energy. B costs 155 at rank
+    // three and 180 at rank four. No other skill is affordable at 174.
+    for (energy, casts) in [(174.0, 0), (185.0, 1)] {
+        let (_rooms, _, shared, _rx, _) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            Some(["Adagio", "Leo", "Caine", "Ringo", "Shin", "Ardan"]),
+            Some(BotDifficulty::Medium),
+            Some(20261131),
+        );
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 1784;
+        let actors = &mut room.world.entities;
+        actors[0].bot = true;
+        actors.set_level(0, 11);
+        actors.set_skill_points(0, 1);
+        actors.set_ability_ranks(0, [5, 3, 2]);
+        actors.set_energy(0, energy);
+        actors.set_position(0, Position { x: -2., y: 4.5 });
+        actors.set_position(3, Position { x: 2., y: 4.5 });
+        let mut stats = halcyon_sim::BotDiagnostics::new(&room.world);
+        room.tick_with_bot_diagnostics(&mut stats);
+        assert_eq!(room.world.entities.ability_ranks(0), [5, 4, 2]);
+        let d = &stats.heroes()[&1];
+        assert_eq!(d.decisions, 1);
+        assert_eq!(d.cast_attempts[AbilitySlot::B as usize], casts);
+        assert_eq!(d.cast_attempts, d.cast_accepted);
+    }
+}
+
+#[tokio::test]
+async fn solo_bots_wait_for_the_countdown_then_reach_combat_on_all_three_lanes() {
+    use halcyon_protocol::{GrantAbilityBody, MoveToBody, PositionBody};
+    use halcyon_sim::TICK_HZ;
+    let (_rooms, _, shared, mut rx, _) =
+        confirm_solo_room("5v5_bots_solo", None, Some(BotDifficulty::Medium));
+    let mut room = shared.lock().unwrap();
+    room.world.entities[0].bot = true;
+    let prep = room.world.match_prep_ticks().unwrap();
+    assert_eq!(prep, 10 * TICK_HZ);
+    let mut learned = HashMap::new();
+    let mut moved = HashMap::new();
+    let mut attacked = std::collections::BTreeSet::new();
+    for tick in 1..=120 * TICK_HZ {
+        for event in room.tick_capturing_events() {
+            if let Event::Combat(CombatEvent::Attack { source, .. }) = event
+                && (1..=10).contains(&source)
+            {
+                attacked.insert(source);
+            }
+        }
+        let batch = drain(&mut rx);
+        for pair in batch.windows(2) {
+            if pair[0].is(Opcode::PlayTargetAbility) && pair[1].is(Opcode::MoveToCorrection) {
+                let play = PlayTargetAbilityBody::read_exact_or_padded(&pair[0].body).unwrap();
+                let correction = PositionBody::read_body(&pair[1].body).unwrap();
+                if learned.contains_key(&play.actor) {
+                    assert_ne!(
+                        play.actor, correction.actor,
+                        "routine release echo at {tick}"
+                    );
+                }
+            }
+        }
+        for msg in batch {
+            if msg.is(Opcode::GrantAbility) {
+                let grant = GrantAbilityBody::read_exact(&msg.body).unwrap();
+                learned.entry(grant.actor).or_insert(tick);
+            }
+            if msg.is(Opcode::MoveTo) {
+                let path = MoveToBody::read_exact_or_padded(&msg.body).unwrap();
+                if let Some(actor) = room
+                    .world
+                    .entities
+                    .iter()
+                    .take(10)
+                    .find(|hero| room.scene_views[0].slot(hero.id) == Some(path.selector))
+                {
+                    moved.entry(actor.id).or_insert(tick);
+                }
+            }
+        }
+        if attacked.len() == 10 {
+            break;
+        }
+    }
+    assert_eq!(learned.len(), 10, "{learned:?}");
+    assert!(
+        learned.values().all(|tick| *tick == prep + 1),
+        "{learned:?}"
+    );
+    assert_eq!(moved.len(), 10, "{moved:?}");
+    assert!(
+        moved
+            .values()
+            .all(|tick| (prep..=prep + TICK_HZ).contains(tick)),
+        "{moved:?}"
+    );
+    assert_eq!(attacked.len(), 10, "{attacked:?}");
+}
+
 #[derive(Default)]
 pub(crate) struct AuditCounters {
     pub hero_03f3_checked: usize,
