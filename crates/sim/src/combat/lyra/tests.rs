@@ -131,6 +131,12 @@ fn lyra_cast_after_light_cancels_channel_even_if_previous_attack_order_remains()
 #[test]
 fn lyra_aral_pair_uses_distinct_projectiles_crystal_damage_and_a_single_reset() {
     let mut w = setup();
+    // ff8a37e1: 041C at 3530 grants 30% CP and at 4606 adds 30 CP.
+    w.entities[0].item_stats.crystal = 30.;
+    w.entities.hero_kit_or_insert(0).talent = Some(crate::heroes::talents::ActiveTalentState {
+        id: "Talent_Lyra_MobileBulwark".into(),
+        level: std::num::NonZeroU8::new(10).unwrap(),
+    });
     *w.entities.bonus_hp_mut(0) = 400.;
     let first = start(&mut w);
     w.entities.set_energy(0, 200.);

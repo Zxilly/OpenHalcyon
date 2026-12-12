@@ -170,9 +170,12 @@ async fn lyra_marker_only_owns_the_movement_slot_when_it_actually_slows() {
             }),
         ];
         let collect = |state: &mut AbilityWireState, events: &[Event]| {
-            collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events)
-                .impact_and_cleanup
+            let frames =
+                collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events);
+            frames
+                .cast_and_launch
                 .into_iter()
+                .chain(frames.impact_and_cleanup)
                 .flat_map(|(_, batch)| batch)
                 .collect::<Vec<_>>()
         };
