@@ -601,8 +601,15 @@ mod tests {
             view.declarations_at(&[spawn.encode()], world.tick - 1);
         }
         world.entities.set_position(0, end);
-        view.mirror
-            .mark_forced_move(1, origin, end, 20., 0., world.tick);
+        view.mirror.mark_forced_move(
+            1,
+            halcyon_sim::ForcedMoveKind::Dash,
+            origin,
+            end,
+            20.,
+            0.,
+            world.tick,
+        );
         (world, view)
     }
 

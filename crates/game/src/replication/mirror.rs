@@ -460,7 +460,7 @@ pub(crate) struct MirroredActor {
     pub(crate) stopped_sent: bool,
     pub(crate) last_visible_tick: Option<u64>,
     pub(crate) forced_move_until_tick: Option<u64>,
-    pub(crate) forced_move_dedup_until_tick: Option<u64>,
+    forced_move_dedup: Option<(ForcedMoveKind, u64)>,
     pub(crate) forced_move_dest: Option<Position>,
     pub(crate) pending_release_position: bool,
     pub(crate) last_stop_tick: Option<u64>,
@@ -658,7 +658,7 @@ impl ClientActorMirror {
                 stopped_sent: true,
                 last_visible_tick: visible.then_some(tick),
                 forced_move_until_tick: None,
-                forced_move_dedup_until_tick: None,
+                forced_move_dedup: None,
                 forced_move_dest: None,
                 pending_release_position: false,
                 last_stop_tick: None,
@@ -924,6 +924,7 @@ impl ClientActorMirror {
                     actor.active_move = None;
                     actor.stopped_sent = true;
                     actor.forced_move_until_tick = Some(tick + 1);
+                    actor.forced_move_dedup = None;
                     actor.pending_release_position = false;
                     actor.forced_move_dest = Some(pos);
                 }
@@ -1160,6 +1161,7 @@ impl ClientActorMirror {
             actor.active_move = None;
             actor.stopped_sent = true;
             actor.forced_move_until_tick = Some(tick + 1);
+            actor.forced_move_dedup = None;
             actor.pending_release_position = false;
             actor.forced_move_dest = Some(pos);
         }
@@ -1218,20 +1220,22 @@ impl ClientActorMirror {
     /// nearly the same destination (`<= 1.0u`) is suppressed even for short dashes.
     const FORCED_MOVE_DEDUP_MIN_TICKS: u64 = 4;
 
+    /// Only repetitions of the same motion can be duplicates. In particular,
+    /// a wall knockback can interrupt a dash within 1u of its endpoint.
     /// Returns `true` if a `0x0403` forced-move to nearly the same destination (`<= 1.0u`) is
     /// already in flight or within the minimum `4-tick (0.20s)` dedup floor, preventing
     /// adjacent duplicate `0x0403` resets (e.g. Kensei A 2-tick double dash).
     pub(crate) fn is_duplicate_forced_move(
         &self,
         actor_id: u32,
+        kind: ForcedMoveKind,
         destination: Position,
         tick: u64,
     ) -> bool {
         self.actors.get(&actor_id).is_some_and(|actor| {
             actor
-                .forced_move_dedup_until_tick
-                .or(actor.forced_move_until_tick)
-                .is_some_and(|until| tick < until)
+                .forced_move_dedup
+                .is_some_and(|(previous, until)| previous == kind && tick < until)
                 && actor.forced_move_dest.is_some_and(|prev| {
                     (prev.x - destination.x).hypot(prev.y - destination.y) <= 1.0
                 })
@@ -1240,9 +1244,11 @@ impl ClientActorMirror {
 
     /// Records a `0x0403`/`0x0409`/`0x0402` forced-move so protective `0x042E` corrections and
     /// interrupting `0x03F8` walks are suppressed for the full client flight window.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn mark_forced_move(
         &mut self,
         actor_id: u32,
+        kind: ForcedMoveKind,
         origin: Position,
         destination: Position,
         speed: f32,
@@ -1257,8 +1263,10 @@ impl ClientActorMirror {
             actor.predicted_tick = tick.saturating_add(flight_ticks - 1);
             actor.active_move = None;
             actor.forced_move_until_tick = Some(tick.saturating_add(flight_ticks));
-            actor.forced_move_dedup_until_tick =
-                Some(tick.saturating_add(flight_ticks.max(Self::FORCED_MOVE_DEDUP_MIN_TICKS)));
+            actor.forced_move_dedup = Some((
+                kind,
+                tick.saturating_add(flight_ticks.max(Self::FORCED_MOVE_DEDUP_MIN_TICKS)),
+            ));
             actor.forced_move_dest = Some(destination);
             actor.stopped_sent = false;
         }
@@ -2139,7 +2147,15 @@ mod tests {
         // The 0403 itself has no duration. Observing it after the sim event
         // must not truncate the sim's 30 ticks to the fallback estimate.
         assert_eq!(forced_move_flight_ticks(origin, dest, speed, 0.), 24);
-        mirror.mark_forced_move(1, origin, dest, speed, travel.base, start);
+        mirror.mark_forced_move(
+            1,
+            ForcedMoveKind::Dash,
+            origin,
+            dest,
+            speed,
+            travel.base,
+            start,
+        );
         mirror.observe_sent(
             &ForcedMove {
                 actor: 1500,
@@ -2177,31 +2193,65 @@ mod tests {
         // 8.0u dash at 16.0 u/s takes 0.50s = 10 ticks (ticks 10..20).
         let origin = Position { x: 0.0, y: 0.0 };
         let dest = Position { x: 8.0, y: 0.0 };
-        mirror.mark_forced_move(1, origin, dest, 16.0, 0.0, 10);
+        mirror.mark_forced_move(1, ForcedMoveKind::Dash, origin, dest, 16.0, 0.0, 10);
         assert!(mirror.in_forced_move(1, 10));
         assert!(mirror.in_forced_move(1, 14));
         assert!(mirror.in_forced_move(1, 19));
         assert!(!mirror.in_forced_move(1, 20));
 
         // Duplicate 0x0403 within 1.0u during flight is detected and suppressed.
-        assert!(mirror.is_duplicate_forced_move(1, Position { x: 8.45, y: 0.0 }, 13));
-        assert!(!mirror.is_duplicate_forced_move(1, Position { x: 2.0, y: 0.0 }, 13));
+        assert!(mirror.is_duplicate_forced_move(
+            1,
+            ForcedMoveKind::Dash,
+            Position { x: 8.45, y: 0.0 },
+            13
+        ));
+        assert!(!mirror.is_duplicate_forced_move(
+            1,
+            ForcedMoveKind::Dash,
+            Position { x: 2.0, y: 0.0 },
+            13
+        ));
+
+        // Alpha interrupted by Gythian Wall during the dash in ff8a37e1.
+        assert!(!mirror.is_duplicate_forced_move(
+            1,
+            ForcedMoveKind::Knockback,
+            Position { x: 8.804, y: 0.0 },
+            17
+        ));
 
         // Short 2-tick dash still enforces the 4-tick (0.20s) dedup floor against double 0x0403.
         mirror.mark_forced_move(
             1,
+            ForcedMoveKind::Dash,
             Position { x: 0.0, y: 0.0 },
             Position { x: 1.0, y: 0.0 },
             16.0,
             0.0,
             30,
         );
-        assert!(mirror.is_duplicate_forced_move(1, Position { x: 1.34, y: 0.0 }, 32));
-        assert!(mirror.is_duplicate_forced_move(1, Position { x: 1.34, y: 0.0 }, 33));
-        assert!(!mirror.is_duplicate_forced_move(1, Position { x: 1.34, y: 0.0 }, 34));
+        assert!(mirror.is_duplicate_forced_move(
+            1,
+            ForcedMoveKind::Dash,
+            Position { x: 1.34, y: 0.0 },
+            32
+        ));
+        assert!(mirror.is_duplicate_forced_move(
+            1,
+            ForcedMoveKind::Dash,
+            Position { x: 1.34, y: 0.0 },
+            33
+        ));
+        assert!(!mirror.is_duplicate_forced_move(
+            1,
+            ForcedMoveKind::Dash,
+            Position { x: 1.34, y: 0.0 },
+            34
+        ));
 
         // Restore the 10-tick flight window for the protective 0x042E check below.
-        mirror.mark_forced_move(1, origin, dest, 16.0, 0.0, 10);
+        mirror.mark_forced_move(1, ForcedMoveKind::Dash, origin, dest, 16.0, 0.0, 10);
 
         // Protective 0x042E is suppressed throughout the entire flight window.
         let mut out = Vec::new();

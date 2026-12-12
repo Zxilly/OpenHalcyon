@@ -1515,6 +1515,7 @@ impl Room {
                                 if is_slide
                                     && self.scene_views[seat].mirror.is_duplicate_forced_move(
                                         actor,
+                                        kind,
                                         destination,
                                         tick,
                                     )
@@ -1526,6 +1527,7 @@ impl Room {
                                     .extend(forced_buf.iter().cloned());
                                 self.scene_views[seat].mirror.mark_forced_move(
                                     actor,
+                                    kind,
                                     origin,
                                     destination,
                                     flight_speed,
@@ -1614,9 +1616,15 @@ impl Room {
                                     .phase5_cleanup_clock
                                     .extend(cleanup.iter().cloned());
                             }
-                            self.scene_views[seat]
-                                .mirror
-                                .mark_forced_move(id, position, position, 0.0, 0.0, tick);
+                            self.scene_views[seat].mirror.mark_forced_move(
+                                id,
+                                halcyon_sim::ForcedMoveKind::Blink,
+                                position,
+                                position,
+                                0.0,
+                                0.0,
+                                tick,
+                            );
                             self.scene_views[seat].movement.remove(id);
                         }
                     }

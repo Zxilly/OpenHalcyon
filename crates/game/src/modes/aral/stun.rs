@@ -5,13 +5,17 @@ use crate::{Message, Room};
 use halcyon_data::hero_basic_attack_profile_by_raw;
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix, CancelAbilityBody,
+    ForcedMoveMode, PositionBody,
 };
 use halcyon_sim::{
-    ActiveSimBuff, AralItem, AralStarter, BasicItem, CombatEvent, Event, SimBuffKind, World,
+    ActiveSimBuff, AralItem, AralStarter, BasicItem, CombatEvent, Event, ForcedMoveKind,
+    SimBuffKind, World,
 };
 
-fn observed_active(item: &AralItem) -> bool {
-    // Only templates confirmed by an inventory grant and a later stun block.
+fn cancellable_item(item: &AralItem) -> bool {
+    // The three previews cover both starters, Sprint/Travel boots,
+    // Chargers, Crystal Infusion and Flare. Apply the same rule to other
+    // confirmed activations of these AI builds, even while on cooldown.
     item.instance != u32::MAX
         && (item.template == AralStarter::HealingFlask.grant().template
             || item.template == AralStarter::VisionTotem.grant().template
@@ -20,7 +24,13 @@ fn observed_active(item: &AralItem) -> bool {
                 Some(
                     BasicItem::SprintBoots
                         | BasicItem::TravelBoots
+                        | BasicItem::JourneyBoots
                         | BasicItem::HalcyonChargers
+                        | BasicItem::WarTreads
+                        | BasicItem::FountainOfRenewal
+                        | BasicItem::ReflexBlock
+                        | BasicItem::Crucible
+                        | BasicItem::WeaponInfusion
                         | BasicItem::CrystalInfusion
                         | BasicItem::Flare
                 )
@@ -64,33 +74,130 @@ fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
         .encode()
     }));
     if let Some(inventory) = hero.aral_inventory.as_deref() {
-        // All 143 observed inventory references in this sequence have
-        // trailing bytes 00 01. Preserve both bytes and the full u32 handle.
-        out.extend(
-            inventory
-                .slots()
-                .iter()
-                .flatten()
-                .filter(|item| observed_active(item))
-                .map(|item| {
-                    CancelAbilityBody {
-                        actor,
-                        reference: item.instance,
-                        is_item: 0,
-                        cancel_shared: 1,
-                    }
-                    .encode()
-                }),
-        );
+        // All 143 observed references have trailing bytes 00 01 and
+        // increasing instance IDs, independent of the displayed shop slots.
+        let mut handles = inventory
+            .slots()
+            .iter()
+            .flatten()
+            .filter(|item| cancellable_item(item))
+            .map(|item| item.instance)
+            .collect::<Vec<_>>();
+        handles.sort_unstable();
+        out.extend(handles.into_iter().map(|reference| {
+            CancelAbilityBody {
+                actor,
+                reference,
+                is_item: 0,
+                cancel_shared: 1,
+            }
+            .encode()
+        }));
     }
     Some(out)
+}
+
+struct Launch {
+    movement_index: usize,
+    origin: Message,
+    stun_first: bool,
+}
+
+/// Match a single knockback from this stun source to the actual 0403 on
+/// this connection. A previous flight, a dash or a filtered move has no
+/// reliable launch position here.
+fn launch(
+    events: &[Event],
+    stun_index: usize,
+    buff: ActiveSimBuff,
+    movement: &[Message],
+) -> Option<Launch> {
+    let mut matching = events.iter().enumerate().filter_map(|(index, event)| {
+        let Event::Combat(CombatEvent::ForcedMove {
+            actor,
+            source,
+            kind: ForcedMoveKind::Knockback,
+            origin,
+            destination,
+            ..
+        }) = *event
+        else {
+            return None;
+        };
+        if actor != buff.target || source != buff.source {
+            return None;
+        }
+        let wire = wire_id(actor);
+        let slot = movement.iter().position(|m| {
+            m.forced_move().is_some_and(|travel| {
+                travel.actor == u32::from(wire)
+                    && travel.mode == ForcedMoveMode::Knockback
+                    && [travel.destination[0], travel.destination[2]]
+                        == [destination.x, destination.y]
+            })
+        })?;
+        Some(Launch {
+            movement_index: slot,
+            origin: Message::position(wire, origin.x, origin.y),
+            stun_first: stun_index < index,
+        })
+    });
+    let first = matching.next()?;
+    matching.next().is_none().then_some(first)
+}
+
+fn interrupt(
+    frame: &mut SeatTickFrame,
+    mut messages: Batch,
+    events: &[Event],
+    stun_index: usize,
+    buff: ActiveSimBuff,
+    in_flight: bool,
+) {
+    let movement = &mut frame.phase2_movement;
+    let correction = |m: &Message| {
+        m.is(crate::Opcode::MoveToCorrection)
+            && PositionBody::read_body(&m.body)
+                .is_ok_and(|p| p.actor == u32::from(wire_id(buff.target)))
+    };
+    let prior = movement.iter().position(correction);
+    let anchor = messages
+        .iter_mut()
+        .find(|m| correction(m))
+        .expect("stun opening correction");
+    if let Some(Launch {
+        movement_index,
+        origin,
+        stun_first,
+    }) = launch(events, stun_index, buff, movement)
+    {
+        // In ff8a37e1 at 46617/75887 Lance's 0403 and Stunned each
+        // have a 042E at the same origin. In b98d3255 at 15369/28023
+        // Glaive's full stun group precedes the 0403 + origin instead.
+        *anchor = origin.clone();
+        if prior.is_none() {
+            movement.insert(movement_index + 1, origin);
+        }
+        if stun_first {
+            movement.splice(movement_index..movement_index, messages);
+            return;
+        }
+    } else if in_flight {
+        // Never snap to the simulated destination during an older slide.
+        messages.retain(|m| !correction(m));
+    } else if let Some(index) = prior {
+        // Ordinary movement already selected an authoritative point. Move
+        // that exact record into the stun group instead of repeating it.
+        *anchor = movement.remove(index);
+    }
+    frame.phase4_impacts_health.extend(messages);
 }
 
 pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickFrame]) {
     if !room.legacy_aral() {
         return;
     }
-    for event in events {
+    for (event_index, event) in events.iter().enumerate() {
         let (target, instance, change) = match *event {
             Event::Combat(CombatEvent::BuffApplied { buff }) if buff.kind == SimBuffKind::Stun => {
                 (buff.target, buff.instance, None)
@@ -135,7 +242,7 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
             (None, Vec::new())
         };
         let tick = room.world.tick;
-        let project = |view: &mut View, visible: bool, corrected: bool| {
+        let project = |view: &mut View, visible: bool| {
             let seen = &mut view.aral_stuns[index];
             if let Some(change) = change {
                 if *seen != Some(instance) {
@@ -157,21 +264,13 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
                 .ok()?;
                 return Some(vec![update]);
             }
-            if !visible || source.is_some_and(|id| id != target && !view.knows(id)) {
+            if !visible
+                || !view.knows(target)
+                || source.is_some_and(|id| id != target && !view.knows(id))
+            {
                 return None;
             }
             view.aral_stuns[index] = Some(instance);
-            // The movement phase owns a correction already emitted on this
-            // stream. Repeating it during a displacement would snap the hero.
-            if corrected || view.mirror.in_forced_move(target, tick) {
-                return Some(
-                    batch
-                        .iter()
-                        .filter(|m| !m.is(crate::Opcode::MoveToCorrection))
-                        .cloned()
-                        .collect(),
-                );
-            }
             Some(batch.clone())
         };
         for (i, (viewer, frame)) in room
@@ -194,22 +293,30 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
             let visible = viewer.id == target
                 || (room.visible[usize::from(viewer.team)].contains(&target)
                     && room.world.visible(viewer.team, &hero));
-            let corrected = change.is_none()
-                && frame.phase2_movement.iter().any(|m| {
-                    m.is(crate::Opcode::MoveToCorrection)
-                        && halcyon_protocol::PositionBody::read_body(&m.body)
-                            .is_ok_and(|p| p.actor == u32::from(wire_id(target)))
-                });
-            if let Some(messages) = project(view, visible, corrected) {
-                frame.phase4_impacts_health.extend(messages);
+            if let Some(messages) = project(view, visible) {
+                if let Event::Combat(CombatEvent::BuffApplied { buff }) = *event {
+                    interrupt(
+                        frame,
+                        messages,
+                        events,
+                        event_index,
+                        buff,
+                        view.mirror.in_forced_move(target, tick),
+                    );
+                } else {
+                    frame.phase4_impacts_health.extend(messages);
+                }
             }
         }
         room.project_observer_scenes(|view| {
-            if view.knows(target) {
-                project(view, true, false)
-            } else {
-                None
+            if !view.knows(target) {
+                return None;
             }
+            let mut messages = project(view, true)?;
+            if view.mirror.in_forced_move(target, tick) {
+                messages.retain(|m| !m.is(crate::Opcode::MoveToCorrection));
+            }
+            Some(messages)
         });
     }
 }

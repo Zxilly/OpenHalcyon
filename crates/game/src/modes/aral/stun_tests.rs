@@ -128,7 +128,28 @@ async fn current_usable_inventory_handles_replace_consumed_ones() {
             .granted
             .instance;
         assert_eq!(handles(room), [2000, 2001, upgraded]);
-        assert!(!observed_active(&AralItem {
+        room.world.entities.set_gold(0, 50_000);
+        let fountain = room
+            .world
+            .purchase(1, BasicItem::FountainOfRenewal)
+            .unwrap()
+            .granted
+            .instance;
+        let journey = room
+            .world
+            .purchase(1, BasicItem::JourneyBoots)
+            .unwrap()
+            .granted
+            .instance;
+        assert!(room.world.reorder_aral_items(1, [0, 1]));
+        assert_eq!(handles(room), [2000, 2001, fountain, journey]);
+        for template in [485, 487, 488, 489, 493, 497] {
+            assert!(cancellable_item(&AralItem {
+                template,
+                instance: 2100,
+            }));
+        }
+        assert!(!cancellable_item(&AralItem {
             template: 481,
             instance: u32::MAX
         }));
@@ -207,6 +228,9 @@ async fn a_prior_correction_or_forced_move_prevents_a_second_snap() {
         collect(room, &[apply], &mut frames);
         let [frame] = frames;
         let stream = frame.into_combined();
+        assert!(stream[0].is(Opcode::ApplyBuffCompact));
+        assert_eq!(stream[1], Message::position(1500, 3., 4.));
+        assert!(stream[2].is(Opcode::CancelAbility));
         assert_eq!(
             stream
                 .iter()
@@ -224,6 +248,7 @@ async fn a_prior_correction_or_forced_move_prevents_a_second_snap() {
 
         room.scene_views[0].mirror.mark_forced_move(
             1,
+            ForcedMoveKind::Dash,
             Position { x: 0., y: 0. },
             Position { x: 3., y: 0. },
             6.,
@@ -242,4 +267,102 @@ async fn a_prior_correction_or_forced_move_prevents_a_second_snap() {
         assert!(stream[0].is(Opcode::ApplyBuffCompact));
         assert!(stream[1].is(Opcode::CancelAbility));
     });
+}
+
+#[tokio::test]
+async fn launch_and_stun_each_anchor_at_the_origin_in_the_observed_order() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_sim::Position;
+    // Glaive -> Inara b98d3255 i=15369, Lance -> Alpha ff8a37e1 i=46617.
+    for (source, target, stun_first, speed, x, y) in [
+        (
+            EntityTemplate::Glaive,
+            EntityTemplate::Inara,
+            true,
+            22.,
+            0xc21a_7085,
+            0x40ce_0e0e,
+        ),
+        (
+            EntityTemplate::Lance,
+            EntityTemplate::Alpha,
+            false,
+            15.,
+            0x41a2_fc47,
+            0x407d_b7b9,
+        ),
+    ] {
+        room_test(|room| {
+            room.world.entities[0].type_id = target.as_raw();
+            room.world.entities[4].type_id = source.as_raw();
+            let start = Position {
+                x: f32::from_bits(x),
+                y: f32::from_bits(y),
+            };
+            let end = Position {
+                x: start.x + 4.,
+                y: start.y,
+            };
+            room.world.entities.set_position(0, end);
+            let view = &mut room.scene_views[0];
+            view.declarations(&[
+                HeroSpawnBody::new(target.as_raw().into(), 0, 1500, 1, 16).encode(),
+                HeroSpawnBody::new(source.as_raw().into(), 0, 1504, 2, 20).encode(),
+            ]);
+            view.mirror.mark_forced_move(
+                1,
+                ForcedMoveKind::Knockback,
+                start,
+                end,
+                speed,
+                0.25,
+                room.world.tick,
+            );
+            let knockback = Event::Combat(CombatEvent::ForcedMove {
+                actor: 1,
+                source: 5,
+                kind: ForcedMoveKind::Knockback,
+                origin: start,
+                destination: end,
+                speed,
+                height: 0.,
+                duration_seconds: 0.25,
+            });
+            let apply = Event::Combat(CombatEvent::BuffApplied { buff: stun() });
+            let events = if stun_first {
+                [apply, knockback]
+            } else {
+                [knockback, apply]
+            };
+            let mut frames = [SeatTickFrame::default()];
+            let launch = halcyon_protocol::ForcedMove {
+                actor: 1500,
+                speed,
+                destination: [end.x, 0., end.y],
+                mode: ForcedMoveMode::Knockback,
+            }
+            .encode_padded();
+            frames[0].phase2_movement.push(launch.clone());
+            collect(room, &events, &mut frames);
+            let [frame] = frames;
+            let stream = frame.into_combined();
+            let (group, movement) = if stun_first {
+                stream.split_at(stream.len() - 2)
+            } else {
+                (&stream[2..], &stream[..2])
+            };
+            let origin = Message::position(1500, start.x, start.y);
+            assert_eq!(movement, [launch, origin.clone()]);
+            assert!(group[0].is(Opcode::ApplyBuffCompact));
+            assert_eq!(group[1], origin);
+            assert_eq!(group.len(), 2 + 12 + 2);
+            for (selector, cancel) in group[2..14].iter().enumerate() {
+                assert!(cancel.is(Opcode::CancelAbility));
+                assert_eq!(
+                    &cancel.body[..10],
+                    &[0, 0, 5, 220, 0, 0, 0, selector as u8, 0, 0]
+                );
+            }
+        });
+    }
 }
