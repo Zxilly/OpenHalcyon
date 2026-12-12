@@ -4,6 +4,7 @@ pub(crate) mod guard;
 pub(crate) mod inventory;
 pub(crate) mod item_actions;
 pub(crate) mod spawn;
+pub(crate) mod stun;
 
 use crate::abilities::cooldowns as native_cooldown;
 use crate::modes::scene;

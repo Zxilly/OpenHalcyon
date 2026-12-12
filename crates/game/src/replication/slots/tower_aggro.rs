@@ -77,6 +77,7 @@ pub(crate) struct View {
     pub(crate) chakrams: [Option<u32>; 6],
     pub(crate) infusion_effects: [aral::item_actions::InfusionWitness; 6],
     pub(crate) reflex_effects: [Option<u32>; 6],
+    pub(crate) aral_stuns: [Option<u32>; aral::SEATS],
     pub(crate) ringo_effects: [Option<u32>; 6],
     pub(crate) shop_base_declared: bool,
     pub(crate) shop_river_declared: bool,

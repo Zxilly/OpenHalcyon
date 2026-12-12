@@ -221,6 +221,7 @@ impl Room {
             &attack_reveals,
         );
         aral::death::collect_flush_into_frames(self, self.world.tick, &mut seat_frames);
+        aral::stun::collect(self, &events, &mut seat_frames);
         npc_projectile::collect_into_frames(self, &events, &attack_parities, &mut seat_frames);
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);

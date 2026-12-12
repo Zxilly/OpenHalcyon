@@ -1,0 +1,245 @@
+use super::*;
+use crate::host::manager::Rooms;
+use halcyon_protocol::{HeroSpawnBody, Opcode};
+use halcyon_types::{MatchHost, Reservation};
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+fn stun() -> ActiveSimBuff {
+    ActiveSimBuff {
+        target: 1,
+        source: 5,
+        kind: SimBuffKind::Stun,
+        instance: 0x126e,
+        remaining_seconds: 0.5,
+        stacks: 1,
+    }
+}
+
+fn room_test(run: impl FnOnce(&mut Room)) {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let players: Vec<_> = (0..6).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            players: players.clone(),
+            teams: Vec::new(),
+            mode: "casual_aral".into(),
+            difficulty: None,
+            talent_levels: Vec::new(),
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let mut streams = Vec::new();
+    for (index, player) in players.iter().enumerate() {
+        let (tx, rx) = mpsc::channel(16);
+        room.attach(*player, tx, watch::channel(false).0).unwrap();
+        let actor = 1500 + index as u32;
+        for frame in [
+            Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+            Message::known(
+                Opcode::ConfirmSceneOwner,
+                [actor.to_be_bytes().as_slice(), &[1, 0]].concat(),
+            ),
+            Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+        ] {
+            room.seats[index].preamble.observe(&frame, actor);
+        }
+        room.seats[index].world_actor_written = true;
+        streams.push(rx);
+    }
+    room.phase(crate::RoomPhase::Running);
+    room.world.entities[0].type_id = 273;
+    room.world.entities[4].type_id = 413;
+    run(&mut room);
+}
+
+#[tokio::test]
+async fn all_observed_controllers_cancel_through_the_final_attack_selector() {
+    room_test(|room| {
+        // Counts from the three ARAL previews, independent of the selector table.
+        for (template, count) in [
+            (273, 17),
+            (268, 12),
+            (409, 10),
+            (266, 10),
+            (436, 14),
+            (915, 11),
+            (285, 10),
+            (440, 12),
+            (925, 11),
+            (243, 11),
+            (275, 11),
+            (249, 12),
+        ] {
+            room.world.entities[0].type_id = template;
+            let messages = opening(&room.world, stun()).unwrap();
+            assert!(messages[0].is(Opcode::ApplyBuffCompact));
+            assert_eq!(
+                &messages[0].body[..16],
+                &[0, 0, 5, 220, 0, 0, 5, 224, 0x38, 0, 0, 0, 0x12, 0x6e, 0, 22]
+            );
+            assert!(messages[1].is(Opcode::MoveToCorrection));
+            assert_eq!(messages.len(), 2 + count + 2, "template {template}");
+            for (selector, message) in messages[2..count + 2].iter().enumerate() {
+                assert!(message.is(Opcode::CancelAbility));
+                assert_eq!(
+                    &message.body[..10],
+                    &[0, 0, 5, 220, 0, 0, 0, selector as u8, 0, 0]
+                );
+            }
+            assert_eq!(
+                &messages[count + 2].body[..10],
+                &[0, 0, 5, 220, 0, 0, 7, 208, 0, 1]
+            );
+            assert_eq!(
+                &messages[count + 3].body[..10],
+                &[0, 0, 5, 220, 0, 0, 7, 209, 0, 1]
+            );
+        }
+    });
+}
+
+#[tokio::test]
+async fn current_usable_inventory_handles_replace_consumed_ones() {
+    room_test(|room| {
+        let handles = |room: &Room| {
+            opening(&room.world, stun())
+                .unwrap()
+                .into_iter()
+                .filter(|m| m.is(Opcode::CancelAbility) && m.body[9] == 1)
+                .map(|m| u32::from_be_bytes(m.body[4..8].try_into().unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let boots = room
+            .world
+            .purchase(1, BasicItem::SprintBoots)
+            .unwrap()
+            .granted
+            .instance;
+        room.world.purchase(1, BasicItem::WeaponBlade).unwrap();
+        assert_eq!(handles(room), [2000, 2001, boots]);
+        let upgraded = room
+            .world
+            .purchase(1, BasicItem::TravelBoots)
+            .unwrap()
+            .granted
+            .instance;
+        assert_eq!(handles(room), [2000, 2001, upgraded]);
+        assert!(!observed_active(&AralItem {
+            template: 481,
+            instance: u32::MAX
+        }));
+    });
+}
+
+#[tokio::test]
+async fn only_witnesses_get_the_opening_and_the_same_instance_updates() {
+    room_test(|room| {
+        let target = HeroSpawnBody::new(273, 0, 1500, 1, 14).encode();
+        let source = HeroSpawnBody::new(413, 0, 1504, 2, 18).encode();
+        let team = usize::from(room.world.entities[0].team);
+        let ally = (1..6)
+            .find(|&i| usize::from(room.world.entities[i].team) == team)
+            .unwrap();
+        for (index, view) in room.scene_views.iter_mut().enumerate() {
+            view.declarations(std::slice::from_ref(&target));
+            if index == 0 || index == ally || usize::from(room.world.entities[index].team) != team {
+                view.declarations(std::slice::from_ref(&source));
+            }
+        }
+        room.visible[team].insert(1);
+        room.visible[1 - team].remove(&1);
+        let receive = |room: &mut Room, event: CombatEvent| {
+            let mut frames: Vec<_> = (0..super::super::SEATS)
+                .map(|_| SeatTickFrame::default())
+                .collect();
+            collect(room, &[Event::Combat(event)], &mut frames);
+            frames
+                .into_iter()
+                .map(SeatTickFrame::into_combined)
+                .collect::<Vec<_>>()
+        };
+        let apply = receive(room, CombatEvent::BuffApplied { buff: stun() });
+        assert_eq!(apply[0].len(), 21);
+        assert_eq!(apply[ally], apply[0]);
+        assert_eq!(apply.iter().filter(|v| !v.is_empty()).count(), 2);
+        let update = || CombatEvent::BuffUpdated {
+            target: 1,
+            instance: stun().instance,
+            remaining_seconds: Some(0.8),
+            stacks: None,
+        };
+        let refreshed = receive(room, update());
+        assert_eq!(refreshed[0].len(), 1);
+        assert!(refreshed[0][0].is(Opcode::ModifyBuffDuration));
+        assert_eq!(refreshed.iter().filter(|v| !v.is_empty()).count(), 2);
+        let end = receive(
+            room,
+            CombatEvent::BuffRemoved {
+                target: 1,
+                instance: stun().instance,
+                timed_out: false,
+            },
+        );
+        assert!(end[ally][0].is(Opcode::CancelBuff));
+        assert!(receive(room, update()).iter().all(Vec::is_empty));
+    });
+}
+
+#[tokio::test]
+async fn a_prior_correction_or_forced_move_prevents_a_second_snap() {
+    use halcyon_sim::Position;
+    room_test(|room| {
+        let tick = room.world.tick;
+        let view = &mut room.scene_views[0];
+        view.declarations(&[
+            HeroSpawnBody::new(273, 0, 1500, 1, 14).encode(),
+            HeroSpawnBody::new(413, 0, 1504, 2, 18).encode(),
+        ]);
+        let mut frames = [SeatTickFrame::default()];
+        frames[0]
+            .phase2_movement
+            .push(Message::position(1500, 3., 4.));
+        let apply = Event::Combat(CombatEvent::BuffApplied { buff: stun() });
+        collect(room, &[apply], &mut frames);
+        let [frame] = frames;
+        let stream = frame.into_combined();
+        assert_eq!(
+            stream
+                .iter()
+                .filter(|m| m.is(Opcode::MoveToCorrection))
+                .count(),
+            1
+        );
+        assert_eq!(
+            stream
+                .iter()
+                .filter(|m| m.is(Opcode::CancelAbility))
+                .count(),
+            19
+        );
+
+        room.scene_views[0].mirror.mark_forced_move(
+            1,
+            Position { x: 0., y: 0. },
+            Position { x: 3., y: 0. },
+            6.,
+            0.5,
+            tick,
+        );
+        let mut frames = [SeatTickFrame::default()];
+        collect(
+            room,
+            &[Event::Combat(CombatEvent::BuffApplied { buff: stun() })],
+            &mut frames,
+        );
+        let [frame] = frames;
+        let stream = frame.into_combined();
+        assert!(!stream.iter().any(|m| m.is(Opcode::MoveToCorrection)));
+        assert!(stream[0].is(Opcode::ApplyBuffCompact));
+        assert!(stream[1].is(Opcode::CancelAbility));
+    });
+}
