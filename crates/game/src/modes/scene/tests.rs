@@ -330,6 +330,7 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         );
         let mut hero_ids = Vec::new();
         let mut tuned = std::collections::BTreeSet::new();
+        let mut fountain = std::collections::BTreeMap::<u16, Vec<_>>::new();
         let mut restored = Vec::new();
         let mut variables = Vec::new();
         let mut full_structures = Vec::new();
@@ -397,6 +398,19 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                     }
                     continue;
                 }
+                if matches!(effect.prefix.definition, 251 | 174 | 173 | 253) {
+                    let actor = u16::try_from(effect.prefix.target).unwrap();
+                    assert!(hero_ids.contains(&actor));
+                    assert_eq!(effect.prefix.source, effect.prefix.target);
+                    let extras = effect.extras.unwrap();
+                    fountain.entry(actor).or_default().push((
+                        effect.prefix.definition,
+                        effect.prefix.duration_bits,
+                        extras.stacks,
+                        extras.words[2],
+                    ));
+                    continue;
+                }
                 assert!(structure_effects::recordable(&m), "{effect:?}");
                 restored.push((
                     effect.prefix.target,
@@ -426,6 +440,7 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         }
         assert_eq!(tuned, hero_ids.iter().copied().collect());
         if reconnect {
+            assert!(fountain.is_empty());
             assert!(variables.is_empty());
             assert_eq!(restored.len(), 49);
             assert_eq!(
@@ -449,6 +464,18 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 ]
             );
         } else {
+            assert_eq!(fountain.len(), 10);
+            for row in fountain.values() {
+                assert_eq!(
+                    row.as_slice(),
+                    [
+                        (251, 0x3c66, 7, 0),
+                        (174, 0x3c66, 1, 451),
+                        (173, 0xbc00, 1, 0),
+                        (253, 0x44cc, 1, 0),
+                    ]
+                );
+            }
             assert_eq!(
                 variables,
                 mode_variables::Opening::Solo.messages().collect::<Vec<_>>()
@@ -1540,10 +1567,8 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
                 saw_173 = true;
             }
             if b.prefix.definition == 174 {
-                assert_eq!(
-                    b.prefix.source,
-                    halcyon_protocol::SoloStructure::BASE_SHOP_LEFT_ACTOR
-                );
+                // Solo c65272bb carries self as source at base.
+                assert_eq!(b.prefix.source, b.prefix.target);
                 assert_eq!(b.prefix.duration_bits, 0x3e00);
                 assert_eq!(b.extras.unwrap().words[2], 451);
                 allow_inst = Some(b.prefix.instance);
@@ -1810,12 +1835,13 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
         let mut confirm = [0u8; 6];
         confirm[..4].copy_from_slice(&wire_hero.to_be_bytes());
         confirm[4..].copy_from_slice(&[1, 0]);
-        room.receive(
-            0,
-            0,
-            Message::known(crate::Opcode::ConfirmSceneOwner, confirm),
-        )
-        .unwrap();
+        let scene = room
+            .receive(
+                0,
+                0,
+                Message::known(crate::Opcode::ConfirmSceneOwner, confirm),
+            )
+            .unwrap();
         room.receive(
             0,
             0,
@@ -1832,7 +1858,9 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
         let mut got_173 = false;
         let mut allow_instance = None;
         let mut allow_operand = None;
-        for m in &at_base {
+        // Solo declares the fountain in the scene. Fold and Blitz grant
+        // the same permissions on the first shop synchronization.
+        for m in scene.iter().chain(&at_base) {
             if let Ok(Fields::BuffApplication(b)) = m.fields() {
                 if b.prefix.definition == 173 && b.prefix.target == wire_hero {
                     got_173 = true;

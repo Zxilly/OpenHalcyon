@@ -1,6 +1,7 @@
 //! Native scene negotiation on an authenticated control stream.
 pub(crate) mod mode_variables;
 pub(crate) mod rise_passives;
+mod rise_shop;
 pub(crate) mod spawn_common;
 pub(crate) mod spawn_stage;
 use crate::abilities::cooldowns as native_cooldown;
@@ -230,6 +231,9 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
                 messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
             } else if is_hero {
                 spawn_stage::opening(&room.world, e.id, &mut out);
+                if initial && room.known_queue == Some(KnownQueue::SoloBots) {
+                    rise_shop::opening(&mut room.scene_views[seat], e.id, &mut out);
+                }
                 if visible {
                     if !initial {
                         crate::replication::mirror::append_active_sim_buffs_snapshot(
@@ -404,6 +408,12 @@ pub(crate) fn collect_shops_into_frames(
                     seat_frame.phase1_declare_aoi.extend(decl);
                 }
             }
+        }
+        if room.known_queue == Some(KnownQueue::SoloBots)
+            && matches!(mode, ShopSyncMode::Sovereigns5v5 { .. })
+        {
+            rise_shop::sync(room, seat_idx, &mut seat_frame.phase5_cleanup_clock);
+            continue;
         }
         let wire_actor = u32::from(messages::wire_id(actor_id));
         if !room.scene_views[seat_idx].shop_can_icon_sent {

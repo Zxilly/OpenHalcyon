@@ -146,11 +146,11 @@ const BUFF_INVULNERABLE: u16 = 27;
 const BUFF_SHOP_CAN_ICON: u16 = 173;
 const BUFF_SHOP_ALLOW_PURCHASE: u16 = 174;
 const BUFF_SHOP_GRANT_5V5_BASE: u16 = 177;
-const STORE_5V5_OPERAND: u32 = 0x01c3;
 const PERMANENT_DURATION_BITS: u16 = 0xbc00;
 const SHOP_ALLOW_DURATION_BITS: u16 = 0x3e00;
 
 impl SoloStructure {
+    pub const STORE_5V5_OPERAND: u32 = 0x01c3;
     pub const STORE_3V3_OPERAND: u32 = 0x01c4;
     pub const STORE_BLITZ_OPERAND: u32 = 0x01c5;
     pub const BASE_SHOP_LEFT_ACTOR: u32 = 6530;
@@ -334,7 +334,7 @@ impl SoloStructure {
             hero_wire_id,
             keeper_wire_id,
             instance,
-            STORE_5V5_OPERAND,
+            Self::STORE_5V5_OPERAND,
         )
     }
 }
