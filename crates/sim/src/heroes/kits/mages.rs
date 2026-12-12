@@ -2445,7 +2445,14 @@ pub(crate) fn varya_chain_charge(
         .base_attack_speed(ctx.room.entities.level(ctx.caster))
         .unwrap_or(1.0);
     let cooldown = VARYA_CHAIN_COOLDOWN / speed;
-    ctx.kit_or_insert().timers[2] = ctx.tick + seconds_to_ticks(cooldown);
+    let ready = ctx.tick + seconds_to_ticks(cooldown);
+    ctx.kit_or_insert().timers[2] = ready;
+    if rise {
+        // 0428 updates the shared basic attack clock. In c65272bb the
+        // next ordinary play follows the chain by about 1.1 s at level 1.
+        let clock = ctx.room.entities.combat_clock_mut(ctx.caster);
+        clock.next_attack = clock.next_attack.max(ready);
+    }
     varya_speed(ctx, Some((target, cooldown)));
     let cp = ctx.eval_inputs().cp;
     let damage = 20.0 + cp * 0.25;

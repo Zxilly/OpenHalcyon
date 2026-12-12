@@ -3471,6 +3471,51 @@ mod tests {
     }
 
     #[test]
+    fn rise_varya_beam_is_range_independent_and_uses_the_shared_attack_clock() {
+        for distance in [1.5, 5.] {
+            let mut world = rise_attack_duel("Varya");
+            world
+                .entities
+                .set_position(1, Position { x: distance, y: 0. });
+            world.entities.set_energy(0, 950.);
+            let mut plays = Vec::new();
+            let mut hits = Vec::new();
+            let mut charges = Vec::new();
+            for _ in 0..40 {
+                for event in world.step() {
+                    match event {
+                        Event::Combat(CombatEvent::Attack {
+                            source: 1,
+                            target: 2,
+                            ..
+                        }) => {
+                            plays.push(world.tick);
+                        }
+                        Event::HeroAbility(crate::HeroAbilityEvent::VaryaBasicHit {
+                            source: 1,
+                            target: 2,
+                        }) => hits.push(world.tick),
+                        Event::HeroAbility(crate::HeroAbilityEvent::VaryaSpeed {
+                            source: 1,
+                            chain_target: Some(2),
+                            cooldown_seconds,
+                        }) => {
+                            assert_eq!(cooldown_seconds, 1.1);
+                            assert_eq!(world.basic_attack_recovery_ticks(1), Some(22));
+                            charges.push(world.tick);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let first = plays[0];
+            assert_eq!(plays, [first, first + 33]);
+            assert_eq!(hits, [first + 1, first + 34]);
+            assert_eq!(charges, [first + 11]);
+        }
+    }
+
+    #[test]
     fn rise_varya_refreshes_the_beam_before_chaining_even_after_a_lethal_basic() {
         use crate::DamageSchool::{Crystal, Weapon};
         use crate::HeroAbilityEvent::{

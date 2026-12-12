@@ -31,6 +31,9 @@ const STANDARD_BARON_BASIC_COOLDOWN_TICKS: f32 = 23.;
 const RISE_BARON_BASIC_INTERVAL_TICKS: f32 = 26.;
 // Solo c65272bb, 20 tracked shots. Median 0415 to 040D is 0.410 s.
 const RISE_BARON_LAUNCH_TICKS: u64 = 8;
+// c65272bb: no 040D. Of 30 observed 0415→961 pairs, 18 span zero
+// 10 Hz resource updates and 12 span one. Estimate one simulation tick.
+const RISE_VARYA_BEAM_TICKS: u64 = 1;
 
 pub(crate) fn basic_attack_travel_ticks(distance: f32) -> u64 {
     (distance * TICK_HZ as f32 / 18.0).ceil() as u64
@@ -4562,7 +4565,12 @@ impl Room<'_> {
                     let ranged = e.kind == Kind::Hero
                         && (e.stats.range + kit_atk.attack_range) >= 4.
                         && e.type_id != EntityTemplate::Lance.as_raw();
-                    let travel = basic_attack_travel_ticks(e_pos.dist(t_pos));
+                    let travel =
+                        if self.is_5v5_enabled() && e.type_id == EntityTemplate::Varya.as_raw() {
+                            RISE_VARYA_BEAM_TICKS
+                        } else {
+                            basic_attack_travel_ticks(e_pos.dist(t_pos))
+                        };
                     let deferred_gwen = is_gwen && ranged;
                     let standard_blitz = self.uses_standard_blitz_basic_attack_phases();
                     let opening_swing = e_clock.next_attack == 0;

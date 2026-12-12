@@ -310,11 +310,111 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
 }
 
 #[tokio::test]
+async fn rise_varya_live_attack_projects_a_refresh_before_the_shared_cooldown() {
+    use halcyon_sim::Command;
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let world = &mut room.world;
+    world.entities.set_level(0, 1);
+    world
+        .select_hero(0, "Varya", halcyon_data::GameData::builtin())
+        .unwrap();
+    world.set_external_bot_driver(true);
+    world.tick = 60 * TICK_HZ;
+    world.command(1, Command::Attack(6)).unwrap();
+    let mut state = AbilityWireState::default();
+    let mut observed = Vec::new();
+    let mut first = None;
+    let mut next = None;
+    for _ in 0..40 {
+        let (events, frame) = mage_tick(&mut room, &mut state);
+        let tick = room.world.tick;
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Combat(CombatEvent::Attack {
+                    source: 1,
+                    target: 6,
+                    ..
+                })
+            )
+        }) {
+            if first.is_some() {
+                next = Some(tick);
+                break;
+            }
+            first = Some(tick);
+        }
+        for message in frame.project_observer_launches(&room.scene_views[0]) {
+            match message.fields() {
+                Ok(Fields::BuffApplication(b)) if b.prefix.source == 1500 => {
+                    observed.push((tick, Some(b.prefix.definition)));
+                }
+                _ if message.is(Opcode::ModifyCooldown) => {
+                    let cd = ModifyCooldownBody::read_body(&message.body).unwrap();
+                    assert_eq!(
+                        (cd.owner, cd.key, cd.value, cd.cooldown_mode()),
+                        (1500, 0xd60c_580b, 1.1, Some(CooldownMode::Set))
+                    );
+                    assert_eq!(room.world.basic_attack_recovery_ticks(1), Some(22));
+                    observed.push((tick, None));
+                }
+                _ => {}
+            }
+        }
+    }
+    let play = first.unwrap();
+    assert_eq!(
+        observed,
+        [
+            (play + 1, Some(961)),
+            (play + 1, Some(962)),
+            (play + 7, Some(962)),
+            (play + 11, Some(55)),
+            (play + 11, None),
+            (play + 11, Some(963)),
+        ]
+    );
+    assert_eq!(next, Some(play + 33));
+}
+
+#[tokio::test]
 async fn rise_varya_hop_uses_the_fallen_actor_only_for_views_that_still_know_it() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
     let mut room = shared.lock().unwrap();
     let mut state = AbilityWireState::default();
-    room.world.entities.set_hp(5, 0.);
+    room.world.entities.retain(|actor| actor.id != 6);
+    let mut deliveries = vec![SeatTickFrame::default(); room.seats.len()];
+    let impact = Message::health_impact(1505, 1500, -116.25, 5, 1, 0);
+    deliveries[0].visible_deaths.push(6);
+    deliveries[0].phase4_impacts_health.push(impact.clone());
+    deliveries[1].visible_deaths.push(6); // Missing the hit.
+    deliveries[5].phase4_impacts_health.push(impact); // Missing the death.
+    let first = collect_tick_frames_for_seats(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[HeroAbilityEvent::VaryaBasicHit {
+            source: 1,
+            target: 6,
+        }
+        .into()],
+        &deliveries,
+    );
+    room.route_ability_tick_frames(first, &mut deliveries);
+    let messages = &deliveries[0].phase4_impacts_health;
+    assert_eq!(messages.len(), 4);
+    assert_eq!(buff(&messages[0]).prefix.definition, 961);
+    assert!(messages[1].is(Opcode::HealthImpact));
+    assert_eq!(buff(&messages[2]).prefix.definition, 63);
+    assert_eq!(buff(&messages[3]).prefix.definition, 962);
+    assert!(deliveries[1].phase4_impacts_health.is_empty());
+    assert_eq!(deliveries[5].phase4_impacts_health.len(), 1);
+    room.scene_views[0]
+        .mirror
+        .observe_sent(&Message::actor_death(1505, 1500), 1);
+    room.world.tick += 10;
     assert!(room.scene_views[1].release_effect(6));
     // Origin 8410 in c65272bb is already dead when 963 and the first
     // 964 arrive at 58.49 s. There is no new damage to that actor.
@@ -349,11 +449,32 @@ async fn rise_varya_hop_uses_the_fallen_actor_only_for_views_that_still_know_it(
     let secondary = buff(&launch[1]);
     assert_eq!(secondary.prefix.definition, 964);
     assert_eq!(secondary.extras.unwrap().words, [0, 0, 1505, 0]);
+    let received = |seat| {
+        frames
+            .cast_and_launch
+            .iter()
+            .filter(|(delivery, _)| *delivery == TargetedDelivery::PrivateSeat(seat))
+            .flat_map(|(_, batch)| batch)
+            .map(|message| buff(message).prefix.definition)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(received(0), [963, 964]);
+    assert!(received(1).is_empty()); // Slot already released.
+    assert!(received(5).is_empty()); // Slot known but no witnessed death.
     assert!(
         frames
             .project_observer_launches(&room.scene_views[1])
             .is_empty()
     );
+    let mut deliveries = vec![SeatTickFrame::default(); room.seats.len()];
+    room.route_ability_tick_frames(frames, &mut deliveries);
+    let launch = &deliveries[0].phase3_cast_launch;
+    assert_eq!(buff(&launch[0]).prefix.definition, 963);
+    assert_eq!(buff(&launch[1]).prefix.definition, 63);
+    assert_eq!(buff(&launch[2]).prefix.definition, 964);
+    assert!(deliveries[0].phase4_impacts_health.is_empty());
+    assert!(deliveries[5].phase3_cast_launch.is_empty());
+    assert!(state.rise_reveals.is_empty());
 }
 
 #[tokio::test]

@@ -108,6 +108,16 @@ fn matches_damage(msg: &Message, source: u32, target: u32) -> bool {
             .is_ok_and(|hit| hit.source == source && hit.target == target && hit.operand < 0.)
 }
 
+pub(super) fn witnessed_lethal_impact(frame: &SeatTickFrame, source: u32, target: u32) -> bool {
+    let from = u32::from(wire_id(source));
+    let to = u32::from(wire_id(target));
+    frame.visible_deaths.contains(&target)
+        && frame
+            .phase4_impacts_health
+            .iter()
+            .any(|m| matches_damage(m, from, to))
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Hit {
     source: u32,
@@ -208,6 +218,7 @@ impl AbilityTickFrames {
 pub(super) fn collect(
     world: &World,
     state: &mut AbilityWireState,
+    views: &[View],
     events: &[Event],
     deliveries: &[SeatTickFrame],
     frames: &mut AbilityTickFrames,
@@ -257,16 +268,15 @@ pub(super) fn collect(
         _ => None,
     });
     for (source, target, marker, spell) in beams.chain(damage) {
-        let (Some(a), Some(b)) = (
-            world.entities.gameplay_index(source),
-            world.entities.gameplay_index(target),
-        ) else {
+        let Some(a) = world.entities.gameplay_index(source) else {
             continue;
         };
         let attacker = &world.entities[a];
-        let victim = &world.entities[b];
+        let b = world.entities.gameplay_index(target);
+        let victim = b.map(|index| &world.entities[index]);
         if source == target
-            || attacker.team == victim.team
+            || victim.is_some_and(|v| attacker.team == v.team)
+            || (victim.is_none() && marker.is_none())
             || [source, target]
                 .into_iter()
                 .any(|id| wire_id(id) == u16::MAX)
@@ -274,9 +284,10 @@ pub(super) fn collect(
         {
             continue;
         }
-        let camp = match (attacker.kind, victim.kind) {
-            (Kind::Hero, Kind::Neutral) => Some((source, target, b)),
-            (Kind::Neutral, Kind::Hero) => Some((target, source, a)),
+        let victim_kind = victim.map(|victim| victim.kind);
+        let camp = match (attacker.kind, victim_kind, b) {
+            (Kind::Hero, Some(Kind::Neutral), Some(b)) => Some((source, target, b)),
+            (Kind::Neutral, Some(Kind::Hero), _) => Some((target, source, a)),
             _ => None,
         }
         .filter(|&(_, _, i)| {
@@ -292,33 +303,38 @@ pub(super) fn collect(
                     )
                 )
         });
-        let skill_hit =
-            spell && attacker.kind == Kind::Hero && matches!(victim.kind, Kind::Hero | Kind::Tower);
+        let skill_hit = spell
+            && attacker.kind == Kind::Hero
+            && matches!(victim_kind, Some(Kind::Hero | Kind::Tower));
         if marker.is_none() && !skill_hit && camp.is_none() {
             continue;
         }
         // At 45.403 s Varya's lethal 041E is still followed by 63 before
         // death. Only use that exception with a witnessed, delivered hit.
-        let fallen = world.entities.hp(b) <= 0.;
+        let fallen = b.is_none_or(|index| world.entities.hp(index) <= 0.);
         let visible = [0, 1].map(|team| {
-            if !seen(world, team, a) || world.is_stealthed(b) {
+            if !seen(world, team, a) || b.is_some_and(|index| world.is_stealthed(index)) {
                 return false;
             }
-            if !fallen {
+            if let Some(b) = b
+                && !fallen
+            {
                 return world.visible_index(team, b);
             }
-            let from = u32::from(wire_id(source));
-            let to = u32::from(wire_id(target));
-            deliveries
+            // The 963 at 58.490 s still carries a 63 after the primary died.
+            // No sight state from a fallen actor survives a reconnect.
+            views
                 .iter()
                 .zip(&world.entities)
-                .any(|(frame, viewer)| {
+                .enumerate()
+                .any(|(seat, (view, viewer))| {
                     viewer.team == team
-                        && frame.visible_deaths.contains(&target)
-                        && frame
-                            .phase4_impacts_health
-                            .iter()
-                            .any(|m| matches_damage(m, from, to))
+                        && (deliveries
+                            .get(seat)
+                            .is_some_and(|frame| witnessed_lethal_impact(frame, source, target))
+                            || (marker == Some(Def::VaryaChainBeamPrimary)
+                                && view.knows(target)
+                                && view.mirror.can_emit_respawn(target)))
                 })
         });
         if !visible.contains(&true) {
@@ -342,7 +358,7 @@ pub(super) fn collect(
             before.push(reveal(hero, neutral, 2.2));
         } else if skill_hit {
             // Eleven reciprocal pairs against heroes and four single tower hits.
-            if victim.kind == Kind::Hero {
+            if victim_kind == Some(Kind::Hero) {
                 before.push(reveal(target, source, 1.5));
             }
             before.push(reveal(source, target, 1.5));

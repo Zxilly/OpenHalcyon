@@ -3703,7 +3703,7 @@ fn collect_tick_frames_with_scope(
                         ..
                     },
             }) => {
-                varya::collect(world, state, views, scope, event, &mut frames);
+                varya::collect(world, state, views, scope, event, deliveries, &mut frames);
             }
             Event::HeroAbility(HeroAbilityEvent::VaryaDash {
                 source,
@@ -4973,7 +4973,7 @@ fn collect_tick_frames_with_scope(
 
     skye::collect(world, state, views, events, scope, &mut frames);
     if scope == ProjectileScope::FullMap && world.is_5v5_enabled() {
-        reveal::collect(world, state, events, deliveries, &mut frames);
+        reveal::collect(world, state, views, events, deliveries, &mut frames);
     }
     sync_combat_children(world, state, seats, views, &mut frames);
     collect_housekeeping(world, state, seats, &mut frames);

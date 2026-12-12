@@ -153,6 +153,7 @@ pub(super) fn collect(
     views: &[View],
     scope: ProjectileScope,
     event: &Event,
+    sent: &[crate::replication::SeatTickFrame],
     frames: &mut AbilityTickFrames,
 ) {
     let (source, target, effect) = match *event {
@@ -215,12 +216,33 @@ pub(super) fn collect(
                 continue;
             };
             if pulse.visible(|id| {
-                view.knows(id)
-                    && world.entities.gameplay_index(id).is_some_and(|index| {
-                        world.entities[index].team == viewer.team
-                            || (scope == ProjectileScope::FullMap && !world.is_stealthed(index))
-                            || world.visible_index(viewer.team, index)
+                if !view.knows(id) {
+                    return false;
+                }
+                if let Some(index) = world.entities.gameplay_index(id) {
+                    return world.entities[index].team == viewer.team
+                        || (scope == ProjectileScope::FullMap && !world.is_stealthed(index))
+                        || world.visible_index(viewer.team, index);
+                }
+                // 8410 is removed by the simulation after the basic hit,
+                // but its scene slot survives from 0430 until 040B. Only a
+                // witness may draw the beam through that fallen primary.
+                if !world.is_5v5_enabled() || id == source {
+                    return false;
+                }
+                if id == target
+                    && sent.get(seat).is_some_and(|frame| {
+                        super::reveal::witnessed_lethal_impact(frame, source, target)
                     })
+                {
+                    return true;
+                }
+                view.mirror.can_emit_respawn(id)
+                    && match effect {
+                        Effect::Beam | Effect::Primary => id == target,
+                        Effect::Secondary { previous } => id == previous,
+                        _ => false,
+                    }
             }) {
                 deliveries.push((
                     TargetedDelivery::PrivateSeat(seat),
