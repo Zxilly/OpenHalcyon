@@ -163,6 +163,28 @@ length. An observed opcode and size do not establish the field values,
 ordering or visual outcome. Inspect the underlying events before interpreting
 coverage. The separate strict checks cover timing and cross-message invariants.
 
+### Interpreting combat and movement differences
+
+- For Alpha, Idris, Inara, Skye and Tony, 22 ordinary attack timers in
+  `c65272bb` agree with a period of one second divided by attack speed to
+  within a 20 Hz tick. The two early Jawbreaker timers fit an additional
+  0.2 in that calculation. Their declarations show no attack speed bonus.
+  The host keeps the committed deadline. Samples taken during the first
+  fraction of a new swing can still show the previous timer in the reference.
+- The median delay across 20 paired Baron plays and launches is about
+  0.41 seconds. Rise uses eight ticks. If the primary minion dies after
+  launch, the rocket can still damage nearby units at its last location.
+  The combat regression checks both orders of mortar and splash damage.
+  The replay comparison still requires the exact same timestamp.
+- A tower can fire before a shield appears and hit after it appears. The
+  ramp check requires projectile and shield evidence before counting a
+  fully absorbed hit. It also checks subsequent damage ratios.
+- A Vanguard application contributes movement distance only for its active
+  time. A checkpoint carries the speed layers last sent to that seat so the
+  next incremental update has the same starting point after a seek.
+  Ghostwing's knockback uses the host's short push timing. The reference
+  ends before that encounter, so the animation speed remains unverified.
+
 ## Export a completed host match for the replay QA mod
 
 Use a trusted OpenHalcyon room archive from this test or a supervised local match. The exporter

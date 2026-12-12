@@ -79,7 +79,9 @@ python scripts/check_windows_blitz.py --mode practice
 
 Each command starts a fresh offline guest and drives the 1024 × 576
 English UI. Blitz is the default. Solo Bots selects Very Easy. Practice
-launches directly from Play. The check locks in Amael, waits for the
+launches directly from Play. The check tries Amael first. If a bot has
+reserved that card, it tries Celeste, Joule, Lorelai and Baptiste in order.
+The first `0x0463` ends draft input. The check then waits for the
 scene, chooses a build, upgrades B, moves, aims a point ability and
 sends the Vision quick message. It checks the queue, control stream,
 13 first-message lengths and the server's acceptance of the quick message.
