@@ -2024,7 +2024,7 @@ fn skye_spawn_barrage_shot(
         slot.idx() as u8,
         rank,
         (16.0 / TICK_HZ as f32).max(0.5),
-        1.3,
+        crate::heroes::engine::effects::SKYE_BARRAGE_RADIUS,
         per_shot,
         DamageSchool::Crystal,
     )

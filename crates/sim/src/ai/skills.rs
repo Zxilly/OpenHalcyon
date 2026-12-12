@@ -623,7 +623,15 @@ impl Room<'_> {
                     C,
                     target,
                 )
-                .or_else(|| cast(enemy_entity.kind == Kind::Hero && in_range(A), A, target))
+                .or_else(|| {
+                    cast(
+                        enemy_entity.kind == Kind::Hero
+                            && in_range(A)
+                            && !self.skye_barrage_blocked(caster, ei, self.entities.position(ei)),
+                        A,
+                        target,
+                    )
+                })
                 .or_else(|| {
                     cast(
                         enemy_entity.kind == Kind::Hero && distance <= hero.stats.range,
@@ -634,6 +642,40 @@ impl Room<'_> {
             }
         }
         None
+    }
+
+    fn skye_barrage_blocked(&self, caster: usize, target: usize, aim: Position) -> bool {
+        use crate::heroes::engine::effects::skye_barrage_contact;
+        use crate::heroes::talents::{TalentSpecial, find_talent};
+
+        let hero = &self.entities[caster];
+        if hero.type_id != EntityTemplate::Skye.as_raw()
+            || !self.hero_kit_enabled()
+            || self
+                .entities
+                .hero_kit(caster)
+                .and_then(|kit| kit.talent.as_ref())
+                .and_then(|talent| find_talent(&talent.id))
+                .is_some_and(|talent| talent.special == TalentSpecial::SkyePiercingBarrage)
+        {
+            return false;
+        }
+        // Use the proposed lead point for the intended victim. Hidden units
+        // still absorb real shots but cannot influence the bot's aim.
+        let origin = self.entities.position(caster);
+        let intended = skye_barrage_contact(origin, aim, aim);
+        self.entities.iter().enumerate().any(|(i, actor)| {
+            if i == target
+                || !matches!(actor.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                || !self.bot_can_target(hero.team, i)
+            {
+                return false;
+            }
+            let hit = skye_barrage_contact(origin, aim, self.entities.position(i));
+            hit.total_cmp(&intended)
+                .then_with(|| actor.id.cmp(&self.entities[target].id))
+                .is_lt()
+        })
     }
 
     fn predict_skillshot_position(
@@ -867,8 +909,12 @@ impl Room<'_> {
                     }
                     let epos = self.entities.position(ei);
                     let led = self.predict_skillshot_position(caster, ei, lead_factor);
-                    for cand in [CastTarget::Point(led), CastTarget::Point(epos)] {
-                        if self.can_cast(caster, slot, cand) {
+                    for aim in [led, epos] {
+                        let cand = CastTarget::Point(aim);
+                        if self.can_cast(caster, slot, cand)
+                            && !(slot == AbilitySlot::A
+                                && self.skye_barrage_blocked(caster, ei, aim))
+                        {
                             return Some(cand);
                         }
                     }
@@ -1065,7 +1111,13 @@ impl Room<'_> {
                     target,
                 )
             })
-            .or_else(|| cast(true, A, target))
+            .or_else(|| {
+                cast(
+                    !self.skye_barrage_blocked(caster, enemy_idx, enemy_pos),
+                    A,
+                    target,
+                )
+            })
             .or_else(|| cast(distance <= hero.stats.range, B, SelfCast))
     }
 }
@@ -1140,6 +1192,106 @@ mod tests {
         w.entities
             .set_reboot(0, Some(Phase::Recharging { until: 1500 }));
         assert!(!w.plan_virtual_player_commands(1).is_empty());
+    }
+
+    #[test]
+    fn skye_barrage_only_avoids_visible_blockers_but_hits_hidden_ones() {
+        use crate::heroes::engine::KitEffect;
+        use crate::heroes::talents::ActiveTalentState;
+        use crate::{CombatEvent, Event};
+        use std::num::NonZeroU8;
+
+        let setup = |kind| {
+            let mut w = ready_hero("Skye", AbilitySlot::A);
+            w.entities.set_position(1, Position { x: 30., y: 0. });
+            w.entities[2].team = if kind == Kind::Neutral {
+                crate::maps::native_camps::NEUTRAL_TEAM
+            } else {
+                w.entities[1].team
+            };
+            w.entities[2].kind = kind;
+            w.entities.set_position(2, Position { x: 28., y: 0. });
+            w
+        };
+        let shot = |mut w: World| {
+            let aim = CastTarget::Point(w.entities.position(1));
+            let mut events = Vec::new();
+            w.kit_execute_release(0, AbilitySlot::A, 1, aim, &mut events)
+                .unwrap();
+            // Advance just the first bullet, without moving actors or emitting the next shot.
+            for _ in 0..crate::TICK_HZ {
+                w.tick += 1;
+                w.advance_spell_family::<KitEffect>(&mut events);
+            }
+            events
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1, target, ..
+                    }) => Some(target),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        for kind in [Kind::Minion, Kind::Neutral] {
+            let w = setup(kind);
+            let blocker = w.entities[2].id;
+            let target = w.entities[1].id;
+            assert!(w.visible_index(w.entities[0].team, 2));
+            assert_eq!(choose(&w, Some(1)), None);
+            assert_eq!(shot(w), [blocker]);
+
+            let mut w = setup(kind);
+            let mut flags = w.entities.visibility_state(2);
+            flags.stealthed = true;
+            w.entities.set_visibility_state(2, flags);
+            assert!(!w.visible_index(w.entities[0].team, 2));
+            assert!(choose(&w, Some(1)).is_some());
+            assert_eq!(shot(w), [blocker]);
+
+            let mut w = setup(kind);
+            w.entities[2].team = w.entities[0].team;
+            assert!(choose(&w, Some(1)).is_some());
+            assert_eq!(shot(w), [target]);
+
+            let mut w = setup(kind);
+            let mut flags = w.entities.visibility_state(2);
+            flags.untargetable = true;
+            w.entities.set_visibility_state(2, flags);
+            assert!(choose(&w, Some(1)).is_some());
+            assert_eq!(shot(w), [target]);
+
+            let mut w = setup(kind);
+            w.entities.hero_kit_or_insert(0).talent = Some(ActiveTalentState {
+                id: "Talent_Skye_PiercingBarrage".to_owned(),
+                level: NonZeroU8::new(1).unwrap(),
+            });
+            assert!(choose(&w, Some(1)).is_some());
+            assert_eq!(shot(w), [blocker, target]);
+        }
+
+        // Both entities overlap one step of the bullet. The nearer contact wins
+        // even though the hero is earlier in the entity list.
+        let mut w = setup(Kind::Minion);
+        w.entities.set_position(2, Position { x: 29.8, y: 0. });
+        let blocker = w.entities[2].id;
+        assert_eq!(shot(w), [blocker]);
+
+        // In the same step, the minion's center is closer but the edge
+        // of its collision circle is reached after the hero's.
+        let mut w = setup(Kind::Minion);
+        w.entities.set_position(2, Position { x: 29.6, y: 1.2 });
+        let target = w.entities[1].id;
+        assert!(choose(&w, Some(1)).is_some());
+        assert_eq!(shot(w), [target]);
+
+        // A simultaneous contact must select the same actor in planning and play.
+        let mut w = setup(Kind::Minion);
+        w.entities.set_position(2, Position { x: 30., y: 0. });
+        let first = w.entities[1].id.min(w.entities[2].id);
+        assert_eq!(choose(&w, Some(1)).is_some(), first == w.entities[1].id);
+        assert_eq!(shot(w), [first]);
     }
 
     #[test]

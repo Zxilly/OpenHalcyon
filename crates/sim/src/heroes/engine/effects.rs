@@ -10,6 +10,23 @@ use crate::heroes::talents::TalentSpecial;
 use crate::{Event, Kind, Position, Room, TICK_HZ};
 use halcyon_data::EntityTemplate;
 
+pub(crate) const SKYE_BARRAGE_RADIUS: f32 = 1.3;
+const PROJECTILE_HIT_PADDING: f32 = 0.55;
+
+/// Distance along a Forward Barrage shot to first contact. A grazing unit
+/// can be closer to the origin but get hit later than one on the centerline.
+pub(crate) fn skye_barrage_contact(origin: Position, end: Position, center: Position) -> f32 {
+    let radius = SKYE_BARRAGE_RADIUS + PROJECTILE_HIT_PADDING;
+    if point_to_segment_dist(center, origin, end) > radius {
+        return f32::INFINITY;
+    }
+    let (dx, dy) = dir_between(origin, end);
+    let (x, y) = (center.x - origin.x, center.y - origin.y);
+    let along = x * dx + y * dy;
+    let across = x * dy - y * dx;
+    (along - (radius * radius - across * across).max(0.).sqrt()).max(0.)
+}
+
 impl TimedSpell for KitEffect {
     fn expired_before_step(&self, tick: u64) -> bool {
         match &self.kind {
@@ -775,12 +792,17 @@ impl KitEffect {
                         continue;
                     }
                     if point_to_segment_dist(world.entities.position(j), prev, next)
-                        <= *radius + 0.55
+                        <= *radius + PROJECTILE_HIT_PADDING
                     {
                         hit_targets.push(j);
                     }
                 }
 
+                // Skye's tips warn that minions and monsters screen the
+                // target. Only Piercing Barrage passes through the line.
+                let regular_barrage = owner_tid == EntityTemplate::Skye.as_raw()
+                    && *ability_slot == AbilitySlot::A.idx() as u8
+                    && !*piercing;
                 let stops_at_first = matches!(
                     impact,
                     ProjectileImpact::AnkaDagger
@@ -796,7 +818,14 @@ impl KitEffect {
                     && *ability_slot == AbilitySlot::A.idx() as u8;
                 let stops_at_neutral =
                     owner_tid == EntityTemplate::Reza.as_raw() && *ability_slot == 0;
-                if stops_at_first
+                if regular_barrage {
+                    let contact = |i| skye_barrage_contact(prev, next, world.entities.position(i));
+                    hit_targets.sort_by(|&a, &b| {
+                        contact(a)
+                            .total_cmp(&contact(b))
+                            .then_with(|| world.entities[a].id.cmp(&world.entities[b].id))
+                    });
+                } else if stops_at_first
                     || stops_at_neutral
                     || matches!(
                         impact,
@@ -1076,7 +1105,8 @@ impl KitEffect {
                                 }
                             }
                         }
-                        if stops_at_first
+                        if regular_barrage
+                            || stops_at_first
                             || (!*piercing
                                 && (is_hero || stops_at_neutral && kind == Kind::Neutral))
                         {
