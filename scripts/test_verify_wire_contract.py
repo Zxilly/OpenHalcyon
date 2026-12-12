@@ -54,6 +54,34 @@ def frame(t, op, body):
     return struct.pack(">fIH", t, len(body) + 2, op) + body
 
 
+class ChargeTests(unittest.TestCase):
+    def test_repeated_sets_are_per_owner_and_slot_and_keep_the_rate_warning(self):
+        data = frame(0, 0x03F3, hero(265, 1500, 1, 14))
+        for tick, fields in enumerate(
+            [
+                (1500, 4, 1, 1),
+                (1501, 4, 1, 1),
+                (1500, 1, 1, 1),
+                (1500, 4, 1, 1),
+                (1500, 4, 2, 1),
+                (1500, 4, 1, 1),
+                (1500, 4, 1, 0),
+                (1500, 4, 1, 1),
+            ],
+            1,
+        ):
+            data += frame(tick, 0x0429, struct.pack(">IIIBx", *fields))
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "charges.vgr"
+            path.write_bytes(data)
+            result = verify_replay(path)
+        by_owner = result["metrics"]["combat"]["charges_0429_by_owner"]
+        self.assertEqual([item["repeated"] for item in by_owner], [0, 1, 0])
+        self.assertEqual(by_owner[1]["increases"], 1)
+        self.assertEqual(by_owner[1]["decreases"], 1)
+        self.assertFalse(result["checks"]["charges_0429_no_spam"]["pass"])
+
+
 class CombatChildTests(unittest.TestCase):
     def test_skin_check_covers_the_full_child_catalog(self):
         import re

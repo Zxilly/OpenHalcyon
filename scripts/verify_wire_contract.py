@@ -124,6 +124,8 @@ OP_MOD_RES = 0x041D
 OP_HEALTH_IMPACT = 0x041E
 OP_CREATE_ZONE = 0x0421
 OP_MOD_CHARGES = 0x0429
+CHARGE_BODY = struct.Struct(">IIIB")
+CHARGE_SET_MODE = 1
 OP_MOD_VIS = 0x042B
 OP_MOVE_CORR = 0x042E
 OP_ACTOR_DEATH = 0x0430
@@ -1020,6 +1022,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     buff_0446_total = 0
     buff_0446_by_def: Counter = Counter()
     charges_0429_total = 0
+    charge_updates = defaultdict(Counter)
+    charge_balances = {}
 
     # Sprint 5 numeric fidelity tracking (mana res[2], HP res[0] micro-spam, turret ramp)
     mana_hero_abc_casts = 0
@@ -1726,6 +1730,26 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     pv_inf_active[(a, df_t)].discard(inst)
         elif op == OP_MOD_CHARGES:
             charges_0429_total += 1
+            # Keep the match-wide rate check. Per-owner counts distinguish
+            # a busy multi-charge roster from repeated identical writes.
+            if len(body) >= CHARGE_BODY.size:
+                actor, slot, operand, mode = CHARGE_BODY.unpack_from(body)
+                key = actor, slot
+                counts = charge_updates[key]
+                counts["total"] += 1
+                if mode != CHARGE_SET_MODE:
+                    charge_balances.pop(key, None)
+                    counts["other_modes"] += 1
+                else:
+                    prior = charge_balances.get(key)
+                    if prior is not None:
+                        if operand == prior:
+                            counts["repeated"] += 1
+                        elif operand < prior:
+                            counts["decreases"] += 1
+                        else:
+                            counts["increases"] += 1
+                    charge_balances[key] = operand
         elif op == OP_MOD_RES and len(body) >= 10:
             a = struct.unpack_from(">I", body, 0)[0]
             if a in hero_set:
@@ -3012,6 +3036,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "cancel_043c_max_per_min": round(cancel_043c_max_pm, 2),
                 "charges_0429_total": charges_0429_total,
                 "charges_0429_per_min": round(charges_0429_per_min, 2),
+                "charges_0429_by_owner": [
+                    {
+                        "actor": actor, "slot": slot, "total": counts["total"],
+                        "repeated": counts["repeated"], "decreases": counts["decreases"],
+                        "increases": counts["increases"], "other_modes": counts["other_modes"],
+                    }
+                    for (actor, slot), counts in sorted(charge_updates.items())
+                ],
                 "buff_0441_total": buff_0441_total,
                 "buff_0441_per_min": round(buff_0441_per_min, 2),
                 "buff_0441_non_stack": buff_0441_non_stack,
