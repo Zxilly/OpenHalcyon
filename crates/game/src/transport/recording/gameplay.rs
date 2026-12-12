@@ -54,6 +54,14 @@ fn entity_spawn(bytes: &[u8]) -> bool {
         return false;
     }
     let native = &bytes[..EntitySpawnBody::BODY_LEN];
+    // A neutral dragon must retain its camp profile on replay. A missing
+    // lane index alone would also accept a lane-minion or empty skin.
+    if matches!(
+        template,
+        EntityTemplate::Ghostwing | EntityTemplate::BlackclawUncaptured
+    ) {
+        return compact::recordable_camp_unit(native);
+    }
     if compact::recordable_structure(native)
         || compact::recordable_minion_birth(native)
         || compact::recordable_camp_unit(native)

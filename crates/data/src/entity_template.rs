@@ -295,6 +295,7 @@ impl EntityTemplate {
         self.hero_id().is_some()
     }
 
+    /// Neutral Rise spawns. Captured Blackclaw has a team and a mid-lane index.
     pub const fn is_solo_camp_unit(self) -> bool {
         matches!(
             self,
@@ -304,6 +305,8 @@ impl EntityTemplate {
                 | Self::CrystalTreant
                 | Self::BigBear
                 | Self::SmallBear
+                | Self::Ghostwing
+                | Self::BlackclawUncaptured
         )
     }
     pub const fn is_aral_lane_minion(self) -> bool {

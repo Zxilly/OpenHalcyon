@@ -854,6 +854,105 @@ mod tests {
     use uuid::Uuid;
 
     #[tokio::test]
+    async fn rise_bosses_use_neutral_spawns_and_visibility_across_live_replay_and_rejoin() {
+        use crate::replication::slots::tower_aggro::{ObserverScene, View};
+        use crate::transport::recording::is_recordable_message;
+        use halcyon_sim::map_5v5::{BLACKCLAW_SPAWN_TICK, GHOSTWING_SPAWN_TICK};
+
+        for (tick, template) in [(GHOSTWING_SPAWN_TICK, 331), (BLACKCLAW_SPAWN_TICK, 332)] {
+            let (_, _, shared, mut rx, _) =
+                crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+            let mut room = shared.lock().unwrap();
+            let mut drain = || {
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(|delivery| delivery.into_records())
+                    .collect::<Batch>()
+            };
+            room.world.tick = tick - 1;
+            room.tick();
+            let index = room
+                .world
+                .entities
+                .iter()
+                .position(|e| u32::from(e.type_id) == template)
+                .expect("neutral boss spawned on schedule");
+            let id = room.world.entities[index].id;
+            let wire = u32::from(messages::wire_id(id));
+            let viewer = room.world.entities[0].team;
+            let declarations = |batch: &[Message]| {
+                batch
+                    .iter()
+                    .filter(|m| m.is(Opcode::EntitySpawn))
+                    .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
+                    .filter(|spawn| spawn.actor == wire)
+                    .collect::<Vec<_>>()
+            };
+            let rows = |batch: &[Message]| {
+                batch
+                    .iter()
+                    .filter(|m| m.is(Opcode::ModifyVisibility))
+                    .map(|m| ModifyVisibilityBody::read_body(&m.body).unwrap())
+                    .filter(|row| row.actor == wire && row.index == viewer + 1)
+                    .map(|row| row.masks[0] & VISIBILITY_BIT_NORMAL)
+                    .collect::<Vec<_>>()
+            };
+            let birth = drain();
+            let [spawn] = declarations(&birth)
+                .try_into()
+                .expect("one neutral declaration");
+            assert_eq!((spawn.template, spawn.skin), (template, 0x4dd5_b7d0));
+            assert_eq!(
+                (spawn.team_index, spawn.lane_index),
+                (0, EntitySpawnBody::NO_LANE_INDEX)
+            );
+            assert_eq!(spawn.visibility_mask, [15, 0, 0, 0, 0, 0, 0, 0]);
+            assert_eq!(room.scene_views[0].slot(id), Some(spawn.slot));
+            assert_eq!(rows(&birth), [MASK_HIDDEN]);
+            assert!(is_recordable_message(spawn.encode()));
+            let mut invalid = spawn.clone();
+            invalid.skin = EntitySpawnBody::MINION_SKIN;
+            assert!(!is_recordable_message(invalid.encode()));
+            let replay = |room: &Room| Snapshot::capture(room, 0, tick).render(&Effects::default());
+            assert!(declarations(&replay(&room)).is_empty());
+
+            let mut observer = ObserverScene::new(&room).unwrap();
+            let mut view = View::default();
+            let mut opening = room.spawn_view(None);
+            observer.prepare(
+                &room.world,
+                &room.picks,
+                room.data.as_deref(),
+                &mut view,
+                &mut opening,
+                false,
+            );
+            let [observed] = declarations(&opening).try_into().unwrap();
+            assert_eq!((observed.template, observed.skin), (template, spawn.skin));
+            assert_eq!(view.slot(id), Some(observed.slot));
+
+            let home = room.world.entities.position(0);
+            let pit = room.world.entities.position(index);
+            room.world.entities.set_position(0, pit);
+            room.replicate(&[]);
+            let reveal = drain();
+            assert!(declarations(&reveal).is_empty());
+            assert_eq!(rows(&reveal), [VISIBILITY_BIT_NORMAL]);
+            let snapshot = replay(&room);
+            assert_eq!(declarations(&snapshot), std::slice::from_ref(&spawn));
+            assert_eq!(rows(&snapshot), [VISIBILITY_BIT_NORMAL]);
+            let reconnect = scene::solo_opening(&mut room, 0).unwrap();
+            assert_eq!(declarations(&reconnect), [spawn]);
+            assert_eq!(rows(&reconnect), [VISIBILITY_BIT_NORMAL]);
+
+            room.world.entities.set_position(0, home);
+            room.replicate(&[]);
+            let hidden = drain();
+            assert!(declarations(&hidden).is_empty());
+            assert_eq!(rows(&hidden), [MASK_HIDDEN]);
+        }
+    }
+
+    #[tokio::test]
     async fn rise_shop_seek_restores_both_teams_and_only_declared_rivers_once() {
         let (_, _, shared, _rx, opening) =
             crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
