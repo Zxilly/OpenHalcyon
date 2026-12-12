@@ -4980,8 +4980,65 @@ fn sprint8_5v5_seats_1506_to_1509_accepted_by_ability_recordables() {
     assert!(!crate::abilities::recordable_dash(&oob_dash));
 }
 
+#[test]
+fn combat_child_recording_accepts_only_known_births_in_the_child_pool() {
+    use crate::transport::recording::is_recordable_message;
+
+    let spawn = |template, actor, owner, slot, team| {
+        packets::spawn_child_entity(
+            template,
+            actor,
+            owner,
+            slot,
+            team,
+            Position { x: 22.03, y: 0.36 },
+            (3.0, -4.0),
+        )
+    };
+    for template in CombatChildTemplate::ALL {
+        for (actor, owner, slot, team) in [(40_000, 1500, 200, 0), (65_534, 1509, 250, 1)] {
+            let birth = spawn(template, actor, owner, slot, team);
+            assert!(is_recordable_message(birth), "{template:?}, slot {slot}");
+            assert!(is_recordable_message(packets::destroy_entity(actor)));
+        }
+    }
+
+    let mut warning = spawn(CombatChildTemplate::WarhawkCWarning, 40_005, 1505, 205, 1);
+    let body = EntitySpawnBody::read_body(&warning.body).unwrap();
+    let rejected = |mutate: fn(&mut EntitySpawnBody)| {
+        let mut bad = body.clone();
+        mutate(&mut bad);
+        assert!(!is_recordable_message(bad.encode()), "{bad:?}");
+    };
+    rejected(|b| b.template = u32::MAX);
+    rejected(|b| b.template |= 1 << 16);
+    rejected(|b| b.template = u32::from(EntityTemplate::Warhawk.as_raw()));
+    rejected(|b| b.skin = EntitySpawnBody::EMPTY_SKIN);
+    rejected(|b| b.skin = CombatChildTemplate::BaronAWarning.default_skin_hash());
+    rejected(|b| b.actor = 39_999);
+    rejected(|b| b.actor = 65_535);
+    rejected(|b| b.slot = 199);
+    rejected(|b| b.slot = 251);
+    rejected(|b| b.team_index = 0);
+    rejected(|b| b.set_owner_actor(None));
+    rejected(|b| b.set_owner_actor(Some(1510)));
+    rejected(|b| b.position[0] = f32::NAN);
+    rejected(|b| b.position[1] = 0.);
+    rejected(|b| b.forward[0] = 0.);
+    rejected(|b| b.forward[2] = f32::INFINITY);
+    rejected(|b| b.visibility_mask[0] = 0);
+    rejected(|b| b.lane_index = 0);
+    rejected(|b| b.reserved_44[0] = 1);
+    rejected(|b| b.flag117 = 0);
+    warning.body.resize(EntitySpawnBody::PADDED_LEN, 0);
+    assert!(is_recordable_message(warning.clone()));
+    *warning.body.last_mut().unwrap() = 1;
+    assert!(!is_recordable_message(warning));
+}
+
 #[tokio::test]
 async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_persistent_buffs() {
+    use crate::transport::recording::is_recordable_message;
     use EntityTemplate as Hero;
     use halcyon_protocol::DestroyEntityBody;
 
@@ -5021,6 +5078,36 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
         .expect("Baron A spawns a 0x03F2 warning child entity");
     assert!(child_actor >= 40_000);
     assert_eq!(state.active_children.len(), 1);
+    let child_birth = |m: &&Message| {
+        m.is(Opcode::EntitySpawn)
+            && EntitySpawnBody::read_body(&m.body).is_ok_and(|b| b.actor == child_actor)
+    };
+    for delivery in [
+        TargetedDelivery::PrivateSeat(0),
+        TargetedDelivery::Observers {
+            source: baron,
+            target: None,
+        },
+    ] {
+        let births = spawn_frames
+            .cast_and_launch
+            .iter()
+            .filter(|(dest, _)| *dest == delivery)
+            .flat_map(|(_, batch)| batch)
+            .filter(child_birth)
+            .collect::<Vec<_>>();
+        assert_eq!(births.len(), 1);
+        assert!(is_recordable_message(births[0].clone()));
+    }
+    let reconnect = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+    assert_eq!(reconnect.iter().filter(child_birth).count(), 1);
+    assert!(
+        reconnect
+            .iter()
+            .filter(child_birth)
+            .cloned()
+            .all(is_recordable_message)
+    );
     let child_buff = spawn_frames
         .cast_and_launch
         .iter()
@@ -5049,6 +5136,7 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
             Some((batch, destroy_index))
         })
         .expect("expired combat child must emit DestroyEntity");
+    assert!(is_recordable_message(cleanup_batch[destroy_index].clone()));
     assert!(cleanup_batch[..destroy_index].iter().any(|m| {
         m.buff_mutation().is_some_and(|b| {
             b.target == child_actor && b.instance == child_buff && b.change == BuffChange::Cancel

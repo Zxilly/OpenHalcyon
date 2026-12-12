@@ -1,7 +1,8 @@
 //! Structural checks for native gameplay records that can appear in every map mode.
+use halcyon_data::CombatChildTemplate;
 use halcyon_protocol::{
-    ActorBounceBody, BuffChange, CancelAbilityBody, EntitySpawnBody, Fields, ForcedMove,
-    MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, Message, ModifyAbilityChargesBody,
+    ActorBounceBody, BuffChange, CancelAbilityBody, EntitySpawnBody, EntityStatMask, Fields,
+    ForcedMove, MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, Message, ModifyAbilityChargesBody,
     ModifyCooldownBody, MoveAndFaceBody, MoveToBody, Opcode, ProjectileAction, ProjectileFire,
     ServerMoveBody, SetMinimapSpawnPhaseBody, StaticActionLayout, StopActorBody, TeleportToBody,
     ZoneAction,
@@ -17,6 +18,36 @@ fn projectile<const N: usize, const S: usize>(body: ProjectileFire<'_, N, S>) ->
         && zero(body.padding)
 }
 
+/// Hero effects use their own template table and the slot pool shared with
+/// Inara observers. Accept only the pristine birth emitted by hero_wire.
+fn combat_child_spawn(spawn: &EntitySpawnBody, template: CombatChildTemplate) -> bool {
+    let [x, _, z] = spawn.position;
+    let [dx, _, dz] = spawn.forward;
+    if !(40_000..u32::from(u16::MAX)).contains(&spawn.actor)
+        || !(200..=250).contains(&spawn.slot)
+        || !matches!(spawn.owner_actor(), Some(1500..=1509))
+        || !matches!(spawn.team_index, 1 | 2)
+        || ![x, z, dx, dz].into_iter().all(f32::is_finite)
+        || (dx.hypot(dz) - 1.).abs() >= 1e-3
+    {
+        return false;
+    }
+    let mut expected = EntitySpawnBody::new(
+        u32::from(template.as_raw()),
+        template.default_skin_hash(),
+        spawn.actor,
+        spawn.slot,
+        spawn.team_index,
+    );
+    expected.set_owner_actor(spawn.owner_actor());
+    expected.position = [x, f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS), z];
+    expected.forward = [dx, 0., dz];
+    expected.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+    expected.visibility_mask[..3].fill(EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+    expected.set_stat_mask(EntityStatMask::Pristine);
+    spawn.bit_eq(&expected)
+}
+
 fn entity_spawn(bytes: &[u8]) -> bool {
     use crate::{
         modes::{aral, fold_blitz},
@@ -26,14 +57,19 @@ fn entity_spawn(bytes: &[u8]) -> bool {
     let Ok((spawn, padding)) = EntitySpawnBody::read_padded(bytes) else {
         return false;
     };
-    let Some(template) = u16::try_from(spawn.template)
-        .ok()
-        .and_then(EntityTemplate::from_raw)
-    else {
+    let Ok(raw) = u16::try_from(spawn.template) else {
         return false;
     };
-    if !zero(padding)
-        || template.is_hero()
+    if !zero(padding) {
+        return false;
+    }
+    if let Some(child) = CombatChildTemplate::from_raw(raw) {
+        return combat_child_spawn(&spawn, child);
+    }
+    let Some(template) = EntityTemplate::from_raw(raw) else {
+        return false;
+    };
+    if template.is_hero()
         || spawn.slot >= 200
         || spawn.team_index > 2
         || spawn.flag117 > 1
