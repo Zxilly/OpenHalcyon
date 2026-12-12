@@ -622,7 +622,11 @@ impl Room {
             }
             Err("blitz prep active") => (
                 false,
-                Some(point_move::stop(actor, self.world.entities.position(seat))),
+                Some(point_move::stop(
+                    &self.world,
+                    actor,
+                    self.world.entities.position(seat),
+                )),
             ),
             Err(_) => (false, None),
         }

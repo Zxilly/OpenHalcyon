@@ -676,7 +676,7 @@ impl Room {
                 )
             {
                 out.push(m);
-                out.extend(npc_attack::release_position(&self.world, ev));
+                out.extend(npc_attack::release_position(self, ev));
                 continue;
             }
             result_frames::append_postgame(&mut out, ev, postgame);
@@ -695,6 +695,7 @@ impl Room {
                     ..
                 }) => {
                     crate::replication::mirror::encode_forced_move(
+                        &self.world,
                         actor,
                         kind,
                         origin,
@@ -741,7 +742,7 @@ impl Room {
                     if let Some(idx) = self.world.entities.gameplay_index(id) {
                         let pos = self.world.entities.position(idx);
                         let type_id = self.world.entities[idx].type_id;
-                        out.push(point_move::stop(id, pos));
+                        out.push(point_move::stop(&self.world, id, pos));
                         crate::replication::mirror::encode_recall_started_cast_and_buffs(
                             id,
                             type_id,

@@ -221,6 +221,7 @@ impl View {
 
     fn append_lane_path(
         &mut self,
+        world: &World,
         tick: u64,
         actor: ActorView<'_>,
         blitz_origin: Option<halcyon_sim::Position>,
@@ -284,7 +285,7 @@ impl View {
                 }
             }
         } else if pursuit && !unowned_minion {
-            out.push(point_move::pursue(slot, destination));
+            out.push(point_move::pursue(world, slot, destination));
         } else {
             out.push(point_move::destination(slot, destination));
         }
@@ -306,7 +307,7 @@ impl View {
                 let origin = actor
                     .lane_step()
                     .and_then(|(_, target)| point_move::blitz_lane_origin(world, actor, target));
-                self.append_lane_path(world.tick, actor, origin, &visible, out);
+                self.append_lane_path(world, world.tick, actor, origin, &visible, out);
                 continue;
             }
             self.append_single_tower_aggro(world, actor, &visible, out);
@@ -680,12 +681,26 @@ mod tests {
         view.append(&world, |a| a != hero, &mut out);
         assert!(out.is_empty(), "hidden pursuit target");
         let t = world.tick + 4;
-        view.append_lane_path(t, minion, None, &|_| true, &mut out);
+        view.append_lane_path(&world, t, minion, None, &|_| true, &mut out);
         assert_eq!(out, [point_move::destination(22, point)]);
         out.clear();
-        view.append_lane_path(t, minion, Some(minion.position()), &|a| a != hero, &mut out);
+        view.append_lane_path(
+            &world,
+            t,
+            minion,
+            Some(minion.position()),
+            &|a| a != hero,
+            &mut out,
+        );
         assert!(out.is_empty(), "contact cells still require a visible peer");
-        view.append_lane_path(t, minion, Some(minion.position()), &|_| true, &mut out);
+        view.append_lane_path(
+            &world,
+            t,
+            minion,
+            Some(minion.position()),
+            &|_| true,
+            &mut out,
+        );
         assert_eq!(
             out,
             [
@@ -703,6 +718,7 @@ mod tests {
         world.entities[minion_idx].id = recycled_id;
         view.declarations(&[declaration(recycled_id, 22)]);
         view.append_lane_path(
+            &world,
             t,
             world.entities.view(minion_idx),
             None,
@@ -713,6 +729,7 @@ mod tests {
         out.clear();
         world.entities[minion_idx].id = id;
         view.append_lane_path(
+            &world,
             t,
             world.entities.view(minion_idx),
             None,
@@ -819,6 +836,7 @@ mod tests {
             }
             let mut direct = Vec::new();
             view.append_lane_path(
+                &world,
                 world.tick,
                 actor,
                 Some(origin),

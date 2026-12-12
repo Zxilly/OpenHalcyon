@@ -194,7 +194,8 @@ pub(crate) fn cancel_swing(
     )
 }
 
-pub(crate) fn release_position(world: &World, event: &Event) -> Option<Message> {
+pub(crate) fn release_position(room: &crate::Room, event: &Event) -> Option<Message> {
+    let world = &room.world;
     let source = match *event {
         Event::Combat(CombatEvent::Attack { source, .. })
         | Event::HeroAbility(HeroAbilityEvent::DoubleDown { source, .. }) => source,
@@ -217,6 +218,11 @@ pub(crate) fn release_position(world: &World, event: &Event) -> Option<Message> 
             )
         );
     if (actor.kind != Kind::Hero && !lane_release) || wire == u16::MAX {
+        return None;
+    }
+    // The 426 hero target plays in Solo 5v5 c65272bb have no accompanying
+    // hero 042E. Preserve actual movement corrections in the path projector.
+    if actor.kind == Kind::Hero && actor.bot && world.is_5v5_enabled() && room.solo_scene() {
         return None;
     }
     let pos = actor.position();

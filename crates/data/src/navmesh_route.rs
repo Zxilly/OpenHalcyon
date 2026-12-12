@@ -362,7 +362,21 @@ impl NavMesh {
     /// Closest walkable X/Z within a maximum horizontal distance, and ground Y.
     pub fn nearest_ground(&self, point: [f32; 2], radius: f32) -> Option<[f32; 3]> {
         let (id, [x, z]) = self.closest_node(point, radius, None)?;
-        let tile = &self.tiles[&self.graph.nodes[id].key.0];
+        let node = &self.graph.nodes[id];
+        let tile = &self.tiles[&node.key.0];
+        if let Some(y) = tile.height_at(x.into(), z.into()) {
+            return Some([x, y, z]);
+        }
+        // A projection onto a slanted edge can round back outside the polygon
+        // in f32. Retry just inside the same convex polygon, keeping the
+        // caller's radius and the normal ground test intact.
+        let inset = 4.0 * f32::EPSILON * x.abs().max(z.abs()).max(1.0);
+        let fraction = (inset / distance([x, z], node.center)).min(1.0);
+        let x = x + (node.center[0] - x) * fraction;
+        let z = z + (node.center[1] - z) * fraction;
+        if distance(point, [x, z]) > radius {
+            return None;
+        }
         let y = tile.height_at(x.into(), z.into())?;
         Some([x, y, z])
     }

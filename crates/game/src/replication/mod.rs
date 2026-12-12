@@ -704,14 +704,30 @@ impl Room {
     pub(crate) fn flush_seat_frames(&mut self, seat_frames: Vec<SeatTickFrame>) {
         let tick = self.world.tick;
         let mut combined_per_seat: Vec<Option<(u8, Batch)>> = Vec::with_capacity(seat_frames.len());
-        for (seat_idx, frame) in seat_frames.into_iter().enumerate() {
-            let combined = frame.into_combined();
-            if combined.is_empty() {
-                combined_per_seat.push(None);
-                continue;
+        let sync_hp = self.is_standard_blitz();
+        for (seat_idx, mut frame) in seat_frames.into_iter().enumerate() {
+            // Leave room for HP reconciliation after observed impacts and
+            // before the final cleanup/clock phase.
+            let cleanup = if sync_hp {
+                std::mem::take(&mut frame.phase5_cleanup_clock)
+            } else {
+                Vec::new()
+            };
+            let mut combined = frame.into_combined();
+            if self.world.is_5v5_enabled() && self.solo_scene() {
+                slots::point_move::pair_solo_cast_stops(&self.world, &mut combined);
             }
             if let Some(view) = self.scene_views.get_mut(seat_idx) {
                 view.mirror.observe_flush(&combined, tick);
+                if sync_hp && self.seats[seat_idx].gameplay_peer().is_some() {
+                    hero_progress::reconcile_hp(&self.world, &mut view.mirror, &mut combined);
+                }
+                view.mirror.observe_flush(&cleanup, tick);
+            }
+            combined.extend(cleanup);
+            if combined.is_empty() {
+                combined_per_seat.push(None);
+                continue;
             }
             let team = self.world.entities.get(seat_idx).map_or(0, |e| e.team);
             combined_per_seat.push(Some((team, combined)));
@@ -1368,6 +1384,7 @@ impl Room {
                 }) if stream_set.contains(&actor) => {
                     let mut forced_buf = Vec::new();
                     mirror::encode_forced_move(
+                        &self.world,
                         actor,
                         kind,
                         origin,
@@ -1445,7 +1462,7 @@ impl Room {
                                 {
                                     seat_frames[seat]
                                         .phase2_movement
-                                        .push(slots::point_move::stop(id, pos));
+                                        .push(slots::point_move::stop(&self.world, id, pos));
                                 }
                                 seat_frames[seat]
                                     .phase3_cast_launch
@@ -1731,7 +1748,7 @@ impl Room {
                 if attack_batch
                     .get(before_attack)
                     .is_some_and(|m| m.is(crate::Opcode::PlayTargetAbility))
-                    && let Some(position) = npc_attack::release_position(&self.world, ev)
+                    && let Some(position) = npc_attack::release_position(self, ev)
                 {
                     attack_batch.insert(before_attack + 1, position);
                 }
@@ -1789,7 +1806,7 @@ impl Room {
                 )
             {
                 attack_batch.push(m);
-                attack_batch.extend(npc_attack::release_position(&self.world, ev));
+                attack_batch.extend(npc_attack::release_position(self, ev));
                 has_attack_release = true;
                 continue;
             }
@@ -2378,10 +2395,13 @@ mod tests {
     fn seat_tick_frame_deduplicates_same_tick_03fb_stop_actor() {
         let mut frame = SeatTickFrame::default();
         let pos = Position { x: 2.5, y: 4.5 };
-        frame.phase2_movement.push(slots::point_move::stop(6, pos));
+        let world = World::new(1, 6);
+        frame
+            .phase2_movement
+            .push(slots::point_move::stop(&world, 6, pos));
         frame
             .phase3_cast_launch
-            .push(slots::point_move::stop(6, pos));
+            .push(slots::point_move::stop(&world, 6, pos));
         let combined = frame.into_combined();
         let stops: Vec<_> = combined
             .iter()

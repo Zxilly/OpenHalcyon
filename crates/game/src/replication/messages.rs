@@ -25,6 +25,19 @@ pub(crate) fn wire_id(id: u32) -> u16 {
     u16::try_from(1499 + id).unwrap_or(0xffff)
 }
 
+/// Native 03F9 / 03FA / 03FB / 0403 carry [X, ground elevation, Z].
+/// F002 is flat: all 8,612 mesh vertices and all 117 hero actions in
+/// c65272bb use the same elevation as the Solo declaration. Fold and ARAL
+/// have slopes, so query the loaded mesh at the actual stop or destination.
+pub(crate) fn movement_point(world: &World, point: halcyon_sim::Position) -> [f32; 3] {
+    let elevation = if world.is_5v5_enabled() {
+        f32::from_bits(HeroSpawnBody::GROUND_HEIGHT_BITS)
+    } else {
+        world.ground_height(point).unwrap_or_default()
+    };
+    [point.x, elevation, point.y]
+}
+
 fn mode_name(queue: &str) -> &'static str {
     // Operator queues retain their original IDs but use the registered scene asset.
     KnownQueue::parse(queue).map_or(NativeMode::CasualFive.asset(), KnownQueue::asset)

@@ -9,6 +9,48 @@ const ATTRIBUTE_XP_REQUIRED: u8 = 39;
 /// regen (`~0.28..0.31/s`) while filtering per-tick `+0.006..+0.091` micro-spam (`#213`/`#219`).
 const MIN_INCREMENTAL_RESOURCE_DELTA: f32 = 0.2;
 
+/// Standard Blitz publishes natural regeneration once per second. Small heals
+/// (e.g. Lifespring) suppressed by the combat encoder accumulate in the mirror
+/// difference until they reach the normal wire threshold or that refresh.
+pub(super) fn reconcile_hp(
+    world: &World,
+    mirror: &mut super::mirror::ClientActorMirror,
+    out: &mut Vec<Message>,
+) {
+    let refresh = world.tick.is_multiple_of(halcyon_sim::TICK_HZ);
+    for hero in world
+        .entities
+        .iter_views()
+        .take_while(|e| e.kind == Kind::Hero)
+    {
+        let Some(actor) = mirror.get_mut(hero.id) else {
+            continue;
+        };
+        let hp = hero.hp();
+        if actor.dead || hp <= 0.0 || hp == actor.last_known_hp {
+            continue;
+        }
+        let delta = hp - actor.last_known_hp;
+        if !refresh && delta.abs() < super::messages::MIN_HP_RESOURCE_DELTA {
+            continue;
+        }
+        // Respawn invalidates the old HP. A delta can also lose precision
+        // across a large change. Only these cases require an absolute value.
+        let absolute = actor.last_known_hp < 0.0 || actor.last_known_hp + delta != hp;
+        out.push(
+            ResourceChange {
+                actor: u32::from(wire_id(hero.id)),
+                value: if absolute { hp } else { delta },
+                index: ActorResource::Hp.raw(),
+                set_mode: u8::from(absolute),
+                flags: [1, 0],
+            }
+            .message(),
+        );
+        actor.last_known_hp = hp;
+    }
+}
+
 pub(crate) fn bloodrage_change(id: u32, value: f32, absolute: bool) -> Message {
     ResourceChange {
         actor: u32::from(wire_id(id)),
@@ -294,6 +336,38 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn blitz_hp_carries_small_heals_until_threshold_or_regeneration_refresh() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_blitz().unwrap();
+        let mut mirror = super::super::mirror::ClientActorMirror::default();
+        let mut spawn = HeroSpawnBody::new(243, 0, 1500, 1, 17);
+        spawn.hp = 800.0;
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let mut out = Vec::new();
+        world.tick = 1;
+        world.entities.set_hp(0, 800.25);
+        reconcile_hp(&world, &mut mirror, &mut out);
+        assert!(out.is_empty());
+
+        world.tick = 2;
+        world.entities.set_hp(0, 800.5);
+        reconcile_hp(&world, &mut mirror, &mut out);
+        let update = ResourceChange::read(&out[0]).unwrap();
+        assert_eq!(
+            (update.actor, update.value, update.set_mode),
+            (1500, 0.5, 0)
+        );
+        assert_eq!(update.resource(), ActorResource::Hp);
+        world.tick = halcyon_sim::TICK_HZ;
+        world.entities.set_hp(0, 800.75);
+        reconcile_hp(&world, &mut mirror, &mut out);
+        assert_eq!(ResourceChange::read(&out[1]).unwrap().value, 0.25);
+        reconcile_hp(&world, &mut mirror, &mut out);
+        assert_eq!(out.len(), 2, "the mirror already includes both updates");
+    }
 
     #[test]
     fn standard_blitz_spawn_rebuilds_the_current_travel_speed_layer() {

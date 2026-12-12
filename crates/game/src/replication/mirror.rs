@@ -226,6 +226,7 @@ pub(crate) fn append_active_sim_buffs_snapshot(world: &World, actor_id: u32, out
 /// - `Bounce` -> `0x0402 AutoActorBounce` (plus `0x0403` if also displaced horizontally)
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_forced_move(
+    world: &World,
     actor_id: u32,
     kind: ForcedMoveKind,
     origin: Position,
@@ -257,10 +258,10 @@ pub(crate) fn encode_forced_move(
                 ForcedMove {
                     actor,
                     speed: safe_speed,
-                    destination: [destination.x, 0.0, destination.y],
+                    destination: super::messages::movement_point(world, destination),
                     mode: ForcedMoveMode::Dash,
                 }
-                .message(),
+                .encode_padded(),
             );
         }
         ForcedMoveKind::Knockback | ForcedMoveKind::Pull => {
@@ -268,10 +269,10 @@ pub(crate) fn encode_forced_move(
                 ForcedMove {
                     actor,
                     speed: safe_speed,
-                    destination: [destination.x, 0.0, destination.y],
+                    destination: super::messages::movement_point(world, destination),
                     mode: ForcedMoveMode::Knockback,
                 }
-                .message(),
+                .encode_padded(),
             );
         }
         ForcedMoveKind::Blink => {
@@ -299,10 +300,10 @@ pub(crate) fn encode_forced_move(
                     ForcedMove {
                         actor,
                         speed: safe_speed,
-                        destination: [destination.x, 0.0, destination.y],
+                        destination: super::messages::movement_point(world, destination),
                         mode: ForcedMoveMode::Knockback,
                     }
-                    .message(),
+                    .encode_padded(),
                 );
             }
         }
@@ -568,15 +569,27 @@ impl ClientActorMirror {
                 let Some(attr) = AttributeChange::read(message) else {
                     return;
                 };
-                if attr.index != MOVE_SPEED_ATTRIBUTE_INDEX {
-                    return;
-                }
                 let Some(id) = attr.actor.checked_sub(1499) else {
                     return;
                 };
                 let Some(actor) = self.actors.get_mut(&id) else {
                     return;
                 };
+                // In c65272bb, actors 1515 and 1517 gain 150 current HP
+                // between the 10s and 20s snapshots solely from this flat
+                // item modifier. Purchases are observed once, before flush.
+                let health = halcyon_sim::NativeItemStat::Health;
+                if attr.index == health.wire_index()
+                    && attr.layer == health.layer()
+                    && attr.set_mode == 0
+                    && actor.is_hero
+                    && actor.last_known_hp > 0.0
+                {
+                    actor.last_known_hp = (actor.last_known_hp + attr.value).max(0.0);
+                }
+                if attr.index != MOVE_SPEED_ATTRIBUTE_INDEX {
+                    return;
+                }
                 let set = attr.set_mode != 0;
                 match attr.layer {
                     0 => {

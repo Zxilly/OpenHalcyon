@@ -29,16 +29,22 @@ of 2.56 world units. Only 243 actions repeat the preceding `03F8` destination.
 This distinguishes a forced goal from the actor's current coordinate. The
 original conditions and cadence for choosing a forced goal remain open.
 
-OpenHalcyon uses `03F9` for a narrow Solo bot navigation policy. After the
-confirmed local control connection receives a bot move order, a different
-visible waypoint for the same route, or a new route after pursuit ends, can
-replace that order with a forced goal. The bot must take a real step on the
-new segment. A recipient needs declarations for the bot and any pursued target.
-Hidden actors, hidden waypoints, expired prior orders and reconnects start a
-fresh route. The host uses the Solo flat height observed in all 24 archived
-records and sends the goal before the same tick's independent position update.
-Ordinary orders use `03F8`; this policy is specific to the hosted Solo bot
-scene.
+The [movement projector](../crates/game/src/replication/slots/point_move.rs)
+uses the current navigation waypoint for heroes. A pursuit with a registered
+target uses `03F9`. Ordinary routes use the planar `03F8`. In the 14 archived
+`c65272bb` chunks, 49 hero `03F8` bodies are nine bytes and 242 have five
+additional zero bytes. The slot and two horizontal float words are identical
+in layout. The host's pursuit trigger and throttling are simulation choices.
+
+All 117 hero movement triples in the same sample (24 `03F9`, 48 `03FA`,
+34 `03FB`, 11 `0403`) use elevation bits `0x3D75BE29`. All 8,612 vertices
+of the embedded F002 walk mesh have that elevation. The host uses those
+bits for Sovereign's Rise. On Fold and ARAL it queries the loaded walk mesh
+at the stop or destination and falls back to zero when no ground is available.
+The ARAL `03F9` and `03FB` tests use independent
+[capture bytes](../crates/data/assets/extra/protocol_empirical/opcodes_observed.json)
+at two lane positions with elevation bits `0x3D192E1F`. Elevated terrain and
+off-mesh destinations still need independent wire samples.
 
 ## Solo stop timing
 
@@ -46,7 +52,22 @@ All 34 Solo stop records are immediately followed by an ability play for the sam
 
 Resolving the most recent `03F8` destination through its registration slot gives a horizontal separation of 0.330 to 30.197 world units from the recorded stop. None of the 34 stop positions equals that destination. The replay has zero `042E` corrections against which to check an intervening position. All 34 stop records carry middle float bits `0x3D75BE29` (0.059995803982019424) and final byte zero.
 
-The sequence identifies an interruption of movement associated with some ability plays. For example, four Idris stops precede entity-targeted plays with selectors 14 and 15. Two of 21 plays with selector 14 and two of 17 with selector 15 have a preceding stop. The implemented Idris B uses a point play with selector 3. The sole point play after a stop in this capture belongs to template 413, selector 0. The recording provides no positive example of a stop caused by completion of a move order or by a currently mapped Solo hero ability. A native output trigger needs a synchronized example of the relevant simulated action and its movement state.
+The sequence identifies an interruption of movement associated with some
+ability plays. For example, two of 21 Idris plays with selector 14 and two of
+17 with selector 15 have a preceding stop. The sole point play following a
+stop belongs to template 413, selector 0. The two consecutive triples in
+chunks 7 and 9 at 72.833 and 99.844 seconds follow `03FA → 03FB → 0415`,
+with matching actor, position and referenced target.
+
+In single-player 5v5, when the same bot already has a stop and a subsequent
+target or point play in one outgoing tick, the host places its stop immediately
+before the first such play. A matching turn at the same position precedes
+the stop. There are no hero `042E` records in the 14 chunks, including
+the ticks of all 426 targeted hero plays. The host omits routine position
+echoes on Solo bot basic attacks and stops. It still corrects prediction
+errors and displacements, and still sends standalone stops.
+The recording does not establish every trigger for stopping or correcting
+movement in a live match.
 
 ## Lane-minion destinations
 

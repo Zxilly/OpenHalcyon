@@ -168,7 +168,7 @@ impl ReplayLocomotion {
                     && room.world.entities.walked_position(index, tick).is_none()
                 {
                     self.last_stop_tick.insert(actor, tick);
-                    changes.push(point_move::stop(hero.id, hero.position()));
+                    changes.push(point_move::stop(&room.world, hero.id, hero.position()));
                 }
                 continue;
             };
@@ -185,7 +185,7 @@ impl ReplayLocomotion {
             if already_sent || requires_route && !action.contains(&actor) {
                 if !already_sent {
                     changes.push(if pursuit {
-                        point_move::pursue(slot, point)
+                        point_move::pursue(&room.world, slot, point)
                     } else {
                         point_move::destination(slot, point)
                     });
@@ -269,8 +269,11 @@ mod tests {
                     while receiver.try_recv().is_ok() {}
                     let mut messages = vec![];
                     replay.append(&room, 0, &mut messages, false);
-                    if messages.contains(&point_move::stop(holder, room.world.entities.position(0)))
-                    {
+                    if messages.contains(&point_move::stop(
+                        &room.world,
+                        holder,
+                        room.world.entities.position(0),
+                    )) {
                         return;
                     }
                 }

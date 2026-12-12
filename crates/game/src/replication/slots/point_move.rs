@@ -15,6 +15,24 @@ fn distance(a: Position, b: Position) -> f32 {
 const PATH_UPDATE_DISTANCE: f32 = 0.5;
 const PATH_UPDATE_TICKS: u64 = TICK_HZ / 5;
 
+/// Keep an active pursuit while both endpoints lie beyond one update
+/// interval and the next predicted steps agree within 0.1 world units.
+fn same_pursuit_segment(pos: Position, old: Position, new: Position, speed: f32) -> bool {
+    const MAX_STEP_DIFFERENCE: f32 = 0.1;
+    let travel = speed * PATH_UPDATE_TICKS as f32 / TICK_HZ as f32;
+    let step = |goal: Position| {
+        let len = distance(pos, goal);
+        if travel <= 0.0 || len <= travel {
+            return None;
+        }
+        Some(Position {
+            x: (goal.x - pos.x) * travel / len,
+            y: (goal.y - pos.y) * travel / len,
+        })
+    };
+    matches!((step(old), step(new)), (Some(a), Some(b)) if distance(a, b) <= MAX_STEP_DIFFERENCE)
+}
+
 fn lane_minion(actor: ActorView<'_>) -> bool {
     actor.kind == Kind::Minion
         && halcyon_data::EntityTemplate::from_raw(actor.type_id)
@@ -115,8 +133,8 @@ pub(crate) fn append_pursuit_stop(
     {
         return;
     }
-    out.push(stop(source, position));
-    out.push(face(source, target, position));
+    out.push(stop(world, source, position));
+    out.push(face(world, source, target, position));
     if !view.mirror.recent_hero_corr(source, world.tick) {
         out.push(Message::position(
             messages::wire_id(source),
@@ -236,10 +254,24 @@ pub(crate) fn append_movement(
                         && !reversed_direction
                         && tick.saturating_sub(path.tick) < PATH_UPDATE_TICKS
                     {
-                        false
-                    } else {
-                        path.target != target || distance(path.point, point) >= PATH_UPDATE_DISTANCE
+                        return false;
                     }
+                    if path.target != target {
+                        return true;
+                    }
+                    if distance(path.point, point) < PATH_UPDATE_DISTANCE {
+                        return false;
+                    }
+                    predicts_movement
+                        || !actor.bot
+                        || target.is_none()
+                        || reversed_direction
+                        || !same_pursuit_segment(
+                            pos,
+                            path.point,
+                            point,
+                            world.actor_move_speed_snapshot(index).effective,
+                        )
                 })
             } else {
                 last.is_none_or(|path| {
@@ -280,7 +312,7 @@ pub(crate) fn append_movement(
                             published_origin = true;
                         }
                     } else if target.is_some() && !unowned_minion {
-                        out.push(pursue(slot, point));
+                        out.push(pursue(world, slot, point));
                     } else {
                         out.push(destination(slot, point));
                     }
@@ -311,7 +343,7 @@ pub(crate) fn append_movement(
                     && let Some(active) = view.movement.active.get(&id)
                 {
                     out.push(if active.target.is_some() {
-                        pursue(slot, active.point)
+                        pursue(world, slot, active.point)
                     } else {
                         destination(slot, active.point)
                     });
@@ -370,12 +402,12 @@ pub(crate) fn append_movement(
                         0,
                     ));
                 }
-                out.push(stop(id, pos));
+                out.push(stop(world, id, pos));
                 if let Some(target) = actor.attack_target()
                     && tracked.contains(&target)
                     && view.knows(target)
                 {
-                    out.push(face(id, target, pos));
+                    out.push(face(world, id, target, pos));
                 } else if actor.kind == Kind::Neutral
                     && let Some(face_msg) = face_dir(id, -pos.x, -pos.y)
                 {
@@ -389,7 +421,15 @@ pub(crate) fn append_movement(
                 mirrored.predicted_pos = pos;
                 mirrored.predicted_tick = tick;
             }
-            if !corr_emitted_this_tick
+            // In 5v5 only the Solo receiver uses native lane routes. Its
+            // bot stop already carries the exact position and resets the
+            // mirror. Don't repeat that position in an unconditional 042E.
+            let solo_bot_stop = native_lane_routes
+                && world.is_5v5_enabled()
+                && actor.kind == Kind::Hero
+                && actor.bot;
+            if !solo_bot_stop
+                && !corr_emitted_this_tick
                 && !view.mirror.recent_non_hero_corr(id, tick)
                 && !view.mirror.recent_hero_corr(id, tick)
             {
@@ -476,31 +516,89 @@ pub(crate) fn publish_aral(room: &mut Room, origin: usize, path: &Message) {
 const SERVER_MOVE_PRESERVE_TARGET: u8 = 1;
 const STOP_AT_POSITION: u8 = 0;
 
-pub(crate) fn pursue(slot: u8, point: Position) -> Message {
+pub(crate) fn pursue(world: &World, slot: u8, point: Position) -> Message {
     ServerMoveBody {
         selector: slot,
-        values: [point.x, 0., point.y],
+        values: messages::movement_point(world, point),
         flag: SERVER_MOVE_PRESERVE_TARGET,
     }
     .encode()
 }
 
-pub(crate) fn stop(actor: u32, point: Position) -> Message {
+pub(crate) fn stop(world: &World, actor: u32, point: Position) -> Message {
     StopActorBody {
         actor: u32::from(messages::wire_id(actor)),
-        values: [point.x, 0., point.y],
+        values: messages::movement_point(world, point),
         flag: STOP_AT_POSITION,
     }
     .encode_padded()
 }
 
-pub(crate) fn face(actor: u32, target: u32, point: Position) -> Message {
+fn face(world: &World, actor: u32, target: u32, point: Position) -> Message {
     MoveAndFaceBody {
         actor: u32::from(messages::wire_id(actor)),
         reference: u32::from(messages::wire_id(target)),
-        values: [point.x, 0., point.y],
+        values: messages::movement_point(world, point),
     }
     .encode_padded()
+}
+
+/// In Solo 5v5 c65272bb all 34 bot stops immediately precede a play by
+/// that same actor (33 target, one point). Both triples in chunks 7 and 9
+/// have the order Face, Stop, Play. Only pair existing actions in this tick.
+pub(crate) fn pair_solo_cast_stops(world: &World, batch: &mut [Message]) {
+    use halcyon_protocol::{Opcode, PlayPointAbilityBody, PlayTargetAbilityBody};
+
+    for i in (0..batch.len()).rev() {
+        if !batch[i].is(Opcode::StopActor) {
+            continue;
+        }
+        let Ok(stop) = StopActorBody::read_exact_or_padded(&batch[i].body) else {
+            continue;
+        };
+        let Some(actor) = stop
+            .actor
+            .checked_sub(u32::from(messages::wire_id(0)))
+            .and_then(|id| world.entities.gameplay_index(id))
+            .map(|index| &world.entities[index])
+        else {
+            continue;
+        };
+        if actor.kind != Kind::Hero || !actor.bot {
+            continue;
+        }
+        let Some((offset, target)) = batch[i + 1..].iter().enumerate().find_map(|(offset, msg)| {
+            let (caster, target) = match msg.known_opcode()? {
+                Opcode::PlayTargetAbility => {
+                    let play = PlayTargetAbilityBody::read_exact_or_padded(&msg.body).ok()?;
+                    (play.actor, Some(play.target))
+                }
+                Opcode::PlayPointAbility => {
+                    let play = PlayPointAbilityBody::read_exact_or_padded(&msg.body).ok()?;
+                    (play.actor, None)
+                }
+                _ => return None,
+            };
+            (caster == stop.actor).then_some((offset, target))
+        }) else {
+            continue;
+        };
+        let play = i + 1 + offset;
+        // The pursuit projector emits Stop then Face. Keep any opt-in
+        // corrections and other actors' messages in their original order.
+        let with_face = batch[i + 1].is(Opcode::MoveAndFace)
+            && MoveAndFaceBody::read_exact_or_padded(&batch[i + 1].body).is_ok_and(|face| {
+                face.actor == stop.actor
+                    && Some(face.reference) == target
+                    && face.values == stop.values
+            });
+        if with_face {
+            batch.swap(i, i + 1);
+            batch[i..play].rotate_left(2);
+        } else {
+            batch[i..play].rotate_left(1);
+        }
+    }
 }
 
 /// Encodes a 16-byte `0x0401 FaceDir` (`ActionFaceDir`) frame with unit XZ facing direction.
@@ -562,6 +660,138 @@ pub(crate) fn full_spawn(
 mod tests {
     use super::*;
     use halcyon_protocol::Opcode;
+
+    fn point(x: u32, z: u32) -> Position {
+        Position {
+            x: f32::from_bits(x),
+            y: f32::from_bits(z),
+        }
+    }
+
+    #[test]
+    fn solo_movement_matches_c65272bb_frames() {
+        let mut world = World::new(1, 1);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+
+        // Chunk 2 @ 20.043715 and chunk 4 @ 49.856770. Only the server
+        // pursuit has a height and flag. The ordinary route stays planar.
+        let route = destination(15, point(0, 0x4263_e148));
+        assert!(route.is(Opcode::MoveTo));
+        assert_eq!(route.body, b"\x0f\0\0\0\0\x42\x63\xe1\x48");
+        let chase = pursue(&world, 20, point(0xc102_c6f1, 0x3f69_0ac1));
+        assert!(chase.is(Opcode::MoveToServerAuthoritative));
+        assert_eq!(
+            chase.body,
+            b"\x14\xc1\x02\xc6\xf1\x3d\x75\xbe\x29\x3f\x69\x0a\xc1\x01"
+        );
+
+        // Chunk 7 @ 72.833344, wire actor 1522 and target 8445.
+        let pos = point(0x4183_44da, 0x425d_3344);
+        let facing = face(&world, 23, 6946, pos);
+        assert!(facing.is(Opcode::MoveAndFace));
+        assert_eq!(
+            facing.body,
+            b"\0\0\x05\xf2\0\0\x20\xfd\x41\x83\x44\xda\x3d\x75\xbe\x29\x42\x5d\x33\x44\0\0"
+        );
+        let halt = stop(&world, 23, pos);
+        assert!(halt.is(Opcode::StopActor));
+        assert_eq!(
+            halt.body,
+            b"\0\0\x05\xf2\x41\x83\x44\xda\x3d\x75\xbe\x29\x42\x5d\x33\x44\0\0\0\0\0\0"
+        );
+
+        // Chunk 4 @ 44.115200, wire actor 1520.
+        let mut out = Vec::new();
+        crate::replication::mirror::encode_forced_move(
+            &world,
+            21,
+            halcyon_sim::ForcedMoveKind::Dash,
+            Position::default(),
+            point(0xc0b3_af95, 0x3e86_10c7),
+            16.,
+            0.,
+            0.,
+            &mut out,
+        );
+        assert_eq!(out.len(), 1);
+        assert!(out[0].is(Opcode::AutoMoveTo));
+        assert_eq!(
+            out[0].body,
+            b"\0\0\x05\xf0\x41\x80\0\0\xc0\xb3\xaf\x95\x3d\x75\xbe\x29\x3e\x86\x10\xc7\0\0"
+        );
+    }
+
+    #[test]
+    fn aral_movement_matches_empirical_ground_instead_of_solo_elevation() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(1, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.install_map_data(data).unwrap();
+        // Original ARAL samples in protocol_empirical/opcodes_observed.json.
+        let chase = pursue(&world, 21, point(0xc12e_fec1, 0x3fad_1f64));
+        assert_eq!(
+            chase.body,
+            b"\x15\xc1\x2e\xfe\xc1\x3d\x19\x2e\x1f\x3f\xad\x1f\x64\x01"
+        );
+        let halt = stop(&world, 1, point(0xc113_6ce7, 0x408c_8105));
+        assert_eq!(
+            halt.body,
+            b"\0\0\x05\xdc\xc1\x13\x6c\xe7\x3d\x19\x2e\x1f\x40\x8c\x81\x05\0\0\0\0\0\0"
+        );
+    }
+
+    #[test]
+    fn pursuit_keeps_a_straight_leg_but_refreshes_turns_and_short_endpoints() {
+        let origin = Position { x: 1., y: 2. };
+        let old = Position { x: 5., y: 2. };
+        let keeps = |x, y| same_pursuit_segment(origin, old, Position { x, y }, 5.);
+        assert!(keeps(8., 2.));
+        assert!(keeps(4., 2.1));
+        assert!(!keeps(1.5, 2.));
+        assert!(!keeps(1., 5.));
+        assert!(!keeps(-2., 2.));
+        assert!(!same_pursuit_segment(
+            origin,
+            Position { x: 1.5, y: 2. },
+            old,
+            5.
+        ));
+    }
+
+    #[test]
+    fn solo_bot_stops_pair_only_with_their_own_first_cast() {
+        let mut world = World::new(1, 1);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let pos = Position { x: 2., y: 1. };
+        let own = stop(&world, 1, pos);
+        let halt = stop(&world, 2, pos);
+        let facing = face(&world, 2, 1, pos);
+        let correction = Message::position(1501, pos.x, pos.y);
+        let other = stop(&world, 3, pos);
+        let own_play = Message::ability_target_used(1500, 1501, 14);
+        let play = Message::ability_target_used(1501, 1500, 14);
+        let point_play = Message::ability_point_used(1502, [4., 0., 2.], 0);
+        let later = Message::ability_target_used(1501, 1500, 15);
+        let mut batch = vec![
+            own.clone(),
+            halt.clone(),
+            facing.clone(),
+            correction.clone(),
+            other.clone(),
+            own_play.clone(),
+            play.clone(),
+            point_play.clone(),
+            later.clone(),
+        ];
+        pair_solo_cast_stops(&world, &mut batch);
+        assert_eq!(
+            batch,
+            [
+                own, correction, own_play, facing, halt, play, other, point_play, later
+            ]
+        );
+    }
 
     #[test]
     fn early_stop_only_consumes_the_matching_observers_active_pursuit() {

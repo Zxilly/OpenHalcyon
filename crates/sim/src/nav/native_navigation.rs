@@ -978,6 +978,67 @@ mod tests {
     use crate::Command;
     use crate::World;
     #[test]
+    fn both_side_lanes_can_leave_the_tower_perimeter() {
+        let data = GameData::builtin();
+        // Observed F002 hero positions and speeds at two different tower edges.
+        for (start, goal, speed) in [
+            (
+                Position {
+                    x: -66.238396,
+                    y: 22.67097,
+                },
+                Position {
+                    x: -58.53056,
+                    y: 27.734348,
+                },
+                4.0,
+            ),
+            (
+                Position {
+                    x: -52.49301,
+                    y: -38.05774,
+                },
+                Position {
+                    x: -45.06493,
+                    y: -42.10127,
+                },
+                3.8,
+            ),
+        ] {
+            let mut world = World::from_data(0, 10, data).unwrap();
+            world.use_solo_mid_lane().unwrap();
+            world
+                .install_native_navigation(data.native_maps().unwrap())
+                .unwrap();
+            world.entities[0].stats.speed = speed;
+            world.entities.set_position(0, start);
+            world.entities.set_order(0, Command::MoveTo(goal));
+            world.tick = 600;
+            let mut previous = start;
+            for _ in 0..100 {
+                world.step();
+                let current = world.entities.position(0);
+                assert!(
+                    world
+                        .native_navigation
+                        .as_ref()
+                        .unwrap()
+                        .has_ground(current)
+                );
+                assert!(previous.dist(current) <= speed / crate::TICK_HZ as f32 + 0.0001);
+                previous = current;
+                if current.dist(goal) < 0.1 {
+                    break;
+                }
+            }
+            assert!(
+                previous.dist(goal) < 0.1,
+                "stalled at {previous:?} toward {goal:?}"
+            );
+        }
+    }
+
+    #[test]
     fn bot_cannot_acquire_a_hidden_hero_until_its_team_can_see_inside_the_brush() {
         let data = GameData::builtin();
         let mut world = World::from_data(0, 6, data).unwrap();

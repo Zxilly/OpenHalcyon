@@ -2940,7 +2940,7 @@ async fn blitz_bots_solo_enter_aoi_snaps_without_glide_and_fog_purchase_penetrat
     );
 
     // 3. Verify StopActor always uses flag == 0.
-    let stop = crate::replication::slots::point_move::stop(enemy_id, reveal_pos);
+    let stop = crate::replication::slots::point_move::stop(&room.world, enemy_id, reveal_pos);
     let (body, _) = StopActorBody::read_with_padding(&stop.body).unwrap();
     assert_eq!(body.flag, 0);
 }

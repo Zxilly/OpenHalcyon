@@ -904,6 +904,7 @@ async fn layer1_blitz_prep_lock_041f_flicker_range_baron_slots_and_0425_target_l
         assert_eq!(
             move_reply,
             [crate::replication::slots::point_move::stop(
+                &room.world,
                 1,
                 hero_spawns[0]
             )],
