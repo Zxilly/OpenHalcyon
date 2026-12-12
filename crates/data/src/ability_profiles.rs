@@ -18,6 +18,15 @@ pub const DEFAULT_MUZZLE_LOCATOR_HASH: u32 = fnv1a_32_const("CenterBody");
 /// Tony's 1.7 base attack then reaches the ability's 3.5 dash distance.
 pub const TONY_JAWBREAKER_RANGE_BONUS: f32 = 1.8;
 
+/// ARAL 01 (ff8a37e1), nine Shroudstep dashes, excluding the weapon-path blink.
+/// The distance between 042E and 0403 is 4.5 even for a closer 0416 aim.
+pub const IDRIS_DASH_DISTANCE: f32 = 4.5;
+/// All nine measured distances divided by speed lie in
+/// 0.499982709..=0.499982751 s. Rounding to 0.5 can add a flight tick
+/// when the projected landing is a few ulps past 4.5.
+pub const IDRIS_DASH_SECONDS: f32 = 0.499_982_7;
+pub const IDRIS_DASH_SPEED: f32 = IDRIS_DASH_DISTANCE / IDRIS_DASH_SECONDS;
+
 /// Come At Me scales from ten seconds to six across twelve hero levels.
 /// Keep the precise duration until the simulation or wire boundary.
 pub fn tony_barrier_cooldown(level: u8) -> f32 {
@@ -1190,8 +1199,8 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Idris",
         [None, Some(125), None],
         SlotWireSpec::new("Ability__Idris__A", [13.0, 12.0, 11.0, 10.0, 8.0])
-            .motion(MotionKind::Dash, 5.5, 22.0, 0.0)
-            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::Barrier, 1.5)]),
+            .motion(MotionKind::Dash, IDRIS_DASH_DISTANCE, IDRIS_DASH_SPEED, 0.0)
+            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::Barrier, 2.0)]),
         SlotWireSpec::new("Ability__Idris__B", [8.5, 8.0, 7.5, 7.0, 5.0])
             .proj(BOOMERANG, 16.0, 11.0, 1.1)
             .muzzle("CenterBody"),

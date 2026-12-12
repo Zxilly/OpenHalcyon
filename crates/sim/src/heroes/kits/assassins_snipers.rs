@@ -813,6 +813,49 @@ fn idris_on_basic_attack(
     (0.0, DamageSchool::Weapon)
 }
 
+fn idris_shroudstep_dash(ctx: &mut HeroKitContext<'_, '_>, aim: Position) {
+    use halcyon_data::ability_profiles::{
+        IDRIS_DASH_DISTANCE, IDRIS_DASH_SECONDS, IDRIS_DASH_SPEED,
+    };
+    let origin = ctx.caster_pos();
+    let status = ctx.room.entities.status(ctx.caster);
+    if origin.dist(aim) < 0.001 || status.root_until > ctx.tick || status.stun_until > ctx.tick {
+        return;
+    }
+    let (dx, dy) = unit_dir(origin, aim);
+    let point = |distance| Position {
+        x: origin.x + dx * distance,
+        y: origin.y + dy * distance,
+    };
+    let clear =
+        |p| ctx.room.spell_motion_clear(origin, p) && ctx.room.project_spell_landing(p) == Some(p);
+    let mut travel = IDRIS_DASH_DISTANCE;
+    let clipped = !clear(point(travel));
+    if clipped {
+        // Stop at the last clear point on the same ray. Projecting onto
+        // nearby ground could otherwise move the caster across a wall.
+        let mut blocked = travel;
+        travel = 0.;
+        while blocked - travel > 0.005 {
+            let mid = (travel + blocked) * 0.5;
+            if clear(point(mid)) {
+                travel = mid;
+            } else {
+                blocked = mid;
+            }
+        }
+    }
+    if travel > 0. {
+        let end = point(travel);
+        let speed = if clipped {
+            IDRIS_DASH_SPEED
+        } else {
+            origin.dist(end) / IDRIS_DASH_SECONDS
+        };
+        ctx.move_self_forced(end, crate::ForcedMoveKind::Dash, speed, 0.);
+    }
+}
+
 fn idris_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     _slot: AbilitySlot,
@@ -824,7 +867,7 @@ fn idris_a_cast(
     if wp_path {
         ctx.move_self_forced(goal, crate::ForcedMoveKind::Blink, 80.0, 0.0);
     } else {
-        ctx.move_self(goal);
+        idris_shroudstep_dash(ctx, goal);
     }
     let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
     let lockout = ctx.room.idris_barrier_lockout_ticks(ctx.caster);
@@ -840,6 +883,106 @@ fn idris_a_cast(
     let bonus_wp = ctx.room.entities[ctx.caster].weapon_power() * emp_amp;
     ctx.empower_next_attacks(1, bonus_wp, false, 0.0, 0.0, 0.0, 0.0, 4.0);
     Ok(true)
+}
+
+#[test]
+fn idris_aral_dash_extends_the_short_aim_to_the_recorded_destination() {
+    // ff8a37e1, records 76426 (0416), 76427 (042E) and 76436 (0403).
+    let point = |x, z| Position {
+        x: f32::from_bits(x),
+        y: f32::from_bits(z),
+    };
+    let origin = point(0xc262_7f3a, 0xbecd_2a8a);
+    let aim = point(0xc272_2f55, 0xbe5d_28f5);
+    let landing = point(0xc274_7a20, 0xbe41_8527);
+    let mut world = crate::World::new(7, 6);
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[1, 0, 1, 0, 0, 1]).unwrap();
+    world.use_aral_lane().unwrap();
+    world.enable_builtin_hero_kits();
+    world.entities[0].type_id = T::Idris.as_raw();
+    world.entities.set_position(0, origin);
+    let mut events = Vec::new();
+    idris_a_cast(
+        &mut HeroKitContext::new(&mut world, &mut events, 0),
+        AbilitySlot::A,
+        1,
+        CastTarget::Point(aim),
+    )
+    .unwrap();
+    assert!(world.entities.position(0).dist(landing) < 0.00001);
+    assert!(events.iter().any(|ev| matches!(
+        ev, crate::Event::Combat(crate::CombatEvent::ForcedMove { kind: crate::ForcedMoveKind::Dash, speed, .. })
+            if speed.to_bits() == 0x4110_014a
+    )));
+}
+
+#[test]
+fn idris_dash_uses_direction_and_clips_at_terrain_without_extending_its_lock() {
+    for (origin, aim, rooted, distance) in [
+        (
+            Position { x: 10., y: 0. },
+            Position { x: 12., y: 0. },
+            false,
+            4.5,
+        ),
+        // The validation lane has a rock starting at (18, 2).
+        (
+            Position { x: 16., y: 3. },
+            Position { x: 17., y: 3. },
+            false,
+            2.,
+        ),
+        (
+            Position { x: 1., y: 0. },
+            Position { x: 0., y: 0. },
+            false,
+            1.,
+        ),
+        (
+            Position { x: 10., y: 0. },
+            Position { x: 12., y: 0. },
+            true,
+            0.,
+        ),
+        (
+            Position { x: 10., y: 0. },
+            Position { x: 10., y: 0. },
+            false,
+            0.,
+        ),
+    ] {
+        let mut world = crate::World::new(3, 2);
+        world.enable_builtin_hero_kits();
+        world.entities[0].type_id = T::Idris.as_raw();
+        world.entities.set_position(0, origin);
+        world.entities.status_mut(0).root_until = u64::from(rooted);
+        let mut events = Vec::new();
+        idris_shroudstep_dash(&mut HeroKitContext::new(&mut world, &mut events, 0), aim);
+        let end = world.entities.position(0);
+        assert!((origin.dist(end) - distance).abs() < 0.005);
+        assert!(world.spell_motion_clear(origin, end));
+        assert_eq!(world.project_spell_landing(end), Some(end));
+        let mut motions = events.iter().filter_map(|event| match event {
+            crate::Event::Combat(crate::CombatEvent::ForcedMove {
+                kind: crate::ForcedMoveKind::Dash,
+                speed,
+                duration_seconds,
+                ..
+            }) => Some((*speed, *duration_seconds)),
+            _ => None,
+        });
+        if distance > 0. {
+            let (speed, duration) = motions.next().unwrap();
+            assert!((speed - 9.000_31).abs() < 0.000_01);
+            assert!((duration - distance / 9.).abs() < 0.001);
+            assert_eq!(
+                world.entities.hero_kit(0).unwrap().forced_move_lock_until,
+                seconds_to_ticks(duration).max(2)
+            );
+        }
+        assert_eq!(motions.next(), None);
+    }
 }
 
 #[test]
