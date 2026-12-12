@@ -336,6 +336,34 @@ fn world_move_speed_snapshot(world: &World, index: usize) -> MoveSpeedSnapshot {
     world.actor_move_speed_snapshot(index)
 }
 
+/// Represent each interval of a known linear ramp by its arithmetic mean, from
+/// application through the final active tick. For d units/s lost per tick and an
+/// interval of n ticks the worst prefix distance error is d*n²/(8*TICK_HZ).
+/// The full interval integrates exactly. Other modifiers are sampled live.
+pub(super) fn projected_flat_bonus(speed: MoveSpeedSnapshot, tick: u64) -> Option<f32> {
+    const MAX_DRIFT: f32 = 0.1;
+    let decay = speed.flat_decay?;
+    if tick < decay.start || tick >= decay.until {
+        return None;
+    }
+    let span = decay.until - decay.start;
+    let slope = decay.amount / span as f32;
+    let max_slope = slope * (1. + speed.pct_amp).max(1.);
+    let limit = ((8. * MAX_DRIFT * TICK_HZ as f32 / max_slope).sqrt() as u64).max(1);
+    let width = span.div_ceil(span.div_ceil(limit));
+    let first = tick - (tick - decay.start) % width;
+    let count = width.min(decay.until - first);
+    if decay.runner_up > (decay.until - first - count + 1) as f32 * slope {
+        return None;
+    }
+    let offset = (tick - first) as f32 - (count - 1) as f32 * 0.5;
+    let bonus = speed.flat_bonus + offset * slope;
+    if (speed.base + bonus) * (1. + speed.pct_amp).max(1.) > MoveSpeedSnapshot::MAX_HERO_SPEED {
+        return None;
+    }
+    Some(bonus)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct MirroredMove {
     pub(crate) destination: Position,
@@ -361,6 +389,7 @@ pub(crate) struct MirroredActor {
     pub(crate) move_speed_base: f32,
     pub(crate) move_speed_flat: f32,
     pub(crate) move_speed_pct: f32,
+    flat_decay_active: bool,
     pub(crate) inventory_instances: Vec<u32>,
     pub(crate) shields: ActorShieldState,
     pub(crate) active_buffs: HashMap<u32, u32>,
@@ -540,6 +569,7 @@ impl ClientActorMirror {
                 move_speed_base,
                 move_speed_flat,
                 move_speed_pct,
+                flat_decay_active: false,
                 inventory_instances: Vec::new(),
                 shields: ActorShieldState::default(),
                 active_buffs: HashMap::new(),
@@ -1021,13 +1051,21 @@ impl ClientActorMirror {
         if mirrored.move_speed_base <= 0.0 {
             return;
         }
-        // Compute what `StatBlock[18]` flat_bonus the client needs on layer 1 so that
-        // `(mirrored.move_speed_base + flat) * (1 + pct)` equals `stat18_effective`
-        // WITHOUT injecting client-local `ActionSpeedBoost` (`254/253/278..282`).
+        // Only StatBlock[18] participates here. The client applies local
+        // ActionSpeedBoost effects (254/253/278..282) independently.
         let desired_pct = target.pct_amp;
-        let desired_flat = target.flat_bonus + (target.base - mirrored.move_speed_base);
+        let projected = if exact {
+            None
+        } else {
+            projected_flat_bonus(target, world.tick)
+        };
+        let desired_flat =
+            projected.unwrap_or(target.flat_bonus) + (target.base - mirrored.move_speed_base);
 
-        let flat_eps = if exact || desired_flat.abs() <= EXACT_SPEED_EPSILON {
+        // Settle expiry/cancellation even when a permanent flat bonus remains.
+        let settle_decay = mirrored.flat_decay_active || projected.is_some();
+        mirrored.flat_decay_active = projected.is_some();
+        let flat_eps = if exact || settle_decay || desired_flat.abs() <= EXACT_SPEED_EPSILON {
             EXACT_SPEED_EPSILON
         } else {
             LIVE_SPEED_FLAT_EPSILON
@@ -1428,6 +1466,116 @@ mod tests {
             out.is_empty(),
             "minions must never be overwritten by 0x041C"
         );
+    }
+
+    #[test]
+    fn reconcile_move_speed_integrates_linear_ramps_without_changing_other_layers() {
+        // Lyra portal, Imperial Sigil and all three Inara rally ranks.
+        for (amount, duration) in [(2.4, 1), (1.5, 2), (2.5, 7), (2.5, 8), (2.5, 9)] {
+            let start = 541;
+            let until = start + duration * TICK_HZ;
+            let mut error = 0.0_f32;
+            for tick in start..until {
+                let remaining = (until - tick) as f32 / (until - start) as f32;
+                // Interrupt travel in the middle of the ramp.
+                let travel = if tick < start + 6 { 0.5 } else { 0. };
+                let speed = MoveSpeedSnapshot {
+                    base: 3.7,
+                    flat_bonus: travel + amount * remaining,
+                    pct_amp: 0.1,
+                    flat_decay: Some(halcyon_sim::FlatSpeedDecay {
+                        start,
+                        until,
+                        amount,
+                        runner_up: 0.,
+                    }),
+                    ..Default::default()
+                };
+                let flat = projected_flat_bonus(speed, tick).unwrap();
+                assert!(flat > travel, "boost ended before tick {until}");
+                error += (flat - speed.flat_bonus) * (1. + speed.pct_amp) / TICK_HZ as f32;
+                assert!(
+                    error.abs() <= 0.100_01,
+                    "{amount}/{duration}s at {tick}: {error}"
+                );
+            }
+            assert!(
+                error.abs() < 1e-5,
+                "{amount}/{duration}s integrated error {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reconcile_move_speed_projects_only_a_dominant_uncapped_ramp() {
+        let mut speed = MoveSpeedSnapshot {
+            base: 4.,
+            flat_bonus: 2.5,
+            flat_decay: Some(halcyon_sim::FlatSpeedDecay {
+                start: 1,
+                until: 161,
+                amount: 2.5,
+                runner_up: 1.2,
+            }),
+            ..Default::default()
+        };
+        // The first 32 ticks remain above 2.0. A weaker effect cannot affect this interval.
+        assert!(projected_flat_bonus(speed, 1).is_some());
+        speed.flat_decay.as_mut().unwrap().runner_up = 2.1;
+        assert_eq!(projected_flat_bonus(speed, 1), None);
+        speed.flat_decay.as_mut().unwrap().runner_up = 0.;
+        // A newly acquired permanent bonus would push the mean above the speed cap.
+        speed.flat_bonus = 3.4;
+        assert_eq!(projected_flat_bonus(speed, 32), None);
+    }
+
+    #[test]
+    fn reconcile_move_speed_inara_rally_preserves_activation_and_expiry() {
+        use halcyon_sim::{AbilitySlot, CastTarget, Command};
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(7, 2, data).unwrap();
+        world.assign_teams(&[0, 1]).unwrap();
+        world.select_hero(0, "Inara", data).unwrap();
+        world.enable_builtin_hero_kits();
+        world.set_modern_ai(true);
+        world.entities.truncate(2);
+        world.entities.set_level(0, 9);
+        world.entities.set_ability_ranks(0, [0, 0, 2]);
+        world.entities.set_energy(0, 1000.);
+        world.entities.set_max_energy(0, 1000.);
+        let mut mirror = ClientActorMirror::default();
+        let mut body = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        body.slot = 14;
+        mirror.observe_declaration(&body.encode(), world.tick, true);
+        world
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        let mut changes = Vec::new();
+        let mut total = 0.0;
+        for _ in 0..=8 * TICK_HZ {
+            world.step();
+            let mut batch = Vec::new();
+            mirror.reconcile_move_speed(&world, 0, false, &mut batch);
+            for message in batch {
+                let change = AttributeChange::read(&message).unwrap();
+                assert_eq!((change.index, change.layer, change.set_mode), (18, 1, 0));
+                total += change.value;
+                changes.push(world.tick);
+            }
+            if world.tick == 10 {
+                let snapshot =
+                    messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+                assert!((snapshot.move_speed_bonus - body.move_speed_bonus - total).abs() < 1e-5);
+            }
+        }
+        assert_eq!(changes, [1, 33, 65, 97, 129, 161]);
+        assert!(total.abs() < 1e-5, "residual speed after expiry {total}");
     }
 
     #[test]

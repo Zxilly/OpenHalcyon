@@ -57,12 +57,30 @@ impl Position {
         }
     }
 }
+/// The strongest active flat speed boost when it is a known linear ramp.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlatSpeedDecay {
+    pub start: u64,
+    pub until: u64,
+    pub amount: f32,
+    /// Upper bound on other active, fixed or decreasing boosts in the same MAX group.
+    pub runner_up: f32,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MoveSpeedSnapshot {
     pub base: f32,
     pub flat_bonus: f32,
     pub pct_amp: f32,
     pub effective: f32,
+    /// Replication metadata only. The instantaneous amount is already in `flat_bonus`.
+    #[serde(skip)]
+    pub flat_decay: Option<FlatSpeedDecay>,
+}
+
+impl MoveSpeedSnapshot {
+    // Reserve 5e-4 headroom below 7.5 for accumulated f32 0x041C[18] wire deltas.
+    pub const MAX_HERO_SPEED: f32 = 7.499_5;
 }
 
 /// Three-layer stat breakdown for hero replication (`0x03F3 HeroSpawn` & `0x041C` deltas).
@@ -1102,16 +1120,15 @@ impl Room<'_> {
         let base_amp = e.item_stats.move_speed_amp + kit_bonus.move_speed_pct;
         let mut pct_amp = (1. + base_amp) * pace - 1.;
         let mut stat18_effective = ((e.stats.speed + flat_bonus) * (1. + base_amp) * pace).max(0.);
-        // Reserve 5e-4 headroom below 7.5 so cumulative f32 0x041C[18] wire deltas never
-        // drift to 7.500001 on the client.
-        const MAX_HERO_STAT18_MOVE_SPEED: f32 = 7.499_5;
+        let mut flat_decay = kit_bonus.flat_decay;
         if e.kind == Kind::Hero {
-            let cap = MAX_HERO_STAT18_MOVE_SPEED.max(e.stats.speed);
+            let cap = MoveSpeedSnapshot::MAX_HERO_SPEED.max(e.stats.speed);
             let mult = (1. + base_amp) * pace;
             // Cap `flat_bonus` using `mult.max(1.0)` so `base + flat_bonus <= cap`
             // holds even when a percentage slow (`mult < 1.0`) is active; otherwise
             // replication emitting `sub=1` before `sub=2` spikes mid-tick StatBlock[18].
             if e.stats.speed + flat_bonus > cap || stat18_effective > cap {
+                flat_decay = None;
                 let eff_mult = mult.max(1.0);
                 let mut max_flat = ((cap / eff_mult) - e.stats.speed).max(0.);
                 while max_flat > 0. && (e.stats.speed + max_flat) * eff_mult > cap {
@@ -1135,6 +1152,7 @@ impl Room<'_> {
             flat_bonus,
             pct_amp,
             effective,
+            flat_decay,
         }
     }
 

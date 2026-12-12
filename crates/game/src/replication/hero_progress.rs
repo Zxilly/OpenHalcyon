@@ -116,7 +116,11 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
             };
             // `snap.flat_bonus` already excludes client-local `ActionSpeedBoost` buffs
             // (`254/253/278..282`, see `#75`), so 0x03F3 never double-counts them.
-            let desired_flat = snap.flat_bonus + (snap.base - base);
+            // A keyframe can land between two speed updates. Rebuild the same layer that
+            // the next incremental 0x041C delta will be relative to.
+            let desired_flat = super::mirror::projected_flat_bonus(snap, world.tick)
+                .unwrap_or(snap.flat_bonus)
+                + (snap.base - base);
             body.move_speed_bonus = desired_flat;
             body.move_speed_pct = snap.pct_amp;
         }

@@ -2334,6 +2334,7 @@ impl HeroKitState {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct KitStatBonus {
     pub move_speed_flat: f32,
+    pub flat_decay: Option<crate::FlatSpeedDecay>,
     pub move_speed_pct: f32,
     pub attack_speed: f32,
     pub armor_flat: f32,

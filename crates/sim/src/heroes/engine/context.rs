@@ -3060,6 +3060,19 @@ impl Room<'_> {
                 if self.tick < buff.until {
                     let eff = buff.effective_amount(self.tick);
                     if buff.stat == BuffStatKind::MoveSpeedFlat {
+                        // Track the runner-up so replication can reject intervals
+                        // where MAX could switch to another boost.
+                        if eff > active_buff_ms_flat {
+                            b.flat_decay =
+                                (buff.decay_start > 0).then_some(crate::FlatSpeedDecay {
+                                    start: buff.decay_start,
+                                    until: buff.until,
+                                    amount: buff.amount,
+                                    runner_up: active_buff_ms_flat,
+                                });
+                        } else if let Some(decay) = &mut b.flat_decay {
+                            decay.runner_up = decay.runner_up.max(eff);
+                        }
                         active_buff_ms_flat = active_buff_ms_flat.max(eff);
                     } else if buff.stat == BuffStatKind::MoveSpeedPct {
                         active_buff_ms_pct = active_buff_ms_pct.max(eff);
@@ -3091,6 +3104,11 @@ impl Room<'_> {
                 }
             }
             if self.is_stealthed(i) {
+                if k.stealth_speed >= active_buff_ms_flat {
+                    b.flat_decay = None;
+                } else if let Some(decay) = &mut b.flat_decay {
+                    decay.runner_up = decay.runner_up.max(k.stealth_speed);
+                }
                 active_buff_ms_flat = active_buff_ms_flat.max(k.stealth_speed);
             }
             b.move_speed_flat += active_buff_ms_flat;
