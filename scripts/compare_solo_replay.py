@@ -1,7 +1,7 @@
 """Compare two complete Solo Rise VGR streams by scene slot and recording phase."""
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
@@ -48,6 +48,8 @@ class Stream:
     live: Counter = field(default_factory=Counter)
     events: dict = field(default_factory=lambda: defaultdict(Counter))
     damage: dict = field(default_factory=lambda: defaultdict(list))
+    batch_gaps: dict = field(default_factory=dict)
+    previous_time: float = 0.0
     last_time: float = 0.0
     viewer: tuple[int, int] | None = None
     elapsed: float = 0.0
@@ -95,6 +97,7 @@ class Stream:
             key = f"{op:04X}/{sign}/{word:04X}/{school}/{flags}"
             if value < 0 and slot in self.roster:
                 self.damage[slot, target, self.last_time].append((word, school, flags))
+                self.batch_gaps[self.last_time] = self.last_time - self.previous_time
         else:
             return
         if slot in self.roster:
@@ -108,6 +111,24 @@ class Stream:
             for (slot, _, _), hits in self.damage.items()
             if len(hits) > 1
         )
+
+    def closest_spread(self, slot, sequence):
+        """Find consecutive hits on one target, preserving order and multiplicity."""
+        windows = defaultdict(lambda: deque(maxlen=len(sequence)))
+        closest = None
+        for (source, target, timestamp), hits in self.damage.items():
+            if source != slot:
+                continue
+            window = windows[target]
+            for hit in hits:
+                window.append((timestamp, hit))
+                if len(window) < len(sequence) or window[0][0] == timestamp:
+                    continue
+                if tuple(value for _, value in window) == sequence:
+                    candidate = timestamp - window[0][0], window[0][0], target
+                    if closest is None or candidate < closest:
+                        closest = candidate
+        return closest
 
     def chunk(self, records, first):
         if [(op, len(body)) for _, _, op, body in records[: len(PREAMBLE)]] != PREAMBLE:
@@ -142,7 +163,9 @@ class Stream:
         for i, (_, timestamp, op, body) in enumerate(records):
             if not math.isfinite(timestamp) or timestamp < self.last_time:
                 raise ValueError("invalid recording time")
-            self.last_time = timestamp
+            if timestamp > self.last_time:
+                self.previous_time = self.last_time
+                self.last_time = timestamp
             if op == OP_HERO_SPAWN:
                 if len(body) != (746 if header else 750):
                     raise ValueError("invalid hero declaration width")
@@ -256,6 +279,37 @@ def report(reference, candidate):
         lines.append(
             f"| {slot} | {name} | {order} | {count} | {actual[slot, sequence]} |"
         )
+    missing = observed.keys() - actual.keys()
+    if missing:
+        lines.extend(
+            [
+                "",
+                "## Timing of unmatched sequences",
+                "",
+                "The reference gap measures time since the preceding distinct record timestamp.",
+                "The candidate span is the shortest interval with those consecutive hits on one target across timestamps.",
+                "This diagnostic can include unrelated attacks and adds no matches to the table above.",
+                "",
+                "| Slot | Word / class / flags | First reference time | Preceding gap | Candidate span | Candidate start and target |",
+                "|---|---|---|---|---|---|",
+            ]
+        )
+        for slot, sequence in sorted(missing):
+            first = next(
+                t
+                for (source, _, t), hits in reference.damage.items()
+                if source == slot and tuple(hits) == sequence
+            )
+            order = " → ".join(f"{w:04X}/{s}/{f}" for w, s, f in sequence)
+            match = candidate.closest_spread(slot, sequence)
+            span, start = "none", "—"
+            if match is not None:
+                duration, ts, target = match
+                span = f"{duration * 1000:.1f} ms"
+                start = f"{ts:.3f} s, actor {target}"
+            lines.append(
+                f"| {slot} | {order} | {first:.3f} s | {reference.batch_gaps[first] * 1000:.1f} ms | {span} | {start} |"
+            )
     return "\n".join(lines) + "\n"
 
 

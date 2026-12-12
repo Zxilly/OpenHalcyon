@@ -130,6 +130,38 @@ class SoloComparison(unittest.TestCase):
         )
         self.assertIn("Shared 1 of 1 reference sequences", report(a, b))
 
+    def test_cross_tick_diagnostic_never_upgrades_a_missing_exact_sequence(self):
+        def hit(t, target, word):
+            return (
+                0,
+                t,
+                0x41E,
+                struct.pack(">IIfHBB6x", target, 1523, -1.0, word, int(word == 74), 0),
+            )
+
+        a, b = Stream(), Stream()
+        a.chunk(
+            opening(1500) + [hit(1, 23, 5), hit(1.35, 24, 74), hit(1.35, 24, 65)], True
+        )
+        b.chunk(
+            opening(1500)
+            + [
+                hit(1, 10, 74),
+                hit(1.01, 11, 65),  # different targets
+                hit(2, 12, 74),
+                hit(2.01, 12, 5),
+                hit(2.02, 12, 65),  # intervening damage
+                hit(3, 13, 74),
+                hit(3.3, 13, 65),
+                hit(4, 14, 74),
+                hit(4.05, 14, 65),
+            ],
+            True,
+        )
+        result = report(a, b)
+        self.assertIn("Shared 0 of 1 reference sequences", result)
+        self.assertIn("1.350 s | 350.0 ms | 50.0 ms | 4.000 s, actor 14", result)
+
     def test_checkpoint_never_supplies_live_evidence(self):
         stream = Stream()
         stream.chunk(opening(1500), True)
