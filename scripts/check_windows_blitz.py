@@ -1,12 +1,62 @@
-"""Exercise the isolated Windows 102405 Solo Bots Blitz flow with a fresh guest."""
+"""Exercise isolated Windows 102405 single-player queues with a fresh guest."""
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import sys
 import time
 
 import vg_desktop as desktop
+
+BOT_COLUMNS = {"5v5": 363, "blitz": 512, "3v3": 660}
+QUEUES = {
+    "5v5": "5v5_bots_solo",
+    "blitz": "blitz_bots_solo",
+    "3v3": "solo_bots",
+    "practice": "5v5_practice",
+}
+
+# First inbound bodies from the stock Windows 102405 control stream, after
+# the two opcode bytes. Android receiver lengths describe the other direction.
+BODY_BYTES = {
+    0x0458: 6,
+    0x046B: 6,
+    0x045E: 14,
+    0x0463: 6,
+    0x045F: 6,
+    0x046E: 6,
+    0x0471: 6,
+    0x0000: 6,
+    0x0485: 6,
+    0x0436: 6,
+    0x03F4: 14,
+    0x0412: 14,
+    0x044F: 22,
+}
+
+
+def verify_messages(log, mode):
+    queue = QUEUES[mode]
+    seen = set()
+    for match in re.finditer(
+        r"game shape queue=(\w+) channel=(\w+) opcode=(0x[A-F0-9]{4}) body_bytes=(\d+)\b",
+        log,
+    ):
+        actual, channel, code, size = match.groups()
+        if actual != queue:
+            raise RuntimeError(f"entered {actual}, expected {queue}")
+        opcode = int(code, 16)
+        if opcode in BODY_BYTES:
+            expected = BODY_BYTES[opcode]
+            if channel != "Control" or int(size) != expected:
+                raise RuntimeError(
+                    f"{code} got {channel} {size} bytes, expected Control {expected}"
+                )
+            seen.add(opcode)
+    missing = [f"0x{op:04X}" for op in BODY_BYTES if op not in seen]
+    if missing:
+        raise RuntimeError(f"{queue} missing measurements for {', '.join(missing)}")
 
 
 def cli(*args):
@@ -19,7 +69,11 @@ def cli(*args):
 
 def expect(event, timeout=30, interval=0.5):
     deadline = time.monotonic() + timeout
+    refresh = time.monotonic() + desktop.IDLE_SECONDS / 2
     while time.monotonic() < deadline:
+        if time.monotonic() >= refresh:
+            cli("status")
+            refresh = time.monotonic() + desktop.IDLE_SECONDS / 2
         lines = cli("logs")
         if "client exited" in lines:
             raise RuntimeError(f"client exited while waiting for {event}")
@@ -30,7 +84,7 @@ def expect(event, timeout=30, interval=0.5):
     raise TimeoutError(f"timed out waiting for {event}")
 
 
-def exercise(folder, finish):
+def exercise(folder, finish, mode):
     def shot(name):
         cli("shot", folder / f"{name}.png")
 
@@ -44,9 +98,13 @@ def exercise(folder, finish):
     time.sleep(6)
     shot("menu")
     click(896, 524)  # Play
-    click(662, 360)  # Solo Bots
-    click(508, 311)  # Blitz
-    click(512, 236)  # Very Easy
+    if mode == "practice":
+        click(815, 242)
+    else:
+        click(662, 360)  # Solo Bots
+        column = BOT_COLUMNS[mode]
+        click(column, 309)
+        click(column, 234)  # Very Easy appears under the selected mode
     expect("CE queue state=playing has_endpoint=true")
     expect("game phase=hero_select")
     expect("game first client opcode=0x045E")
@@ -54,8 +112,10 @@ def exercise(folder, finish):
     shot("draft")
     click(240, 480)  # Amael in the first laner slot
     click(513, 545)  # Lock in
-    expect("game hero locked")
+    expect("game first client opcode=0x0463")
     expect("game phase=loading")
+    time.sleep(3)
+    shot("loading")
     expect("game first client opcode=0x046E", 150)
     expect("game first client opcode=0x0471")
     expect("game phase=running", 90)
@@ -66,16 +126,25 @@ def exercise(folder, finish):
     time.sleep(12)  # Let the preparation countdown finish
     click(514, 513)  # Upgrade B
     expect("game first client opcode=0x0436")
-    cli("right", 896, 235)
-    expect("game first client opcode=0x03F4")
+    # The edge of the Rise platform can project onto scenery. Use a second
+    # walkable location if the client never sent a move command.
+    cli("right", 724, 216)
+    try:
+        expect("game first client opcode=0x03F4", 4)
+    except TimeoutError:
+        cli("right", 896, 235)
+        expect("game first client opcode=0x03F4")
     time.sleep(2)
     shot("move")
     click(515, 546)  # Aim B
     cli("move", 613, 325)
     shot("aim")
-    # Software rendering can miss an entire click between frames. Retry
-    # only the aim confirmation until the first point cast is observed.
+    # Software rendering can miss either click between frames. Try the
+    # confirmation twice before reopening the targeting reticle.
     for attempt in range(3):
+        if attempt == 2:
+            click(515, 546)
+            cli("move", 613, 325)
         click(613, 325)
         try:
             expect("game first client opcode=0x0412", 4)
@@ -84,8 +153,14 @@ def exercise(folder, finish):
             if attempt == 2:
                 raise
     shot("cast")
+    click(1005, 14)
+    click(869, 210)  # We need vision.
+    expect("game first client opcode=0x044F")
+    expect("game quick selector=Vision outcome=Accepted")
+    shot("ping")
+    verify_messages(cli("logs"), mode)
     if finish:
-        expect("game phase=ended", timeout=390, interval=3)
+        expect("game phase=ended", timeout=390 if mode == "blitz" else 3600, interval=3)
         expect("CE queue state=post_match has_endpoint=false")
         time.sleep(12)  # Results appear after the end-of-match animation.
         shot("scoreboard")
@@ -98,19 +173,23 @@ def exercise(folder, finish):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", type=Path, default=desktop.CLIENT)
-    parser.add_argument("--output", type=Path, default=Path("target/windows-blitz"))
+    parser.add_argument("--mode", choices=QUEUES, default="blitz")
+    parser.add_argument("--output", type=Path)
     parser.add_argument(
         "--finish", action="store_true", help="wait for results and return to the menu"
     )
     args = parser.parse_args()
-    folder = args.output / time.strftime("%Y%m%d-%H%M%S")
+    if args.finish and args.mode == "practice":
+        parser.error("practice has no timed scoreboard check")
+    base = args.output or Path("target") / f"windows-{args.mode}"
+    folder = base / time.strftime("%Y%m%d-%H%M%S")
     folder.mkdir(parents=True)
     print(f"Evidence directory {folder.resolve()}", flush=True)
     # start refuses a concurrent desktop. Never stop someone else's session
     # on a failed start.
     print(cli("start", "--client", args.client), flush=True)
     try:
-        exercise(folder, args.finish)
+        exercise(folder, args.finish, args.mode)
     finally:
         try:
             (folder / "session.log").write_text(cli("logs") + "\n", encoding="utf-8")

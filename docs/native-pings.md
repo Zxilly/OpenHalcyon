@@ -22,5 +22,10 @@ teammates. GLHF (12) also reaches the opposite team. The supplied table and
 prose disagree on the enemy flag for GG (13), so its project scope remains
 team-only. Item recommendations and cooldown claims (0–2) remain decode-only.
 Pings and quick messages share a per-seat 750 ms interval and are omitted
-from spectator streams and server recordings. The native inbound packet flow
-remains statically identified; the archive has no inbound samples.
+from spectator streams and server recordings.
+
+The [isolated Windows 102405 check](windows-client.md) adds an inbound
+observation outside that archive. Selecting “We need vision.” on the
+English HUD sent a 22-byte `044F` body on the control stream. The
+Practice host decoded selector 8 (Vision) and accepted the message.
+The isolated run does not demonstrate delivery to a second human.

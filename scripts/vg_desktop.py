@@ -143,6 +143,23 @@ EVENTS = (
     # The room reports each new client opcode once per stream, capped at 32.
     (
         re.compile(
+            r"\bopenhalcyon::client_message: first client message "
+            r'queue="([a-z0-9_]{1,48})" channel=(Control|Game) '
+            r"opcode=(0x[A-F0-9]{4}) body_bytes=([0-9]{1,10})\b"
+        ),
+        r"game shape queue=\1 channel=\2 opcode=\3 body_bytes=\4",
+    ),
+    (
+        re.compile(
+            r"\bopenhalcyon::client_message: hud quick message "
+            r"selector=(Selector[012]|Missing|NotReady|Together|Careful|Teamfight|"
+            r"Vision|NeedHelp|OnMyWay|DontGiveUp|GoodLuck|GoodGame|Unknown) "
+            r"outcome=(Accepted|RateLimited|ActorMismatch|Unsupported|InvalidOperands)\b"
+        ),
+        r"game quick selector=\1 outcome=\2",
+    ),
+    (
+        re.compile(
             r"\bhalcyon_game::room::state: room event room=\S+ kind=Protocol "
             r"First client message of this type channel=(Control|Game) "
             r'.*?\bopcode: "(0x[A-F0-9]{4})"'
@@ -214,7 +231,7 @@ def start_server():
                 RUST_LOG=(
                     "warn,openhalcyon::application=info,halcyon_ce_platform::rpc::dispatch=debug,"
                     "openhalcyon::ce_queue=debug,halcyon_game::room::state=debug,"
-                    "openhalcyon::game_stream=debug"
+                    "openhalcyon::game_stream=debug,openhalcyon::client_message=debug"
                 ),
             ),
         )

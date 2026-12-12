@@ -66,22 +66,27 @@ request. Reading `logs` does not extend that deadline.
 | `shot FILE.png` | Write the current 1024 × 576 frame. The destination directory must exist. |
 | `logs` | Read input, bootstrap, RPC outcomes, queue transitions, match phases, first client opcodes per stream and client exit. Timestamps reflect when the controller observed an event. |
 
-## Run the Solo Bots Blitz check
+## Run the Windows client checks
 
 After preparation, stop any previous desktop and run
 
 ```powershell
 python scripts/check_windows_blitz.py --finish
+python scripts/check_windows_blitz.py --mode 3v3
+python scripts/check_windows_blitz.py --mode 5v5
+python scripts/check_windows_blitz.py --mode practice
 ```
 
-This starts a fresh offline guest. It drives the 1024 × 576 English UI,
-selects Solo Bots, Blitz, Very Easy and Amael, locks in, waits for the
-scene, chooses a build, upgrades B, moves and aims a point ability.
-The check requires the corresponding client events after entering the
-match. With `--finish` it also waits for the scoreboard, clicks Finish
-and requires a successful `notifyExitPostMatch`. Without the flag it
-stops after the point ability. It saves PNGs and the filtered timeline
-under `target/windows-blitz/<timestamp>` and stops its own desktop.
+Each command starts a fresh offline guest and drives the 1024 × 576
+English UI. Blitz is the default. Solo Bots selects Very Easy. Practice
+launches directly from Play. The check locks in Amael, waits for the
+scene, chooses a build, upgrades B, moves, aims a point ability and
+sends the Vision quick message. It checks the queue, control stream,
+13 first-message lengths and the server's acceptance of the quick message.
+With `--finish` a bot game also waits for results, clicks Finish and
+requires a successful `notifyExitPostMatch`. Practice has no scoreboard
+check. Each run saves PNGs and a filtered timeline under
+`target/windows-<mode>/<timestamp>` and stops its own desktop.
 
 The check uses coordinates specific to this client and guest layout.
 Inspect the screenshots alongside the timeline. This is an opt-in local
@@ -138,8 +143,14 @@ scene request and confirmation (`0x046E`, `0x0471`), build selection
 (`0x0485`), skill upgrade (`0x0436`), movement (`0x03F4`), point cast
 (`0x0412`), attack targeting (`0x0424`) and item purchase (`0x0439`).
 The match reached `post_match` and returned to the menu. This verifies
-one Windows client flow. Other modes, heroes and populated mastery
-inventories still need independent live checks.
+the full Blitz flow for one guest.
+
+The same Windows build reached play on `solo_bots` (Fold),
+`5v5_bots_solo` (Rise) and `5v5_practice`. Practice showed a single
+loading portrait and one hero on the Rise map. Its wire roster keeps
+the standard 16 slots with the unused entries empty. The checks cover
+early play in these modes. They do not establish post-match behavior
+for every queue or validate every hero on a live client.
 
 For independent offline checks, use the following with your own extracted
 data and VGR chunk directory.

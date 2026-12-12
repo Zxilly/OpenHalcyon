@@ -373,6 +373,18 @@ impl Room {
         let seen = &mut self.seats[i].seen[ch];
         if !m.is(Opcode::DraftReadyAccept) && seen.len() < 32 && seen.insert(m.opcode) {
             let generation = self.seats[i].peers[ch].as_ref().map(|peer| peer.generation);
+            // Only log closed queue names and frame dimensions. In particular
+            // never include message contents or custom lobby identifiers.
+            if let Some(queue) = self.known_queue {
+                tracing::debug!(
+                    target: "openhalcyon::client_message",
+                    queue = queue.as_str(),
+                    channel = ?Channel::for_game(ch != 0),
+                    opcode = format_args!("0x{:04X}", m.opcode),
+                    body_bytes = m.body.len(),
+                    "first client message"
+                );
+            }
             self.event(
                 EventKind::Protocol,
                 "First client message of this type",

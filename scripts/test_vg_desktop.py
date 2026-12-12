@@ -2,10 +2,80 @@ import struct
 import unittest
 import zlib
 
+import check_windows_blitz as windows
 import vg_desktop as vg
 
 
+class WindowsFlowTests(unittest.TestCase):
+    def test_recorded_fold_measurements_require_correct_queue_channel_and_size(self):
+        # 102405 Solo Bots Fold. Optional traffic may be interleaved.
+        observed = (
+            ("0458", 6),
+            ("046B", 6),
+            ("045E", 14),
+            ("0463", 6),
+            ("045F", 6),
+            ("046E", 6),
+            ("0471", 6),
+            ("0000", 6),
+            ("0485", 6),
+            ("0436", 6),
+            ("03F4", 14),
+            ("0412", 14),
+            ("044F", 22),
+        )
+        log = "\n".join(
+            f"game shape queue=solo_bots channel=Control opcode=0x{code} body_bytes={size}"
+            for code, size in observed
+        )
+        windows.verify_messages(log, "3v3")
+        with self.assertRaisesRegex(RuntimeError, "expected 5v5_bots_solo"):
+            windows.verify_messages(log, "5v5")
+        with self.assertRaisesRegex(RuntimeError, "0x045E"):
+            windows.verify_messages(log.replace("body_bytes=14", "body_bytes=8"), "3v3")
+        with self.assertRaisesRegex(RuntimeError, "0x0458"):
+            windows.verify_messages(log.replace("Control", "Game", 1), "3v3")
+        with self.assertRaisesRegex(RuntimeError, "missing measurements for 0x044F"):
+            windows.verify_messages(log.rsplit("\n", 1)[0], "3v3")
+
+
 class DesktopDiagnosticsTests(unittest.TestCase):
+    def test_quick_message_only_reports_known_results_and_selectors(self):
+        prefix = "DEBUG openhalcyon::client_message: hud quick message "
+        self.assertEqual(
+            list(
+                vg.observations(
+                    [
+                        prefix + "selector=Vision outcome=Accepted actor=private",
+                        prefix + "selector=Unknown outcome=Unsupported",
+                        prefix + "selector=private outcome=Accepted",
+                        prefix + "selector=Vision outcome=private",
+                    ]
+                )
+            ),
+            [
+                "game quick selector=Vision outcome=Accepted",
+                "game quick selector=Unknown outcome=Unsupported",
+            ],
+        )
+
+    def test_client_frame_measurements_exclude_payloads_and_unstructured_lines(self):
+        prefix = "DEBUG openhalcyon::client_message: first client message "
+        fields = "channel=Control opcode=0x0412 body_bytes=16"
+        self.assertEqual(
+            list(
+                vg.observations(
+                    [
+                        prefix + 'queue="5v5_practice" ' + fields + " body=private",
+                        prefix + 'queue="bad lobby" ' + fields,
+                        prefix + 'queue="5v5_practice" channel=Other ' + fields,
+                        "other " + fields,
+                    ]
+                )
+            ),
+            ["game shape queue=5v5_practice " + fields],
+        )
+
     def test_only_bootstrap_revision_and_rpc_outcomes_are_exported_from_dispatch(self):
         lines = [
             "routing: CE bootstrap \x1b[3mrevision\x1b[0m=102405",

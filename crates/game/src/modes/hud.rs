@@ -9,8 +9,11 @@ const MAX_MAP_COORDINATE: f32 = 512.;
 const MIN_INTERVAL: Duration = Duration::from_millis(750);
 
 #[repr(u8)]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Quick {
+    Selector0 = 0,
+    Selector1,
+    Selector2,
     Missing = 3,
     NotReady,
     Together,
@@ -22,10 +25,14 @@ enum Quick {
     DontGiveUp,
     GoodLuck,
     GoodGame,
+    Unknown,
 }
 
 impl Quick {
-    const SUPPORTED: [Self; 11] = [
+    const KNOWN: [Self; 14] = [
+        Self::Selector0,
+        Self::Selector1,
+        Self::Selector2,
         Self::Missing,
         Self::NotReady,
         Self::Together,
@@ -38,11 +45,21 @@ impl Quick {
         Self::GoodLuck,
         Self::GoodGame,
     ];
-    fn parse(value: u8) -> Option<Self> {
-        Self::SUPPORTED
-            .get(usize::from(value.checked_sub(Self::Missing as u8)?))
+    fn parse(value: u8) -> Self {
+        Self::KNOWN
+            .get(usize::from(value))
             .copied()
+            .unwrap_or(Self::Unknown)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuickOutcome {
+    RateLimited,
+    ActorMismatch,
+    Unsupported,
+    InvalidOperands,
+    Accepted,
 }
 
 impl Room {
@@ -59,27 +76,31 @@ impl Room {
 
 pub(crate) fn submit(room: &mut Room, seat: usize, message: LiveFields<'_>) -> Batch {
     let now = Instant::now();
-    if room.seats[seat]
+    let limited = room.seats[seat]
         .last_hud
-        .is_some_and(|at| now.duration_since(at) < MIN_INTERVAL)
-    {
-        return Vec::new();
-    }
+        .is_some_and(|at| now.duration_since(at) < MIN_INTERVAL);
     let sender = room.world.entities.view(seat);
     let actor = u32::from(wire_id(sender.id));
     let team = sender.team;
     let (message, target, everyone) = match message {
-        LiveFields::MapPing(ping) if ping.actor == actor => {
+        LiveFields::MapPing(ping) if !limited && ping.actor == actor => {
             let Some((ping, target)) = check_ping(room, seat, team, ping) else {
                 return Vec::new();
             };
             (ping.message(), target, false)
         }
-        LiveFields::HudQuickMessage(quick) if quick.actor == actor => {
-            let Some((quick, everyone)) = check_quick(quick) else {
+        LiveFields::HudQuickMessage(mut quick) => {
+            let (selector, outcome) = check_quick(&quick, actor, limited);
+            tracing::debug!(
+                target: "openhalcyon::client_message",
+                ?selector, ?outcome, "hud quick message"
+            );
+            if outcome != QuickOutcome::Accepted {
                 return Vec::new();
-            };
-            (quick.message(), None, everyone)
+            }
+            quick.padding = None;
+            // The GG table's visibility bit conflicts with the text label. Keep it team-only.
+            (quick.message(), None, selector == Quick::GoodLuck)
         }
         _ => return Vec::new(),
     };
@@ -136,18 +157,27 @@ fn check_ping(
     Some((ping, Some(actor.id)))
 }
 
-fn check_quick(mut quick: HudQuickMessage) -> Option<(HudQuickMessage, bool)> {
-    let selector = Quick::parse(quick.selector)?;
-    if quick.target.is_some()
+fn check_quick(quick: &HudQuickMessage, actor: u32, limited: bool) -> (Quick, QuickOutcome) {
+    let selector = Quick::parse(quick.selector);
+    let outcome = if limited {
+        QuickOutcome::RateLimited
+    } else if quick.actor != actor {
+        QuickOutcome::ActorMismatch
+    } else if matches!(
+        selector,
+        Quick::Selector0 | Quick::Selector1 | Quick::Selector2 | Quick::Unknown
+    ) {
+        QuickOutcome::Unsupported
+    } else if quick.target.is_some()
         || quick.value != 0.
         || quick.operand != 0
         || quick.padding.is_some_and(|pad| pad != [0; 5])
     {
-        return None;
-    }
-    quick.padding = None;
-    // The GG table's visibility bit conflicts with the text label. Keep it team-only.
-    Some((quick, selector == Quick::GoodLuck))
+        QuickOutcome::InvalidOperands
+    } else {
+        QuickOutcome::Accepted
+    };
+    (selector, outcome)
 }
 
 #[cfg(test)]
@@ -159,6 +189,47 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn quick_diagnostics_distinguish_unsupported_selectors_and_relay_outcomes() {
+        let mut quick = HudQuickMessage {
+            actor: 1500,
+            selector: 0,
+            target: None,
+            value: 0.,
+            operand: 0,
+            padding: Some([0; 5]),
+        };
+        for (value, expected) in [
+            (0, Quick::Selector0),
+            (1, Quick::Selector1),
+            (2, Quick::Selector2),
+            (14, Quick::Unknown),
+            (255, Quick::Unknown),
+        ] {
+            quick.selector = value;
+            assert_eq!(
+                check_quick(&quick, 1500, false),
+                (expected, QuickOutcome::Unsupported)
+            );
+        }
+        for selector in 3..=13 {
+            quick.selector = selector;
+            let (parsed, outcome) = check_quick(&quick, 1500, false);
+            assert_eq!(parsed as u8, selector);
+            assert_eq!(outcome, QuickOutcome::Accepted);
+        }
+        assert_eq!(check_quick(&quick, 1500, true).1, QuickOutcome::RateLimited);
+        assert_eq!(
+            check_quick(&quick, 1501, false).1,
+            QuickOutcome::ActorMismatch
+        );
+        quick.padding = Some([1; 5]);
+        assert_eq!(
+            check_quick(&quick, 1500, false).1,
+            QuickOutcome::InvalidOperands
+        );
+    }
 
     #[tokio::test]
     async fn hud_enforces_actor_binding_visibility_audience_and_pacing() {
