@@ -5157,6 +5157,7 @@ mod cancel_buttons;
 mod conditional_casts;
 mod dash_recasts;
 mod idris_lockout;
+mod shin_recasts;
 
 #[tokio::test]
 async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_snapshot() {

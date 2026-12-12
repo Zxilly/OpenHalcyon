@@ -1645,6 +1645,17 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                     mut target,
                     mut reply,
                 } => {
+                    // Shin's two stages share a simulation slot. An inactive
+                    // follow-up would otherwise execute the primary action
+                    // while both peers see the empowered selector.
+                    if hero == halcyon_data::EntityTemplate::Shin.as_raw()
+                        && reply_selector(&reply)
+                            .and_then(|selector| selector_spec(hero, selector))
+                            .is_some_and(|spec| spec.role == CatalogSlotRole::Recast(slot))
+                        && room.world.actor_ability_recast_stage(id, slot).is_none()
+                    {
+                        return Vec::new();
+                    }
                     if let CastTarget::Point(p) = target
                         && let Some(range) = room.world.effective_cast_range(id, slot)
                         && range < 180.0
