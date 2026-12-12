@@ -42,6 +42,18 @@ def attack_limits():
     templates = (root / "entity_template.rs").read_text(encoding="utf-8")
     ids = dict(re.findall(r"(?m)^\s*(\w+)\s*=\s*(\d+),", templates))
     profiles = (root / "basic_attacks.rs").read_text(encoding="utf-8")
+    # The attack table can refer to explicitly numbered selector variants.
+    # Resolve only those casts whose enum is defined alongside the table.
+    selectors = {
+        f"{enum}::{variant}": value
+        for enum, body in re.findall(r"pub enum (\w+)\s*\{([^}]+)\}", profiles)
+        for variant, value in re.findall(r"\b(\w+)\s*=\s*(\d+)\s*,", body)
+    }
+    profiles = re.sub(
+        r"\b(\w+::\w+)\s+as\s+u8\b",
+        lambda match: selectors.get(match[1], match[0]),
+        profiles,
+    )
     triples = re.findall(
         r"EntityTemplate::(\w+),\s*(?:default_selector:\s*)?(\d+),\s*"
         r"(?:alt_selector:\s*)?(\d+),\s*(?:crit_selector:\s*)?(\d+)[,)]",

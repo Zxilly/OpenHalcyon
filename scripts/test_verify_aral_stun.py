@@ -6,7 +6,7 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from test_hero_event_report import Preview, preview, write_preview
-from verify_aral_stun import verify
+from verify_aral_stun import attack_limits, verify
 
 
 def grant(item, handle, actor=1500):
@@ -50,6 +50,12 @@ def check(*matches):
 
 
 class StunTests(unittest.TestCase):
+    def test_typed_swings_keep_the_full_cancel_range(self):
+        limits = attack_limits()
+        self.assertEqual(len(limits), 61)
+        self.assertEqual(limits[273], 16)
+        self.assertEqual(limits[436], 13)
+
     def test_current_active_handles_include_upgrades_and_skip_stack_sentinel(self):
         audit = check(
             [
