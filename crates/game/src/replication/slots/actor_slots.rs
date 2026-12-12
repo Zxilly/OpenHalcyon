@@ -121,15 +121,21 @@ impl ActorSlots {
             Kind::Minion => {
                 // Captured Blackclaw pushes mid as an unowned minion. Its live
                 // declaration must match the compact snapshot, not HeroSpawn.
-                let captured =
-                    entity.type_id == halcyon_data::EntityTemplate::BlackclawCaptured.as_raw();
-                if let Some(skin) =
-                    crate::modes::scene::spawn_common::summon_skin_for_template(entity.type_id)
-                        .or_else(|| {
-                            (entity.owner.is_some() || captured)
-                                .then_some(EntitySpawnBody::MINION_SKIN)
-                        })
-                {
+                let skin =
+                    if entity.type_id == halcyon_data::EntityTemplate::BlackclawCaptured.as_raw() {
+                        // The captured dragon keeps the jungle skin even though its
+                        // new team and lane now make it a minion in the simulator.
+                        Some(EntitySpawnBody::JUNGLE_MINION_SKIN)
+                    } else {
+                        crate::modes::scene::spawn_common::summon_skin_for_template(entity.type_id)
+                            .or_else(|| {
+                                entity
+                                    .owner
+                                    .is_some()
+                                    .then_some(EntitySpawnBody::MINION_SKIN)
+                            })
+                    };
+                if let Some(skin) = skin {
                     return crate::modes::scene::spawn_common::dynamic_entity_spawn(
                         slot,
                         entity,

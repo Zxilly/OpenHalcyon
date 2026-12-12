@@ -72,7 +72,7 @@ fn entity_spawn(bytes: &[u8]) -> bool {
     if template == EntityTemplate::BlackclawCaptured
         && spawn.lane_index != EntitySpawnBody::NO_LANE_INDEX
     {
-        return spawn.skin == EntitySpawnBody::MINION_SKIN
+        return spawn.skin == EntitySpawnBody::JUNGLE_MINION_SKIN
             && spawn.slot >= 52
             && spawn.flag117 == 0
             && spawn.owner_actor().is_none()

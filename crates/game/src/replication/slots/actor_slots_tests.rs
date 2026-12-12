@@ -139,7 +139,10 @@ fn captured_blackclaw_uses_the_same_mid_lane_entity_on_birth_and_rejoin() {
         assert!(birth.is(crate::Opcode::EntitySpawn));
         let mut body = EntitySpawnBody::read_body(&birth.body).unwrap();
         assert_eq!(body.template, 333);
-        assert_eq!(body.skin, EntitySpawnBody::MINION_SKIN);
+        assert_eq!(body.skin, 0x4dd5_b7d0);
+        let mut wrong_skin = body.clone();
+        wrong_skin.skin = 0xeb39_ce55;
+        assert!(!is_recordable_message(wrong_skin.encode()));
         assert_eq!(body.actor, u32::from(messages::wire_id(actor.id)));
         assert_eq!((body.lane_index, body.team_index), (1 + 3 * team, team + 1));
         assert_eq!((body.hp, body.max_hp), (16000., 16000.));
