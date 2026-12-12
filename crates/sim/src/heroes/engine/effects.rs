@@ -2588,6 +2588,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     }
                 } else {
                     let dur_ticks = seconds_to_ticks(dur).max(1);
+                    let end_tick = self.tick + dur_ticks;
                     let dist = origin.dist(goal);
                     let dur_sec = dur_ticks as f32 / TICK_HZ as f32;
                     let speed = if self.caster_type() == EntityTemplate::Glaive.as_raw()
@@ -2598,6 +2599,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         (dist / dur_sec.max(0.05)).max(1.0)
                     };
                     if dist > 0.01 {
+                        // A bot can otherwise start Feint of Heart halfway
+                        // through Rose Offensive. The remaining DashMotion
+                        // steps would overwrite the newly announced lunge.
+                        if self.caster_type() == EntityTemplate::Blackfeather.as_raw()
+                            && slot == AbilitySlot::C
+                            && self.room.entities[self.caster].bot
+                        {
+                            let kit = self.kit_or_insert();
+                            kit.forced_move_lock_until = kit.forced_move_lock_until.max(end_tick);
+                        }
                         self.emit_forced_move(
                             self.caster_id(),
                             crate::ForcedMoveKind::Dash,
@@ -2613,7 +2624,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             ability_slot: slot.idx() as u8,
                             start: origin,
                             start_tick: self.tick,
-                            end_tick: self.tick + dur_ticks,
+                            end_tick,
                             invuln: invuln_during,
                             unstoppable: unstoppable_during,
                             path_radius: path_radius.max(1.2),

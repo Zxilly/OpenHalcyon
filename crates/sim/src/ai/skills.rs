@@ -1890,6 +1890,62 @@ mod tests {
     }
 
     #[test]
+    fn blackfeather_waits_for_rose_offensive_to_land_before_planning_again() {
+        use crate::{CombatEvent, Event};
+        let mut world = ready_hero("Blackfeather", AbilitySlot::C);
+        world.set_external_bot_driver(true);
+        world.tick = 104; // Actor 1 has decisions due at 104, 109 and 114.
+        assert_eq!(world.virtual_player_action_due(1), Some(0));
+        let goal = Position { x: 19.8, y: 0. };
+        let mut events = vec![];
+        world
+            .kit_execute_release(0, AbilitySlot::C, 1, CastTarget::Point(goal), &mut events)
+            .unwrap();
+        let duration = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor: 1,
+                    destination,
+                    duration_seconds,
+                    ..
+                }) if *destination == goal => Some(*duration_seconds),
+                _ => None,
+            })
+            .unwrap();
+        let landing = world.tick + (duration * crate::TICK_HZ as f32).round() as u64;
+        assert_eq!(landing, 114);
+        while world.tick < landing {
+            assert_eq!(world.virtual_player_action_due(1), None);
+            assert!(world.plan_virtual_player_actions(1).is_empty());
+            world.step();
+        }
+        assert!(world.entities.position(0).dist(goal) < 1e-4);
+        assert_eq!(world.virtual_player_action_due(1), Some(0));
+    }
+
+    #[test]
+    fn blackfeather_does_not_add_a_bot_lock_to_zero_distance_or_player_casts() {
+        for (bot, x) in [(true, 25.), (false, 19.8)] {
+            let mut world = ready_hero("Blackfeather", AbilitySlot::C);
+            world.entities[0].bot = bot;
+            world
+                .kit_execute_release(
+                    0,
+                    AbilitySlot::C,
+                    1,
+                    CastTarget::Point(Position { x, y: 0. }),
+                    &mut vec![],
+                )
+                .unwrap();
+            assert_eq!(
+                world.entities.hero_kit(0).unwrap().forced_move_lock_until,
+                0
+            );
+        }
+    }
+
+    #[test]
     fn generic_fallback_cannot_reissue_a_vetoed_dive() {
         let mut w = ready_hero("Blackfeather", AbilitySlot::A);
         w.entities.set_position(0, Position { x: 37.0, y: 0.0 });
