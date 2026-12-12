@@ -99,6 +99,7 @@ struct SaveContext {
 }
 
 pub(crate) struct Recorder {
+    solo_rise: bool,
     tx: mpsc::Sender<Sample>,
     budget: Arc<AtomicU64>,
     queued_bytes: Arc<AtomicUsize>,
@@ -134,10 +135,9 @@ impl Recorder {
         metadata: RecordingMetadata,
     ) -> Self {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
-        let chunk_inventory = crate::modes::fold_blitz::is_blitz(
-            halcyon_protocol::ce::KnownQueue::parse(&metadata.queue),
-        )
-        .then(keyframe::BlitzInventory::default);
+        let queue = halcyon_protocol::ce::KnownQueue::parse(&metadata.queue);
+        let chunk_inventory =
+            crate::modes::fold_blitz::is_blitz(queue).then(keyframe::BlitzInventory::default);
         tokio::spawn(async move {
             let match_dir = root.join(room_id.to_string());
             let directory = match_dir.join(format!("seat-0-{generation}-{}", Uuid::new_v4()));
@@ -154,6 +154,7 @@ impl Recorder {
         Self {
             tx,
             budget,
+            solo_rise: queue == Some(halcyon_protocol::ce::KnownQueue::SoloBots),
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
@@ -196,12 +197,34 @@ impl Recorder {
         snapshot: Option<&keyframe::Snapshot>,
         settlement: Option<&keyframe::BlitzSettlement>,
     ) -> Result<(), ReplayStopReason> {
-        batch.retain_mut(sanitize);
+        batch.retain_mut(|message| {
+            if self.solo_rise {
+                // Solo VGR carries the validated readiness echoes. Its chunk
+                // timestamps already carry the simulation clock.
+                match message.known_opcode() {
+                    Some(Opcode::SyncWorldClock) => return false,
+                    Some(Opcode::RequestSceneSnapshot | Opcode::SceneReadyConfirm) => {
+                        return message.body == [0; 6];
+                    }
+                    Some(Opcode::ConfirmSceneOwner) => {
+                        return halcyon_protocol::ConfirmSceneOwnerBody::read_padded(&message.body)
+                            .is_ok_and(|(owner, pad)| {
+                                (1500..=1523).contains(&owner.actor) && owner.flag == 1 && pad == 0
+                            });
+                    }
+                    _ => {}
+                }
+            }
+            sanitize(message)
+        });
         let mut effects = self.effects.lock();
         let checkpoint = snapshot
             .filter(|_| self.wants_checkpoint(tick))
             .and_then(|snapshot| {
                 if tick == 0 {
+                    if self.solo_rise {
+                        return Some((tick, snapshot.opening(&mut batch)));
+                    }
                     if !batch.iter().any(|m| m.is(Opcode::MatchSettings)) {
                         batch.insert(0, snapshot.settings());
                     }
@@ -234,6 +257,14 @@ impl Recorder {
                 sync_terminal_clock(&mut batch, tick);
             } else {
                 inventory.observe(&batch);
+            }
+        }
+        // In c65272bb every delivered record after the compact scene header
+        // includes the entire block-aligned body. Do this before accounting
+        // and leave ReplayWriter lossless for arbitrary input files.
+        if self.solo_rise {
+            for message in &mut batch {
+                message.pad_transport_body();
             }
         }
         let records = checkpoint
@@ -1166,6 +1197,7 @@ mod tests {
         let effects = keyframe::SharedEffects::default();
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         let mut recording = Recorder {
+            solo_rise: false,
             tx,
             budget: Arc::default(),
             queued_bytes: Arc::default(),
@@ -1261,6 +1293,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         let mut reconnect = Recorder {
+            solo_rise: false,
             tx,
             budget: Arc::default(),
             queued_bytes: Arc::default(),
@@ -1310,6 +1343,7 @@ mod tests {
     async fn overflow_stops_without_waiting_for_disk() {
         let (tx, _rx) = mpsc::channel(1);
         let mut r = Recorder {
+            solo_rise: false,
             tx,
             budget: Arc::default(),
             queued_bytes: Arc::default(),
@@ -1324,6 +1358,7 @@ mod tests {
         );
         let (tx, _rx) = mpsc::channel(1);
         let mut r = Recorder {
+            solo_rise: false,
             tx,
             budget: Arc::new(AtomicU64::new(MATCH_LIMIT)),
             queued_bytes: Arc::default(),
@@ -1351,6 +1386,7 @@ mod tests {
     async fn bounded_byte_queue_records_a_delivery_burst_and_terminal_frame() {
         let (tx, _stalled_rx) = mpsc::channel(8);
         let mut old_queue = Recorder {
+            solo_rise: false,
             tx,
             budget: Arc::default(),
             queued_bytes: Arc::default(),
@@ -1376,6 +1412,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let mut recorder = Recorder {
+            solo_rise: false,
             tx,
             budget: Arc::default(),
             queued_bytes: queued_bytes.clone(),
@@ -1661,6 +1698,116 @@ mod offline_ai_replay {
     ];
 
     #[tokio::test]
+    async fn rise_replay_separates_compact_scene_and_padded_live_delivery() {
+        let temp = tempfile::tempdir().unwrap();
+        let mode = "5v5_bots_solo";
+        let (rooms, id, shared, _rx, mut opening) = confirm_solo_roster(
+            mode,
+            Some(&SOLO_RISE_ROSTER),
+            Some(BotDifficulty::Medium),
+            Some(20261124),
+        );
+        rooms.set_replay_directory(temp.path()).unwrap();
+        let (start, next) = {
+            let room = shared.lock().unwrap();
+            (
+                keyframe::Snapshot::capture(&room, 0, 0),
+                keyframe::Snapshot::capture(&room, 0, CHUNK_TICKS),
+            )
+        };
+        // Neither a foreign actor nor nonzero control padding belongs in the replay.
+        opening.extend([
+            Message::known(Opcode::ConfirmSceneOwner, [0, 0, 0, 1, 1, 0]),
+            Message::known(Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 1]),
+            Message::known(Opcode::SceneReadyConfirm, [0, 0, 0, 0, 0, 1]),
+            Message::known(Opcode::RequestSceneSnapshot, [0, 1]),
+        ]);
+        let metadata = RecordingMetadata {
+            queue: mode.into(),
+            ..Default::default()
+        };
+        let (manifest, _) = record_replay(
+            &rooms,
+            temp.path(),
+            id,
+            CHUNK_TICKS,
+            metadata,
+            vec![(0, opening, Some(start)), (CHUNK_TICKS, vec![], Some(next))],
+            None,
+        )
+        .await;
+        assert_eq!(manifest.chunks.len(), 2);
+        for index in 0..2 {
+            let messages = rooms
+                .read_replay_chunk(id, index)
+                .unwrap()
+                .into_iter()
+                .map(|record| record.message)
+                .collect::<Vec<_>>();
+            let (checkpoint, live) = messages.split_at(keyframe::prefix_len(&messages).unwrap());
+            let roster = &checkpoint[..10];
+            for message in roster
+                .iter()
+                .chain(live.iter().filter(|m| m.is(Opcode::PlayerInfo)))
+            {
+                assert!(message.is(Opcode::PlayerInfo));
+                let mut player =
+                    halcyon_protocol::PlayerInfoBody::read_body(&message.body).unwrap();
+                player.redact();
+                let mut redacted = message.body.clone();
+                player.write_body(&mut redacted).unwrap();
+                assert_eq!(redacted, message.body);
+            }
+            // c65272bb records a 13-message opening before the first live roster.
+            assert!(roster.iter().all(|m| m.body.len() == 216));
+            assert_eq!(checkpoint[10].body.len(), 101);
+            assert_eq!(checkpoint[11].body.len(), 69);
+            assert_eq!(checkpoint.last().unwrap().body, [0]);
+            assert!(live.iter().all(|m| m.body.len() % 8 == 6));
+            assert!(messages.iter().all(|m| !m.is(Opcode::SyncWorldClock)));
+            if index == 0 {
+                assert_eq!(checkpoint.len(), 13);
+                assert!(
+                    live[..10]
+                        .iter()
+                        .all(|m| m.is(Opcode::PlayerInfo) && m.body.len() == 222)
+                );
+                assert_eq!(
+                    live.iter()
+                        .filter(|m| m.is(Opcode::HeroSpawn) && m.body.len() == 750)
+                        .count(),
+                    10
+                );
+                let controls = live
+                    .iter()
+                    .filter(|m| {
+                        matches!(
+                            m.known_opcode(),
+                            Some(
+                                Opcode::RequestSceneSnapshot
+                                    | Opcode::ConfirmSceneOwner
+                                    | Opcode::SceneLoadedDismiss
+                                    | Opcode::SceneReadyConfirm
+                                    | Opcode::StartMatch
+                            )
+                        )
+                    })
+                    .map(|m| m.opcode)
+                    .collect::<Vec<_>>();
+                assert_eq!(controls, [0x46e, 0x471, 0x470, 0x46d, 0x470, 0x3ef]);
+            } else {
+                assert!(
+                    checkpoint
+                        .iter()
+                        .any(|m| m.is(Opcode::HeroSpawn) && m.body.len() == 746)
+                );
+                assert!(checkpoint.iter().all(|m| !m.is(Opcode::ApplyBuffCompact)));
+                assert!(live.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
     #[ignore = "explicit 5v5 reference roster QA; set HALCYON_QA_AI_REPLAY_DIR"]
     async fn offline_ai_5v5_reference_roster() {
         let root = PathBuf::from(std::env::var_os("HALCYON_QA_AI_REPLAY_DIR").unwrap());
@@ -1672,7 +1819,7 @@ mod offline_ai_replay {
             Some(&SOLO_RISE_ROSTER),
             BotDifficulty::Medium,
             false,
-            600 * TICK_HZ,
+            3600 * TICK_HZ,
         )
         .await;
     }

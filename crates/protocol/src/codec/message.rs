@@ -25,6 +25,12 @@ pub struct Message {
 }
 
 impl Message {
+    /// Keep the transport's zero-filled tail when archiving a delivered
+    /// server record. Synthetic replay checkpoints use their native sizes.
+    pub fn pad_transport_body(&mut self) {
+        self.body.resize(fixed_body::padded_len(self.body.len()), 0);
+    }
+
     pub fn known(opcode: Opcode, body: impl Into<Vec<u8>>) -> Self {
         Self::new(opcode.raw(), body)
     }

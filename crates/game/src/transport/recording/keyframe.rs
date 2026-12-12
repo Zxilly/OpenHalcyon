@@ -5,9 +5,9 @@ use crate::modes::{
 };
 use crate::replication::{self, Batch, compact, messages, slots::actor_slots::ActorSlots};
 use halcyon_protocol::{
-    AttributeChange, BuffApplication, BuffChange, BuffExtras, BuffPrefix, ConsumeItemBody,
-    CooldownMode, DestroyEntityBody, Fields, HeroSpawnBody, InitCooldownBody, ItemGrantBody,
-    Message, ModifyCooldownBody, Opcode, PlayerInfoBody,
+    AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix,
+    ConsumeItemBody, CooldownMode, DestroyEntityBody, Fields, HeroSpawnBody, InitCooldownBody,
+    ItemGrantBody, Message, ModifyCooldownBody, Opcode, PlayerInfoBody,
 };
 use halcyon_sim::{Kind, TICK_HZ};
 use std::{
@@ -18,6 +18,7 @@ use std::{
 /// Closed, seat-scoped scene state captured before the boundary tick advances.
 pub(crate) struct Snapshot {
     pub(crate) tick: u64,
+    solo_rise: bool,
     settings: Message,
     roster: Batch,
     actors: Batch,
@@ -34,7 +35,9 @@ impl Snapshot {
             || (profile.mode == replication::ReplicationMode::FiveVFive && profile.control_stream);
         let mut settings = messages::world_settings(seat, &room.queue);
         super::super::reconnect::populate_world_settings(&mut settings, viewer, &room.picks[seat]);
-        let roster = scene::players(room)
+        let solo_rise = room.known_queue == Some(halcyon_protocol::ce::KnownQueue::SoloBots);
+        let roster = (0..room.picks.len())
+            .map(|seat| messages::info(&room.world, &room.players, &room.picks, seat, !solo_rise))
             .filter_map(|message| {
                 let mut info = PlayerInfoBody::read_body(&message.body).ok()?;
                 info.redact();
@@ -73,7 +76,11 @@ impl Snapshot {
                 }
                 crate::room::populate_hero_spawn_body(room, actor, &mut body);
                 body.slot = slot;
-                Some(body.encode())
+                let mut message = body.encode();
+                if solo_rise {
+                    message.body.truncate(HeroSpawnBody::UNPADDED_LEN);
+                }
+                Some(message)
             } else if let Some(message) = native_dynamic
                 .then(|| ActorSlots::compact_dynamic_declaration(actor, slot, false))
                 .flatten()
@@ -116,6 +123,18 @@ impl Snapshot {
             if let Some(declaration) = declaration {
                 visible.insert(u32::from(wire));
                 actors.push(declaration);
+                if solo_rise
+                    && let Some((waypoint, pursuit)) =
+                        room.world.entities.movement_step(index, room.world.tick)
+                    && pursuit.is_none_or(|target| {
+                        room.world
+                            .entities
+                            .gameplay_index(target)
+                            .is_some_and(|i| room.world.visible_index(viewer.team, i))
+                    })
+                {
+                    actors.push(replication::slots::point_move::destination(slot, waypoint));
+                }
                 if actor.kind == Kind::Hero {
                     messages::append_hero_snapshot(&mut actors, &room.world, actor);
                     fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
@@ -163,6 +182,7 @@ impl Snapshot {
         }
         Self {
             tick,
+            solo_rise,
             settings,
             roster,
             actors,
@@ -173,6 +193,26 @@ impl Snapshot {
 
     pub(super) fn settings(&self) -> Message {
         self.settings.clone()
+    }
+
+    /// The first checkpoint precedes the live roster. Consume only the
+    /// matching scene header, leaving subsequent readiness echoes intact.
+    pub(super) fn opening(&self, batch: &mut Batch) -> Batch {
+        let mut out = self.roster.clone();
+        out.push(self.settings());
+        out.push(self.scene.clone());
+        out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
+        if let Some(index) = batch.iter().position(|m| m.is(Opcode::SceneSettings)) {
+            batch.remove(index);
+            if batch
+                .get(index)
+                .is_some_and(|m| m.is(Opcode::SceneLoadedDismiss))
+            {
+                batch.remove(index);
+            }
+        }
+        batch.retain(|m| !m.is(Opcode::MatchSettings));
+        out
     }
 
     pub(super) fn covers_opening_record(&self, message: &Message) -> bool {
@@ -205,7 +245,9 @@ impl Snapshot {
         let mut out = self.roster.clone();
         out.push(self.settings());
         out.push(self.scene.clone());
-        out.push(messages::world_clock(self.tick));
+        if !self.solo_rise {
+            out.push(messages::world_clock(self.tick));
+        }
         for message in &self.actors {
             out.push(message.clone());
             if message.is(Opcode::HeroSpawn)
@@ -215,7 +257,7 @@ impl Snapshot {
                 effects.append_initializers(self.tick, hero.actor, &mut out);
             }
         }
-        effects.append(self.tick, &self.visible, &mut out);
+        effects.append_snapshot(self.tick, &self.visible, &mut out, self.solo_rise);
         out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
         out
     }
@@ -456,6 +498,28 @@ impl Effects {
                 } else {
                     continue;
                 };
+                // Solo c65272bb publishes fresh IDs for the live refresh,
+                // then references the first active instance in the next
+                // checkpoint and in the eventual cancellation.
+                if matches!(
+                    BuffDefinition::from_raw(app.prefix.definition),
+                    Some(
+                        BuffDefinition::SpeedDecayingUsingBuffVar
+                            | BuffDefinition::IdrisABarrierLockout
+                            | BuffDefinition::SkyeLockedOnSkye
+                            | BuffDefinition::SkyeLockedOnTarget
+                            | BuffDefinition::SkyeCircleStrafing
+                            | BuffDefinition::SkyeJumpJetsPending
+                    )
+                ) && let Some(active) = self.buffs.values_mut().find(|b| {
+                    b.prefix.target == app.prefix.target
+                        && b.prefix.source == app.prefix.source
+                        && b.prefix.definition == app.prefix.definition
+                }) {
+                    active.end = end;
+                    active.extras = app.extras;
+                    continue;
+                }
                 self.buffs.insert(
                     (app.prefix.target, app.prefix.instance),
                     ActiveBuff {
@@ -561,7 +625,18 @@ impl Effects {
         }
     }
 
+    #[cfg(test)]
     fn append(&self, tick: u64, visible: &BTreeSet<u32>, out: &mut Batch) {
+        self.append_snapshot(tick, visible, out, false);
+    }
+
+    fn append_snapshot(
+        &self,
+        tick: u64,
+        visible: &BTreeSet<u32>,
+        out: &mut Batch,
+        solo_rise: bool,
+    ) {
         let now = seconds(tick);
         for buff in self.buffs.values() {
             let meter = buff.prefix.definition
@@ -575,9 +650,17 @@ impl Effects {
             let mut prefix = buff.prefix;
             let mut extras = buff.extras;
             let mut stacks = buff.stacks;
+            // All 3,111 checkpoint effects are 34-byte extended declarations,
+            // even when the live application was compact.
+            if solo_rise {
+                extras.get_or_insert(BuffExtras {
+                    stacks: 1,
+                    words: [0; 4],
+                });
+            }
             // A zero level still declares the meter. All thirteen subsequent
             // Solo checkpoints carry its count inside 043F instead of a new 0443.
-            if meter
+            if (meter || solo_rise)
                 && let Some(extra) = extras.as_mut()
                 && let Some(count) = stacks.and_then(|n| u16::try_from(n).ok())
             {
@@ -688,6 +771,7 @@ mod tests {
         let teammate = HeroSpawnBody::new(0, 0, other.owner, 1, 2).encode();
         let snapshot = Snapshot {
             tick: TICK_HZ,
+            solo_rise: false,
             roster: vec![],
             settings: Message::known(Opcode::MatchSettings, []),
             scene: Message::known(Opcode::SceneSettings, []),
@@ -884,6 +968,38 @@ mod tests {
             message.fields(), Ok(Fields::BuffApplication(buff))
                 if buff.prefix.instance == 0x30_1000 + 586 && buff.extras == Some(extended)
         )));
+    }
+
+    #[test]
+    fn rise_overlapping_refreshes_keep_the_first_instance_until_expiry() {
+        // Solo c65272bb, Skye 1519 at 43.537 and 44.78. A compact
+        // application has a fresh ID each time, even within one lifetime.
+        let first = Message::known(
+            Opcode::ApplyBuffCompact,
+            [
+                0, 0, 5, 239, 0, 0, 5, 239, 0x3e, 0xcc, 0, 0, 0x23, 0xbd, 2, 0x5d, 0, 0, 0, 0, 0, 0,
+            ],
+        );
+        let mut second = first.clone();
+        second.body[10..14].copy_from_slice(&9269_u32.to_be_bytes());
+        let mut effects = Effects::default();
+        let visible = BTreeSet::from([1519]);
+        effects.observe(0, &[first]);
+        effects.observe(TICK_HZ, std::slice::from_ref(&second));
+        let mut out = vec![];
+        effects.append_snapshot(2 * TICK_HZ, &visible, &mut out, true);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].body.len(), 34);
+        assert!(matches!(out[0].fields(), Ok(Fields::BuffApplication(b))
+            if b.prefix.instance == 9149 && (b.prefix.duration() - 0.7).abs() < 0.002
+                && b.extras == Some(BuffExtras { stacks: 1, words: [0;4] })));
+        effects.observe(3 * TICK_HZ, &[second]);
+        out.clear();
+        effects.append_snapshot(3 * TICK_HZ, &visible, &mut out, true);
+        assert_eq!(out.len(), 1);
+        assert!(
+            matches!(out[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance == 9269)
+        );
     }
 
     #[test]

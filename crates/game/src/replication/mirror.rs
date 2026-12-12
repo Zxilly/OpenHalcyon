@@ -1792,7 +1792,11 @@ mod tests {
         assert!(landing.is(Opcode::TeleportTo));
         let (tp, _) = TeleportToBody::read_with_padding(&landing.body).unwrap();
         assert_eq!((tp.actor, tp.flag), (target, 0));
-        assert!(completed[first + 3..last].iter().any(|m| m.is(Opcode::HealthImpact)));
+        assert!(
+            completed[first + 3..last]
+                .iter()
+                .any(|m| m.is(Opcode::HealthImpact))
+        );
     }
 
     #[test]
