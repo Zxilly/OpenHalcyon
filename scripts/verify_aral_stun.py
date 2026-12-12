@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check stun cancellation groups against existing ARAL gameplay previews."""
+"""Check stun cancellation groups in ARAL gameplay previews and live VGRs."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import struct
 
-from hero_event_report import ARAL_FRAME_BYTES, aral_events
+from hero_event_report import ARAL_FRAME_BYTES, ARAL_SCENE, aral_events, vgr_events
 import verify_wire_contract as wire
 
 STUN = 22
@@ -105,6 +105,58 @@ def read_match(path):
     return heroes, records
 
 
+def read_live(path):
+    """Read one continuous seat stream, preserving gaps from unrelated actions.
+
+    Apply the same evidence rule as the preview audit: only 043D establishes
+    an explicit grant. A local 03F3 inventory is outside the preview prefix.
+    """
+    heroes = {}
+    declarations = {}
+    records = {}
+    scene = False
+    for index, (op, body) in enumerate(vgr_events(path)):
+        if op == wire.OP_SCENE_SETTINGS:
+            if (
+                scene
+                or len(body) + 2 != ARAL_FRAME_BYTES[op]
+                or body[:64].rstrip(b"\0") != ARAL_SCENE
+            ):
+                raise ValueError("expected one live ARAL scene")
+            scene = True
+            continue
+        if op not in WIDTHS and op != wire.OP_HERO_SPAWN:
+            continue
+        if not scene:
+            raise ValueError("ARAL event before scene")
+        if op == wire.OP_HERO_SPAWN:
+            if len(body) + 2 != ARAL_FRAME_BYTES[op]:
+                raise ValueError(f"invalid 03F3 frame at server record {index}")
+            template, actor = HERO_IDENTITY.unpack_from(body)
+            if not actor or actor in heroes:
+                raise ValueError("invalid or repeated live ARAL hero declaration")
+            heroes[actor] = template & 0xFFFF
+            declarations[actor] = index
+            continue
+        if len(body) + 2 != WIDTHS[op]:
+            raise ValueError(f"invalid {op:04X} frame at server record {index}")
+        actor = ACTOR_WORD.unpack_from(body)[0]
+        records[index] = (op, actor, body)
+    if len(heroes) != 6:
+        raise ValueError("expected six ARAL hero declarations")
+    # NPC messages still consume server indices and break adjacency.
+    selected = {}
+    for index, record in records.items():
+        actor = record[1]
+        if actor in heroes:
+            if index < declarations[actor]:
+                raise ValueError(
+                    f"gameplay before hero declaration at server record {index}"
+                )
+            selected[index] = record
+    return heroes, selected
+
+
 @dataclass
 class Block:
     where: str
@@ -123,8 +175,8 @@ class Audit:
     blocks: list[Block] = field(default_factory=list)
     issues: list[str] = field(default_factory=list)
 
-    def observe(self, path, number, limits):
-        heroes, records = read_match(path)
+    def observe(self, path, number, limits, *, reader=read_match):
+        heroes, records = reader(path)
         self.roster.update(heroes.values())
         held = defaultdict(dict)
         granted = {}
@@ -227,13 +279,25 @@ class Audit:
                 )
 
 
-def verify(paths):
+def _verify(paths, reader):
     limits = attack_limits()
     audit = Audit()
     for number, path in enumerate(paths, 1):
-        audit.observe(path, number, limits)
+        audit.observe(path, number, limits, reader=reader)
     audit.check_items()
     return audit
+
+
+def verify(paths):
+    return _verify(paths, read_match)
+
+
+def verify_live(paths):
+    """Accept live.vgr files or their room directories, never checkpoint chunks."""
+    files = [path / "live.vgr" if path.is_dir() else path for path in paths]
+    if len({path.resolve() for path in files}) != len(files):
+        raise ValueError("duplicate live VGR path")
+    return _verify(files, read_live)
 
 
 def main():

@@ -5,8 +5,8 @@ import struct
 from tempfile import TemporaryDirectory
 import unittest
 
-from test_hero_event_report import Preview, preview, write_preview
-from verify_aral_stun import attack_limits, verify
+from test_hero_event_report import Preview, frame, preview, write_preview
+from verify_aral_stun import attack_limits, verify, verify_live
 
 
 def grant(item, handle, actor=1500):
@@ -49,7 +49,83 @@ def check(*matches):
         return verify(paths)
 
 
+def live_intro():
+    return [
+        (0x046F, struct.pack(">64s6x", b"*GameMode_Aral_Casual*")),
+        *(
+            (0x03F3, struct.pack(">III738x", 925, 0, actor))
+            for actor in range(1500, 1506)
+        ),
+    ]
+
+
+def write_live(path, entries):
+    path.write_bytes(b"".join(frame(op, body) for op, body in entries))
+
+
 class StunTests(unittest.TestCase):
+    def test_live_file_and_room_match_the_preview_rules(self):
+        matches = [
+            [grant(457, 2000), activated(2000), *group(2000, cleanup=True)],
+            [grant(457, 2003), *group(2003)],
+        ]
+        with TemporaryDirectory() as directory:
+            rooms = [Path(directory) / str(i) for i in range(2)]
+            for room, match in zip(rooms, matches):
+                room.mkdir()
+                write_live(room / "live.vgr", live_intro() + match)
+            audit = verify_live([rooms[0], rooms[1] / "live.vgr"])
+            self.assertEqual(audit, check(*matches))
+            self.assertFalse(audit.issues)
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                verify_live([rooms[0], rooms[0] / "live.vgr"])
+
+    def test_live_does_not_invent_corrections_or_explicit_grants(self):
+        entries = live_intro()
+        hero = bytearray(entries[1][1])
+        struct.pack_into(">II", hero, 350, 1, 457)
+        struct.pack_into(">I", hero, 394, 2000)
+        entries[1] = (0x03F3, hero)
+        # The first stun goes straight to 043C. The second has an unrelated
+        # message before its correction. Both must preserve the original gaps.
+        direct = group(2000)
+        direct.pop(1)
+        delayed = group(2000)
+        delayed.insert(1, (0x041E, bytes(22)))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "live.vgr"
+            write_live(
+                path, entries + [activated(2000)] + direct + delayed + group(2000)
+            )
+            audit = verify_live([path])
+            self.assertEqual(audit.unpaired, {925: 2})
+            self.assertEqual(len(audit.blocks), 1)
+            self.assertEqual(audit.blocks[0].held, {})
+            self.assertEqual(sum("outside" in s for s in audit.issues), 2)
+            self.assertTrue(any("activation without grant" in s for s in audit.issues))
+            self.assertTrue(any("ungranted or removed" in s for s in audit.issues))
+
+    def test_live_rejects_wrong_scene_checkpoints_bad_width_and_incomplete_file(self):
+        intro = live_intro()
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "live.vgr"
+            for events, error in [
+                ([(0x046F, bytes(70)), *intro[1:]], "ARAL scene"),
+                (intro + intro, "ARAL scene"),
+                (intro + [intro[-1]], "repeated"),
+                (intro[:-1], "six ARAL"),
+                ([intro[0], grant(457, 2000), *intro[1:]], "before hero"),
+                (intro + [(0x043C, bytes(10))], "043C"),
+            ]:
+                with self.subTest(error=error):
+                    write_live(path, events)
+                    with self.assertRaisesRegex(ValueError, error):
+                        verify_live([path])
+            write_live(path, intro + group(2000))
+            path.write_bytes(path.read_bytes()[:-1])
+            with self.assertRaisesRegex(ValueError, "incomplete reference chunk"):
+                verify_live([path])
+
     def test_typed_swings_keep_the_full_cancel_range(self):
         limits = attack_limits()
         self.assertEqual(len(limits), 61)
