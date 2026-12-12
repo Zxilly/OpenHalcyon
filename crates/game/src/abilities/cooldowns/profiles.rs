@@ -5,7 +5,7 @@ const TAUNT: Row = row("Ability__Emote_Taunt", EmoteFive);
 const DANCE: Row = row("Ability__Emote_Dance", EmoteHalf);
 const WITHDRAW: Row = row("Ability__Withdraw", EmoteHalf);
 // Appears in a 3-entry static table at 0x1ad11d4 in libGameKindred.so (0x377db359, 0xd60c580b, 0xd1f4faf2); string name remains unresolved in OBB CFF0.
-const SHARED: u32 = 0xd60c580b;
+use super::SHARED_ATTACK_KEY as SHARED;
 const HALF: Row = Row::raw(SHARED, SharedHalf);
 const SIX_TENTHS: Row = Row::raw(SHARED, SharedSixTenths);
 const SEVEN_TENTHS: Row = Row::raw(SHARED, SharedSevenTenths);

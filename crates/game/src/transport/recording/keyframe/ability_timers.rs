@@ -11,7 +11,7 @@ const VARYA_A: u32 = fnv1a_32_const("Ability__Varya__A");
 const VARYA_A_QUEUE: u32 = fnv1a_32_const("Ability__Varya__A_Queue");
 const VARYA_QUEUE_SECONDS: f32 = 0.5;
 const ALPHA_REBOOT: u32 = fnv1a_32_const("Reboot");
-const SHARED_ATTACK: u32 = 0xd60c_580b;
+use crate::abilities::cooldowns::SHARED_ATTACK_KEY as SHARED_ATTACK;
 
 struct LearnedSkill {
     configured: f32,

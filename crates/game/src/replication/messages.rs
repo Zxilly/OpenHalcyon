@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 pub(crate) const GUEST_HANDLE: &str = "Guest";
 pub(crate) const BOT_IDENTITY: &str = "__Kindred_Player_Bot__";
+pub(crate) const VARYA_CHAIN_PRIMARY_PRESENTATION: u16 = 1;
 
 pub(crate) fn wire_id(id: u32) -> u16 {
     u16::try_from(1499 + id).unwrap_or(0xffff)
@@ -812,9 +813,10 @@ fn combat_event_with_source(
             const ACHILLES_SHOT_PRESENTATION: u16 = 8;
             const CRYSTAL_ABILITY_PRESENTATION: u16 = 10;
             const INARA_DANCE_CRYSTAL_PRESENTATION: u16 = 66;
+            const EMPOWERED_STRIKE_PRESENTATION: u16 = 15;
+            const CORE_BLAST_PRESENTATION: u16 = 3;
             const BARON_ROCKET_SPLASH_PRESENTATION: u16 = 65;
             // c65272bb: 27 primary and 31 secondary crystal impacts.
-            const VARYA_CHAIN_PRIMARY_PRESENTATION: u16 = 1;
             const STORMGUARD_PRESENTATION: u16 = 1;
             const VARYA_CHAIN_SECONDARY_PRESENTATION: u16 = 0;
             // c65272bb at 83.248 s: a normal weapon hit followed by two
@@ -831,11 +833,24 @@ fn combat_event_with_source(
                 damage.origin == halcyon_sim::DamageOrigin::Ability
                     && damage.school == DamageSchool::Crystal
             });
-            let presentation_word = if rocket_splash {
+            use halcyon_sim::ImpactEffect;
+            let rise_effect = world.is_5v5_enabled().then_some(effect);
+            let presentation_word = if matches!(
+                rise_effect,
+                Some(ImpactEffect::AlphaCoreStrike | ImpactEffect::TonyFinalPunch)
+            ) {
+                EMPOWERED_STRIKE_PRESENTATION
+            } else if rise_effect == Some(ImpactEffect::AlphaCoreBlast) {
+                CORE_BLAST_PRESENTATION
+            } else if rocket_splash {
                 BARON_ROCKET_SPLASH_PRESENTATION
             } else if rise_dance && crystal_ability {
                 INARA_DANCE_CRYSTAL_PRESENTATION
-            } else if knockback || rise_dance || rise_mortar {
+            } else if knockback
+                || rise_dance
+                || rise_mortar
+                || rise_effect == Some(ImpactEffect::AlphaCoreSplash)
+            {
                 KNOCKBACK_PRESENTATION
             } else if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
                 ACHILLES_SHOT_PRESENTATION
@@ -1533,7 +1548,7 @@ mod combat_tests {
     }
 
     #[test]
-    fn rise_rocket_and_stormguard_impacts_match_native_operands() {
+    fn rise_hero_and_item_impacts_match_native_operands() {
         use halcyon_sim::{DamageOrigin, ImpactEffect};
         let mut world = World::new(3, 10);
         world.use_sovereigns_rise_5v5(None).unwrap();
@@ -1561,6 +1576,59 @@ mod combat_tests {
             assert!(row.is(crate::Opcode::HealthImpact));
             row.body
         };
+        // Core Charge primary weapon and crystal hits, then a secondary
+        // minion at 51.951 s. Tony's third punch at 50.451 s.
+        for (source, target, amount, effect, school, expected) in [
+            (
+                1520,
+                8539,
+                f32::from_bits(0x42de_c5a2),
+                ImpactEffect::AlphaCoreStrike,
+                DamageSchool::Weapon,
+                [
+                    0, 0, 0x21, 0x5b, 0, 0, 5, 0xf0, 0xc2, 0xde, 0xc5, 0xa2, 0, 15, 0, 0, 0, 0, 0,
+                    0, 0, 0,
+                ],
+            ),
+            (
+                1520,
+                8539,
+                24.4,
+                ImpactEffect::AlphaCoreBlast,
+                DamageSchool::Crystal,
+                [
+                    0, 0, 0x21, 0x5b, 0, 0, 5, 0xf0, 0xc1, 0xc3, 0x33, 0x33, 0, 3, 1, 0, 0, 0, 0,
+                    0, 0, 0,
+                ],
+            ),
+            (
+                1520,
+                8508,
+                12.2,
+                ImpactEffect::AlphaCoreSplash,
+                DamageSchool::Crystal,
+                [
+                    0, 0, 0x21, 0x3c, 0, 0, 5, 0xf0, 0xc1, 0x43, 0x33, 0x33, 0, 74, 1, 0, 0, 0, 0,
+                    0, 0, 0,
+                ],
+            ),
+            (
+                1517,
+                9203,
+                50.65,
+                ImpactEffect::TonyFinalPunch,
+                DamageSchool::Weapon,
+                [
+                    0, 0, 0x23, 0xf3, 0, 0, 5, 0xed, 0xc2, 0x4a, 0x99, 0x9a, 0, 15, 0, 0, 0, 0, 0,
+                    0, 0, 0,
+                ],
+            ),
+        ] {
+            assert_eq!(
+                &impact(source, target, amount, effect, school)[..],
+                &expected
+            );
+        }
         // Solo c65272bb, 83.248 s and 48.629 s, including trailing padding.
         assert_eq!(
             &impact(

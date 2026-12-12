@@ -184,6 +184,10 @@ pub enum ImpactEffect {
     BaronMortar,
     InaraDanceOfLeaves,
     StormguardHit,
+    AlphaCoreStrike,
+    AlphaCoreBlast,
+    AlphaCoreSplash,
+    TonyFinalPunch,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Stats {

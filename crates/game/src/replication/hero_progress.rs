@@ -180,6 +180,22 @@ pub(crate) fn append(
     previously_declared: impl Fn(u32) -> bool,
 ) -> bool {
     match *event {
+        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::AlphaCoreRecovery {
+            source,
+            seconds,
+        }) => {
+            if previously_declared(source) {
+                out.push(
+                    halcyon_protocol::ModifyCooldownBody::from_mode(
+                        u32::from(wire_id(source)),
+                        crate::abilities::cooldowns::SHARED_ATTACK_KEY,
+                        seconds,
+                        halcyon_protocol::CooldownMode::Set,
+                    )
+                    .encode_padded(),
+                );
+            }
+        }
         Event::HeroAbility(halcyon_sim::HeroAbilityEvent::AlphaCoreChargeReduction {
             source,
             seconds,
@@ -494,6 +510,28 @@ mod tests {
             assert_eq!(message.opcode, opcode);
             assert_eq!(message.body, body);
         }
+    }
+
+    #[test]
+    fn rise_alpha_recovery_sets_the_shared_timer_on_the_declared_caster() {
+        let mut world = World::new(3, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let mut out = Vec::new();
+        let event = Event::HeroAbility(halcyon_sim::HeroAbilityEvent::AlphaCoreRecovery {
+            source: 21,
+            seconds: 0.35,
+        });
+        assert!(append(&world, &mut out, &event, |_| false));
+        assert!(out.is_empty());
+        assert!(append(&world, &mut out, &event, |actor| actor == 21));
+        assert_eq!(out.len(), 1);
+        assert!(out[0].is(halcyon_protocol::Opcode::ModifyCooldown));
+        assert_eq!(
+            &out[0].body[..],
+            &[
+                0, 0, 5, 0xf0, 0xd6, 0x0c, 0x58, 0x0b, 0x3e, 0xb3, 0x33, 0x33, 1, 0
+            ]
+        );
     }
 
     #[test]

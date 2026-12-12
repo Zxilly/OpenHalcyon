@@ -99,6 +99,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         // The source of the killing blow is not the owner of the reboot.
         RebootStarted { actor, .. } | RebootRecovered { actor, .. } => actor,
         AlphaCoreChargeStarted { source, .. }
+        | AlphaCoreRecovery { source, .. }
         | AlphaCoreChargeReduction { source, .. }
         | AlphaDash { source, .. }
         | AlphaSelfDestruct { source } => source,

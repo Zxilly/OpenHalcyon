@@ -111,6 +111,7 @@ const FLASK_KEY: u32 = fnv1a_32("Ability__Item__HealingFlask");
 const TOTEM_KEY: u32 = fnv1a_32("Ability__Item__VisionTotem");
 const SPRINT_KEY: u32 = fnv1a_32("Ability__Item__SprintBoots");
 const ITEM_COOLDOWN_GROUP: u8 = 2;
+pub(crate) const SHARED_ATTACK_KEY: u32 = 0xd60c_580b;
 
 pub(crate) fn is_stormguard(template: u32) -> bool {
     use halcyon_sim::BasicItem;

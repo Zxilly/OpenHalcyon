@@ -9,7 +9,7 @@ use crate::Message;
 use halcyon_protocol::{BuffApplication, BuffDefinition as Def, BuffExtras, BuffPrefix};
 use halcyon_sim::{CombatEvent, Event, HeroAbilityEvent, SimBuffKind, TICK_HZ, World};
 
-const CHAIN_COOLDOWN_KEY: u32 = 0xd60c_580b;
+use crate::abilities::cooldowns::SHARED_ATTACK_KEY as CHAIN_COOLDOWN_KEY;
 
 #[derive(Clone, Copy, Debug)]
 enum Effect {

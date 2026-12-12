@@ -3855,6 +3855,75 @@ fn tony_mighty_brawler_grants_attack_speed_without_arming_jawbreaker() {
 }
 
 #[test]
+fn tony_rise_punches_are_single_weapon_hits_and_only_the_live_third_is_special() {
+    use crate::ImpactEffect::{Standard, TonyFinalPunch};
+    use crate::combat::{SpellEffect, persistent_spells::TimedSpell};
+
+    for (bonus, expire, passives) in [(0., false, false), (20., false, true), (0., true, true)] {
+        let (mut world, source, _, target) =
+            prepare_hero_matchup(kit_spec_by_hero_id("Tony").unwrap(), 397);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.tick = crate::SOVEREIGNS_5V5_PREP_TICKS + 1;
+        let victim = world.index(target).unwrap();
+        world.entities[victim].stats.armor = 100.;
+        world.entities[0].stats.weapon = 83. + bonus;
+        world.entities[0].item_stats.bonus_weapon = bonus;
+        world.entities.set_ability_ranks(0, [1, 0, 0]);
+        let mut events = vec![];
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut events)
+            .unwrap();
+        let start = world.tick;
+        let base = (83. + bonus) / 2.;
+        let boosted = base + (10. + 0.7 * bonus) / 2.;
+        for punch in 1..=4 {
+            let due = start
+                + if expire && punch >= 3 {
+                    4 * crate::TICK_HZ
+                } else {
+                    punch
+                };
+            let mut swing = SpellEffect::impact(
+                due,
+                source,
+                world.entities[0].team,
+                target,
+                base,
+                crate::DamageSchool::Weapon,
+            )
+            .with_kit_basic_hit()
+            .melee_swing(passives, 0.);
+            events.clear();
+            world.tick = due;
+            assert!(!swing.advance(&mut world, &mut events));
+            let hits: Vec<_> = events
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::Combat(CombatEvent::Damage {
+                        source: src,
+                        target: dst,
+                        amount,
+                        effect,
+                        ..
+                    }) if src == source && dst == target => Some((amount, effect)),
+                    _ => None,
+                })
+                .collect();
+            let expected = match punch {
+                1 | 2 => (boosted, Standard),
+                3 if !expire => (boosted, TonyFinalPunch),
+                _ => (base, Standard),
+            };
+            assert_eq!(
+                hits,
+                [expected],
+                "punch {punch}, bonus {bonus}, expire {expire}"
+            );
+        }
+    }
+}
+
+#[test]
 fn tony_jawbreaker_hits_share_a_deadline_and_consume_the_speed_boost() {
     use crate::SimBuffKind::{
         AttackSpeedBoost, MoveSpeedBoost, TonyAChargedAttack1, TonyAChargedAttack2,
@@ -4777,6 +4846,26 @@ mod directed_b_slots {
             world.entities[0].item_stats.armor_pierce,
         );
         let events = cast_b(&mut world, alpha, CastTarget::Entity(target));
+        let effects: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target: victim,
+                    effect,
+                    ..
+                }) if *source == alpha && [target, near, far].contains(victim) => Some(*effect),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            effects,
+            [
+                crate::ImpactEffect::AlphaCoreStrike,
+                crate::ImpactEffect::AlphaCoreBlast,
+                crate::ImpactEffect::AlphaCoreSplash,
+            ]
+        );
         let hits: Vec<_> = events
             .iter()
             .filter_map(|event| match event {

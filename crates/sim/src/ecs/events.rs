@@ -745,6 +745,10 @@ pub enum HeroAbilityEvent {
         source: u32,
         seconds: f32,
     },
+    AlphaCoreRecovery {
+        source: u32,
+        seconds: f32,
+    },
     AlphaDash {
         source: u32,
         target: u32,

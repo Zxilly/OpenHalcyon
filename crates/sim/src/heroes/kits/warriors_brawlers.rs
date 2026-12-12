@@ -456,11 +456,25 @@ fn alpha_b_cast(
         // The primary strike uses the weapon coefficient from the first native
         // damage block. The second block supplies the independent crystal term.
         let weapon = 1.1 * ctx.eval_inputs().wp * stack_mult;
-        ctx.deal_damage(j, weapon, DamageSchool::Weapon, 0.0, true);
+        ctx.deal_damage_with_effect(
+            j,
+            weapon,
+            DamageSchool::Weapon,
+            0.0,
+            true,
+            crate::ImpactEffect::AlphaCoreStrike,
+        );
         // On a repeat charge the primary strike heals and refreshes the
         // existing stacks before the crystal hit. It is not a default attack.
         alpha_refresh_overload(ctx, j, rank);
-        ctx.deal_damage(j, crystal, DamageSchool::Crystal, 0.0, false);
+        ctx.deal_damage_with_effect(
+            j,
+            crystal,
+            DamageSchool::Crystal,
+            0.0,
+            false,
+            crate::ImpactEffect::AlphaCoreBlast,
+        );
         let duration = ctx
             .vars("Ability__Alpha__B", rank)
             .var("Stacks Duration", [8.; 5]);
@@ -491,8 +505,38 @@ fn alpha_b_cast(
         }
         for nearby in ctx.enemies_in_radius(goal, WITNESSED_SPLASH_RADIUS, false) {
             if nearby != j {
-                ctx.deal_damage(nearby, crystal, DamageSchool::Crystal, 0.0, false);
+                // c65272bb 51.951 s: both adjacent lane units receive
+                // 12.2 while the primary lane unit takes the full 24.4.
+                let splash = if ctx.room.is_5v5_enabled()
+                    && ctx.room.entities[nearby].kind == crate::Kind::Minion
+                {
+                    crystal * 0.5
+                } else {
+                    crystal
+                };
+                ctx.deal_damage_with_effect(
+                    nearby,
+                    splash,
+                    DamageSchool::Crystal,
+                    0.0,
+                    false,
+                    crate::ImpactEffect::AlphaCoreSplash,
+                );
             }
+        }
+        // Every landed Core Charge in Solo c65272bb sets the shared
+        // attack timer to 0.35 s, even when no dash was needed.
+        if ctx.room.is_5v5_enabled() {
+            const RECOVERY_SECONDS: f32 = 0.35;
+            ctx.room.entities.combat_clock_mut(ctx.caster).next_attack =
+                ctx.tick + seconds_to_ticks(RECOVERY_SECONDS);
+            ctx.events.push(
+                crate::HeroAbilityEvent::AlphaCoreRecovery {
+                    source: ctx.caster_id(),
+                    seconds: RECOVERY_SECONDS,
+                }
+                .into(),
+            );
         }
     }
     Ok(true)
@@ -3252,6 +3296,58 @@ fn tony_perk_take_damage(
     1.0
 }
 
+fn tony_punch_bonus(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
+    let v = ctx.vars("Ability__Tony__A", rank);
+    let damage = [10., 20., 30., 40., 50.];
+    let bonus = if ctx.room.is_5v5_enabled() {
+        // The Rise tooltip specifies BWR. In c65272bb a rank-one
+        // punch with 83 weapon into 100 armor deals (83 + 10) / 2.
+        v.var_scaled("BONUS_WEAPON_DAMAGE", damage, 0., 0., 0.7, 0.)
+    } else {
+        v.var_wp("BONUS_WEAPON_DAMAGE", damage, 0.7)
+    };
+    bonus * ctx.talent_dmg_mult(AbilitySlot::A)
+}
+
+/// Resolve the bonus at contact. The boost can expire during the swing,
+/// and the post-hit perk advances the punch only after damage is dealt.
+pub(crate) fn tony_rise_punch(
+    ctx: &HeroKitContext<'_, '_>,
+    target_idx: usize,
+) -> Option<(f32, crate::ImpactEffect)> {
+    let active = |mark| ctx.mark_stacks(ctx.caster, mark) != 0;
+    if !active(marks::TONY_A_BOOST) {
+        return None;
+    }
+    let effect = if active(marks::TONY_A_FIRST) || active(marks::TONY_A_SECOND) {
+        crate::ImpactEffect::Standard
+    } else if active(marks::TONY_A_THIRD) {
+        crate::ImpactEffect::TonyFinalPunch
+    } else {
+        return None;
+    };
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
+    let target = &ctx.room.entities[target_idx];
+    let atk = ctx.room.kit_bonus_stats(ctx.caster);
+    let def = ctx.room.kit_bonus_stats(target_idx);
+    let armor = crate::items::actives::armor_with_shred(
+        target,
+        ctx.room.entities.item_runtime(target_idx),
+        ctx.tick,
+    );
+    let raw = tony_punch_bonus(ctx, rank)
+        * (1. + atk.damage_amp)
+        * ctx
+            .room
+            .hero_5v5_weapon_multiplier(ctx.caster_id(), target.kind);
+    let damage = crate::items::shop::mitigated(
+        raw,
+        (armor + def.armor_flat) * (1. + def.armor_pct),
+        ctx.room.entities[ctx.caster].item_stats.armor_pierce + atk.armor_pierce,
+    );
+    Some((damage, effect))
+}
+
 fn tony_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
@@ -3281,11 +3377,9 @@ fn tony_perk_attack(
         return (0.0, DamageSchool::Weapon);
     };
     let a_rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
-    let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
-    let (bonus, stun, dash_distance, dash_speed) = {
+    let (stun, dash_distance, dash_speed) = {
         let v = ctx.vars("Ability__Tony__A", a_rank);
         (
-            v.var_wp("BONUS_WEAPON_DAMAGE", [10.0, 20.0, 30.0, 40.0, 50.0], 0.7) * d_mult,
             v.var("STUN_DURATION", [0.8, 0.8, 0.8, 0.8, 1.2]),
             v.var("DASH_DISTANCE", [3.5; 5]),
             v.var("DASH_SPEED", [20.; 5]),
@@ -3309,6 +3403,7 @@ fn tony_perk_attack(
     if final_hit {
         ctx.apply_stun(target_idx, stun);
         if ctx.talent_special() == TalentSpecial::TonyJawbreakerAoE {
+            let bonus = tony_punch_bonus(ctx, a_rank);
             let center = ctx.room.entities.position(target_idx);
             for j in ctx.enemies_in_radius(center, 3.0, false) {
                 if j != target_idx {
@@ -3318,7 +3413,13 @@ fn tony_perk_attack(
             }
         }
     }
-    (bonus, DamageSchool::Weapon)
+    // Rise already included this bonus in the single weapon impact.
+    let extra = if ctx.room.is_5v5_enabled() {
+        0.
+    } else {
+        tony_punch_bonus(ctx, a_rank)
+    };
+    (extra, DamageSchool::Weapon)
 }
 
 fn tony_a_cast(

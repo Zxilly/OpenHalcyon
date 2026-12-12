@@ -2249,6 +2249,7 @@ impl SpellEffect {
     fn attack_damage(self, school: DamageSchool) -> crate::ecs::progression::AttackDamage {
         crate::ecs::progression::AttackDamage {
             school,
+            effect: crate::ImpactEffect::Standard,
             critical: self.critical,
             basic_projectile_release_tick: self.basic_projectile_release_tick,
         }
@@ -2804,7 +2805,20 @@ impl SpellEffect {
             };
             let live_on_arrival = world.entities.hp(victim) > 0.0;
             let victim_kind = world.entities[victim].kind;
-            let timing = self.attack_damage(school);
+            let mut timing = self.attack_damage(school);
+            if self.trigger_kit_basic_hit
+                && live_on_arrival
+                && school == DamageSchool::Weapon
+                && world.entities[source].type_id == EntityTemplate::Tony.as_raw()
+                && world.is_5v5_enabled()
+                && let Some((bonus, effect)) = crate::heroes::kits::tony_rise_punch(
+                    &crate::heroes::engine::HeroKitContext::new(world, events, source),
+                    victim,
+                )
+            {
+                self.damage += bonus;
+                timing.effect = effect;
+            }
             if attack_passives {
                 world.basic_hit_with_critical(
                     self.src,

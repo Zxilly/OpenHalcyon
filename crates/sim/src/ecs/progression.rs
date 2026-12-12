@@ -13,6 +13,7 @@ use halcyon_data::EntityTemplate;
 #[derive(Clone, Copy)]
 pub(crate) struct AttackDamage {
     pub school: DamageSchool,
+    pub effect: ImpactEffect,
     pub critical: bool,
     pub basic_projectile_release_tick: Option<u64>,
 }
@@ -21,6 +22,7 @@ impl From<(DamageSchool, bool)> for AttackDamage {
     fn from((school, critical): (DamageSchool, bool)) -> Self {
         Self {
             school,
+            effect: ImpactEffect::Standard,
             critical,
             basic_projectile_release_tick: None,
         }
@@ -224,6 +226,7 @@ impl Room<'_> {
     ) {
         let AttackDamage {
             school,
+            effect,
             critical,
             basic_projectile_release_tick,
         } = attack.into();
@@ -234,7 +237,7 @@ impl Room<'_> {
                 target_idx: i,
                 amount: n,
                 school,
-                effect: ImpactEffect::Standard,
+                effect,
                 critical,
                 basic_projectile_release_tick,
                 tether_share: false,
@@ -267,6 +270,7 @@ impl Room<'_> {
     ) {
         let AttackDamage {
             school,
+            effect,
             critical,
             basic_projectile_release_tick,
         } = attack.into();
@@ -277,7 +281,7 @@ impl Room<'_> {
                 target_idx: i,
                 amount: n,
                 school,
-                effect: ImpactEffect::Standard,
+                effect,
                 critical,
                 basic_projectile_release_tick,
                 tether_share: false,

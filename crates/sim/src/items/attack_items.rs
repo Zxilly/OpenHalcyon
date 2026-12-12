@@ -179,6 +179,7 @@ impl Room<'_> {
         );
     }
 
+    #[cfg(test)]
     pub(crate) fn basic_hit(
         &mut self,
         source: u32,

@@ -393,7 +393,10 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 self.caster,
                 target_idx,
                 mitigated,
-                school,
+                crate::ecs::progression::AttackDamage {
+                    effect,
+                    ..(school, false).into()
+                },
                 self.events,
             );
         } else {
@@ -3833,7 +3836,7 @@ impl Room<'_> {
         caster: usize,
         target: usize,
         damage: f32,
-        school: DamageSchool,
+        attack: crate::ecs::progression::AttackDamage,
         events: &mut Vec<Event>,
     ) -> bool {
         if caster >= self.entities.len()
@@ -3848,7 +3851,7 @@ impl Room<'_> {
             self.entities[target].kind,
             Kind::Hero | Kind::Neutral | Kind::Minion
         );
-        self.basic_hit(src_id, team, target, damage, school, events);
+        self.basic_hit_with_critical(src_id, team, target, damage, attack, events);
         if living_target {
             self.on_5v5_basic_hit(src_id, target);
         }
