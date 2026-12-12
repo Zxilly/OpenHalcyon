@@ -72,6 +72,7 @@ Start with `summary.md` and use the following reports together.
 | `new.tsv`, `not-seen.tsv` | Added and disappeared difference keys against the supplied baseline. Inspect the trigger before treating a disappeared observation as a fix. |
 | `evidence-changes.tsv` | Changes in shared widths, field values and hero actions for the same reference context. `disjoint` means both sides triggered without a common form. `not observed` means the local trigger is absent. `gained` and `lost` track individual reference forms even when others still match. A changed reference calls for rescanning the old suite with the same decoder. |
 | `codecs.tsv` | Per-stream opcode and width counts for typed rebuilds, decode-only, opaque, failed and short messages. Width includes the opcode. Rebuilt bytes exclude the opcode and suffixes retained outside the typed prefix. A field may itself contain opaque bytes. The first failing record is indexed before prelude and short-record filtering. |
+| `selectors.tsv` | Each playable non-auxiliary selector with its trigger condition. Point and target casts stay separate. `paired` and `unseen_in_pair` refer only to comparisons with that original roster. `other_local` and `blitz` can identify an existing implementation to inspect without implying it works in that pair. |
 
 Exit status 1 indicates an incomplete or failing validation. Status 2
 indicates a successful run with new difference keys against the baseline.

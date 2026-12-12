@@ -16,6 +16,7 @@ from run_protocol_parity import (
     evidence_changes,
     review,
     rooms,
+    selector_coverage,
     table,
 )
 
@@ -52,6 +53,44 @@ def profile(ops=(), *, preview=False, short=False, team=1, **options):
 
 
 class Parity(unittest.TestCase):
+    def test_selector_coverage_keeps_queues_and_cast_forms_separate(self):
+        entries = [
+            dict(
+                profile=dict(hero_id="Idris", template=273, is_playable=True),
+                actions=[],
+                selectors=[
+                    dict(
+                        index=0, ability_id="Ability__Idris__A", kind=dict(Primary="A")
+                    ),
+                    dict(
+                        index=1,
+                        ability_id="Ability__Idris__A_Dash",
+                        kind=dict(SubAbility="A"),
+                    ),
+                ],
+            )
+        ]
+        cast = ("273", "play", "point", "selector=0")
+        target = ("273", "play", "target", "selector=0", "target=enemy")
+        profiles = {
+            "ff8a37e1": Profile(heroes={cast: 9}),
+            "aral-ff8a37e1": Profile(heroes={target: 3}),
+            "medium": Profile(heroes={cast: 7}),
+        }
+        hero = dict(
+            template=273, special=dict(replay=[dict(event=dict(Point=0), count=4)])
+        )
+        campaign = dict(matches=[dict(outcome=dict(heroes=[hero]))])
+        point, other, unplayed = list(selector_coverage(entries, campaign, profiles))
+        self.assertEqual(point[8:], ("ff8a37e1=9", "", "aral-ff8a37e1", "medium=7", 4))
+        self.assertEqual(other[8:], ("", "", "", "aral-ff8a37e1=3", 0))
+        self.assertEqual(unplayed[3:5], (1, ""))
+        profiles["aral-ff8a37e1"].heroes[cast] = 1
+        self.assertEqual(
+            next(selector_coverage(entries, campaign, profiles))[9:11],
+            ("aral-ff8a37e1=1", ""),
+        )
+
     def test_evidence_changes_distinguish_overlap_from_a_missing_trigger(self):
         def sample(label, local):
             for form in sorted({"a", "b"} | set(local)):

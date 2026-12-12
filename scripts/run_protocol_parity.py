@@ -1,7 +1,7 @@
 """One complete, non-fail-fast comparison of the four reference recordings."""
 
 import argparse
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
 import json
 import re
@@ -183,6 +183,78 @@ def evidence_changes(previous, current):
         start, end = state(ref, before), state(ref, after)
         if start != end or gained or lost:
             yield *key, start, end, " | ".join(sorted(gained)), " | ".join(sorted(lost))
+
+
+def selector_coverage(inventory, campaign, profiles):
+    """Keep every play tied to its template, selector, target type and receiving stream."""
+    support = defaultdict(Counter)
+    for label, profile in profiles.items():
+        for key, count in profile.heroes.items():
+            if len(key) < 4 or key[1] != "play" or key[2] not in ("point", "target"):
+                continue
+            index = int(key[3].removeprefix("selector="))
+            support[int(key[0]), index][label, key[2].title()] += count
+    for match in campaign["matches"]:
+        for hero in match["outcome"]["heroes"]:
+            for row in hero["special"]["replay"]:
+                event = row["event"]
+                if isinstance(event, dict):
+                    for kind, index in event.items():
+                        if kind in ("Target", "Point"):
+                            support[hero["template"], index]["blitz", kind] += row[
+                                "count"
+                            ]
+    for item in inventory:
+        profile = item["profile"]
+        if not profile["is_playable"]:
+            continue
+        template = profile["template"]
+        actions = {a["ability_id"]: a["slot"] for a in item["actions"]}
+        for entry in item["selectors"]:
+            if entry["kind"] == "Auxiliary":
+                continue
+            ((category, slot),) = entry["kind"].items()
+            trigger, condition = hero_event_report.selector_trigger(
+                entry["ability_id"], category, actions
+            )
+            index = entry["index"]
+            counts = support[template, index]
+            for kind in sorted({kind for _, kind in counts} or {""}):
+                original = sorted(k for k in REFERENCES if counts[k, kind])
+                paired = {
+                    local
+                    for name in original
+                    for local in (
+                        DIFFICULTIES if name == "c65272bb" else (f"aral-{name}",)
+                    )
+                }
+
+                def samples(labels):
+                    return ", ".join(
+                        f"{k}={counts[k, kind]}"
+                        for k in sorted(labels)
+                        if counts[k, kind]
+                    )
+
+                yield (
+                    profile["hero_id"],
+                    template,
+                    slot,
+                    index,
+                    kind,
+                    entry["ability_id"],
+                    trigger.value,
+                    condition,
+                    samples(original),
+                    samples(paired),
+                    ", ".join(
+                        k
+                        for k in sorted(paired)
+                        if k in profiles and not counts[k, kind]
+                    ),
+                    samples(profiles.keys() - REFERENCES.keys() - paired),
+                    counts["blitz", kind],
+                )
 
 
 def catalog(output, coverage):
@@ -428,10 +500,30 @@ class Scan:
             json.dumps(stats, indent=2), encoding="utf-8"
         )
         ref = hero_event_report.reference_observations(solo, previews)
-        text = hero_event_report.report(
-            campaign, verify_hero_campaign.load(inventory), ref
-        )
+        entries = verify_hero_campaign.load(inventory)
+        text = hero_event_report.report(campaign, entries, ref)
         (self.output / "heroes.md").write_text(text, encoding="utf-8")
+        self.check(
+            "selectors/coverage",
+            table,
+            self.output / "selectors.tsv",
+            (
+                "hero",
+                "template",
+                "slot",
+                "selector",
+                "play",
+                "ability",
+                "trigger",
+                "condition",
+                "reference",
+                "paired",
+                "unseen_in_pair",
+                "other_local",
+                "blitz",
+            ),
+            sorted(selector_coverage(entries, campaign, self.profiles)),
+        )
 
         def shots():
             launches = Counter()
@@ -708,6 +800,8 @@ class Scan:
             "",
             "[Hero inventory](heroes.md) and [AI execution](ai.json) describe separate local Blitz coverage. "
             "No matching original Blitz game was supplied.",
+            "[Selector coverage](selectors.tsv) keeps matching casts, missing triggers and observations "
+            "from other queues separate for each hero, slot and target type.",
             "",
             "[ARAL cast energy](cast-energy.tsv) distinguishes observed charges from unplayed casts and unverified variants. "
             "[Item cancellations](stun-items.tsv) lists local templates without an observed original activation and held cancellation.",
