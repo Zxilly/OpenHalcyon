@@ -167,6 +167,48 @@ pub const CELESTE_QUEEN_T3_PROJECTILE: BasicProjectileProfile = BasicProjectileP
     operand: 16,
 };
 
+/// ARAL b98d3255, actor 1505. Double Down uses the critical muzzle even
+/// when its target is a structure. Twirling Silver switches both profiles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum RingoAttack {
+    DoubleDown = 3,
+    Default = 8,
+    Alternate = 9,
+    Critical = 10,
+}
+
+impl RingoAttack {
+    #[must_use]
+    pub const fn projectile(self, twirling: bool) -> BasicProjectileProfile {
+        let (muzzle, operand) = match (self, twirling) {
+            (Self::Default | Self::Alternate, false) => return Self::ORDINARY,
+            (Self::Critical | Self::DoubleDown, false) => {
+                (fnv1a_32_const("GunMuzzleTip_CritAttack"), 90)
+            }
+            (Self::Default | Self::Alternate, true) => return Self::TWIRLING,
+            (Self::Critical | Self::DoubleDown, true) => (0x4f80_3393, 92),
+        };
+        BasicProjectileProfile {
+            muzzle_primary: muzzle,
+            muzzle_alt: muzzle,
+            operand,
+        }
+    }
+
+    const ORDINARY: BasicProjectileProfile = BasicProjectileProfile {
+        muzzle_primary: fnv1a_32_const("GunMuzzleTip_Attack"),
+        muzzle_alt: fnv1a_32_const("GunMuzzleTip_AltAttack"),
+        operand: 89,
+    };
+
+    const TWIRLING: BasicProjectileProfile = BasicProjectileProfile {
+        muzzle_primary: 0x0ba9_5d6b,
+        muzzle_alt: 0xe5b8_daaa,
+        operand: 91,
+    };
+}
+
 /// ARAL 8033dd36, actor 1503. All 41 tracked shots pair one target play
 /// with a distinct muzzle and operand, including the alternating basic.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -329,15 +371,13 @@ pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
     melee(EntityTemplate::Phinn, 7, 8, 9),
     melee(EntityTemplate::Reim, 7, 8, 9),
     melee(EntityTemplate::Reza, 8, 9, 10),
-    ranged(
-        EntityTemplate::Ringo,
-        8,
-        9,
-        10,
-        "GunMuzzleTip_Attack",
-        "GunMuzzleTip_AltAttack",
-        89,
-    ),
+    HeroBasicAttackProfile {
+        template: EntityTemplate::Ringo,
+        default_selector: RingoAttack::Default as u8,
+        alt_selector: RingoAttack::Alternate as u8,
+        crit_selector: RingoAttack::Critical as u8,
+        projectile: Some(RingoAttack::ORDINARY),
+    },
     melee(EntityTemplate::Sanfeng, 8, 9, 10),
     melee(EntityTemplate::Sayoc, 11, 12, 13),
     melee(EntityTemplate::Shin, 11, 12, 13),
@@ -473,6 +513,9 @@ pub fn is_valid_hero_basic_projectile(profile_word: u32, operand: u16) -> bool {
         || matches_proj(IDRIS_EMPOWERED_PROJECTILE)
         || matches_proj(GWEN_BOOMSTICK_PROJECTILE)
         || matches_proj(CELESTE_QUEEN_T3_PROJECTILE)
+        || matches_proj(RingoAttack::Critical.projectile(false))
+        || matches_proj(RingoAttack::TWIRLING)
+        || matches_proj(RingoAttack::Critical.projectile(true))
         || matches_proj(YlvaAttack::Alternate.projectile())
         || matches_proj(YlvaAttack::Charging.projectile())
         || matches_proj(YlvaAttack::Charged.projectile())

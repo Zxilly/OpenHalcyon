@@ -22,7 +22,7 @@ mod basic_attacks;
 pub use basic_attacks::{
     BasicProjectileProfile, CELESTE_QUEEN_T3_PROJECTILE, GWEN_BOOMSTICK_PROJECTILE,
     HERO_BASIC_ATTACKS, HeroBasicAttackProfile, IDRIS_EMPOWERED_PROJECTILE,
-    IDRIS_RANGED_PROJECTILE, IdrisBasicAttack, YlvaAttack, fnv1a_32_const,
+    IDRIS_RANGED_PROJECTILE, IdrisBasicAttack, RingoAttack, YlvaAttack, fnv1a_32_const,
     hero_basic_attack_profile, hero_basic_attack_profile_by_raw, is_valid_hero_basic_projectile,
     is_valid_hero_basic_selector,
 };

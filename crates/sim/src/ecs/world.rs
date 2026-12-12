@@ -4559,6 +4559,19 @@ impl Room<'_> {
                         .ringo_b
                         .as_ref()
                         .zip(e_status.twirl_rank.filter(|_| haste));
+                    let ringo_shot = (matches!(self.layout, Layout::Aral { .. })
+                        && e.type_id == EntityTemplate::Ringo.as_raw())
+                    .then(|| {
+                        // The native cast stores its rank in Status. The kit
+                        // path grants its own timed attack speed buff.
+                        twirl.is_some()
+                            || self.entities.hero_kit(i).is_some_and(|kit| {
+                                kit.buffs.iter().any(|b| {
+                                    b.stat == crate::heroes::engine::BuffStatKind::AttackSpeed
+                                        && b.until > self.tick
+                                })
+                            })
+                    });
                     let crystal = e.kind == Kind::Crystal;
                     let bonus_crystal = if let Some((b, r)) = twirl {
                         crate::items::shop::mitigated(
@@ -4837,6 +4850,17 @@ impl Room<'_> {
                     }
                     if boomstick {
                         events.push(HeroAbilityEvent::GwenBoomstick { source, target: id }.into());
+                    }
+                    if let (Some(twirling), Some(projectile)) = (ringo_shot, projectile) {
+                        events.push(
+                            HeroAbilityEvent::RingoBasicShot {
+                                source,
+                                projectile,
+                                critical: was_crit,
+                                twirling,
+                            }
+                            .into(),
+                        );
                     }
                     let ylva_charge = if self.entities[i].type_id == EntityTemplate::Ylva.as_raw()
                         && let Some(shot) = projectile

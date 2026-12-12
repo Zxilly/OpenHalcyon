@@ -11,6 +11,39 @@ use halcyon_sim::{Event, Kind, World};
 const GWEN_BOOMSTICK_SELECTOR: u8 = 0;
 const BARON_QUICK_ATTACK_SELECTOR: u8 = 0;
 
+pub(super) fn ringo_attack(
+    source: u32,
+    target: u32,
+    projectile: Option<halcyon_sim::ProjectileId>,
+    alternate: bool,
+    events: &[Event],
+) -> Option<(halcyon_data::RingoAttack, bool)> {
+    use halcyon_data::RingoAttack;
+    let projectile = projectile?;
+    let (critical, twirling) = events.iter().find_map(|event| match *event {
+        Event::HeroAbility(HeroAbilityEvent::RingoBasicShot {
+            source: shooter,
+            projectile: shot,
+            critical,
+            twirling,
+        }) if (shooter, shot) == (source, projectile) => Some((critical, twirling)),
+        _ => None,
+    })?;
+    let attack = if events.iter().any(|event| matches!(*event,
+        Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: shooter, attack_target: Some(victim), .. })
+        if (shooter, victim) == (source, target)
+    )) {
+        RingoAttack::DoubleDown
+    } else if critical {
+        RingoAttack::Critical
+    } else if alternate {
+        RingoAttack::Alternate
+    } else {
+        RingoAttack::Default
+    };
+    Some((attack, twirling))
+}
+
 pub(crate) fn ylva_attack(
     projectile: Option<halcyon_sim::ProjectileId>,
     alternate: bool,
@@ -130,6 +163,11 @@ pub(crate) fn release_with_override(
                     && gwen_boomstick(source, target, frame_events)
                 {
                     GWEN_BOOMSTICK_SELECTOR
+                } else if template == EntityTemplate::Ringo
+                    && let Some((attack, _)) =
+                        ringo_attack(source, target, projectile, alt_swing, frame_events)
+                {
+                    attack as u8
                 } else if template == EntityTemplate::Ylva {
                     ylva_attack(projectile, alt_swing, frame_events) as u8
                 } else {

@@ -834,6 +834,13 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
     },
+    /// ARAL Ringo's main shot, sampled at release before buffs can expire.
+    RingoBasicShot {
+        source: u32,
+        projectile: ProjectileId,
+        critical: bool,
+        twirling: bool,
+    },
     /// Charge Shot modifies the already committed basic projectile.
     YlvaChargeShot {
         source: u32,

@@ -268,6 +268,11 @@ impl Shot {
                 .unwrap_or_else(|| super::npc_attack::gwen_boomstick(source, target, frame_events))
         {
             GWEN_BOOMSTICK_PROJECTILE
+        } else if template == EntityTemplate::Ringo
+            && let Some((attack, twirling)) =
+                super::npc_attack::ringo_attack(source, target, projectile, alt_swing, frame_events)
+        {
+            attack.projectile(twirling)
         } else if template == EntityTemplate::Ylva {
             super::npc_attack::ylva_attack(projectile, alt_swing, frame_events).projectile()
         } else {
@@ -525,6 +530,8 @@ pub(crate) fn recordable(m: &Message) -> bool {
 #[cfg(test)]
 mod tests {
     use halcyon_sim::CombatEvent;
+
+    mod ringo_shots;
 
     use super::*;
     fn register(view: &mut View, id: u32, slot: u8) {
