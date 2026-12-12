@@ -342,6 +342,7 @@ impl Pick {
         let label = match self.name.as_str() {
             "Hero009" => "Krul",
             "Hero010" => "Skaarf",
+            "Hero016" => "Rona",
             "Sayoc" => "Taka",
             "Sanfeng" => "San Feng",
             key => key,

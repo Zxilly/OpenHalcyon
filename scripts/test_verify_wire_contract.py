@@ -56,6 +56,7 @@ class RangedBonusTests(unittest.TestCase):
             (255, "Skaarf"),
             (258, "Vox"),
             (259, "Fortress"),
+            (260, "Rona"),
             (265, "Skye"),
             (276, "Samuel"),
             (285, "Celeste"),
