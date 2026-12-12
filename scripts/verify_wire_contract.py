@@ -94,7 +94,6 @@ import json
 import math
 from pathlib import Path
 import struct
-import sys
 from typing import Dict, List, Optional, Sequence, Tuple
 
 
@@ -141,6 +140,8 @@ HEAL_PFX_HASH = 0x4FD88F29
 PLACEHOLDER_PROJ_OPD = 14
 BASIC_ATTACK_IMPACT_WORD = 0x0005
 CRYSTAL_IMPACT_WORD = 0x000A
+REPLAY_TICK_HZ = 20
+PRIOR_PROJECTILE_MIN_TICKS = 3  # 150 ms
 VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
 TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
 MINION_TEMPLATES = {286, 287, 288, 289, 290, 318, 335, 336, 337, 338, 364, 365, 366, 367, 368}
@@ -309,6 +310,21 @@ def read_all_records(files: Sequence[Path]) -> List[Tuple[int, float, int, bytes
             pos += length
             records.append((ci, t_sec, opcode, body))
     return records
+
+
+def is_prior_projectile(fired: float, detonated: float) -> bool:
+    """Check the 150 ms flight minimum without rounding arbitrary VGR times to ticks."""
+    elapsed = detonated - fired
+    if elapsed >= PRIOR_PROJECTILE_MIN_TICKS / REPLAY_TICK_HZ:
+        return True
+    if not math.isfinite(elapsed) or elapsed <= 0:
+        return False
+    # recording.rs writes tick / 20 as f32. A three-tick flight can decode
+    # as 149.994 ms. Only recover it if both timestamps match the wire bytes.
+    tick = round(fired * REPLAY_TICK_HZ)
+    return struct.pack(">ff", fired, detonated) == struct.pack(
+        ">ff", tick / REPLAY_TICK_HZ, (tick + PRIOR_PROJECTILE_MIN_TICKS) / REPLAY_TICK_HZ
+    )
 
 
 def verify_replay(target: Path, include_partial: bool = False) -> dict:
@@ -1290,7 +1306,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 det_same_tick_0ms += 1
             if pid in proj_owner_fire_t:
                 sh_det, ft_det = proj_owner_fire_t[pid]
-                if t - ft_det >= 0.15:
+                if is_prior_projectile(ft_det, t):
                     det_prior_proj_ticks.add((ci, round(t, 4), sh_det))
         elif op == OP_HEALTH_IMPACT and len(body) >= 16:
             tgt, src, val = struct.unpack_from(">IIf", body, 0)
@@ -1637,7 +1653,6 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_0401_per_min = hero_0401_total / duration_min
     jungle_0478_per_min = jungle_0478_total / duration_min
     jungle_0478_dup_per_min = jungle_0478_dup_total / duration_min
-    jungle_0478_static_dup_per_min = jungle_0478_static_dup_total / duration_min
 
     hero_rev_180_max_actor: Optional[int] = None
     hero_rev_180_max_pm = 0.0
