@@ -27,6 +27,40 @@ def barrier(actor):
 
 
 class SoloComparison(unittest.TestCase):
+    def test_hits_and_timers_distinguish_missing_components_and_modes(self):
+        # c65272bb: Baron 83.248 s, Inara 35.020 s, Stormguard 48.629 s.
+        stream = Stream()
+        stream.chunk(opening(1500), True)
+        for raw in [
+            "000005ee000005f3c20e000000050000000000000000",
+            "000025eb000005f3c1ff999900410000000000000000",
+            "00002592000005f3c1ff999900410000000000000000",
+        ]:
+            stream.event(0x41E, bytes.fromhex(raw))
+        self.assertEqual(
+            stream.events[23], {"041E/-/0005/0/0": 1, "041E/-/0041/0/0": 2}
+        )
+        for value, word, school in [(-7.2, 74, 0), (-100, 66, 1), (100, 66, 1)]:
+            stream.event(
+                0x41E, struct.pack(">IIfHBB6x", 1522, 1515, value, word, school, 0)
+            )
+        self.assertEqual(
+            set(stream.events[15]),
+            {"041E/-/004A/0/0", "041E/-/0042/1/0", "041E/+/0042/1/0"},
+        )
+        for op, mode in [(0x428, 1), (0x428, 0), (0x429, 1)]:
+            stream.event(
+                op, bytes.fromhex("000005eddb16194940c00000") + bytes([mode, 0])
+            )
+        self.assertEqual(
+            set(stream.events[17]),
+            {"0428/DB161949/1", "0428/DB161949/0", "0429/DB161949/1"},
+        )
+        with self.assertRaisesRegex(ValueError, "non-finite"):
+            stream.event(
+                0x41E, struct.pack(">IIfHBB6x", 1522, 1515, float("nan"), 66, 1, 0)
+            )
+
     def test_opposing_tonys_and_local_ids(self):
         a, b = Stream(), Stream()
         a.chunk(opening(1500) + [barrier(1517)], True)

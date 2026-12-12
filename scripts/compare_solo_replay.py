@@ -12,8 +12,10 @@ from verify_wire_contract import (
     OP_APPLY_BUFF_COMPACT,
     OP_APPLY_BUFF_EXTENDED,
     OP_FIRE_PROJ,
+    OP_HEALTH_IMPACT,
     OP_HERO_SPAWN,
     OP_INIT_COOLDOWN,
+    OP_MOD_CHARGES,
     OP_PLAY_PT_ABILITY,
     OP_PLAY_TGT_ABILITY,
     read_all_records,
@@ -24,6 +26,7 @@ PLAYER_INFO = 0x03EE
 MATCH_SETTINGS = 0x03E9
 SCENE_SETTINGS = 0x046F
 DISMISS = 0x0470
+MOD_COOLDOWN = 0x0428
 SCENE_SLOT_OFFSET = 745
 SHOOTER_OFFSET = 14
 SLOTS = range(14, 24)
@@ -71,6 +74,17 @@ class Stream:
             actor, preset = struct.unpack_from(">II", body)
             slot = self.actors.get(actor)
             key = f"{op:04X}/{preset:08X}"
+        elif op in (MOD_COOLDOWN, OP_MOD_CHARGES):
+            actor, preset, mode = struct.unpack_from(">II4xB", body)
+            slot = self.actors.get(actor)
+            key = f"{op:04X}/{preset:08X}/{mode}"
+        elif op == OP_HEALTH_IMPACT:
+            _, source, value, word, school, flags = struct.unpack_from(">IIfHBB", body)
+            if not math.isfinite(value):
+                raise ValueError("non-finite health impact")
+            slot = self.actors.get(source)
+            sign = "-" if value < 0 else "+" if value > 0 else "0"
+            key = f"{op:04X}/{sign}/{word:04X}/{school}/{flags}"
         else:
             return
         if slot in self.roster:
@@ -161,7 +175,8 @@ def report(reference, candidate):
             "",
             "## Live hero events",
             "",
-            "Keys use opcode plus cast selector, projectile type, cooldown key or buff definition and target role.",
+            "Keys include cast selectors, projectile types, cooldown keys, update modes, buff definitions and target roles.",
+            "041E distinguishes operand sign, presentation word (hex), damage class and flags. Amounts and counts depend on gameplay.",
             "Actor IDs are local to a recording. The same hero on opposing teams has separate rows.",
             "",
             "| Slot | Hero | Shared / reference | Reference only | Candidate only |",
