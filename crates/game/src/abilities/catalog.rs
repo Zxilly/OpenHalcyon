@@ -29,6 +29,7 @@ impl CatalogInputKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CatalogSlotRole {
     Primary(AbilitySlot),
+    Variant(AbilitySlot),
     Recast(AbilitySlot),
     Cancel(AbilitySlot),
 }
@@ -36,7 +37,9 @@ pub(super) enum CatalogSlotRole {
 impl CatalogSlotRole {
     pub(super) const fn slot(self) -> AbilitySlot {
         match self {
-            Self::Primary(slot) | Self::Recast(slot) | Self::Cancel(slot) => slot,
+            Self::Primary(slot) | Self::Variant(slot) | Self::Recast(slot) | Self::Cancel(slot) => {
+                slot
+            }
         }
     }
 }
@@ -283,6 +286,14 @@ const fn r(selector: u8, slot: AbilitySlot, input: CatalogInputKind) -> Selector
         selector,
         role: CatalogSlotRole::Recast(slot),
         input,
+    }
+}
+
+const fn viola_song(selector: u8) -> SelectorSpec {
+    SelectorSpec {
+        selector,
+        role: CatalogSlotRole::Variant(AbilitySlot::C),
+        input: CatalogInputKind::SelfOnly,
     }
 }
 
@@ -676,7 +687,6 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
             r(6, AbilitySlot::B, CatalogInputKind::PointOrTarget),
             r(7, AbilitySlot::B, CatalogInputKind::SelfOnly),
             p(8, AbilitySlot::C, CatalogInputKind::TargetActor),
-            r(9, AbilitySlot::C, CatalogInputKind::SelfOnly),
         ],
     },
     HeroCatalogSpec {
@@ -844,9 +854,9 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
             p(0, AbilitySlot::A, CatalogInputKind::Point),
             p(1, AbilitySlot::B, CatalogInputKind::Point),
             p(3, AbilitySlot::C, CatalogInputKind::SelfOnly),
-            r(4, AbilitySlot::C, CatalogInputKind::SelfOnly),
-            r(5, AbilitySlot::C, CatalogInputKind::SelfOnly),
-            r(6, AbilitySlot::C, CatalogInputKind::SelfOnly),
+            viola_song(4),
+            viola_song(5),
+            viola_song(6),
         ],
     },
     HeroCatalogSpec {

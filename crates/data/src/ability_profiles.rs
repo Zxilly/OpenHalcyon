@@ -1813,12 +1813,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 2.0,
                 FlyoutKind::Cleansed,
             )])
-            .hit(hit_cc(CcKind::Sleep, 1.5, None))
-            .recast(
-                RecastWireSpec::new(5.0, 4)
-                    .zone(ZoneKind::GroundAoE, 6.5, 1.0, true)
-                    .hit(hit_cc(CcKind::Silence, 1.5, None)),
-            ),
+            .hit(hit_cc(CcKind::Sleep, 1.5, None)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Yates,
@@ -2468,14 +2463,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                     .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed)))
                     .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::FortifiedHealth, 2.5)]),
             ),
+        // C_Finisher runs on arrival. The client has no second Bangarang input.
         SlotWireSpec::new("Ability__Ozo__C", cd3(70.0, 50.0, 30.0))
-            .motion(MotionKind::Dash, 10.0, 26.0, 0.0)
-            .hit(hit_bounce(Some((CcKind::Stun, 1.2)), -4.5, 4.5, 0.8))
-            .recast(
-                RecastWireSpec::new(1.5, 9)
-                    .motion(MotionKind::Dash, 10.0, 28.0, 0.0)
-                    .hit(hit_kb(Some((CcKind::Stun, 1.0)), -4.0, None)),
-            ),
+            .motion(MotionKind::Dash, 10.0, 20.0, 0.0)
+            .hit(hit_bounce(Some((CcKind::Stun, 0.8)), -2.5, 4.5, 0.5)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Reim,

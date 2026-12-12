@@ -395,7 +395,53 @@ async fn all_57_bot_cast_selectors_follow_live_overrides_excluding_cancel_button
             assert_eq!(play(&mut state), [primary], "{hero} {slot:?}");
         }
     }
-    assert_eq!((plays, windows), (171, 20));
+    assert_eq!((plays, windows), (171, 18));
+}
+
+#[tokio::test]
+async fn ozo_bangarang_finisher_never_opens_a_second_cast_button() {
+    let hero = EntityTemplate::Ozo.as_raw();
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(hero, 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let target = CastTarget::Entity(room.world.entities[5].id);
+    let mut state = AbilityWireState::default();
+    assert_eq!(catalog::primary_selector(hero, AbilitySlot::C), Some(8));
+    assert!(catalog::selector_spec(hero, 9).is_none());
+    mage_cast(&mut room, AbilitySlot::C, target);
+    let mut casts = Vec::new();
+    let mut cooldown = false;
+    // Cover both ChargeDuration and the former 1.5s override timeout.
+    for _ in 0..3 * halcyon_sim::TICK_HZ {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        for message in frames
+            .cast_and_launch
+            .iter()
+            .chain(&frames.impact_and_cleanup)
+            .flat_map(|(_, batch)| batch)
+        {
+            if message.is(Opcode::PlayTargetAbility) {
+                let play = PlayTargetAbilityBody::read_body(&message.body).unwrap();
+                if play.actor == 1500 {
+                    casts.push((play.target, play.selector));
+                }
+            }
+            if message.is(Opcode::OverrideAbility) {
+                let body = OverrideAbilityBody::read_body(&message.body).unwrap();
+                assert_ne!((body.actor, body.key), (1500, 8));
+            }
+            if message.is(Opcode::ClearAbilityOverride) {
+                let body = ClearAbilityOverrideBody::read_body(&message.body).unwrap();
+                assert_ne!((body.actor, body.key), (1500, 8));
+            }
+            cooldown |= message.is(Opcode::ModifyCooldown)
+                && ModifyCooldownBody::read_exact_or_padded(&message.body).is_ok_and(|cd| {
+                    cd.owner == 1500 && cd.key == fnv1a_32("Ability__Ozo__C") && cd.value > 0.
+                });
+        }
+    }
+    assert_eq!(casts, [(1505, 8)]);
+    assert!(cooldown);
 }
 
 #[tokio::test]
@@ -789,7 +835,13 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
             }
 
             // 1. Cast confirmation packet was emitted.
-            let expected_sel = catalog::primary_selector(type_id, slot).unwrap();
+            let expected_sel =
+                if type_id == EntityTemplate::Viola.as_raw() && slot == AbilitySlot::C {
+                    // The ordinary C request above consumes the prepared A-B-B notes.
+                    5
+                } else {
+                    catalog::primary_selector(type_id, slot).unwrap()
+                };
             let has_cast = caster_msgs.iter().any(|m| {
                 (m.is(Opcode::PlayPointAbility)
                     && PlayPointAbilityBody::read_with_padding(&m.body)
@@ -6586,7 +6638,12 @@ async fn mage_wire_lorelai_owned_pool_enables_empowered_waterwall() {
 
 #[tokio::test]
 async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
-    for discord_notes in 0..=3 {
+    for (discord_notes, grant_id, selector, seconds) in [
+        (0, 1308, 3, 22.0),
+        (1, 1309, 4, 18.0),
+        (2, 1310, 5, 22.0),
+        (3, 1311, 6, 22.0),
+    ] {
         let (shared, _, _, _) = setup_5v5_room_with_two_peers(
             EntityTemplate::Viola.as_raw(),
             EntityTemplate::Catherine.as_raw(),
@@ -6608,14 +6665,59 @@ async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
             }
             for _ in 0..85 {
                 let (_, frames) = mage_tick(&mut room, &mut state);
-                grant = grant.or_else(|| wire_applied(&frames, viola, 1308 + discord_notes));
+                grant = grant.or_else(|| wire_applied(&frames, viola, grant_id));
             }
         }
         let instance = grant.expect("selected chord grant buff");
+        let source = room.world.entities[0].id;
+        let play = state
+            .automated_cast_message(
+                &room.world,
+                source,
+                EntityTemplate::Viola.as_raw(),
+                AbilitySlot::C,
+                CastTarget::SelfCast,
+            )
+            .unwrap();
+        assert_eq!(catalog::reply_selector(&play), Some(selector));
+        let selected = |m: &Message| {
+            matches!(
+                m.fields(),
+                Ok(Fields::BuffApplication(b))
+                if b.prefix.target == viola && b.prefix.definition == grant_id && b.prefix.instance == instance
+            )
+        };
+        let before = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+        assert!(before.iter().any(selected));
         mage_cast(&mut room, AbilitySlot::C, CastTarget::SelfCast);
         let mut cleared = false;
+        let mut plays = Vec::new();
+        let mut cooldowns = Vec::new();
         for _ in 0..12 {
             let (_, frames) = mage_tick(&mut room, &mut state);
+            for m in frames
+                .cast_and_launch
+                .iter()
+                .chain(&frames.impact_and_cleanup)
+                .flat_map(|(_, batch)| batch)
+            {
+                assert!(!m.is(Opcode::OverrideAbility));
+                if m.is(Opcode::PlayTargetAbility) {
+                    let play = PlayTargetAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                    if play.actor == viola {
+                        plays.push(play.selector);
+                    }
+                }
+                if m.is(Opcode::ModifyCooldown) {
+                    let cd = ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap();
+                    if cd.owner == viola && cd.key == fnv1a_32("Ability__Viola__C") {
+                        let ready = room.world.actor_cooldowns(source).unwrap()[2];
+                        assert_eq!(cd.value, (ready - room.world.tick) as f32 / TICK_HZ as f32);
+                        assert_eq!(cd.cooldown_mode(), Some(CooldownMode::Set));
+                        cooldowns.push(cd.value);
+                    }
+                }
+            }
             cleared |= frames
                 .impact_and_cleanup
                 .iter()
@@ -6629,5 +6731,15 @@ async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
                 });
         }
         assert!(cleared, "chord {discord_notes}");
+        assert_eq!(plays, [selector]);
+        assert_eq!(cooldowns, [seconds]);
+        let after = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+        assert!(!after.iter().any(selected));
+        assert!(!after.iter().any(|m| m.is(Opcode::OverrideAbility)));
+        assert!(
+            room.world
+                .actor_ability_recast_stage(source, AbilitySlot::C)
+                .is_none()
+        );
     }
 }

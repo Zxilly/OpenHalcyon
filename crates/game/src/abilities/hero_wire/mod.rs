@@ -995,6 +995,8 @@ impl AbilityWireState {
             && self.last_form.get(&source).is_some_and(|&form| form != 0)
         {
             Some(catalog::malene_form_operands(slot)[1])
+        } else if type_id == EntityTemplate::Viola.as_raw() && slot == AbilitySlot::C {
+            world.viola_song_selector(source)
         } else if type_id == EntityTemplate::Samuel.as_raw()
             && slot == AbilitySlot::A
             // The field refreshes its 150 ms mark each tick. The wire duration

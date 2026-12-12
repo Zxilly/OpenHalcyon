@@ -2032,41 +2032,94 @@ fn ozo_b_bounce_hop(
     Ok(true)
 }
 
+const OZO_BANGARANG_RANGE: f32 = 10.0;
+
 fn ozo_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let origin = ctx.caster_pos();
-    let dest = ctx.resolve_target_pos(target, 10.0);
+    // A locked target may die or disappear during ChargeDuration.
+    let Some(primary) = ctx.resolve_target_idx(target) else {
+        return Ok(true);
+    };
+    let victim = &ctx.room.entities[primary];
+    if victim.kind != Kind::Hero
+        || victim.team == ctx.caster_team()
+        || ctx.room.entities.hp(primary) <= 0.0
+        || ctx.room.is_untargetable(primary)
+    {
+        return Ok(true);
+    }
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (secondary, primary_dmg, stun) = {
+    let (secondary, primary_dmg, stun, speed, duration, flip, push) = {
         let v = ctx.vars("Ability__Ozo__C", rank);
         (
             v.dmg3_cp(1, [125.0, 200.0, 275.0], 0.75) * d_mult,
             v.dmg3_cp(0, [250.0, 400.0, 550.0], 1.5) * d_mult,
             v.var3("StunDuration", [0.8; 3]),
+            v.var3("RollSpeed", [20.0; 3]),
+            v.var3("RollDuration", [1.0; 3]),
+            v.var3("PrimaryTargetFlingDistance", [2.5; 3]),
+            v.var3("SecondaryTargetFlingDistance", [2.5; 3]),
         )
     };
-    let tj = ctx.resolve_target_idx(target);
-    ctx.add_mark(ctx.caster, marks::OZO_ROLLING, 1, 1, 0.8);
-    move_toward_or_dash(ctx, dest);
+    let origin = ctx.caster_pos();
+    let goal = ctx.resolve_target_pos(target, OZO_BANGARANG_RANGE.min(speed * duration));
+    if !ctx.move_self_forced(goal, crate::ForcedMoveKind::Dash, speed, 0.) {
+        return Ok(true);
+    }
+    let dest = ctx.caster_pos();
+    let distance = origin.dist(dest);
+    ctx.add_mark(
+        ctx.caster,
+        marks::OZO_ROLLING,
+        1,
+        1,
+        (distance / speed).max(0.05),
+    );
     let (dx, dy) = unit_dir(origin, dest);
-    for j in ctx.enemies_in_radius(lerp_pos(origin, dest, 0.5), 4.0, false) {
-        if Some(j) == tj {
-            ctx.deal_damage(j, primary_dmg, DamageSchool::Crystal, 0.0, false);
-            ctx.apply_stun(j, stun);
-            // Bangarang flips the primary target over Ozo's shoulder behind Ozo (toward origin).
-            let tpos = ctx.room.entities.position(j);
-            let ahead_of_target = Position {
-                x: tpos.x + dx,
-                y: tpos.y + dy,
-            };
-            ctx.knockback(j, ahead_of_target, 3.5, 0.0);
+    // Sweep Ozo's body along the roll and deflect bystanders to their own
+    // side of the path. The locked hero never takes this secondary hit.
+    let radius = crate::ecs::world::basic_attack_collision_radius(&ctx.room.entities[ctx.caster]);
+    for j in ctx.enemies_in_range_of(origin, false, |unit| {
+        distance + radius + crate::ecs::world::basic_attack_collision_radius(unit)
+    }) {
+        let pos = ctx.room.entities.position(j);
+        if j == primary
+            || ctx.room.is_untargetable(j)
+            || crate::heroes::engine::point_to_segment_dist(pos, origin, dest)
+                > radius + crate::ecs::world::basic_attack_collision_radius(&ctx.room.entities[j])
+        {
+            continue;
+        }
+        let side = if dx * (pos.y - origin.y) < dy * (pos.x - origin.x) {
+            -1.
         } else {
-            ctx.deal_damage(j, secondary, DamageSchool::Crystal, 0.0, false);
-            ctx.knockback(j, ctx.caster_pos(), 2.5, 0.0);
+            1.
+        };
+        let from = Position {
+            x: pos.x + dy * side,
+            y: pos.y - dx * side,
+        };
+        ctx.deal_damage(j, secondary, DamageSchool::Crystal, 0.0, false);
+        if ctx.room.entities.hp(j) > 0. {
+            ctx.knockback(j, from, push, 0.0);
+        }
+    }
+
+    // C_Finisher is automatic only on arrival. A clamped roll can fall short
+    // if the hero escaped during the wind-up.
+    if dest == ctx.room.entities.position(primary) && ctx.room.entities.hp(primary) > 0. {
+        ctx.deal_damage(primary, primary_dmg, DamageSchool::Crystal, 0.0, false);
+        if ctx.room.entities.hp(primary) > 0. {
+            ctx.apply_stun(primary, stun);
+            let ahead = Position {
+                x: dest.x + dx,
+                y: dest.y + dy,
+            };
+            ctx.knockback(primary, ahead, flip, 0.0);
         }
     }
     Ok(true)
@@ -2105,7 +2158,7 @@ pub(super) static OZO: HeroKitSpec = HeroKitSpec::new(
         .with_exec(ozo_b_bounce_hop),
     slot(T::Ozo, S::C, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::var3("ChargeDuration", [0.8; 3]))
-        .with_range(ValueSpec::constant(10.0))
+        .with_range(ValueSpec::constant(OZO_BANGARANG_RANGE))
         .with_cost(ValueSpec::var3("Energy Cost", [120.0; 3]))
         .with_exec(ozo_c_cast),
 )

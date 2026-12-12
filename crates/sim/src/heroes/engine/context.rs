@@ -2893,6 +2893,20 @@ impl Room<'_> {
         Ok(true)
     }
 
+    /// Power Ballad consumes all three notes on release, sometimes in the
+    /// same tick as the cast. Use the same ability as the combat evaluator.
+    pub fn viola_song_selector(&self, actor: u32) -> Option<u8> {
+        let i = self.index(actor)?;
+        let template = self.entities[i].type_id;
+        if template != halcyon_data::EntityTemplate::Viola.as_raw()
+            || self.entities.hero_kit(i)?.musical_note_count < 3
+        {
+            return None;
+        }
+        let song = self.active_ability_spec(i, AbilitySlot::C)?;
+        halcyon_data::lookup_hero_ability_slots_by_raw(template)?.index_of(song.ability_id)
+    }
+
     /// Varya uses the quick Stormforged Spear animation during Arc Recursion
     /// and for the short window after a dash. Snapshot it at cast start.
     pub fn varya_quick_spear_ready(&self, actor_id: u32) -> bool {

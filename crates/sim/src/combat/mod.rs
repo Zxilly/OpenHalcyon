@@ -1075,11 +1075,18 @@ impl Room<'_> {
                 hero_kit_rank: Some(rank),
             });
             let source = self.entities[i].id;
+            let selector_override = if slot == AbilitySlot::C
+                && self.entities[i].type_id == EntityTemplate::Viola.as_raw()
+            {
+                self.viola_song_selector(source)
+            } else {
+                None
+            };
             self.state.pending_item_events.push(
                 CombatEvent::CastStarted {
                     source,
                     slot,
-                    selector_override: None,
+                    selector_override,
                     target,
                     windup_ticks: windup,
                 }

@@ -1591,7 +1591,12 @@ mod batch_b_tests {
 
     #[test]
     fn viola_all_four_three_note_chords_execute_cleanly() {
-        for notes in [[1, 1, 1], [1, 1, 2], [1, 2, 2], [2, 2, 2]] {
+        for (notes, selector, cooldowns) in [
+            ([1, 1, 1], 3, [22, 18, 14]),
+            ([1, 1, 2], 4, [18, 15, 12]),
+            ([1, 2, 2], 5, [22, 18, 14]),
+            ([2, 2, 2], 6, [22, 18, 14]),
+        ] {
             let (mut w, hid, _aid, _eid) = prepare_hero_matchup(&VIOLA, 0xF101_0001);
             w.command(hid, Command::Learn(AbilitySlot::A)).unwrap();
             w.command(hid, Command::Learn(AbilitySlot::B)).unwrap();
@@ -1607,6 +1612,21 @@ mod batch_b_tests {
                 });
                 k.musical_note_count = 3;
             }
+            assert_eq!(w.viola_song_selector(hid), Some(selector));
+            for (rank, seconds) in (1..=3).zip(cooldowns) {
+                w.entities.set_ability_ranks(0, [1, 1, rank]);
+                let (_, energy, _, cooldown_ticks, _) = w
+                    .kit_castable(0, AbilitySlot::C, CastTarget::SelfCast)
+                    .unwrap();
+                assert_eq!(energy, [40.0, 50.0, 60.0][usize::from(rank - 1)]);
+                assert_eq!(cooldown_ticks, seconds * crate::TICK_HZ);
+            }
+            w.entities.set_energy(0, 59.0);
+            assert!(matches!(
+                w.kit_castable(0, AbilitySlot::C, CastTarget::SelfCast),
+                Err("insufficient energy")
+            ));
+            w.entities.set_energy(0, 60.0);
             w.command(
                 hid,
                 Command::Cast {
@@ -1616,6 +1636,11 @@ mod batch_b_tests {
             )
             .unwrap();
             step_ticks(&mut w, 5);
+            assert_eq!(w.viola_song_selector(hid), None);
+            assert!(
+                w.entities.energy(0) < 10.0,
+                "song {selector} must spend energy"
+            );
             assert_eq!(
                 w.entities.hero_kit(0).map_or(0, |k| k.musical_note_count),
                 0
@@ -5875,6 +5900,103 @@ mod warrior_captain_mechanics {
             world.entities.position(enemy),
             world.entities.position(0),
         );
+    }
+
+    #[test]
+    fn ozo_bangarang_flips_the_locked_hero_once_at_full_range() {
+        for distance in [5., 9., 10.] {
+            let (mut world, ozo, _, enemy) = matchup("Ozo");
+            let target_id = world.entities[enemy].id;
+            let goal = Position {
+                x: 24. + distance,
+                y: 0.,
+            };
+            world.entities.set_position(enemy, goal);
+            let events = release(&mut world, AbilitySlot::C, CastTarget::Entity(target_id));
+            assert_eq!(world.entities.position(0), goal);
+            assert!(events.iter().any(|event| matches!(
+                event,
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor, kind: ForcedMoveKind::Dash, speed, duration_seconds, ..
+                }) if *actor == ozo && *speed == 20. && *duration_seconds == distance / 20.
+            )));
+            let hits = events
+                .iter()
+                .filter(|event| {
+                    matches!(
+                        event,
+                        Event::Combat(CombatEvent::Damage { source, target, .. })
+                            if *source == ozo && *target == target_id
+                    )
+                })
+                .count();
+            assert_eq!(hits, 1, "primary damage at {distance}");
+            assert!(world.entities.status(enemy).stun_until > world.tick);
+            assert_eq!(
+                world.entities.position(enemy),
+                Position {
+                    x: goal.x - 2.5,
+                    y: 0.
+                }
+            );
+            assert!(
+                world
+                    .actor_ability_recast_stage(ozo, AbilitySlot::C)
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn ozo_bangarang_only_deflects_enemies_intersecting_the_roll() {
+        let (mut world, _, _, enemy) = matchup("Ozo");
+        let target_id = world.entities[enemy].id;
+        world
+            .entities
+            .set_position(enemy, Position { x: 34., y: 0. });
+        let others: Vec<_> = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| {
+                *i != enemy && e.kind == Kind::Hero && e.team == world.entities[enemy].team
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let positions = [(25., 0.5), (33., -0.5), (29., 3.)];
+        for (&i, (x, y)) in others.iter().zip(positions) {
+            world.entities.set_position(i, Position { x, y });
+            world.entities.set_max_hp(i, 4000.);
+            world.entities.set_hp(i, 4000.);
+        }
+        release(&mut world, AbilitySlot::C, CastTarget::Entity(target_id));
+        for (&i, (x, y)) in others.iter().zip(positions).take(2) {
+            assert!(world.entities.hp(i) < 4000.);
+            assert_eq!(
+                world.entities.position(i),
+                Position {
+                    x,
+                    y: y + y.signum() * 2.5
+                }
+            );
+            assert!(world.entities.status(i).stun_until <= world.tick);
+        }
+        assert_eq!(world.entities.hp(others[2]), 4000.);
+    }
+
+    #[test]
+    fn ozo_bangarang_cannot_flip_an_escaped_or_missing_target() {
+        let (mut world, _, _, enemy) = matchup("Ozo");
+        let target = world.entities[enemy].id;
+        let escaped = Position { x: 37., y: 0. };
+        world.entities.set_position(enemy, escaped);
+        release(&mut world, AbilitySlot::C, CastTarget::Entity(target));
+        assert_eq!(world.entities.position(enemy), escaped);
+        assert_eq!(world.entities.hp(enemy), 4000.);
+        assert!(world.entities.status(enemy).stun_until <= world.tick);
+        let origin = world.entities.position(0);
+        release(&mut world, AbilitySlot::C, CastTarget::Entity(u32::MAX));
+        assert_eq!(world.entities.position(0), origin);
     }
 
     #[test]
