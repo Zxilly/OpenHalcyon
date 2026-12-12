@@ -1,4 +1,8 @@
-use halcyon_protocol::{ActorResource, AttributeChange, HeroSpawnBody, Message, ResourceChange};
+use halcyon_protocol::{
+    ActorResource, AttributeChange, BuffApplication, BuffDefinition, BuffExtras, BuffPrefix,
+    HeroSpawnBody, Message, ResourceChange,
+};
+use halcyon_sim::map_5v5::AmbientPayout;
 use halcyon_sim::{ActorView, Event, Kind, World};
 use halcyon_sim::{ProgressionEvent, RewardSource};
 
@@ -144,7 +148,15 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
             + income.passive_awards
             + income.last_hit_bounties
             + income.lane_proximity_awards;
-        body.set_gold(actor.gold() as f32, worth as f32)
+        let fraction = if world
+            .ambient_gold_5v5(actor.id)
+            .is_some_and(|a| a.half_coin)
+        {
+            0.5
+        } else {
+            0.
+        };
+        body.set_gold(actor.gold() as f32 + fraction, worth as f32 + fraction)
             .expect("native full hero baseline");
     }
     body.level = f32::from(actor.level());
@@ -220,6 +232,18 @@ pub(crate) fn append(
         Event::Progression(ProgressionEvent::SecondaryResource { id, current, .. }) => {
             if previously_declared(id) {
                 out.push(bloodrage_change(id, current, true));
+            }
+        }
+        Event::Progression(ProgressionEvent::AmbientGold { id, payout }) => {
+            if previously_declared(id) {
+                out.push(ambient_payout(id, payout, AmbientPayout::DURATION_TICKS));
+                out.push(reward_change(
+                    id,
+                    payout.gold(),
+                    ActorResource::SpendableGold,
+                    RewardSource::Bounty,
+                ));
+                out.push(ambient_stacks(id, payout.stack_instance, payout.stacks()));
             }
         }
         Event::Progression(ProgressionEvent::XpGain { id, amount, reward }) => {
@@ -321,7 +345,53 @@ pub(super) fn append_counters(
     }
 }
 
+fn ambient_payout(id: u32, payout: AmbientPayout, ticks: u64) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(
+            u32::from(wire_id(id)),
+            u32::from(wire_id(0)) + payout.instance,
+            BuffDefinition::AmbientGoldPayout,
+            ticks as f32 / halcyon_sim::TICK_HZ as f32,
+        ),
+        extras: Some(BuffExtras {
+            stacks: 1,
+            words: [payout.gold().to_bits(), 0, 0, 0],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("5v5 ambient payout")
+}
+
+fn ambient_stacks(id: u32, instance: u32, stacks: u16) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(
+            u32::from(wire_id(id)),
+            u32::from(wire_id(0)) + instance,
+            BuffDefinition::AmbientGoldStacks,
+            -1.,
+        ),
+        extras: Some(BuffExtras {
+            stacks,
+            words: [0; 4],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("5v5 ambient stacks")
+}
+
 pub(super) fn append_counter_snapshot(out: &mut Vec<Message>, world: &World, id: u32) {
+    // c65272bb: every new 45 contributes to a single persistent instance, including
+    // across Alpha's deaths at 56.501s and 99.435s. Never replay the gold delta.
+    if let Some(ambient) = world.ambient_gold_5v5(id) {
+        out.extend(
+            ambient
+                .active(world.tick)
+                .map(|p| ambient_payout(id, p, p.expires - world.tick)),
+        );
+        out.push(ambient_stacks(id, ambient.first_instance, ambient.stacks));
+    }
     if let Some(score) = world.player_score(id)
         && score.combat_counters != halcyon_sim::CombatCounters::default()
     {
@@ -356,6 +426,70 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn c65272bb_ambient_gold_live_and_checkpoint_wire() {
+        // 46.867s (melee) and 52.810s (ranged) followed by the 60.015s checkpoint.
+        // Live records retain their full transport padding. Checkpoints use native lengths.
+        let mut world = World::new(42, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let mut out = Vec::new();
+        for (instance, half_coins) in [(9393, 35), (9877, 25)] {
+            let event = Event::Progression(ProgressionEvent::AmbientGold {
+                id: 1519 - 1499,
+                payout: AmbientPayout {
+                    instance: instance - 1499,
+                    stack_instance: instance + 1 - 1499,
+                    half_coins,
+                    expires: world.tick + 5,
+                },
+            });
+            let before = out.len();
+            assert!(append(&world, &mut out, &event, |_| false));
+            assert_eq!(out.len(), before);
+            assert!(append(&world, &mut out, &event, |_| true));
+        }
+        for message in &mut out {
+            assert!(crate::transport::recording::is_recordable_message(
+                message.clone()
+            ));
+            message.pad_transport_body();
+        }
+        out.push(ambient_stacks(1519 - 1499, 9394 - 1499, 31));
+        let fixture = [
+            (
+                0x43f,
+                "000005ef000005ef3400000024b1002c0001418c000000000000000000000000000000000000",
+            ),
+            (0x41d, "000005ef418c0000060001000000"),
+            (
+                0x43f,
+                "000005ef000005efbc00000024b2002d00120000000000000000000000000000000000000000",
+            ),
+            (
+                0x43f,
+                "000005ef000005ef340000002695002c00014148000000000000000000000000000000000000",
+            ),
+            (0x41d, "000005ef41480000060001000000"),
+            (
+                0x43f,
+                "000005ef000005efbc0000002696002d000d0000000000000000000000000000000000000000",
+            ),
+            (
+                0x43f,
+                "000005ef000005efbc00000024b2002d001f00000000000000000000000000000000",
+            ),
+        ];
+        assert_eq!(out.len(), fixture.len());
+        for (message, (opcode, hex)) in out.iter().zip(fixture) {
+            let body: Vec<_> = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                .collect();
+            assert_eq!(message.opcode, opcode);
+            assert_eq!(message.body, body);
+        }
+    }
 
     #[test]
     fn alpha_default_attack_adjusts_declared_core_charge_by_one_second() {

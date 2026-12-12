@@ -950,7 +950,17 @@ impl Room<'_> {
             }
         };
         let publish_native_counters = !matches!(self.state.layout, Layout::Validation);
+        let rise_last_hit = self.index(src).filter(|&index| {
+            self.is_5v5_enabled()
+                && enemy
+                && kind == Kind::Minion
+                && dead_owner.is_none()
+                && self.entities[index].kind == Kind::Hero
+                && EntityTemplate::from_raw(dead_type_id)
+                    .is_some_and(EntityTemplate::is_solo_lane_minion)
+        });
         if publish_native_counters
+            && rise_last_hit.is_none()
             && enemy
             && matches!(kind, Kind::Minion | Kind::Neutral)
             && self
@@ -1073,7 +1083,10 @@ impl Room<'_> {
         }
         let mut allies = [0usize; 10];
         let mut count = 0;
-        for j in 0..self.entities.len().min(10) {
+        // c65272bb: the last hitter's gold and creep score precede the allies' payouts,
+        // regardless of their roster order. Preserve the other modes' event order.
+        let rest = (0..self.entities.len().min(10)).filter(|&j| Some(j) != rise_last_hit);
+        for j in rise_last_hit.into_iter().chain(rest) {
             let a_id = self.entities[j].id;
             let a_team = self.entities[j].team;
             let a_kind = self.entities[j].kind;
@@ -1084,10 +1097,15 @@ impl Room<'_> {
             let a_pos = self.entities.position(j);
             let nearby =
                 a_hp > 0. && (a_id == src || kind != Kind::Neutral && a_pos.dist(pos) <= 10.);
+            let mut payout = None;
             let amount = if a_id == src {
                 bounty
             } else if nearby && kind == Kind::Minion && dead_owner.is_none() {
-                if matches!(self.state.layout, Layout::Blitz { .. }) {
+                if rise_last_hit.is_some() && bounty > 0 {
+                    let (coins, award) = self.award_ambient_gold_5v5(a_id, bounty);
+                    payout = Some(award);
+                    coins
+                } else if matches!(self.state.layout, Layout::Blitz { .. }) {
                     // Official Blitz_3v3 ambient lane gold ratio = 0.75.
                     (bounty * 3 + 2) / 4
                 } else if hero_kill {
@@ -1107,11 +1125,26 @@ impl Room<'_> {
                 } else {
                     income.lane_proximity_awards += u64::from(amount);
                 }
-                events.push(
+                let award = if let Some(payout) = payout {
+                    ProgressionEvent::AmbientGold { id: a_id, payout }
+                } else {
                     ProgressionEvent::GoldAward {
                         id: a_id,
                         amount,
-                        reward: crate::RewardSource::Bounty,
+                        reward: if Some(j) == rise_last_hit {
+                            crate::RewardSource::LaneLastHit
+                        } else {
+                            crate::RewardSource::Bounty
+                        },
+                    }
+                };
+                events.push(award.into());
+            }
+            if Some(j) == rise_last_hit {
+                events.push(
+                    ProgressionEvent::CreepScore {
+                        id: a_id,
+                        ambient: false,
                     }
                     .into(),
                 );
@@ -1191,6 +1224,78 @@ mod tests {
     use crate::World;
     use crate::ecs::world::base;
     use halcyon_data::GameData;
+
+    #[test]
+    fn rise_ambient_gold_carries_half_coins_and_keeps_the_first_stack_instance() {
+        let data = GameData::builtin();
+        let mut w = World::from_data(17, 10, data).unwrap();
+        w.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+        w.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        let pos = Position::default();
+        for seat in 0..10 {
+            w.entities.set_position(
+                seat,
+                if seat < 2 {
+                    pos
+                } else {
+                    Position { x: 45., y: 0. }
+                },
+            );
+        }
+        let recipient = w.entities[0].id;
+        let killer = w.entities[1].id;
+        let start = w.entities.gold(0);
+        let mut first = None;
+        for (template, amount, total, stacks, half) in [
+            (EntityTemplate::MinionMelee5v5, 17.5, 17, 18, true),
+            (EntityTemplate::MinionRange5v5, 12.5, 30, 31, false),
+            (EntityTemplate::MinionSiege5v5, 30., 60, 61, false),
+        ] {
+            let id = w.spawn(1, Kind::Minion, 0, pos, false);
+            let idx = w.index(id).unwrap();
+            w.entities[idx].type_id = template.as_raw();
+            let mut events = Vec::new();
+            w.hurt(killer, 0, idx, 10_000., DamageSchool::True, &mut events);
+            let awards: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Progression(ProgressionEvent::AmbientGold { id, payout }) => {
+                        Some((*id, *payout))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(awards.len(), 1);
+            let (id, payout) = awards[0];
+            assert_eq!((id, payout.gold()), (recipient, amount));
+            assert_ne!(payout.instance, payout.stack_instance);
+            assert!(!events.iter().any(|ev| matches!(ev, Event::Progression(ProgressionEvent::GoldAward { id, .. }) if *id == recipient)));
+            let last_hit = events.iter().position(|ev| matches!(ev,
+                Event::Progression(ProgressionEvent::GoldAward { id, reward: crate::RewardSource::LaneLastHit, .. }) if *id == killer)).unwrap();
+            let ambient = events
+                .iter()
+                .position(|ev| {
+                    matches!(ev, Event::Progression(ProgressionEvent::AmbientGold { .. }))
+                })
+                .unwrap();
+            assert!(last_hit < ambient);
+            assert_eq!(w.entities.gold(0), start + total);
+            let account = w.ambient_gold_5v5(recipient).unwrap();
+            assert_eq!((account.stacks, account.half_coin), (stacks, half));
+            assert_eq!(
+                account.first_instance,
+                *first.get_or_insert(payout.stack_instance)
+            );
+            assert_eq!(account.active(w.tick).collect::<Vec<_>>(), [payout]);
+            assert_eq!(account.active(w.tick + 5).count(), 0);
+            w.tick += 6;
+        }
+        let enemy = w.entities[5].id;
+        w.hurt(enemy, 1, 0, 100_000., DamageSchool::True, &mut Vec::new());
+        assert_eq!(w.ambient_gold_5v5(recipient).unwrap().stacks, 61);
+        assert!(w.ambient_gold_5v5(killer).is_none());
+    }
+
     #[test]
     fn supplemented_solo_minion_kills_distribute_base_gold_and_xp() {
         let data = GameData::builtin();

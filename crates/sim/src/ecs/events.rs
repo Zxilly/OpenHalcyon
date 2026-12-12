@@ -546,6 +546,7 @@ impl From<LifecycleEvent> for Event {
 pub enum RewardSource {
     #[default]
     Bounty,
+    LaneLastHit,
     Passive,
 }
 
@@ -577,6 +578,10 @@ pub enum ProgressionEvent {
         amount: u32,
         #[serde(default, skip_serializing_if = "RewardSource::is_bounty")]
         reward: RewardSource,
+    },
+    AmbientGold {
+        id: u32,
+        payout: crate::map_5v5::AmbientPayout,
     },
     XpGain {
         id: u32,

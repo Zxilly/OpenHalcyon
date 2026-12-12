@@ -614,6 +614,45 @@ impl UnitPalette5v5 {
     }
 }
 
+/// One 5v5 lane proximity award. The two effects have distinct instances even when the
+/// recipient already has the persistent ambient-gold counter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AmbientPayout {
+    pub instance: u32,
+    pub stack_instance: u32,
+    pub half_coins: u32,
+    pub expires: u64,
+}
+
+impl AmbientPayout {
+    pub const DURATION_TICKS: u64 = TICK_HZ / 4;
+
+    pub fn gold(self) -> f32 {
+        self.half_coins as f32 * 0.5
+    }
+
+    pub fn stacks(self) -> u16 {
+        u16::try_from(self.half_coins.div_ceil(2)).unwrap_or(u16::MAX)
+    }
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct AmbientGold {
+    pub half_coin: bool,
+    pub first_instance: u32,
+    pub stacks: u16,
+    payouts: Vec<AmbientPayout>,
+}
+
+impl AmbientGold {
+    pub fn active(&self, tick: u64) -> impl Iterator<Item = AmbientPayout> + '_ {
+        self.payouts
+            .iter()
+            .copied()
+            .filter(move |p| p.expires > tick)
+    }
+}
+
 /// Complete authoritative 5v5 Sovereign's Rise runtime state.
 #[derive(Clone, Serialize)]
 pub struct Map5v5State {
@@ -623,6 +662,8 @@ pub struct Map5v5State {
     ghostwing: BossPitState,
     blackclaw: BossPitState,
     heroes: [HeroBuffs5v5; 10],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    ambient_gold: BTreeMap<u32, AmbientGold>,
     pending_camp_transitions: Vec<CampVisibilityTransition5v5>,
     boss_burns: Vec<BossBurnDot>,
     #[serde(skip)]
@@ -727,6 +768,7 @@ impl Map5v5State {
                 last_combat_tick: 0,
                 recall: None,
             }; 10],
+            ambient_gold: BTreeMap::new(),
             pending_camp_transitions: Vec::new(),
             boss_burns: Vec::new(),
             in_boss_cleave: false,
@@ -819,6 +861,39 @@ impl Room<'_> {
 
     pub fn is_5v5_enabled(&self) -> bool {
         self.map_5v5.is_some()
+    }
+
+    pub fn ambient_gold_5v5(&self, id: u32) -> Option<&AmbientGold> {
+        self.map_5v5.as_ref()?.ambient_gold.get(&id)
+    }
+
+    /// A nearby ally receives half the last hitter's bounty. Spendable whole coins carry
+    /// fractions across awards, while each 45 contribution rounds up independently.
+    pub(crate) fn award_ambient_gold_5v5(&mut self, id: u32, bounty: u32) -> (u32, AmbientPayout) {
+        let tick = self.tick;
+        let payout = AmbientPayout {
+            instance: self.state.next_id,
+            stack_instance: self.state.next_id + 1,
+            half_coins: bounty,
+            expires: tick + AmbientPayout::DURATION_TICKS,
+        };
+        self.state.next_id += 2;
+        let account = self
+            .map_5v5
+            .as_mut()
+            .expect("5v5 lane reward")
+            .ambient_gold
+            .entry(id)
+            .or_default();
+        if account.stacks == 0 {
+            account.first_instance = payout.stack_instance;
+        }
+        account.stacks = account.stacks.saturating_add(payout.stacks());
+        account.payouts.retain(|p| p.expires > tick);
+        account.payouts.push(payout);
+        let half_coins = payout.half_coins + u32::from(account.half_coin);
+        account.half_coin = !half_coins.is_multiple_of(2);
+        (half_coins / 2, payout)
     }
 
     /// Returns the wire shopkeeper actor ID (`6530` left base, `6531` right base,

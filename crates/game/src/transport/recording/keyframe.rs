@@ -487,6 +487,14 @@ impl Effects {
                 continue;
             }
             if let Ok(Fields::BuffApplication(app)) = message.fields() {
+                // Hero snapshots restore the first ambient stack instance and the exact
+                // remaining payout windows from the simulation, including missed awards.
+                if matches!(
+                    BuffDefinition::from_raw(app.prefix.definition),
+                    Some(BuffDefinition::AmbientGoldPayout | BuffDefinition::AmbientGoldStacks)
+                ) {
+                    continue;
+                }
                 if scene::rise_passives::transient_launcher(app.prefix) {
                     continue;
                 }
@@ -513,6 +521,7 @@ impl Effects {
                     BuffDefinition::from_raw(app.prefix.definition),
                     Some(
                         BuffDefinition::SpeedDecayingUsingBuffVar
+                            | BuffDefinition::RevealToBestowersTeam
                             | BuffDefinition::IdrisABarrierLockout
                             | BuffDefinition::SkyeLockedOnSkye
                             | BuffDefinition::SkyeLockedOnTarget
@@ -754,6 +763,83 @@ mod tests {
     };
     use halcyon_types::{MatchHost, Reservation};
     use uuid::Uuid;
+
+    #[test]
+    fn rise_ambient_gold_snapshot_keeps_one_counter_without_replaying_credit() {
+        use crate::replication::hero_progress;
+        use halcyon_sim::{Command, Event, Position, ProgressionEvent, World};
+
+        let mut world = World::new(13, 10);
+        world.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.tick = 19 * TICK_HZ - 1;
+        world.step();
+        let target = world
+            .entities
+            .iter()
+            .position(|e| {
+                e.kind == Kind::Minion
+                    && e.team == 1
+                    && e.type_id == halcyon_data::EntityTemplate::MinionMelee5v5.as_raw()
+            })
+            .unwrap();
+        let victim = world.entities[target].id;
+        let recipient = world.entities[0].id;
+        let killer = world.entities[1].id;
+        world.entities.set_position(0, Position::default());
+        world.entities.set_position(1, Position::default());
+        world
+            .entities
+            .set_position(target, Position { x: 1., y: 0. });
+        world.entities.set_hp(target, 0.1);
+        world.command(killer, Command::Attack(victim)).unwrap();
+        let award = (0..16)
+            .find_map(|_| {
+                world.step().into_iter().find(|ev| {
+                    matches!(ev,
+                Event::Progression(ProgressionEvent::AmbientGold { id, .. }) if *id == recipient)
+                })
+            })
+            .expect("nearby lane payout");
+        let mut live = Vec::new();
+        hero_progress::append(&world, &mut live, &award, |_| true);
+        let mut effects = Effects::default();
+        effects.observe(world.tick, &live);
+        let visible = BTreeSet::from([u32::from(messages::wire_id(recipient))]);
+        let mut hero = HeroSpawnBody::default();
+        hero_progress::set_spawn(&world, &mut hero, world.entities.view(0));
+        assert_eq!(hero.gold, world.entities.gold(0) as f32 + 0.5);
+        assert_eq!(hero.cumulative_gold.fract(), 0.5);
+        for (elapsed, definitions) in [(2, &[44, 45][..]), (5, &[45][..])] {
+            world.tick += elapsed;
+            let mut out = Vec::new();
+            messages::append_hero_snapshot(&mut out, &world, world.entities.view(0));
+            effects.append_snapshot(world.tick, &visible, &mut out, true);
+            let buffs: Vec<_> = out
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b)) => Some(b),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                buffs
+                    .iter()
+                    .map(|b| b.prefix.definition)
+                    .collect::<Vec<_>>(),
+                definitions
+            );
+            assert_eq!(buffs.last().unwrap().extras.unwrap().stacks, 18);
+            if elapsed == 2 {
+                assert!((buffs[0].prefix.duration() - 0.15).abs() < 0.001);
+            }
+            assert!(
+                !out.iter()
+                    .filter_map(halcyon_protocol::ResourceChange::read)
+                    .any(|r| r.resource() == halcyon_protocol::ActorResource::SpendableGold)
+            );
+        }
+    }
 
     #[test]
     fn keyframe_keeps_cooldown_presets_with_their_hero_in_registration_order() {
