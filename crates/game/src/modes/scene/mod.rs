@@ -1,7 +1,7 @@
 //! Native scene negotiation on an authenticated control stream.
 pub(crate) mod mode_variables;
 pub(crate) mod rise_passives;
-mod rise_shop;
+pub(crate) mod rise_shop;
 pub(crate) mod spawn_common;
 pub(crate) mod spawn_stage;
 use crate::abilities::cooldowns as native_cooldown;
@@ -432,7 +432,7 @@ pub(crate) fn collect_shops_into_frames(
         if room.known_queue == Some(KnownQueue::SoloBots)
             && matches!(mode, ShopSyncMode::Sovereigns5v5 { .. })
         {
-            rise_shop::sync(room, seat_idx, &mut seat_frame.phase5_cleanup_clock);
+            rise_shop::sync(room, seat_idx, seat_frame);
             continue;
         }
         let wire_actor = u32::from(messages::wire_id(actor_id));

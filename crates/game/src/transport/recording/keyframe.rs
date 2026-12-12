@@ -517,6 +517,24 @@ impl Effects {
                 // Solo c65272bb publishes fresh IDs for the live refresh,
                 // then references the first active instance in the next
                 // checkpoint and in the eventual cancellation.
+                // At 50.042 both self and keeper applications extend the
+                // original self grant. A compact pulse preserves 251's seven
+                // stacks and cannot shorten the two-second respawn recharge.
+                if scene::rise_shop::base_refresh(app)
+                    && let Some(active) = self.buffs.values_mut().find(|b| {
+                        b.prefix.target == app.prefix.target
+                            && b.prefix.source == app.prefix.target
+                            && b.prefix.definition == app.prefix.definition
+                            && b.extras.is_some()
+                            && (app.extras.is_none() || b.extras == app.extras)
+                    })
+                {
+                    active.end = active
+                        .end
+                        .zip(end)
+                        .map(|(previous, next)| previous.max(next));
+                    continue;
+                }
                 if matches!(
                     BuffDefinition::from_raw(app.prefix.definition),
                     Some(
@@ -1092,6 +1110,99 @@ mod tests {
         assert!(matches!(out[0].fields(), Ok(Fields::BuffApplication(b))
             if b.prefix.instance == 9490 && (b.prefix.duration() - 1.2).abs() < 0.002
                 && b.extras == Some(BuffExtras { stacks: 1, words: [0; 4] })));
+    }
+
+    #[test]
+    fn rise_base_respawn_checkpoint_preserves_first_self_grants_and_seven_recharge_stacks() {
+        // c65272bb actor 1522 at 49.119, 49.627 and 49.720. The 50.042
+        // checkpoint retains 9507, 9508 and 9511 despite the fresh IDs.
+        let mut effects = Effects::default();
+        effects.observe(
+            0,
+            &[
+                Message::known(
+                    Opcode::ApplyBuffExtended,
+                    [
+                        0, 0, 5, 242, 0, 0, 5, 242, 64, 0, 0, 0, 37, 35, 0, 251, 0, 7, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    ],
+                ),
+                Message::known(
+                    Opcode::ApplyBuffExtended,
+                    [
+                        0, 0, 5, 242, 0, 0, 5, 242, 62, 0, 0, 0, 37, 36, 0, 174, 0, 1, 0, 0, 0, 0,
+                        0, 0, 0, 0, 0, 0, 1, 195, 0, 0, 0, 0, 0, 0, 0, 0,
+                    ],
+                ),
+                Message::known(
+                    Opcode::ApplyBuffCompact,
+                    [
+                        0, 0, 5, 242, 0, 0, 5, 242, 188, 0, 0, 0, 37, 39, 0, 173, 0, 0, 0, 0, 0, 0,
+                    ],
+                ),
+                Message::known(
+                    Opcode::ApplyBuffCompact,
+                    [
+                        0, 0, 5, 242, 0, 0, 5, 242, 62, 0, 0, 0, 37, 40, 0, 251, 0, 0, 0, 0, 0, 0,
+                    ],
+                ),
+            ],
+        );
+        effects.observe(
+            10,
+            &[Message::known(
+                Opcode::ApplyBuffExtended,
+                [
+                    0, 0, 5, 242, 0, 0, 5, 242, 62, 0, 0, 0, 37, 93, 0, 174, 0, 1, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 1, 195, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            )],
+        );
+        effects.observe(
+            12,
+            &[Message::known(
+                Opcode::ApplyBuffExtended,
+                [
+                    0, 0, 5, 242, 0, 0, 25, 131, 62, 0, 0, 0, 37, 109, 0, 174, 0, 1, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 1, 195, 0, 0, 0, 0, 0, 0, 0, 0,
+                ],
+            )],
+        );
+        let actors = BTreeSet::from([1522, 6531]);
+        let mut out = Vec::new();
+        effects.append_snapshot(18, &actors, &mut out, true);
+        let rows = out
+            .iter()
+            .map(|m| {
+                assert_eq!(m.body.len(), 34);
+                let Fields::BuffApplication(b) = m.fields().unwrap() else {
+                    panic!("expected fountain buff")
+                };
+                assert_eq!((b.prefix.source, b.prefix.target), (1522, 1522));
+                let extras = b.extras.unwrap();
+                (
+                    b.prefix.definition,
+                    b.prefix.instance,
+                    extras.stacks,
+                    extras.words[2],
+                    (b.prefix.duration() * TICK_HZ as f32).round() as i32,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            rows,
+            [
+                (251, 9507, 7, 0, 22),
+                (174, 9508, 1, 451, 24),
+                (173, 9511, 1, 0, -20)
+            ]
+        );
+        out.clear();
+        effects.append_snapshot(42, &actors, &mut out, true);
+        assert_eq!(out.len(), 1);
+        assert!(
+            matches!(out[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance == 9511)
+        );
     }
 
     #[test]

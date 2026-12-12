@@ -84,6 +84,7 @@ pub(crate) struct View {
     pub(crate) shop_allow_next_tick: Option<u64>,
     pub(crate) shop_allow_active_instance: Option<u32>,
     pub(crate) rise_shop_refresh: HashMap<u32, u64>,
+    pub(crate) rise_shop_respawns: HashMap<u32, crate::modes::scene::rise_shop::BaseRespawn>,
     actors: HashMap<u32, u8>,
     slots: HashMap<u8, u32>,
     // Target identity distinguishes two successive occupants of a recycled slot.

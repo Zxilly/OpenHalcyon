@@ -224,6 +224,12 @@ pub(crate) fn collect_into_frames(
         return;
     }
     let unlock = prep_end == Some(room.world.tick);
+    let solo_rise = room.world.is_5v5_enabled()
+        && room.known_queue == Some(halcyon_protocol::ce::KnownQueue::SoloBots);
+    // c65272bb declares all ten heroes on their pads and pulses compact
+    // 251/253 on both teams throughout the public shopping countdown.
+    // Do not consult a hidden hero's current position to infer that state.
+    let public_spawn = solo_rise && prep_end.is_some_and(|end| room.world.tick <= end);
     for index in 0..room.world.entities.len() {
         let hero = room.world.entities.view(index);
         if hero.kind != Kind::Hero || hero.hp() <= 0. || hero.team > 1 {
@@ -248,12 +254,14 @@ pub(crate) fn collect_into_frames(
                 opening(&room.world, id, &mut frames);
             }
         }
+        let public_prefix = frames.len();
         let mut pulse = |definition: BuffDefinition, duration, source| {
             // Each periodic definition refreshes its own instance on this hero.
             let instance = periodic_instance(definition, id);
             frames.push(timed(actor, instance, definition, duration, source));
         };
-        if room.world.in_spawn_stage(hero.team, hero.position()) {
+        let own_stage = public_spawn || room.world.in_spawn_stage(hero.team, hero.position());
+        if own_stage {
             if room.world.blitz_state().is_some() {
                 pulse(
                     BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost,
@@ -274,6 +282,7 @@ pub(crate) fn collect_into_frames(
         }
         if !unlock_cancel.is_empty() || !frames.is_empty() {
             let legacy = room.legacy_aral();
+            let rise_fountain = solo_rise && !public_spawn && own_stage;
             for (seat_idx, seat) in room.seats.iter().enumerate() {
                 let team = usize::from(room.world.entities[seat_idx].team);
                 if (seat.world_actor_written || seat.peers[1].is_some())
@@ -287,7 +296,15 @@ pub(crate) fn collect_into_frames(
                             .extend(unlock_cancel.iter().cloned());
                     }
                     if (!legacy || room.visible[team].contains(&id)) && !frames.is_empty() {
-                        seat_frame.phase1_declare_aoi.extend(frames.iter().cloned());
+                        // The Solo loading snapshot declares all ten heroes. Knowing
+                        // an actor does not reveal its subsequent fountain visits.
+                        let sent = if rise_fountain && !room.world.visible_index(team as u8, index)
+                        {
+                            &frames[..public_prefix]
+                        } else {
+                            &frames[..]
+                        };
+                        seat_frame.phase1_declare_aoi.extend(sent.iter().cloned());
                     }
                 }
             }
