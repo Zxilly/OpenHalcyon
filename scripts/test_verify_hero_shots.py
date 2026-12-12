@@ -5,6 +5,9 @@ from verify_hero_shots import (
     Hero,
     OP_FIRE_PROJ,
     OP_HERO_SPAWN,
+    OP_LEVEL_UP,
+    OP_MODIFY_COOLDOWN,
+    OP_MOD_RES,
     OP_PLAY_TGT_ABILITY,
     audit,
 )
@@ -23,6 +26,75 @@ def play(actor, target, selector):
 
 
 class HeroShots(unittest.TestCase):
+    def test_lyra_heavy_reuses_target_and_requires_energy_and_timer(self):
+        # ff8a37e1. The heavy follows a primary without a second 0415.
+        events = [
+            hero(269, 1502),
+            hero(273, 1500),
+            play(1502, 1500, 9),
+            (
+                OP_FIRE_PROJ,
+                bytes.fromhex("000013644a1db8d600000000003f1212100000000000"),
+            ),
+            (OP_MOD_RES, bytes.fromhex("000005dec182cccd020001000000")),
+            (
+                OP_FIRE_PROJ,
+                bytes.fromhex("000013754a1db8d60000000000401212100000000000"),
+            ),
+            (OP_MODIFY_COOLDOWN, struct.pack(">IIfBB", 1502, 0xD60C580B, 1.0, 1, 0)),
+        ]
+        result = audit(events, aral=True)
+        self.assertFalse(result.issues)
+        self.assertEqual(result.extra, {"Lyra heavy": 1, "Lyra energy debit": 1})
+        level = OP_LEVEL_UP, struct.pack(">I10x", 1502)
+        self.assertEqual(
+            audit([events[0], level, *events[1:]], aral=True).issues,
+            {"Lyra energy cost at level": 1},
+        )
+        self.assertEqual(
+            audit(events[:-1], aral=True).issues, {"Lyra follow-up cooldown": 1}
+        )
+        self.assertEqual(
+            audit(events[:4] + events[5:], aral=True).issues,
+            {"missing Lyra energy debit": 1},
+        )
+        events[5] = (
+            OP_FIRE_PROJ,
+            bytes.fromhex("000013754a1db8d60000000000401212110000000000"),
+        )
+        self.assertEqual(
+            audit(events, aral=True).issues, {"Lyra follow-up muzzle or target": 1}
+        )
+
+    def test_ringo_split_precedes_a_distinct_twirling_target(self):
+        def primary(missile, target):
+            return OP_FIRE_PROJ, struct.pack(
+                ">IIIHBBB5x", missile, 0x0BA95D6B, 0, 91, 21, 21, target
+            )
+
+        split = [
+            hero(243, 1505),
+            hero(269, 1500),
+            play(1505, 1500, 8),
+            (
+                OP_FIRE_PROJ,
+                struct.pack(">IIIHBBB5x", 5000, 0x3E3270A0, 0, 89, 21, 21, 17),
+            ),
+        ]
+        result = audit([*split, primary(5001, 16)], aral=True)
+        self.assertFalse(result.issues)
+        self.assertEqual(result.extra, {"Ringo split": 1, "Ringo 0415/8 -> 040D/91": 1})
+        for bad in (primary(5002, 16), primary(5001, 17)):
+            self.assertEqual(
+                audit([*split, bad], aral=True).issues,
+                {"Ringo split order or target": 1},
+            )
+        self.assertEqual(audit(split, aral=True).issues, {"missing Ringo primary": 1})
+        self.assertEqual(
+            audit([*split, (0x042E, b""), primary(5001, 16)], aral=True).issues,
+            {"missing Ringo primary": 1},
+        )
+
     def test_real_charged_shot_and_alternate_cannot_exchange_operands(self):
         # 8033dd36 records 13317, 13324, 13388, 13392.
         alt = (
@@ -76,7 +148,7 @@ class HeroShots(unittest.TestCase):
             ),
             (
                 OP_FIRE_PROJ,
-                struct.pack(">IIIHBBB5x", 11, 0x4A1DB8D6, 0, 64, 19, 19, 16),
+                struct.pack(">IIIHBBB5x", 11, 0x3E3270A0, 0, 36, 19, 19, 16),
             ),
         ]
         result = audit(events, aral=True)

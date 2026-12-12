@@ -173,6 +173,17 @@ It covers Skye, Caine, Lyra's primary, and the following special cases.
 | Idris | 11 or 12, 10 | 122, 123 | Both crystal hands and the empowered attack use CenterBody |
 | Celeste | 7 or 8 | 16 | Mouth on Queen T3, the only observed skin |
 
+The checker also follows 72 Lyra heavy missiles in `ff8a37e1`. Each uses
+operand 64 on the primary's target, between an energy debit and the shared
+attack cooldown. All nine debit amounts from level 4 through 12 are checked
+bit for bit. A local VGR can omit the debit when energy reaches zero.
+
+Ringo's ARAL check covers 95 primary shots in `b98d3255`. Ordinary attacks
+use 89 or 91 and critical or Double Down attacks use 90 or 92, depending on
+Twirling Silver. All 33 CenterBody split shots use 89, immediately followed
+by a 91 or 92 primary with the next projectile ID and a different target.
+The checker skips this mapping for other modes.
+
 The local run can exercise a subset. The checker reports its actual counts.
 ARAL previews truncate declarations before the scene slot. These three
 recordings use hero IDs 1500–1505 and slots 16–21. VGRs carry the slot

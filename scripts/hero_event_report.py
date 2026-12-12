@@ -173,6 +173,7 @@ def vgr_events(path, *, include_partial=False):
 
 SCENE_SETTINGS = 0x046F
 OP_LEVEL_UP = 0x0434
+OP_MODIFY_COOLDOWN = 0x0428
 ARAL_SCENE = b"*GameMode_Aral_Casual*"
 PREVIEW_BYTES = 48
 ARAL_FRAME_BYTES = {
@@ -183,6 +184,7 @@ ARAL_FRAME_BYTES = {
     OP_MOD_ATTR: 24,
     OP_MOD_RES: 16,
     OP_FIRE_PROJ: 24,
+    OP_MODIFY_COOLDOWN: 16,
     OP_PLAY_TGT_ABILITY: 16,
     OP_PLAY_PT_ABILITY: 24,
     OP_APPLY_BUFF_COMPACT: 24,
@@ -190,7 +192,7 @@ ARAL_FRAME_BYTES = {
 }
 
 
-def aral_events(path):
+def aral_events(path, *, preserve_gaps=False):
     """Read only public gameplay fields in an existing decoded iOS preview."""
     scene = False
     seats = set()
@@ -206,6 +208,9 @@ def aral_events(path):
             expected += 1
             op = row["op"]
             if op not in ARAL_FRAME_BYTES:
+                if preserve_gaps:
+                    # Keep adjacency observable without reading unrelated payloads.
+                    yield op, b""
                 continue
             size = ARAL_FRAME_BYTES[op]
             frame = bytes.fromhex(row["dec"])
