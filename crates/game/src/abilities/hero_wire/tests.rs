@@ -5141,6 +5141,7 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
     );
 }
 
+mod conditional_casts;
 mod idris_lockout;
 
 #[tokio::test]

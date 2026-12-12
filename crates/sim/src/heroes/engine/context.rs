@@ -4055,6 +4055,36 @@ impl Room<'_> {
         true
     }
 
+    /// The native cancel button already confirms the cancellation to the
+    /// caster and witnesses. Stop only SAW's windup or beam without queuing
+    /// a second CastCancelled event, and keep the cooldown after release.
+    pub fn cancel_saw_suppressing_fire(&mut self, actor_id: u32) -> bool {
+        let Some(i) = self.index(actor_id) else {
+            return false;
+        };
+        if self.entities[i].type_id != halcyon_data::EntityTemplate::Saw.as_raw() {
+            return false;
+        }
+        if self
+            .entities
+            .cast(i)
+            .is_some_and(|cast| cast.slot == AbilitySlot::B)
+        {
+            self.entities.take_cast(i, self.state.tick);
+            // A request and its cancel can both arrive before the next tick.
+            self.state.pending_item_events.retain(|ev| {
+                !matches!(ev, Event::Combat(crate::CombatEvent::CastStarted {
+                    source, slot: AbilitySlot::B, ..
+                }) if *source == actor_id)
+            });
+            return true;
+        }
+        HeroKitContext::new(self, &mut Vec::new(), i).remove_owned_effects(|effect| {
+            matches!(effect.kind, KitEffectKind::ChannelBeam { ability_slot, .. }
+                if ability_slot == AbilitySlot::B.idx() as u8)
+        }) != 0
+    }
+
     /// Cancel Skye's Forward Barrage windup or stop an active channel.
     pub fn cancel_skye_barrage(&mut self, actor_id: u32) -> bool {
         let Some(i) = self.index(actor_id) else {

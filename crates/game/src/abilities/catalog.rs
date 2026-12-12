@@ -1532,7 +1532,11 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
         Some(Opcode::RequestCancelAbility)
             if matches!(
                 halcyon_data::EntityTemplate::from_raw(hero),
-                Some(halcyon_data::EntityTemplate::Skye | halcyon_data::EntityTemplate::Ylva)
+                Some(
+                    halcyon_data::EntityTemplate::Skye
+                        | halcyon_data::EntityTemplate::Ylva
+                        | halcyon_data::EntityTemplate::Saw
+                )
             ) =>
         {
             let Ok(request) = halcyon_protocol::RequestCancelAbilityBody::read_padded_zero(&m.body)
@@ -1543,9 +1547,18 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                 return Vec::new();
             };
             let slot = spec.role.slot();
-            if slot == AbilitySlot::A
-                && (room.world.cancel_skye_barrage(id) || room.world.cancel_ylva_charge(id))
-            {
+            let is_saw = hero == halcyon_data::EntityTemplate::Saw.as_raw();
+            let cancelled = match slot {
+                AbilitySlot::A => {
+                    room.world.cancel_skye_barrage(id) || room.world.cancel_ylva_charge(id)
+                }
+                AbilitySlot::B if is_saw => room.world.cancel_saw_suppressing_fire(id),
+                _ => false,
+            };
+            if is_saw && !cancelled {
+                return Vec::new();
+            }
+            if cancelled {
                 room.seats[seat].native_abilities.catalog_cast = None;
                 native_abilities::hero_wire::on_cancel(room, id);
             }
@@ -1619,6 +1632,11 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             };
             match intent {
                 CatalogCastIntent::Cancel { slot, reply } => {
+                    if hero == halcyon_data::EntityTemplate::Saw.as_raw()
+                        && !room.world.cancel_saw_suppressing_fire(id)
+                    {
+                        return Vec::new();
+                    }
                     if hero == halcyon_data::EntityTemplate::Ylva.as_raw()
                         && !room.world.cancel_ylva_charge(id)
                     {

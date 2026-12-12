@@ -1,0 +1,183 @@
+//! Client requests through the room, including the confirming seat and a visible ally.
+use super::*;
+use halcyon_protocol::{CancelAbilityBody, RequestCancelAbilityBody};
+
+fn tick_peers(
+    room: &mut Room,
+    owner: &mut mpsc::Receiver<Delivery>,
+    ally: &mut mpsc::Receiver<Delivery>,
+    ticks: usize,
+) -> [Vec<Message>; 2] {
+    let mut result = [Vec::new(), Vec::new()];
+    for _ in 0..ticks {
+        room.tick();
+        result[0].extend(drain_deliveries(owner));
+        result[1].extend(drain_deliveries(ally));
+    }
+    result
+}
+
+#[tokio::test]
+async fn idris_shroudstep_sends_the_dash_pair_or_one_blink_on_both_seats() {
+    // ARAL 01, Idris 1500. The two point plays share the exact aim, including Y.
+    let aim = [0xc1b710f5, 0x3cac83c9, 0xbea6be1c].map(f32::from_bits);
+    for (weapon, crystal, expected) in [
+        (false, 0., &[0, 1][..]),
+        (false, 100., &[0, 1]),
+        (true, 0., &[2]),
+        (true, 100., &[2]),
+    ] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        if weapon {
+            let caster = room.world.entities[0].id;
+            let spawn = room.world.entities.position(2);
+            room.world.entities.set_position(0, spawn);
+            room.world.entities.set_gold(0, 10_000);
+            room.world
+                .purchase(caster, halcyon_sim::BasicItem::Sorrowblade)
+                .unwrap();
+        }
+        room.world.entities[0].item_stats.crystal = crystal;
+        room.world.entities.set_position(
+            0,
+            Position {
+                x: aim[0] + 3.,
+                y: aim[2],
+            },
+        );
+        tick_peers(&mut room, &mut owner, &mut ally, 1);
+        let request = RequestPointAbilityBody {
+            coordinates: aim,
+            selector: 0,
+        }
+        .encode_padded();
+        room.receive(0, 1, request).unwrap();
+        for messages in tick_peers(&mut room, &mut owner, &mut ally, 12) {
+            let plays: Vec<_> = messages
+                .iter()
+                .filter(|m| m.is(Opcode::PlayPointAbility))
+                .map(|m| PlayPointAbilityBody::read_exact_or_padded(&m.body).unwrap())
+                .filter(|play| play.actor == 1500)
+                .map(|play| {
+                    assert_eq!(play.coordinates, aim);
+                    play.selector
+                })
+                .collect();
+            assert_eq!(plays, expected, "WP {weapon}, CP {crystal}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn viola_primary_request_plays_the_current_chord_only_after_three_notes() {
+    // Build AAA, then roll the same notes through AAB, ABB and BBB.
+    for (extra_notes, expected) in [(0, 3), (1, 4), (2, 5), (3, 6)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Viola.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_max_hp(0, 30_000.);
+        room.world.entities.set_hp(0, 30_000.);
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let song = RequestTargetAbilityBody {
+            target: u32::MAX,
+            selector: 3,
+        }
+        .encode_padded();
+        for index in 0..3 + extra_notes {
+            if index == 2 {
+                assert!(room.receive(0, 1, song.clone()).unwrap().is_empty());
+                assert!(room.seats[0].native_abilities.catalog_cast.is_none());
+            }
+            let note = RequestPointAbilityBody {
+                coordinates: [12., 0., 0.],
+                selector: u8::from(index >= 3),
+            }
+            .encode_padded();
+            room.receive(0, 1, note).unwrap();
+            tick_peers(&mut room, &mut owner, &mut ally, 85);
+        }
+        let source = room.world.entities[0].id;
+        assert_eq!(room.world.viola_song_selector(source), Some(expected));
+        room.receive(0, 1, song).unwrap();
+        for messages in tick_peers(&mut room, &mut owner, &mut ally, 12) {
+            let plays: Vec<_> = messages
+                .iter()
+                .filter(|m| m.is(Opcode::PlayTargetAbility))
+                .map(|m| PlayTargetAbilityBody::read_exact_or_padded(&m.body).unwrap())
+                .filter(|play| play.actor == 1500)
+                .map(|play| (play.target, play.selector))
+                .collect();
+            assert_eq!(plays, [(u32::MAX, expected)]);
+        }
+        assert_eq!(room.world.viola_song_selector(source), None);
+    }
+}
+
+#[tokio::test]
+async fn saw_b_cancel_stops_suppressing_fire_for_caster_and_witness() {
+    for (explicit, cancel_tick) in [(false, 12), (true, 12), (false, 3), (true, 0)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Saw.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let request = RequestPointAbilityBody {
+            coordinates: [13., 0., 0.],
+            selector: 2,
+        }
+        .encode_padded();
+        room.receive(0, 1, request).unwrap();
+        let other = RequestCancelAbilityBody {
+            ability_slot: 1,
+            cancel_flag: 0,
+        }
+        .encode_padded();
+        assert!(room.receive(0, 1, other).unwrap().is_empty());
+        let bullet = |m: &Message| {
+            m.is(Opcode::FireDirectedProjectile)
+                && matches!(ProjectileAction::read_body(Opcode::FireDirectedProjectile, &m.body),
+                Some(ProjectileAction::FireDirected(f)) if f.operand == 101)
+        };
+        for messages in tick_peers(&mut room, &mut owner, &mut ally, cancel_tick) {
+            assert_eq!(messages.iter().any(bullet), cancel_tick == 12);
+        }
+        let hp = room.world.entities.hp(5);
+        assert_eq!(hp < 3000., cancel_tick == 12);
+        let cancel = if explicit {
+            RequestCancelAbilityBody {
+                ability_slot: 2,
+                cancel_flag: 0,
+            }
+            .encode_padded()
+        } else {
+            RequestTargetAbilityBody {
+                target: u32::MAX,
+                selector: 4,
+            }
+            .encode_padded()
+        };
+        let replies = room.receive(0, 1, cancel.clone()).unwrap();
+        assert!(room.receive(0, 1, cancel).unwrap().is_empty());
+        let [mut owner_messages, ally_messages] = tick_peers(&mut room, &mut owner, &mut ally, 44);
+        assert_eq!(room.world.entities.hp(5), hp, "damage after cancel");
+        owner_messages.extend(replies);
+        for messages in [owner_messages, ally_messages] {
+            assert!(!messages.iter().any(bullet));
+            assert!(!messages.iter().any(|m| {
+                m.is(Opcode::PlayPointAbility)
+                    && PlayPointAbilityBody::read_body(&m.body)
+                        .is_ok_and(|play| play.actor == 1500 && play.selector == 2)
+            }));
+            let cancellations: Vec<_> = messages
+                .iter()
+                .filter(|m| m.is(Opcode::CancelAbility))
+                .map(|m| CancelAbilityBody::read_exact_or_padded(&m.body).unwrap())
+                .filter(|body| body.actor == 1500)
+                .map(|body| (body.reference, body.cancel_shared))
+                .collect();
+            assert_eq!(cancellations, [if explicit { (2, 0) } else { (4, 1) }]);
+        }
+    }
+}
