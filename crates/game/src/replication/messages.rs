@@ -814,8 +814,10 @@ fn combat_event_with_source(
             const VARYA_CHAIN_PRIMARY_PRESENTATION: u16 = 1;
             const STORMGUARD_PRESENTATION: u16 = 1;
             const VARYA_CHAIN_SECONDARY_PRESENTATION: u16 = 0;
-            let blitz_splash = effect == halcyon_sim::ImpactEffect::BaronRocketSplash
-                && world.uses_standard_blitz_basic_attack_phases();
+            // c65272bb at 83.248 s: a normal weapon hit followed by two
+            // splash operands. This presentation is shared with standard Blitz.
+            let rocket_splash = effect == halcyon_sim::ImpactEffect::BaronRocketSplash
+                && (world.is_5v5_enabled() || world.uses_standard_blitz_basic_attack_phases());
             // c65272bb: 23 mortar and 32 Dance of Leaves primary impacts use
             // 74 with their respective crystal and weapon damage classes.
             let rise_area_hit = world.is_5v5_enabled()
@@ -828,7 +830,7 @@ fn combat_event_with_source(
                 damage.origin == halcyon_sim::DamageOrigin::Ability
                     && damage.school == DamageSchool::Crystal
             });
-            let presentation_word = if blitz_splash {
+            let presentation_word = if rocket_splash {
                 BARON_ROCKET_SPLASH_PRESENTATION
             } else if knockback || rise_area_hit {
                 KNOCKBACK_PRESENTATION
@@ -855,7 +857,7 @@ fn combat_event_with_source(
             );
             let class = if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
                 HealthImpactType::Crystal.raw()
-            } else if blitz_splash {
+            } else if rocket_splash {
                 HealthImpactType::Weapon.raw()
             } else {
                 damage_type.raw()
@@ -1524,6 +1526,75 @@ mod combat_tests {
                 (-78., word, 1, 0)
             );
         }
+    }
+
+    #[test]
+    fn rise_rocket_and_stormguard_impacts_match_native_operands() {
+        use halcyon_sim::{DamageOrigin, ImpactEffect};
+        let mut world = World::new(3, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let impact = |source, target, amount, effect, school| {
+            let event = Event::Combat(CombatEvent::Damage {
+                source: source - 1499u32,
+                target: target - 1499u32,
+                amount,
+                hp: 1.,
+                projectile: None,
+                effect,
+                presentation: Some(DamagePresentation {
+                    origin: DamageOrigin::Ability,
+                    school,
+                    basic_projectile_release_tick: None,
+                    source_kind: Some(Kind::Hero),
+                    critical: false,
+                    unclamped_hp_damage: amount,
+                    absorbed: 0.,
+                    shield_before: ActorShieldState::default(),
+                    shield_after: ActorShieldState::default(),
+                }),
+            });
+            let row = combat_event(&world, &event, |_| true).unwrap();
+            assert!(row.is(crate::Opcode::HealthImpact));
+            row.body
+        };
+        // Solo c65272bb, 83.248 s and 48.629 s, including trailing padding.
+        assert_eq!(
+            &impact(
+                1523,
+                1518,
+                35.5,
+                ImpactEffect::Standard,
+                DamageSchool::Weapon
+            )[..],
+            &[
+                0, 0, 5, 0xee, 0, 0, 5, 0xf3, 0xc2, 0x0e, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
+        assert_eq!(
+            &impact(
+                1523,
+                9707,
+                71. * 0.9 * 0.5,
+                ImpactEffect::BaronRocketSplash,
+                DamageSchool::Weapon
+            )[..],
+            &[
+                0, 0, 0x25, 0xeb, 0, 0, 5, 0xf3, 0xc1, 0xff, 0x99, 0x99, 0, 0x41, 0, 0, 0, 0, 0, 0,
+                0, 0
+            ]
+        );
+        assert_eq!(
+            &impact(
+                1517,
+                9203,
+                250.,
+                ImpactEffect::StormguardHit,
+                DamageSchool::True
+            )[..],
+            &[
+                0, 0, 0x23, 0xf3, 0, 0, 5, 0xed, 0xc3, 0x7a, 0, 0, 0, 1, 2, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
     }
 
     #[test]
