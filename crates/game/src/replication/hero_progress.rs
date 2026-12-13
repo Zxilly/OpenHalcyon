@@ -565,7 +565,9 @@ pub(crate) fn reward_change(
     let flagged = match reward {
         RewardSource::Bounty | RewardSource::HeroKill { .. } => true,
         RewardSource::PeriodicIncome => resource == ActorResource::Experience,
-        RewardSource::Passive | RewardSource::LaneLastHit => false,
+        RewardSource::Passive | RewardSource::LaneLastHit | RewardSource::CampLastHit { .. } => {
+            false
+        }
     };
     ResourceChange {
         actor: u32::from(wire_id(id)),

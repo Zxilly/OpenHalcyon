@@ -17,6 +17,8 @@ use super::{Batch, slots::tower_aggro::View};
 use crate::transport::Delivery;
 use crate::{Message, Room};
 
+mod treant;
+
 const TOWER_PROFILE: u32 = 403_962_522;
 const MINION_PROFILE: u32 = 6_148_364;
 const DRAGON_MOUTH_PROFILE: u32 = 0x4620_047c;
@@ -543,6 +545,7 @@ pub(crate) fn collect_into_frames(
             shots.push(shot);
         }
     }
+    treant::collect(room, events, frames);
     if shots.is_empty() {
         return;
     }
@@ -613,6 +616,9 @@ pub(crate) fn recordable(m: &Message) -> bool {
         return false;
     }
     match (f.profile_word, f.operand) {
+        (treant::PROFILE, treant::OPERAND) => {
+            treant::valid_slots(a, b) && f.values[0].to_bits() == 0
+        }
         (TOWER_PROFILE, 113) => {
             (2..=199).contains(&a) && (2..=199).contains(&b) && f.values[0].to_bits() == 0
         }

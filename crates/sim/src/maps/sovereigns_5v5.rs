@@ -669,6 +669,8 @@ pub struct Map5v5State {
     palette: UnitPalette5v5,
     #[serde(skip_serializing_if = "Option::is_none")]
     assisted_team: Option<u8>,
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    solo_camp_rewards: bool,
     camps: Vec<CampSlotState>,
     neutral_homes: BTreeMap<u32, NeutralHome>,
     ghostwing: BossPitState,
@@ -777,6 +779,7 @@ impl Map5v5State {
             },
             next_purchase: [crate::AralStarter::VisionTotem.grant().instance + 1; 10],
             assisted_team: None,
+            solo_camp_rewards: false,
             jungle_roles: data
                 .and_then(GameData::cosmetics)
                 .into_iter()
@@ -942,14 +945,17 @@ impl Room<'_> {
     /// must not move the assistance to another side or remove it.
     pub fn configure_solo_rise_owner(&mut self, seat: usize) {
         if self.tick == 0
-            && self.bot_difficulty == Some(halcyon_data::BotDifficulty::VeryEasy)
             && let Some(owner) = self.entities.get(seat)
             && owner.kind == Kind::Hero
             && !owner.bot
         {
             let team = owner.team;
+            let assisted = self.bot_difficulty == Some(halcyon_data::BotDifficulty::VeryEasy);
             if let Some(map) = self.map_5v5.as_mut() {
-                map.assisted_team.get_or_insert(team);
+                map.solo_camp_rewards = true;
+                if assisted {
+                    map.assisted_team.get_or_insert(team);
+                }
             }
         }
     }
@@ -1973,6 +1979,23 @@ impl Room<'_> {
         if killer_team >= 2 {
             return;
         }
+        // All ten observed Solo camp kills in c65272bb use the unit bounty
+        // with an unflagged gold delta. In particular #42072 pays 220 for
+        // the Gold Treant. There is no second payment for the last hitter.
+        let solo_last_hit = self
+            .map_5v5
+            .as_ref()
+            .is_some_and(|map| map.solo_camp_rewards)
+            && matches!(
+                EntityTemplate::from_raw(dead.dead_type_id),
+                Some(
+                    EntityTemplate::HealingTreant
+                        | EntityTemplate::GoldTreant
+                        | EntityTemplate::CrystalTreant
+                        | EntityTemplate::BigBear
+                        | EntityTemplate::SmallBear
+                )
+            );
         let mut allies = [0usize; 5];
         let mut count = 0usize;
         for j in 0..self.entities.len().min(10) {
@@ -1987,10 +2010,21 @@ impl Room<'_> {
             if !near {
                 continue;
             }
-            let share = if aid == killer_id {
-                bounty + extra_gold
+            let (share, reward) = if aid == killer_id && solo_last_hit {
+                (
+                    bounty,
+                    crate::RewardSource::CampLastHit {
+                        victim: dead.dead_id,
+                        template: dead.dead_type_id,
+                    },
+                )
+            } else if aid == killer_id {
+                (bounty + extra_gold, crate::RewardSource::Bounty)
             } else {
-                (bounty * 3 / 10) + (extra_gold / 2)
+                (
+                    (bounty * 3 / 10) + (extra_gold / 2),
+                    crate::RewardSource::Bounty,
+                )
             };
             if share > 0 {
                 let cur_gold = self.entities.gold(j);
@@ -2005,7 +2039,7 @@ impl Room<'_> {
                     ProgressionEvent::GoldAward {
                         id: aid,
                         amount: share,
-                        reward: crate::RewardSource::Bounty,
+                        reward,
                     }
                     .into(),
                 );
@@ -3105,6 +3139,62 @@ mod tests {
         world.map_5v5.as_mut().unwrap().blackclaw.pending_descent = Some((tick, 0, 1));
         world.advance_5v5(&mut Vec::new());
         assert_eq!(world.blackclaw_status().unwrap().1.unwrap() + 1499, 6592);
+    }
+
+    #[test]
+    fn solo_rise_camp_bounty_does_not_change_pvp_or_nearby_shares() {
+        use crate::RewardSource;
+        use halcyon_data::BotDifficulty;
+        for (mode, expected, assisted) in [
+            (None, 280, None),
+            (Some(BotDifficulty::Medium), 220, None),
+            (Some(BotDifficulty::VeryEasy), 220, Some(0)),
+        ] {
+            let (mut world, _) = setup_5v5_world();
+            if let Some(difficulty) = mode {
+                world.set_bot_difficulty(Some(difficulty));
+                world.configure_solo_rise_owner(0);
+            }
+            world.tick = 100 * TICK_HZ;
+            assert_eq!(world.solo_rise_assisted_team(), assisted);
+            let pos = Position { x: 0., y: 0. };
+            world.entities.set_position(0, pos);
+            world.entities.set_position(1, pos);
+            let camp = NeutralDeath5v5 {
+                dead_id: 25,
+                dead_pos: pos,
+                dead_level: 1,
+                dead_type_id: EntityTemplate::GoldTreant.as_raw(),
+                killer_id: 1,
+                killer_team: 0,
+                bounty: 220,
+                xp: 40.,
+            };
+            let before = world.entities.gold(0);
+            let mut events = Vec::new();
+            world.distribute_5v5_camp_rewards(&camp, 60, &mut events);
+            assert_eq!(world.entities.gold(0) - before, expected);
+            let award = |actor| {
+                events.iter().find_map(|ev| match *ev {
+                    Event::Progression(ProgressionEvent::GoldAward { id, amount, reward })
+                        if id == actor =>
+                    {
+                        Some((amount, reward))
+                    }
+                    _ => None,
+                })
+            };
+            let reward = if mode.is_some() {
+                RewardSource::CampLastHit {
+                    victim: 25,
+                    template: 324,
+                }
+            } else {
+                RewardSource::Bounty
+            };
+            assert_eq!(award(1), Some((expected, reward)));
+            assert_eq!(award(2), Some((96, RewardSource::Bounty)));
+        }
     }
 
     #[test]

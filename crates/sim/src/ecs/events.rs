@@ -580,6 +580,12 @@ pub enum RewardSource {
     Passive,
     /// Rise and ARAL scheduled payments have distinct XP flags from gold.
     PeriodicIncome,
+    /// Neutral actors are removed before replication needs the original
+    /// template and the last hitter's corresponding death record.
+    CampLastHit {
+        victim: u32,
+        template: u16,
+    },
 }
 
 impl RewardSource {
