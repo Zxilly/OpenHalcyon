@@ -693,6 +693,14 @@ pub enum ItemEvent {
         effect: u32,
         level: u8,
     },
+    /// Signed power, haste, armor and shield contributions of an infusion.
+    InfusionModifiers {
+        actor: u32,
+        effect: u32,
+        kind: BasicItem,
+        refund: bool,
+        values: [f32; 4],
+    },
     ReflexActivated {
         actor: u32,
         item: u32,

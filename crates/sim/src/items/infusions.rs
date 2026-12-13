@@ -50,6 +50,35 @@ impl Rule {
             ranges,
         })
     }
+    // ff8a37e1 #13528..41 and b98d3255 #25783..94 separate the
+    // level contribution, level-zero intercept and first step. Expiry
+    // refunds the full level contribution then the intercept (#45009..18).
+    fn emit_aral(self, actor: u32, active: Active, grant: bool, events: &mut Vec<Event>) {
+        let level = f32::from(active.level.clamp(1, 12));
+        let step = self.ranges.map(|[lo, hi]| (hi - lo) / 11.);
+        let intercept = std::array::from_fn(|i| self.ranges[i][0] - step[i]);
+        let mut emit = |values| {
+            events.push(
+                ItemEvent::InfusionModifiers {
+                    actor,
+                    effect: active.effect,
+                    kind: active.kind,
+                    refund: !grant,
+                    values,
+                }
+                .into(),
+            )
+        };
+        if grant {
+            emit(step.map(|v| v * (level - 1.)));
+            emit(intercept);
+            emit(step);
+        } else {
+            emit(step.map(|v| -v * level));
+            emit(intercept.map(|v| -v));
+        }
+    }
+
     fn change(self, hero: &mut Entity, kind: BasicItem, level: u8, sign: f32) -> [f32; 4] {
         let fraction = f32::from(level.clamp(1, 12) - 1) / 11.;
         let [power, speed, armor, shield] = self
@@ -69,7 +98,26 @@ impl Rule {
     }
 }
 
-fn emit_infusion_deltas(actor: u32, kind: BasicItem, deltas: [f32; 4], events: &mut Vec<Event>) {
+fn emit_infusion_deltas(
+    actor: u32,
+    kind: BasicItem,
+    deltas: [f32; 4],
+    effect: Option<u32>,
+    events: &mut Vec<Event>,
+) {
+    if let Some(effect) = effect {
+        events.push(
+            ItemEvent::InfusionModifiers {
+                actor,
+                effect,
+                kind,
+                refund: false,
+                values: deltas,
+            }
+            .into(),
+        );
+        return;
+    }
     let [power, speed, armor, shield] = deltas;
     let pairs = if kind == WeaponInfusion {
         [
@@ -140,6 +188,7 @@ pub(crate) fn update(
     hero_level: u8,
     tick: u64,
     shop: &Shop,
+    aral: bool,
     events: &mut Vec<Event>,
 ) {
     let Some(active) = hero.item_stats.infusion else {
@@ -158,7 +207,13 @@ pub(crate) fn update(
             added[2] + removed[2],
             added[3] + removed[3],
         ];
-        emit_infusion_deltas(hero.id, active.kind, net, events);
+        emit_infusion_deltas(
+            hero.id,
+            active.kind,
+            net,
+            aral.then_some(active.effect),
+            events,
+        );
         events.push(
             ItemEvent::InfusionLevel {
                 actor: hero.id,
@@ -172,7 +227,11 @@ pub(crate) fn update(
             ..active
         })
     } else {
-        emit_infusion_deltas(hero.id, active.kind, removed, events);
+        if aral {
+            rule.emit_aral(hero.id, active, false, events);
+        } else {
+            emit_infusion_deltas(hero.id, active.kind, removed, None, events);
+        }
         None
     };
 }
@@ -216,18 +275,44 @@ impl Room<'_> {
                 .infusion(old.kind)
                 .expect("active rule")
                 .change(hero, old.kind, old.level, -1.);
-            (old.kind, d)
+            (old, d)
         });
         let added_new = rule.change(hero, held.kind, hero_level, 1.);
-        if let Some((old_kind, d)) = removed_old {
-            emit_infusion_deltas(hero_id, old_kind, d, &mut self.state.pending_item_events);
+        let active = Active {
+            effect,
+            kind: held.kind,
+            level: hero_level,
+            until: self.state.tick.saturating_add(rule.duration),
+        };
+        let aral = matches!(self.state.layout, crate::ecs::rules::Layout::Aral { .. });
+        if let Some((old, d)) = removed_old {
+            if aral {
+                self.state
+                    .shop
+                    .infusion(old.kind)
+                    .expect("active rule")
+                    .emit_aral(hero_id, old, false, &mut self.state.pending_item_events);
+            } else {
+                emit_infusion_deltas(
+                    hero_id,
+                    old.kind,
+                    d,
+                    None,
+                    &mut self.state.pending_item_events,
+                );
+            }
         }
-        emit_infusion_deltas(
-            hero_id,
-            held.kind,
-            added_new,
-            &mut self.state.pending_item_events,
-        );
+        if aral {
+            rule.emit_aral(hero_id, active, true, &mut self.state.pending_item_events);
+        } else {
+            emit_infusion_deltas(
+                hero_id,
+                held.kind,
+                added_new,
+                None,
+                &mut self.state.pending_item_events,
+            );
+        }
         self.state.pending_item_events.push(
             ItemEvent::InfusionApplied {
                 actor: hero.id,
@@ -252,12 +337,7 @@ impl Room<'_> {
                 .into(),
             );
         }
-        hero.item_stats.infusion = Some(Active {
-            effect,
-            kind: held.kind,
-            level: hero_level,
-            until: self.state.tick.saturating_add(rule.duration),
-        });
+        hero.item_stats.infusion = Some(active);
         Ok(())
     }
 }

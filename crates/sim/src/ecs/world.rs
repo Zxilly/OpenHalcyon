@@ -3544,6 +3544,7 @@ impl Room<'_> {
                         hero_level,
                         self.state.tick,
                         &self.state.shop,
+                        matches!(self.state.layout, Layout::Aral { .. }),
                         events,
                     );
                 }

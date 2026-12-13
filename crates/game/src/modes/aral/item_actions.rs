@@ -14,6 +14,74 @@ fn consume_infusion(actor: u32, instance: u32) -> Message {
     .encode()
 }
 
+fn infusion_attributes(event: &Event) -> Option<(u32, Batch)> {
+    use halcyon_sim::NativeItemStat::*;
+    let Event::Item(ItemEvent::InfusionModifiers {
+        actor,
+        effect,
+        kind,
+        values,
+        ..
+    }) = *event
+    else {
+        return None;
+    };
+    let stats = match kind {
+        BasicItem::WeaponInfusion => [WeaponPower, AttackSpeed, Armor, Shield],
+        BasicItem::CrystalInfusion => [CrystalPower, CooldownSpeed, Armor, Shield],
+        _ => return None,
+    };
+    let source = effect.checked_add(u32::from(wire_id(0)))?;
+    let messages = stats
+        .into_iter()
+        .zip(values)
+        .filter(|(_, value)| value.is_finite() && *value != 0.)
+        .map(|(stat, value)| {
+            halcyon_protocol::AttributeChange {
+                actor: u32::from(wire_id(actor)),
+                source,
+                value,
+                index: stat.wire_index(),
+                layer: stat.layer(),
+                set_mode: 0,
+            }
+            .message()
+        })
+        .collect();
+    Some((actor, messages))
+}
+
+// Grants and rank changes must follow the instance declaration. In particular,
+// a purchase and consume in one tick must defer the entire transaction together.
+fn transaction(world: &World, preceding: &[Event], event: &Event) -> Option<(u32, Batch)> {
+    let (effect, tail) = match *event {
+        Event::Item(ItemEvent::InfusionApplied { effect, .. }) => (effect, 1),
+        Event::Item(ItemEvent::InfusionLevel { effect, .. }) => (effect, 0),
+        Event::Item(ItemEvent::InfusionModifiers { refund: true, .. }) => {
+            return infusion_attributes(event);
+        }
+        Event::Item(ItemEvent::InfusionModifiers { .. }) => return None,
+        _ => return action(world, event),
+    };
+    let (actor, mut batch) = action(world, event)?;
+    let insert = batch.len() - tail;
+    let count = preceding
+        .iter()
+        .rev()
+        .take_while(|e| {
+            matches!(e,
+        Event::Item(ItemEvent::InfusionModifiers {actor:a, effect:id, refund:false, ..})
+        if (*a,*id)==(actor,effect))
+        })
+        .count();
+    let grants = preceding[preceding.len() - count..]
+        .iter()
+        .filter_map(infusion_attributes)
+        .flat_map(|(_, msgs)| msgs);
+    batch.splice(insert..insert, grants);
+    Some((actor, batch))
+}
+
 /// The ARAL camera recorded other actors' transactions from either team.
 fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
     match *event {
@@ -419,7 +487,10 @@ fn witnessed(view: &mut tower_aggro::View, event: &Event) -> bool {
             seen.preceding = seen.active.replace(effect);
             true
         }
-        Event::Item(ItemEvent::InfusionLevel { actor, effect, .. }) => {
+        Event::Item(
+            ItemEvent::InfusionLevel { actor, effect, .. }
+            | ItemEvent::InfusionModifiers { actor, effect, .. },
+        ) => {
             let Some(seen) = slot_idx(actor).and_then(|idx| view.infusion_effects.get(idx)) else {
                 return actor != 0;
             };
@@ -514,7 +585,7 @@ impl AfterPurchases<'_> {
 impl Room {
     pub(crate) fn publish_aral_items<'a>(&mut self, events: &'a [Event]) -> AfterPurchases<'a> {
         let mut pending = AfterPurchases::default();
-        for event in events {
+        for (index, event) in events.iter().enumerate() {
             if let Event::Item(ItemEvent::ItemCooldownUpdated {
                 actor,
                 key,
@@ -546,7 +617,7 @@ impl Room {
                 }
                 continue;
             }
-            let Some((id, batch)) = action(&self.world, event) else {
+            let Some((id, batch)) = transaction(&self.world, &events[..index], event) else {
                 continue;
             };
             let Some(entity) = self.world.entities.iter_views().find(|e| e.id == id) else {
@@ -564,7 +635,14 @@ impl Room {
                 let declared = self.scene_views[i].knows(id);
                 let stream_ready =
                     ch1 || (seat.world_actor_written && seat.preamble.confirmed() && declared);
-                let visible_ok = (!legacy_aral && is_sale && (declared || ch1))
+                // Refund only a previously witnessed effect, even if its
+                // original duration ends while the owner is out of sight.
+                let visible_ok = (declared
+                    && matches!(
+                        event,
+                        Event::Item(ItemEvent::InfusionModifiers { refund: true, .. })
+                    ))
+                    || (!legacy_aral && is_sale && (declared || ch1))
                     || (self.visible[usize::from(team)].contains(&id)
                         && self.world.visible(team, &entity));
                 if legacy_aral
@@ -585,6 +663,7 @@ impl Room {
                                 | Event::Item(ItemEvent::InfusionApplied { .. })
                                 | Event::Item(ItemEvent::InfusionReplaced { .. })
                                 | Event::Item(ItemEvent::InfusionLevel { .. })
+                                | Event::Item(ItemEvent::InfusionModifiers { .. })
                                 | Event::Item(ItemEvent::ItemActivated { .. })
                         ))
                     || !stream_ready

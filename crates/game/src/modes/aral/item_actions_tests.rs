@@ -283,6 +283,93 @@ fn aral_room() -> (Rooms, Uuid) {
 }
 
 #[tokio::test]
+async fn infusion_transactions_split_the_real_bonus_between_level_and_consume() {
+    use halcyon_protocol::AttributeChange;
+    for (kind, level, indices, observed, total) in [
+        // ff8a37e1 #13528 and b98d3255 #25783. The actor and effect are
+        // allocated locally, the value and the last three fields are fixed.
+        (
+            BasicItem::CrystalInfusion,
+            5,
+            [5, 25, 7, 8],
+            0x412e_8ba3u32,
+            [40.90909, 0.10227273, 13.636364, 13.636364],
+        ),
+        (
+            BasicItem::WeaponInfusion,
+            7,
+            [4, 15, 7, 8],
+            0x412e_8ba3u32,
+            [30.90909, 0.2590909, 15.454546, 15.454546],
+        ),
+    ] {
+        let (rooms, id) = aral_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let world = &mut room.world;
+        let actor = world.entities[0].id;
+        world.entities.set_level(0, level);
+        world.entities.set_gold(0, 50_000);
+        let item = world.purchase(actor, kind).unwrap().granted;
+        world
+            .command(
+                actor,
+                halcyon_sim::Command::ConsumeInfusion {
+                    instance: item.instance,
+                },
+            )
+            .unwrap();
+        let events = world.step();
+        let (apply, effect) = events
+            .iter()
+            .find_map(|e| match *e {
+                Event::Item(ItemEvent::InfusionApplied { effect, .. }) => Some((e, effect)),
+                _ => None,
+            })
+            .unwrap();
+        let pos = events.iter().position(|e| e == apply).unwrap();
+        let (_, batch) = transaction(world, &events[..pos], apply).unwrap();
+        assert_eq!(batch.len(), 16);
+        assert!(batch[1].is(Opcode::ApplyBuffCompact));
+        assert!(batch[15].is(Opcode::ConsumeItem));
+        assert_eq!(
+            &batch[3].body[8..15],
+            &[observed.to_be_bytes().as_slice(), &[indices[0], 1, 0]].concat()
+        );
+        let mut sum = [0.; 4];
+        let mut observe = |messages: &[Message]| {
+            for (index, m) in messages.iter().enumerate() {
+                assert!(m.is(Opcode::ModifyActorAttribute));
+                let attr = AttributeChange::read_exact_or_padded(&m.body).unwrap();
+                assert_eq!(attr.source, effect + 1499);
+                assert_eq!(attr.index, indices[index % 4]);
+                sum[index % 4] += attr.value;
+            }
+            sum
+        };
+        let applied = observe(&batch[3..15]);
+        for (actual, want) in applied.into_iter().zip(total) {
+            assert!((actual - want).abs() < 1e-4);
+        }
+        let mut view = tower_aggro::View::default();
+        let mut late = tower_aggro::View::default();
+        assert!(witnessed(&mut view, apply));
+        world.tick = 150 * halcyon_sim::TICK_HZ;
+        let expiry = world.step();
+        let mut refund = Vec::new();
+        for event in &expiry {
+            if matches!(event, Event::Item(ItemEvent::InfusionModifiers { .. })) {
+                assert!(witnessed(&mut view, event));
+                assert!(!witnessed(&mut late, event));
+                refund.extend(transaction(world, &expiry, event).unwrap().1);
+            }
+        }
+        assert_eq!(refund.len(), 8);
+        assert!(observe(&refund).into_iter().all(|n| n.abs() < 1e-4));
+    }
+}
+
+#[tokio::test]
 async fn hidden_infusion_removes_only_a_granted_handle_without_revealing_the_cast() {
     let (rooms, id) = aral_room();
     let shared = rooms.room(id).unwrap();
