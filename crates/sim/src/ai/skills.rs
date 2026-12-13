@@ -141,12 +141,18 @@ impl Room<'_> {
         }
         let origin = self.entities.position(caster);
         let team = self.entities[caster].team;
+        // c65272bb #37921..38013: Vanguard also accelerates a teammate
+        // leaving the fountain after a recall. The ally buff gives twice
+        // the speed of a self cast. Keep the opening Homeguard separate.
+        let leaving_base = self.is_5v5_enabled()
+            && self.tick > crate::maps::sovereigns_5v5::HOMEGUARD_MATCH_START_TICKS
+            && self.in_spawn_stage(team, origin);
         let ally = self.lowest_ally(caster, |i| {
             let id = self.entities[i].id;
             let status = self.entities.status(i);
             let health = self.entities.hp(i) / self.entities.max_hp(i).max(1.0);
             if i == caster
-                || health > 0.80
+                || (health > 0.80 && !leaving_base)
                 || (status.barrier_until > self.tick && status.barrier > 0.)
                 || self.entities.is_rebooting(i)
                 || !self.can_cast(caster, slot, CastTarget::Entity(id))
@@ -161,6 +167,19 @@ impl Room<'_> {
                 return false;
             }
             let danger = self.evaluate_threat(i);
+            if leaving_base && self.in_spawn_stage(team, landing) {
+                let objective = self.layout.objective(1 - team);
+                return health >= 0.80
+                    && danger.nearby_enemy_heroes == 0
+                    && landing.dist(objective) < origin.dist(objective)
+                    && self.entities.route_goal(i).is_some_and(|goal| {
+                        !self.in_spawn_stage(team, goal)
+                            && goal.dist(objective) < landing.dist(objective)
+                    });
+            }
+            if health > 0.80 {
+                return false;
+            }
             let hit_recently = self.entities.hero_kit(i).is_some_and(|k| {
                 k.last_damaged_tick > 0
                     && self.tick.saturating_sub(k.last_damaged_tick) <= 2 * crate::TICK_HZ
@@ -1877,6 +1896,38 @@ mod tests {
         w.entities.set_position(1, Position { x: 46., y: 0. });
         w.entities.set_energy(0, 0.);
         assert_eq!(choose(&w, None), None);
+    }
+
+    #[test]
+    fn vanguard_can_help_a_recovered_ally_walk_out_of_the_fountain() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(12, 10, data).unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        w.select_hero(0, "Ardan", data).unwrap();
+        w.select_hero(2, "Varya", data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.set_modern_ai(true);
+        w.set_external_bot_driver(true);
+        w.entities.set_level(0, 9);
+        w.command(1, Command::Learn(AbilitySlot::A)).unwrap();
+        w.tick = crate::maps::sovereigns_5v5::HOMEGUARD_MATCH_START_TICKS + 1;
+        w.entities.set_position(0, Position { x: -97., y: 0. });
+        w.entities.set_position(2, Position { x: -94., y: 0. });
+        assert_eq!(w.ardan_vanguard_rescue(0, MacroMode::LanePush), None);
+        w.command(3, Command::MoveTo(Position { x: 0., y: 0. }))
+            .unwrap();
+        w.step();
+        assert_eq!(
+            w.ardan_vanguard_rescue(0, MacroMode::LanePush),
+            Some(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Entity(3),
+            })
+        );
+        assert_eq!(w.ardan_vanguard_rescue(0, MacroMode::Retreat), None);
+        w.entities.set_position(0, Position { x: -90., y: 0. });
+        assert_eq!(w.ardan_vanguard_rescue(0, MacroMode::LanePush), None);
     }
 
     #[test]
