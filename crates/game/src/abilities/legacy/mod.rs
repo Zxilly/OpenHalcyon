@@ -3,6 +3,7 @@ pub(crate) mod chakram_motion;
 pub(crate) mod chill_winds;
 pub(super) mod energy;
 pub(crate) mod followups;
+pub(in crate::abilities) mod learned;
 pub(crate) mod mobile_bulwark;
 pub(crate) mod projectile;
 pub(crate) mod reboot;

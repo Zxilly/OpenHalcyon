@@ -426,7 +426,16 @@ fn sanitize(m: &mut Message) -> bool {
         Some(Opcode::GrantAbility)
             if halcyon_protocol::GrantAbilityBody::read_exact(&m.body).is_ok_and(|body| {
                 (1500..=1509).contains(&body.actor)
-                    && u8::try_from(body.operand).is_ok_and(halcyon_sim::known_native_learn_operand)
+                    && u8::try_from(body.operand).is_ok_and(|operand| {
+                        halcyon_sim::known_native_learn_operand(operand)
+                            // ff8a37e1 #92746. Varya's ultimate is learned
+                            // on selector 8, beyond the legacy input table.
+                            || ((1500..=1505).contains(&body.actor)
+                                && abilities::catalog::learn_operand(
+                                    halcyon_data::EntityTemplate::Varya.as_raw(),
+                                    halcyon_sim::AbilitySlot::C,
+                                ) == Some(operand))
+                    })
             }) => {}
         Some(
             Opcode::FirePointProjectile
@@ -1000,6 +1009,7 @@ mod tests {
             ),
             Message::ability_learned(1501, 3),
             Message::ability_learned(1501, 4),
+            Message::ability_learned(1504, 8),
             Message::ability_point_used(1501, [-40.5, -0.0, 1.], 3),
             Message::ability_point_used(1508, [3.5, 0.005_715, -1.25], 2),
             Message::known(
@@ -1059,6 +1069,7 @@ mod tests {
         )));
         assert!(!sanitize(&mut Message::ability_learned(1550, 3)));
         assert!(!sanitize(&mut Message::ability_learned(1501, 5)));
+        assert!(!sanitize(&mut Message::ability_learned(1506, 8)));
         let mut board =
             Message::aral_surrender_board(1, 1, 30., [1500, 1502, 1504], [1, 0, 0], [120.; 3])
                 .unwrap();

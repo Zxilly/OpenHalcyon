@@ -416,6 +416,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
         return;
     }
     hero_wire::varya::expire(&mut room.ability_wire, room.world.tick);
+    legacy::learned::publish(room, events);
     legacy::stamina::publish(room, events);
     for (index, event) in events.iter().enumerate() {
         legacy::recasts::publish(room, &events[index..]);
@@ -657,8 +658,10 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             continue;
         }
         let (source, slot) = match *event {
-            Event::Combat(CombatEvent::Cast { source, slot, .. })
-            | Event::Progression(ProgressionEvent::Learned { source, slot }) => (source, slot),
+            Event::Combat(CombatEvent::Cast { source, slot, .. }) => (source, slot),
+            Event::Progression(ProgressionEvent::Learned { source, slot }) if !aral => {
+                (source, slot)
+            }
             _ => continue,
         };
         if !aral
@@ -692,35 +695,16 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             }
             continue;
         }
-        // Reim is evidenced only on another ARAL seat. There is no verified originating input.
-        if aral
-            && hero == EntityTemplate::Reim.as_raw()
-            && slot == AbilitySlot::B
-            && matches!(event, Event::Progression(ProgressionEvent::Learned { .. }))
-        {
-            witness(
-                room,
-                source,
-                None,
-                &Message::ability_learned(actor_wire, 1),
-                None,
-            );
-            continue;
-        }
         if aral && hero == EntityTemplate::Reim.as_raw() && slot == AbilitySlot::A {
-            let msg = match *event {
-                Event::Progression(ProgressionEvent::Learned { .. }) => {
-                    Message::ability_learned(actor_wire, 0)
-                }
-                Event::Combat(CombatEvent::Cast {
-                    target: CastTarget::Point(p),
-                    ..
-                }) => Message::ability_point_used(actor_wire, [p.x, 0., p.y], 0),
-                _ => continue,
+            let Event::Combat(CombatEvent::Cast {
+                target: CastTarget::Point(p),
+                ..
+            }) = *event
+            else {
+                continue;
             };
-            if matches!(event, Event::Combat(CombatEvent::Cast { .. }))
-                && let Some(charge) = energy::before_play(events, source, slot)
-            {
+            let msg = Message::ability_point_used(actor_wire, [p.x, 0., p.y], 0);
+            if let Some(charge) = energy::before_play(events, source, slot) {
                 witness_batch(room, source, None, &[charge, msg], None);
             } else {
                 witness(room, source, None, &msg, None);
