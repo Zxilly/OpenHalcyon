@@ -51,7 +51,9 @@ alongside results for the other matches. Keep the output local.
 
 The ARAL recorder also writes ordinary replay chunks. The comparison uses
 `live.vgr` to keep synthetic checkpoint restores out of the live message
-sequence. The local bots choose their own actions. Items, talents, skins,
+sequence. ARAL fixtures use the 18 declared skins and submit the 17 observed
+talent choices (including two explicit skips) before the first bot decision.
+The remaining seat has no recorded choice. Timing of those requests, items,
 visibility, game duration and the sequence of player inputs can differ.
 Both ARAL sources run the same scene checks. Before scene setup, the ARAL
 preview reader keeps opcodes, widths and only the receiving actor from
@@ -70,6 +72,8 @@ Start with `summary.md` and use the following reports together.
 | `coverage.tsv`, `opcodes.tsv`, `rpc.tsv` | Observed widths and decoded fields, the entire Rust opcode inventory and the separate platform evidence table. A server stream cannot certify client requests or platform RPC implementations. |
 | `heroes.md`, `ai.json` | Per-template registrations, local actions, overrides, effects, missing selectors and execution counts. Hero sequence entries describe nearby messages within 16 records. They do not establish causality. |
 | `new.tsv`, `not-seen.tsv` | Added and disappeared difference keys against the supplied baseline. Inspect the trigger before treating a disappeared observation as a fix. |
+| `baseline-contrasts.tsv` | Each previously disjoint context, including unchanged rows. A shared value can result from different gameplay, including a change of winner. |
+| `baseline-casts.tsv` | When both reports include selectors, filter nonempty `missing_before` to track the original gaps. Check `missing_now` for regressions in individual receiving streams. A changed reference requires a rescan. |
 | `evidence-changes.tsv` | Changes in shared widths, field values and hero actions for the same reference context. `disjoint` means both sides triggered without a common form. `not observed` means the local trigger is absent. `gained` and `lost` track individual reference forms even when others still match. A changed reference calls for rescanning the old suite with the same decoder. |
 | `codecs.tsv` | Per-stream opcode and width counts for typed rebuilds, decode-only, opaque, failed and short messages. Width includes the opcode. Rebuilt bytes exclude the opcode and suffixes retained outside the typed prefix. A field may itself contain opaque bytes. The first failing record is indexed before prelude and short-record filtering. |
 | `selectors.tsv` | Each playable non-auxiliary selector with its trigger condition. Point and target casts stay separate. `paired` and `unseen_in_pair` refer only to comparisons with that original roster. `other_local` and `blitz` can identify an existing implementation to inspect without implying it works in that pair. |

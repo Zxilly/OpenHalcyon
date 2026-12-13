@@ -14,9 +14,11 @@ from run_protocol_parity import (
     contrasts,
     differences,
     evidence_changes,
+    reference_selectors,
     review,
     rooms,
     selector_coverage,
+    selector_progress,
     table,
 )
 
@@ -91,6 +93,45 @@ class Parity(unittest.TestCase):
             ("aral-ff8a37e1=1", ""),
         )
 
+    def test_baseline_casts_keep_form_and_missing_receiver_separate(self):
+        columns = (
+            "hero",
+            "template",
+            "selector",
+            "play",
+            "ability",
+            "reference",
+            "paired",
+            "unseen_in_pair",
+        )
+        key = ("Idris", 273, 0)
+        point = (*key, "Point", "A", "ff8a37e1=9")
+        target = (*key, "Target", "B", "c65272bb=3")
+        before = [
+            (*point, "", "aral-ff8a37e1"),
+            (*target, "medium=2, very_easy=3", ""),
+        ]
+        after = [
+            (*point, "aral-ff8a37e1=1", ""),
+            (*target, "very_easy=3", "medium"),
+        ]
+        with TemporaryDirectory() as td:
+            path = Path(td) / "selectors.tsv"
+            table(path, columns, before)
+            old = reference_selectors(path)
+            table(path, columns, after)
+            new = reference_selectors(path)
+            seen, partial = selector_progress(old, new)
+            self.assertEqual(
+                seen[6:], ("aral-ff8a37e1", "aral-ff8a37e1=1", "", "observed")
+            )
+            self.assertEqual(partial[6:], ("", "very_easy=3", "medium", "partial"))
+            self.assertEqual(next(selector_progress(old, {}))[-1], "rescan baseline")
+            self.assertEqual(next(selector_progress(old, old))[-1], "not observed")
+            table(path, columns, before * 2)
+            with self.assertRaisesRegex(ValueError, "duplicate selector"):
+                reference_selectors(path)
+
     def test_evidence_changes_distinguish_overlap_from_a_missing_trigger(self):
         def sample(label, local):
             for form in sorted({"a", "b"} | set(local)):
@@ -114,10 +155,25 @@ class Parity(unittest.TestCase):
 
         before = [*sample("gain", "x"), *sample("gone", "x"), *sample("partial", "ab")]
         after = [*sample("gain", "a"), *sample("gone", ""), *sample("partial", "aa")]
+        before.extend(sample("still", "x"))
+        after.extend(sample("still", "y"))
+        tracked = []
         with TemporaryDirectory() as td:
             path = Path(td) / "features.tsv"
             table(path, FEATURE_HEADER, before)
-            changes = list(evidence_changes(baseline_features(path), after))
+            changes = list(
+                evidence_changes(
+                    baseline_features(path), after, baseline_contrasts=tracked
+                )
+            )
+        self.assertEqual(
+            [(r[0], *r[3:]) for r in tracked],
+            [
+                ("gain", "overlap", "a"),
+                ("gone", "not observed", ""),
+                ("still", "disjoint", ""),
+            ],
+        )
         self.assertEqual(
             [(row[0], *row[3:]) for row in changes],
             [

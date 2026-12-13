@@ -157,8 +157,8 @@ def baseline_features(path):
             yield pair, area, status, feature, int(ref), int(local)
 
 
-def evidence_changes(previous, current):
-    """A missing trigger can hide a contrast. Track support for each original form."""
+def evidence_changes(previous, current, *, baseline_contrasts=None):
+    """Track every original contrast even if its trigger vanishes or it stays disjoint."""
     old, new = contexts(previous), contexts(current)
 
     def state(ref, local):
@@ -171,6 +171,10 @@ def evidence_changes(previous, current):
     for key in sorted(old.keys() | new.keys()):
         ref, before = old.get(key, ({}, {}))
         ref_now, after = new.get(key, ({}, {}))
+        if baseline_contrasts is not None and ref and state(ref, before) == "disjoint":
+            end = state(ref, after) if ref == ref_now else "rescan baseline"
+            shared = sorted(ref.keys() & after.keys()) if ref == ref_now else []
+            baseline_contrasts.append((*key, end, " | ".join(shared)))
         if ref != ref_now:
             # A decoder change can expose new original fields even when the
             # reference digests are identical. Do not count these as progress.
@@ -183,6 +187,46 @@ def evidence_changes(previous, current):
         start, end = state(ref, before), state(ref, after)
         if start != end or gained or lost:
             yield *key, start, end, " | ".join(sorted(gained)), " | ".join(sorted(lost))
+
+
+def reference_selectors(path):
+    """Only matched receiving streams can establish that a cast was seen."""
+    result = {}
+    with path.open(encoding="utf-8", newline="") as stream:
+        reader = csv.DictReader(stream, delimiter="\t")
+        for row in reader:
+            if not row["reference"]:
+                continue
+            key = row["template"], row["selector"], row["play"]
+            if key in result:
+                raise ValueError(f"duplicate selector {key}")
+            result[key] = row
+    return result
+
+
+def selector_progress(previous, current):
+    """Preserve each missing pair, including partial coverage and later losses."""
+    for key in sorted(previous.keys() | current.keys()):
+        old, new = previous.get(key), current.get(key)
+        row = old or new
+        if not old or not new or old["reference"] != new["reference"]:
+            state = "rescan baseline"
+        elif new["unseen_in_pair"]:
+            state = "partial" if new["paired"] else "not observed"
+        elif new["paired"]:
+            state = "observed"
+        else:
+            state = "no pair"
+        yield (
+            row["hero"],
+            *key,
+            row["ability"],
+            row["reference"],
+            old["unseen_in_pair"] if old else "",
+            new["paired"] if new else "",
+            new["unseen_in_pair"] if new else "",
+            state,
+        )
 
 
 def selector_coverage(inventory, campaign, profiles):
@@ -728,13 +772,41 @@ class Scan:
                     raise ValueError("baseline inputs do not match this suite")
                 previous = differences(baseline / "differences.tsv")
                 current = {r[:4] for r in deltas}
+                tracked = []
                 table(
                     self.output / "evidence-changes.tsv",
                     ("pair", "area", "context", "before", "after", "gained", "lost"),
                     evidence_changes(
-                        baseline_features(baseline / "features.tsv"), self.rows
+                        baseline_features(baseline / "features.tsv"),
+                        self.rows,
+                        baseline_contrasts=tracked,
                     ),
                 )
+                table(
+                    self.output / "baseline-contrasts.tsv",
+                    ("pair", "area", "context", "after", "shared"),
+                    tracked,
+                )
+                if (baseline / "selectors.tsv").exists():
+                    table(
+                        self.output / "baseline-casts.tsv",
+                        (
+                            "hero",
+                            "template",
+                            "selector",
+                            "play",
+                            "ability",
+                            "reference",
+                            "missing_before",
+                            "paired_now",
+                            "missing_now",
+                            "after",
+                        ),
+                        selector_progress(
+                            reference_selectors(baseline / "selectors.tsv"),
+                            reference_selectors(self.output / "selectors.tsv"),
+                        ),
+                    )
                 table(self.output / "new.tsv", header[:4], sorted(current - previous))
                 table(
                     self.output / "not-seen.tsv", header[:4], sorted(previous - current)
@@ -813,6 +885,15 @@ class Scan:
                 f"\n{new} differences newly observed since the baseline. See [new.tsv](new.tsv) and [not-seen.tsv](not-seen.tsv). "
                 "[Changes in evidence](evidence-changes.tsv) separates newly shared original forms from unobserved triggers and lost matches."
             )
+            lines.append(
+                "[Baseline contrasts](baseline-contrasts.tsv) retains every previously disjoint context, "
+                "including unchanged and no longer observed contexts."
+            )
+            if (baseline / "selectors.tsv").exists():
+                lines.append(
+                    "[Baseline casts](baseline-casts.tsv) compares missing receivers for each original cast. "
+                    "Filter missing_before to follow the original gaps."
+                )
         (self.output / "summary.md").write_text(
             "\n".join(lines) + "\n", encoding="utf-8"
         )
