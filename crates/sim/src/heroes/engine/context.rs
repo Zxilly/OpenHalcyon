@@ -579,7 +579,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 self.events,
             );
         } else {
-            rt.status.stun_until = rt.status.stun_until.max(tick + dur);
+            rt.status.stun_from(source_id, tick + dur);
             let rem = rt.status.stun_until.saturating_sub(tick) as f32 / TICK_HZ as f32;
             if let Some(cancelled) = self.room.entities.take_cast(target_idx, tick) {
                 self.events.push(

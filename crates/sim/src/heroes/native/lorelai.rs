@@ -304,7 +304,7 @@ impl crate::combat::persistent_spells::TimedSpell for Water {
                     let tick = world.state.tick;
                     if elapsed == 0 && !world.entities.status(i).blocks_movement_impairment(tick) {
                         let rt = world.entities.ability_runtime_mut(i);
-                        rt.status.stun_until = rt.status.stun_until.max(tick + stun);
+                        rt.status.stun_from(self.owner, tick + stun);
                         rt.status.channel = 0;
                         rt.status.channel_until = 0;
                         world.entities.take_cast(i, tick);
@@ -410,7 +410,24 @@ mod tests {
             w.step();
         }
         assert_eq!(starting, w.entities.hp(1));
-        w.step();
+        let events = w.step();
+        let stuns = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::BuffApplied { buff })
+                    if buff.kind == crate::SimBuffKind::Stun =>
+                {
+                    Some((buff.source, buff.target))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(stuns, [(1, 2)]);
+        assert!(
+            w.active_actor_buffs(2)
+                .iter()
+                .any(|buff| { buff.kind == crate::SimBuffKind::Stun && buff.source == 1 })
+        );
         let snapped = w.entities.hp(1);
         assert!(snapped < starting);
         assert!(w.command(2, Command::Attack(1)).is_err());

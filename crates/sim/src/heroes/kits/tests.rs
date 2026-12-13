@@ -6503,6 +6503,55 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn aral_varya_spear_stuns_only_with_the_equipped_talent() {
+        // ff8a37e1 #3038 equips slot 0 level 20. #5467..5471 show a
+        // spear impact followed by a 0.5s stun with the same source.
+        for equipped in [false, true] {
+            let mut world = aral_varya();
+            if equipped {
+                world
+                    .set_named_talent(
+                        1,
+                        Some(("Talent_Varya_TalentA", NonZeroU8::new(20).unwrap())),
+                        GameData::builtin(),
+                    )
+                    .unwrap();
+            }
+            sample(&mut world, 1, 4., 4.);
+            let aim = CastTarget::Point(world.entities.position(1));
+            release(&mut world, AbilitySlot::A, aim);
+            let events = step_ticks(&mut world, 4);
+            assert!(events.iter().any(|event| matches!(
+                event,
+                Event::HeroAbility(crate::HeroAbilityEvent::VaryaSpearHit {
+                    source: 1,
+                    target: 2
+                })
+            )));
+            let stuns = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Combat(CombatEvent::BuffApplied { buff })
+                        if buff.kind == SimBuffKind::Stun && buff.target == 2 =>
+                    {
+                        Some((buff.source, buff.remaining_seconds))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(stuns, equipped.then_some((1, 0.5)).as_slice());
+            assert_eq!(
+                world
+                    .active_actor_buffs(2)
+                    .into_iter()
+                    .find(|buff| buff.kind == SimBuffKind::Stun)
+                    .map(|buff| buff.source),
+                equipped.then_some(1)
+            );
+        }
+    }
+
+    #[test]
     fn varya_paid_casts_use_the_loaded_energy_curve_once() {
         // ff8a37e1: 21 A plays at 475, 28 at 375, seven B at 200 and
         // C at 300/450. Rank 3 C is only in the delivered ability table.

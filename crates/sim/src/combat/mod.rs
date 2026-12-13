@@ -178,6 +178,10 @@ pub(crate) struct Status {
     pub(crate) stamina_spent: f32,
     pub(crate) stamina_spent_at: u64,
     pub(crate) stun_until: u64,
+    // Bind the source to the expiry that actually won. Unattributed status
+    // writers must not inherit a previous cast's owner on the next stun.
+    #[serde(skip)]
+    stun_source: Option<(u64, u32)>,
     pub(crate) root_until: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) skedaddle: Option<crate::heroes::native::skedaddle::Active>,
@@ -215,6 +219,19 @@ pub(crate) struct Status {
 }
 
 impl Status {
+    pub(crate) fn stun_from(&mut self, source: u32, until: u64) {
+        if until > self.stun_until {
+            self.stun_until = until;
+            self.stun_source = Some((until, source));
+        }
+    }
+
+    pub(crate) fn stun_source(&self) -> Option<u32> {
+        self.stun_source
+            .filter(|(until, _)| *until == self.stun_until)
+            .map(|(_, source)| source)
+    }
+
     /// Records an independent movement-speed slow `(factor, until)` on a 2-slot
     /// Pareto frontier so a weaker long-duration slow can never extend a
     /// stronger short-duration slow past its own expiry.

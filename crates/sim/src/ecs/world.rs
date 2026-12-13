@@ -1386,7 +1386,7 @@ impl Room<'_> {
         push_timed(
             &mut out,
             SimBuffKind::Stun,
-            actor_id,
+            status.stun_source().unwrap_or(actor_id),
             status.stun_until.saturating_sub(tick),
             1,
         );
