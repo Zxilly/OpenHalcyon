@@ -405,7 +405,7 @@ fn shop_sync_mode(room: &Room) -> Option<ShopSyncMode> {
     Some(ShopSyncMode::Sovereigns5v5 { river_ready })
 }
 
-fn shop_peer_channel(seat: &Seat) -> Option<usize> {
+pub(super) fn shop_peer_channel(seat: &Seat) -> Option<usize> {
     if seat.peers[1].is_some() {
         Some(1)
     } else if seat.peers[0].is_some() && seat.world_actor_written && seat.preamble.confirmed() {
@@ -421,6 +421,10 @@ pub(crate) fn collect_shops_into_frames(
     room: &mut Room,
     frames: &mut [crate::replication::SeatTickFrame],
 ) {
+    if room.legacy_aral() {
+        super::aral::shop::collect(room, frames);
+        return;
+    }
     let Some(mode) = shop_sync_mode(room) else {
         return;
     };

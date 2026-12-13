@@ -850,7 +850,11 @@ impl Room {
                 fold_blitz::control_opening(self, i)
             } else {
                 scene::announce_aral_entry(self, i, &m);
-                aral::opening(self, team)
+                let mut snapshot = aral::opening(self, team);
+                if self.legacy_aral() {
+                    aral::shop::opening(self, i, &mut snapshot);
+                }
+                snapshot
             };
             if self.world.tick > 0 {
                 let viewer_team = self.world.entities[i].team;

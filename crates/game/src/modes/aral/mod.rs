@@ -4,6 +4,7 @@ pub(crate) mod death;
 pub(crate) mod guard;
 pub(crate) mod inventory;
 pub(crate) mod item_actions;
+pub(crate) mod shop;
 pub(crate) mod spawn;
 pub(crate) mod stun;
 

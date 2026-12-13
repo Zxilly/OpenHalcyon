@@ -71,6 +71,7 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
     let mut talent_buffs = Vec::new();
     let mut variables = Vec::new();
     let mut tower_effects = Vec::new();
+    let mut shop_effects = Vec::new();
     let pads = [
         (-78.18_f32, 0.88_f32),
         (79.66, -0.91),
@@ -98,9 +99,24 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
         }
         if frame.is(crate::Opcode::ApplyBuffExtended) {
             let Ok(Fields::BuffApplication(effect)) = frame.fields() else {
-                panic!("missing typed ARAL tower or talent buff");
+                panic!("missing typed ARAL scene buff");
             };
-            if !initial && (1500..1506).contains(&effect.prefix.target) {
+            if matches!(effect.prefix.definition, 173 | 174) {
+                let p = effect.prefix;
+                assert!((1500..1506).contains(&p.target));
+                assert!(p.instance > 1505);
+                assert_eq!(effect.suffix, [0; 4]);
+                let extras = effect.extras.unwrap();
+                assert_eq!(extras.stacks, 1);
+                if p.definition == 174 {
+                    assert_eq!(p.duration_bits, 0x3e00);
+                    assert_eq!(extras.words, [0, 0, 452, 0]);
+                } else {
+                    assert_eq!(p.duration_bits, 0xbc00);
+                    assert_eq!(extras.words, [0; 4]);
+                }
+                shop_effects.push(p);
+            } else if !initial && (1500..1506).contains(&effect.prefix.target) {
                 assert_eq!(effect.prefix.source, effect.prefix.target);
                 assert_eq!(effect.prefix.duration_bits, 0xbc00);
                 assert!(effect.prefix.definition <= halcyon_protocol::MAX_KINDRED_BUFF_DEF_ID);
@@ -166,7 +182,29 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
             assert!(spawn::recordable(&frame.body[..122]));
         }
     }
+    let (pairs, remainder) = shop_effects.as_chunks::<2>();
+    assert!(remainder.is_empty());
+    for [access, icon] in pairs {
+        assert_eq!((access.definition, icon.definition), (174, 173));
+        assert_ne!(access.instance, icon.instance);
+        assert_eq!((access.source, access.target), (icon.source, icon.target));
+    }
     if initial {
+        // b98d3255 #639..689 with these six starting pads.
+        assert_eq!(
+            pairs
+                .iter()
+                .map(|[a, _]| (a.target, a.source))
+                .collect::<Vec<_>>(),
+            [
+                (1505, 2008),
+                (1504, 1504),
+                (1503, 1503),
+                (1502, 2000),
+                (1501, 1501),
+                (1500, 1500)
+            ]
+        );
         assert_eq!(tower_effects.iter().filter(|e| e.1 == 205).count(), 10);
         tower_effects.retain(|e| e.1 != 205);
         assert_eq!(tower_effects.len(), 30);
