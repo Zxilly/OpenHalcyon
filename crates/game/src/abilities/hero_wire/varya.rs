@@ -172,6 +172,15 @@ pub(in crate::abilities) fn expire(state: &mut AbilityWireState, tick: u64) {
     state.varya_pulses.retain(|pulse| pulse.expires > tick);
 }
 
+pub(in crate::abilities) fn spear_impact(
+    state: &mut AbilityWireState,
+    source: u32,
+    target: u32,
+    tick: u64,
+) -> Message {
+    Pulse::start(state, tick, source, target, Effect::Impact).live()
+}
+
 pub(super) fn quick_spear(state: &mut AbilityWireState, source: u32, tick: u64) -> Message {
     Pulse::start(state, tick, source, source, Effect::QuickSpear).live()
 }

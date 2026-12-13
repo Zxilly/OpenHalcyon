@@ -125,6 +125,19 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
                 publish_visible(room, &[source], &batch);
             }
         }
+        // ff8a37e1 has 38 impacts but only 33 stuns. The latter must
+        // come from the simulation after talent and debuff checks.
+        Event::HeroAbility(HeroAbilityEvent::VaryaSpearHit { source, target })
+            if hero(room, source, EntityTemplate::Varya).is_some() =>
+        {
+            let impact = hero_wire::varya::spear_impact(
+                &mut room.ability_wire,
+                source,
+                target,
+                room.world.tick,
+            );
+            publish_visible(room, &[source, target], &[impact]);
+        }
         Event::HeroAbility(HeroAbilityEvent::VaryaDash {
             source,
             point,
@@ -254,6 +267,33 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn ff8a37e1_spear_impact_is_visible_once_and_does_not_invent_a_stun() {
+        with_room(|room, rx| {
+            let hit = Event::HeroAbility(HeroAbilityEvent::VaryaSpearHit {
+                source: 5,
+                target: 1,
+            });
+            for id in [1, 5] {
+                room.visible[0].remove(&id);
+                publish_before_impacts(room, std::slice::from_ref(&hit));
+                assert!(drain(rx).is_empty());
+                room.visible[0].insert(id);
+            }
+            publish_before_impacts(room, &[hit]);
+            let batch = drain(rx);
+            // #5467. Only the instance comes from this room's allocator.
+            assert_eq!(batch.len(), 1);
+            assert_eq!(applied(&batch).len(), 1);
+            assert_eq!(
+                &batch[0].body[..10],
+                &[0, 0, 5, 0xdc, 0, 0, 5, 0xe0, 0x34, 0xcc]
+            );
+            assert!(batch[0].is(Opcode::ApplyBuffCompact));
+            assert_eq!(&batch[0].body[14..16], &[3, 0xc6]);
+        });
     }
 
     #[tokio::test]
