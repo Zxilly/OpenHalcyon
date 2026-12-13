@@ -15,6 +15,7 @@ pub(crate) struct AttackDamage {
     pub school: DamageSchool,
     pub effect: ImpactEffect,
     pub critical: bool,
+    pub npc_source_kind: Option<Kind>,
     pub basic_projectile_release_tick: Option<u64>,
 }
 
@@ -24,6 +25,7 @@ impl From<(DamageSchool, bool)> for AttackDamage {
             school,
             effect: ImpactEffect::Standard,
             critical,
+            npc_source_kind: None,
             basic_projectile_release_tick: None,
         }
     }
@@ -39,6 +41,7 @@ struct DamageSpec {
     effect: ImpactEffect,
     origin: crate::items::actives::DamageOrigin,
     critical: bool,
+    npc_source_kind: Option<Kind>,
     basic_projectile_release_tick: Option<u64>,
     tether_share: bool,
 }
@@ -242,6 +245,7 @@ impl Room<'_> {
             school,
             effect,
             critical,
+            npc_source_kind,
             basic_projectile_release_tick,
         } = attack.into();
         self.hurt_with_origin(
@@ -253,6 +257,7 @@ impl Room<'_> {
                 school,
                 effect,
                 critical,
+                npc_source_kind,
                 basic_projectile_release_tick,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
@@ -286,6 +291,7 @@ impl Room<'_> {
             school,
             effect,
             critical,
+            npc_source_kind,
             basic_projectile_release_tick,
         } = attack.into();
         self.hurt_with_origin(
@@ -297,6 +303,7 @@ impl Room<'_> {
                 school,
                 effect,
                 critical,
+                npc_source_kind,
                 basic_projectile_release_tick,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::BasicAttack,
@@ -334,6 +341,7 @@ impl Room<'_> {
                 school,
                 effect,
                 critical: false,
+                npc_source_kind: None,
                 basic_projectile_release_tick: None,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::ItemProc,
@@ -359,6 +367,7 @@ impl Room<'_> {
                 school,
                 effect,
                 critical: false,
+                npc_source_kind: None,
                 basic_projectile_release_tick: None,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
@@ -383,6 +392,7 @@ impl Room<'_> {
                 school: DamageSchool::True,
                 effect: ImpactEffect::Standard,
                 critical: false,
+                npc_source_kind: None,
                 basic_projectile_release_tick: None,
                 tether_share: true,
                 origin: crate::items::actives::DamageOrigin::Ability,
@@ -425,6 +435,7 @@ impl Room<'_> {
                 school,
                 effect,
                 critical: false,
+                npc_source_kind: None,
                 basic_projectile_release_tick: None,
                 tether_share: false,
                 origin: crate::items::actives::DamageOrigin::Ability,
@@ -442,6 +453,7 @@ impl Room<'_> {
             effect,
             origin,
             critical,
+            npc_source_kind,
             basic_projectile_release_tick,
             tether_share,
         } = spec;
@@ -550,10 +562,14 @@ impl Room<'_> {
         let shield_after = self.entities.shield_state(i);
         let absorbed = (shield_before.barrier - shield_after.barrier).max(0.0)
             + (shield_before.fortified_health - shield_after.fortified_health).max(0.0);
+        // c65272bb: siege minion 0x2119 dies at 71.597 s. Its 12.5 hit at
+        // 72.121 s still carries type 4 and counts toward the 048D minion sum.
+        let source_kind =
+            npc_source_kind.or_else(|| self.index(src).map(|idx| self.entities[idx].kind));
         let presentation = Some(DamagePresentation {
             origin,
             school,
-            source_kind: self.index(src).map(|idx| self.entities[idx].kind),
+            source_kind,
             critical,
             basic_projectile_release_tick,
             unclamped_hp_damage: remaining,
@@ -595,18 +611,13 @@ impl Room<'_> {
         self.break_stealth(i, true);
         let t = &self.entities[i];
         if team < 2 && team != t.team && matches!(t.kind, Kind::Tower | Kind::Crystal) {
-            // Only hero basic attacks and spells can outlive their origin actor's turn.
-            // Hero and structure entities persist through death; minions attack immediately.
-            let minion = self
-                .index(src)
-                .is_some_and(|j| self.entities[j].kind == Kind::Minion);
             let damage = &mut self.state.team_scores[usize::from(team)].structure_damage;
             let bucket = if t.kind == Kind::Tower {
                 &mut damage.towers
             } else {
                 &mut damage.crystals
             };
-            if minion {
+            if source_kind == Some(Kind::Minion) {
                 bucket.minions += f64::from(amount);
             } else {
                 bucket.others += f64::from(amount);

@@ -92,7 +92,7 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
 mod tests {
     use super::*;
     use halcyon_protocol::Fields;
-    use halcyon_sim::BasicItem;
+    use halcyon_sim::{BasicItem, CombatEvent, Event};
 
     #[test]
     fn player_info_actor_ids_items_and_teams_follow_the_real_roster() {
@@ -174,9 +174,43 @@ mod tests {
     #[test]
     fn completed_match_reports_its_actual_damage_and_crystal_loss() {
         let mut world = World::new(17, 0);
+        let mut observed = [0_f64; 4];
+        let mut checked_tower_only = false;
         while world.winner.is_none() && world.tick < 100_000 {
-            world.step();
+            for event in world.step() {
+                let Event::Combat(CombatEvent::Damage {
+                    target,
+                    amount,
+                    presentation: Some(damage),
+                    ..
+                }) = event
+                else {
+                    continue;
+                };
+                let Some(victim) = world.entities.gameplay_index(target) else {
+                    continue;
+                };
+                let pair = match world.entities[victim].kind {
+                    Kind::Tower => 0,
+                    Kind::Crystal => 2,
+                    _ => continue,
+                };
+                let minion = usize::from(damage.source_kind == Some(Kind::Minion));
+                observed[pair + minion] += f64::from(amount);
+            }
+            // c65272bb surrendered after the outer towers took damage.
+            // Both crystal words stay zero until an actual crystal impact.
+            if !checked_tower_only && observed[0] > 0. && observed[1] > 0. {
+                let msg = snapshot(&world).unwrap();
+                let Fields::MatchStatistics(report) = msg.fields().unwrap() else {
+                    panic!("expected match statistics");
+                };
+                let sums = report.minion_damage_ratio_inputs().map(f32::from_bits);
+                assert_eq!(sums, [observed[0] as f32, observed[1] as f32, 0., 0.]);
+                checked_tower_only = true;
+            }
         }
+        assert!(checked_tower_only);
         let winner = usize::from(world.winner.expect("crystal defeat"));
         let msg = snapshot(&world).unwrap();
         let Fields::MatchStatistics(report) = msg.fields().unwrap() else {
@@ -189,6 +223,7 @@ mod tests {
             truth.structure_kills.towers + 1
         );
         let sums = report.minion_damage_ratio_inputs().map(f32::from_bits);
+        assert_eq!(sums, observed.map(|value| value as f32));
         assert!(sums[2] + sums[3] > 0.);
         assert_eq!(
             team.first_outer_turret_kill_time,

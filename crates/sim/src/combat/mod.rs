@@ -2225,6 +2225,7 @@ impl SpellEffect {
         self.projectile = Some(TargetedProjectile {
             id,
             target,
+            npc_source_kind: None,
             flight: Flight::Scheduled,
         });
         self
@@ -2234,6 +2235,7 @@ impl SpellEffect {
         self.projectile = Some(TargetedProjectile {
             id,
             target,
+            npc_source_kind: None,
             flight: Flight::Bonus,
         });
         self
@@ -2299,6 +2301,7 @@ impl SpellEffect {
             school,
             effect: crate::ImpactEffect::Standard,
             critical: self.critical,
+            npc_source_kind: self.projectile.and_then(|shot| shot.npc_source_kind),
             basic_projectile_release_tick: self.basic_projectile_release_tick,
         }
     }
@@ -3195,6 +3198,7 @@ impl SpellEffect {
             let mut shot = TargetedProjectile {
                 id: crate::ProjectileId::Npc(id),
                 target,
+                npc_source_kind: Some(world.entities[a].kind),
                 flight: Flight::Scheduled,
             };
             events.push(
@@ -4299,6 +4303,66 @@ mod tests {
         })] if *id == first_id + 1)
         );
         assert!(w.entities.spells::<SpellEffect>().next().is_none());
+    }
+
+    #[test]
+    fn released_minion_shot_keeps_impact_type_and_applied_structure_credit_after_despawn() {
+        for (kind, hp, expected) in [(Kind::Tower, 100., 12.5), (Kind::Crystal, 7., 7.)] {
+            let mut w = World::new(7, 10);
+            let victim = w
+                .entities
+                .iter()
+                .position(|e| e.team == 1 && e.kind == kind)
+                .unwrap();
+            let target = w.entities[victim].id;
+            let mut pos = w.entities.position(victim);
+            pos.x += 4.;
+            w.entities.set_hp(victim, hp);
+            let source = w.spawn(0, Kind::Minion, 6, pos, false);
+            let shooter = w.index(source).unwrap();
+            assert_eq!(
+                w.entities[shooter].type_id,
+                EntityTemplate::MinionSiege5v5.as_raw()
+            );
+            let mut events = Vec::new();
+            w.entities
+                .spawn_spell(SpellEffect::npc_windup(1, source, 0, target, 12.5, None));
+            w.tick = 1;
+            w.advance_spell_family::<SpellEffect>(&mut events);
+            let [Event::Combat(CombatEvent::NpcProjectile { id: shot, .. })] = events[..] else {
+                panic!("expected one released minion projectile");
+            };
+            w.entities.set_hp(shooter, 0.);
+            w.entities.retain(|e| e.id != source);
+            assert!(w.index(source).is_none());
+            events.clear();
+            for tick in 2..=15 {
+                w.tick = tick;
+                w.advance_spell_family::<SpellEffect>(&mut events);
+            }
+            let mut hits = events.iter().filter_map(|e| match e {
+                Event::Combat(CombatEvent::Damage {
+                    source: from,
+                    target: to,
+                    projectile: Some(crate::ProjectileId::Npc(id)),
+                    presentation: Some(p),
+                    amount,
+                    ..
+                }) if (*from, *to, *id) == (source, target, shot) => Some((p.source_kind, *amount)),
+                _ => None,
+            });
+            assert_eq!(hits.next(), Some((Some(Kind::Minion), expected)));
+            assert!(hits.next().is_none());
+            let totals = w.team_scores()[0].structure_damage;
+            let (bucket, untouched) = if kind == Kind::Tower {
+                (totals.towers, totals.crystals)
+            } else {
+                (totals.crystals, totals.towers)
+            };
+            assert_eq!(bucket.minions, f64::from(expected));
+            assert_eq!(bucket.others, 0.);
+            assert_eq!(untouched, Default::default());
+        }
     }
 
     #[test]

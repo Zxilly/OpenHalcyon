@@ -183,6 +183,7 @@ impl SpellEffect {
         impact.projectile = Some(TargetedProjectile {
             id: projectile,
             target,
+            npc_source_kind: None,
             flight: Flight::Homing {
                 position: windup.origin,
                 step: speed / TICK_HZ as f32,

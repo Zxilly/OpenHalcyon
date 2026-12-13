@@ -1,4 +1,4 @@
-use crate::{CombatEvent, Event, Position, ProjectileEnd, ProjectileId, Room};
+use crate::{CombatEvent, Event, Kind, Position, ProjectileEnd, ProjectileId, Room};
 use serde::Serialize;
 
 /// State of a targeted shot carried by its cast-ordered ECS entity.
@@ -6,6 +6,9 @@ use serde::Serialize;
 pub(super) struct TargetedProjectile {
     pub id: ProjectileId,
     pub target: u32,
+    /// A lane minion may leave the ECS before its released shot lands.
+    #[serde(skip)]
+    pub npc_source_kind: Option<Kind>,
     pub flight: Flight,
 }
 
