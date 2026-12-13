@@ -2600,7 +2600,16 @@ mod wave_a_hero_kit_gap_tests {
             .unwrap();
             step_n(&mut wg, 8);
             wg.command(hg, Command::Attack(eg)).unwrap();
-            step_n(&mut wg, 10);
+            let hits = step_n(&mut wg, 10);
+            assert_eq!(
+                hits.iter()
+                    .filter(|e| matches!(e,
+                        Event::HeroAbility(crate::HeroAbilityEvent::GlaivePunt { source, target })
+                        if (*source, *target) == (hg, eg)
+                    ))
+                    .count(),
+                1
+            );
             assert!(wg.entities.status(eidx).stun_until > wg.tick);
         }
 

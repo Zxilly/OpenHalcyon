@@ -129,6 +129,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | ChakramLaunch { source, .. }
         | ChakramCatch { source, .. }
         | ChakramApplied { source, .. }
+        | GlaivePunt { source, .. }
         | WaterwallApplied { source, .. } => source,
     }
 }

@@ -156,6 +156,12 @@ pub(crate) fn release_with_override(
             (Kind::Hero, TemplateRole::Hero) => {
                 if let Some(override_sel) = aa_override_selector {
                     override_sel
+                } else if template == EntityTemplate::Glaive
+                    && frame_events.iter().any(|ev| matches!(*ev,
+                        Event::HeroAbility(HeroAbilityEvent::GlaivePunt { source: caster, target: victim })
+                        if (caster, victim) == (source, target)))
+                {
+                    crate::abilities::catalog::unique_recast_selector(actor.type_id, halcyon_sim::AbilitySlot::A)?
                 } else if template == EntityTemplate::Baron
                     && world.is_baron_quick_attack_active(source)
                 {
@@ -611,6 +617,29 @@ mod tests {
             world.tick,
         );
         (world, view)
+    }
+
+    #[test]
+    fn only_the_melee_hit_consuming_afterburn_uses_the_punt_selector() {
+        let (mut world, _) = dashing_hero();
+        world.entities[4].type_id = EntityTemplate::Glaive.as_raw();
+        let attack = Event::Combat(CombatEvent::Attack {
+            source: 5,
+            target: 4,
+            projectile: None,
+        });
+        let punt = |target| Event::HeroAbility(HeroAbilityEvent::GlaivePunt { source: 5, target });
+        let ordinary = release(&world, &attack, false, &[], |_| true).unwrap();
+        assert_eq!(
+            release(&world, &attack, false, &[punt(3)], |_| true),
+            Some(ordinary.clone())
+        );
+        assert!(release(&world, &attack, false, &[punt(4)], |id| id != 4).is_none());
+        let play = release(&world, &attack, false, &[punt(4)], |_| true).unwrap();
+        // b98d3255 #15345, actor 1504 targets 1503.
+        assert_ne!(play, ordinary);
+        assert!(play.is(crate::Opcode::PlayTargetAbility));
+        assert_eq!(&play.body[..9], &[0, 0, 5, 0xe0, 0, 0, 5, 0xdf, 1]);
     }
 
     #[test]

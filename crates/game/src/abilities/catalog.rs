@@ -1053,6 +1053,16 @@ pub(super) fn primary_selector(type_id: u16, slot: AbilitySlot) -> Option<u8> {
         .map(|entry| entry.selector)
 }
 
+/// A slot with more than one follow-up needs a hero-specific stage decision.
+pub(crate) fn unique_recast_selector(type_id: u16, slot: AbilitySlot) -> Option<u8> {
+    let mut choices = hero_profile(type_id)?
+        .selectors
+        .iter()
+        .filter(|entry| entry.role == CatalogSlotRole::Recast(slot));
+    let selector = choices.next()?.selector;
+    choices.next().is_none().then_some(selector)
+}
+
 pub(super) fn reply_selector(reply: &Message) -> Option<u8> {
     if reply.is(Opcode::PlayPointAbility) {
         halcyon_protocol::PlayPointAbilityBody::read_body(&reply.body)
