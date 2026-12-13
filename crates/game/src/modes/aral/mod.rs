@@ -303,6 +303,9 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
                         batch.push(declaration);
                     }
                     messages::append_hero_snapshot(&mut batch, &room.world, actor);
+                    if room.legacy_aral() {
+                        scene::rise_passives::aral_meter(&room.world, actor, &mut batch);
+                    }
                     crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
                         &room.world,
                         &room.ability_wire,

@@ -54,6 +54,9 @@ impl Room {
         records.push(messages::world_clock(self.world.tick));
         aral::inventory::append_starters(self, &mut records);
         records.push(halcyon_protocol::StartMatchBody.encode());
+        if self.legacy_aral() {
+            scene::rise_passives::reset_amael_meters(&self.world, &mut records);
+        }
         let marker = transport::TeamBatch::new(records);
         for peer in self.seats.iter().filter_map(Seat::gameplay_peer) {
             peer.send(transport::Delivery::Team(marker.clone()));

@@ -72,6 +72,7 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
     let mut variables = Vec::new();
     let mut tower_effects = Vec::new();
     let mut shop_effects = Vec::new();
+    let mut amael_actors = Vec::new();
     let pads = [
         (-78.18_f32, 0.88_f32),
         (79.66, -0.91),
@@ -116,6 +117,15 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
                     assert_eq!(extras.words, [0; 4]);
                 }
                 shop_effects.push(p);
+            } else if effect.prefix.definition == 1371 {
+                assert!(amael_actors.contains(&effect.prefix.target));
+                assert_eq!(effect.prefix.source, effect.prefix.target);
+                assert_eq!(effect.prefix.duration_bits, 0xbc00);
+                let extras = effect.extras.unwrap();
+                assert_eq!(extras.words, [0; 4]);
+                if initial {
+                    assert_eq!(extras.stacks, 1);
+                }
             } else if !initial && (1500..1506).contains(&effect.prefix.target) {
                 assert_eq!(effect.prefix.source, effect.prefix.target);
                 assert_eq!(effect.prefix.duration_bits, 0xbc00);
@@ -142,6 +152,9 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
             assert!((1500..1506).contains(&id));
             assert_eq!(frame.body[745], 16 + (id - 1500) as u8);
             declared |= id == actor;
+            if frame.body[..4] == 925_u32.to_be_bytes() {
+                amael_actors.push(id);
+            }
             if initial
                 && frame.body[..4]
                     == u32::from(halcyon_data::EntityTemplate::Ringo.as_raw()).to_be_bytes()
