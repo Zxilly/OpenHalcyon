@@ -776,7 +776,7 @@ pub enum ArcRecursionPhase {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HeroAbilityEvent {
-    /// A basic attack spent the knockback charge granted by Afterburn.
+    /// A swing started with Afterburn armed. The hit can still be cancelled.
     GlaivePunt {
         source: u32,
         target: u32,

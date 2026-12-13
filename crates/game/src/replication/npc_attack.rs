@@ -620,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_melee_hit_consuming_afterburn_uses_the_punt_selector() {
+    fn only_the_melee_swing_with_afterburn_uses_the_punt_selector() {
         let (mut world, _) = dashing_hero();
         world.entities[4].type_id = EntityTemplate::Glaive.as_raw();
         let attack = Event::Combat(CombatEvent::Attack {

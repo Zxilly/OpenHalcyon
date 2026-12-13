@@ -4793,6 +4793,19 @@ impl Room<'_> {
                             None
                         };
                     let projectile = ranged.then(|| self.next_hero_projectile());
+                    // The 0415 selector belongs to the windup. Do not wait for
+                    // a deferred melee hit to consume the empowerment.
+                    if self.entities[i].type_id == EntityTemplate::Glaive.as_raw()
+                        && self.entities.hero_kit(i).is_some_and(|k| {
+                            k.empowered_attacks > 0
+                                && k.empowered_until > self.tick
+                                && k.empowered_knockback > 0.
+                        })
+                    {
+                        events.push(
+                            crate::HeroAbilityEvent::GlaivePunt { source, target: id }.into(),
+                        );
+                    }
                     events.push(
                         CombatEvent::Attack {
                             projectile,

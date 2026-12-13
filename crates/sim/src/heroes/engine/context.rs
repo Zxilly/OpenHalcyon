@@ -4470,13 +4470,6 @@ impl Room<'_> {
                 let before_pos = ctx.room.entities.position(target_idx);
                 ctx.knockback(target_idx, pos, kb, 0.0);
                 if type_id == halcyon_data::EntityTemplate::Glaive.as_raw() {
-                    ctx.events.push(
-                        crate::HeroAbilityEvent::GlaivePunt {
-                            source: ctx.caster_id(),
-                            target: ctx.room.entities[target_idx].id,
-                        }
-                        .into(),
-                    );
                     ctx.clear_buff_stat(ctx.caster, BuffStatKind::MoveSpeedFlat);
                 }
                 let after_pos = ctx.room.entities.position(target_idx);
