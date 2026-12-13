@@ -990,6 +990,7 @@ impl Room<'_> {
                 && EntityTemplate::from_raw(dead_type_id)
                     .is_some_and(EntityTemplate::is_solo_lane_minion)
         });
+        let score_index = events.len();
         if publish_native_counters
             && rise_last_hit.is_none()
             && enemy
@@ -1054,6 +1055,24 @@ impl Room<'_> {
             events,
         ) && kind == Kind::Neutral
         {
+            // c65272bb: each of ten camp last hits delivers gold, the two
+            // creep counters and then XP. Move only this kill's score and
+            // only when the credited hero actually received its bounty.
+            let camp = &mut events[score_index..];
+            if matches!(camp.first(), Some(Event::Progression(ProgressionEvent::CreepScore {
+                id: hero, ambient: false,
+            })) if *hero == src)
+                && let Some(paid) = camp.iter().position(|event| {
+                    matches!(
+                        *event,
+                        Event::Progression(ProgressionEvent::GoldAward {
+                            id: hero, reward: crate::RewardSource::CampLastHit { victim, .. }, ..
+                        }) if hero == src && victim == id
+                    )
+                })
+            {
+                camp[..=paid].rotate_left(1);
+            }
             return;
         }
         if kind == Kind::Armory {

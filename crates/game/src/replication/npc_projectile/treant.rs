@@ -190,6 +190,15 @@ mod tests {
                 panic!("expected one {template:?} bounty")
             };
             assert_eq!(*flags, [0, 0]);
+            // All ten c65272bb camp kills follow spendable gold immediately
+            // with both creep counters, then XP for the same last hitter.
+            for (offset, resource) in [(1, 14), (2, 15), (3, 8)] {
+                let change = ResourceChange::read(&batch[gold + offset]).unwrap();
+                assert_eq!(
+                    (change.actor, change.index, change.flags),
+                    (hero, resource, [1, 0])
+                );
+            }
             let shots: Vec<_> = batch
                 .iter()
                 .enumerate()
