@@ -40,6 +40,7 @@ const LORELAI: u16 = EntityTemplate::Lorelai.as_raw();
 #[derive(Default)]
 pub(crate) struct NativeAbilities {
     pub(crate) learned_at: Option<u64>,
+    pending_spear: Option<halcyon_protocol::PlayPointAbilityBody>,
     walked_at: Option<u64>,
     cast: Option<PendingCast>,
     pub(crate) catalog_cast: Option<catalog::PendingCatalogCast>,
@@ -414,8 +415,10 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
     if !room.legacy_aral() {
         return;
     }
+    hero_wire::varya::expire(&mut room.ability_wire, room.world.tick);
     for event in events {
         energy::publish(room, event);
+        legacy::followups::publish(room, event);
         if matches!(
             event,
             Event::HeroAbility(HeroAbilityEvent::MobileBulwarkStart { .. })
@@ -493,6 +496,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
         }
         skedaddle::publish(room, event, events);
     }
+    legacy::followups::tick(room);
 }
 
 /// All actor references must belong to the recipient's registered scene (and visible in legacy ARAL).

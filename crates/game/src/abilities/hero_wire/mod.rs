@@ -29,7 +29,7 @@ use crate::transport::{Delivery, TeamBatch};
 use crate::{Room, Seat};
 
 pub(crate) mod alpha;
-mod arc_recursion;
+pub(in crate::abilities) mod arc_recursion;
 pub(crate) mod idris;
 pub(crate) mod inara;
 mod lyra;
@@ -40,7 +40,7 @@ mod skye;
 mod stealth;
 #[cfg(test)]
 mod tests;
-mod varya;
+pub(in crate::abilities) mod varya;
 
 use profiles::{
     BuffKind, BuffTarget, BuffWireSpec, ProjectileKind, ProjectileWireSpec, SlotWireSpec, ZoneKind,
@@ -585,7 +585,7 @@ impl ActiveRecast {
 
 /// CE ARAL-01, actor 1501. The scan hit and actual explosion have separate plays.
 #[repr(u8)]
-enum AlphaAction {
+pub(in crate::abilities) enum AlphaAction {
     Dash = 3,
     SelfDestruct = 4,
 }
@@ -2620,7 +2620,7 @@ fn collect_rona_whirlwinds(
 
 // ARAL-01 and ARAL-09 use the same point for the first move and its
 // child. Only the ordinary movement sub-ability plays on a second dash.
-fn varya_dash_messages(
+pub(in crate::abilities) fn varya_dash_messages(
     source: u32,
     point: Position,
     phase: halcyon_sim::ArcRecursionPhase,
@@ -2647,7 +2647,7 @@ fn varya_dash_messages(
 
 /// CE ARAL 01/09/10: each Idris A dash and Varya spear plays the outer ability
 /// followed by a distinct sub-ability at the identical point before the launch.
-fn point_sub_ability(
+pub(in crate::abilities) fn point_sub_ability(
     world: &World,
     source: u32,
     type_id: u16,
@@ -3596,9 +3596,7 @@ fn collect_tick_frames_with_scope(
     let mut grace_slam_pfx_emitted: BTreeSet<u32> = BTreeSet::new();
     let mut varya_dashes = BTreeMap::new();
     state.lyra_slows.retain(|slow| slow.expires > world.tick);
-    state
-        .varya_pulses
-        .retain(|pulse| pulse.expires > world.tick);
+    varya::expire(state, world.tick);
     let mut vox_volleys = BTreeSet::new();
 
     // Pre-scan which `(source, slot)` emitted authoritative `ProjectileSpawned` or Churnwalker

@@ -17,7 +17,7 @@ enum Effect {
     Beam,
     Primary,
     Secondary { previous: u32 },
-    Watch,
+    Watch { quick: bool },
     Impact,
     QuickSpear,
     Speed { cooldown: Option<f32> },
@@ -47,7 +47,10 @@ impl Pulse {
             Effect::Beam => (Def::VaryaBeamFx, 0x3666),
             Effect::Primary => (Def::VaryaChainBeamPrimary, 0x3666),
             Effect::Secondary { .. } => (Def::VaryaChainBeamSecondary, 0x3666),
-            Effect::Watch => (Def::VaryaSpearWatchForStun, 0x3c66),
+            Effect::Watch { quick } => (
+                Def::VaryaSpearWatchForStun,
+                if quick { 0x3800 } else { 0x3c66 },
+            ),
             Effect::Impact => (Def::VaryaSpearImpact, 0x34cc),
             Effect::QuickSpear => (Def::VaryaQuickSpearAvailable, 0x4100),
             Effect::Speed { .. } => (Def::SpeedDecayingUsingBuffVar, 0x4066),
@@ -96,7 +99,7 @@ impl Pulse {
             Effect::Primary => Def::VaryaChainBeamPrimary,
             Effect::Secondary { .. } => Def::VaryaChainBeamSecondary,
             Effect::Impact => Def::VaryaSpearImpact,
-            Effect::Watch | Effect::Beam | Effect::QuickSpear | Effect::Speed { .. } => {
+            Effect::Watch { .. } | Effect::Beam | Effect::QuickSpear | Effect::Speed { .. } => {
                 return None;
             }
         };
@@ -149,7 +152,24 @@ impl Pulse {
 }
 
 pub(super) fn spear_watch(state: &mut AbilityWireState, source: u32, tick: u64) -> Message {
-    Pulse::start(state, tick, source, source, Effect::Watch).live()
+    Pulse::start(state, tick, source, source, Effect::Watch { quick: false }).live()
+}
+
+pub(in crate::abilities) fn aral_spear(
+    state: &mut AbilityWireState,
+    source: u32,
+    tick: u64,
+    quick: bool,
+    batch: &mut Vec<Message>,
+) {
+    if quick {
+        batch.extend(consume_quick_spear(state, source));
+    }
+    batch.push(Pulse::start(state, tick, source, source, Effect::Watch { quick }).live());
+}
+
+pub(in crate::abilities) fn expire(state: &mut AbilityWireState, tick: u64) {
+    state.varya_pulses.retain(|pulse| pulse.expires > tick);
 }
 
 pub(super) fn quick_spear(state: &mut AbilityWireState, source: u32, tick: u64) -> Message {
@@ -296,7 +316,7 @@ mod tests {
         // 51.667s: the second hop connects minions 8444 and 8470.
         let bodies: &[(Effect, u32, u32, &[u8])] = &[
             (
-                Effect::Watch,
+                Effect::Watch { quick: false },
                 19,
                 8894,
                 &[

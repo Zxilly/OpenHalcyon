@@ -112,6 +112,12 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
         }
     }
     match energy_spent {
+        Some(cost)
+            if hero == EntityTemplate::Varya.as_raw()
+                && matches!(slot, AbilitySlot::A | AbilitySlot::B) =>
+        {
+            super::followups::varya_cast(room, source, slot, payment(source, cost), play);
+        }
         Some(cost) => publish_visible(room, visible, &[payment(source, cost), play]),
         None => publish_visible(room, visible, &[play]),
     }

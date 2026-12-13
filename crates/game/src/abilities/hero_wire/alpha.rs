@@ -66,7 +66,11 @@ pub(super) fn activate(
 
 // ARAL 01, actor 1501, i=88857..88861. The explosion cancels only Prime
 // Directive, its target dash, and Core Charge. Merely rebooting does not.
-pub(super) fn detonate(state: &mut AbilityWireState, source: u32, tick: u64) -> Vec<Message> {
+pub(in crate::abilities) fn detonate(
+    state: &mut AbilityWireState,
+    source: u32,
+    tick: u64,
+) -> Vec<Message> {
     let actor = u32::from(wire_id(source));
     let primary = |slot| {
         catalog::primary_selector(EntityTemplate::Alpha.as_raw(), slot)

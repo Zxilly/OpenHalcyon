@@ -121,7 +121,7 @@ impl Window {
     }
 }
 
-pub(super) fn start(
+pub(in crate::abilities) fn start(
     world: &World,
     state: &mut AbilityWireState,
     source: u32,
@@ -155,7 +155,7 @@ pub(super) fn start(
     Some(batch)
 }
 
-pub(super) fn dash(
+pub(in crate::abilities) fn dash(
     world: &World,
     state: &mut AbilityWireState,
     source: u32,
@@ -191,7 +191,35 @@ pub(super) fn interrupt(
     }
 }
 
-pub(super) fn tick(
+// ff8a37e1 i=36578..36582. Only a completed second move cancels A_Queue.
+pub(in crate::abilities) fn finish_redash(
+    world: &World,
+    state: &mut AbilityWireState,
+    source: u32,
+    batch: &mut Vec<Message>,
+) {
+    let Some(mut window) = state.arc_recursions.remove(&source) else {
+        return;
+    };
+    window.close_control(world.tick, batch);
+    if let Some([_, ready, _]) = world.actor_cooldowns(source)
+        && ready > world.tick
+    {
+        batch.push(packets::modify_cooldown(
+            window.wire,
+            super::fnv1a_32("Ability__Varya__B"),
+            (ready - world.tick) as f32 / TICK_HZ as f32,
+            halcyon_protocol::CooldownMode::Set,
+        ));
+    }
+    window.close_buttons(batch);
+    let queue = super::lookup_hero_ability_slots_by_raw(EntityTemplate::Varya.as_raw())
+        .and_then(|slots| slots.index_of("Ability__Varya__A_Queue"))
+        .expect("Varya spear queue");
+    batch.push(packets::cancel_ability(window.wire, queue, false));
+}
+
+pub(in crate::abilities) fn tick(
     world: &World,
     state: &mut AbilityWireState,
     cleanup: &mut BTreeMap<u32, Vec<Message>>,
