@@ -4,11 +4,15 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from verify_cast_energy import audit, audit_path
+from verify_cast_energy import CAST_COLUMNS, audit, audit_path, cast_rows
 
 
-def hero(template, actor):
-    return 0x03F3, struct.pack(">I4xI34x", template, actor)
+def hero(template, actor, team=1):
+    return 0x03F3, struct.pack(">I4xII30x", template, actor, team)
+
+
+def grant(actor, selector):
+    return 0x043A, struct.pack(">II6x", actor, selector)
 
 
 def target(actor, selector):
@@ -58,7 +62,10 @@ class CastEnergy(unittest.TestCase):
             (0x042E, bytes.fromhex("000005e0c14b23fb401cf9600000")),
             (0x0415, bytes.fromhex("000005e0ffffffff000000000000")),
         ]
-        self.assertEqual(audit(charge).pairs, {(925, "Target/0", "stop+correction"): 1})
+        report = audit(charge)
+        self.assertEqual(report.pairs, {(925, "Target/0", "stop+correction"): 1})
+        cast = report.casts[0]
+        self.assertEqual((cast.ordinal, cast.debit_ordinal), (5, 2))
         for offset in (3, 7, 11, 13):
             bad = bytearray(charge[3][1])
             bad[offset] ^= 1
@@ -113,6 +120,7 @@ class CastEnergy(unittest.TestCase):
         self.assertEqual(result.excluded, {"Lyra heavy": 1, "Varya basic": 1})
         self.assertFalse(result.issues)
         self.assertFalse(result.pairs)
+        self.assertFalse(result.casts)
         self.assertTrue(audit([*attacks[:4], BULWARK]).issues)
         self.assertTrue(audit([*attacks, point(1504, 0)]).issues)
 
@@ -178,6 +186,140 @@ class CastEnergy(unittest.TestCase):
         self.assertEqual(sum(result.pairs.values()), 4)
         self.assertEqual(result.issues, {"invalid debit mode or flags": 1})
         self.assertNotIn("1501 unpaired negative energy", result.uncovered)
+        self.assertEqual(
+            [(c.ordinal, c.cost, c.evidence) for c in result.casts],
+            [
+                (4, 80, "observed"),
+                (6, 160, "novel"),
+                (8, 90, "novel"),
+                (10, 90, "observed"),
+                (12, 20, "unverified"),
+                (14, None, "invalid"),
+            ],
+        )
+        self.assertEqual(result.casts[2].reference_costs, (80, 100, 120, 140))
+        self.assertEqual(result.casts[4].reference_costs, ())
+        self.assertEqual(result.casts[5].reason, "invalid debit mode or flags")
+
+    def test_rank_talent_and_viewer_context_use_only_preceding_evidence(self):
+        # Neither a teammate's grant nor a different skill changes the A rank.
+        result = audit(
+            [
+                (0x03E9, struct.pack(">I", 1501)),
+                hero(420, 1501),
+                LYRA,
+                hero(440, 1503, team=2),
+                DEBIT,
+                SIGIL,
+                grant(1501, 0),
+                grant(1502, 0),
+                grant(1502, 2),
+                (0x0481, bytes.fromhex("000005de010a")),
+                (0x0434, bytes.fromhex("000005de00000001000000000000")),
+                DEBIT,
+                STOP,
+                BULWARK,
+                grant(1502, 0),
+                debit(value=-100),
+                SIGIL,
+                debit(1503, -35),
+                target(1503, 0),
+                (0x0481, bytes.fromhex("000005ddff00")),
+                debit(1501, -20),
+                point(1501, 0),
+            ]
+        )
+        self.assertFalse(result.issues)
+        first, stopped, second, other, own = result.casts
+        self.assertIsNone(first.rank)
+        self.assertIsNone(first.talent)
+        self.assertEqual(
+            (first.viewer, first.role, first.hero_level), (1501, "ally", 4)
+        )
+        self.assertEqual((stopped.rank, stopped.grant_ordinals), (1, (9,)))
+        self.assertEqual((stopped.ordinal, stopped.debit_ordinal), (14, 12))
+        self.assertEqual(
+            (second.rank, second.total_grants, second.hero_level), (2, 3, 5)
+        )
+        self.assertEqual((second.op, second.selector, second.slot), ("0416", 0, "A"))
+        self.assertEqual(
+            (second.talent, second.talent_level, second.talent_ordinal), (1, 10, 10)
+        )
+        self.assertEqual((other.role, own.role), ("enemy", "self"))
+        self.assertEqual((own.talent, own.talent_level, own.rank), (255, 0, 1))
+        exported = [
+            dict(zip(CAST_COLUMNS, values, strict=True)) for values in cast_rows(result)
+        ]
+        self.assertEqual(exported[0]["rank"], "")
+        self.assertEqual(exported[0]["timestamp"], "")
+        self.assertEqual(exported[2]["grant_ordinals"], "8,15")
+        self.assertEqual(exported[2]["reference_costs"], "80,100,120,140")
+        self.assertEqual(exported[4]["talent_level"], 0)
+
+    def test_zero_cost_requires_five_valid_grants_on_the_exact_overdriven_form(self):
+        for template, selector, action in (
+            (285, 1, point(1502, 1)),
+            (440, 0, target(1502, 0)),
+        ):
+            with self.subTest(template=template):
+                same = grant(1502, selector)
+                opening = [hero(template, 1502), *([same] * 4)]
+                full = [*opening, same]
+                result = audit([*full, action, STOP, action])
+                self.assertFalse(result.issues)
+                self.assertFalse(result.pairs)
+                self.assertEqual(
+                    [(c.cost, c.debit_ordinal, c.evidence) for c in result.casts],
+                    [(0, None, "free")] * 2,
+                )
+                row = next(row for row in result.coverage if row.casts)
+                self.assertEqual(
+                    (row.free, row.casts, row.paired, row.observed), (2, 2, 0, 0)
+                )
+                for extra in (
+                    [],
+                    [grant(1501, selector)],
+                    [grant(1502, 2)],
+                    [(same[0], same[1][:-1] + b"\x01")],
+                    [same, same],
+                ):
+                    bad = audit([*opening, *extra, action])
+                    self.assertEqual(bad.issues, {"missing cast energy debit": 1})
+                bad = audit([*full, DEBIT, STOP, action])
+                self.assertEqual(bad.issues, {"unexpected debit on free cast": 1})
+                self.assertEqual(
+                    (bad.casts[0].cost, bad.casts[0].evidence), (80, "invalid")
+                )
+                self.assertFalse(bad.pairs)
+                self.assertTrue(audit([*full, debit(flag=0), action]).issues)
+        self.assertTrue(audit([LYRA, *([grant(1502, 0)] * 5), SIGIL]).issues)
+
+    def test_regeneration_can_precede_only_a_confirmed_free_cast(self):
+        # Local b98d3255. Positive HP and energy at 397.0s, Inara A at 397.1s.
+        health = 0x041D, bytes.fromhex("000005df40fe6666000001000000")
+        energy = 0x041D, bytes.fromhex("000005df407b851e020001000000")
+        cast = 0x0415, bytes.fromhex("000005dfffffffff000000000000")
+        opening = [hero(440, 1503), *([grant(1503, 0)] * 5)]
+        report = audit([*opening, health, energy, cast])
+        self.assertFalse(report.issues)
+        self.assertEqual(rows(report, 1503)["Target/0"].free, 1)
+        self.assertIsNone(report.casts[0].debit_ordinal)
+        self.assertEqual(report.casts[0].cost, 0)
+        self.assertEqual(
+            audit([*opening[:-1], energy, cast]).issues, {"invalid debit amount": 1}
+        )
+        for bad in (
+            debit(1503, -3.93),
+            debit(1503, 0),
+            debit(1503, float("inf")),
+            debit(1503, float("nan")),
+            debit(1503, 3.93, flag=0),
+            debit(1502, 3.93),
+        ):
+            with self.subTest(packet=bad):
+                invalid = audit([*opening, bad, cast])
+                self.assertEqual(sum(invalid.issues.values()), 1)
+                self.assertEqual(invalid.casts[0].evidence, "invalid")
 
     def test_unfiltered_live_vgr_keeps_aral_scene_and_record_indices(self):
         scene = 0x046F, b"*GameMode_Aral_Casual*".ljust(70, b"\0")
@@ -202,3 +344,9 @@ class CastEnergy(unittest.TestCase):
             self.assertEqual(result.issues, Counter({"missing cast energy debit": 1}))
             self.assertEqual(rows(result, 1502)["Point/0"].first, 12)
             self.assertEqual(rows(result, 1502)["Target/2"].paired, 1)
+            self.assertEqual(result.casts[0].ordinal, 10)
+            self.assertAlmostEqual(result.casts[0].timestamp, 0.45)
+            self.assertEqual(result.casts[1].ordinal, 12)
+            path.write_bytes(path.read_bytes()[:-1])
+            with self.assertRaisesRegex(ValueError, "incomplete reference chunk"):
+                audit_path(path)

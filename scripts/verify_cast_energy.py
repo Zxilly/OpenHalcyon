@@ -7,13 +7,15 @@ Run on the full ordered S->C stream. Filtering movement destroys adjacency.
 
 import argparse
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 import math
 from pathlib import Path
 import struct
 
 from hero_event_report import ARAL_SCENE, SCENE_SETTINGS
-from protocol_parity import previews, replay
+from protocol_parity import MATCH_SETTINGS, SPAWN, VIEWER, previews
+from protocol_parity_heroes import Op
+from verify_hero_levels import LEVEL, LEVEL_INCREMENT
 from verify_wire_contract import (
     HERO_TEMPLATE_NAMES,
     OP_APPLY_BUFF_COMPACT,
@@ -24,6 +26,8 @@ from verify_wire_contract import (
     OP_PLAY_PT_ABILITY as POINT,
     OP_PLAY_TGT_ABILITY as TARGET,
     OP_STOP_ACTOR,
+    read_all_records,
+    resolve_vgr_files,
 )
 
 # Every form below had a debit on *every* occurrence in the three original
@@ -85,10 +89,20 @@ ENERGY = 2
 LYRA = 269
 VARYA = 413
 AMAEL = 925
+CELESTE, INARA = 285, 440
+# Windows 102405 Core Collapse and Dance of Leaves display zero cost on
+# overdrive. Neither rank-five cast occurs in the original ARAL recordings.
+FREE_RANK = {(CELESTE, POINT, 1): 5, (INARA, TARGET, 0): 5}
 BASIC_MARK = 63
 HEAVY_MISSILE = 64
 FIRST_ACTOR, FIRST_SLOT = 1500, 16
-HERO = struct.Struct(">I4xI")
+ARAL_OPENING_LEVEL = 4
+GRANT = struct.Struct(">II")
+PADDED_GRANT_BYTES = GRANT.size + 6
+TALENT = struct.Struct(">IBB")
+VGR_HEADER = struct.Struct(">fIH")
+DEBIT_DISTANCE = {"direct": 1, "stop": 2, "stop+correction": 3}
+NO_DEBIT = "missing cast energy debit"
 RESOURCE = struct.Struct(">IfBBBB2s")
 STOP = struct.Struct(">I4s4x4s6s")
 CORRECTION = struct.Struct(">I4s4s2s")
@@ -103,6 +117,7 @@ class Coverage:
 
     Observed counts fees seen for the exact hero, play opcode and selector.
     Unverified counts debit pairs for a form without a reference charge.
+    Free counts separately verified zero-cost casts with no debit.
     """
 
     actor: int
@@ -114,8 +129,81 @@ class Coverage:
     observed: int = 0
     novel: int = 0
     unverified: int = 0
+    free: int = 0
     reason: str = ""
     first: int | None = None
+
+
+@dataclass(frozen=True)
+class Cast:
+    """A primary cast or an unverified debit pair, indexed from one in S→C order.
+
+    Fee evidence compares the exact template, play opcode and selector only.
+    Rank counts prior grants of this selector, not an inference from the fee.
+    A partial stream can understate it. Missing evidence stays absent.
+    """
+
+    ordinal: int
+    timestamp: float | None
+    debit_ordinal: int | None
+    actor: int
+    template: int
+    slot: str
+    op: str
+    selector: int
+    cost: float | None
+    variant: str
+    evidence: str
+    reference_costs: tuple[int, ...]
+    hero_level: int
+    rank: int | None
+    grant_ordinals: tuple[int, ...]
+    total_grants: int
+    talent: int | None
+    talent_level: int | None
+    talent_ordinal: int | None
+    viewer: int | None
+    role: str
+    reason: str
+
+
+CAST_COLUMNS = tuple(f.name for f in fields(Cast))
+
+
+def cast_rows(result):
+    """Yield flat rows for CAST_COLUMNS. Empty cells distinguish unknown from zero."""
+
+    def cell(value):
+        if isinstance(value, tuple):
+            return ",".join(map(str, value))
+        return "" if value is None else value
+
+    for cast in result.casts:
+        yield tuple(cell(getattr(cast, key)) for key in CAST_COLUMNS)
+
+
+@dataclass
+class _Progress:
+    team: int
+    level: int
+    grants: dict[int, list[int]] = field(default_factory=dict)
+    talent: int | None = None
+    talent_level: int | None = None
+    talent_ordinal: int | None = None
+
+    def observe(self, op, body, index):
+        if op == Op.LEVEL and body[VIEWER.size :] == LEVEL_INCREMENT:
+            self.level += 1
+        elif (
+            op == Op.GRANT
+            and len(body) in (GRANT.size, PADDED_GRANT_BYTES)
+            and not any(body[GRANT.size :])
+        ):
+            _, selector = GRANT.unpack_from(body)
+            self.grants.setdefault(selector, []).append(index)
+        elif op == Op.TALENT and len(body) == TALENT.size:
+            _, self.talent, self.talent_level = TALENT.unpack(body)
+            self.talent_ordinal = index
 
 
 @dataclass
@@ -125,6 +213,7 @@ class Audit:
     uncovered: Counter = field(default_factory=Counter)
     excluded: Counter = field(default_factory=Counter)
     coverage: list[Coverage] = field(default_factory=list)
+    casts: list[Cast] = field(default_factory=list)
     first_error: str = ""
 
     def fail(self, index, row, reason):
@@ -140,7 +229,7 @@ def _name(op, selector):
     return ("Point" if op == POINT else "Target") + f"/{selector}"
 
 
-def _debit(history, actor, corrected):
+def _debit(history, actor, corrected, *, free=False):
     """Only 041D, 041D→03FB and Amael A's 041D→03FB→042E qualify."""
     rev = iter(reversed(history))
     op, body = next(rev, (None, None))
@@ -167,16 +256,20 @@ def _debit(history, actor, corrected):
     elif correction:
         return None, "correction without stop"
     if op != OP_MOD_RES:
-        return None, "missing cast energy debit"
+        return None, NO_DEBIT
     if len(body) != RESOURCE.size:
         return None, "invalid debit width"
     who, value, kind, mode, flag, aux, padding = RESOURCE.unpack(body)
     if kind != ENERGY:
-        return None, "missing cast energy debit"
+        return None, NO_DEBIT
     if who != actor:
         return None, "wrong debit actor"
     if (mode, flag, aux) != (0, 1, 0) or any(padding):
         return None, "invalid debit mode or flags"
+    # A regeneration tick can be the last packet before a free overdrive.
+    # It cannot satisfy a paid cast. Zero and non-finite deltas remain invalid.
+    if free and math.isfinite(value) and value > 0:
+        return None, NO_DEBIT
     if not math.isfinite(value) or value >= 0:
         return None, "invalid debit amount"
     return -value, variant
@@ -197,18 +290,111 @@ def _attack(history, actor, template, cost):
 
 def audit(events):
     """Count the observed evidence and gaps for one ordered ARAL server stream."""
+    return _audit((op, body, None) for op, body in events)
+
+
+def _audit(events):
     result = Audit()
     heroes, rows, slots = {}, {}, {}
+    progress = {}
+    viewer = None
     unpaired = Counter()
     history = deque(maxlen=3)
-    for index, packet in enumerate(events, 1):
-        op, body = packet
-        if op == OP_HERO_SPAWN:
-            template, actor = HERO.unpack_from(body)
+
+    def record_cast(row, prices, op, selector, tail, index, timestamp):
+        row.casts += 1
+        actor, template = row.actor, row.template
+        state = progress[actor]
+        grants = tuple(state.grants.get(selector, ()))
+        free = len(grants) == FREE_RANK.get((template, op, selector))
+        cost, variant = _debit(
+            history,
+            actor,
+            bool(prices) and template == AMAEL and selector == 0,
+            free=free,
+        )
+        if not prices and (any(tail) or cost is None):
+            # Auxiliary forms and other resources stay in aggregate coverage.
+            return
+        reason = ""
+        if any(tail):
+            reason = "invalid cast padding"
+        elif free and cost is not None:
+            reason = "unexpected debit on free cast"
+        elif free and variant == NO_DEBIT:
+            row.free += 1
+            cost, variant, evidence = 0, "free", "free"
+        elif cost is None:
+            reason = variant
+        elif not prices:
+            evidence = "unverified"
+            row.unverified += 1
+            unpaired[actor] -= 1
+        else:
+            row.paired += 1
+            result.pairs[template, row.play, variant] += 1
+            unpaired[actor] -= 1
+            if cost in prices:
+                evidence = "observed"
+                row.observed += 1
+            else:
+                evidence = "novel"
+                row.novel += 1
+                result.uncovered[f"{actor} {row.play} unobserved fee {cost:g}"] += 1
+        if reason:
+            result.fail(index, row, reason)
+            evidence = "invalid"
+        if actor == viewer:
+            role = "self"
+        elif viewer in progress and {progress[viewer].team, state.team} <= {1, 2}:
+            role = "ally" if progress[viewer].team == state.team else "enemy"
+        else:
+            role = "unknown"
+        distance = DEBIT_DISTANCE.get(variant)
+        result.casts.append(
+            Cast(
+                ordinal=index,
+                timestamp=timestamp,
+                debit_ordinal=index - distance if distance else None,
+                actor=actor,
+                template=template,
+                slot=row.slot,
+                op=f"{op:04X}",
+                selector=selector,
+                cost=cost,
+                variant=variant if cost is not None else "",
+                evidence=evidence,
+                reference_costs=prices,
+                hero_level=state.level,
+                rank=len(grants) or None,
+                grant_ordinals=grants,
+                total_grants=sum(map(len, state.grants.values())),
+                talent=state.talent,
+                talent_level=state.talent_level,
+                talent_ordinal=state.talent_ordinal,
+                viewer=viewer,
+                role=role,
+                reason=reason if prices else row.reason,
+            )
+        )
+
+    for index, (op, body, timestamp) in enumerate(events, 1):
+        packet = op, body
+        if op == MATCH_SETTINGS:
+            (viewer,) = VIEWER.unpack_from(body)
+        elif op == OP_HERO_SPAWN:
+            template, _, actor, team = SPAWN.unpack_from(body)
             template &= 0xFFFF
             if actor in heroes:
                 raise ValueError("duplicate ARAL declaration")
             heroes[actor] = template
+            # The ARAL previews stop before the level field, as in verify_hero_levels.
+            level = (
+                int(LEVEL.unpack_from(body)[0])
+                if len(body) >= LEVEL.size
+                else ARAL_OPENING_LEVEL
+            )
+            progress[actor] = _Progress(team, level)
             for slot, (kind, selector, prices) in zip(
                 "ABC", REFERENCE.get(template, ())
             ):
@@ -227,6 +413,10 @@ def audit(events):
                 result.uncovered[
                     f"{actor} template {template} absent from original"
                 ] += 1
+        elif op in (Op.LEVEL, Op.GRANT, Op.TALENT) and len(body) >= VIEWER.size:
+            (actor,) = VIEWER.unpack_from(body)
+            if actor in progress:
+                progress[actor].observe(op, body, index)
         elif op in PLAY:
             if len(body) != PLAY[op].size:
                 raise ValueError(f"invalid cast width at event {index}")
@@ -234,27 +424,7 @@ def audit(events):
             template = heroes.get(actor)
             key = actor, op, selector
             row = rows.get(key)
-            if key in slots:
-                row.casts += 1
-                cost, variant = _debit(
-                    history, actor, template == AMAEL and selector == 0
-                )
-                if any(tail):
-                    result.fail(index, row, "invalid cast padding")
-                elif cost is None:
-                    result.fail(index, row, variant)
-                else:
-                    row.paired += 1
-                    result.pairs[template, row.play, variant] += 1
-                    unpaired[actor] -= 1
-                    if cost in slots[key]:
-                        row.observed += 1
-                    else:
-                        row.novel += 1
-                        result.uncovered[
-                            f"{actor} {row.play} unobserved fee {cost:g}"
-                        ] += 1
-            elif actor in heroes:
+            if key not in slots and actor in heroes:
                 special = SPECIAL.get(template, {}).get(selector)
                 if (pending := rows.pop((actor, None, selector), None)) is not None:
                     pending.play = _name(op, selector)
@@ -280,12 +450,10 @@ def audit(events):
                             actor, template, slot, _name(op, selector), reason=note
                         ),
                     )
-                if row:
-                    row.casts += 1
-                    cost, _ = _debit(history, actor, False)
-                    if not any(tail) and cost is not None:
-                        row.unverified += 1
-                        unpaired[actor] -= 1
+            if row:
+                record_cast(
+                    row, slots.get(key, ()), op, selector, tail, index, timestamp
+                )
         elif op == OP_MOD_RES and len(body) == RESOURCE.size:
             actor, value, kind, *_ = RESOURCE.unpack(body)
             if actor in heroes and kind == ENERGY and value < 0:
@@ -318,12 +486,15 @@ def audit(events):
     for row in result.coverage:
         if not row.casts and not row.reason:
             row.reason = "missing cast"
-        if row.reason and (not row.casts or row.casts > row.paired):
+        outstanding = row.casts - row.paired - row.free
+        if row.reason and (not row.casts or outstanding):
             result.uncovered[f"{row.actor} {row.slot} {row.play} {row.reason}"] += max(
-                row.casts - row.paired, 1
+                outstanding, 1
             )
         if not row.reason:
-            if row.novel and row.observed:
+            if row.free == row.casts:
+                row.reason = "free at observed rank"
+            elif row.novel and row.observed:
                 row.reason = "paired, some fees unseen"
             elif row.novel:
                 row.reason = "paired, fees unseen"
@@ -333,10 +504,28 @@ def audit(events):
 
 
 def audit_path(path, *, preview=False):
+    def records():
+        if preview:
+            # Decoded JSONL provides ordinals, but no replay clock.
+            for op, _, body in previews(path):
+                yield op, body, None
+            return
+        _, chunks = resolve_vgr_files(path, include_partial=True)
+        for chunk in chunks:
+            frames = read_all_records([chunk])
+            if (
+                not frames
+                or sum(VGR_HEADER.size + len(b) for _, _, _, b in frames)
+                != chunk.stat().st_size
+            ):
+                raise ValueError(f"incomplete reference chunk {chunk.name}")
+            for _, timestamp, op, body in frames:
+                yield op, body, timestamp
+
     def stream():
         scene = False
         declarations = 0
-        for op, _, body in (previews if preview else replay)(path):
+        for op, body, timestamp in records():
             if op == SCENE_SETTINGS:
                 if scene or body[:64].rstrip(b"\0") != ARAL_SCENE:
                     raise ValueError("expected one Casual ARAL scene")
@@ -345,13 +534,13 @@ def audit_path(path, *, preview=False):
                 if not scene:
                     raise ValueError("ARAL declaration before scene")
                 declarations += 1
-            yield op, body
+            yield op, body, timestamp
         if not scene:
             raise ValueError("missing Casual ARAL scene")
         if declarations != 6:
             raise ValueError("expected six Casual ARAL heroes")
 
-    return audit(stream())
+    return _audit(stream())
 
 
 def main():
@@ -382,6 +571,7 @@ def main():
                     f"observed={row.observed}",
                     f"novel={row.novel}",
                     f"unverified={row.unverified}",
+                    f"free={row.free}",
                     row.reason,
                 )
             failed |= bool(report.issues)
