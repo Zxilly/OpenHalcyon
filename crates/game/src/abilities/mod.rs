@@ -416,6 +416,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
         return;
     }
     hero_wire::varya::expire(&mut room.ability_wire, room.world.tick);
+    legacy::stamina::publish(room, events);
     for event in events {
         energy::publish(room, event);
         legacy::followups::publish(room, event);

@@ -697,6 +697,14 @@ impl Room {
             {
                 if !spawned(id) {
                     out.push(message);
+                    if aral
+                        && let Some(plays) = crate::abilities::legacy::stamina::after_debit(
+                            &self.world,
+                            &events[..=ev_idx],
+                        )
+                    {
+                        out.extend(plays);
+                    }
                 }
                 continue;
             }
@@ -918,6 +926,15 @@ impl Room {
                 }
             }
             batch.retain(|m| {
+                if aral
+                    && o.scene.is_some()
+                    && m.is(Opcode::PlayPointAbility)
+                    && let Ok(play) = halcyon_protocol::PlayPointAbilityBody::read_body(&m.body)
+                    && let Some(id) = play.actor.checked_sub(u32::from(wire_id(0)))
+                    && self.world.actor_uses_stamina(id)
+                {
+                    return o.view.knows(id);
+                }
                 if o.scene.is_some()
                     && let Some(resource) = halcyon_protocol::ResourceChange::read(m)
                     && resource.index == halcyon_protocol::ActorResource::SecondaryResource.raw()

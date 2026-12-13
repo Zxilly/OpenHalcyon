@@ -8,3 +8,4 @@ pub(crate) mod projectile;
 pub(crate) mod reboot;
 pub(crate) mod ringo;
 pub(crate) mod skedaddle;
+pub(crate) mod stamina;

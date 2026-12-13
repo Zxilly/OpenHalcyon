@@ -1,0 +1,353 @@
+//! Casual ARAL ff8a37e1 and b98d3255. Lance A/B/C and Idris A use the
+//! existing resource-3 debit. Shimmer Strike and its leap are free.
+use super::super::{catalog, hero_wire, publish_visible};
+use crate::{Message, Room};
+use halcyon_data::{EntityTemplate, lookup_hero_ability_slots_by_raw};
+use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event, ProgressionEvent, World};
+
+/// The kit commits stamina directly after the validated release and cast.
+/// Keep that debit, including rank and talent adjustments, as the only charge.
+/// A regen, a replayed balance or a different actor's cast cannot start a play.
+pub(crate) fn after_debit(
+    world: &World,
+    through_debit: &[Event],
+) -> Option<impl Iterator<Item = Message>> {
+    let [
+        ..,
+        Event::Combat(CombatEvent::CastReleased {
+            source,
+            slot,
+            target,
+            energy_spent: None,
+        }),
+        Event::Combat(CombatEvent::Cast {
+            source: caster,
+            slot: ability,
+            target: aim,
+            ..
+        }),
+        Event::Progression(ProgressionEvent::SecondaryResource { id, delta, .. }),
+    ] = through_debit
+    else {
+        return None;
+    };
+    if (source, slot, target) != (caster, ability, aim)
+        || source != id
+        || !delta.is_finite()
+        || *delta >= 0.
+        || !matches!(target, CastTarget::Point(_))
+    {
+        return None;
+    }
+    let hero = world.entities[world.entities.gameplay_index(*id)?].type_id;
+    if !matches!(
+        (EntityTemplate::from_raw(hero), slot),
+        (Some(EntityTemplate::Lance), _) | (Some(EntityTemplate::Idris), AbilitySlot::A)
+    ) {
+        return None;
+    }
+    let play = catalog::default_cast_message(world, *id, hero, *slot, *target)?;
+    // ff8a37e1 #9264 and #9270 reuse the identical aim. A weapon-path
+    // blink already has its own selector and must not launch a dash too.
+    let dash = hero_wire::point_sub_ability(world, *id, hero, *slot, &play);
+    Some(std::iter::once(play).chain(dash))
+}
+
+pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
+    for (index, event) in events.iter().enumerate() {
+        let Event::Combat(CombatEvent::CastReleased {
+            source,
+            slot: AbilitySlot::C,
+            target,
+            energy_spent: None,
+        }) = *event
+        else {
+            continue;
+        };
+        let Some(i) = room.world.entities.gameplay_index(source) else {
+            continue;
+        };
+        let hero = room.world.entities[i].type_id;
+        if hero != EntityTemplate::Idris.as_raw() {
+            continue;
+        }
+        // C opens the host attachment and C_LeapOff clears it. A window
+        // expiring without a release is not a player-initiated leap.
+        let stage = events[index + 1..].iter().find_map(|e| match *e {
+            Event::Combat(CombatEvent::AbilityOverrideChanged {
+                source: actor,
+                slot: AbilitySlot::C,
+                stage,
+                ..
+            }) if actor == source => Some(stage),
+            _ => None,
+        });
+        let actors;
+        let (selector, visible): (_, &[u32]) = match (stage, target) {
+            (Some(1), CastTarget::Entity(host)) if host != source => {
+                actors = [source, host];
+                (None, &actors)
+            }
+            (Some(0), CastTarget::Point(_)) => {
+                let Some(leap) = lookup_hero_ability_slots_by_raw(hero)
+                    .and_then(|slots| slots.index_of("Ability__Idris__C_LeapOff"))
+                else {
+                    continue;
+                };
+                (Some(leap), std::slice::from_ref(&source))
+            }
+            _ => continue,
+        };
+        if let Some(play) = catalog::cast_message_with_selector(
+            &room.world,
+            source,
+            hero,
+            AbilitySlot::C,
+            selector,
+            target,
+        ) {
+            publish_visible(room, visible, &[play]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Opcode, RoomPhase, Rooms, abilities, transport::Delivery};
+    use halcyon_protocol::{ActorResource, PlayPointAbilityBody, ResourceChange};
+    use halcyon_sim::{Command, Position, TICK_HZ};
+    use halcyon_types::{MatchHost, Reservation};
+    use tokio::sync::{mpsc, watch};
+    use uuid::Uuid;
+
+    fn drain(rx: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .map(|mut m| {
+                // Match ARAL live.vgr and the final transport boundary.
+                m.pad_transport_body();
+                m
+            })
+            .collect()
+    }
+
+    fn with_hero(name: &str, run: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>)) {
+        let data = halcyon_data::GameData::builtin();
+        let rooms = Rooms::new(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.1".into(),
+            1,
+            Some(std::sync::Arc::clone(data)),
+        );
+        let match_id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                mode: "casual_aral".into(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                difficulty: None,
+                talent_levels: Vec::new(),
+            })
+            .unwrap();
+        let shared = rooms.room(match_id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let (tx, mut rx) = mpsc::channel(128);
+        let player = room.players[0];
+        room.attach(player, tx, watch::channel(false).0).unwrap();
+        for frame in [
+            Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+            Message::known(Opcode::ConfirmSceneOwner, [0, 0, 5, 220, 1, 0]),
+            Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+        ] {
+            room.seats[0].preamble.observe(&frame, 1500);
+        }
+        room.seats[0].world_actor_written = true;
+        room.phase(RoomPhase::Running);
+        room.world.select_hero(0, name, data).unwrap();
+        room.picks[0].name = name.into();
+        room.world.enable_builtin_hero_kits();
+        room.world.tick = 40 * TICK_HZ;
+        room.world.entities.set_position(0, Position::default());
+        room.world
+            .entities
+            .set_position(1, Position { x: 3., y: 0. });
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        room.replicate(&[]);
+        drain(&mut rx);
+        run(&mut room, &mut rx);
+    }
+
+    fn release(room: &mut Room, slot: AbilitySlot, target: CastTarget) -> Vec<Event> {
+        room.world
+            .command(1, Command::Cast { slot, target })
+            .unwrap();
+        for _ in 0..TICK_HZ {
+            let events = room.world.step();
+            if events.iter().any(|e| {
+                matches!(e,
+                Event::Combat(CombatEvent::CastReleased {source: 1, slot: s, ..}) if *s == slot)
+            }) {
+                return events;
+            }
+        }
+        panic!("missing release {slot:?}");
+    }
+
+    fn is_debit(message: &Message) -> bool {
+        ResourceChange::read(message).is_some_and(|r| {
+            r.actor == 1500 && r.resource() == ActorResource::SecondaryResource && r.value < 0.
+        })
+    }
+
+    #[tokio::test]
+    async fn aral_stamina_plays_follow_one_actual_debit_before_movement() {
+        // ff8a37e1 #6036, #5846 and #30893, and Idris #9262..9270.
+        for (hero, slot, rank, bits, selectors) in [
+            ("Lance", AbilitySlot::A, 1, 0xc1f0_0000_u32, &[0][..]),
+            ("Lance", AbilitySlot::B, 1, 0xc1f0_0000, &[1]),
+            ("Lance", AbilitySlot::C, 1, 0xc1c8_0000, &[2]),
+            ("Lance", AbilitySlot::C, 2, 0xc1a0_0000, &[2]),
+            ("Idris", AbilitySlot::A, 1, 0xc28c_0000, &[0, 1]),
+        ] {
+            with_hero(hero, |room, rx| {
+                room.world.entities.set_ability_ranks(0, [1, 1, rank]);
+                let target = CastTarget::Point(Position { x: 3., y: 0. });
+                let events = release(room, slot, target);
+                abilities::publish_before_impacts(room, &events);
+                room.replicate(&events);
+                abilities::publish(room, &events);
+                let frames = drain(rx);
+                let debits: Vec<_> = frames
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| is_debit(m))
+                    .collect();
+                assert_eq!(debits.len(), 1);
+                let (index, debit) = debits[0];
+                assert_eq!(&debit.body[4..8], &bits.to_be_bytes());
+                assert_eq!(&debit.body[8..], &[3, 0, 1, 0, 0, 0]);
+                let mut actual = Vec::new();
+                for (j, message) in frames.iter().enumerate() {
+                    if message.is(Opcode::PlayPointAbility) {
+                        let play = PlayPointAbilityBody::read_body(&message.body).unwrap();
+                        if play.actor == 1500 {
+                            assert_eq!(j, index + 1 + actual.len());
+                            assert_eq!(play.coordinates, [3., 0., 0.]);
+                            actual.push(play.selector);
+                        }
+                    }
+                    if message.is(Opcode::AutoMoveTo)
+                        && message.body.starts_with(&1500_u32.to_be_bytes())
+                    {
+                        assert!(j > index + selectors.len());
+                    }
+                }
+                assert_eq!(actual, selectors);
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn aral_stamina_does_not_replay_a_hidden_spend_or_pair_an_unrelated_change() {
+        with_hero("Idris", |room, rx| {
+            let mut events = release(
+                room,
+                AbilitySlot::A,
+                CastTarget::Point(Position { x: 3., y: 0. }),
+            );
+            room.visible[0].remove(&1);
+            room.replicate(&events);
+            let frames = drain(rx);
+            assert!(
+                !frames
+                    .iter()
+                    .any(|m| is_debit(m) || m.is(Opcode::PlayPointAbility))
+            );
+            assert!(
+                frames
+                    .iter()
+                    .any(|m| ResourceChange::read(m).is_some_and(|r| r.actor == 1500
+                        && r.resource() == ActorResource::SecondaryResource
+                        && r.set_mode == 1
+                        && r.value == room.world.kit_resource(1)))
+            );
+            let i = events
+                .iter()
+                .position(|e| {
+                    matches!(e, Event::Progression(
+                ProgressionEvent::SecondaryResource { id: 1, delta, .. }) if *delta < 0.)
+                })
+                .unwrap();
+            assert!(after_debit(&room.world, &events[..=i]).is_some());
+            for (id, delta) in [(2, -70.), (1, 0.5)] {
+                events[i] = ProgressionEvent::SecondaryResource {
+                    id,
+                    current: 30.,
+                    max: 100.,
+                    delta,
+                }
+                .into();
+                assert!(after_debit(&room.world, &events[..=i]).is_none());
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn aral_idris_attachment_and_leap_require_distinct_visible_releases_without_debits() {
+        with_hero("Idris", |room, rx| {
+            let attach = release(room, AbilitySlot::C, CastTarget::Entity(2));
+            room.visible[0].remove(&2);
+            abilities::publish_before_impacts(room, &attach);
+            assert!(drain(rx).is_empty());
+            room.visible[0].insert(2);
+            abilities::publish_before_impacts(room, &attach);
+            room.replicate(&attach);
+            let frames = drain(rx);
+            assert!(!frames.iter().any(is_debit));
+            let plays: Vec<_> = frames
+                .iter()
+                .filter(|m| m.is(Opcode::PlayTargetAbility))
+                .collect();
+            assert_eq!(plays.len(), 1);
+            // ff8a37e1 #25290, actor 1500 attaches to actor 1501.
+            assert_eq!(
+                plays[0].body[..],
+                [0, 0, 5, 220, 0, 0, 5, 221, 4, 0, 0, 0, 0, 0]
+            );
+            let leap = release(
+                room,
+                AbilitySlot::C,
+                CastTarget::Point(Position { x: 4., y: 0. }),
+            );
+            let expiry: Vec<_> = leap
+                .iter()
+                .filter(|e| {
+                    matches!(
+                        e,
+                        Event::Combat(CombatEvent::AbilityOverrideChanged { stage: 0, .. })
+                    )
+                })
+                .cloned()
+                .collect();
+            assert!(!expiry.is_empty());
+            abilities::publish_before_impacts(room, &expiry);
+            assert!(drain(rx).is_empty());
+            abilities::publish_before_impacts(room, &leap);
+            room.replicate(&leap);
+            let frames = drain(rx);
+            assert!(!frames.iter().any(is_debit));
+            let plays: Vec<_> = frames
+                .iter()
+                .filter(|m| m.is(Opcode::PlayPointAbility))
+                .collect();
+            assert_eq!(plays.len(), 1);
+            let play = PlayPointAbilityBody::read_body(&plays[0].body).unwrap();
+            assert_eq!(
+                (play.actor, play.selector, play.coordinates),
+                (1500, 5, [4., 0., 0.])
+            );
+        });
+    }
+}
