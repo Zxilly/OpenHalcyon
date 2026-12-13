@@ -1367,7 +1367,13 @@ fn inara_b_cast(
         let minion_mult = if kind == Kind::Minion { 0.6 } else { 1.0 };
         ctx.deal_damage(j, dmg * minion_mult, DamageSchool::Crystal, 0.0, false);
         if ctx.room.entities.hp(j) > 0.0 {
-            ctx.knockback(j, origin, kb, stun);
+            // b98d3255 #27464 and the tank in the same Banishing Kick
+            // both travel at 30 units/s, including the shorter wall hit.
+            let speed = (matches!(ctx.room.layout, crate::ecs::rules::Layout::Aral { .. })
+                && kind == Kind::Minion
+                && T::from_raw(ctx.room.entities[j].type_id).is_some_and(T::is_aral_lane_minion))
+            .then_some(30.);
+            ctx.knockback_with_speed(j, origin, kb, stun, speed);
             if matches!(kind, Kind::Hero | Kind::Neutral) {
                 ctx.add_mark(j, marks::BANISHING_MARK, 1, 1, mark_duration);
                 marked.get_or_insert(ctx.room.entities[j].id);

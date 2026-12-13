@@ -69,6 +69,37 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
 }
 
 #[test]
+fn inara_aral_kick_uses_lane_minion_travel_speed() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(440, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+    world.select_hero(0, "Inara", data).unwrap();
+    world.use_aral_lane().unwrap();
+    world.enable_builtin_hero_kits();
+    world
+        .entities
+        .set_position(0, Position { x: -42.48, y: 5.1 });
+    let victim = Position { x: -39.5, y: 4.5 };
+    world.entities.set_position(1, victim);
+    world.entities[1].kind = Kind::Minion;
+    world.entities[1].type_id = halcyon_data::EntityTemplate::RangedMinion.as_raw();
+    let mut events = Vec::new();
+    world
+        .kit_execute_release(0, AbilitySlot::B, 1, CastTarget::Point(victim), &mut events)
+        .unwrap();
+    assert!(
+        events.iter().any(|event| matches!(event,
+            Event::Combat(CombatEvent::ForcedMove {
+                actor: 2, source: 1, kind: crate::ForcedMoveKind::Knockback, speed: 30.,
+                destination, duration_seconds, ..
+            }) if (victim.dist(*destination) / 30. - duration_seconds).abs() < 1e-5
+        )),
+        "{events:?}"
+    );
+}
+
+#[test]
 fn aral_ringo_split_skips_a_hidden_or_untargetable_first_candidate() {
     let data = GameData::builtin();
     for hidden in [true, false] {
