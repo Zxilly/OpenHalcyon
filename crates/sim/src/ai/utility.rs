@@ -1060,9 +1060,9 @@ impl Room<'_> {
         out
     }
 
-    /// Picks a consumable infusion or vision-device deployment command when a bot holds one
+    /// Picks a vision-device deployment command when a bot holds one
     /// and no higher-priority combat active item is triggered this tick.
-    fn bot_utility_consumable_or_vision_order(
+    fn bot_vision_order(
         &self,
         caster: usize,
         threat: &ThreatAssessment,
@@ -1074,19 +1074,6 @@ impl Room<'_> {
         }
         if crate::items::actives::is_item_silenced(self.entities.item_runtime(caster), self.tick) {
             return None;
-        }
-        // 1. Consume held Weapon/Crystal Infusion immediately when no infusion is active.
-        if e.item_stats.infusion.is_none()
-            && let Some(inf) = e.inventory.iter().find(|h| {
-                matches!(
-                    h.kind,
-                    BasicItem::WeaponInfusion | BasicItem::CrystalInfusion
-                )
-            })
-        {
-            return Some(Command::ConsumeInfusion {
-                instance: inf.instance,
-            });
         }
         if mode == MacroMode::Retreat {
             return None;
@@ -1194,8 +1181,15 @@ impl Room<'_> {
         use halcyon_data::BotDifficultyExt;
 
         let e = &self.entities[caster];
+        // ARAL has a long walk from the only shop. Both Lance recordings
+        // hold the infusion until combat (ff8a37e1 #65991 -> #71135 and
+        // b98d3255 #24607 -> #25780). A full bag alone need not trigger it.
+        let save_for_combat = matches!(self.layout, crate::ecs::rules::Layout::Aral { .. })
+            && threat.nearby_enemy_heroes == 0
+            && !threat.in_enemy_turret_range;
         if e.kind == Kind::Hero
             && self.entities.hp(caster) > 0.0
+            && !save_for_combat
             && e.item_stats.infusion.is_none()
             && !crate::items::actives::is_item_silenced(
                 self.entities.item_runtime(caster),
@@ -1225,7 +1219,7 @@ impl Room<'_> {
                     .then_with(|| b.instance.cmp(&a.instance))
             })
         else {
-            return self.bot_utility_consumable_or_vision_order(caster, threat, mode);
+            return self.bot_vision_order(caster, threat, mode);
         };
         if profile.active_item_usage_pct < 100 {
             let hero_id = u64::from(self.entities[caster].id);
@@ -1476,6 +1470,37 @@ mod tests {
                 assert!(s.is_finite() && (0.0..=1.0).contains(&s));
             }
         }
+    }
+
+    #[test]
+    fn aral_bot_holds_infusion_until_contact_even_in_a_full_inventory() {
+        let mut w = World::new(7, 6);
+        w.use_six_human_roster().unwrap();
+        w.use_aral_lane().unwrap();
+        w.entities[0].bot = true;
+        w.entities.set_gold(0, 5_000);
+        while w.entities[0].inventory.len() < 5 {
+            w.purchase(1, BasicItem::CrystalBit).unwrap();
+        }
+        let item = w.purchase(1, BasicItem::CrystalInfusion).unwrap().granted;
+        assert_eq!(w.entities[0].inventory.len(), 6);
+        let choose = |threat: &ThreatAssessment| {
+            w.best_executable_active_item(0, threat, MacroMode::LanePush, 0.)
+        };
+        assert!(!matches!(
+            choose(&ThreatAssessment::default()),
+            Some(Command::ConsumeInfusion { .. })
+        ));
+        let danger = ThreatAssessment {
+            nearby_enemy_heroes: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            choose(&danger),
+            Some(Command::ConsumeInfusion {
+                instance: item.instance
+            })
+        );
     }
 
     #[test]
