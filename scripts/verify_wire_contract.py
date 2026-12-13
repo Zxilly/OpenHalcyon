@@ -640,16 +640,12 @@ RISE_HOMEGUARD_BONUS = 2.05
 WITHDRAW = 25
 
 
-def rise_spawn_walk(team, stop, checkpoint, order, moves, speed):
-    """Confirm a fountain stop and the boosted walk already in progress at the seek."""
-    t, sx, sz = stop
+def rise_spawn_segment(team, origin, checkpoint, order, departure, speed):
+    """Require a single outgoing ray whose boosted steps reproduce the seek position."""
+    t, sx, sz = origin
     pt, px, pz = checkpoint
-    prior = [m for m in moves if pt - REPLAY_CHUNK_SECONDS <= m[0] < pt]
-    if len(prior) < 2 or order[0] != pt or not inside_rise_spawn(team, sx, sz):
-        return False
-    arrival, departure = prior[-2:]
-    if not (arrival[0] < t < departure[0] and arrival[1:] == (OP_MOVE_TO, sx, sz)
-            and departure[1:] == order[1:]):
+    if not (t < departure[0] < pt == order[0] and order[1] == OP_MOVE_TO
+            and departure[1:] == order[1:] and inside_rise_spawn(team, sx, sz)):
         return False
     start, end = simulation_tick(departure[0]), simulation_tick(pt)
     if start is None or end is None or speed <= 0:
@@ -663,7 +659,20 @@ def rise_spawn_walk(team, stop, checkpoint, order, moves, speed):
             math.hypot(px - sx - dx * walked / length, pz - sz - dz * walked / length) < 1e-4)
 
 
-def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, moves, definitions, speed):
+def rise_spawn_walk(team, stop, checkpoint, order, moves, speed):
+    """Confirm a fountain stop and the boosted walk already in progress at the seek."""
+    t, sx, sz = stop
+    pt = checkpoint[0]
+    prior = [m for m in moves if pt - REPLAY_CHUNK_SECONDS <= m[0] < pt]
+    if len(prior) < 2:
+        return False
+    arrival, departure = prior[-2:]
+    return (arrival[0] < t and arrival[1:] == (OP_MOVE_TO, sx, sz)
+            and rise_spawn_segment(team, stop, checkpoint, order, departure, speed))
+
+
+def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, moves, definitions,
+                             speed, speed_timeline):
     """Bound one hidden enemy departure from a confirmed local Rise fountain visit."""
     _, end, _, _ = records[index]
     pt, px, pz = checkpoint
@@ -677,8 +686,22 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
             or start - pt >= RISE_HOMEGUARD_SECONDS or not math.isfinite(x + z)):
         return 0.0
 
-    # A fountain heal alone cannot distinguish a recall, a walk and a
-    # respawn. Require either a complete Withdraw sequence or a measured walk.
+    # An in-flight departure after a respawn or Withdraw can be reissued at
+    # the seek. Its speed at launch must agree with the new declaration.
+    recent = pt - RISE_HOMEGUARD_SECONDS <= recall < pt
+    departures = [m for m in moves if recall <= m[0] < pt] if recent else []
+
+    def resumed_departure(tx, tz):
+        if len(departures) != 1 or simulation_tick(recall) is None:
+            return False
+        departure = departures[0]
+        sample = tick_start(pt)
+        previous = next((v for at, v in reversed(speed_timeline)
+                         if at <= departure[0] and at < sample), None)
+        return (previous is not None and math.isclose(previous, speed, abs_tol=1e-5)
+                and rise_spawn_segment(team, (recall, tx, tz), checkpoint, orders[0], departure, speed))
+
+    # A fountain heal alone cannot distinguish a recall, a walk and a respawn.
     cancelled = None
     healed = teleported = walk_heal = confirmed = False
     for j in range(index - 1, -1, -1):
@@ -695,9 +718,14 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
                     healed = True
         if len(body) < 8 or struct.unpack_from(">I", body)[0] != actor:
             continue
-        if op in (OP_AUTO_MOVE, OP_MOVE_AND_FACE, OP_MOVE_CORR) or (
-                op == OP_MOD_ATTR and len(body) >= 15 and body[12] == 18):
+        if op in (OP_AUTO_MOVE, OP_MOVE_AND_FACE, OP_MOVE_CORR):
             return 0.0
+        if op == OP_MOD_ATTR and len(body) >= 15 and body[12] == 18:
+            # A flat speed gain at the fountain precedes the measured walk.
+            # A change at or after launch would invalidate the constant speed.
+            if not (len(departures) == 1 and recall < t < departures[0][0]
+                    and body[13:15] == b"\x01\x00" and struct.unpack_from(">f", body, 8)[0] > 0):
+                return 0.0
         if op == OP_STOP_ACTOR and recall < t < pt:
             if walk_heal and len(body) >= 17 and body[16] == 0:
                 sx, _, sz = struct.unpack_from(">3f", body, 4)
@@ -705,13 +733,17 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
             break
         if t != recall or t >= pt:
             continue
+        if op == OP_ACTOR_RESPAWN and len(body) in (16, 22) and not any(body[16:]):
+            tx, _, tz = struct.unpack_from(">3f", body, 4)
+            confirmed = resumed_departure(tx, tz)
+            break
         if op == OP_CANCEL_BUFF:
             instance = struct.unpack_from(">I", body, 4)[0]
             if definitions.get((actor, instance)) == WITHDRAW:
                 cancelled = instance
         elif op == OP_TELEPORT_TO and healed and len(body) >= 17:
             tx, _, tz = struct.unpack_from(">3f", body, 4)
-            teleported = inside_rise_spawn(team, tx, tz)
+            teleported = resumed_departure(tx, tz) if departures else inside_rise_spawn(team, tx, tz)
         elif op == OP_TIMEOUT_BUFF and teleported and struct.unpack_from(">I", body, 4)[0] == cancelled:
             confirmed = True
             break
@@ -2154,6 +2186,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                             extra = rise_homeguard_distance(
                                 records, record_index, a, hero_meta[a]["team"], (pt, px, pz),
                                 hero_last_tp_death_t[a], moves[a], buff_inst_to_def, eff_ms(a),
+                                ms_timeline[a],
                             )
                         walk_budget += extra
                     # Unexplained snap > 5u: immediate jump (>5u and >walk_budget+1.5u in <=0.6s without dash/tp),

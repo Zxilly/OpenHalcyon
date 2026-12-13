@@ -515,6 +515,75 @@ class RiseRecallWalkTests(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertEqual(self.walk_home(**case), 1)
 
+    def reissued_departure(
+        self, *, recall, omit=None, delay=0., offset=0., target=None,
+        extra=False, gain=.3, purchase=786.45, base=3.9, interrupt=False,
+        source="manifest:5v5_bots_solo",
+    ):
+        # Both local enemy Tony returns leave the fountain before the seek.
+        # Keep the recorded positions independent of the distance calculation.
+        if recall:
+            pt, launch, end = 790., 788.55, 798.45
+            position = "42ba2f703d75c28f3fb6b261"  # 29 ticks after buying boots
+            correction = "000005e1425f19fd41b0adb00000"
+            events = [
+                (782.15, 0x043E, "000005e1000005e144000031000c0019000000000000"),
+                (786.10, 0x0446, "000005e10031000c000000000000"),
+                (786.10, 0x0409, "000005e142ca00003d75c28fc0400000000000000000"),
+                (786.10, 0x041E, "000005e1000005e14413600000050000000000000000"),
+                (786.10, 0x0445, "000005e10031000c000000000000"),
+                (purchase, 0x041C, struct.pack(">IIfBBB7x", 1505, 0xFFFFFFFF, gain, 18, 1, 0).hex()),
+            ]
+        else:
+            pt, launch, end = 610., 608.25, 618.85
+            position = "42b7d4483d75c28f40058ecc"  # 35 ticks after respawning
+            correction = "000005e1425f295941b0ae300000"
+            events = [
+                (607.85, 0x0409, "000005e142ca000000000000c0400000010000000000"),
+                (608.15, 0x0432, "000005e142ca000000000000c0400000000000000000"),
+            ]
+        spawn = bytearray(hero(397, 1505, 2, 21))
+        struct.pack_into(">f", spawn, 74, base)
+        first = frame(pt - 10, 0x03F3, hero(925, 1500, 1, 14))
+        first += frame(pt - 10, 0x03F3, spawn)
+        goal = "1542619f1441afbeec"
+        events.append((launch + delay, 0x03F8, goal + "0000000000"))
+        if extra:
+            events.append((launch + .1, 0x03F8, goal))
+        if interrupt:
+            events.append((launch + .2, 0x041E, struct.pack(">IIfHB7x", 1505, 1500, -65., 5, 0).hex()))
+        for when, op, data in sorted(events, key=lambda entry: entry[0]):
+            if op != omit:
+                first += frame(when, op, bytes.fromhex(data))
+        spawn[18:30] = bytes.fromhex(position)
+        x = struct.unpack_from(">f", spawn, 18)[0]
+        struct.pack_into(">f", spawn, 18, x + offset)
+        struct.pack_into(">ff", spawn, 74, 3.9, .3 if recall else 0.)
+        second = frame(pt, 0x03F3, spawn)
+        second += frame(pt, 0x03F8, bytes.fromhex(target or goal))
+        second += frame(end, 0x03F8, bytes.fromhex("1542426be141afbeec0000000000"))
+        second += frame(end, 0x042E, bytes.fromhex(correction))
+        return checkpoint_metrics(first, second, source)["corr_042e_gt5u_jumps"]
+
+    def test_respawn_and_recall_reissue_require_the_exact_boosted_segment(self):
+        for recall in (False, True):
+            self.assertEqual(self.reissued_departure(recall=recall), 0)
+            for case in [
+                dict(omit=0x03F8), dict(delay=.05), dict(delay=.001), dict(offset=.01),
+                dict(target="1542619f1541afbeec"), dict(base=3.8), dict(extra=True),
+                dict(interrupt=True), dict(source="raw-vgr"),
+            ]:
+                with self.subTest(recall=recall, case=case):
+                    self.assertEqual(self.reissued_departure(recall=recall, **case), 1)
+        # The pending 0409 on death alone is not evidence of a return.
+        self.assertEqual(self.reissued_departure(recall=False, omit=0x0432), 1)
+        for case in [
+            dict(omit=0x0409), dict(omit=0x0446), dict(omit=0x041E), dict(omit=0x0445),
+            dict(omit=0x041C), dict(gain=.4), dict(purchase=788.55), dict(purchase=788.6),
+        ]:
+            with self.subTest(case=case):
+                self.assertEqual(self.reissued_departure(recall=True, **case), 1)
+
 
 class VanguardWalkTests(unittest.TestCase):
     def walk(self, *, source=257, team=1, cancel=False, distance=5.181):
