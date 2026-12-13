@@ -322,11 +322,13 @@ flag-1 scene entry to the other ARAL seats whose own hero registration has
 been written. The encrypted six-seat test checks the order, handle, seat
 and registered actor for five successive arrivals.
 
-### ARAL pre-respawn relocation
+### ARAL and Solo Rise pre-respawn relocation
 
 All 63 flag-1 `0409` actions in seven recordings pair one-to-one with the next `0432` of the same hero, including the first and last occurrences. Each immediately precedes a same-timestamp `042E` with identical actor and X/Z. The coordinates exactly match that hero's opening pad. Relocation height is 1.3 on team 0 and 1.5 on team 1. The later respawn followed in 0.177–0.423 seconds (median 0.304). Resource, visibility and some inventory updates can intervene before the respawn. The traces include eight relocations of the recording player's hero, 29 of allies and 26 of opponents.
 
-The host emits the pair six 20 Hz ticks before the existing authoritative respawn. Health and simulation position change only at respawn. The pair requires the actor's registration on the current gameplay connection. Opponents additionally need current sight of the destination. An authorized full-scene observer with that registration receives the same pair. Four archived flag-0 actions have a different context.
+In the three ARAL previews (`ff8a37e1`, `8033dd36`, `b98d3255`), each of 28 hero respawns has a preceding `0430` and exactly one flag-1 approach. The `0432` coordinates match the approach on both teams. All six respawns in Solo Rise `c65272bb` are enemies. Each has a flag-1 approach with the same zero-height position as `0432` and no paired `042E`. Neither sample set has an extra flag-0 teleport between the approach and revival.
+
+The host schedules the approach six 20 Hz ticks before revival. A registered viewer who received the hero's `0430` can see its fixed return pad even in fog. Other opponents still need sight of the pad. An authorized full-scene observer with the actor registered receives the same approach. The host records the landing in the receiving seat's position mirror to avoid a second teleport at revival. Health, simulation position and sight remain unchanged by the approach.
 
 ## Initial game-mode variables
 

@@ -29,7 +29,7 @@ The host paths are in [room dispatch](../crates/game/src/lib.rs), [transport](..
 | `0403` | 525 | A | ActionAutoMoveTo · Karas starts his Twister dash, or Amael releases a Super Kick with a nonzero lunge. [Karas](native-motion.md#aral-karas-twister) · [Amael](aral-orbit.md#amaels-ordinary-super-kick) |
 | `0406` | 25 | A | ActionAutoOrbit · A level-ten Mobile Bulwark begins orbiting Lyra. [Opening sequence](aral-orbit.md#hosted-mobile-bulwark) |
 | `0407` | 25 | A | ActionCancelAutoOrbit · A previously declared Mobile Bulwark stops orbiting. [Cleanup](aral-orbit.md#hosted-mobile-bulwark) |
-| `0409` | 67 | A | ActionTeleportTo · Six ticks before ARAL respawn, a registered viewer sees the hero approach its visible pad, paired with `042E`. The four flag-zero relocations have separate triggers. [Respawn sequence](game-wire.md) |
+| `0409` | 67 | A | ActionTeleportTo · Six ticks before revival, a registered viewer who witnessed the death receives the fixed landing even in fog. ARAL pairs it with `042E`. Solo Rise sends the approach alone. The four ARAL flag-zero relocations have separate triggers. [Respawn sequence](game-wire.md#aral-and-solo-rise-pre-respawn-relocation) |
 | `040B` | 1,111 | A | ActionEntityDestroy · Delayed removal of eligible ARAL lane minions |
 | `040D` | 4,751 | A | [ActionFireProjectile](native-projectiles.md#authored-aral-tracked-fire) · ARAL tower and level-2 ranged lane-minion tracked fire; [Solo outer towers against three minion templates](native-projectiles.md#solo-outer-towers) |
 | `040E` | 383 | A | Winter Spire point projectile for registered ARAL witnesses. [Wire sequence](native-projectiles.md) |

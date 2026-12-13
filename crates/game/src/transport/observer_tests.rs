@@ -578,8 +578,29 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
             assert_eq!(streams[1].try_recv().unwrap().into_records(), expected);
             assert!(streams[0].try_recv().is_err());
             assert_eq!(observer.try_recv().unwrap(), expected);
-            room.world.entities.set_position(0, *home);
             room.scene_views[1] = Default::default();
+
+            // A declaration alone was insufficient in fog. A seat with an
+            // outstanding death sees this fixed pad without gaining sight.
+            let tick = room.world.tick;
+            let mirror = &mut room.scene_views[0].mirror;
+            mirror.observe_flush(&[Message::actor_death(1501, 1500)], tick);
+            let visibility = mirror.get(2).unwrap().visible;
+            assert!(!room.world.sees_position(0, *home));
+            crate::modes::aral::death::publish_approaches(&mut room, &events);
+            assert_eq!(streams[0].try_recv().unwrap().into_records(), expected);
+            assert!(streams[1].try_recv().is_err());
+            let mirror = &room.scene_views[0].mirror;
+            assert!(mirror.can_emit_respawn(2));
+            let actor = mirror.get(2).unwrap();
+            assert_eq!(actor.visible, visibility);
+            assert_eq!(actor.last_known_pos, *home);
+            assert_eq!(actor.last_known_hp, 0.);
+
+            // Existing current-sight behavior after a fresh declaration.
+            room.scene_views[0].declarations(std::slice::from_ref(&declaration));
+            assert!(!room.scene_views[0].mirror.can_emit_respawn(2));
+            room.world.entities.set_position(0, *home);
             crate::modes::aral::death::publish_approaches(&mut room, &events);
             assert_eq!(streams[0].try_recv().unwrap().into_records(), expected);
             assert!(streams[1].try_recv().is_err());

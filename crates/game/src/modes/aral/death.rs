@@ -1,6 +1,9 @@
 //! Finish a witnessed death across ARAL and 5v5/3v3/Blitz after the presentation delay.
 
-use crate::replication::{Batch, messages::wire_id};
+use crate::replication::{
+    Batch,
+    messages::{hero_respawn_height, spawn_stage_height, wire_id},
+};
 use crate::{Message, Room, Seat, transport};
 use halcyon_sim::LifecycleEvent;
 use halcyon_sim::{Event, Kind, World};
@@ -215,11 +218,8 @@ pub(crate) fn publish_approaches(room: &mut Room, events: &[Event]) {
             continue;
         };
         let legacy = room.legacy_aral();
-        let height = if legacy {
-            if team == 0 { 1.3 } else { 1.5 }
-        } else {
-            crate::replication::messages::spawn_stage_height(&room.world, home, 0.0)
-        };
+        let pad_height = hero_respawn_height(&room.world, room.known_queue, id);
+        let height = pad_height.unwrap_or_else(|| spawn_stage_height(&room.world, home, 0.0));
         let actor = wire_id(id);
         let mut out = vec![Message::actor_relocation(
             u32::from(actor),
@@ -242,12 +242,107 @@ pub(crate) fn publish_approaches(room: &mut Room, events: &[Event]) {
                 (seat.peers[1].is_some() || seat.world_actor_written && seat.preamble.confirmed())
                     && (room.scene_views[i].knows(id) || !room.solo_scene())
             };
+            // ARAL and Solo Rise show the fixed pad even for a fallen enemy
+            // in fog. Require the same outstanding 0430 as the later 0432.
+            let witnessed = pad_height.is_some()
+                && room.scene_views[i].knows(id)
+                && room.scene_views[i].mirror.can_emit_respawn(id);
             if registered
-                && (room.world.entities[i].team == team || enemy_visible)
+                && (room.world.entities[i].team == team || enemy_visible || witnessed)
                 && let Some(peer) = seat.gameplay_peer()
             {
+                if pad_height.is_some() {
+                    // Otherwise the respawn move appears to jump from the
+                    // death site and triggers a second, flag-zero teleport.
+                    room.scene_views[i]
+                        .mirror
+                        .observe_batch(batch.messages(), room.world.tick);
+                }
                 peer.send(transport::Delivery::Team(batch.clone()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Opcode;
+    use halcyon_protocol::{ActorDeadBody, ActorRespawnBody, TeleportToBody};
+    use halcyon_sim::Position;
+
+    #[tokio::test]
+    async fn solo_rise_witness_receives_one_hidden_pad_approach_without_a_correction() {
+        let (_rooms, _, shared, mut rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let viewer = room.world.entities[0].team;
+        let index = room
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team != viewer)
+            .unwrap();
+        let id = room.world.entities[index].id;
+        let actor = u32::from(wire_id(id));
+        let fallen = Position { x: 0., y: 0. };
+        let tick = room.world.tick;
+        room.world.entities.set_position(index, fallen);
+        room.world.entities.set_hp(index, 0.);
+        room.world.entities.set_respawn(index, tick + 7);
+        let _ = room.world.take_actor_deltas();
+        room.scene_views[0].mirror.observe_flush(
+            &[
+                Message::position(wire_id(id), fallen.x, fallen.y),
+                Message::actor_death(actor, 1500),
+                ActorDeadBody { actor }.encode_padded(),
+            ],
+            tick,
+        );
+        let approach = room
+            .tick_capturing_events()
+            .into_iter()
+            .find_map(|ev| match ev {
+                Event::Lifecycle(LifecycleEvent::RespawnApproach { id: who, home, .. })
+                    if who == id =>
+                {
+                    Some(home)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(!room.world.sees_position(viewer, approach));
+        assert_eq!(room.world.entities.hp(index), 0.);
+        assert_eq!(room.world.entities.position(index), fallen);
+        let mirror = &room.scene_views[0].mirror;
+        assert!(mirror.can_emit_respawn(id));
+        assert_eq!(mirror.get(id).unwrap().last_known_pos, approach);
+        for _ in 0..6 {
+            room.tick();
+        }
+        // c65272bb: all six enemy revivals use a single 0409/1, no ARAL
+        // correction, and exactly the same zero-height coordinates in 0432.
+        let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(transport::Delivery::into_records)
+            .filter(|m| {
+                matches!(
+                    m.known_opcode(),
+                    Some(Opcode::TeleportTo | Opcode::MoveToCorrection | Opcode::ActorRespawn)
+                ) && m.body.starts_with(&actor.to_be_bytes())
+            })
+            .collect();
+        assert_eq!(frames.len(), 2);
+        assert!(frames[0].is(Opcode::TeleportTo));
+        let (landing, _) = TeleportToBody::read_with_padding(&frames[0].body).unwrap();
+        assert_eq!(landing.flag, 1);
+        assert_eq!(landing.position, [approach.x, 0., approach.y]);
+        assert!(frames[1].is(Opcode::ActorRespawn));
+        assert_eq!(
+            ActorRespawnBody::read_padded_zero(&frames[1].body)
+                .unwrap()
+                .position,
+            landing.position
+        );
+        assert!(!room.scene_views[0].mirror.can_emit_respawn(id));
     }
 }

@@ -313,24 +313,32 @@ pub(crate) fn spawn_stage_height(world: &World, pos: halcyon_sim::Position, fall
     fallback
 }
 
+/// The flag-1 approach and the matching respawn use the same pad Y. In the
+/// ARAL previews and c65272bb this differs from the terrain or opening scene.
+pub(crate) fn hero_respawn_height(
+    world: &World,
+    queue: Option<KnownQueue>,
+    id: u32,
+) -> Option<f32> {
+    let actor = &world.entities[world.entities.gameplay_index(id)?];
+    if actor.kind != Kind::Hero {
+        return None;
+    }
+    match queue? {
+        KnownQueue::CasualAral => Some(if actor.team == 0 { 1.3 } else { 1.5 }),
+        KnownQueue::SoloBots if world.is_5v5_enabled() => Some(0.0),
+        _ => None,
+    }
+}
+
 pub(crate) fn actor_respawn(
     world: &World,
     queue: Option<KnownQueue>,
     id: u32,
     position: halcyon_sim::Position,
 ) -> Message {
-    // Solo c65272bb: all six 0432s use zero Y, even on the raised 03F3 platform.
-    let height = if queue == Some(KnownQueue::SoloBots)
-        && world.is_5v5_enabled()
-        && world
-            .entities
-            .gameplay_index(id)
-            .is_some_and(|idx| world.entities[idx].kind == Kind::Hero)
-    {
-        0.0
-    } else {
-        spawn_stage_height(world, position, 0.0)
-    };
+    let height = hero_respawn_height(world, queue, id)
+        .unwrap_or_else(|| spawn_stage_height(world, position, 0.0));
     ActorRespawnBody {
         actor: u32::from(wire_id(id)),
         position: [position.x, height, position.y],
@@ -1458,6 +1466,36 @@ mod combat_tests {
                 }
             ));
         }
+    }
+
+    #[test]
+    fn aral_respawn_heights_follow_both_ff8a37e1_pads_only_for_heroes() {
+        let mut world = World::new(0, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_aral_lane().unwrap();
+        for (index, x, y, expected) in [
+            (0, -78.18, 0.88, [0x3f, 0xa6, 0x66, 0x66]),
+            (5, 83.22, 0.72, [0x3f, 0xc0, 0, 0]),
+        ] {
+            let id = world.entities[index].id;
+            let pos = halcyon_sim::Position { x, y };
+            let respawn = actor_respawn(&world, Some(KnownQueue::CasualAral), id, pos);
+            assert_eq!(respawn.body[8..12], expected);
+            assert_eq!(
+                hero_respawn_height(&world, Some(KnownQueue::SoloBots), id),
+                None
+            );
+        }
+        let crystal = world
+            .entities
+            .iter()
+            .find(|actor| actor.kind == Kind::Crystal)
+            .unwrap();
+        assert_eq!(
+            hero_respawn_height(&world, Some(KnownQueue::CasualAral), crystal.id),
+            None
+        );
     }
 
     #[test]
