@@ -285,10 +285,12 @@ fn aral_room() -> (Rooms, Uuid) {
 #[tokio::test]
 async fn infusion_transactions_split_the_real_bonus_between_level_and_consume() {
     use halcyon_protocol::AttributeChange;
-    for (kind, level, indices, observed, total) in [
+    let reim_seat = 5;
+    for (seat, kind, level, indices, observed, total) in [
         // ff8a37e1 #13528 and b98d3255 #25783. The actor and effect are
         // allocated locally, the value and the last three fields are fixed.
         (
+            0,
             BasicItem::CrystalInfusion,
             5,
             [5, 25, 7, 8],
@@ -296,20 +298,34 @@ async fn infusion_transactions_split_the_real_bonus_between_level_and_consume() 
             [40.90909, 0.10227273, 13.636364, 13.636364],
         ),
         (
+            0,
             BasicItem::WeaponInfusion,
             7,
             [4, 15, 7, 8],
             0x412e_8ba3u32,
             [30.90909, 0.2590909, 15.454546, 15.454546],
         ),
+        (
+            reim_seat,
+            BasicItem::CrystalInfusion,
+            9,
+            [5, 25, 7, 8],
+            0x41ae_8ba3u32,
+            [51.81818, 0.12954546, 17.272728, 17.272728],
+        ),
     ] {
         let (rooms, id) = aral_room();
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
         let world = &mut room.world;
-        let actor = world.entities[0].id;
-        world.entities.set_level(0, level);
-        world.entities.set_gold(0, 50_000);
+        // 8033dd36 #43492..43507. Reim consumes the item from the last
+        // seat. In particular the armor modifiers belong to the effect.
+        if seat == reim_seat {
+            world.entities[seat].type_id = halcyon_data::EntityTemplate::Reim.as_raw();
+        }
+        let actor = world.entities[seat].id;
+        world.entities.set_level(seat, level);
+        world.entities.set_gold(seat, 50_000);
         let item = world.purchase(actor, kind).unwrap().granted;
         world
             .command(
@@ -332,6 +348,28 @@ async fn infusion_transactions_split_the_real_bonus_between_level_and_consume() 
         assert_eq!(batch.len(), 16);
         assert!(batch[1].is(Opcode::ApplyBuffCompact));
         assert!(batch[15].is(Opcode::ConsumeItem));
+        if seat == reim_seat {
+            let expected = [
+                0x41ae_8ba3,
+                0x3d5f_6b0f,
+                0x40e8_ba2f,
+                0x40e8_ba2f,
+                0x41da_2e8c,
+                0x3d8b_a2e9,
+                0x4111_745d,
+                0x4111_745d,
+                0x402e_8ba3,
+                0x3bdf_6b0f,
+                0x3f68_ba2f,
+                0x3f68_ba2f,
+            ];
+            for (message, bits) in batch[3..15].iter().zip(expected) {
+                let attr = AttributeChange::read_exact_or_padded(&message.body).unwrap();
+                assert_eq!(attr.actor, 1505);
+                assert_eq!(attr.value.to_bits(), bits);
+                assert_eq!(&message.body[4..8], &batch[1].body[10..14]);
+            }
+        }
         assert_eq!(
             &batch[3].body[8..15],
             &[observed.to_be_bytes().as_slice(), &[indices[0], 1, 0]].concat()
