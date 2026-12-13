@@ -21,7 +21,7 @@ import verify_hero_shots
 import verify_hero_xp
 import verify_passive_income
 import verify_wire_contract
-from protocol_parity import compare, read_profile
+from protocol_parity import compare, previews as preview_records, read_profile, replay
 from record_protocol_suite import DIFFICULTIES, ROOT, generate
 
 # SHA-256 over ordered S->C opcode, original frame width and observed gameplay
@@ -355,6 +355,7 @@ class Scan:
         self.rows = []
         self.pairs = []
         self.cast_energy = []
+        self.lane_stuns = []
         self.binaries = {}
         self.codec_rows = []
 
@@ -416,8 +417,15 @@ class Scan:
             if result.issues:
                 raise ValueError(f"{dict(result.issues)} at {result.first_error}")
 
+        def lane_stuns():
+            records = preview_records(path) if preview else replay(path)
+            groups = Counter(verify_aral_stun.lane_groups(records))
+            for (source, target, size), count in sorted(groups.items()):
+                self.lane_stuns.append((label, source, target, count, count * size))
+
         if aral:
             self.check(f"verify_cast_energy/{label}", casts)
+            self.check(f"lane-stuns/{label}", lane_stuns)
 
         def validate(module):
             stream = (
@@ -681,6 +689,11 @@ class Scan:
         table(self.output / "features.tsv", header, self.rows)
         table(self.output / "differences.tsv", header, deltas)
         table(
+            self.output / "lane-stuns.tsv",
+            ("recording", "source", "target", "groups", "cancels"),
+            sorted(self.lane_stuns),
+        )
+        table(
             self.output / "cast-energy.tsv",
             (
                 "recording",
@@ -876,6 +889,7 @@ class Scan:
             "from other queues separate for each hero, slot and target type.",
             "",
             "[ARAL cast energy](cast-energy.tsv) distinguishes observed charges from unplayed casts and unverified variants. "
+            "[Lane stuns](lane-stuns.tsv) counts position and cancellation sequences by caster and minion template. "
             "[Item cancellations](stun-items.tsv) lists local templates without an observed original activation and held cancellation.",
             "",
             *[f"- Failed `{key}` — {self.checks[key]}" for key in failed],

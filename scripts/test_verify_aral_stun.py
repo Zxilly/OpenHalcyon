@@ -6,7 +6,34 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from test_hero_event_report import Preview, frame, preview, write_preview
-from verify_aral_stun import attack_limits, verify, verify_live
+from verify_aral_stun import attack_limits, lane_groups, verify, verify_live
+
+
+class LaneStuns(unittest.TestCase):
+    def test_lane_cancels_require_a_position_and_matching_ordered_slots(self):
+        target = 7881
+        for template, count in [(287, 4), (288, 4), (289, 5)]:
+            records = [
+                (0x03F3, 752, struct.pack(">I4xI", 440, 1503)),
+                (0x03F2, 124, struct.pack(">I4xI", template, target)),
+                (0x043E, 24, struct.pack(">IIeIH6x", target, 1503, 0.5, 1000, 22)),
+                (0x042E, 16, struct.pack(">Iff2x", target, -34.934, 3.581)),
+                *((0x043C, 16, struct.pack(">II6x", target, i)) for i in range(count)),
+            ]
+            self.assertEqual(list(lane_groups(records)), [(440, template, count)])
+            wrong_actor = (0x043C, 16, struct.pack(">II6x", 1503, count - 1))
+            for bad in (
+                records[:3] + records[4:],
+                records[:-1],
+                records[:-1] + [records[-2]],
+                records[:-1] + [wrong_actor],
+            ):
+                with self.assertRaisesRegex(ValueError, "invalid lane stun"):
+                    list(lane_groups(bad))
+            destroyed = (0x040B, 8, struct.pack(">I2x", target))
+            self.assertEqual(
+                list(lane_groups(records[:2] + [destroyed] + records[2:])), []
+            )
 
 
 def grant(item, handle, actor=1500):

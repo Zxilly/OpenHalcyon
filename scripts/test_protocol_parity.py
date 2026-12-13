@@ -231,6 +231,7 @@ class Parity(unittest.TestCase):
 
         with (
             patch("hero_event_report.vgr_events", return_value=[(0x46F, b"")]),
+            patch("run_protocol_parity.replay", return_value=[frame(0x46F, b"")]),
             patch.object(
                 verify_combat_counters, "check", side_effect=ValueError("broken")
             ),
@@ -240,7 +241,8 @@ class Parity(unittest.TestCase):
             scan.rules("live", Path("live.vgr"), live_aral=True)
             self.assertIn("broken", scan.checks["verify_combat_counters/live"])
             self.assertIn("verify_cast_energy/live", scan.checks)
-            self.assertEqual(len(scan.checks), 6)
+            self.assertEqual(scan.checks["lane-stuns/live"], "ok")
+            self.assertEqual(len(scan.checks), 7)
             self.assertIs(xp.call_args.kwargs["aral"], True)
             self.assertEqual(list(xp.call_args.args[0]), [])
 

@@ -14,6 +14,8 @@ from hero_event_report import ARAL_FRAME_BYTES, ARAL_SCENE, aral_events
 import verify_wire_contract as wire
 
 STUN = 22
+# 30 complete lane interruptions across the three original ARAL seats.
+LANE_CANCEL_COUNTS = {287: 4, 288: 4, 289: 5}
 MODIFY_COOLDOWN = 0x0428
 CONSUME_ITEM = 0x044B
 FIRST_ITEM_INSTANCE = 2000
@@ -35,6 +37,46 @@ WIDTHS = {
     CONSUME_ITEM: 16,
     wire.OP_ITEM_ACTIVATED: 24,
 }
+
+
+def lane_groups(records):
+    """Verify the uninterrupted 22 -> position -> selector sequence for lane units."""
+    templates = {}
+    stream = iter(enumerate(records))
+    for index, (opcode, _, body) in stream:
+        if not body:
+            continue
+        if opcode in (wire.OP_ENTITY_SPAWN, wire.OP_HERO_SPAWN):
+            template, actor = HERO_IDENTITY.unpack_from(body)
+            templates[actor] = template & 0xFFFF
+        elif opcode == wire.OP_DESTROY_ENTITY:
+            templates.pop(ACTOR_WORD.unpack_from(body)[0], None)
+        elif (
+            opcode == wire.OP_APPLY_BUFF_COMPACT
+            and BUFF_DEFINITION.unpack_from(body)[0] == STUN
+        ):
+            target, source = struct.unpack_from(">II", body)
+            template = templates.get(target)
+            if template not in LANE_CANCEL_COUNTS:
+                continue
+            count = LANE_CANCEL_COUNTS[template]
+            for offset in range(count + 1):
+                expected = wire.OP_MOVE_CORR if offset == 0 else wire.OP_CANCEL_ABILITY
+                _, (op, size, payload) = next(stream, (None, (None, 0, b"")))
+                if (
+                    op != expected
+                    or size != WIDTHS[expected]
+                    or len(payload) != size - 2
+                    or ACTOR_WORD.unpack_from(payload)[0] != target
+                    or (
+                        offset
+                        and CANCEL.unpack(payload)[1:] != (offset - 1, 0, 0, bytes(4))
+                    )
+                ):
+                    raise ValueError(
+                        f"invalid lane stun sequence at {index}+{offset + 1} for {template}"
+                    )
+            yield templates.get(source, 0), template, count
 
 
 def attack_limits():

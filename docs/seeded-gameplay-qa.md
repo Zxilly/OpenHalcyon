@@ -65,6 +65,7 @@ Start with `summary.md` and use the following reports together.
 | --- | --- |
 | `checks.json` | Independent validation outcomes, including wire rules, checkpoint recovery and progression. |
 | `aral-stun.txt`, `stun-items.tsv` | Stun order, missing grants and incorrect cancellations. The table counts locally cancelled items without both activation and cancellation evidence in the original matches. |
+| `lane-stuns.tsv` | ARAL lane minion stun groups by source and target template. Each group requires a position and the original four or five cancellation slots in order. No rows means no observed trigger. |
 | `cast-energy.tsv` | Per-actor skill coverage. `paired` counts plays with a matching debit on a known cast form. It splits into `reference_cost` and `unseen_cost` by amount. `no_reference_cast` counts payments with no original cast for comparison. Neither an unseen fee nor a matching amount establishes the correct rank or talent. |
 | `contrasts.tsv` | Comparable contexts with observations on both sides and no common encoding. Rows are ordered by the smaller sample count. A skin or a different ability variant can explain a contrast. |
 | `review.tsv` | Differences grouped by queue. The evidence column distinguishes a missing observation in one pair from absence across the whole queue sample. |
