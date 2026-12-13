@@ -584,6 +584,52 @@ class RiseRecallWalkTests(unittest.TestCase):
             with self.subTest(case=case):
                 self.assertEqual(self.reissued_departure(recall=True, **case), 1)
 
+    def redirected(self, *orders, launch=True, correction=None):
+        # Very Easy, Tony: 13 boosted steps before the seek. The next
+        # command changes lane waypoint 5.75 seconds after the reissue.
+        spawn = bytearray(hero(397, 1505, 2, 21))
+        struct.pack_into(">f", spawn, 74, 3.9)
+        first = frame(240., 0x03F3, hero(925, 1500, 1, 14))
+        first += frame(240., 0x03F3, spawn)
+        for t, op, data in [
+            (243.75, 0x043E, "000005e1000005e144000031000c0019000000000000"),
+            (247.70, 0x0446, "000005e10031000c000000000000"),
+            (247.70, 0x0409, "000005e142ca00003d75c28fc0400000000000000000"),
+            (247.70, 0x041E, "000005e1000005e143aec00000050000000000000000"),
+            (247.70, 0x0445, "000005e10031000c000000000000"),
+        ]:
+            first += frame(t, op, bytes.fromhex(data))
+        goal = bytes.fromhex("15427c805c41cdfc5c")
+        if launch:
+            first += frame(249.35, 0x03F8, goal + bytes(5))
+        spawn[18:30] = bytes.fromhex("42c3d6bc3d75c28fbf2966b0")
+        second = frame(250., 0x03F3, spawn) + frame(250., 0x03F8, goal)
+        second += b"".join(orders)
+        second += frame(258.4, 0x03F8, bytes.fromhex("1542619f1441afbeec0000000000"))
+        second += frame(258.4, 0x042E, correction or bytes.fromhex("000005e14279de3a419a4bfc0000"))
+        return checkpoint_metrics(first, second)["corr_042e_gt5u_jumps"]
+
+    def test_outward_redirects_do_not_extend_or_restart_the_credit(self):
+        goal = bytes.fromhex("15427c805c4198b4ae0000000000")
+        redirect = frame(255.75, 0x03F8, goal)
+        later = frame(256., 0x03F8, struct.pack(">Bff5x", 21, 56.40535, 21.96822))
+        self.assertEqual(self.redirected(redirect), 0)
+        self.assertEqual(self.redirected(frame(255., 0x03F8, goal), later), 0)
+        self.assertEqual(self.redirected(redirect, launch=False), 1)
+        # The distance here needs more than one 5.17625u credit plus 5u tolerance.
+        farther = struct.pack(">Iff2x", 1505, 57.467, 19.2871)
+        self.assertEqual(self.redirected(redirect, later, correction=farther), 1)
+        for order in [
+            frame(254.95, 0x03F8, goal),
+            frame(255.001, 0x03F8, goal),
+            frame(255.75, 0x03F9, struct.pack(">BfffB", 21, 63.12535, 0., 19.08822, 1)),
+            frame(255.75, 0x03F8, struct.pack(">Bff5x", 21, 101., -3.)),
+            frame(255.75, 0x03F8, struct.pack(">Bff5x", 21, 80., 11.)),
+            redirect + redirect,
+        ]:
+            with self.subTest(order=order):
+                self.assertEqual(self.redirected(order), 1)
+
 
 class VanguardWalkTests(unittest.TestCase):
     def walk(self, *, source=257, team=1, cancel=False, distance=5.181):

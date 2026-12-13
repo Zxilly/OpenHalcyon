@@ -671,6 +671,31 @@ def rise_spawn_walk(team, stop, checkpoint, order, moves, speed):
             and rise_spawn_segment(team, stop, checkpoint, order, departure, speed))
 
 
+def rise_outbound_orders(team, checkpoint, orders, speed):
+    """Allow ordinary redirects only after the single credited window ends."""
+    pt, px, pz = checkpoint
+    start, _, x, z = orders[0]
+    first = simulation_tick(start)
+    if first is None or start != pt:
+        return False
+    dx, dz = x - px, z - pz
+    length = math.hypot(dx, dz)
+    previous = first
+    for t, op, tx, tz in orders[1:]:
+        tick = simulation_tick(t)
+        if (tick is None or tick <= previous or tick - first < RISE_HOMEGUARD_SECONDS * REPLAY_TICK_HZ
+                or op != OP_MOVE_TO or not math.isfinite(tx + tz) or inside_rise_spawn(team, tx, tz)):
+            return False
+        # A destination outside the spawn can still turn the walker back.
+        # Its projection along the original ray must be ahead even if the
+        # hero kept the full bonus for every step up to this command.
+        farthest = (tick - first) * (speed + RISE_HOMEGUARD_BONUS) / REPLAY_TICK_HZ
+        if (tx - px) * dx + (tz - pz) * dz <= farthest * length:
+            return False
+        previous = tick
+    return True
+
+
 def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, moves, definitions,
                              speed, speed_timeline):
     """Bound one hidden enemy departure from a confirmed local Rise fountain visit."""
@@ -679,11 +704,13 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
     if not inside_rise_spawn(team, px, pz):
         return 0.0
     orders = [move for move in moves if pt <= move[0] < end]
-    if len(orders) != 1:
+    if not orders:
         return 0.0
     start, op, x, z = orders[0]
     if (op != OP_MOVE_TO or inside_rise_spawn(team, x, z)
             or start - pt >= RISE_HOMEGUARD_SECONDS or not math.isfinite(x + z)):
+        return 0.0
+    if len(orders) > 1 and not rise_outbound_orders(team, checkpoint, orders, speed):
         return 0.0
 
     # An in-flight departure after a respawn or Withdraw can be reissued at
@@ -743,7 +770,9 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
                 cancelled = instance
         elif op == OP_TELEPORT_TO and healed and len(body) >= 17:
             tx, _, tz = struct.unpack_from(">3f", body, 4)
-            teleported = resumed_departure(tx, tz) if departures else inside_rise_spawn(team, tx, tz)
+            # Without a measured pre-seek departure retain the single-order rule.
+            teleported = (resumed_departure(tx, tz) if departures
+                          else len(orders) == 1 and inside_rise_spawn(team, tx, tz))
         elif op == OP_TIMEOUT_BUFF and teleported and struct.unpack_from(">I", body, 4)[0] == cancelled:
             confirmed = True
             break
