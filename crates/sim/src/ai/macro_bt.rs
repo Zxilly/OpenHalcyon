@@ -183,7 +183,7 @@ struct MacroContext {
     hp_ratio: f32,
     at_fountain: bool,
     supports_recall: bool,
-    smart_recall: bool,
+    can_recall: bool,
     retreat_hp_threshold: f32,
     threatened_retreat_hp_threshold: f32,
     teamfight_min_hp_ratio: f32,
@@ -258,7 +258,7 @@ fn eval_macro_action(action: MacroAction, bb: &mut MacroBlackboard, ctx: &MacroC
             {
                 bb.retreat_committed = true;
                 if ctx.supports_recall
-                    && ctx.smart_recall
+                    && ctx.can_recall
                     && ctx.hp_ratio < (ctx.retreat_hp_threshold + 0.07)
                     && ctx.hero_pos.dist(ctx.home) > 24.0
                     && ctx.nearby_enemy_heroes == 0
@@ -663,8 +663,8 @@ impl Room<'_> {
         let hero = &self.entities[hero_idx];
         let hero_pos = self.entities.position(hero_idx);
         let early_side_laner = matches!(self.layout, Layout::SoloMid { .. })
-            && self.entities.solo_side(hero_idx) != 0
-            && self.tick < 240 * TICK_HZ;
+            && self.tick < 240 * TICK_HZ
+            && self.rise_lane_side(hero_idx) != 0;
         let assist_radius = if early_side_laner { 16.0 } else { 24.0 };
 
         let mut best: Option<(f32, u32, Position)> = None;
@@ -855,6 +855,15 @@ impl Room<'_> {
                 .map(|(id, pos)| (Some(id), pos))
         };
 
+        // A bot without smart recall still needs a way home when critically
+        // hurt. Require a quiet retreat, not just a momentary loss of sight.
+        // Rise c65272bb: last damage at 113.216, Withdraw at 116.734.
+        let emergency_recall = hp_ratio < profile.retreat_hp_threshold
+            && threat.total_threat == 0.
+            && self.hero_buffs_5v5(hero.id).is_some_and(|buffs| {
+                self.tick.saturating_sub(buffs.last_combat_tick) >= 3 * crate::TICK_HZ
+            });
+
         MacroContext {
             tick: self.tick,
             hero_pos,
@@ -863,7 +872,7 @@ impl Room<'_> {
             hp_ratio,
             at_fountain,
             supports_recall: !matches!(self.layout, Layout::Aral { .. } | Layout::Validation),
-            smart_recall: profile.smart_recall,
+            can_recall: profile.smart_recall || emergency_recall,
             retreat_hp_threshold: profile.retreat_hp_threshold,
             threatened_retreat_hp_threshold: profile.threatened_retreat_hp_threshold,
             teamfight_min_hp_ratio: profile.teamfight_min_hp_ratio,
@@ -948,6 +957,50 @@ mod tests {
     use super::*;
     use crate::World;
     use halcyon_data::BotDifficulty;
+
+    #[test]
+    fn very_easy_only_recalls_after_a_safe_critical_retreat_on_rise() {
+        use crate::Command;
+
+        let mut w = World::new(44, 0);
+        w.use_sovereigns_rise_5v5(None).unwrap();
+        w.set_bot_difficulty(Some(BotDifficulty::VeryEasy));
+        w.entities[0].bot = true;
+        w.tick = 90 * TICK_HZ;
+        let hero = w.entities[0].id;
+        let cover = Position { x: -2.85, y: 29.77 };
+        w.entities.set_position(0, cover);
+        w.entities.set_hp(0, w.entities.max_hp(0) * 0.14);
+        w.on_5v5_damage(w.entities[1].id, hero, &mut vec![]);
+        assert_ne!(w.decide(0), Command::Recall);
+        w.tick += 3 * TICK_HZ;
+        assert_eq!(w.decide(0), Command::Recall);
+
+        let mut danger = w.evaluate_threat(0);
+        danger.total_threat = 0.1;
+        assert!(
+            w.evaluate_macro_bt_readonly(0, &danger)
+                .recall_started_tick
+                .is_none()
+        );
+        danger.total_threat = 0.;
+        danger.bush_concealed = false;
+        assert!(
+            w.evaluate_macro_bt_readonly(0, &danger)
+                .recall_started_tick
+                .is_none()
+        );
+        w.entities.set_hp(0, w.entities.max_hp(0) * 0.18);
+        assert_ne!(w.decide(0), Command::Recall);
+
+        w.entities.set_hp(0, w.entities.max_hp(0) * 0.14);
+        w.command(hero, Command::Recall).unwrap();
+        assert_eq!(w.decide(0), Command::Stop);
+        w.tick += w.recall_channel_ticks();
+        w.advance_recalls(&mut vec![]);
+        assert!(w.hero_5v5_status(hero).unwrap().in_own_spawn_stage);
+        assert_ne!(w.decide(0), Command::Recall);
+    }
 
     #[test]
     fn difficulty_cadence_steps_bt_exclusively_on_decision_intervals() {

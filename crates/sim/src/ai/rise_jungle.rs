@@ -53,6 +53,80 @@ impl OpeningCamp {
 }
 
 impl Room<'_> {
+    /// Keep a targeted support with a ranged laner instead of assigning
+    /// them the only solo lane by seat order. Swap two undrafted bots,
+    /// leaving the opening jungler and every lane's head count intact.
+    pub(super) fn rise_lane_side(&self, index: usize) -> i8 {
+        use crate::heroes::engine::CastTargeting;
+
+        let side = self.entities.solo_side(index);
+        let hero = &self.entities[index];
+        if !self.is_5v5_enabled()
+            || !self.has_rise_side_lanes()
+            || !hero.bot
+            || self.draft_jungle_5v5(index).is_some()
+        {
+            return side;
+        }
+        let team = hero.team;
+        let allies = || {
+            self.entities
+                .iter()
+                .take(10)
+                .enumerate()
+                .filter(|(_, e)| e.team == team && e.kind == Kind::Hero)
+        };
+        let support = |i: usize| {
+            crate::heroes::kits::kit_spec(self.entities[i].type_id).is_some_and(|kit| {
+                [kit.a.targeting, kit.b.targeting]
+                    .into_iter()
+                    .any(|target| {
+                        matches!(
+                            target,
+                            CastTargeting::TargetAlly | CastTargeting::TargetAllyOrSelf
+                        )
+                    })
+            })
+        };
+        let Some((captain, _)) = allies().find(|&(i, e)| {
+            e.bot
+                && self.draft_jungle_5v5(i).is_none()
+                && support(i)
+                && !allies().any(|(j, _)| {
+                    i != j && self.entities.solo_side(j) == self.entities.solo_side(i)
+                })
+        }) else {
+            return side;
+        };
+        let jungler = self.rise_jungler(team);
+        if jungler == Some(captain) {
+            return side;
+        }
+        let partner = allies().find(|&(i, e)| {
+            Some(i) != jungler
+                && e.stats.range >= 4.
+                && !support(i)
+                && allies().any(|(j, other)| {
+                    j != i
+                        && Some(j) != jungler
+                        && other.bot
+                        && self.draft_jungle_5v5(j).is_none()
+                        && self.entities.solo_side(i) == self.entities.solo_side(j)
+                        && !support(j)
+                })
+        });
+        if let Some((carry, _)) = partner {
+            let duo_side = self.entities.solo_side(carry);
+            if index == captain {
+                return duo_side;
+            }
+            if index != carry && side == duo_side {
+                return self.entities.solo_side(captain);
+            }
+        }
+        side
+    }
+
     pub(super) fn rise_opening_active(&self) -> bool {
         self.is_5v5_enabled() && self.tick < CAMP_SPAWN_TICK + NORMAL_CAMP_RESPAWN_TICKS
     }
@@ -235,6 +309,34 @@ mod tests {
         }
         world.set_external_bot_driver(true);
         world
+    }
+
+    #[test]
+    fn rise_lane_pair_keeps_targeted_support_in_reach_without_moving_a_drafted_hero() {
+        let mut w = roster();
+        let sides = |world: &World| [0, 2, 4, 6, 8].map(|i| world.rise_lane_side(i));
+        let original = [0, -1, 1, 0, -1];
+        w.set_5v5_jungle_assignment(0, true);
+        // Ardan starts alone on top. Inara can cover that lane while
+        // Ardan and Ringo take bottom and the jungle and mid stay intact.
+        let paired = [0, 1, -1, 0, -1];
+        assert_eq!(sides(&w), paired);
+        w.entities.set_hp(8, 0.);
+        assert_eq!(sides(&w), paired);
+        w.entities[2].bot = false;
+        assert_eq!(sides(&w), original);
+        w.entities[2].bot = true;
+        w.set_5v5_jungle_assignment(2, false);
+        assert_eq!(sides(&w), original);
+
+        let mut w = roster();
+        w.set_5v5_jungle_assignment(0, true);
+        w.select_hero(4, "Adagio", GameData::builtin()).unwrap();
+        assert_eq!(sides(&w), paired);
+        w.set_5v5_jungle_assignment(4, false);
+        assert_eq!(sides(&w), original);
+        w.configure_aram_mid_only(2000, 3).unwrap();
+        assert_eq!(sides(&w), [0; 5]);
     }
 
     #[test]

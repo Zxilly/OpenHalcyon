@@ -131,9 +131,11 @@ impl Room<'_> {
 
     /// Vanguard moves Ardan to the recipient. Judge the ally's exposure at
     /// that landing point, even when Ardan has no current attack target.
-    fn ardan_vanguard_rescue(&self, caster: usize, mode: MacroMode) -> Option<Command> {
+    pub(super) fn ardan_vanguard_rescue(&self, caster: usize, mode: MacroMode) -> Option<Command> {
         let slot = AbilitySlot::A;
         if mode == MacroMode::Retreat
+            || self.entities.is_rebooting(caster)
+            || self.entities.status(caster).stun_until > self.tick
             || self.entities.hp(caster) < self.entities.max_hp(caster) * 0.30
             || !self.can_cast(caster, slot, CastTarget::SelfCast)
         {
@@ -152,7 +154,6 @@ impl Room<'_> {
             let status = self.entities.status(i);
             let health = self.entities.hp(i) / self.entities.max_hp(i).max(1.0);
             if i == caster
-                || (health > 0.80 && !leaving_base)
                 || (status.barrier_until > self.tick && status.barrier > 0.)
                 || self.entities.is_rebooting(i)
                 || !self.can_cast(caster, slot, CastTarget::Entity(id))
@@ -177,8 +178,21 @@ impl Room<'_> {
                             && goal.dist(objective) < landing.dist(objective)
                     });
             }
+            // A visible windup is evidence of an incoming hit. A nearby
+            // enemy alone is not a reason to shield a healthy ally.
             if health > 0.80 {
-                return false;
+                return danger.targeted_by_enemy_turret
+                    || (danger.enemy_heroes_in_attack_range > 0
+                        && self.entities.iter().enumerate().any(|(j, enemy)| {
+                            enemy.kind == Kind::Hero
+                                && enemy.team != team
+                                && self
+                                    .entities
+                                    .combat_clock(j)
+                                    .winding
+                                    .is_some_and(|(at, target)| at >= self.tick && target == id)
+                                && self.bot_can_target(team, j)
+                        }));
             }
             let hit_recently = self.entities.hero_kit(i).is_some_and(|k| {
                 k.last_damaged_tick > 0
@@ -440,11 +454,6 @@ impl Room<'_> {
         }
         if template == Some(EntityTemplate::Flicker)
             && let Some(rescue) = self.mooncloak_rescue(caster)
-        {
-            return Some(rescue);
-        }
-        if template == Some(EntityTemplate::Ardan)
-            && let Some(rescue) = self.ardan_vanguard_rescue(caster, bb.mode)
         {
             return Some(rescue);
         }
@@ -1945,22 +1954,54 @@ mod tests {
             slot: AbilitySlot::A,
             target: CastTarget::Entity(target),
         };
-        assert_eq!(choose(&w, None), Some(rescue));
-        assert_eq!(choose(&w, Some(1)), Some(rescue));
+        assert_eq!(
+            w.ardan_vanguard_rescue(0, MacroMode::LanePush),
+            Some(rescue)
+        );
+        assert_eq!(w.decide(0), rescue);
         assert_eq!(w.ardan_vanguard_rescue(0, MacroMode::Retreat), None);
         let until = w.tick + 10;
         let status = w.entities.status_mut(4);
         status.barrier = 150.;
         status.barrier_until = until;
-        assert_ne!(choose(&w, Some(1)), Some(rescue));
+        assert_ne!(w.decide(0), rescue);
         w.entities.status_mut(4).barrier = 0.;
         w.entities.set_position(1, Position { x: 60., y: 0. });
-        assert_eq!(choose(&w, None), None);
+        assert_eq!(w.ardan_vanguard_rescue(0, MacroMode::LanePush), None);
         let tick = w.tick;
         w.entities.hero_kit_or_insert(4).last_damaged_tick = tick;
-        assert_eq!(choose(&w, None), Some(rescue));
+        assert_eq!(w.decide(0), rescue);
         w.entities.set_hp(4, 0.);
-        assert_eq!(choose(&w, None), None);
+        assert_eq!(w.ardan_vanguard_rescue(0, MacroMode::LanePush), None);
+    }
+
+    #[test]
+    fn ardan_shields_before_farming_and_requires_a_real_threat_to_a_healthy_ally() {
+        let mut w = ready_hero("Ardan", AbilitySlot::A);
+        w.set_bot_difficulty(Some(halcyon_data::BotDifficulty::VeryEasy));
+        let ally = w.entities[4].id;
+        let rescue = Command::Cast {
+            slot: AbilitySlot::A,
+            target: CastTarget::Entity(ally),
+        };
+        w.entities.set_position(4, Position { x: 29., y: 0. });
+        w.entities.set_position(1, Position { x: 30., y: 0. });
+        assert_ne!(w.decide(0), rescue);
+        w.entities.combat_clock_mut(1).winding = Some((w.tick + 2, ally));
+        assert_eq!(w.decide(0), rescue);
+        w.entities.combat_clock_mut(1).winding = Some((w.tick + 2, w.entities[0].id));
+        assert_ne!(w.decide(0), rescue);
+
+        w.entities.combat_clock_mut(1).winding = None;
+        w.entities.set_position(1, Position { x: 60., y: 0. });
+        let minion = w.spawn(1, Kind::Minion, 4, Position { x: 26., y: 0. }, false);
+        assert_eq!(w.decide(0), Command::Attack(minion));
+        w.entities.set_hp(4, w.entities.max_hp(4) * 0.42);
+        let tick = w.tick;
+        w.entities.hero_kit_or_insert(4).last_damaged_tick = tick;
+        assert_eq!(w.decide(0), rescue);
+        w.entities.status_mut(0).stun_until = tick + 1;
+        assert_ne!(w.decide(0), rescue);
     }
 
     #[test]

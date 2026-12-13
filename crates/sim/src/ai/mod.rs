@@ -275,6 +275,14 @@ impl Room<'_> {
             return Command::Attack(crystal.id);
         }
 
+        // Vanguard can save an ally even if the best attack target is a
+        // minion or a camp. Decide before committing to a farming action.
+        if e.type_id == EntityTemplate::Ardan.as_raw()
+            && let Some(rescue) = self.ardan_vanguard_rescue(i, bb.mode)
+        {
+            return rescue;
+        }
+
         if let Some(target) = self.safe_lane_last_hit(i, bb.mode, threat) {
             return Command::Attack(target);
         }
@@ -434,7 +442,7 @@ impl Room<'_> {
         }
 
         if matches!(self.layout, Layout::SoloMid { .. }) {
-            let side = self.entities.solo_side(i);
+            let side = self.rise_lane_side(i);
             let lane_goal = if side == 0 {
                 enemy_goal
             } else {
