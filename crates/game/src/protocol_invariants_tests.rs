@@ -486,32 +486,33 @@ async fn virtual_player_checks_energy_at_the_rank_learned_this_tick() {
 
 #[tokio::test]
 async fn very_easy_solo_rise_adds_the_owner_team_weapon_layer_once_and_restores_it_in_spawn() {
-    use halcyon_protocol::AttributeChange;
+    use halcyon_protocol::{AttributeChange, HeroSpawnBody};
 
-    for difficulty in [
-        Some(BotDifficulty::VeryEasy),
-        Some(BotDifficulty::Medium),
-        None,
-    ] {
+    // c65272bb is a single assisted game without the lobby request. The
+    // difficulty matrix checks the server policy, not five client captures.
+    for difficulty in BotDifficulty::ALL.into_iter().map(Some).chain([None]) {
         let (_rooms, _, shared, mut rx, opening) =
             confirm_solo_room("5v5_bots_solo", None, difficulty);
         let mut room = shared.lock().unwrap();
+        assert_eq!(room.difficulty, difficulty);
         let assisted = difficulty == Some(BotDifficulty::VeryEasy);
         let owner_team = room.world.entities[0].team;
+        let weapon_change = |message: &Message| {
+            AttributeChange::read(message).filter(|change| (change.index, change.layer) == (4, 2))
+        };
         let spawns = opening
             .iter()
             .filter(|m| m.is(Opcode::HeroSpawn))
             .collect::<Vec<_>>();
         assert_eq!(spawns.len(), 10);
         assert!(spawns.iter().all(|m| m.body[222..226] == [0; 4]));
+        assert!(opening.iter().all(|m| weapon_change(m).is_none()));
 
         let mut actual = Vec::new();
         for _ in 0..30 {
             room.tick();
             for message in drain(&mut rx) {
-                if let Some(change) = AttributeChange::read(&message)
-                    && (change.index, change.layer) == (4, 2)
-                {
+                if let Some(change) = weapon_change(&message) {
                     assert_eq!(room.world.tick, 25);
                     // c65272bb 6.372s, 0x041C for the opening player (1500).
                     let mut fixture = [
@@ -524,23 +525,34 @@ async fn very_easy_solo_rise_adds_the_owner_team_weapon_layer_once_and_restores_
                 }
             }
         }
+        // A rejoining client gets the absolute layer in its scene snapshot,
+        // without a second additive 041C.
+        let snapshot = crate::modes::scene::solo_opening(&mut room, 0).unwrap();
+        assert!(snapshot.iter().all(|m| weapon_change(m).is_none()));
+        let mut restored = snapshot
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| {
+                let spawn = HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap();
+                (spawn.actor, &m.body[222..226])
+            })
+            .collect::<HashMap<_, _>>();
+        assert_eq!(restored.len(), 10);
         let mut expected = Vec::new();
         for actor in room.world.entities.iter_views().take(10) {
             let receives = assisted && actor.team == owner_team;
-            let spawn = crate::replication::messages::hero_spawn_body(
-                Some(&room.world),
-                actor,
-                &room.picks,
-                room.data.as_deref(),
-            )
-            .encode();
+            let wire = u32::from(wire_id(actor.id));
             let percentage = if receives {
-                expected.push(u32::from(wire_id(actor.id)));
+                expected.push(wire);
                 [0x3d, 0xcc, 0xcc, 0xcd]
             } else {
                 [0; 4]
             };
-            assert_eq!(spawn.body[222..226], percentage);
+            assert_eq!(
+                restored.remove(&wire).unwrap(),
+                percentage,
+                "{difficulty:?} actor {wire}"
+            );
         }
         assert_eq!(expected.len(), if assisted { 5 } else { 0 });
         actual.sort_unstable();
