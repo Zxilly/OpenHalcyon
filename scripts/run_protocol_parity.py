@@ -19,8 +19,10 @@ import verify_hero_campaign
 import verify_hero_levels
 import verify_hero_shots
 import verify_hero_xp
+import verify_match_outcome
 import verify_passive_income
 import verify_wire_contract
+import windows_cast_costs
 from protocol_parity import compare, previews as preview_records, read_profile, replay
 from record_protocol_suite import DIFFICULTIES, ROOT, generate
 
@@ -355,6 +357,9 @@ class Scan:
         self.rows = []
         self.pairs = []
         self.cast_energy = []
+        self.cast_results = {}
+        self.cast_references = set()
+        self.outcomes = []
         self.lane_stuns = []
         self.binaries = {}
         self.codec_rows = []
@@ -395,8 +400,19 @@ class Scan:
     def rules(self, label, path, preview=False, *, live_aral=False):
         aral = preview or live_aral
 
+        def outcome():
+            records = preview_records(path) if preview else replay(path)
+            self.outcomes.append(
+                (label, *verify_match_outcome.verify(records, preview))
+            )
+
+        self.check(f"outcome/{label}", outcome)
+
         def casts():
             result = verify_cast_energy.audit_path(path, preview=preview)
+            self.cast_results[label] = result
+            if preview and label in self.profiles:
+                self.cast_references.add(label)
             self.cast_energy.extend(
                 (
                     label,
@@ -409,6 +425,7 @@ class Scan:
                     row.observed,
                     row.novel,
                     row.unverified,
+                    row.free,
                     row.reason,
                     row.first,
                 )
@@ -689,6 +706,11 @@ class Scan:
         table(self.output / "features.tsv", header, self.rows)
         table(self.output / "differences.tsv", header, deltas)
         table(
+            self.output / "outcomes.tsv",
+            verify_match_outcome.COLUMNS,
+            sorted(self.outcomes),
+        )
+        table(
             self.output / "lane-stuns.tsv",
             ("recording", "source", "target", "groups", "cancels"),
             sorted(self.lane_stuns),
@@ -706,11 +728,29 @@ class Scan:
                 "reference_cost",
                 "unseen_cost",
                 "no_reference_cast",
+                "free_casts",
                 "evidence",
                 "first_failure",
             ),
             sorted(self.cast_energy),
         )
+        panels = self.check("windows-panels", windows_cast_costs.read_panels)
+        if panels:
+            for label, audit in self.cast_results.items():
+                self.check(
+                    f"windows-fees/{label}",
+                    windows_cast_costs.validate,
+                    panels,
+                    audit,
+                    require_rank=True,
+                )
+            table(
+                self.output / "cast-fees.tsv",
+                windows_cast_costs.FEE_COLUMNS,
+                windows_cast_costs.fee_rows(
+                    self.cast_results, self.cast_references, panels
+                ),
+            )
         grouped = list(review(self.rows))
         distinct = contrasts(self.rows)
         table(
@@ -889,7 +929,9 @@ class Scan:
             "from other queues separate for each hero, slot and target type.",
             "",
             "[ARAL cast energy](cast-energy.tsv) distinguishes observed charges from unplayed casts and unverified variants. "
+            "[Individual fees](cast-fees.tsv) compare prior grants with the same rank and talent in the original streams and the 102405 Windows panel separately. "
             "[Lane stuns](lane-stuns.tsv) counts position and cancellation sequences by caster and minion template. "
+            "[Outcomes](outcomes.tsv) links crystal deaths and final results to structure damage. "
             "[Item cancellations](stun-items.tsv) lists local templates without an observed original activation and held cancellation.",
             "",
             *[f"- Failed `{key}` — {self.checks[key]}" for key in failed],

@@ -67,6 +67,8 @@ Start with `summary.md` and use the following reports together.
 | `aral-stun.txt`, `stun-items.tsv` | Stun order, missing grants and incorrect cancellations. The table counts locally cancelled items without both activation and cancellation evidence in the original matches. |
 | `lane-stuns.tsv` | ARAL lane minion stun groups by source and target template. Each group requires a position and the original four or five cancellation slots in order. No rows means no observed trigger. |
 | `cast-energy.tsv` | Per-actor skill coverage. `paired` counts plays with a matching debit on a known cast form. It splits into `reference_cost` and `unseen_cost` by amount. `no_reference_cast` counts payments with no original cast for comparison. Neither an unseen fee nor a matching amount establishes the correct rank or talent. |
+| `cast-fees.tsv` | Each eligible play, preceding debit, ordered grants and selected talent. `same_rank_in_replay` requires the template, opcode, selector, rank, talent, talent level and price in a pinned recording. `windows_status` independently compares the [PC price table](windows-client.md#check-a-skills-energy-cost). An empty debit ordinal with `free` records an observed zero-cost release. |
+| `outcomes.tsv` | One row per stream. Check crystal death and shatter against the winner and reason, then sum negative `041E` impacts by structure and source. Blank report fields indicate a truncated preview. The nineteen auxiliary words are preserved as observations. |
 | `contrasts.tsv` | Comparable contexts with observations on both sides and no common encoding. Rows are ordered by the smaller sample count. A skin or a different ability variant can explain a contrast. |
 | `review.tsv` | Differences grouped by queue. The evidence column distinguishes a missing observation in one pair from absence across the whole queue sample. |
 | `differences.tsv`, `features.tsv` | Per-pair details and complete support counts. Body offsets start after the two-byte opcode. Constant-byte candidates require at least three observations on each side. A constant within one recording may be a dynamic value. |
@@ -86,6 +88,24 @@ found no new keys. The first scan can have many differences even at status 0.
 Differences in occurrence counts alone remain visible in `features.tsv`.
 
 ### Casual ARAL evidence
+
+For a historical run missing non-viewer grants, record a second suite with
+only grant delivery changed. Run
+`python scripts/compare_cast_grants.py BEFORE AFTER baseline-fees.tsv`.
+The comparison requires matching room IDs and the same ordered non-grant
+records, including timestamps and payloads. A changed decision, position,
+debit or viewer invalidates this comparison. Keep the old ordinal, rank and
+fee classification alongside the new evidence. Do not transfer grants from
+an AI run with different decisions.
+
+Rank is the number of prior `043A` records for this actor and selector.
+An unspent point can leave the total below the hero level. A stream missing
+some grants can understate the rank. The PC check rejects an impossible
+rank or a contradictory known cost. A missing rank stays unknown in the
+ledger and fails the complete-suite check. An old recording may lack the
+grants supplied by its grant-only re-recording.
+The `free_casts` count requires the fifth grant of Inara A or Celeste B.
+A preceding energy recovery is distinct from payment.
 
 The original `ff8a37e1` records 11582–11585 show a dead hero receiving
 gold, XP, a level and the next XP threshold. The three local receiving seats
