@@ -104,7 +104,91 @@ pub(crate) fn score_or_time_end(queue: &str, world: &World) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use halcyon_protocol::Fields;
+    use crate::transport::Delivery;
+    use halcyon_protocol::{Fields, Opcode};
+    use tokio::sync::mpsc;
+
+    fn assert_surrender_result(rx: &mut mpsc::Receiver<Delivery>, expected: [u8; 6]) {
+        let results: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .filter(|m| m.is(Opcode::PostMatchStats) || m.is(Opcode::EndMatch))
+            .collect();
+        let [stats, end] = results.as_slice() else {
+            panic!("expected one 048D/03F1 pair")
+        };
+        assert!(stats.is(Opcode::PostMatchStats));
+        let Fields::MatchStatistics(report) = stats.fields().unwrap() else {
+            panic!()
+        };
+        // No crystal was attacked before these votes.
+        assert_eq!(report.minion_damage_ratio_inputs()[2..], [0, 0]);
+        assert!(end.is(Opcode::EndMatch));
+        assert_eq!(end.body, expected);
+    }
+
+    #[tokio::test]
+    async fn aral_passed_ballot_reports_the_other_team_to_both_sides() {
+        use halcyon_types::{MatchHost, Reservation};
+        use uuid::Uuid;
+
+        // Independent 03F1 bodies from 8033dd36 and b98d3255 respectively.
+        for (voters, expected) in [
+            ([1, 3, 5], [0, 0, 0, 1, 2, 0]),
+            ([0, 2, 4], [0, 0, 0, 2, 2, 0]),
+        ] {
+            let rooms =
+                crate::Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+            let match_id = Uuid::new_v4();
+            rooms
+                .reserve(Reservation {
+                    match_id,
+                    players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                    teams: vec![0, 1, 0, 1, 0, 1],
+                    mode: "casual_aral".into(),
+                    difficulty: None,
+                    talent_levels: vec![],
+                })
+                .unwrap();
+            let shared = rooms.room(match_id).unwrap();
+            let mut room = shared.lock().unwrap();
+            let mut streams: Vec<_> = room
+                .seats
+                .iter_mut()
+                .map(|seat| {
+                    let (tx, rx) = mpsc::channel(16);
+                    seat.peers[1] = Some(crate::Peer {
+                        generation: 1,
+                        tx,
+                        stalled: tokio::sync::watch::channel(false).0,
+                    });
+                    rx
+                })
+                .collect();
+            room.phase(crate::RoomPhase::Running);
+            room.world.tick = 300 * halcyon_sim::TICK_HZ;
+            for voter in voters {
+                room.receive(voter, 1, Message::aral_surrender_request())
+                    .unwrap();
+            }
+            assert_eq!(room.phase, crate::RoomPhase::Ending);
+            assert!(lost_crystal(&room.world).is_none());
+            room.finish_world();
+            for rx in &mut streams {
+                assert_surrender_result(rx, expected);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn c65272bb_solo_ballot_uses_surrender_and_untouched_crystal_inputs() {
+        let (_rooms, _, shared, mut rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.receive(0, 0, Message::aral_surrender_request())
+            .unwrap();
+        room.finish_world();
+        assert_surrender_result(&mut rx, [0, 0, 0, 2, 2, 0]);
+    }
 
     #[test]
     fn only_supported_worlds_with_crystal_loss_produce_a_winning_team_request() {
@@ -149,6 +233,9 @@ mod tests {
                 ));
             }
             let message = crystal_end("casual_aral", &w).unwrap();
+            if winner == 1 {
+                assert_eq!(message.body, [0, 0, 0, 2, 0, 0]); // ff8a37e1
+            }
             assert!(
                 matches!(message.fields().unwrap(), Fields::MatchRequest {team_word,reason:0,remaining:[0]} if team_word == 1+u32::from(winner))
             );
