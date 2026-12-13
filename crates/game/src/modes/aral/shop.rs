@@ -325,7 +325,7 @@ mod tests {
             // public pads. The other four heroes declare their own icon.
             assert_eq!(opening.len(), 12);
             let mut keepers = Vec::new();
-            for pair in opening.chunks_exact(2) {
+            for pair in opening.as_chunks::<2>().0 {
                 let grant = application(&pair[0]);
                 let icon = application(&pair[1]);
                 assert_eq!(

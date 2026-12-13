@@ -234,7 +234,7 @@ mod tests {
         let mut expected = [
             0, 0, 5, 0xe0, 0, 0, 0x3a, 0xa5, 0xbd, 0xcc, 0xcc, 0xcd, 7, 2, 0, 0, 0, 0, 0, 0, 0, 0,
         ];
-        for pair in out.chunks_exact(2) {
+        for pair in out.as_chunks::<2>().0 {
             assert!(pair[0].is(Opcode::ApplyBuffCompact));
             assert!(pair[1].is(Opcode::ModifyActorAttribute));
             assert_eq!(pair[1].body, expected);
