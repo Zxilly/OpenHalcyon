@@ -6,6 +6,7 @@ pub(crate) mod followups;
 pub(crate) mod mobile_bulwark;
 pub(crate) mod projectile;
 pub(crate) mod reboot;
+pub(super) mod recasts;
 pub(crate) mod ringo;
 pub(crate) mod skedaddle;
 pub(crate) mod stamina;
