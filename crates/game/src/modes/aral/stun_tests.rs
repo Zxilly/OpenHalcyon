@@ -57,6 +57,151 @@ fn room_test(run: impl FnOnce(&mut Room)) {
 }
 
 #[tokio::test]
+async fn only_live_lane_minions_cancel_the_measured_non_item_slots() {
+    room_test(|room| {
+        room.world.entities[0].kind = Kind::Minion;
+        for (template, count) in [(287, 4), (288, 4), (289, 5)] {
+            room.world.entities[0].type_id = template;
+            let messages = opening(&room.world, stun()).unwrap();
+            assert_eq!(messages.len(), count + 2);
+            assert_eq!(
+                &messages[0].body[..16],
+                &[0, 0, 5, 220, 0, 0, 5, 224, 0x38, 0, 0, 0, 0x12, 0x6e, 0, 22]
+            );
+            assert!(messages[1].is(Opcode::MoveToCorrection));
+            for (i, msg) in messages[2..].iter().enumerate() {
+                assert!(msg.is(Opcode::CancelAbility));
+                assert_eq!(&msg.body[..10], &[0, 0, 5, 220, 0, 0, 0, i as u8, 0, 0]);
+            }
+        }
+        room.world.entities[0].type_id = 292;
+        assert!(opening(&room.world, stun()).is_none());
+        room.world.entities[0].type_id = 287;
+        room.world.entities.set_hp(0, 0.);
+        assert!(opening(&room.world, stun()).is_none());
+    });
+}
+
+#[tokio::test]
+async fn lane_stun_and_knockback_keep_independent_positions_in_either_order() {
+    room_test(|room| {
+        let victim = &mut room.world.entities[6];
+        victim.kind = Kind::Minion;
+        victim.type_id = EntityTemplate::RangedMinion.as_raw();
+        let target = victim.id;
+        let actor = wire_id(target);
+        let group = opening(&room.world, ActiveSimBuff { target, ..stun() }).unwrap();
+        let kick = halcyon_protocol::ForcedMove {
+            actor: actor.into(),
+            speed: 22.,
+            destination: [-62., 0., 13.],
+            mode: ForcedMoveMode::Knockback,
+        }
+        .encode_padded();
+        let origin = Message::position(actor, -63., 8.);
+        for stun_first in [true, false] {
+            let mut frame = SeatTickFrame::default();
+            // Also force an unrelated same-tick deduplication pass.
+            frame.phase2_movement.extend([
+                Message::position(2222, 3., 2.),
+                Message::position(2222, 4., 2.),
+            ]);
+            let motion = vec![kick.clone(), origin.clone()];
+            let sequence = if stun_first {
+                [group.clone(), motion].concat()
+            } else {
+                [motion, group.clone()].concat()
+            };
+            frame.phase2_movement.extend(sequence.clone());
+            let out = frame.into_combined();
+            assert_eq!(&out[1..], sequence);
+        }
+    });
+}
+
+#[tokio::test]
+async fn inara_minion_wall_stun_waits_for_the_witnessed_kick_and_expires_if_cleansed() {
+    use halcyon_protocol::{EntitySpawnBody, ForcedMove};
+    use halcyon_sim::Position;
+    room_test(|room| {
+        let team = room.world.entities[0].team;
+        let victim = &mut room.world.entities[6];
+        victim.kind = Kind::Minion;
+        victim.type_id = EntityTemplate::RangedMinion.as_raw();
+        victim.team = team;
+        let target = victim.id;
+        let actor = u32::from(wire_id(target));
+        let tick = room.world.tick;
+        let origin = Position { x: -39.5, y: 4.5 };
+        let end = Position {
+            x: -34.934,
+            y: 3.581,
+        };
+        room.world.entities.set_position(6, end);
+        room.world.entities[4].type_id = EntityTemplate::Inara.as_raw();
+        room.visible[usize::from(team)].insert(target);
+        let view = &mut room.scene_views[0];
+        view.declarations(&[
+            EntitySpawnBody::new(287, 0, actor, 80, team).encode(),
+            HeroSpawnBody::new(440, 0, 1504, 2, 18).encode(),
+        ]);
+        view.mirror.mark_forced_move(
+            target,
+            ForcedMoveKind::Knockback,
+            origin,
+            end,
+            30.,
+            0.155,
+            tick,
+        );
+        let events = [
+            Event::Combat(CombatEvent::ForcedMove {
+                actor: target,
+                source: 5,
+                kind: ForcedMoveKind::Knockback,
+                origin,
+                destination: end,
+                speed: 30.,
+                height: 0.,
+                duration_seconds: 0.155,
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                buff: ActiveSimBuff { target, ..stun() },
+            }),
+        ];
+        let mut frames = [SeatTickFrame::default()];
+        let movement = ForcedMove {
+            actor,
+            speed: 30.,
+            destination: [end.x, 0., end.y],
+            mode: ForcedMoveMode::Knockback,
+        }
+        .encode_padded();
+        frames[0].phase2_movement.push(movement.clone());
+        collect(room, &events, &mut frames);
+        let [frame] = frames;
+        assert_eq!(
+            frame.into_combined(),
+            [
+                movement,
+                Message::position(wire_id(target), origin.x, origin.y)
+            ]
+        );
+        assert_eq!(room.scene_views[0].landing_stuns.len(), 1);
+        let mut frames = [SeatTickFrame::default()];
+        room.world.tick += 3;
+        collect(room, &[], &mut frames);
+        assert_eq!(room.scene_views[0].landing_stuns.len(), 1);
+        // The synthetic event has no surviving status in the world.
+        room.world.tick += 1;
+        collect(room, &[], &mut frames);
+        assert!(room.scene_views[0].landing_stuns.is_empty());
+        let [frame] = frames;
+        assert!(frame.into_combined().is_empty());
+    });
+}
+
+#[tokio::test]
 async fn all_observed_controllers_cancel_through_the_final_attack_selector() {
     room_test(|room| {
         // Counts from the three ARAL previews, independent of the selector table.

@@ -1,14 +1,14 @@
-//! ARAL hero interruptions. An activation clears every controller entry,
+//! ARAL interruptions. An activation clears every controller entry,
 //! including unlearned abilities and the system and basic-attack selectors.
 use crate::replication::{Batch, SeatTickFrame, messages::wire_id, slots::tower_aggro::View};
 use crate::{Message, Room};
-use halcyon_data::hero_basic_attack_profile_by_raw;
+use halcyon_data::{EntityTemplate, hero_basic_attack_profile_by_raw};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix, CancelAbilityBody,
     ForcedMoveMode, PositionBody,
 };
 use halcyon_sim::{
-    ActiveSimBuff, AralItem, AralStarter, BasicItem, CombatEvent, Event, ForcedMoveKind,
+    ActiveSimBuff, AralItem, AralStarter, BasicItem, CombatEvent, Event, ForcedMoveKind, Kind,
     SimBuffKind, World,
 };
 
@@ -38,8 +38,28 @@ fn cancellable_item(item: &AralItem) -> bool {
 }
 
 fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
-    let hero = world.entities.iter_views().find(|e| e.id == buff.target)?;
-    let profile = hero_basic_attack_profile_by_raw(hero.type_id)?;
+    let victim = world
+        .entities
+        .view(world.entities.gameplay_index(buff.target)?);
+    let last = match victim.kind {
+        Kind::Hero => {
+            let profile = hero_basic_attack_profile_by_raw(victim.type_id)?;
+            profile
+                .crit_selector
+                .max(profile.default_selector)
+                .max(profile.alt_selector)
+        }
+        // All 30 lane interruptions include two more slots than the
+        // basic swings alone. 8033dd36 #6966 and ff8a37e1 #46633.
+        Kind::Minion if victim.hp() > 0. && buff.source != buff.target => {
+            match EntityTemplate::from_raw(victim.type_id)? {
+                EntityTemplate::RangedMinion | EntityTemplate::LeadMinion => 3,
+                EntityTemplate::TankMinion => 4,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
     let actor = u32::from(wire_id(buff.target));
     let mut prefix = BuffPrefix {
         target: actor,
@@ -49,7 +69,7 @@ fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
         definition: BuffDefinition::Stunned.as_raw(),
     };
     prefix.set_duration(buff.remaining_seconds);
-    let pos = hero.position();
+    let pos = victim.position();
     let mut out = vec![
         BuffApplication {
             prefix,
@@ -60,10 +80,6 @@ fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
         .ok()?,
         Message::position(wire_id(buff.target), pos.x, pos.y),
     ];
-    let last = profile
-        .crit_selector
-        .max(profile.default_selector)
-        .max(profile.alt_selector);
     out.extend((0..=last).map(|selector| {
         CancelAbilityBody {
             actor,
@@ -73,7 +89,9 @@ fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
         }
         .encode()
     }));
-    if let Some(inventory) = hero.aral_inventory.as_deref() {
+    if victim.kind == Kind::Hero
+        && let Some(inventory) = victim.aral_inventory.as_deref()
+    {
         // All 143 observed references have trailing bytes 00 01 and
         // increasing instance IDs, independent of the displayed shop slots.
         let mut handles = inventory
@@ -212,10 +230,63 @@ fn anchor_slide(view: &View, tick: u64, target: u32, messages: &mut Batch) {
     }
 }
 
+pub(crate) struct Landing {
+    target: u32,
+    source: u32,
+    instance: u32,
+    tick: u64,
+}
+
+// An Inara wall impact is visible at the landing point in b98d3255
+// #27464..27521. Only complete the witnessed knockback, and use the
+// remaining simulation time so delaying the presentation adds no stun.
+fn landings(room: &mut Room, frames: &mut [SeatTickFrame]) {
+    let world = &room.world;
+    for (seat, frame) in frames.iter_mut().enumerate() {
+        let view = &mut room.scene_views[seat];
+        if view.landing_stuns.is_empty() {
+            continue;
+        }
+        let team = world.entities[seat].team;
+        let mut pending = std::mem::take(&mut view.landing_stuns);
+        pending.retain(|hit| {
+            if room.seats[seat].gameplay_peer().is_none()
+                || !view.knows(hit.target)
+                || !view.knows(hit.source)
+                || !room.visible[usize::from(team)].contains(&hit.target)
+                || view
+                    .mirror
+                    .get(hit.target)
+                    .and_then(|a| a.forced_move_until_tick)
+                    != Some(hit.tick)
+            {
+                return false;
+            }
+            if world.tick < hit.tick {
+                return true;
+            }
+            if let Some(index) = world.entities.gameplay_index(hit.target)
+                && world.visible_index(team, index)
+                && let Some(buff) = world.active_actor_buffs(hit.target).into_iter().find(|b| {
+                    b.kind == SimBuffKind::Stun
+                        && b.instance == hit.instance
+                        && b.source == hit.source
+                })
+                && let Some(group) = opening(world, buff)
+            {
+                frame.phase4_impacts_health.extend(group);
+            }
+            false
+        });
+        view.landing_stuns = pending;
+    }
+}
+
 pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickFrame]) {
     if !room.legacy_aral() {
         return;
     }
+    landings(room, frames);
     for (event_index, event) in events.iter().enumerate() {
         let (target, instance, change) = match *event {
             Event::Combat(CombatEvent::BuffApplied { buff }) if buff.kind == SimBuffKind::Stun => {
@@ -242,13 +313,14 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
             ),
             _ => continue,
         };
-        let Some(index) = target
+        let index = target
             .checked_sub(1)
             .map(|n| n as usize)
-            .filter(|&n| n < super::SEATS)
-        else {
+            .filter(|&n| n < super::SEATS);
+        // No lane minion in the references mutates its stun instance.
+        if index.is_none() && change.is_some() {
             continue;
-        };
+        }
         let Some(hero) = room.world.entities.iter_views().find(|e| e.id == target) else {
             continue;
         };
@@ -261,9 +333,13 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
             (None, Vec::new())
         };
         let tick = room.world.tick;
+        let wait_for_wall = hero.kind == Kind::Minion
+            && source
+                .and_then(|s| room.world.entities.gameplay_index(s))
+                .is_some_and(|s| room.world.entities[s].type_id == EntityTemplate::Inara.as_raw());
         let project = |view: &mut View, visible: bool| {
-            let seen = &mut view.aral_stuns[index];
             if let Some(change) = change {
+                let seen = &mut view.aral_stuns[index?];
                 if *seen != Some(instance) {
                     return None;
                 }
@@ -289,7 +365,9 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
             {
                 return None;
             }
-            view.aral_stuns[index] = Some(instance);
+            if let Some(i) = index {
+                view.aral_stuns[i] = Some(instance);
+            }
             Some(batch.clone())
         };
         for (i, (viewer, frame)) in room
@@ -314,6 +392,27 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
                     && room.world.visible(viewer.team, &hero));
             if let Some(messages) = project(view, visible) {
                 if let Event::Combat(CombatEvent::BuffApplied { buff }) = *event {
+                    if wait_for_wall
+                        && let Some(until) = view
+                            .mirror
+                            .get(target)
+                            .and_then(|a| a.forced_move_until_tick)
+                        && until > tick
+                        && let Some(launch) =
+                            launch(events, event_index, buff, &frame.phase2_movement)
+                        && !launch.stun_first
+                    {
+                        frame
+                            .phase2_movement
+                            .insert(launch.movement_index + 1, launch.origin);
+                        view.landing_stuns.push(Landing {
+                            target,
+                            source: buff.source,
+                            instance,
+                            tick: until,
+                        });
+                        continue;
+                    }
                     interrupt(frame, messages, events, event_index, buff, view, tick);
                 } else {
                     frame.phase4_impacts_health.extend(messages);

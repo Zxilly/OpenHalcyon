@@ -117,6 +117,7 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
     const FIRST_NON_HERO_WIRE: u32 = 2000;
     let mut keep_idx: std::collections::HashMap<u32, (usize, bool)> =
         std::collections::HashMap::new();
+    let mut stun_anchors = Vec::new();
     let mut has_drop = false;
     for (idx, msg) in batch.iter().enumerate() {
         if !msg.is(crate::Opcode::MoveToCorrection) {
@@ -125,6 +126,24 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
         let Ok(body) = halcyon_protocol::PositionBody::read_body(&msg.body) else {
             continue;
         };
+        // The stun's 042E belongs to its cancellation sequence. A separate
+        // 0403 launch origin in the same tick cannot substitute for it.
+        if idx > 0
+            && batch[idx - 1].is(crate::Opcode::ApplyBuffCompact)
+            && matches!(batch[idx - 1].fields(),
+                Ok(halcyon_protocol::Fields::BuffApplication(buff))
+                if buff.prefix.target == body.actor
+                    && buff.prefix.definition == halcyon_protocol::BuffDefinition::Stunned.as_raw())
+            && batch.get(idx + 1).is_some_and(|m| {
+                m.is(crate::Opcode::CancelAbility)
+                    && halcyon_protocol::CancelAbilityBody::read_with_padding(&m.body).is_ok_and(
+                        |(cancel, _)| cancel.actor == body.actor && cancel.reference == 0,
+                    )
+            })
+        {
+            stun_anchors.push(idx);
+            continue;
+        }
         let in_phase1 = idx < phase1_len;
         match keep_idx.get_mut(&body.actor) {
             None => {
@@ -154,9 +173,10 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
         let Ok(body) = halcyon_protocol::PositionBody::read_body(&msg.body) else {
             return true;
         };
-        keep_idx
-            .get(&body.actor)
-            .is_none_or(|&(kept, _)| cur == kept)
+        stun_anchors.contains(&cur)
+            || keep_idx
+                .get(&body.actor)
+                .is_none_or(|&(kept, _)| cur == kept)
     });
 }
 
