@@ -74,6 +74,7 @@ pub(crate) fn recordable_turret_rotation(message: &Message) -> bool {
 pub(crate) struct View {
     pub(crate) mirror: ClientActorMirror,
     pub(crate) guard_links: aral::guard::State,
+    pub(crate) bonesaw: aral::bonesaw::State,
     pub(crate) chakrams: [Option<u32>; 6],
     pub(crate) infusion_effects: [aral::item_actions::InfusionWitness; 6],
     pub(crate) reflex_effects: [Option<u32>; 6],
@@ -139,6 +140,7 @@ impl View {
     }
     pub(crate) fn release_effect(&mut self, id: u32) -> bool {
         if let Some(slot) = self.actors.remove(&id) {
+            self.bonesaw.forget(id);
             self.slots.remove(&slot);
             self.lane_paths.remove(&slot);
             self.spawn_visibility.remove(&slot);
@@ -209,6 +211,7 @@ impl View {
             if let Some(old) = self.slots.insert(slot, id)
                 && old != id
             {
+                self.bonesaw.forget(old);
                 self.actors.remove(&old);
                 self.previous.remove(&old);
             }

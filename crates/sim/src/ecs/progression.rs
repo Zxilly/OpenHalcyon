@@ -1027,6 +1027,9 @@ impl Room<'_> {
             events.push(LifecycleEvent::Death { id, killer: src }.into());
             team
         };
+        if self.state.independent_bonesaw_stacks {
+            crate::items::bonesaw::expire(self, i, u64::MAX, events);
+        }
         if kind != Kind::Hero
             && let Some(map) = &mut self.state.native_navigation
         {

@@ -659,6 +659,7 @@ impl Room {
         }
         let mut out = vec![];
         let mut recall_cleanup = Vec::new();
+        let mut bonesaw = Vec::new();
         let aral = self.legacy_aral();
         let postgame = result_frames::lost_crystal(&self.world);
         let spawned = |actor| {
@@ -667,6 +668,10 @@ impl Room {
                 .any(|e| matches!(e,Event::Lifecycle(LifecycleEvent::Spawn{id}) if *id==actor))
         };
         for (ev_idx, ev) in events.iter().enumerate() {
+            if aral && let Some(item) = aral::bonesaw::event(ev) {
+                bonesaw.push((out.len(), item));
+                continue;
+            }
             let double_down_aral = aral
                 && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target, .. }) if events.iter().any(|e| {
                     matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
@@ -903,7 +908,7 @@ impl Room {
             if o.live.is_none() {
                 return true;
             }
-            let mut batch = out.clone();
+            let mut batch = aral::bonesaw::observer_batch(&mut o.view, &out, &bonesaw);
             if let Some(scene) = &mut o.scene {
                 scene.prepare(
                     &self.world,

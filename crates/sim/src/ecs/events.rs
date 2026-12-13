@@ -727,6 +727,21 @@ pub enum ItemEvent {
         key: u32,
         remaining_seconds: f32,
     },
+    /// A hit always creates a fresh effect, even when it replaces the
+    /// oldest of the capped armor shred stacks.
+    BonesawApplied {
+        source: u32,
+        target: u32,
+        instance: u32,
+        replaced: Option<u32>,
+        per_stack: f32,
+        duration_ticks: u64,
+    },
+    BonesawExpired {
+        target: u32,
+        instances: Vec<u32>,
+        per_stack: f32,
+    },
 }
 
 impl From<ItemEvent> for Event {

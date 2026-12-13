@@ -817,6 +817,8 @@ pub(crate) struct ItemRuntimeState {
     pub armor_shred_stacks: u8,
     pub armor_shred_until: u64,
     pub armor_shred_per_stack: f32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) bonesaw_stacks: Vec<super::bonesaw::Stack>,
     #[serde(skip)]
     pub armor_shred_applied: f32,
     pub slumbering_fortify_until: u64,

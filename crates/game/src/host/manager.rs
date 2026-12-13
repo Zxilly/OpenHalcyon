@@ -623,6 +623,9 @@ impl Rooms {
             world
                 .use_aral_lane()
                 .map_err(|_| HostError::Invalid("invalid ARAL layout"))?;
+            if legacy_aral {
+                world.enable_independent_bonesaw_stacks();
+            }
             if let Some(data) = &self.0.data {
                 world.install_map_data(data).map_err(|error| {
                     tracing::warn!(%error, "invalid ARAL map assets");

@@ -1828,7 +1828,26 @@ impl Room {
             }
         }
 
+        if legacy_aral {
+            for &seat in &team_seats {
+                aral::bonesaw::resume(
+                    &mut self.scene_views[seat],
+                    known,
+                    &mut seat_frames[seat].phase4_impacts_health,
+                );
+            }
+        }
         for (ev_idx, ev) in frame.events.iter().enumerate() {
+            if legacy_aral && let Some(item) = aral::bonesaw::event(ev) {
+                // Keep the effect after the impact (or the death that cleared it).
+                for &seat in &team_seats {
+                    let out = &mut seat_frames[seat].phase4_impacts_health;
+                    out.extend(phase4_shared.iter().cloned());
+                    aral::bonesaw::append(&mut self.scene_views[seat], known, item, out);
+                }
+                phase4_shared.clear();
+                continue;
+            }
             if let Some((id, msg)) =
                 hero_progress::secondary_update(&self.world, self.known_queue, ev)
             {

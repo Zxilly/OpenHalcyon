@@ -1180,32 +1180,36 @@ pub(crate) fn on_basic_hit(
         && matches!(victim_kind, Kind::Hero | Kind::Neutral | Kind::Minion)
         && room.entities[attacker_idx].has_item(BasicItem::Bonesaw)
     {
-        let attacker_id = room.entities[attacker_idx].id;
-        let target_id = room.entities[target_idx].id;
-        let target_armor = room.entities[target_idx].stats.armor.max(0.);
-        let t_rt = room.entities.item_runtime_or_insert(target_idx);
-        if tick >= t_rt.armor_shred_until {
-            t_rt.armor_shred_stacks = 1;
+        if room.state.independent_bonesaw_stacks {
+            super::bonesaw::apply(room, src_id, target_idx, events);
         } else {
-            t_rt.armor_shred_stacks = (t_rt.armor_shred_stacks + 1).min(rules.bonesaw_max_stacks);
-        }
-        t_rt.armor_shred_per_stack = rules.bonesaw_shred;
-        t_rt.armor_shred_until = tick + rules.bonesaw_duration;
-        let shred_pct =
-            (f32::from(t_rt.armor_shred_stacks) * t_rt.armor_shred_per_stack).clamp(0.0, 0.9);
-        let target_applied = -(target_armor * shred_pct);
-        let delta = target_applied - t_rt.armor_shred_applied;
-        t_rt.armor_shred_applied = target_applied;
-        if delta.abs() > 1e-4 {
-            events.push(
-                CombatEvent::DynamicStatDelta {
-                    actor: target_id,
-                    source: attacker_id,
-                    stat: crate::NativeItemStat::Armor,
-                    delta,
-                }
-                .into(),
-            );
+            let target_id = room.entities[target_idx].id;
+            let target_armor = room.entities[target_idx].stats.armor.max(0.);
+            let t_rt = room.entities.item_runtime_or_insert(target_idx);
+            if tick >= t_rt.armor_shred_until {
+                t_rt.armor_shred_stacks = 1;
+            } else {
+                t_rt.armor_shred_stacks =
+                    (t_rt.armor_shred_stacks + 1).min(rules.bonesaw_max_stacks);
+            }
+            t_rt.armor_shred_per_stack = rules.bonesaw_shred;
+            t_rt.armor_shred_until = tick + rules.bonesaw_duration;
+            let shred_pct =
+                (f32::from(t_rt.armor_shred_stacks) * t_rt.armor_shred_per_stack).clamp(0.0, 0.9);
+            let target_applied = -(target_armor * shred_pct);
+            let delta = target_applied - t_rt.armor_shred_applied;
+            t_rt.armor_shred_applied = target_applied;
+            if delta.abs() > 1e-4 {
+                events.push(
+                    CombatEvent::DynamicStatDelta {
+                        actor: target_id,
+                        source: src_id,
+                        stat: crate::NativeItemStat::Armor,
+                        delta,
+                    }
+                    .into(),
+                );
+            }
         }
     }
 
@@ -1401,6 +1405,10 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
     for i in 0..n {
         if room.entities[i].kind != Kind::Hero && room.entities.item_runtime(i).is_none() {
             continue;
+        }
+
+        if room.state.independent_bonesaw_stacks {
+            super::bonesaw::expire(room, i, tick, events);
         }
 
         // Spellfire burn tick on any afflicted entity (Hero or Neutral).

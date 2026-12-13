@@ -1,4 +1,5 @@
 pub(crate) mod announcements;
+pub(crate) mod bonesaw;
 pub(crate) mod death;
 pub(crate) mod guard;
 pub(crate) mod inventory;
