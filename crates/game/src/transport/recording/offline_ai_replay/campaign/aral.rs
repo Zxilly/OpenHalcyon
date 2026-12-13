@@ -1,10 +1,11 @@
-//! Same-queue ARAL comparisons. Only the six public hero and skin declarations and the
-//! receiving seat are fixed. Actions, vision and match duration come from live room logic.
+//! Same-queue ARAL comparisons. Match the public roster, skins, talent choices and
+//! receiver. Combat, vision and match duration come from the simulated room.
 use super::super::*;
 use crate::modes::aral::{DRAFT_SECONDS, SEATS};
 use crate::transport::Delivery;
 use crate::{Room, RoomPhase};
 use halcyon_data::EntityTemplate::{self, *};
+use halcyon_protocol::TalentSelection::{self, NoTalent, Slot0, Slot1, Slot2};
 use halcyon_protocol::{
     ConfirmSceneOwnerBody, MatchSettingsBody, ReplayReader, SceneSettingsBody, ce::KnownQueue,
 };
@@ -14,12 +15,16 @@ use tokio::sync::watch;
 
 mod lyra;
 
+const FIRST_ACTOR: u32 = 1500;
+
 struct Reference {
     sample: u32,
     // 03F3 in wire actor order. Teams below are zero-based simulation teams.
     heroes: [EntityTemplate; SEATS],
     // 03F3 bytes 4..8. Tracked projectiles can depend on the equipped skin.
     skins: [u32; SEATS],
+    // 0481 in observed order. A missing selection differs from explicit NoTalent.
+    talents: &'static [(usize, TalentSelection, u8)],
     teams: [u8; SEATS],
     viewer: usize,
 }
@@ -28,6 +33,14 @@ const REFERENCES: [Reference; 3] = [
     Reference {
         sample: 0xff8a_37e1,
         heroes: [Idris, Alpha, Lyra, Lorelai, Varya, Lance],
+        talents: &[
+            (0, Slot0, 5),
+            (5, Slot0, 20),
+            (4, Slot0, 20),
+            (1, Slot0, 20),
+            (3, NoTalent, 0),
+            (2, Slot1, 10),
+        ],
         skins: [
             0x39d5_d855,
             0x9a23_08ff,
@@ -42,6 +55,13 @@ const REFERENCES: [Reference; 3] = [
     Reference {
         sample: 0x8033_dd36,
         heroes: [Caine, Kinetic, Celeste, Ylva, Amael, Reim],
+        talents: &[
+            (2, Slot0, 20),
+            (0, Slot2, 5),
+            (4, Slot0, 20),
+            (3, Slot2, 5),
+            (5, Slot1, 10),
+        ],
         skins: [
             0x42bf_a311,
             0x3f89_7905,
@@ -56,6 +76,14 @@ const REFERENCES: [Reference; 3] = [
     Reference {
         sample: 0xb98d_3255,
         heroes: [Amael, Lance, Rona, Inara, Glaive, Ringo],
+        talents: &[
+            (5, Slot1, 10),
+            (2, NoTalent, 0),
+            (1, Slot1, 10),
+            (0, Slot0, 20),
+            (3, Slot0, 20),
+            (4, Slot1, 10),
+        ],
         skins: [
             0x4260_123e,
             0xdd8e_01e6,
@@ -143,6 +171,33 @@ fn enter_scene(
     assert_eq!(room.phase, RoomPhase::Running);
     assert_eq!(room.world.tick, 0);
     assert!(opening.iter().any(|m| m.is(Opcode::StartMatch)));
+    // Preview records preserve order, not timestamps. Submit the recorded
+    // choices after StartMatch and before the first bot decision. Never copy
+    // output packets into the comparison stream.
+    for &(seat, selection, level) in reference.talents {
+        let response = room.receive(seat, 0, selection.request()).unwrap();
+        if seat == viewer {
+            opening.extend(response);
+        }
+        opening.extend(drain(&mut streams, viewer));
+        let equipped = room.seats[seat]
+            .equipped_talent
+            .expect("accepted talent choice");
+        assert_eq!((equipped.selection, equipped.level), (selection, level));
+    }
+    let seen: Vec<_> = opening
+        .iter()
+        .filter(|m| m.is(Opcode::EquipTalent))
+        .map(|m| {
+            let equipped = halcyon_protocol::EquippedTalent::read_exact_or_padded(&m.body).unwrap();
+            (
+                (equipped.actor - FIRST_ACTOR) as usize,
+                equipped.selection,
+                equipped.level,
+            )
+        })
+        .collect();
+    assert_eq!(seen, reference.talents);
     for seat in 0..SEATS {
         room.world.entities[seat].bot = true;
     }
@@ -205,6 +260,20 @@ async fn play(root: &Path, reference: &Reference) {
     let sample = u128::from(reference.sample);
     let id = Uuid::from_u128((sample << 96) | sample);
     rooms.set_replay_directory(root).unwrap();
+    // Test-only named talent simulation, with levels supplied by the fixture.
+    rooms.set_unlock_all_talents(true);
+    let mut talent_levels = vec![halcyon_data::TalentLevels::default(); SEATS];
+    for &(seat, selection, level) in reference.talents {
+        // All observed second-slot choices use the offline room's standard
+        // level 10. This includes Ringo, who has no ARAL inventory grant.
+        if selection == TalentSelection::Slot1 {
+            assert_eq!(level, 10);
+        } else if let Some(level) = std::num::NonZeroU8::new(level) {
+            talent_levels[seat].insert(reference.heroes[seat].as_raw(), level);
+        } else {
+            assert_eq!(selection, NoTalent);
+        }
+    }
     rooms
         .reserve(Reservation {
             match_id: id,
@@ -212,7 +281,7 @@ async fn play(root: &Path, reference: &Reference) {
             teams: reference.teams.to_vec(),
             mode: KnownQueue::CasualAral.as_str().into(),
             difficulty: None,
-            talent_levels: Vec::new(),
+            talent_levels,
         })
         .unwrap();
     let shared = rooms.room(id).unwrap();
@@ -288,7 +357,6 @@ async fn play(root: &Path, reference: &Reference) {
     );
     let settings = opening().find(|m| m.is(Opcode::MatchSettings)).unwrap();
     let settings = MatchSettingsBody::read_padded(&settings.body).unwrap().0;
-    const FIRST_ACTOR: u32 = 1500;
     assert_eq!(settings.local_actor, FIRST_ACTOR + viewer as u32);
     check_live_stream(&path, settings.local_actor, live_count);
     for (seat, hero) in reference.heroes.into_iter().enumerate() {
@@ -299,6 +367,7 @@ async fn play(root: &Path, reference: &Reference) {
             .find(|body| body.actor == actor)
             .unwrap();
         assert_eq!(spawn.template, u32::from(hero.as_raw()));
+        assert_eq!(spawn.skin, reference.skins[seat]);
         assert_eq!(spawn.team, u32::from(reference.teams[seat]) + 1);
     }
     assert!(records.last().unwrap().message.is(Opcode::EndMatch));
