@@ -1,4 +1,4 @@
-//! Same-queue ARAL comparisons. Only the six public hero declarations and the
+//! Same-queue ARAL comparisons. Only the six public hero and skin declarations and the
 //! receiving seat are fixed. Actions, vision and match duration come from live room logic.
 use super::super::*;
 use crate::modes::aral::{DRAFT_SECONDS, SEATS};
@@ -18,6 +18,8 @@ struct Reference {
     sample: u32,
     // 03F3 in wire actor order. Teams below are zero-based simulation teams.
     heroes: [EntityTemplate; SEATS],
+    // 03F3 bytes 4..8. Tracked projectiles can depend on the equipped skin.
+    skins: [u32; SEATS],
     teams: [u8; SEATS],
     viewer: usize,
 }
@@ -26,18 +28,42 @@ const REFERENCES: [Reference; 3] = [
     Reference {
         sample: 0xff8a_37e1,
         heroes: [Idris, Alpha, Lyra, Lorelai, Varya, Lance],
+        skins: [
+            0x39d5_d855,
+            0x9a23_08ff,
+            0x34bd_643e,
+            0x0f1c_4fd8,
+            0x8e2c_73de,
+            0x0be3_631a,
+        ],
         teams: [0, 0, 1, 0, 1, 1],
         viewer: 3,
     },
     Reference {
         sample: 0x8033_dd36,
         heroes: [Caine, Kinetic, Celeste, Ylva, Amael, Reim],
+        skins: [
+            0x42bf_a311,
+            0x3f89_7905,
+            0xc860_f103,
+            0xaa0e_dcc6,
+            0x4260_123e,
+            0x14fe_9f03,
+        ],
         teams: [0, 1, 0, 1, 0, 1],
         viewer: 1,
     },
     Reference {
         sample: 0xb98d_3255,
         heroes: [Amael, Lance, Rona, Inara, Glaive, Ringo],
+        skins: [
+            0x4260_123e,
+            0xdd8e_01e6,
+            0x7bd2_186c,
+            0xc4d0_8943,
+            0x7164_7cbd,
+            0xf6a7_2bf1,
+        ],
         teams: [0, 1, 0, 1, 0, 1],
         viewer: 2,
     },
@@ -69,9 +95,9 @@ fn enter_scene(
         let hero = template.hero_id().unwrap();
         room.world.select_hero(seat, hero, &data).unwrap();
         room.picks[seat].name = hero.into();
-        room.picks[seat].skin = data
-            .indexed_skin(hero, None)
-            .unwrap_or_else(|| halcyon_data::skins::default_skin_hash(hero));
+        let skin = reference.skins[seat];
+        assert_eq!(data.indexed_skin(hero, Some(skin)), Some(skin), "{hero}");
+        room.picks[seat].skin = skin;
         let (tx, rx) = mpsc::channel(1024);
         let (_, _, _, draft) = room
             .attach(room.players[seat], tx, watch::channel(false).0)
