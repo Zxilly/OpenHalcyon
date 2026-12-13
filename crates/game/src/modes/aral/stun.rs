@@ -152,7 +152,8 @@ fn interrupt(
     events: &[Event],
     stun_index: usize,
     buff: ActiveSimBuff,
-    in_flight: bool,
+    view: &View,
+    tick: u64,
 ) {
     let movement = &mut frame.phase2_movement;
     let correction = |m: &Message| {
@@ -182,15 +183,33 @@ fn interrupt(
             movement.splice(movement_index..movement_index, messages);
             return;
         }
-    } else if in_flight {
-        // Never snap to the simulated destination during an older slide.
-        messages.retain(|m| !correction(m));
     } else if let Some(index) = prior {
         // Ordinary movement already selected an authoritative point. Move
         // that exact record into the stun group instead of repeating it.
         *anchor = movement.remove(index);
+    } else {
+        anchor_slide(view, tick, buff.target, &mut messages);
     }
     frame.phase4_impacts_health.extend(messages);
+}
+
+// b98d3255 #27716..27784 and ff8a37e1 #57777..57825: a new
+// stun during an earlier dash anchors between 0403's launch and goal.
+fn anchor_slide(view: &View, tick: u64, target: u32, messages: &mut Batch) {
+    if !view.mirror.in_forced_move(target, tick) {
+        return;
+    }
+    if let Some(pos) = view.mirror.get(target).and_then(|a| a.slide_position(tick)) {
+        if let Some(anchor) = messages
+            .iter_mut()
+            .find(|m| m.is(crate::Opcode::MoveToCorrection))
+        {
+            *anchor = Message::position(wire_id(target), pos.x, pos.y);
+        }
+    } else {
+        // No witnessed launch point: do not snap to the simulated goal.
+        messages.retain(|m| !m.is(crate::Opcode::MoveToCorrection));
+    }
 }
 
 pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickFrame]) {
@@ -295,14 +314,7 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
                     && room.world.visible(viewer.team, &hero));
             if let Some(messages) = project(view, visible) {
                 if let Event::Combat(CombatEvent::BuffApplied { buff }) = *event {
-                    interrupt(
-                        frame,
-                        messages,
-                        events,
-                        event_index,
-                        buff,
-                        view.mirror.in_forced_move(target, tick),
-                    );
+                    interrupt(frame, messages, events, event_index, buff, view, tick);
                 } else {
                     frame.phase4_impacts_health.extend(messages);
                 }
@@ -313,9 +325,7 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
                 return None;
             }
             let mut messages = project(view, true)?;
-            if view.mirror.in_forced_move(target, tick) {
-                messages.retain(|m| !m.is(crate::Opcode::MoveToCorrection));
-            }
+            anchor_slide(view, tick, target, &mut messages);
             Some(messages)
         });
     }

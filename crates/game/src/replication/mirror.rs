@@ -433,6 +433,13 @@ pub(crate) struct HeroPresentation {
     pending_respawn_hp: Option<f32>,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ForcedSlide {
+    origin: Position,
+    start: u64,
+    speed: f32,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MirroredActor {
     pub(crate) slot: u8,
@@ -462,12 +469,34 @@ pub(crate) struct MirroredActor {
     pub(crate) forced_move_until_tick: Option<u64>,
     forced_move_dedup: Option<(ForcedMoveKind, u64)>,
     pub(crate) forced_move_dest: Option<Position>,
+    slide: Option<ForcedSlide>,
     pub(crate) pending_release_position: bool,
     pub(crate) last_stop_tick: Option<u64>,
     pub(crate) last_corr_tick: Option<u64>,
 }
 
 impl MirroredActor {
+    /// The ordinary mirror already holds the destination. A stun interrupt
+    /// needs the point reached on this seat's actual 0403 instead.
+    pub(crate) fn slide_position(&self, tick: u64) -> Option<Position> {
+        let slide = self.slide?;
+        let end = self.forced_move_dest?;
+        if self.dead || tick >= self.forced_move_until_tick? {
+            return None;
+        }
+        let step = slide.speed * tick.checked_sub(slide.start)? as f32 / TICK_HZ as f32;
+        let dx = end.x - slide.origin.x;
+        let dy = end.y - slide.origin.y;
+        let distance = dx.hypot(dy);
+        if step >= distance {
+            return Some(end);
+        }
+        Some(Position {
+            x: slide.origin.x + dx * (step / distance),
+            y: slide.origin.y + dy * (step / distance),
+        })
+    }
+
     pub(crate) fn effective_speed(&self) -> f32 {
         (self.move_speed_base + self.move_speed_flat) * (1.0 + self.move_speed_pct)
     }
@@ -660,6 +689,7 @@ impl ClientActorMirror {
                 forced_move_until_tick: None,
                 forced_move_dedup: None,
                 forced_move_dest: None,
+                slide: None,
                 pending_release_position: false,
                 last_stop_tick: None,
                 last_corr_tick: None,
@@ -777,6 +807,7 @@ impl ClientActorMirror {
                     actor.predicted_tick = tick;
                     actor.pending_release_position = false;
                     actor.active_move = None;
+                    actor.slide = None;
                     actor.stopped_sent = false;
                 }
             }
@@ -796,6 +827,9 @@ impl ClientActorMirror {
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
+                    if actor.slide_position(tick) != Some(pos) {
+                        actor.slide = None;
+                    }
                     actor.last_corr_tick = Some(tick);
                     actor.pending_release_position = false;
                 }
@@ -817,6 +851,7 @@ impl ClientActorMirror {
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
                     actor.active_move = None;
+                    actor.slide = None;
                     actor.stopped_sent = true;
                 }
             }
@@ -835,6 +870,13 @@ impl ClientActorMirror {
                     }
                     let flight_ticks =
                         forced_move_flight_ticks(actor.last_known_pos, pos, body.speed, 0.0);
+                    // A 0403 contains no origin. Only keep a route matched
+                    // to the simulation event queued for this connection.
+                    actor.slide = actor.slide.filter(|slide| {
+                        slide.start == tick
+                            && actor.forced_move_dest == Some(pos)
+                            && slide.speed == body.speed
+                    });
                     let until = tick + flight_ticks;
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
@@ -863,6 +905,7 @@ impl ClientActorMirror {
                         .active_move
                         .filter(|m| m.tick == tick)
                         .map_or_else(|| actor.effective_speed(), |m| m.speed);
+                    actor.slide = None;
                     actor.active_move = Some(MirroredMove {
                         destination,
                         target: None,
@@ -889,6 +932,7 @@ impl ClientActorMirror {
                         .active_move
                         .filter(|m| m.tick == tick)
                         .map_or((actor.effective_speed(), None), |m| (m.speed, m.target));
+                    actor.slide = None;
                     actor.active_move = Some(MirroredMove {
                         destination,
                         target,
@@ -924,6 +968,7 @@ impl ClientActorMirror {
                     actor.active_move = None;
                     actor.stopped_sent = true;
                     actor.forced_move_until_tick = Some(tick + 1);
+                    actor.slide = None;
                     actor.forced_move_dedup = None;
                     actor.pending_release_position = false;
                     actor.forced_move_dest = Some(pos);
@@ -939,6 +984,7 @@ impl ClientActorMirror {
                         hero.death = HeroDeathState::Dead;
                     }
                     actor.dead = true;
+                    actor.slide = None;
                     actor.pending_release_position = false;
                     actor.client_dead_via_0430 = true;
                     actor.last_known_hp = 0.0;
@@ -961,6 +1007,7 @@ impl ClientActorMirror {
                         hero.death = HeroDeathState::CorpseOrPending;
                     }
                     actor.dead = true;
+                    actor.slide = None;
                     actor.last_known_hp = 0.0;
                     actor.active_move = None;
                     actor.stopped_sent = true;
@@ -1161,6 +1208,7 @@ impl ClientActorMirror {
             actor.active_move = None;
             actor.stopped_sent = true;
             actor.forced_move_until_tick = Some(tick + 1);
+            actor.slide = None;
             actor.forced_move_dedup = None;
             actor.pending_release_position = false;
             actor.forced_move_dest = Some(pos);
@@ -1263,6 +1311,16 @@ impl ClientActorMirror {
             actor.predicted_tick = tick.saturating_add(flight_ticks - 1);
             actor.active_move = None;
             actor.forced_move_until_tick = Some(tick.saturating_add(flight_ticks));
+            actor.slide = (actor.is_hero
+                && kind != ForcedMoveKind::Blink
+                && speed.is_finite()
+                && speed > 0.1
+                && origin != destination)
+                .then_some(ForcedSlide {
+                    origin,
+                    start: tick,
+                    speed,
+                });
             actor.forced_move_dedup = Some((
                 kind,
                 tick.saturating_add(flight_ticks.max(Self::FORCED_MOVE_DEDUP_MIN_TICKS)),

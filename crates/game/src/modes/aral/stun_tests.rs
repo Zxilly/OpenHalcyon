@@ -211,10 +211,8 @@ async fn only_witnesses_get_the_opening_and_the_same_instance_updates() {
 }
 
 #[tokio::test]
-async fn a_prior_correction_or_forced_move_prevents_a_second_snap() {
-    use halcyon_sim::Position;
+async fn a_prior_correction_prevents_a_second_snap() {
     room_test(|room| {
-        let tick = room.world.tick;
         let view = &mut room.scene_views[0];
         view.declarations(&[
             HeroSpawnBody::new(273, 0, 1500, 1, 14).encode(),
@@ -245,16 +243,55 @@ async fn a_prior_correction_or_forced_move_prevents_a_second_snap() {
                 .count(),
             19
         );
+    });
+}
 
-        room.scene_views[0].mirror.mark_forced_move(
-            1,
-            ForcedMoveKind::Dash,
-            Position { x: 0., y: 0. },
-            Position { x: 3., y: 0. },
-            6.,
-            0.5,
+#[tokio::test]
+async fn a_stun_during_an_earlier_dash_cancels_at_the_travelled_point() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_sim::Position;
+    room_test(|room| {
+        // b98d3255 #27716..27717 Glaive catches Lance during his dash.
+        // The original #27784 point is 0.29964s into the 0403.
+        let tick = room.world.tick;
+        let view = &mut room.scene_views[0];
+        let target = EntityTemplate::Lance.as_raw();
+        let source = EntityTemplate::Glaive.as_raw();
+        room.world.entities[0].type_id = target;
+        room.world.entities[4].type_id = source;
+        let mut lance = HeroSpawnBody::new(u32::from(target), 0, 1500, 1, 14);
+        lance.hp = 1000.;
+        lance.max_hp = 1000.;
+        view.declarations(&[
+            lance.encode(),
+            HeroSpawnBody::new(u32::from(source), 0, 1504, 2, 18).encode(),
+        ]);
+        let origin = Position {
+            x: f32::from_bits(0xc21a_cf16),
+            y: f32::from_bits(0x40d5_f580),
+        };
+        let end = Position {
+            x: f32::from_bits(0xc235_745e),
+            y: f32::from_bits(0x410a_62d2),
+        };
+        let speed = f32::from_bits(0x4139_311a);
+        room.world.entities.set_position(0, end);
+        view.mirror
+            .mark_forced_move(1, ForcedMoveKind::Dash, origin, end, speed, 0.6, tick);
+        view.mirror.observe_batch(
+            &[
+                halcyon_protocol::ForcedMove {
+                    actor: 1500,
+                    speed,
+                    destination: [end.x, 0., end.y],
+                    mode: ForcedMoveMode::Dash,
+                }
+                .encode_padded(),
+                Message::position(1500, origin.x, origin.y),
+            ],
             tick,
         );
+        room.world.tick += 6;
         let mut frames = [SeatTickFrame::default()];
         collect(
             room,
@@ -263,9 +300,28 @@ async fn a_prior_correction_or_forced_move_prevents_a_second_snap() {
         );
         let [frame] = frames;
         let stream = frame.into_combined();
-        assert!(!stream.iter().any(|m| m.is(Opcode::MoveToCorrection)));
         assert!(stream[0].is(Opcode::ApplyBuffCompact));
-        assert!(stream[1].is(Opcode::CancelAbility));
+        assert!(stream[1].is(Opcode::MoveToCorrection));
+        let corr = PositionBody::read_body(&stream[1].body).unwrap();
+        assert_eq!(corr.actor, 1500);
+        assert!((corr.x - f32::from_bits(0xc228_1db4)).abs() < 0.005);
+        assert!((corr.y - f32::from_bits(0x40f5_5415)).abs() < 0.005);
+        assert!(stream[2..].iter().all(|m| m.is(Opcode::CancelAbility)));
+        assert_eq!(stream.len(), 2 + 11 + 2);
+        let mirror = &mut room.scene_views[0].mirror;
+        assert_eq!(mirror.get(1).unwrap().slide_position(tick + 13), None);
+        mirror.mark_forced_move(
+            1,
+            ForcedMoveKind::Knockback,
+            end,
+            origin,
+            15.,
+            0.4,
+            tick + 7,
+        );
+        assert_eq!(mirror.get(1).unwrap().slide_position(tick + 7), Some(end));
+        mirror.mark_respawn_emitted(1, origin, tick + 8, None);
+        assert_eq!(mirror.get(1).unwrap().slide_position(tick + 8), None);
     });
 }
 
