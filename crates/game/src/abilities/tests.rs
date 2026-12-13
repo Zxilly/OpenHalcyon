@@ -69,6 +69,18 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     room.world
         .entities
         .set_position(0, Position { x: 8.0, y: 0.0 });
+    // Keep both teams outside the spawn shops. Periodic purchase grants
+    // would otherwise arrive even when the requested cast was rejected.
+    for index in 1..6 {
+        let x = if room.world.entities[index].team == 0 {
+            -20.
+        } else {
+            30.
+        };
+        room.world
+            .entities
+            .set_position(index, Position { x, y: 0. });
+    }
 
     let learn = Message::known(crate::Opcode::RequestUpgradeAbility, [1, 0, 0, 0, 0, 0]);
     let mut body = [0; 14];
@@ -89,7 +101,8 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     assert!(room.receive(1, 0, learn.clone()).unwrap().is_empty());
     assert!(room.receive(0, 0, cast.clone()).unwrap().is_empty());
     room.tick();
-    assert!(drain(&mut recipients[0]).is_empty());
+    let unlearned = drain(&mut recipients[0]);
+    assert!(unlearned.is_empty(), "{unlearned:?}");
 
     let learned = room.receive(0, 0, learn.clone()).unwrap();
     assert_eq!(learned, [learn.clone(), Message::ability_learned(1500, 3)]);
