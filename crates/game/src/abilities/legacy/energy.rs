@@ -4,7 +4,7 @@
 use super::super::{NativeCast, catalog, publish_visible};
 use crate::replication::messages::wire_id;
 use crate::{Message, Opcode, Room};
-use halcyon_data::EntityTemplate;
+use halcyon_data::{AbilityParameter, AbilitySlot as DataSlot, EntityTemplate, GameData};
 use halcyon_protocol::{ActorResource, PlayTargetAbilityBody, ResourceChange};
 use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event};
 
@@ -17,6 +17,26 @@ fn payment(source: u32, cost: f32) -> Message {
         flags: [1, 0],
     }
     .message()
+}
+
+// Windows 102405 shows a free final rank for both abilities. These two
+// primary releases have no recast. Other releases without a debit may be
+// follow-ups or spend an entirely different resource.
+fn free_overdrive(room: &Room, index: usize, slot: AbilitySlot, target: CastTarget) -> bool {
+    let Some(hero) = EntityTemplate::from_raw(room.world.entities[index].type_id) else {
+        return false;
+    };
+    let ability = match (hero, slot, target) {
+        (EntityTemplate::Inara, AbilitySlot::A, CastTarget::SelfCast) => DataSlot::A,
+        (EntityTemplate::Celeste, AbilitySlot::B, CastTarget::Point(_) | CastTarget::Entity(_)) => {
+            DataSlot::B
+        }
+        _ => return false,
+    };
+    let rank = room.world.entities.ability_ranks(index)[ability.ordinal()];
+    let data = room.data.as_ref().unwrap_or_else(|| GameData::builtin());
+    data.ability_ranks_for_slot(hero, ability, AbilityParameter::EnergyCost.as_str())
+        .is_some_and(|ranks| usize::from(rank) == ranks.len() && ranks.last() == Some(&0.))
 }
 
 /// Keep an existing hero-specific play and all its effects in one delivery.
@@ -50,10 +70,9 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
         return;
     };
     let hero = room.world.entities[i].type_id;
-    // A release can be valid without resource 2. Limit that path to the
-    // primary forms in 8033dd36 (Caine) and ff8a37e1 (Alpha). Recasts and
-    // alternate meters need their own release and resource ordering.
+    // Only known free primary forms or non-energy meters can play here.
     if energy_spent.is_none()
+        && !free_overdrive(room, i, slot, target)
         && !matches!(
             (EntityTemplate::from_raw(hero), slot, target),
             (Some(EntityTemplate::Caine), _, CastTarget::Point(_))
@@ -120,5 +139,138 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
         }
         Some(cost) => publish_visible(room, visible, &[payment(source, cost), play]),
         None => publish_visible(room, visible, &[play]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abilities::{publish as after_impacts, publish_before_impacts};
+    use crate::transport::Delivery;
+    use crate::{Peer, Rooms};
+    use halcyon_protocol::{HeroSpawnBody, ce::KnownQueue};
+    use halcyon_sim::{Command, Position, TICK_HZ};
+    use halcyon_types::{MatchHost, Reservation};
+    use std::sync::Arc;
+    use tokio::sync::{mpsc, watch};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn aral_overdrive_removes_only_the_payment_from_a_primary_cast() {
+        for (hero, slot, target, paid_cost, opcode, selector) in [
+            (
+                EntityTemplate::Inara,
+                AbilitySlot::A,
+                CastTarget::SelfCast,
+                45.,
+                Opcode::PlayTargetAbility,
+                0,
+            ),
+            (
+                EntityTemplate::Celeste,
+                AbilitySlot::B,
+                CastTarget::Point(Position { x: 2., y: 4. }),
+                100.,
+                Opcode::PlayPointAbility,
+                1,
+            ),
+        ] {
+            for rank in [4, 5] {
+                let data = GameData::builtin();
+                let rooms = Rooms::new(
+                    "127.0.0.1".parse().unwrap(),
+                    "127.0.0.1".into(),
+                    1,
+                    Some(Arc::clone(data)),
+                );
+                let id = Uuid::new_v4();
+                rooms
+                    .reserve(Reservation {
+                        match_id: id,
+                        players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                        mode: KnownQueue::CasualAral.as_str().into(),
+                        teams: vec![0, 1, 0, 1, 0, 1],
+                        difficulty: None,
+                        talent_levels: vec![],
+                    })
+                    .unwrap();
+                let shared = rooms.room(id).unwrap();
+                let mut room = shared.lock().unwrap();
+                room.world
+                    .select_hero(0, hero.hero_id().unwrap(), data)
+                    .unwrap();
+                room.world.use_aral_lane().unwrap();
+                room.world.set_external_bot_driver(true);
+                room.world.tick = 30 * TICK_HZ;
+                room.world
+                    .entities
+                    .set_position(0, Position { x: 0., y: 4. });
+                room.world.entities.set_level(0, 12);
+                let mut ranks = [0; 3];
+                ranks[catalog::slot_index(slot)] = rank;
+                room.world.entities.set_ability_ranks(0, ranks);
+                let (tx, mut rx) = mpsc::channel(32);
+                room.seats[0].peers[1] = Some(Peer {
+                    generation: 1,
+                    tx,
+                    stalled: watch::channel(false).0,
+                });
+                room.scene_views[0].declarations(&[HeroSpawnBody::new(
+                    hero.as_raw().into(),
+                    0,
+                    1500,
+                    1,
+                    16,
+                )
+                .encode()]);
+                room.visible[0].insert(1);
+                room.world
+                    .command(1, Command::Cast { slot, target })
+                    .unwrap();
+                let mut released = Vec::new();
+                for _ in 0..TICK_HZ {
+                    let events = room.world.step();
+                    for event in &events {
+                        if let Event::Combat(CombatEvent::CastReleased {
+                            source: 1,
+                            energy_spent,
+                            ..
+                        }) = *event
+                        {
+                            released.push(energy_spent);
+                        }
+                    }
+                    publish_before_impacts(&mut room, &events);
+                    after_impacts(&mut room, &events);
+                    if !released.is_empty() {
+                        break;
+                    }
+                }
+                assert_eq!(released, [(rank == 4).then_some(paid_cost)]);
+                let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(Delivery::into_records)
+                    .filter(|m| m.is(opcode) || m.is(Opcode::ModifyActorResource))
+                    .collect();
+                assert_eq!(batch.len(), if rank == 4 { 2 } else { 1 });
+                if rank == 4 {
+                    assert_eq!(batch[0], payment(1, paid_cost));
+                }
+                let play = batch.last().unwrap();
+                assert!(play.is(opcode));
+                assert_eq!(catalog::reply_selector(play), Some(selector));
+                // An Inara C second press is emitted only by the recast path.
+                publish(
+                    &mut room,
+                    &CombatEvent::CastReleased {
+                        source: 1,
+                        slot: AbilitySlot::C,
+                        target: CastTarget::Point(Position::default()),
+                        energy_spent: None,
+                    }
+                    .into(),
+                );
+                assert!(rx.try_recv().is_err());
+            }
+        }
     }
 }

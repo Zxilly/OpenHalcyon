@@ -66,6 +66,23 @@ request. Reading `logs` does not extend that deadline.
 | `shot FILE.png` | Write the current 1024 × 576 frame. The destination directory must exist. |
 | `logs` | Read input, bootstrap, RPC outcomes, queue transitions, match phases, first client opcodes per stream and client exit. Timestamps reflect when the controller observed an event. |
 
+## Check a skill's energy cost
+
+[Windows 102405 panel values](windows-102405-cast-costs.tsv) cover the eleven
+energy users in the three ARAL rosters. From the main menu choose Bag,
+Heroes, then a hero portrait. Click A, B and ULT at the bottom of the detail
+page and read the Energy Cost row from left to right. The table uses C for
+ULT. Empty cells after the third ultimate rank are absent ranks. Zero is
+an explicit price. Core Collapse and Dance of Leaves both show zero at rank
+five. Energy costs can decrease at overdrive.
+
+The last column identifies the original local PNG by SHA-256. Screenshots
+remain outside the repository. New screenshots can have different hashes
+because of cursor position and animation. The display provides a base
+price by rank. Only a gameplay recording can show a particular server debit,
+the effective talent, cancellation or follow-up action. A local guest can
+also exercise the five difficulty buttons, which have no modifier text.
+
 ## Run the Windows client checks
 
 After preparation, stop any previous desktop and run
