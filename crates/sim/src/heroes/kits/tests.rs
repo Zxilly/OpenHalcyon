@@ -68,8 +68,7 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
     (w, hid, aid, eid)
 }
 
-#[test]
-fn inara_aral_kick_uses_lane_minion_travel_speed() {
+fn inara_aral_world() -> crate::World {
     let data = GameData::builtin();
     let mut world = World::from_data(440, 6, data).unwrap();
     world.use_six_human_roster().unwrap();
@@ -77,6 +76,12 @@ fn inara_aral_kick_uses_lane_minion_travel_speed() {
     world.select_hero(0, "Inara", data).unwrap();
     world.use_aral_lane().unwrap();
     world.enable_builtin_hero_kits();
+    world
+}
+
+#[test]
+fn inara_aral_kick_uses_lane_minion_travel_speed() {
+    let mut world = inara_aral_world();
     world
         .entities
         .set_position(0, Position { x: -42.48, y: 5.1 });
@@ -97,6 +102,92 @@ fn inara_aral_kick_uses_lane_minion_travel_speed() {
         )),
         "{events:?}"
     );
+}
+
+#[test]
+fn inara_kick_origin_includes_the_close_wave_and_excludes_targets_outside_the_cone() {
+    use halcyon_data::EntityTemplate;
+
+    let mut world = inara_aral_world();
+    world.install_map_data(GameData::builtin()).unwrap();
+    // b98d3255 #27454..#27486. The aim point was more than three
+    // units from both the ranged minion and the enemy hero.
+    let origin = Position {
+        x: -40.58981,
+        y: 4.85055,
+    };
+    let aim = Position {
+        x: -36.0735,
+        y: 6.26522,
+    };
+    world.entities.set_position(0, origin);
+    for (i, template, x) in [
+        (1, EntityTemplate::RangedMinion, -39.5),
+        (3, EntityTemplate::TankMinion, -38.5),
+    ] {
+        world.entities[i].kind = Kind::Minion;
+        world.entities[i].type_id = template.as_raw();
+        world.entities.set_position(i, Position { x, y: 4.5 });
+    }
+    world.entities.set_position(
+        5,
+        Position {
+            x: -39.84557,
+            y: 5.64526,
+        },
+    );
+    let mut events = vec![];
+    world
+        .kit_execute_release(0, AbilitySlot::B, 1, CastTarget::Point(aim), &mut events)
+        .unwrap();
+    for actor in [2, 4, 6] {
+        assert!(
+            events.iter().any(|e| matches!(e,
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor: target, source: 1, kind: crate::ForcedMoveKind::Knockback, speed: 30., ..
+                }) if *target == actor
+            )),
+            "missed actor {actor}: {events:?}"
+        );
+    }
+    assert!(events.iter().any(|e| matches!(e,
+        Event::Combat(CombatEvent::ForcedMove {
+            actor: 1, kind: crate::ForcedMoveKind::Bounce, speed, ..
+        }) if (*speed - 22.50078).abs() < 0.001
+    )));
+
+    assert_eq!(
+        world.entities.status(1).stun_until,
+        world.tick + crate::TICK_HZ / 2,
+        "ranged minion should hit a wall: {events:?}"
+    );
+    // A short point command still specifies a direction. Do not kick
+    // actors behind the caster, off to one side, or beyond the five-unit tip.
+    let mut miss = inara_aral_world();
+    miss.entities.set_position(0, origin);
+    for (i, x, y) in [(1, -1., 0.), (3, 0., 1.), (5, 5.1, 0.)] {
+        miss.entities.set_position(
+            i,
+            Position {
+                x: origin.x + x,
+                y: origin.y + y,
+            },
+        );
+    }
+    events.clear();
+    let aim = Position {
+        x: origin.x + 1.,
+        y: origin.y,
+    };
+    miss.kit_execute_release(0, AbilitySlot::B, 1, CastTarget::Point(aim), &mut events)
+        .unwrap();
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        Event::Combat(CombatEvent::ForcedMove {
+            kind: crate::ForcedMoveKind::Knockback,
+            ..
+        })
+    )));
 }
 
 #[test]

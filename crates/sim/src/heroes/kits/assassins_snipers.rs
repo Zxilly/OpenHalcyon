@@ -1358,20 +1358,34 @@ fn inara_b_cast(
         [60.0, 120.0, 180.0, 240.0, 360.0],
         (1.25, 1.0, 0.0),
     ) * ctx.talent_dmg_mult(slot);
-    let aim = ctx.resolve_target_pos(target, 5.0);
+    let range = vars.var("RANGE", [5.0; 5]);
+    let dash_time = vars.var("DASH_TIME", [0.2; 5]);
+    let aim = ctx.resolve_target_pos(target, range);
     let origin = ctx.caster_pos();
     let (dx, dy) = unit_dir(origin, aim);
+    // Effect_Inara_B_Cone originates at the caster. In b98d3255 #27454
+    // the near ranged minion is ~35 degrees off-axis and 3.85 units from
+    // the aim point. The exact angle is unconfirmed. Keep the silhouette
+    // of the former 3-unit disc at maximum (5-unit) range, cos = 4/5.
+    const KICK_HALF_ANGLE_COS: f32 = 0.8;
     let mut marked = None;
-    for j in ctx.enemies_in_radius(aim, 3.0, false) {
+    for j in ctx.enemies_in_radius(origin, range, false) {
+        let victim = ctx.room.entities.position(j);
+        let forward = (victim.x - origin.x) * dx + (victim.y - origin.y) * dy;
+        if forward < origin.dist(victim) * KICK_HALF_ANGLE_COS {
+            continue;
+        }
         let kind = ctx.room.entities[j].kind;
         let minion_mult = if kind == Kind::Minion { 0.6 } else { 1.0 };
         ctx.deal_damage(j, dmg * minion_mult, DamageSchool::Crystal, 0.0, false);
         if ctx.room.entities.hp(j) > 0.0 {
-            // b98d3255 #27464 and the tank in the same Banishing Kick
-            // both travel at 30 units/s, including the shorter wall hit.
+            // b98d3255 #27464/71/76: both minions and the hero travel at
+            // 30 units/s, including the shorter wall hit.
             let speed = (matches!(ctx.room.layout, crate::ecs::rules::Layout::Aral { .. })
-                && kind == Kind::Minion
-                && T::from_raw(ctx.room.entities[j].type_id).is_some_and(T::is_aral_lane_minion))
+                && (kind == Kind::Hero
+                    || (kind == Kind::Minion
+                        && T::from_raw(ctx.room.entities[j].type_id)
+                            .is_some_and(T::is_aral_lane_minion))))
             .then_some(30.);
             ctx.knockback_with_speed(j, origin, kb, stun, speed);
             if matches!(kind, Kind::Hero | Kind::Neutral) {
@@ -1386,7 +1400,7 @@ fn inara_b_cast(
             y: origin.y + dy * distance,
         }),
         crate::ForcedMoveKind::Bounce,
-        18.0,
+        distance.abs() / dash_time,
         1.0,
     );
     if let Some(id) = marked {
