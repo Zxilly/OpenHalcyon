@@ -4,8 +4,8 @@ use halcyon_sim::{ActorView, Entity, Kind, World};
 use crate::Pick;
 use crate::replication::{compact, messages};
 
-const FIRST_MINION_SLOT: u8 = 52;
-const ACTOR_SLOTS: u8 = 200;
+pub(crate) const FIRST_MINION_SLOT: u8 = 52;
+pub(crate) const ACTOR_SLOTS: u8 = 200;
 
 const RIVER_LEFT_SLOT_KEY: u32 = u32::MAX - 1;
 const RIVER_RIGHT_SLOT_KEY: u32 = u32::MAX;

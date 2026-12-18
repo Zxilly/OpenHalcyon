@@ -2,7 +2,7 @@
 //! the defeated treant's own slot to the last hitter, after the death and
 //! before the bounty. The simulation owns all rewards and healing.
 
-use super::{Message, Room, Shot, View};
+use super::{Message, Room, View};
 use crate::replication::{SeatTickFrame, messages::wire_id};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{DeathBody, Opcode, ProjectileAction, ProjectileFire, ce::KnownQueue};
@@ -59,7 +59,7 @@ pub(super) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
         }
         let victim = u32::from(wire_id(id));
         let source = u32::from(wire_id(killer));
-        let projectile = Shot::allocate_id(&mut room.next_hero_projectile_wire_id);
+        let projectile = room.ability_wire.projectile_ids.allocate();
         for (view, frame) in room.scene_views.iter().zip(frames.iter_mut()) {
             let batch = &mut frame.phase4_impacts_health;
             let Some(index) = batch.iter().position(|m| {

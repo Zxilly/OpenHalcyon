@@ -17,6 +17,7 @@ async fn casual_aral_keeps_income_and_levels_for_declared_opponents_out_of_sight
                     m.known_opcode(),
                     Some(
                         crate::Opcode::ModifyActorResource
+                            | crate::Opcode::ApplyBuffExtended
                             | crate::Opcode::LevelUp
                             | crate::Opcode::ModifyActorAttribute
                     )
@@ -74,10 +75,60 @@ async fn casual_aral_keeps_income_and_levels_for_declared_opponents_out_of_sight
         assert_frames(&updates(&mut enemy), &observed);
         assert!(updates(&mut late).is_empty());
     }
+    room.world.entities.set_hp(0, 100.);
+    // Still out of sight on both sockets. The same seat last-hits one
+    // minion and assists on another before coming back into view.
+    let farm: [Event; 4] = [
+        ProgressionEvent::GoldAward {
+            id: 1,
+            amount: 70,
+            reward: RewardSource::LaneLastHit,
+        }
+        .into(),
+        ProgressionEvent::CreepScore {
+            id: 1,
+            ambient: false,
+        }
+        .into(),
+        ProgressionEvent::AmbientGold {
+            id: 1,
+            payout: AmbientPayout {
+                instance: 4869 - 1499,
+                stack_instance: 4870 - 1499,
+                half_coins: 105,
+                expires: room.world.tick + AmbientPayout::DURATION_TICKS,
+            },
+        }
+        .into(),
+        ProgressionEvent::CreepScore {
+            id: 1,
+            ambient: true,
+        }
+        .into(),
+    ];
+    room.replicate(&farm);
+    assert_frames(
+        &updates(&mut enemy),
+        &[
+            (0x41d, "000005dc428c0000060000000000"),
+            (0x41d, "000005dc3f8000000e0001000000"),
+            (0x41d, "000005dc3f8000000f0001000000"),
+            (
+                0x43f,
+                "000005dc000005dc340000001305002c00014252000000000000000000000000000000000000",
+            ),
+            (0x41d, "000005dc42520000060001000000"),
+            (
+                0x43f,
+                "000005dc000005dcbc0000001306002d00350000000000000000000000000000000000000000",
+            ),
+            (0x41d, "000005dc3f8000000d0001000000"),
+        ],
+    );
+    assert!(updates(&mut late).is_empty());
     // On first sight only the existing recipient needs deltas. The
     // other receives a post-update 03F3 with the new balance.
     let position = room.world.entities.position(3);
-    room.world.entities.set_hp(0, 100.);
     room.world.entities.set_position(0, position);
     room.replicate(&payment);
     assert!(room.scene_views[4].knows(1));
@@ -124,7 +175,7 @@ async fn rise_dead_enemy_receives_delayed_last_hit_and_income_only_after_declara
         ProgressionEvent::Level { id, level: 2 }.into(),
         ProgressionEvent::Assist {
             id,
-            shared: false,
+            share: halcyon_sim::AssistShare::Full,
             gold: None,
         }
         .into(),
@@ -162,6 +213,66 @@ async fn rise_dead_enemy_receives_delayed_last_hit_and_income_only_after_declara
     }
 }
 
+// In a Rise game, a dead assist recipient (or a dead shooter's delayed
+// kill) used to jump ahead of the shared 0430 and all earlier payouts.
+#[tokio::test]
+async fn rise_death_precedes_credit_for_living_and_dead_heroes_in_either_role() {
+    for (killer, helper) in [(9, 10), (10, 9)] {
+        let (_rooms, _, shared, mut rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_hp(9, 0.);
+        room.replicate(&[LifecycleEvent::Death { id: 10, killer: 3 }.into()]);
+        while rx.try_recv().is_ok() {}
+
+        room.world.entities.set_hp(0, 0.);
+        room.replicate(&[
+            LifecycleEvent::Death { id: 1, killer }.into(),
+            ProgressionEvent::GoldAward {
+                id: killer,
+                amount: 30,
+                reward: RewardSource::HeroKill {
+                    victim: 1,
+                    extra_quarters: 0,
+                },
+            }
+            .into(),
+            ProgressionEvent::Assist {
+                id: helper,
+                share: halcyon_sim::AssistShare::Full,
+                gold: Some(15.),
+            }
+            .into(),
+        ]);
+        let order: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(|delivery| delivery.into_records())
+            .filter_map(|m| {
+                if m.is(crate::Opcode::ActorDeath) {
+                    return Some((1500, None));
+                }
+                let row = ResourceChange::read(&m)?;
+                (row.actor >= 1508 && row.index >= 6).then_some((row.actor, Some(row.index)))
+            })
+            .collect();
+        let (k, a) = if killer == 9 {
+            (1508, 1509)
+        } else {
+            (1509, 1508)
+        };
+        assert_eq!(
+            order,
+            [
+                (1500, None),
+                (k, Some(6)),
+                (k, Some(9)),
+                (a, Some(6)),
+                (a, Some(11)),
+                (a, Some(12))
+            ]
+        );
+    }
+}
+
 fn assert_frames(out: &[Message], fixture: &[(u16, &str)]) {
     assert_eq!(out.len(), fixture.len());
     for (m, (opcode, bytes)) in out.iter().zip(fixture) {
@@ -186,14 +297,17 @@ fn aral_credited_death_and_shared_assist_preserve_pair_order() {
     let kill = ProgressionEvent::GoldAward {
         id: 6,
         amount: 375,
-        reward: RewardSource::HeroKill { victim: 1 },
+        reward: RewardSource::HeroKill {
+            victim: 1,
+            extra_quarters: 0,
+        },
     }
     .into();
     assert!(append(&world, &mut out, &kill, |_| true));
     for id in [5, 3] {
         let assist = ProgressionEvent::Assist {
             id,
-            shared: true,
+            share: halcyon_sim::AssistShare::Half,
             gold: Some(93.75),
         }
         .into();
@@ -219,7 +333,7 @@ fn aral_credited_death_and_shared_assist_preserve_pair_order() {
     out.clear();
     let assist = ProgressionEvent::Assist {
         id: 2,
-        shared: false,
+        share: halcyon_sim::AssistShare::Full,
         gold: Some(230.),
     }
     .into();
@@ -252,6 +366,28 @@ fn aral_redeclaration_preserves_assist_gold_without_a_second_payment() {
             },
         );
     }
+    // Both helpers must actually damage the victim during the assist window.
+    let mut hit = std::collections::BTreeSet::new();
+    for helper in [3, 5] {
+        world.command(helper, Command::Attack(1)).unwrap();
+    }
+    for _ in 0..40 {
+        for event in world.step() {
+            if let Event::Combat(halcyon_sim::CombatEvent::Damage {
+                source, target: 1, ..
+            }) = event
+            {
+                hit.insert(source);
+            }
+        }
+        if hit.contains(&3) && hit.contains(&5) {
+            break;
+        }
+    }
+    assert!(hit.contains(&3) && hit.contains(&5));
+    for helper in [3, 5] {
+        world.command(helper, Command::Stop).unwrap();
+    }
     world.entities.set_hp(0, 0.1);
     world.command(6, Command::Attack(1)).unwrap();
     let assist = (0..16)
@@ -283,7 +419,10 @@ fn rise_two_kill_awards_do_not_consume_passive_or_lane_credits() {
         let reward = ProgressionEvent::GoldAward {
             id: 1,
             amount,
-            reward: RewardSource::HeroKill { victim },
+            reward: RewardSource::HeroKill {
+                victim,
+                extra_quarters: 0,
+            },
         }
         .into();
         assert!(append(&world, &mut out, &reward, |_| false));
@@ -402,7 +541,135 @@ fn rise_death_resets_only_a_nonempty_streak_and_never_replays_it() {
             );
         }
         let mut baseline = Vec::new();
-        append_counter_snapshot(&mut baseline, &world, killer as u32);
-        assert!(baseline.is_empty());
+        use crate::replication::messages;
+        let mut recording = Vec::new();
+        for id in [killer, victim] {
+            let actor = world.entities.view(id - 1);
+            messages::append_hero_snapshot(&mut baseline, &world, actor);
+            messages::append_hero_snapshot_for(
+                &mut recording,
+                &world,
+                actor,
+                messages::HeroSnapshot::Recording,
+            );
+        }
+        let is_counter = |m: &Message| {
+            m.known_opcode() == Some(crate::Opcode::ModifyActorResource)
+                && ResourceChange::read_body(&m.body)
+                    .is_ok_and(|r| COUNTER_RESOURCES.contains(&r.resource()))
+        };
+        assert!(!recording.iter().any(is_counter));
+        baseline.retain(is_counter);
+        if victim == 1 {
+            assert_frames(
+                &baseline,
+                &[
+                    (0x41d, "000005df3f800000090101000000"),
+                    (0x41d, "000005dc3f8000000a0101000000"),
+                ],
+            );
+        }
     }
+}
+
+#[test]
+fn aral_minion_uses_separate_credit_damage_and_xp_orders() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::Fields;
+    let mut w = World::from_data(17, 6, halcyon_data::GameData::builtin()).unwrap();
+    w.use_six_human_roster().unwrap();
+    w.assign_teams(&[0, 0, 1, 0, 1, 1]).unwrap();
+    w.use_aral_lane().unwrap();
+    w.tick = halcyon_sim::ARAL_PREP_TICKS + 3 * halcyon_sim::TICK_HZ - 1;
+    w.step();
+    let index = w
+        .entities
+        .iter()
+        .position(|e| e.team == 0 && e.type_id == EntityTemplate::RangedMinion.as_raw())
+        .unwrap();
+    let target = w.entities[index].id;
+    let pos = Position::default();
+    w.entities.set_position(index, pos);
+    for seat in [2, 4, 5] {
+        w.entities.set_position(seat, Position { x: 1., y: 0. });
+    }
+    let mut out = Vec::new();
+    for source in [6, 3, 5] {
+        w.entities
+            .set_hp(index, if source == 5 { 0.1 } else { 1000. });
+        w.command(source, Command::Attack(target)).unwrap();
+        let events = (0..40).map(|_| w.step()).find(|ev| ev.iter().any(|e| {
+            matches!(e,Event::Combat(halcyon_sim::CombatEvent::Damage {source: attacker,target: victim,..}) if *attacker == source && *victim==target)
+        })).expect("minion impact");
+        w.command(source, Command::Stop).unwrap();
+        for event in events {
+            if matches!(
+                event,
+                Event::Progression(
+                    ProgressionEvent::GoldAward {
+                        reward: RewardSource::LaneLastHit,
+                        ..
+                    } | ProgressionEvent::CreepScore { .. }
+                        | ProgressionEvent::AmbientGold { .. }
+                        | ProgressionEvent::XpGain {
+                            reward: RewardSource::Bounty,
+                            ..
+                        }
+                )
+            ) {
+                append_declared_award(&w, &mut out, &event);
+            }
+        }
+    }
+    let account = w.ambient_gold(6).unwrap();
+    // ARAL 00 #6850-6860, after actor 4536 dies. Only the starting
+    // instance varies with the number of projectiles and effects in flight.
+    for message in &mut out {
+        if let Fields::BuffApplication(mut buff) = message.fields().unwrap() {
+            let first = u32::from(wire_id(account.first_instance)) - 1;
+            buff.prefix.instance = 4869 + (buff.prefix.instance - first);
+            *message = buff.to_message().unwrap();
+        }
+        message.pad_transport_body();
+    }
+    assert_frames(
+        &out,
+        &[
+            (0x41d, "000005e0428c0000060000000000"),
+            (0x41d, "000005e03f8000000e0001000000"),
+            (0x41d, "000005e03f8000000f0001000000"),
+            (
+                0x43f,
+                "000005e1000005e1340000001305002c00014252000000000000000000000000000000000000",
+            ),
+            (0x41d, "000005e142520000060001000000"),
+            (
+                0x43f,
+                "000005e1000005e1bc0000001306002d00350000000000000000000000000000000000000000",
+            ),
+            (0x41d, "000005e13f8000000d0001000000"),
+            (0x41d, "000005de3f8000000d0001000000"),
+            (0x41d, "000005e04099999a080001000000"),
+            (0x41d, "000005e14099999a080001000000"),
+            (0x41d, "000005de4099999a080001000000"),
+        ],
+    );
+    let mut replay = Vec::new();
+    append_counter_snapshot(&mut replay, &w, 6);
+    assert_eq!(replay.len(), 2);
+    let mut spawn = HeroSpawnBody::default();
+    set_spawn(&w, &mut spawn, w.entities.view(5));
+    let (pending, _) = w.pending_passive_income(w.entities.view(5));
+    assert_eq!(spawn.gold, w.entities.gold(5) as f32 + 0.5 + pending);
+    let stats = crate::replication::result_frames::statistics_snapshot(&w).unwrap();
+    let Fields::MatchStatistics(stats) = stats.fields().unwrap() else {
+        panic!("missing 048D")
+    };
+    assert_eq!(stats.slot(5).unwrap().ambient_gold_input, 52.5);
+    assert_eq!(stats.slot(4).unwrap().ambient_gold_input, 0.);
+    let first = account.first_instance;
+    w.tick += AmbientPayout::DURATION_TICKS;
+    replay.clear();
+    append_counter_snapshot(&mut replay, &w, 6);
+    assert_eq!(replay, [ambient_stacks(6, first, 53)]);
 }

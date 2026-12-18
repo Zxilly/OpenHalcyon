@@ -287,6 +287,41 @@ mod tests {
     }
 
     #[test]
+    fn rise_grown_minion_declares_both_levels_and_current_hp_on_birth_and_rejoin() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(0, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        // Wave 15 starts at 19 + 14 * 25 seconds, after the first scale step.
+        world.tick = 369 * halcyon_sim::TICK_HZ - 1;
+        world.step();
+        let i = world
+            .entities
+            .iter()
+            .position(|e| e.type_id == EntityTemplate::MinionMelee5v5.as_raw() && e.team == 1)
+            .unwrap();
+        let mut slots =
+            crate::replication::slots::actor_slots::ActorSlots::from_roster(&world.entities);
+        let mut slot = None;
+        for (fresh, hp) in [(true, 628_f32), (false, 503_f32)] {
+            if !fresh {
+                world.entities.set_hp(i, hp);
+            }
+            let frame = slots
+                .declaration_at(&world, world.entities.view(i), &[], Some(data), fresh)
+                .unwrap();
+            assert_eq!(frame.opcode, crate::wire_opcode::EntitySpawn);
+            let b = &frame.body;
+            assert_eq!(word(b, 36), hp.to_bits());
+            assert_eq!(word(b, 40), 628_f32.to_bits());
+            assert_eq!(word(b, 84), 2_f32.to_bits());
+            assert_eq!(b[119], 2);
+            assert_eq!(b[121], 2);
+            assert_eq!(*slot.get_or_insert(b[116]), b[116]);
+            assert!(!recordable_minion_birth(b));
+        }
+    }
+
+    #[test]
     fn solo_camp_snapshot_uses_current_health_neutral_slot_and_recorder_shape() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(0, 10, data).unwrap();

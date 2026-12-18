@@ -75,7 +75,8 @@ pub(crate) struct View {
     pub(crate) mirror: ClientActorMirror,
     pub(crate) guard_links: aral::guard::State,
     pub(crate) bonesaw: aral::bonesaw::State,
-    pub(crate) chakrams: [Option<u32>; 6],
+    // A catch names the simulation flight; 0410 names its original 040F.
+    pub(crate) chakrams: std::collections::BTreeMap<(u32, u32), u32>,
     pub(crate) infusion_effects: [aral::item_actions::InfusionWitness; 6],
     pub(crate) reflex_effects: [Option<u32>; 6],
     pub(crate) aral_stuns: [Option<u32>; aral::SEATS],
@@ -96,7 +97,9 @@ pub(crate) struct View {
     lane_paths: HashMap<u8, LanePath>,
     pub(crate) movement: point_move::Tracker,
     spawn_visibility: HashMap<u8, aral::spawn::InitialVisibility>,
-    own_basic_releases: HashMap<halcyon_sim::ProjectileId, u64>,
+    pub(crate) caine_markers: Vec<halcyon_sim::CaineMarker>,
+    pub(crate) point_flights:
+        HashMap<halcyon_sim::ProjectileId, crate::abilities::hero_wire::point_flights::Flight>,
     observed_projectiles: HashMap<halcyon_sim::ProjectileId, u64>,
 }
 
@@ -108,22 +111,6 @@ struct LanePath {
 }
 
 impl View {
-    pub(crate) fn remember_own_basic_release(
-        &mut self,
-        id: halcyon_sim::ProjectileId,
-        generation: u64,
-    ) {
-        self.own_basic_releases.insert(id, generation);
-    }
-
-    pub(crate) fn saw_own_basic_release(
-        &self,
-        id: halcyon_sim::ProjectileId,
-        generation: u64,
-    ) -> bool {
-        self.own_basic_releases.get(&id) == Some(&generation)
-    }
-
     pub(crate) fn remember_projectile(&mut self, id: halcyon_sim::ProjectileId, generation: u64) {
         self.observed_projectiles.insert(id, generation);
     }
@@ -134,7 +121,6 @@ impl View {
 
     pub(crate) fn forget_projectile(&mut self, id: halcyon_sim::ProjectileId) {
         self.observed_projectiles.remove(&id);
-        self.own_basic_releases.remove(&id);
     }
 
     pub fn slot(&self, id: u32) -> Option<u8> {
@@ -143,6 +129,8 @@ impl View {
     pub(crate) fn release_effect(&mut self, id: u32) -> bool {
         if let Some(slot) = self.actors.remove(&id) {
             self.bonesaw.forget(id);
+            self.caine_markers
+                .retain(|m| m.target != id && m.source != id);
             self.slots.remove(&slot);
             self.lane_paths.remove(&slot);
             self.spawn_visibility.remove(&slot);
@@ -214,6 +202,8 @@ impl View {
                 && old != id
             {
                 self.bonesaw.forget(old);
+                self.caine_markers
+                    .retain(|m| m.target != old && m.source != old);
                 self.actors.remove(&old);
                 self.previous.remove(&old);
             }
@@ -241,6 +231,12 @@ impl View {
         };
         if actor.hp() <= 0. || !visible(actor.id) {
             self.spawn_visibility.remove(&slot);
+            self.lane_paths.remove(&slot);
+            return;
+        }
+        // 0403 interrupts the previous route. Do not send a pre-step
+        // anchor over the slide, and reissue even an unchanged goal afterwards.
+        if self.mirror.in_forced_move(actor.id, tick) {
             self.lane_paths.remove(&slot);
             return;
         }
@@ -610,6 +606,57 @@ mod tests {
         let mut reconnect = View::default();
         reconnect.declarations(&[declaration(tower, 7), declaration(hero, 17)]);
         assert_eq!(frames(&mut reconnect, &world, |_| true), [state(Some(17))]);
+    }
+
+    #[test]
+    fn lane_route_does_not_overwrite_a_knockback_until_landing() {
+        let (mut world, _, _) = test_world();
+        world.tick = 15 * halcyon_sim::TICK_HZ - 1;
+        let index =
+            loop {
+                world.step();
+                if let Some(index) = world.entities.iter_views().position(|e| {
+                    e.kind == Kind::Minion && matches!(e.lane_step(), Some((_, None)))
+                }) {
+                    break index;
+                }
+                assert!(world.tick < 320);
+            };
+        let mut view = View::default();
+        let mut out = Vec::new();
+        let minion = world.entities.view(index);
+        let id = minion.id;
+        let pos = minion.position();
+        let dest = Position {
+            x: pos.x + 6.,
+            y: pos.y,
+        };
+        let now = world.tick;
+        view.declarations(&[declaration(id, 22)]);
+        view.append_lane_path(&world, now, minion, None, &|_| true, &mut out);
+        assert_eq!(out.len(), 1);
+        out.clear();
+        view.mirror.mark_forced_move(
+            id,
+            halcyon_sim::ForcedMoveKind::Knockback,
+            pos,
+            dest,
+            24.,
+            0.25,
+            now,
+        );
+        for tick in now..now + 5 {
+            view.append_lane_path(&world, tick, minion, Some(pos), &|_| true, &mut out);
+            assert!(out.is_empty(), "{tick}: {out:?}");
+        }
+        view.append_lane_path(&world, now + 5, minion, Some(dest), &|_| true, &mut out);
+        assert_eq!(
+            out,
+            [
+                point_move::destination(22, minion.lane_step().unwrap().0),
+                Message::position(crate::replication::messages::wire_id(id), dest.x, dest.y),
+            ]
+        );
     }
 
     #[test]
@@ -988,6 +1035,7 @@ mod tests {
             .iter_views()
             .filter(|e| e.kind == Kind::Hero)
             .map(|_| Pick {
+                handle: "Guest".into(),
                 preferences: Default::default(),
                 name: "Ringo".into(),
                 skin: 0,

@@ -17,7 +17,7 @@ const CRYSTAL_SHATTER_SIM_SPEED: f32 = 0.25;
 
 /// Returns the defeated Vain Crystal actor ID across all modes when a match ends by crystal loss.
 pub(crate) fn lost_crystal(world: &World) -> Option<u32> {
-    let winner = world.winner?;
+    let winner = world.winner.or_else(|| world.pending_aral_winner())?;
     if winner > 1 {
         return None;
     }

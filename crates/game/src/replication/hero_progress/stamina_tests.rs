@@ -50,7 +50,7 @@ fn aral_stamina_spend_and_regen_match_original_041d_bodies() {
 }
 
 #[test]
-fn stamina_deltas_are_limited_to_observed_queues_and_kits() {
+fn secondary_deltas_are_limited_to_observed_queues_and_kits() {
     let mut world = World::new(7, 10);
     world.use_sovereigns_rise_5v5(None).unwrap();
     world.enable_builtin_hero_kits();
@@ -61,7 +61,8 @@ fn stamina_deltas_are_limited_to_observed_queues_and_kits() {
         (EntityTemplate::Idris, KnownQueue::BattleRoyaleBotsSolo, 1),
         (EntityTemplate::Lance, KnownQueue::BlitzBotsSolo, 1),
         (EntityTemplate::Ardan, KnownQueue::SoloBots, 1),
-        (EntityTemplate::Blackfeather, KnownQueue::CasualAral, 1),
+        (EntityTemplate::Blackfeather, KnownQueue::CasualAral, 0),
+        (EntityTemplate::Blackfeather, KnownQueue::SoloBots, 1),
         (EntityTemplate::Alpha, KnownQueue::SoloBots, 1),
     ] {
         world.entities[0].type_id = template.as_raw();
@@ -155,31 +156,26 @@ async fn aral_stamina_replays_each_step_then_rebases_once_on_visibility_and_reco
             },
         )
         .unwrap();
-    let events: Vec<_> = (0..8).flat_map(|_| room.world.step()).collect();
-    let expected: Vec<_> = events
-        .iter()
-        .filter_map(|e| match *e {
-            Event::Progression(ProgressionEvent::SecondaryResource { id, delta, .. })
-                if id == source =>
-            {
-                Some(delta)
-            }
-            _ => None,
-        })
-        .collect();
-    assert!(expected.iter().any(|d| *d < 0.) && expected.iter().any(|d| *d > 0.));
-    room.replicate(&events);
-    let (declarations, changes) = receive(&mut rx);
-    assert!(declarations.is_empty());
-    assert!(changes.iter().all(|c| c.set_mode == 0 && c.flags == [1, 0]));
-    assert_eq!(
-        changes.iter().map(|c| c.value).collect::<Vec<_>>(),
-        expected
-    );
-    assert_eq!(
-        changes.iter().fold(initial, |v, c| v + c.value),
-        room.world.kit_resource(source)
-    );
+    // Impale pauses resource 3 for 2.1 s. Advance and replicate each
+    // tick separately to keep cast, landing and the first pulse distinct.
+    let mut balance = initial;
+    let mut updates = Vec::new();
+    for _ in 0..47 {
+        let events = room.world.step();
+        room.replicate(&events);
+        let (declarations, changes) = receive(&mut rx);
+        assert!(declarations.is_empty());
+        for change in changes {
+            assert_eq!((change.set_mode, change.flags), (0, [1, 0]));
+            updates.push((room.world.tick, change.value));
+            balance = (balance + change.value).min(initial);
+        }
+        assert_eq!(balance, room.world.kit_resource(source));
+    }
+    let (spent, delta) = updates[0];
+    assert_eq!(delta, -30.);
+    assert!((42..=43).contains(&(updates[1].0 - spent)), "{updates:?}");
+    assert_eq!(&updates[1..], &[(844, 2.5), (846, 2.5)]);
 
     // On re-entry the post-step total includes that tick's regen already.
     room.visible[team].remove(&source);

@@ -212,6 +212,26 @@ pub(crate) fn append_movement(
         let effective_step = if stuck_hero { None } else { step };
         let lane_minion = lane_minion(actor);
         let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
+        let solo_bot =
+            native_lane_routes && world.is_5v5_enabled() && actor.kind == Kind::Hero && actor.bot;
+        let route = |point, target: Option<u32>| {
+            // In c65272bb 29 of 34 bot cast interruptions follow a planar
+            // route. Use that route for a fixed goal, reserving the forced
+            // pursuit for a moving target. Keep the target in Path so that
+            // reaching attack range still faces and interrupts correctly.
+            let chase = target.is_some_and(|id| {
+                !solo_bot
+                    || world
+                        .entities
+                        .gameplay_index(id)
+                        .is_some_and(|i| world.entities.walked_position(i, tick).is_some())
+            });
+            if chase && !unowned_minion {
+                pursue(world, slot, point)
+            } else {
+                destination(slot, point)
+            }
+        };
         let holds_contact = |target: u32| {
             use halcyon_data::EntityTemplate;
             world.uses_standard_blitz_basic_attack_phases()
@@ -311,10 +331,8 @@ pub(crate) fn append_movement(
                             view.mirror.observe_sent(out.last().unwrap(), tick);
                             published_origin = true;
                         }
-                    } else if target.is_some() && !unowned_minion {
-                        out.push(pursue(world, slot, point));
                     } else {
-                        out.push(destination(slot, point));
+                        out.push(route(point, target));
                     }
                 }
             }
@@ -342,11 +360,7 @@ pub(crate) fn append_movement(
                     && actor.kind == Kind::Hero
                     && let Some(active) = view.movement.active.get(&id)
                 {
-                    out.push(if active.target.is_some() {
-                        pursue(world, slot, active.point)
-                    } else {
-                        destination(slot, active.point)
-                    });
+                    out.push(route(active.point, active.target));
                 }
             }
         } else if view.movement.active.contains_key(&id) {
@@ -385,11 +399,7 @@ pub(crate) fn append_movement(
             // `0x03FB == 0.63/m`); their `0x0415 PlayTargetAbility` carries target orientation.
             let suppress_minion_stop =
                 unowned_minion || (lane_minion && world.uses_standard_blitz_basic_attack_phases());
-            let solo_bot_stop = native_lane_routes
-                && world.is_5v5_enabled()
-                && actor.kind == Kind::Hero
-                && actor.bot;
-            let send_correction = !solo_bot_stop
+            let send_correction = !solo_bot
                 && !corr_emitted_this_tick
                 && !view.mirror.recent_non_hero_corr(id, tick)
                 && !view.mirror.recent_hero_corr(id, tick);
@@ -775,6 +785,52 @@ mod tests {
             old,
             5.
         ));
+    }
+
+    #[test]
+    fn solo_bot_keeps_target_but_only_forces_pursuit_of_a_walking_opponent() {
+        use halcyon_sim::Command;
+        for moving in [false, true] {
+            let mut world = World::new(1, 1);
+            world.use_sovereigns_rise_5v5(None).unwrap();
+            world.tick = 30 * TICK_HZ;
+            world.entities.set_position(0, Position { x: -4., y: 0. });
+            world.entities.set_position(5, Position { x: 4., y: 0. });
+            world.entities[5].bot = false;
+            world.entities.set_order(5, Command::Attack(1));
+            if moving {
+                world
+                    .command(1, Command::MoveTo(Position { x: -8., y: 0. }))
+                    .unwrap();
+            }
+            world.step();
+            world.entities[5].bot = true;
+            let (point, target) = world.entities.movement_step(5, world.tick).unwrap();
+            assert_eq!(target, Some(1));
+            let mut view = View::default();
+            for index in [0, 5] {
+                let mut spawn =
+                    messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+                spawn.slot = 14 + index as u8;
+                view.declarations(&[spawn.encode()]);
+            }
+            let mut out = Vec::new();
+            append_movement(
+                &world,
+                Some(1),
+                &mut view,
+                &HashSet::from([1, 6]),
+                true,
+                &mut out,
+            );
+            let expected = if moving {
+                pursue(&world, 19, point)
+            } else {
+                destination(19, point)
+            };
+            assert!(out.contains(&expected), "moving={moving}: {out:?}");
+            assert_eq!(view.movement.active[&6].target, Some(1));
+        }
     }
 
     #[test]

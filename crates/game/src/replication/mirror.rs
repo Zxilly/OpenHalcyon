@@ -253,6 +253,7 @@ pub(crate) fn append_active_sim_buffs_snapshot(world: &World, actor_id: u32, out
             || matches!(
                 buff.kind,
                 SimBuffKind::SpawnStageMatchStartSpeedBoost
+                    | SimBuffKind::BaptisteOrdainedTether
                     | SimBuffKind::SpawnStageRechargeAndSpeed
             )
         {
@@ -296,11 +297,17 @@ pub(crate) fn encode_forced_move(
     };
     match kind {
         ForcedMoveKind::Dash => {
+            let mut point = super::messages::movement_point(world, destination);
+            if world.is_aral_lane()
+                && let Some(y) = world.dash_height(destination)
+            {
+                point[1] = y;
+            }
             out.push(
                 ForcedMove {
                     actor,
                     speed: safe_speed,
-                    destination: super::messages::movement_point(world, destination),
+                    destination: point,
                     mode: ForcedMoveMode::Dash,
                 }
                 .encode_padded(),
@@ -316,6 +323,14 @@ pub(crate) fn encode_forced_move(
                 }
                 .encode_padded(),
             );
+        }
+        ForcedMoveKind::Portal => {
+            out.push(Message::actor_relocation(
+                actor,
+                super::messages::movement_point(world, destination),
+                0,
+            ));
+            out.push(Message::position(wire, destination.x, destination.y));
         }
         ForcedMoveKind::Blink => {
             out.push(Message::actor_relocation(
@@ -421,6 +436,7 @@ pub(crate) struct MirroredMove {
 #[derive(Clone, Debug)]
 pub(crate) struct HeroPresentation {
     pub(crate) template: u32,
+    pub(crate) skin: u32,
     pub(crate) team: u32,
     pub(crate) position: [f32; 3],
     /// Only 03F8 and 03F9 actually delivered to this seat establish a route.
@@ -438,6 +454,7 @@ struct ForcedSlide {
     origin: Position,
     start: u64,
     speed: f32,
+    sent: Option<ForcedMove>,
 }
 
 #[derive(Clone, Debug)]
@@ -459,7 +476,7 @@ pub(crate) struct MirroredActor {
     pub(crate) move_speed_flat: f32,
     pub(crate) move_speed_pct: f32,
     flat_decay_active: bool,
-    pub(crate) inventory_instances: Vec<u32>,
+    pub(crate) inventory_instances: halcyon_protocol::ItemStacks,
     pub(crate) shields: ActorShieldState,
     /// Last advertised expiry by instance. Explicit mutations retire entries.
     pub(crate) active_buffs: HashMap<u32, u64>,
@@ -495,6 +512,14 @@ impl MirroredActor {
             x: slide.origin.x + dx * (step / distance),
             y: slide.origin.y + dy * (step / distance),
         })
+    }
+
+    /// A seek needs the original mode, terrain height and speed. Do not infer
+    /// a path from a bare destination or from an unsent simulation event.
+    pub(crate) fn slide_snapshot(&self, tick: u64) -> Option<(Position, ForcedMove)> {
+        let motion = self.slide?.sent?;
+        let current = self.slide_position(tick)?;
+        (Some(current) != self.forced_move_dest).then_some((current, motion))
     }
 
     pub(crate) fn effective_speed(&self) -> f32 {
@@ -536,9 +561,49 @@ impl MirroredActor {
 pub(crate) struct ClientActorMirror {
     actors: HashMap<u32, MirroredActor>,
     slots: HashMap<u8, u32>,
+    // Presentation children use their own slot range and never enter actor reconciliation.
+    child_slots: HashMap<u8, u32>,
 }
 
 impl ClientActorMirror {
+    pub(crate) fn knows_child(&self, slot: u8, wire: u32) -> bool {
+        self.child_slots.get(&slot) == Some(&wire)
+    }
+
+    pub(crate) fn child_declared(&self, slot: u8, actor: u32, pending: &[Message]) -> bool {
+        self.knows_child(slot, actor)
+            || pending.iter().any(|m| {
+                m.is(Opcode::EntitySpawn)
+                    && EntitySpawnBody::read_body(&m.body)
+                        .is_ok_and(|body| body.actor == actor && body.slot == slot)
+            })
+    }
+
+    /// Observer batches do not pass through the player seat's frame flush.
+    pub(crate) fn observe_child_lifecycle(&mut self, messages: &[Message]) {
+        for m in messages {
+            match m.known_opcode() {
+                Some(Opcode::EntitySpawn) => self.observe_child_birth(m),
+                Some(Opcode::DestroyEntity) => self.drop_child(m),
+                _ => {}
+            }
+        }
+    }
+
+    fn observe_child_birth(&mut self, m: &Message) {
+        if let Ok(spawn) = EntitySpawnBody::read_body(&m.body)
+            && spawn.slot > 199
+        {
+            self.child_slots.insert(spawn.slot, spawn.actor);
+        }
+    }
+
+    fn drop_child(&mut self, m: &Message) {
+        if let Ok(body) = halcyon_protocol::DestroyEntityBody::read_exact_or_padded(&m.body) {
+            self.child_slots.retain(|_, actor| *actor != body.actor);
+        }
+    }
+
     pub(crate) fn get(&self, actor_id: u32) -> Option<&MirroredActor> {
         self.actors.get(&actor_id)
     }
@@ -583,6 +648,7 @@ impl ClientActorMirror {
                     spawn.slot,
                     Some(HeroPresentation {
                         template: spawn.template,
+                        skin: spawn.skin,
                         team: spawn.team,
                         position: spawn.position,
                         waypoint: None,
@@ -602,6 +668,9 @@ impl ClientActorMirror {
                     visible,
                 );
                 if let Some(actor) = self.actors.get_mut(&id) {
+                    if let Ok(items) = spawn.inventory_stacks() {
+                        actor.inventory_instances.extend(items);
+                    }
                     actor.shields = ActorShieldState {
                         barrier: spawn.barrier,
                         fortified_health: spawn.fortified_health,
@@ -613,6 +682,7 @@ impl ClientActorMirror {
                     return;
                 };
                 if spawn.slot > 199 {
+                    self.child_slots.insert(spawn.slot, spawn.actor);
                     return;
                 }
                 if spawn.slot == 0 && spawn.actor != 2000 {
@@ -680,7 +750,7 @@ impl ClientActorMirror {
                 move_speed_flat,
                 move_speed_pct,
                 flat_decay_active: false,
-                inventory_instances: Vec::new(),
+                inventory_instances: Default::default(),
                 shields: ActorShieldState::default(),
                 active_buffs: HashMap::new(),
                 active_move: None,
@@ -707,6 +777,7 @@ impl ClientActorMirror {
             Some(Opcode::HeroSpawn | Opcode::EntitySpawn) => {
                 self.observe_declaration(message, tick, true);
             }
+            Some(Opcode::DestroyEntity) => self.drop_child(message),
             Some(Opcode::ModifyVisibility) => {
                 if let Ok(row) = VisibilityBody::read_body(&message.body)
                     && let Some(id) = row.actor.checked_sub(u32::from(wire_id(0)))
@@ -774,9 +845,19 @@ impl ClientActorMirror {
                 if let Ok((body, _)) = ItemGrantBody::read_with_padding(&message.body)
                     && let Some(id) = body.actor.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
-                    && !actor.inventory_instances.contains(&body.instance)
                 {
-                    actor.inventory_instances.push(body.instance);
+                    body.apply_to(&mut actor.inventory_instances);
+                }
+            }
+            Some(Opcode::ItemActivated) => {
+                if let Some((wire, instance)) = message.self_targeted_item()
+                    && let Some(id) = wire.checked_sub(1499)
+                    && let Some(actor) = self.actors.get_mut(&id)
+                {
+                    halcyon_protocol::ItemStack::consume_self_targeted(
+                        &mut actor.inventory_instances,
+                        instance,
+                    );
                 }
             }
             Some(Opcode::ConsumeItem) => {
@@ -784,9 +865,7 @@ impl ClientActorMirror {
                     && let Some(id) = body.actor.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
-                    actor
-                        .inventory_instances
-                        .retain(|&inst| inst != body.instance);
+                    body.apply_to(&mut actor.inventory_instances);
                 }
             }
             Some(Opcode::TeleportTo) => {
@@ -877,6 +956,9 @@ impl ClientActorMirror {
                             && actor.forced_move_dest == Some(pos)
                             && slide.speed == body.speed
                     });
+                    if let Some(slide) = &mut actor.slide {
+                        slide.sent = Some(body);
+                    }
                     let until = tick + flight_ticks;
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
@@ -1042,6 +1124,7 @@ impl ClientActorMirror {
             }
             Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
                 if let Ok(Fields::BuffApplication(buff)) = message.fields()
+                    && !super::baptiste::fragment(&buff)
                     && let Some(id) = buff.prefix.target.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
@@ -1075,9 +1158,24 @@ impl ClientActorMirror {
     /// Observes a combined single-tick flush without double-counting additive `set_mode=0`
     /// attribute deltas or re-declaring spawn frames already observed during frame assembly.
     pub(crate) fn observe_flush(&mut self, batch: &[Message], tick: u64) {
+        self.observe_frame(batch, tick, 0);
+    }
+
+    /// Receipts and deferred consumables were observed while building phase
+    /// one. Later trap declarations also consume a unit and still need applying.
+    pub(crate) fn observe_frame(&mut self, batch: &[Message], tick: u64, mut applied_items: usize) {
         for message in batch {
             match message.known_opcode() {
-                Some(Opcode::HeroSpawn | Opcode::EntitySpawn) => continue,
+                Some(Opcode::ItemGrant | Opcode::ConsumeItem | Opcode::ItemActivated)
+                    if applied_items != 0 =>
+                {
+                    applied_items -= 1;
+                }
+                Some(Opcode::EntitySpawn) => {
+                    // Dynamic child declarations are first assembled in phase 3.
+                    self.observe_child_birth(message);
+                }
+                Some(Opcode::HeroSpawn) => continue,
                 // Declarations and phase 4 already advanced each seat's balance,
                 // including the shield portion of an intervening 041E.
                 Some(Opcode::ModifyActorResource)
@@ -1312,7 +1410,7 @@ impl ClientActorMirror {
             actor.active_move = None;
             actor.forced_move_until_tick = Some(tick.saturating_add(flight_ticks));
             actor.slide = (actor.is_hero
-                && kind != ForcedMoveKind::Blink
+                && !matches!(kind, ForcedMoveKind::Blink | ForcedMoveKind::Portal)
                 && speed.is_finite()
                 && speed > 0.1
                 && origin != destination)
@@ -1320,6 +1418,7 @@ impl ClientActorMirror {
                     origin,
                     start: tick,
                     speed,
+                    sent: None,
                 });
             actor.forced_move_dedup = Some((
                 kind,
@@ -1532,6 +1631,21 @@ impl ClientActorMirror {
         mirrored.predicted_pos = pos;
         mirrored.predicted_tick = tick;
         true
+    }
+
+    /// Stop projecting the old destination when a field cuts a dash short.
+    pub(crate) fn interrupt_slide(&mut self, id: u32, point: Position, tick: u64) -> bool {
+        let Some(actor) = self.actors.get_mut(&id) else {
+            return false;
+        };
+        if actor.slide.is_none() || actor.forced_move_until_tick.is_none_or(|end| tick > end) {
+            return false;
+        }
+        actor.slide = None;
+        actor.forced_move_until_tick = None;
+        actor.forced_move_dest = None;
+        actor.forced_move_dedup = None;
+        self.try_emit_tracked_stop(id, point, tick)
     }
 
     /// Marks an explicit transition from an active tracked path to stopped on `tick`,

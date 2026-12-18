@@ -873,6 +873,9 @@ pub(crate) fn step_and_audit(
                     const SHATTERED_FANG: u8 = 4;
                     let hero = EntityTemplate::from_raw(actor.type_id);
                     let valid_auxiliary = match (hero, body.selector) {
+                        (Some(EntityTemplate::Caine), selector) if selector == halcyon_data::CaineBasicAttack::NoAmmo as u8 =>
+                            events.iter().any(|event| matches!(*event, Event::Combat(CombatEvent::CaineDryFire {source,target})
+                                if source==actor_id && u32::from(wire_id(target))==body.target)),
                         (Some(EntityTemplate::Idris), 10..=13) => events.iter().any(|ev| {
                             matches!(ev, Event::Combat(CombatEvent::Attack {source, target, projectile})
                                 if *source == actor_id && u32::from(wire_id(*target)) == body.target

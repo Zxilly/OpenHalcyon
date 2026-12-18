@@ -22,8 +22,32 @@ mod treant;
 const TOWER_PROFILE: u32 = 403_962_522;
 const MINION_PROFILE: u32 = 6_148_364;
 const DRAGON_MOUTH_PROFILE: u32 = 0x4620_047c;
-const FIRST_HERO_SHOT: u32 = 30_000;
-const LAST_HERO_SHOT: u32 = 60_000;
+
+/// 040D, 040E and 040F share the 32-bit key used by 0410. Allocate
+/// once per launch, before recipient filtering. A simulation ID or a
+/// separate basic-attack counter can alias an in-flight skill shot.
+pub(crate) struct ProjectileIds(u32);
+
+impl ProjectileIds {
+    const FIRST: u32 = 2_200;
+    const LAST: u32 = u32::MAX - 1;
+
+    pub(crate) fn allocate(&mut self) -> u32 {
+        let current = self.0;
+        self.0 = if current == Self::LAST {
+            Self::FIRST
+        } else {
+            current + 1
+        };
+        current
+    }
+}
+
+impl Default for ProjectileIds {
+    fn default() -> Self {
+        Self(Self::FIRST)
+    }
+}
 
 #[derive(Clone)]
 pub(crate) struct Shot {
@@ -85,13 +109,14 @@ fn minion_scalar(role: TemplateRole, target: &Entity) -> Option<f32> {
             | TemplateRole::MinionTank3v3
             | TemplateRole::MinionMelee5v5
             | TemplateRole::CombatNeutral
+            | TemplateRole::VisionDevice
             | TemplateRole::SceneryOrShop,
             Kind::Hero | Kind::Minion | Kind::Tower | Kind::Crystal | Kind::Armory | Kind::Neutral,
         ) => None,
     }
 }
 
-fn profile(source: &Entity, target: &Entity) -> Option<(u32, f32, u16)> {
+fn profile(source: &Entity, target: &Entity, level: u8) -> Option<(u32, f32, u16)> {
     let shooter = EntityTemplate::from_raw(source.type_id)?;
     let role = shooter.role();
     match (source.kind, role) {
@@ -105,7 +130,12 @@ fn profile(source: &Entity, target: &Entity) -> Option<(u32, f32, u16)> {
             | TemplateRole::MinionRange5v5
             | TemplateRole::MinionSiege5v5
             | TemplateRole::MinionCaptain5v5,
-        ) => Some((MINION_PROFILE, minion_scalar(role, target)?, 79)),
+        ) => Some((
+            MINION_PROFILE,
+            halcyon_sim::maps::rise_lane::weapon(source, target, level)
+                .or_else(|| minion_scalar(role, target))?,
+            79,
+        )),
         (Kind::Neutral, TemplateRole::CombatNeutral) => match shooter {
             EntityTemplate::BlitzMiddleSentry
             | EntityTemplate::JungleMinionBlitzMiddleSentry
@@ -136,23 +166,19 @@ fn profile(source: &Entity, target: &Entity) -> Option<(u32, f32, u16)> {
             | TemplateRole::MinionSiege5v5
             | TemplateRole::MinionCaptain5v5
             | TemplateRole::CombatNeutral
+            | TemplateRole::VisionDevice
             | TemplateRole::SceneryOrShop,
         ) => None,
     }
 }
 
 impl Shot {
-    fn allocate_id(next: &mut u32) -> u32 {
-        let id = *next;
-        *next = if id >= LAST_HERO_SHOT {
-            FIRST_HERO_SHOT
-        } else {
-            id + 1
-        };
-        id
-    }
-
-    fn ringo_split(&mut self, world: &World, events: &[Event], next: &mut u32) -> Option<Self> {
+    fn ringo_split(
+        &mut self,
+        world: &World,
+        events: &[Event],
+        next: &mut ProjectileIds,
+    ) -> Option<Self> {
         use halcyon_data::RingoAttack;
         use halcyon_sim::{CastProjectile, CastTarget, HeroAbilityEvent};
         if self.operand != RingoAttack::Default.projectile(true).operand
@@ -190,12 +216,12 @@ impl Shot {
         }
         // Keep the pair consecutive even when the allocator wraps. All
         // recipients see the same IDs, even those missing the second target.
-        let wire_id = if self.wire_id == LAST_HERO_SHOT {
-            Self::allocate_id(next)
+        let wire_id = if self.wire_id == ProjectileIds::LAST {
+            next.allocate()
         } else {
             self.wire_id
         };
-        self.wire_id = Self::allocate_id(next);
+        self.wire_id = next.allocate();
         Some(Self {
             wire_id,
             target,
@@ -207,9 +233,9 @@ impl Shot {
         })
     }
 
-    fn from_event(world: &World, event: &Event) -> Option<Self> {
+    fn from_event(world: &World, event: &Event, ids: &mut ProjectileIds) -> Option<Self> {
         let Event::Combat(CombatEvent::NpcProjectile {
-            id,
+            id: _,
             source,
             target,
             committed_lane_weapon,
@@ -225,7 +251,7 @@ impl Shot {
                 perk_timer: None,
                 unlearned_jump_jets: false,
                 committed_lane: true,
-                wire_id: id.checked_add(1499)?,
+                wire_id: ids.allocate(),
                 source,
                 target,
                 profile: MINION_PROFILE,
@@ -238,7 +264,7 @@ impl Shot {
         if a.team == b.team || a.hp() <= 0. || b.hp() <= 0. {
             return None;
         }
-        let (profile, mut scalar, operand) = profile(&a, &b)?;
+        let (profile, mut scalar, operand) = profile(&a, &b, a.level())?;
         if profile == MINION_PROFILE
             && world
                 .blitz_state()
@@ -263,7 +289,7 @@ impl Shot {
             perk_timer: None,
             unlearned_jump_jets: false,
             committed_lane: false,
-            wire_id: id.checked_add(1499)?,
+            wire_id: ids.allocate(),
             source,
             target,
             profile,
@@ -278,7 +304,7 @@ impl Shot {
         event: &Event,
         alt_swing: bool,
         frame_events: &[Event],
-        next_wire_id: &mut u32,
+        next_wire_id: &mut ProjectileIds,
     ) -> Option<Self> {
         let mut lyra_heavy = None;
         let (source, target, deferred_charge, projectile) = match *event {
@@ -368,7 +394,7 @@ impl Shot {
         } else {
             hero_basic_attack_profile(template)?.projectile?
         };
-        let wire_id = Self::allocate_id(next_wire_id);
+        let wire_id = next_wire_id.allocate();
         Some(Self {
             ringo_primary: None,
             lyra_heavy,
@@ -496,14 +522,15 @@ pub(crate) fn collect_into_frames(
 ) {
     let mut shots = Vec::new();
     for (idx, e) in events.iter().enumerate() {
-        if let Some(shot) = Shot::from_event(&room.world, e) {
+        if let Some(shot) = Shot::from_event(&room.world, e, &mut room.ability_wire.projectile_ids)
+        {
             shots.push(shot);
         } else if let Some(mut shot) = Shot::from_hero_attack(
             &room.world,
             e,
             parities.get(idx).copied().unwrap_or(false),
             events,
-            &mut room.next_hero_projectile_wire_id,
+            &mut room.ability_wire.projectile_ids,
         ) {
             if let Event::Combat(CombatEvent::GwenProjectile {
                 source,
@@ -538,7 +565,7 @@ pub(crate) fn collect_into_frames(
                 shot.profile = halcyon_data::CELESTE_QUEEN_T3_PROJECTILE.muzzle_primary;
             }
             if let Some(split) =
-                shot.ringo_split(&room.world, events, &mut room.next_hero_projectile_wire_id)
+                shot.ringo_split(&room.world, events, &mut room.ability_wire.projectile_ids)
             {
                 shots.push(split);
             }
@@ -551,8 +578,7 @@ pub(crate) fn collect_into_frames(
     }
     let full_broadcast = !room.legacy_aral();
     for (i, seat) in room.seats.iter().enumerate() {
-        let ready =
-            seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
+        let ready = seat.scene_events_ready();
         if !ready {
             continue;
         }
@@ -631,19 +657,30 @@ pub(crate) fn recordable(m: &Message) -> bool {
                 && f.values[0].to_bits() == 0
         }
         (MINION_PROFILE, 79) => {
-            (22..200).contains(&a)
-                && matches!(b, 1 | 3..=7 | 9 | 11..=199)
-                && ([14., 47., 46.5, 62., 100.].contains(&f.values[0])
-                    || (4..=12).any(|level| {
-                        let growth = f32::from(level - 1_u8);
-                        f.values[0] == 10. + 4. * growth
-                            || f.values[0] == 32. + 15. * growth
-                            || [EntityTemplate::LeadMinion, EntityTemplate::RangedMinion]
-                                .into_iter()
-                                .any(|template| {
-                                    blitz_lane_peer_weapon(template, level) == Some(f.values[0])
-                                })
-                    }))
+            let target = match b {
+                14..=23 => Kind::Hero,
+                0..=13 | 24..=51 => Kind::Tower,
+                52..=199 => Kind::Minion,
+                _ => return false,
+            };
+            let rise_lane = (52..200).contains(&a)
+                && (1..=halcyon_sim::maps::rise_lane::MAX_LEVEL).any(|level| {
+                    halcyon_sim::maps::rise_lane::ranged_weapon(target, level) == Some(f.values[0])
+                });
+            rise_lane
+                || (22..200).contains(&a)
+                    && matches!(b, 1 | 3..=7 | 9 | 11..=199)
+                    && ([14., 47., 46.5, 62., 100.].contains(&f.values[0])
+                        || (4..=12).any(|level| {
+                            let growth = f32::from(level - 1_u8);
+                            f.values[0] == 10. + 4. * growth
+                                || f.values[0] == 32. + 15. * growth
+                                || [EntityTemplate::LeadMinion, EntityTemplate::RangedMinion]
+                                    .into_iter()
+                                    .any(|template| {
+                                        blitz_lane_peer_weapon(template, level) == Some(f.values[0])
+                                    })
+                        }))
         }
         (MINION_PROFILE, 42..=44) => {
             (2..=199).contains(&a) && (2..=199).contains(&b) && f.values[0].to_bits() == 0
@@ -665,12 +702,215 @@ mod tests {
     mod ringo_shots;
 
     use super::*;
+    #[test]
+    fn towers_basics_and_spells_use_one_launch_sequence() {
+        let mut world = World::new(1, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.entities[0].type_id = EntityTemplate::Celeste.as_raw();
+        let tower = world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Tower && e.team == 0)
+            .unwrap()
+            .id;
+        let npc = CombatEvent::NpcProjectile {
+            // Mapping the simulation ID directly to the wire used to
+            // alias the first live ability projectile.
+            id: ProjectileIds::FIRST - u32::from(super::super::messages::wire_id(0)),
+            source: tower,
+            target: 2,
+            committed_lane_weapon: None,
+        }
+        .into();
+        let attack = CombatEvent::Attack {
+            source: 1,
+            target: 2,
+            projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
+        }
+        .into();
+        let mut state = crate::abilities::AbilityWireState::default();
+        let ids = &mut state.projectile_ids;
+        let spell = ids.allocate();
+        let npc = Shot::from_event(&world, &npc, ids).unwrap();
+        let basic = Shot::from_hero_attack(&world, &attack, false, &[], ids).unwrap();
+        assert_eq!(
+            [npc.wire_id, basic.wire_id, ids.allocate()],
+            [spell + 1, spell + 2, spell + 3]
+        );
+        let mut view = View::default();
+        register(&mut view, tower, 9);
+        register(&mut view, 1, 14);
+        register(&mut view, 2, 19);
+        let left = batch(&[npc.clone(), basic.clone()], &view, |_| true);
+        let right = batch(&[npc, basic], &view, |_| true);
+        assert_eq!(left.len(), 2);
+        assert_eq!(left, right);
+        assert_eq!(ids.allocate(), spell + 4);
+    }
+
+    #[test]
+    fn rise_minion_fire_and_captain_effects_match_recorded_bodies() {
+        use crate::{
+            Opcode,
+            modes::aral::fixtures::bytes,
+            replication::{captain, messages::wire_id},
+        };
+        use halcyon_protocol::Fields;
+        use halcyon_sim::{TICK_HZ, maps::rise_lane::CaptainEffect};
+
+        let mut world = World::new(5, 10);
+        world.use_solo_mid_lane().unwrap();
+        world.tick = 19 * TICK_HZ - 1;
+        for _ in 0..4 * TICK_HZ {
+            world.step();
+        }
+        world.tick = 97 * TICK_HZ - 1;
+        world.step();
+        let entity = |template: &str| {
+            let tpl = template.parse::<u16>().unwrap();
+            world
+                .entities
+                .iter()
+                .find(|e| e.type_id == tpl || (tpl == 265 && e.kind == Kind::Hero))
+                .unwrap_or_else(|| panic!("missing template {tpl}"))
+        };
+        let mut counts = [0; 3];
+        for row in include_str!("../modes/scene/fixtures/rise_lane.tsv")
+            .lines()
+            .skip(1)
+        {
+            let [_, opcode, source, target, body]: [&str; 5] = row
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            let message = Message::new(u16::from_str_radix(opcode, 16).unwrap(), bytes(body));
+            match message.fields().unwrap() {
+                Fields::Projectile(ProjectileAction::FireTracked(f)) => {
+                    assert!(recordable(&message), "{row}");
+                    assert_eq!(
+                        profile(entity(source), entity(target), 1),
+                        Some((f.profile_word, f.values[0], f.operand)),
+                        "{row}"
+                    );
+                    counts[0] += 1;
+                }
+                Fields::BuffApplication(b) => {
+                    let base = u32::from(wire_id(0));
+                    let effect = CaptainEffect {
+                        source: b.prefix.source - base,
+                        instance: b.prefix.instance - base,
+                        started: 0,
+                    };
+                    let checkpoint = !message.is(Opcode::ApplyBuffCompact);
+                    let mut grant = captain::apply(b.prefix.target - base, effect, 0, checkpoint);
+                    assert_eq!(grant.opcode, message.opcode);
+                    if !checkpoint {
+                        grant.pad_transport_body();
+                    }
+                    assert_eq!(grant.body, message.body, "{row}");
+                    counts[1 + usize::from(checkpoint)] += 1;
+                }
+                _ => panic!("unexpected action {row}"),
+            }
+        }
+        assert_eq!(counts, [5, 2, 1]);
+    }
+
     fn register(view: &mut View, id: u32, slot: u8) {
         let mut b = [0; 122];
         b[8..12].copy_from_slice(&(id + 1499).to_be_bytes());
         b[116] = slot;
         view.declarations(&[Message::known(crate::Opcode::EntitySpawn, b)]);
     }
+    #[test]
+    fn aral_lane_launches_and_impacts_match_both_level_three_arrows() {
+        use crate::{Opcode, modes::aral::fixtures::bytes, replication::messages};
+        use halcyon_protocol::{Fields, ImpactBody};
+        use halcyon_sim::{Command, Position, TICK_HZ};
+        for (template, slot, fire, impact) in [
+            // ARAL 00 #95199 -> #95326 -> #95364.
+            (
+                EntityTemplate::RangedMinion,
+                3,
+                "00003edb005dd10c425e0000004f1a1a270000000000",
+                "0000376900003e4ec1f6aaab00050400000000000000",
+            ),
+            // ARAL 00 #89318 -> #89516 -> #89609.
+            (
+                EntityTemplate::LeadMinion,
+                2,
+                "00003b55005dd10c42940000004f2323280000000000",
+                "0000376800003784c22471c700050400000000000000",
+            ),
+        ] {
+            let expected = Message::known(Opcode::FireProjectile, bytes(fire));
+            let Fields::Projectile(ProjectileAction::FireTracked(f)) = expected.fields().unwrap()
+            else {
+                panic!("expected minion arrow")
+            };
+            let mut world = World::new(77, 6);
+            world.use_six_human_roster().unwrap();
+            world.use_aral_lane().unwrap();
+            for offset in [0, slot] {
+                world.tick = (15 + offset) * TICK_HZ + 17 * (23 * TICK_HZ + 1) - 1;
+                world.step();
+            }
+            let find = |team, template: EntityTemplate| {
+                world
+                    .entities
+                    .iter()
+                    .position(|e| e.team == team && e.type_id == template.as_raw())
+                    .unwrap()
+            };
+            let a = find(0, template);
+            let b = find(1, EntityTemplate::TankMinion);
+            let (source, target) = (world.entities[a].id, world.entities[b].id);
+            world.entities.set_position(a, Position { x: -3.5, y: 4.5 });
+            world.entities.set_position(b, Position { x: -3., y: 4.5 });
+            world.entities.set_order(a, Command::Attack(target));
+            let mut view = View::default();
+            register(&mut view, source, f.slots[0]);
+            register(&mut view, target, f.slots[2]);
+            let mut out = Vec::new();
+            for _ in 0..2 * TICK_HZ {
+                for event in world.step() {
+                    match event {
+                        Event::Combat(CombatEvent::NpcProjectile {
+                            source: s,
+                            target: t,
+                            ..
+                        }) if (s, t) == (source, target) => {
+                            let mut shot =
+                                Shot::from_event(&world, &event, &mut ProjectileIds::default())
+                                    .unwrap();
+                            shot.wire_id = f.projectile;
+                            out.push(shot.project(&view, &|_| true).unwrap());
+                        }
+                        Event::Combat(CombatEvent::Damage {
+                            source: s,
+                            target: t,
+                            ..
+                        }) if (s, t) == (source, target) => {
+                            messages::append_combat(&mut out, &world, &event, |_| true);
+                        }
+                        _ => {}
+                    }
+                }
+                if out.len() >= 2 {
+                    break;
+                }
+            }
+            assert_eq!(out.len(), 2, "{template:?}: {out:?}");
+            assert_eq!(out[0], expected);
+            assert!(out[1].is(Opcode::HealthImpact));
+            let mut expected = ImpactBody::read_body(&bytes(impact)).unwrap();
+            expected.source = u32::from(messages::wire_id(source));
+            expected.target = u32::from(messages::wire_id(target));
+            assert_eq!(ImpactBody::read_body(&out[1].body).unwrap(), expected);
+        }
+    }
+
     #[test]
     fn standard_blitz_minion_fire_on_hero_carries_the_grown_weapon_value() {
         let data = halcyon_data::GameData::builtin();
@@ -699,7 +939,7 @@ mod tests {
                 target,
             }
             .into();
-            let shot = Shot::from_event(&world, &event).unwrap();
+            let shot = Shot::from_event(&world, &event, &mut ProjectileIds::default()).unwrap();
             assert_eq!(
                 (shot.profile, shot.operand, shot.scalar),
                 (MINION_PROFILE, 79, weapon)
@@ -746,7 +986,7 @@ mod tests {
                 target,
             }
             .into();
-            let shot = Shot::from_event(&world, &event).unwrap();
+            let shot = Shot::from_event(&world, &event, &mut ProjectileIds::default()).unwrap();
             assert_eq!(shot.scalar, scalar);
             let mut view = View::default();
             register(&mut view, source, 52);
@@ -769,7 +1009,7 @@ mod tests {
             target: world.entities[1].id,
             projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
         });
-        let mut next = 30_000;
+        let mut next = ProjectileIds(30_000);
         for (alt, expected) in [(false, 13), (true, 14)] {
             let release =
                 crate::replication::npc_attack::release(&world, &attack, alt, &[], |_| true)
@@ -778,7 +1018,7 @@ mod tests {
             assert_eq!(body.selector, expected);
             assert!(Shot::from_hero_attack(&world, &attack, alt, &[], &mut next).is_none());
         }
-        assert_eq!(next, 30_000);
+        assert_eq!(next.0, 30_000);
         assert_eq!(
             halcyon_data::hero_slot_projectile_def_idx(
                 EntityTemplate::Varya.as_raw(),
@@ -798,7 +1038,7 @@ mod tests {
         world.use_blitz().unwrap();
         let source = world.entities[0].id;
         let target = world.entities[1].id;
-        let mut wire_id = 30_000;
+        let mut wire_id = ProjectileIds(30_000);
         assert!(
             Shot::from_hero_attack(
                 &world,
@@ -859,7 +1099,7 @@ mod tests {
             }
             .into()
         };
-        let mut next = 30_000;
+        let mut next = ProjectileIds(30_000);
         assert!(Shot::from_hero_attack(&world, &startup, true, &[], &mut next).is_none());
         let special =
             Shot::from_hero_attack(&world, &projectile(true), true, &[], &mut next).unwrap();
@@ -904,9 +1144,9 @@ mod tests {
             target,
         }
         .into();
-        let mut next = 30_000;
+        let mut next = ProjectileIds(30_000);
         assert!(Shot::from_hero_attack(&world, &attack, false, &[], &mut next).is_none());
-        assert_eq!(next, 30_000);
+        assert_eq!(next.0, 30_000);
         let attack = CombatEvent::BaronProjectile {
             projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
             source,
@@ -954,7 +1194,7 @@ mod tests {
         world.use_blitz().unwrap();
         let source = world.entities[0].id;
         let target = world.entities[1].id;
-        let mut next = 30_000;
+        let mut next = ProjectileIds(30_000);
         let release = CombatEvent::Attack {
             projectile: None,
             source,
@@ -962,7 +1202,7 @@ mod tests {
         }
         .into();
         assert!(Shot::from_hero_attack(&world, &release, false, &[], &mut next).is_none());
-        assert_eq!(next, 30_000);
+        assert_eq!(next.0, 30_000);
         let launch = CombatEvent::BaronProjectile {
             projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
             source,
@@ -975,7 +1215,7 @@ mod tests {
             .unwrap()
             .projectile
             .unwrap();
-        assert_eq!((shot.wire_id, next), (30_000, 30_001));
+        assert_eq!((shot.wire_id, next.0), (30_000, 30_001));
         assert_eq!(shot.projectile, Some(halcyon_sim::ProjectileId::Hero(7)));
         assert_eq!(
             (shot.profile, shot.operand),
@@ -1010,7 +1250,7 @@ mod tests {
             source: a,
             target: b,
         });
-        let shot = Shot::from_event(&world, &event).unwrap();
+        let shot = Shot::from_event(&world, &event, &mut ProjectileIds(4499)).unwrap();
         let mut view = View::default();
         register(&mut view, a, 7);
         assert!(shot.project(&view, &|_| true).is_none());
@@ -1037,7 +1277,8 @@ mod tests {
                     source: a,
                     target: b,
                     projectile: None
-                })
+                }),
+                &mut ProjectileIds::default(),
             )
             .is_none()
         );
@@ -1063,6 +1304,7 @@ mod tests {
                 source: 510,
                 target,
             }),
+            &mut ProjectileIds::default(),
         )
         .unwrap();
         let mut view = View::default();
@@ -1084,6 +1326,7 @@ mod tests {
                 source: 510,
                 target: 2,
             }),
+            &mut ProjectileIds::default(),
         )
         .unwrap();
         assert_eq!(hero_shot.operand, 113);
@@ -1096,7 +1339,8 @@ mod tests {
                     id: 902,
                     source: 510,
                     target: 1,
-                })
+                }),
+                &mut ProjectileIds::default(),
             )
             .is_none()
         );
@@ -1129,7 +1373,7 @@ mod tests {
         for (k, h, m) in [(287, 14., 46.5), (288, 47., 62.)] {
             source.type_id = k;
             for (target, val) in [(hero, h), (opposing_minion, m), (structure, 100.)] {
-                assert_eq!(profile(&source, target), Some((MINION_PROFILE, val, 79)));
+                assert_eq!(profile(&source, target, 1), Some((MINION_PROFILE, val, 79)));
             }
         }
         // Higher minion wave levels must still emit tracked 0x040D projectiles.
@@ -1137,11 +1381,11 @@ mod tests {
         world.entities.set_level(source_idx, 3);
         world.entities[source_idx].type_id = 288;
         assert_eq!(
-            profile(&world.entities[source_idx], &world.entities[0]),
+            profile(&world.entities[source_idx], &world.entities[0], 1),
             Some((MINION_PROFILE, 47., 79))
         );
         world.entities[source_idx].type_id = 289;
-        assert!(profile(&world.entities[source_idx], &world.entities[0]).is_none());
+        assert!(profile(&world.entities[source_idx], &world.entities[0], 1).is_none());
     }
 
     #[test]
@@ -1157,7 +1401,7 @@ mod tests {
         crystal_5v5.kind = Kind::Crystal;
         crystal_5v5.type_id = EntityTemplate::VainCrystalHome5v5.as_raw();
         assert_eq!(
-            profile(&crystal_5v5, &world.entities[1]),
+            profile(&crystal_5v5, &world.entities[1], 1),
             Some((TOWER_PROFILE, 0., 114))
         );
         for slot in [6u8, 7u8] {
@@ -1181,11 +1425,11 @@ mod tests {
         hf_tower.kind = Kind::Tower;
         hf_tower.type_id = EntityTemplate::HfOuterTurret.as_raw();
         assert_eq!(
-            profile(&hf_tower, &world.entities[1]),
+            profile(&hf_tower, &world.entities[1], 1),
             Some((TOWER_PROFILE, 0., 112))
         );
 
-        let mut next_wire = 30_000;
+        let mut next_wire = ProjectileIds(30_000);
         // Baron: single muzzle 0x36e8_3e16 operand 10
         world.entities[0].type_id = EntityTemplate::Baron.as_raw();
         let baron_shot = Shot::from_hero_attack(
@@ -1300,7 +1544,7 @@ mod tests {
             neutral.team = 2;
             neutral.kind = Kind::Neutral;
             neutral.type_id = template.as_raw();
-            let got = profile(&neutral, target).expect("ranged neutral projectile profile");
+            let got = profile(&neutral, target, 1).expect("ranged neutral projectile profile");
             assert_eq!(got, (expected_profile, 0.0, expected_opd), "{template:?}");
             let shot = Shot {
                 ringo_primary: None,

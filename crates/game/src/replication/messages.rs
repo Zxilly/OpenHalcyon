@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 pub(crate) const GUEST_HANDLE: &str = "Guest";
 pub(crate) const BOT_IDENTITY: &str = "__Kindred_Player_Bot__";
+pub(crate) const CHAKRAM_PRESENTATION: u16 = 74;
 pub(crate) const VARYA_CHAIN_PRIMARY_PRESENTATION: u16 = 1;
 
 pub(crate) fn wire_id(id: u32) -> u16 {
@@ -237,7 +238,7 @@ pub(crate) fn draft_slot_entry(
     slot.club_tag = FixedAscii::default();
     slot.guild_tag = FixedAscii::default();
     if let Some(uuid) = players.get(idx) {
-        slot.display_name = FixedAscii::from_str_trunc(GUEST_HANDLE);
+        slot.display_name = FixedAscii::from_str_trunc(&pick.handle);
         if include_identity {
             slot.identity = FixedAscii::from_str_trunc(&uuid.to_string());
         }
@@ -488,7 +489,7 @@ pub(crate) fn player_info_prefix(
     let name = if bot {
         p.bot_name(full)
     } else {
-        GUEST_HANDLE.into()
+        p.handle.clone()
     };
     let actor_id = u32::from(wire_id(e.id));
     let hero_template = u32::from(e.type_id);
@@ -598,15 +599,20 @@ pub(crate) fn item_grant(actor: u32, item: u32, instance: u32) -> Message {
     }
     .encode()
 }
-pub(crate) fn append_hero_snapshot(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
-    append_hero_snapshot_with_attack_timer(out, world, entity, None);
+pub(crate) enum HeroSnapshot {
+    Client(Option<halcyon_protocol::InitCooldownBody>),
+    Recording,
 }
 
-pub(crate) fn append_hero_snapshot_with_attack_timer(
+pub(crate) fn append_hero_snapshot(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
+    append_hero_snapshot_for(out, world, entity, HeroSnapshot::Client(None));
+}
+
+pub(crate) fn append_hero_snapshot_for(
     out: &mut Vec<Message>,
     world: &World,
     entity: ActorView<'_>,
-    attack_timer: Option<halcyon_protocol::InitCooldownBody>,
+    target: HeroSnapshot,
 ) {
     if world.is_5v5_enabled()
         && world.tick > 0
@@ -614,13 +620,19 @@ pub(crate) fn append_hero_snapshot_with_attack_timer(
         && let Some(index) = world.entities.gameplay_index(entity.id)
     {
         crate::abilities::cooldowns::rise_inventory(world, index, out);
-        if let Some(timer) = attack_timer {
+        if let HeroSnapshot::Client(Some(timer)) = &target {
             out.push(timer.encode());
         }
     }
     append_inventory(out, world, entity);
+    super::ace::append_snapshot(out, world, entity.id);
     if entity.kind == Kind::Hero {
+        super::baptiste::snapshot(out, world, entity.id);
+        super::caine::append_snapshot(out, world, entity.id);
         hero_progress::append_counter_snapshot(out, world, entity.id);
+        if world.tick > 0 && matches!(target, HeroSnapshot::Client(_)) {
+            hero_progress::append_rejoin_streaks(out, world, entity.id);
+        }
     }
 }
 
@@ -646,6 +658,13 @@ pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: Ac
     if !hero_layers_baked && let Some(slots) = &entity.aral_inventory {
         for held in slots.slots().iter().flatten() {
             out.push(item_grant(actor, held.template, held.instance));
+            for _ in 1..held.stacks {
+                out.push(item_grant(
+                    actor,
+                    held.template,
+                    ItemGrantBody::STACK_EXISTING,
+                ));
+            }
         }
     }
     for held in &entity.inventory {
@@ -690,7 +709,7 @@ pub(crate) fn append_purchase(
     for used in &receipt.consumed {
         for (stat, bonus) in world.item_modifiers(used.kind) {
             if !(skip_blitz_boot_ms && stat == halcyon_sim::NativeItemStat::MoveSpeedFlat) {
-                out.push(modifier(actor, stat, -bonus));
+                append_item_modifier(out, world, receipt.actor, stat, -bonus);
             }
         }
         out.push(
@@ -703,11 +722,60 @@ pub(crate) fn append_purchase(
         );
     }
     let granted = receipt.granted;
-    out.push(item_grant(actor, granted.kind.template(), granted.instance));
+    let instance = if receipt.delivery == halcyon_sim::PurchaseDelivery::Stack {
+        ItemGrantBody::STACK_EXISTING
+    } else {
+        granted.instance
+    };
+    out.push(item_grant(actor, granted.kind.template(), instance));
+    if receipt.delivery == halcyon_sim::PurchaseDelivery::UseImmediately {
+        out.push(
+            halcyon_protocol::ItemAction::Activation {
+                actor,
+                instance,
+                target_word: actor,
+                coordinate_bits: [0; 2],
+                mode: halcyon_protocol::ItemActivationMode::Target,
+                suffix: &[],
+            }
+            .to_message()
+            .expect("self-targeted infusion"),
+        );
+    }
     for (stat, bonus) in world.item_modifiers(granted.kind) {
         if !(skip_blitz_boot_ms && stat == halcyon_sim::NativeItemStat::MoveSpeedFlat) {
-            out.push(modifier(actor, stat, bonus));
+            append_item_modifier(out, world, receipt.actor, stat, bonus);
         }
+    }
+}
+
+/// ARAL 00 #57725..27: energy also contributes to Idris's stamina cap.
+/// The reconnect 03F3 already includes both maxima.
+pub(crate) fn append_item_modifier(
+    out: &mut Vec<Message>,
+    world: &World,
+    id: u32,
+    stat: halcyon_sim::NativeItemStat,
+    value: f32,
+) {
+    let actor = u32::from(wire_id(id));
+    out.push(modifier(actor, stat, value));
+    if stat == halcyon_sim::NativeItemStat::Energy
+        && world.entities.gameplay_index(id).is_some_and(|i| {
+            world.entities[i].type_id == halcyon_data::EntityTemplate::Idris.as_raw()
+        })
+    {
+        out.push(
+            halcyon_protocol::AttributeChange {
+                actor,
+                source: u32::MAX,
+                index: halcyon_protocol::AttributeChange::MAX_ALT_ENERGY_INDEX,
+                value: value * halcyon_data::ability_profiles::IDRIS_ENERGY_TO_STAMINA,
+                layer: stat.layer(),
+                set_mode: 0,
+            }
+            .message(),
+        );
     }
 }
 
@@ -741,12 +809,18 @@ pub(crate) const MIN_SELF_HEAL_IMPACT_AMOUNT: f32 = 10.0;
 
 /// Returns `true` when a `CombatEvent::Heal` should sync smoothly through `0x041D ActorResource::Hp`
 /// instead of emitting a floating green `0x041E HealthImpact` number.
-pub(crate) fn heal_routes_to_hp_resource_only(
+fn heal_routes_to_hp_resource_only(
+    world: &World,
     source: u32,
     target: u32,
     kind: halcyon_sim::HealKind,
     amount: f32,
 ) -> bool {
+    // ARAL 02 #5641 (+0.78) and #5653 (+0.15) are still distinct 041E
+    // impacts. The caster is the recipient, but the source is the sentinel.
+    if world.is_aral_lane() && kind == halcyon_sim::HealKind::Lifesteal {
+        return false;
+    }
     kind.is_continuous_regen()
         || amount < MIN_HEAL_IMPACT_AMOUNT
         || (source == target && amount < MIN_SELF_HEAL_IMPACT_AMOUNT)
@@ -762,6 +836,8 @@ fn combat_event(
 ) -> Option<Message> {
     combat_event_with_source(world, event, &visible, None)
 }
+
+pub(super) const STANDARD_PRESENTATION: u16 = 5;
 
 fn combat_event_with_source(
     world: &World,
@@ -832,7 +908,6 @@ fn combat_event_with_source(
         u32::from(wire_id(source))
     };
     let target = u32::from(wire_id(target));
-    const STANDARD_PRESENTATION: u16 = 5;
     const KNOCKBACK_PRESENTATION: u16 = 74;
     Some(match *event {
         Event::Combat(CombatEvent::Damage {
@@ -843,16 +918,24 @@ fn combat_event_with_source(
         }) => {
             let knockback = matches!(
                 effect,
-                halcyon_sim::ImpactEffect::ChillWinds | halcyon_sim::ImpactEffect::AmaelKick
+                halcyon_sim::ImpactEffect::ChillWinds
+                    | halcyon_sim::ImpactEffect::AmaelKick
+                    | halcyon_sim::ImpactEffect::BaptisteShade
             );
             const ACHILLES_SHOT_PRESENTATION: u16 = 8;
             const CRYSTAL_ABILITY_PRESENTATION: u16 = 10;
+            const SKYE_VOLLEY_PRESENTATION: u16 = 394;
             const INARA_DANCE_CRYSTAL_PRESENTATION: u16 = 66;
             const EMPOWERED_STRIKE_PRESENTATION: u16 = 15;
             const CORE_BLAST_PRESENTATION: u16 = 3;
+            const TWISTED_BONUS_PRESENTATION: u16 = 3;
+            const CRITICAL_CLEAVE_PRESENTATION: u16 = 65;
+            const TWISTED_CLEAVE_PRESENTATION: u16 = 75;
+            const TWISTED_BONUS_CLEAVE_PRESENTATION: u16 = 67;
             const BARON_ROCKET_SPLASH_PRESENTATION: u16 = 65;
             // c65272bb: 27 primary and 31 secondary crystal impacts.
             const STORMGUARD_PRESENTATION: u16 = 1;
+            const SCOUT_TRAP_PRESENTATION: u16 = 1;
             const VARYA_CHAIN_SECONDARY_PRESENTATION: u16 = 0;
             // c65272bb at 83.248 s: a normal weapon hit followed by two
             // splash operands. This presentation is shared with standard Blitz.
@@ -870,7 +953,40 @@ fn combat_event_with_source(
             });
             use halcyon_sim::ImpactEffect;
             let rise_effect = world.is_5v5_enabled().then_some(effect);
-            let presentation_word = if matches!(
+            let tower = world.is_aral_lane()
+                && presentation.is_some_and(|d| d.source_kind == Some(Kind::Tower));
+            let collapse = effect == ImpactEffect::TurretExplosion;
+            const TURRET_BASIC_PRESENTATION: u16 = 0;
+            const FAN_THE_FLAMES_PRESENTATION: u16 = 16;
+            const SHIMMER_LATCH_PRESENTATION: u16 = 16;
+            let presentation_word = if effect == ImpactEffect::IdrisChakram {
+                CHAKRAM_PRESENTATION
+            } else if effect == ImpactEffect::IdrisLatch {
+                SHIMMER_LATCH_PRESENTATION
+            } else if matches!(effect, ImpactEffect::IdrisPulse | ImpactEffect::IdrisSweep) {
+                CRYSTAL_ABILITY_PRESENTATION
+            } else if effect == ImpactEffect::SkyeVolley {
+                SKYE_VOLLEY_PRESENTATION
+            } else if effect == ImpactEffect::SkaarfBurn {
+                FAN_THE_FLAMES_PRESENTATION
+            } else if collapse {
+                CRYSTAL_ABILITY_PRESENTATION
+            } else if tower {
+                TURRET_BASIC_PRESENTATION
+            } else if effect == ImpactEffect::GlaiveCleave {
+                CRITICAL_CLEAVE_PRESENTATION
+            } else if effect == ImpactEffect::GlaiveTwistedCleave {
+                TWISTED_CLEAVE_PRESENTATION
+            } else if effect == ImpactEffect::GlaiveTwistedBonusCleave {
+                TWISTED_BONUS_CLEAVE_PRESENTATION
+            } else if effect == ImpactEffect::GlaiveTwistedBonus {
+                TWISTED_BONUS_PRESENTATION
+            } else if matches!(
+                effect,
+                ImpactEffect::CaineBullet
+                    | ImpactEffect::GlaiveTwistedStroke
+                    | ImpactEffect::GlaiveAfterburn
+            ) || matches!(
                 rise_effect,
                 Some(ImpactEffect::AlphaCoreStrike | ImpactEffect::TonyFinalPunch)
             ) {
@@ -882,6 +998,8 @@ fn combat_event_with_source(
             } else if rise_dance && crystal_ability {
                 INARA_DANCE_CRYSTAL_PRESENTATION
             } else if knockback
+                || effect == ImpactEffect::RonaIntoTheFray
+                || effect == ImpactEffect::SkyeMissile
                 || rise_dance
                 || rise_mortar
                 || rise_effect == Some(ImpactEffect::AlphaCoreSplash)
@@ -895,6 +1013,8 @@ fn combat_event_with_source(
                 VARYA_CHAIN_SECONDARY_PRESENTATION
             } else if world.is_5v5_enabled() && effect == halcyon_sim::ImpactEffect::StormguardHit {
                 STORMGUARD_PRESENTATION
+            } else if effect == ImpactEffect::ScoutTrap {
+                SCOUT_TRAP_PRESENTATION
             } else if crystal_ability {
                 CRYSTAL_ABILITY_PRESENTATION
             } else {
@@ -908,7 +1028,13 @@ fn combat_event_with_source(
                 },
                 health_impact_type,
             );
-            let class = if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
+            let class = if collapse && presentation.is_some_and(|d| d.school == DamageSchool::True)
+            {
+                HealthImpactType::True.raw()
+            } else if effect == ImpactEffect::ScoutTrap {
+                // ARAL trap 6163: the owner gets credit, the impact is a device hit.
+                HealthImpactType::StructureOrJungle.raw()
+            } else if effect == halcyon_sim::ImpactEffect::RingoAchillesShot {
                 HealthImpactType::Crystal.raw()
             } else if rocket_splash {
                 HealthImpactType::Weapon.raw()
@@ -918,14 +1044,7 @@ fn combat_event_with_source(
             Message::health_impact(
                 target,
                 source_wire,
-                -presentation.map_or(amount, |damage| {
-                    let impact = if world.uses_standard_blitz_basic_attack_phases() {
-                        damage.unclamped_hp_damage
-                    } else {
-                        amount
-                    };
-                    impact + damage.absorbed
-                }),
+                -presentation.map_or(amount, |damage| world.impact_damage(damage, amount)),
                 presentation_word,
                 class,
                 u8::from(presentation.is_some_and(|damage| damage.critical)),
@@ -938,12 +1057,16 @@ fn combat_event_with_source(
             kind,
             ..
         }) => {
-            if heal_routes_to_hp_resource_only(source, heal_target, kind, amount) {
+            if heal_routes_to_hp_resource_only(world, source, heal_target, kind, amount) {
                 return None;
             }
             Message::health_impact(
                 target,
-                source_wire,
+                if world.is_aral_lane() && kind == halcyon_sim::HealKind::Lifesteal {
+                    u32::MAX
+                } else {
+                    source_wire
+                },
                 amount,
                 STANDARD_PRESENTATION,
                 HealthImpactType::Weapon.raw(),
@@ -1072,6 +1195,80 @@ pub(crate) fn append_combat_with_source(
     visible: impl Fn(u32) -> bool,
     source_declared: Option<&dyn Fn(u32) -> bool>,
 ) {
+    if let halcyon_sim::Event::Combat(CombatEvent::AralTurret { tower, change }) = *event {
+        super::aral_towers::effect(out, tower, change, &visible);
+        return;
+    }
+    if let halcyon_sim::Event::Combat(CombatEvent::CaineImpact {
+        source,
+        target,
+        effect,
+    }) = *event
+    {
+        if visible(source)
+            && (visible(target)
+                || matches!(effect, halcyon_sim::CaineImpact::OnceMoreReduction { .. }))
+        {
+            out.push(super::caine::impact(source, target, effect));
+        }
+        return;
+    }
+    if let halcyon_sim::Event::HeroAbility(
+        ref hit @ (halcyon_sim::HeroAbilityEvent::BaptisteOrdained { source, target, .. }
+        | halcyon_sim::HeroAbilityEvent::BaptisteMojoHit { source, target, .. }),
+    ) = *event
+    {
+        if visible(source) && visible(target) {
+            crate::abilities::hero_wire::baptiste::impact(out, hit);
+        }
+        return;
+    }
+    if let halcyon_sim::Event::HeroAbility(halcyon_sim::HeroAbilityEvent::BaptisteShadeHit {
+        source,
+        target,
+        instance,
+        direction,
+        seconds,
+        first,
+    }) = *event
+    {
+        if visible(source) && visible(target) {
+            crate::abilities::hero_wire::baptiste::contact(
+                out, source, target, instance, direction, seconds, first,
+            );
+        }
+        return;
+    }
+    if let halcyon_sim::Event::Combat(CombatEvent::BaptisteReap { actor, change }) = *event {
+        if visible(actor) {
+            super::baptiste::append(out, actor, change);
+        }
+        return;
+    }
+    if matches!(
+        event,
+        halcyon_sim::Event::Combat(CombatEvent::Heal {
+            kind: halcyon_sim::HealKind::SoulFragment | halcyon_sim::HealKind::ShimmerStrike,
+            ..
+        })
+    ) {
+        // Reap and Shimmer Strike already carry the unclipped native heal.
+        return;
+    }
+    if let halcyon_sim::Event::Combat(CombatEvent::CaineAmmo { actor, change }) = *event {
+        let declared =
+            world.is_aral_lane() && matches!(change, halcyon_sim::CaineAmmo::Controller { .. });
+        if !declared && visible(actor) {
+            super::caine::append(out, actor, change);
+        }
+        return;
+    }
+    if let halcyon_sim::Event::Combat(CombatEvent::Feedback { actor, feedback }) = *event {
+        if visible(actor) {
+            super::feedback::append(out, actor, feedback);
+        }
+        return;
+    }
     if let halcyon_sim::Event::Combat(CombatEvent::Heal {
         source,
         target,
@@ -1080,7 +1277,7 @@ pub(crate) fn append_combat_with_source(
         ..
     }) = *event
         && amount > 0.0
-        && heal_routes_to_hp_resource_only(source, target, kind, amount)
+        && heal_routes_to_hp_resource_only(world, source, target, kind, amount)
     {
         if visible(target) && amount >= MIN_HP_RESOURCE_DELTA {
             out.push(
@@ -1099,20 +1296,54 @@ pub(crate) fn append_combat_with_source(
     let Some(message) = combat_event_with_source(world, event, &visible, source_declared) else {
         return;
     };
+    if let halcyon_sim::Event::Combat(CombatEvent::Damage {
+        source,
+        target,
+        effect: halcyon_sim::ImpactEffect::BaptisteBadMojo { reveal },
+        ..
+    }) = *event
+        && visible(source)
+        && visible(target)
+        && let Some(index) = world.entities.gameplay_index(target)
+    {
+        crate::abilities::hero_wire::baptiste::mojo_sight(
+            out,
+            source,
+            target,
+            reveal,
+            world.entities[index].kind,
+        );
+    }
     out.push(message);
+    if let halcyon_sim::Event::Combat(CombatEvent::Damage {
+        source,
+        target,
+        effect: effect @ halcyon_sim::ImpactEffect::SkyeBarrage { .. },
+        ..
+    }) = *event
+        && visible(source)
+        && visible(target)
+    {
+        crate::abilities::hero_wire::skye::contact(out, source, target, effect, world.tick);
+    }
     idris_basic::append_cooldowns(out, world, event, &visible);
     if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event
         && (1..=10).contains(&id)
     {
-        const DEATH_COUNT_ATTRIBUTE: u8 = 42;
         if world.uses_incremental_counters() {
             let Some(victim) = world.player_score(id) else {
                 return;
             };
-            out.push(hero_counter(id, DEATH_COUNT_ATTRIBUTE));
+            if victim.death_after_crystal {
+                return;
+            }
+            out.push(hero_counter(
+                id,
+                halcyon_protocol::AttributeChange::HERO_DEATHS_INDEX,
+            ));
             // The two uncredited tower kills of Alpha in c65272bb only
             // change the death total. A credited kill also changes streaks.
-            if id == killer || world.player_score(killer).is_none() {
+            if id == killer || victim.defeat.is_none() && world.player_score(killer).is_none() {
                 return;
             }
             use hero_progress::counter_change;
@@ -1130,7 +1361,10 @@ pub(crate) fn append_combat_with_source(
             // The scored killer's counters follow the typed gold award.
             return;
         }
-        out.push(hero_counter(id, DEATH_COUNT_ATTRIBUTE));
+        out.push(hero_counter(
+            id,
+            halcyon_protocol::AttributeChange::HERO_DEATHS_INDEX,
+        ));
         if (1..=10).contains(&killer) && killer != id {
             out.push(hero_kill_count(killer));
             hero_progress::append_counters(
@@ -1179,8 +1413,7 @@ pub(crate) fn append_dead_hero_reconnect_state(out: &mut Vec<Message>, world: &W
 }
 
 pub(super) fn hero_kill_count(id: u32) -> Message {
-    const KILL_COUNT_ATTRIBUTE: u8 = 41;
-    hero_counter(id, KILL_COUNT_ATTRIBUTE)
+    hero_counter(id, halcyon_protocol::AttributeChange::HERO_KILLS_INDEX)
 }
 
 fn hero_counter(id: u32, stat: u8) -> Message {
@@ -1238,9 +1471,22 @@ mod combat_tests {
             assert_eq!(reloading.ability_cooldown_flags, [expected, 0, 0]);
             assert!(reloading.ability_cooldowns[0] > 0.);
         }
+        let snapshot_tick = world.tick;
         for _ in 0..12 * TICK_HZ {
             world.step();
         }
+        let mut resumed = Vec::new();
+        crate::abilities::hero_wire::resume_owner(&world, 0, snapshot_tick, &mut resumed);
+        let reload = resumed
+            .iter()
+            .find(|m| m.is(crate::Opcode::ModifyAbilityCharges))
+            .unwrap();
+        let charges =
+            halcyon_protocol::ModifyAbilityChargesBody::read_exact_or_padded(&reload.body).unwrap();
+        assert_eq!(
+            (charges.owner, charges.ability_slot, charges.operand),
+            (1500, 1, 2)
+        );
         let restored = snapshot(&world);
         assert_eq!(restored.ability_cooldown_flags, [2, 0, 0]);
         assert_eq!(restored.ability_cooldowns[0], 0.0);
@@ -1257,6 +1503,7 @@ mod combat_tests {
         for (name, expected) in [("Ringo", 0x3fa1_cac0), ("Baron", 0x3f8a_3d71)] {
             world.select_hero(0, name, data).unwrap();
             let picks = [Pick {
+                handle: super::GUEST_HANDLE.into(),
                 preferences: Default::default(),
                 name: name.into(),
                 skin: halcyon_data::skins::default_skin_hash(name),
@@ -1811,6 +2058,43 @@ mod combat_tests {
     }
 
     #[test]
+    fn aral_lethal_hero_impacts_match_the_preceding_full_hit() {
+        use halcyon_sim::{DamageOrigin, ImpactEffect};
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.use_aral_lane().unwrap();
+        // ARAL 00 #37795 and #37972, followed by 0430 #38008.
+        let expected =
+            crate::modes::aral::fixtures::bytes("000005e0000005ddc302f0f100050000000000000000");
+        let full = 130.94118;
+        for (amount, hp) in [(full, 15.), (15., 0.)] {
+            let event = Event::Combat(CombatEvent::Damage {
+                projectile: None,
+                effect: ImpactEffect::Standard,
+                presentation: Some(DamagePresentation {
+                    origin: DamageOrigin::BasicAttack,
+                    school: DamageSchool::Weapon,
+                    basic_projectile_release_tick: None,
+                    source_kind: Some(Kind::Hero),
+                    critical: false,
+                    unclamped_hp_damage: full,
+                    absorbed: 0.,
+                    shield_before: Default::default(),
+                    shield_after: Default::default(),
+                }),
+                source: 2,
+                target: 5,
+                amount,
+                hp,
+            });
+            let mut message = combat_event(&world, &event, |_| true).unwrap();
+            message.pad_transport_body();
+            assert_eq!(message.body, expected);
+        }
+    }
+
+    #[test]
     fn standard_blitz_hero_basics_and_rocket_splash_match_stock_impact_fields() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();
@@ -2170,7 +2454,7 @@ mod mode_tests {
             ("ranked", "*GameMode_HF_Ranked*"),
             ("blitz_3v3", "*GameMode_Blitz_Revamp*"),
             ("blitz", "*GameMode_Blitz_Revamp*"),
-            ("blitz_pvp_ranked", "*GameMode_Blitz_Revamp*"),
+            ("blitz_pvp_ranked", "*GameMode_Blitz_Ranked*"),
             ("aral_casual", "*GameMode_Aral_Casual*"),
             ("casual_aral", "*GameMode_Aral_Casual*"),
             ("custom_pool", "*GameMode_5v5_Casual*"),
@@ -2226,6 +2510,7 @@ mod mode_tests {
                 skin: hero.default_skin_hash_u32,
                 selected: true,
                 locked: true,
+                handle: super::GUEST_HANDLE.into(),
                 preferences: Default::default(),
             };
             assert_eq!(pick.bot_name(false), hero.name_en, "{key}");

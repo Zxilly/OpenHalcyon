@@ -64,7 +64,8 @@ fn release(talent: bool, twirling: bool, second_x: f32) -> (World, Vec<Event>) {
     panic!("Ringo did not release");
 }
 
-fn project(world: &World, events: &[Event], mut next: u32) -> Vec<Shot> {
+fn project(world: &World, events: &[Event], start: u32) -> Vec<Shot> {
+    let mut next = ProjectileIds(start);
     let mut primary = events
         .iter()
         .find_map(|event| Shot::from_hero_attack(world, event, false, events, &mut next))
@@ -84,7 +85,12 @@ fn ringo_split_needs_the_talent_buff_and_second_target() {
 #[test]
 fn ringo_split_shots_are_adjacent_only_for_visible_registered_targets() {
     let (world, events) = release(true, true, 5.);
-    for (start, first) in [(30_000, 30_000), (59_999, 59_999), (60_000, 30_000)] {
+    for (start, first) in [
+        (30_000, 30_000),
+        (60_000, 60_000),
+        (ProjectileIds::LAST - 1, ProjectileIds::LAST - 1),
+        (ProjectileIds::LAST, ProjectileIds::FIRST),
+    ] {
         let shots = project(&world, &events, start);
         assert_eq!(shots.len(), 2);
         let mut view = View::default();
@@ -227,7 +233,7 @@ fn ringo_aral_main_projectile_matches_b98d3255() {
                 .selector,
             selector
         );
-        let mut next = 30_000;
+        let mut next = ProjectileIds(30_000);
         let shot = Shot::from_hero_attack(&world, &attack, alt, &events, &mut next).unwrap();
         assert!(shot.project(&view, &|id| id == 1).is_none());
         let message = shot.project(&view, &|_| true).unwrap();
@@ -277,7 +283,7 @@ fn ringo_aral_twirling_silver_expires_and_crit_follows_release() {
                         ..
                     })
                 ) {
-                    let mut next = 30_000;
+                    let mut next = ProjectileIds(30_000);
                     let shot =
                         Shot::from_hero_attack(&world, event, false, &events, &mut next).unwrap();
                     observed.push((world.tick, shot.operand));

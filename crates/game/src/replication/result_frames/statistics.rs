@@ -19,14 +19,14 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
             player: u32::from(wire_id(hero.id)),
             team: hero.team + 1,
             slot_flag: 255,
-            damage_to_heroes: score.damage_to_heroes as f32,
-            weapon_damage_to_heroes: score.weapon_damage_to_heroes as f32,
-            crystal_damage_to_heroes: score.crystal_damage_to_heroes as f32,
-            true_damage_to_heroes: score.true_damage_to_heroes as f32,
-            damage_to_structures: score.damage_to_structures as f32,
-            // Project convention: awards received without the killing blow, excluding starting funds.
-            ambient_gold_input: (score.gold_income.lane_proximity_awards
-                + score.gold_income.passive_awards) as f32,
+            damage_to_heroes: score.damage_to_heroes,
+            weapon_damage_to_heroes: score.weapon_damage_to_heroes,
+            crystal_damage_to_heroes: score.crystal_damage_to_heroes,
+            true_damage_to_heroes: score.true_damage_to_heroes,
+            damage_to_structures: score.damage_to_structures,
+            // 048D tracks the exact proximity awards. Counter 45 rounds each
+            // contribution separately and passive income is excluded.
+            ambient_gold_input: world.ambient_gold(hero.id).map_or(0., |a| a.total()),
             lane_farm_at_five: u16::try_from(score.lane_last_hits_at_five.unwrap_or(0))
                 .unwrap_or(u16::MAX),
             net_worth_at_five: u16::try_from(score.net_worth_at_five.unwrap_or(0))
@@ -41,18 +41,18 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
             items,
         });
     }
-    let mut ratio_inputs = [0.; 4];
+    let damage = world.structure_damage();
+    let ratio_inputs = [
+        damage.towers.others,
+        damage.towers.minions,
+        damage.crystals.others,
+        damage.crystals.minions,
+    ];
     let teams = std::array::from_fn(|i| {
         let score = &world.team_scores()[i];
         let five = score.at_five.unwrap_or_default();
         let ten = score.at_ten.unwrap_or_default();
         let ten_kills = score.structure_kills_at_ten.unwrap_or_default();
-        let damage = score.structure_damage;
-        // Keep the local tower and crystal target sets disjoint, then combine the two teams.
-        ratio_inputs[0] += damage.towers.others;
-        ratio_inputs[1] += damage.towers.minions;
-        ratio_inputs[2] += damage.crystals.others;
-        ratio_inputs[3] += damage.crystals.minions;
         TeamStatistics {
             team: i as u8 + 1,
             average_net_worth_at_five: five.average_net_worth as f32,
@@ -83,7 +83,7 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
         players,
         teams,
         auxiliary_words: [0; 19],
-        minion_damage_ratio_inputs: ratio_inputs.map(|v| (v as f32).to_bits()),
+        minion_damage_ratio_inputs: ratio_inputs.map(f32::to_bits),
     }
     .encode()
 }
@@ -141,6 +141,7 @@ mod tests {
             point,
         };
         world.command(1, deploy).unwrap();
+        world.tick += 140 * halcyon_sim::TICK_HZ;
         world.command(1, deploy).unwrap();
         assert!(world.command(1, deploy).is_err());
         let trap = world.purchase(1, BasicItem::ScoutTrap).unwrap().granted;
@@ -174,7 +175,7 @@ mod tests {
     #[test]
     fn completed_match_reports_its_actual_damage_and_crystal_loss() {
         let mut world = World::new(17, 0);
-        let mut observed = [0_f64; 4];
+        let mut observed = [0_f32; 4];
         let mut checked_tower_only = false;
         while world.winner.is_none() && world.tick < 100_000 {
             for event in world.step() {
@@ -196,7 +197,7 @@ mod tests {
                     _ => continue,
                 };
                 let minion = usize::from(damage.source_kind == Some(Kind::Minion));
-                observed[pair + minion] += f64::from(amount);
+                observed[pair + minion] += amount;
             }
             // c65272bb surrendered after the outer towers took damage.
             // Both crystal words stay zero until an actual crystal impact.
@@ -206,7 +207,7 @@ mod tests {
                     panic!("expected match statistics");
                 };
                 let sums = report.minion_damage_ratio_inputs().map(f32::from_bits);
-                assert_eq!(sums, [observed[0] as f32, observed[1] as f32, 0., 0.]);
+                assert_eq!(sums, [observed[0], observed[1], 0., 0.]);
                 checked_tower_only = true;
             }
         }
@@ -223,7 +224,7 @@ mod tests {
             truth.structure_kills.towers + 1
         );
         let sums = report.minion_damage_ratio_inputs().map(f32::from_bits);
-        assert_eq!(sums, observed.map(|value| value as f32));
+        assert_eq!(sums, observed);
         assert!(sums[2] + sums[3] > 0.);
         assert_eq!(
             team.first_outer_turret_kill_time,

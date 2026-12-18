@@ -1,15 +1,12 @@
 use super::{Batch, messages::wire_id, slots::tower_aggro::View};
-use halcyon_protocol::LevelUpBody;
+use halcyon_protocol::{
+    AttributeChange, BuffApplication, BuffDefinition as Def, BuffPrefix, LevelUpBody,
+};
+use halcyon_sim::TurretEffect;
 use halcyon_sim::{Kind, TICK_HZ, World};
 
-// ARAL ff8a37e1: 0451 game clocks and the intervening 10 Hz pulses put
-// the two tower batches at approximately 240.1s and 360.1s from world start.
-// The second ARAL stream confirms the first batch. No stream covers 480.1s.
-const PULSE_OFFSET: u64 = TICK_HZ / 10;
-const TOWER_LEVEL_TICKS: [u64; 2] = [240 * TICK_HZ + PULSE_OFFSET, 360 * TICK_HZ + PULSE_OFFSET];
-
 pub(crate) fn append(world: &World, view: &View, out: &mut Batch) {
-    if !TOWER_LEVEL_TICKS.contains(&world.tick) {
+    if !world.aral_turret_level_tick() {
         return;
     }
     // The original sends each side in ascending static slot order, away first.
@@ -31,6 +28,95 @@ pub(crate) fn append(world: &World, view: &View, out: &mut Batch) {
                     .encode_padded(),
                 );
             }
+        }
+    }
+}
+
+// ARAL 06 #7554..7557 and #9392..9393. These are additive
+// damage modifiers, separate from weapon and crystal power.
+const DAMAGE_MODIFIERS: [u8; 2] = [13, 14];
+
+pub(crate) fn effect(
+    out: &mut Batch,
+    tower: u32,
+    change: TurretEffect,
+    visible: &impl Fn(u32) -> bool,
+) {
+    if !visible(tower) {
+        return;
+    }
+    let actor = u32::from(wire_id(tower));
+    let grant = |target: u32, instance: u32, definition: Def, seconds: f32| {
+        BuffApplication {
+            prefix: BuffPrefix {
+                target,
+                source: actor,
+                instance: instance + u32::from(wire_id(0)),
+                definition: definition.as_raw(),
+                duration_bits: BuffPrefix::truncated_duration_bits(seconds),
+            },
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .expect("ARAL turret contact")
+    };
+    let delta = match change {
+        TurretEffect::Attackable {
+            attacker,
+            instance,
+            ticks,
+        } => {
+            if visible(attacker) {
+                out.push(grant(
+                    u32::from(wire_id(attacker)),
+                    instance,
+                    Def::TurretAttackableTarget,
+                    ticks as f32 / TICK_HZ as f32,
+                ));
+            }
+            return;
+        }
+        TurretEffect::Amplify {
+            instance,
+            ticks,
+            delta,
+        } => {
+            out.push(grant(
+                actor,
+                instance,
+                Def::TurretDamageAmp,
+                ticks as f32 / TICK_HZ as f32,
+            ));
+            delta
+        }
+        TurretEffect::Reset { delta } => delta,
+        TurretEffect::Fall { instance } => {
+            out.push(grant(actor, instance, Def::Revealed, 2.2));
+            return;
+        }
+    };
+    if delta != 0. {
+        out.extend(DAMAGE_MODIFIERS.map(|index| {
+            AttributeChange {
+                actor,
+                source: u32::MAX,
+                value: delta,
+                index,
+                layer: 1,
+                set_mode: 0,
+            }
+            .message()
+        }));
+    }
+}
+
+pub(crate) fn resume(world: &World, view: &View, visible: &impl Fn(u32) -> bool, out: &mut Batch) {
+    for (id, change) in world.active_aral_turret_effects() {
+        if let Some(slot) = world.aral_structure_slot(id)
+            && view.registered(id, slot)
+        {
+            effect(out, id, change, &|actor| actor == id || visible(actor));
         }
     }
 }
@@ -65,6 +151,133 @@ mod tests {
     }
 
     #[test]
+    fn every_recorded_tower_fall_reproduces_team_gold_and_defender_refresh_order() {
+        use crate::modes::aral::fixtures;
+        use crate::replication::{hero_progress, messages};
+        use halcyon_sim::{
+            CombatEvent, CombatFeedback, Command, Event, ProgressionEvent, RewardSource,
+        };
+        let base = u32::from(wire_id(0));
+        let mut counts = [0; 3];
+        for line in include_str!("../modes/aral/fixtures/aral_towers.tsv")
+            .lines()
+            .skip(1)
+        {
+            let cols = line.split_whitespace().collect::<Vec<_>>();
+            let [_, _, teams, target, killer, reveal, gold, timers] = cols[..] else {
+                panic!("{line}")
+            };
+            let teams = teams.bytes().map(|t| t - b'1').collect::<Vec<_>>();
+            let mut world = World::new(7, 6);
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&teams).unwrap();
+            world.use_aral_lane().unwrap();
+            let id = target.parse::<u32>().unwrap() - base;
+            let i = world.entities.gameplay_index(id).unwrap();
+            let side = world.entities[i].team;
+            let local = world.aral_structure_slot(id).unwrap() % 8;
+            // Replay with the observed hero when available. A minion last
+            // hit pays the same roster, so use a living team member there.
+            let src = killer
+                .parse::<u32>()
+                .unwrap()
+                .checked_sub(base)
+                .filter(|id| (1..=6).contains(id))
+                .unwrap_or_else(|| (1..=6).find(|&h| teams[h as usize - 1] != side).unwrap());
+            for j in 6..world.entities.len() {
+                let e = &world.entities[j];
+                if e.team == side
+                    && e.kind == Kind::Tower
+                    && world.aral_structure_slot(e.id).unwrap() % 8 > local
+                {
+                    world.entities.set_hp(j, 0.);
+                }
+            }
+            let defenders = timers
+                .split(',')
+                .filter(|s| *s != "-")
+                .map(|s| s.parse::<u32>().unwrap() - base)
+                .collect::<Vec<_>>();
+            for &defender in &defenders {
+                let j = world.entities.gameplay_index(defender).unwrap();
+                world.entities.set_hp(j, 0.);
+                world.entities.set_respawn(j, 800);
+            }
+            let position = world.entities.position(i);
+            world.entities.set_position(src as usize - 1, position);
+            world.entities.set_hp(i, 0.1);
+            world.command(src, Command::Attack(id)).unwrap();
+            let mut out = Vec::new();
+            let mut actual_timers = Vec::new();
+            for _ in 0..80 {
+                let events = world.step();
+                for event in events {
+                    match event {
+                        Event::Combat(CombatEvent::Feedback {
+                            actor,
+                            feedback: CombatFeedback::DeathReveal { .. },
+                        }) if actor == id => {
+                            messages::append_combat(&mut out, &world, &event, |_| true);
+                        }
+                        Event::Progression(ProgressionEvent::GoldAward {
+                            reward: RewardSource::TowerTeam,
+                            ..
+                        }) => {
+                            hero_progress::append_declared_award(&world, &mut out, &event);
+                        }
+                        Event::Progression(ProgressionEvent::RespawnTimer { id, .. }) => {
+                            actual_timers.push(id)
+                        }
+                        _ => {}
+                    }
+                }
+                if world.entities.hp(i) == 0. {
+                    break;
+                }
+            }
+            assert_eq!(actual_timers, defenders, "{line}");
+            assert_eq!(out.len(), 4, "{line}");
+            let mut expected = fixtures::bytes(reveal);
+            assert!(out[0].is(Opcode::ApplyBuffCompact));
+            // The local scene allocator chooses its own fresh instance.
+            expected[10..14].copy_from_slice(&out[0].body[10..14]);
+            assert_eq!(out[0].body, expected);
+            counts[0] += 1;
+            for (m, expected) in out.iter_mut().skip(1).zip(gold.split(',')) {
+                m.pad_transport_body();
+                assert_eq!(m.body, fixtures::bytes(expected), "{line}");
+                counts[1] += 1;
+            }
+            counts[2] += actual_timers.len();
+        }
+        assert_eq!(counts, [35, 105, 29]);
+    }
+
+    #[test]
+    fn aral_rejoined_structure_declarations_include_all_completed_level_pulses() {
+        let mut w = aral_world();
+        for (tick, level) in [
+            (4801, 1.),
+            (4802, 2.),
+            (7202, 3.),
+            (9602, 4.),
+            (12002, 5.),
+            (14402, 5.),
+        ] {
+            w.tick = tick - 1;
+            w.step();
+            let mut towers = 0;
+            for e in w.entities.iter_views().filter(|e| e.kind == Kind::Tower) {
+                let declaration = aral::spawn::structure(&w, e).unwrap();
+                let body = EntitySpawnBody::read_body(&declaration.body).unwrap();
+                assert_eq!(body.stat_level(), level, "{tick}");
+                towers += 1;
+            }
+            assert_eq!(towers, 10);
+        }
+    }
+
+    #[test]
     fn only_observed_ticks_emit_the_ten_towers_in_wire_order_including_fallen_ones() {
         let mut world = aral_world();
         let mut view = View::default();
@@ -85,7 +298,7 @@ mod tests {
         }
         let mut out = Batch::new();
         let mut ticks = Vec::new();
-        for tick in 0..=10_000 {
+        for tick in 0..=14_500 {
             world.tick = tick;
             append(&world, &view, &mut out);
             if !out.is_empty() {
@@ -94,7 +307,381 @@ mod tests {
                 out.clear();
             }
         }
-        assert_eq!(ticks, [4802, 7202]);
+        assert_eq!(ticks, [4802, 7202, 9602, 12002]);
+    }
+
+    #[tokio::test]
+    async fn a_crystal_hit_after_the_shooters_death_reaches_both_teams_that_saw_the_shot() {
+        use crate::replication::aral_tests::{connect, room_with_six_seats};
+        use crate::transport::Delivery;
+        use halcyon_protocol::ImpactBody;
+        use halcyon_sim::{
+            CombatEvent, DamageOrigin, DamagePresentation, DamageSchool, Event, ImpactEffect,
+            ProjectileId,
+        };
+        // 8033dd36 local reproduction. 1500 shoots at 684.70 and falls
+        // at 684.95. The other team still needs the 399 damage at 685.20.
+        let shared = room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.world.entities[0].type_id = halcyon_data::EntityTemplate::Caine.as_raw();
+        room.phase(crate::RoomPhase::Running);
+        let opening = aral::opening(&mut room, 0, None);
+        let mut streams = [0, 3, 4].map(|seat| {
+            room.scene_views[seat].declarations(&opening);
+            connect(&mut room, seat)
+        });
+        let source = 1;
+        let target = halcyon_sim::ARAL_FIRST_STATIC_ACTOR + 9;
+        let slot = room.world.entities.gameplay_index(target).unwrap();
+        assert_eq!(room.world.entities[slot].kind, Kind::Crystal);
+        let pos = room.world.entities.position(slot);
+        room.world.entities.set_position(0, pos);
+        room.world.entities.set_position(1, pos);
+        let projectile = Some(ProjectileId::Hero(14));
+        room.replicate(&[CombatEvent::Attack {
+            source,
+            target,
+            projectile,
+        }
+        .into()]);
+        for rx in &mut streams {
+            assert!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(Delivery::into_records)
+                    .any(|m| crate::replication::npc_attack::actors(&m) == Some((source, target)))
+            );
+        }
+        room.world.tick += 5;
+        let death = room.world.apply_true_damage(source, f32::MAX);
+        room.replicate(&death);
+        room.seats[4].peers[0].as_mut().unwrap().generation += 1;
+        room.world.tick += 5;
+        let impact = Event::Combat(CombatEvent::Damage {
+            source,
+            target,
+            amount: 399.,
+            hp: 500.,
+            projectile,
+            effect: ImpactEffect::Standard,
+            presentation: Some(DamagePresentation {
+                origin: DamageOrigin::BasicAttack,
+                school: DamageSchool::Weapon,
+                source_kind: Some(Kind::Hero),
+                critical: false,
+                basic_projectile_release_tick: Some(0),
+                unclamped_hp_damage: 399.,
+                absorbed: 0.,
+                shield_before: Default::default(),
+                shield_after: Default::default(),
+            }),
+        });
+        room.replicate(&[impact]);
+        for (seat, (rx, expected)) in [0, 3, 4].into_iter().zip(streams.iter_mut().zip([1, 1, 0])) {
+            let hits = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .filter(|m| {
+                    m.is(Opcode::HealthImpact)
+                        && ImpactBody::read_body(&m.body).is_ok_and(|i| {
+                            i.target == u32::from(wire_id(target))
+                                && i.source == 1500
+                                && i.operand == -399.
+                        })
+                })
+                .count();
+            assert_eq!(hits, expected, "seat {seat}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lethal_minion_arrow_after_shooter_death_reaches_witnesses_before_tower_fall() {
+        use crate::replication::aral_tests::{connect, room_with_six_seats};
+        use crate::transport::Delivery;
+        use halcyon_protocol::{HealthImpactType, ImpactBody};
+        use halcyon_sim::{
+            CombatEvent, DamageOrigin, DamagePresentation, DamageSchool, Event, ImpactEffect,
+            LifecycleEvent, ProjectileId,
+        };
+        let shared = room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        let opening = aral::opening(&mut room, 0, None);
+        let target = halcyon_sim::ARAL_FIRST_STATIC_ACTOR + 7;
+        let source = 835;
+        let seat = 0;
+        room.scene_views[seat].declarations(&opening);
+        let mut rx = connect(&mut room, seat);
+        let death = Event::Lifecycle(LifecycleEvent::Death {
+            id: source,
+            killer: target,
+        });
+        aral::death::schedule(&mut room, &[death]);
+        let world = &room.world;
+        let index = world.entities.gameplay_index(target).unwrap();
+        let mut pending = std::mem::take(&mut room.dead_actors);
+        aral::death::witness(&mut pending, source, 0, &room.seats, &room.world);
+        room.dead_actors = pending;
+        room.visible[0].insert(target);
+        room.world.entities.set_hp(index, 0.);
+        let hit = |from, amount, hp| {
+            Event::Combat(CombatEvent::Damage {
+                projectile: Some(ProjectileId::Npc(from)),
+                source: from,
+                target,
+                amount,
+                hp,
+                effect: ImpactEffect::Standard,
+                presentation: Some(DamagePresentation {
+                    origin: DamageOrigin::Ability,
+                    school: DamageSchool::Weapon,
+                    source_kind: Some(Kind::Minion),
+                    critical: false,
+                    basic_projectile_release_tick: None,
+                    unclamped_hp_damage: 31.,
+                    absorbed: 0.,
+                    shield_before: Default::default(),
+                    shield_after: Default::default(),
+                }),
+            })
+        };
+        let last = 17.3215;
+        room.replicate(&[
+            hit(1, 31., last),
+            hit(source, last, 0.),
+            Event::Lifecycle(LifecycleEvent::Death {
+                id: target,
+                killer: source,
+            }),
+        ]);
+        let rows = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .filter(|m| m.is(Opcode::HealthImpact) || m.is(Opcode::ActorDeath))
+            .collect::<Vec<_>>();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        let a = ImpactBody::read_body(&rows[0].body).unwrap();
+        let b = ImpactBody::read_body(&rows[1].body).unwrap();
+        // The second hit removes only the remaining HP, but 041E still
+        // displays the full amount (also true for arrows already in flight).
+        assert_eq!((a.operand, b.operand), (-31., -31.));
+        let target = u32::from(wire_id(target));
+        let source = u32::from(wire_id(source));
+        assert_eq!(
+            (b.target, b.source, b.impact_type()),
+            (target, source, HealthImpactType::Minion)
+        );
+        assert_eq!(rows[2], Message::actor_death(target, source));
+    }
+
+    #[tokio::test]
+    async fn tower_awards_and_dead_defender_timers_reach_both_teams_once_before_unlock() {
+        use crate::replication::aral_tests::{connect, room_with_six_seats};
+        use crate::transport::Delivery;
+        use halcyon_protocol::{ActorResource, ResourceChange, RespawnTimerBody};
+        use halcyon_sim::{Command, Event, LifecycleEvent};
+        let shared = room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        let opening = aral::opening(&mut room, 0, None);
+        let mut streams = [0, 3].map(|seat| {
+            room.scene_views[seat].declarations(&opening);
+            room.scene_views[seat].accept_guard_links(&opening);
+            assert!((1..=6).all(|id| room.scene_views[seat].knows(id)));
+            connect(&mut room, seat)
+        });
+        let read = |rx: &mut tokio::sync::mpsc::Receiver<Delivery>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect::<Vec<_>>()
+        };
+        let tower = halcyon_sim::ARAL_FIRST_STATIC_ACTOR + 15;
+        let idx = room.world.entities.gameplay_index(tower).unwrap();
+        let position = room.world.entities.position(idx);
+        room.world.entities.set_position(0, position);
+        room.world.entities.set_hp(idx, 0.1);
+        room.tick();
+        for rx in &mut streams {
+            read(rx);
+        }
+        for dead in [2, 4, 5] {
+            room.world.entities.set_hp(dead, 0.);
+            room.world.entities.set_respawn(dead, 200);
+        }
+        room.world.command(1, Command::Attack(tower)).unwrap();
+        let rewards = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(ResourceChange::read)
+                .filter(|r| r.index == ActorResource::SpendableGold.raw() && r.value == 300.)
+                .map(|r| r.actor)
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..80 {
+            let events = room.tick_capturing_events();
+            let frames = streams.each_mut().map(&read);
+            if !events.iter().any(
+                |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == tower),
+            ) {
+                continue;
+            }
+            let refreshed = events
+                .iter()
+                .filter_map(|e| match e {
+                    Event::Progression(halcyon_sim::ProgressionEvent::RespawnTimer {
+                        id, ..
+                    }) => Some(*id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(refreshed, [6, 5]);
+            for batch in &frames {
+                assert_eq!(rewards(batch), [1502, 1501, 1500]);
+                let timers = batch
+                    .iter()
+                    .filter(|m| m.is(Opcode::ActorRespawnTimer))
+                    .map(|m| RespawnTimerBody::read_padded_zero(&m.body).unwrap().actor)
+                    .collect::<Vec<_>>();
+                assert_eq!(timers, [1505, 1504]);
+                let index = |opcode| batch.iter().position(|m| m.is(opcode)).unwrap();
+                let award = batch
+                    .iter()
+                    .position(|m| ResourceChange::read(m).is_some_and(|r| r.value == 300.))
+                    .unwrap();
+                assert!(
+                    index(Opcode::ActorDeath) < award && award < index(Opcode::ActorRespawnTimer)
+                );
+                assert!(index(Opcode::ActorRespawnTimer) < index(Opcode::DecrementBuffStack));
+            }
+            for batch in &frames {
+                let death = batch.iter().position(|m| m.is(Opcode::ActorDeath)).unwrap();
+                let marker = |def: Def| {
+                    batch.iter().position(|m|matches!(m.fields(),Ok(halcyon_protocol::Fields::BuffApplication(b)) if b.prefix.source==u32::from(wire_id(tower)) && b.prefix.definition==def.as_raw()))
+                };
+                assert!(marker(Def::TurretAttackableTarget).is_some_and(|i| i < death));
+                assert!(marker(Def::Revealed).is_some_and(|i| i > death));
+            }
+            let mut joined = connect(&mut room, 1);
+            room.tick();
+            for rx in &mut streams {
+                assert!(rewards(&read(rx)).is_empty());
+            }
+            assert!(rewards(&read(&mut joined)).is_empty());
+            // The already declared corpse remains the source of a single
+            // delayed impact on both sides. No shot or new ramp is emitted.
+            let mut blasts = [Vec::new(), Vec::new()];
+            for age in 2..=3 * TICK_HZ {
+                room.world.entities.set_position(0, position);
+                room.tick();
+                for (seat, rx) in streams.iter_mut().enumerate() {
+                    for message in read(rx) {
+                        if message.is(Opcode::HealthImpact) {
+                            let b = halcyon_protocol::ImpactBody::read_body(&message.body).unwrap();
+                            if b.source == u32::from(wire_id(tower))
+                                && b.target == 1500
+                                && b.word == 10
+                            {
+                                assert!(b.operand < 0.);
+                                blasts[seat].push((age, b.byte));
+                            }
+                        }
+                    }
+                }
+                read(&mut joined);
+            }
+            assert_eq!(blasts, [vec![(46, 3)], vec![(46, 3)]]);
+            return;
+        }
+        panic!("outer turret did not fall");
+    }
+
+    #[test]
+    fn tower_modifiers_follow_original_contact_and_expiry_orders() {
+        use halcyon_protocol::Fields;
+        use std::collections::{BTreeMap, VecDeque};
+        let fixture =
+            aral::fixtures::indexed(include_str!("../modes/aral/fixtures/tower_contacts.tsv"));
+        let base = u32::from(wire_id(0));
+        let mut previous = VecDeque::new();
+        let mut stacks = BTreeMap::<(u8, u32), u8>::new();
+        let mut falling = BTreeMap::new();
+        let mut dead = std::collections::BTreeSet::new();
+        let mut late = 0;
+        let mut counts = [0usize; 5];
+        for (game, index, expected) in fixture {
+            let mut batch = Vec::new();
+            if let Ok(Fields::BuffApplication(buff)) = expected.fields() {
+                assert!(previous.is_empty());
+                let prefix = buff.prefix;
+                let tower = prefix.source - base;
+                let instance = prefix.instance - base;
+                let key = (game, tower);
+                let change = match prefix.definition {
+                    x if x == Def::TurretAttackableTarget.as_raw() => {
+                        counts[0] += 1;
+                        TurretEffect::Attackable {
+                            attacker: prefix.target - base,
+                            instance,
+                            ticks: 3 * TICK_HZ,
+                        }
+                    }
+                    x if x == Def::TurretDamageAmp.as_raw() => {
+                        counts[1] += 1;
+                        let delta = if dead.contains(&key) {
+                            late += 1;
+                            0.
+                        } else if stacks.get(&key) == Some(&2) {
+                            0.
+                        } else {
+                            *stacks.entry(key).or_default() += 1;
+                            0.625
+                        };
+                        TurretEffect::Amplify {
+                            instance,
+                            ticks: 4 * TICK_HZ,
+                            delta,
+                        }
+                    }
+                    x if x == Def::Revealed.as_raw() => {
+                        counts[2] += 1;
+                        let death = falling.remove(&key).unwrap();
+                        assert!((1..=4).contains(&(index - death)));
+                        assert!(!stacks.contains_key(&key));
+                        TurretEffect::Fall { instance }
+                    }
+                    _ => panic!(),
+                };
+                effect(&mut batch, tower, change, &|_| true);
+            } else if let Some(change) = AttributeChange::read(&expected) {
+                counts[3] += 1;
+                if previous.is_empty() {
+                    let tower = change.actor - base;
+                    let stack = stacks.remove(&(game, tower)).unwrap();
+                    effect(
+                        &mut batch,
+                        tower,
+                        TurretEffect::Reset {
+                            delta: -0.625 * f32::from(stack),
+                        },
+                        &|_| true,
+                    );
+                    counts[4] += 1;
+                }
+            } else if expected.is(Opcode::ActorDeath) {
+                let death = halcyon_protocol::DeathBody::read_body(&expected.body).unwrap();
+                assert!(dead.insert((game, death.victim - base)));
+                falling.insert((game, death.victim - base), index);
+                continue;
+            } else {
+                assert!(expected.is(Opcode::HealthImpact));
+                continue;
+            }
+            previous.extend(batch);
+            let mut emitted = previous.pop_front().unwrap();
+            emitted.pad_transport_body();
+            assert_eq!(emitted, expected, "game {game} #{index}");
+            assert!(is_recordable_message(emitted));
+        }
+        assert!(previous.is_empty() && falling.is_empty() && stacks.is_empty());
+        assert_eq!(late, 2);
+        assert_eq!(counts, [52, 139, 35, 384, 77]);
     }
 
     #[test]
@@ -132,7 +719,7 @@ mod tests {
             let (_rooms, _, shared, _rx, _) = confirm_solo_room(mode, None, None);
             let mut room = shared.lock().unwrap();
             room.tick();
-            for tick in [4802, 7202] {
+            for tick in [4802, 7202, 9602, 12002] {
                 room.world.tick = tick;
                 let frames = room.build_replication_frames(
                     &[],

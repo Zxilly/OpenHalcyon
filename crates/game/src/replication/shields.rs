@@ -88,12 +88,7 @@ impl Change {
         {
             return;
         }
-        for &seat in seats {
-            frames[seat]
-                .phase4_impacts_health
-                .extend(shared.iter().cloned());
-        }
-        shared.clear();
+        SeatTickFrame::flush_impacts(shared, seats, frames);
     }
 
     pub(super) fn append(self, out: &mut Batch, view: &mut View) {

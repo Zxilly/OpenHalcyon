@@ -103,13 +103,14 @@ pub(crate) fn release_with_override(
     frame_events: &[Event],
     visible: impl Fn(u32) -> bool,
 ) -> Option<Message> {
-    let Event::Combat(CombatEvent::Attack {
-        source,
-        target,
-        projectile,
-    }) = *event
-    else {
-        return None;
+    let (source, target, projectile, dry_fire) = match *event {
+        Event::Combat(CombatEvent::Attack {
+            source,
+            target,
+            projectile,
+        }) => (source, target, projectile, false),
+        Event::Combat(CombatEvent::CaineDryFire { source, target }) => (source, target, None, true),
+        _ => return None,
     };
     if source == target || !visible(source) || !visible(target) {
         return None;
@@ -154,7 +155,9 @@ pub(crate) fn release_with_override(
                 swings[(roll % swings.len() as u64) as usize] as u8
             }
             (Kind::Hero, TemplateRole::Hero) => {
-                if let Some(override_sel) = aa_override_selector {
+                if dry_fire && template == EntityTemplate::Caine {
+                    halcyon_data::CaineBasicAttack::NoAmmo as u8
+                } else if let Some(override_sel) = aa_override_selector {
                     override_sel
                 } else if template == EntityTemplate::Glaive
                     && frame_events.iter().any(|ev| matches!(*ev,
@@ -162,6 +165,10 @@ pub(crate) fn release_with_override(
                         if (caster, victim) == (source, target)))
                 {
                     crate::abilities::catalog::unique_recast_selector(actor.type_id, halcyon_sim::AbilitySlot::A)?
+                } else if template == EntityTemplate::Baptiste
+                    && super::baptiste::empowered_at_release(world, source, event, frame_events)
+                {
+                    halcyon_data::BaptisteBasicAttack::empowered(alt_swing) as u8
                 } else if template == EntityTemplate::Baron
                     && world.is_baron_quick_attack_active(source)
                 {
@@ -222,7 +229,7 @@ pub(crate) fn release_with_override(
                 | TemplateRole::MinionSiege5v5
                 | TemplateRole::MinionCaptain5v5
                 | TemplateRole::CombatNeutral
-                | TemplateRole::SceneryOrShop,
+                | TemplateRole::VisionDevice | TemplateRole::SceneryOrShop,
             ) => return None,
         }
     };
@@ -251,6 +258,10 @@ pub(crate) fn cancel_swing(
         Kind::Hero => {
             if let Some(override_sel) = aa_override_selector {
                 override_sel
+            } else if actor.type_id == EntityTemplate::Baptiste.as_raw()
+                && world.reap_empowerment(source).is_some()
+            {
+                halcyon_data::BaptisteBasicAttack::empowered(alt_swing) as u8
             } else {
                 let template = EntityTemplate::from_raw(actor.type_id)?;
                 hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
@@ -278,6 +289,7 @@ pub(crate) fn release_position(room: &crate::Room, event: &Event) -> Option<Mess
     let world = &room.world;
     let source = match *event {
         Event::Combat(CombatEvent::Attack { source, .. })
+        | Event::Combat(CombatEvent::CaineDryFire { source, .. })
         | Event::HeroAbility(HeroAbilityEvent::DoubleDown { source, .. }) => source,
         _ => return None,
     };
@@ -286,9 +298,7 @@ pub(crate) fn release_position(room: &crate::Room, event: &Event) -> Option<Mess
         .get_view(world.entities.gameplay_index(source)?)?;
     let wire = wire_id(source);
     let lane_release = actor.kind == Kind::Minion
-        && world
-            .blitz_state()
-            .is_some_and(|mode| mode.variant == halcyon_sim::map_blitz::BlitzVariant::Standard)
+        && world.uses_standard_blitz_basic_attack_phases()
         && matches!(
             EntityTemplate::from_raw(actor.type_id),
             Some(
@@ -390,7 +400,8 @@ pub(crate) fn actors(m: &Message) -> Option<(u32, u32)> {
         return None;
     }
     let body = halcyon_protocol::PlayTargetAbilityBody::read_exact(&m.body).ok()?;
-    let valid_selector = body.selector <= halcyon_protocol::LaneBasicSwing::TankAlternate as u8
+    let valid_selector = body.selector == halcyon_data::CaineBasicAttack::NoAmmo as u8
+        || body.selector <= halcyon_protocol::LaneBasicSwing::TankAlternate as u8
         || is_valid_hero_basic_selector(body.selector);
     if !valid_selector
         || !(1500..65535).contains(&body.actor)
@@ -451,35 +462,32 @@ pub(crate) fn append_into_frames(
     events: &[Event],
     frames: &mut [super::SeatTickFrame],
 ) {
-    for ((seat, actor), view) in seats.iter().zip(&world.entities).zip(views.iter_mut()) {
-        let attack_ready =
-            seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
-        if usize::from(actor.team) != team
-            || actor.kind != Kind::Hero
-            || !attack_ready
-            || !view.knows(actor.id)
-        {
-            continue;
-        }
-        let Some(peer) = seat.gameplay_peer() else {
-            continue;
-        };
-        for event in events {
-            if let Event::Combat(CombatEvent::Attack {
+    // For ordinary ranged basics 0415 is the launch. Gwen and Baron
+    // publish a separate projectile after their windup and are witnessed
+    // by npc_projectile only if that later record reaches the connection.
+    let basic_releases = events
+        .iter()
+        .filter_map(|event| {
+            let Event::Combat(CombatEvent::Attack {
                 source,
                 target,
                 projectile: Some(id),
             }) = *event
-                && source == actor.id
-                && view.knows(target)
-                && out
-                    .iter()
-                    .any(|message| actors(message) == Some((source, target)))
+            else {
+                return None;
+            };
+            let shooter = &world.entities[world.entities.gameplay_index(source)?];
+            if shooter.kind != Kind::Hero
+                || (shooter.type_id == EntityTemplate::Gwen.as_raw()
+                    && world.uses_deferred_gwen_projectile())
+                || (shooter.type_id == EntityTemplate::Baron.as_raw()
+                    && world.uses_baron_rocket_impact())
             {
-                view.remember_own_basic_release(id, peer.generation);
+                return None;
             }
-        }
-    }
+            Some(((source, target), id))
+        })
+        .collect::<Vec<_>>();
     let tracked_ringo = out.iter().any(|m| {
         matches!(
             m.opcode,
@@ -495,20 +503,29 @@ pub(crate) fn append_into_frames(
         .zip(views.iter_mut())
         .enumerate()
     {
-        if usize::from(actor.team) != team || seat.gameplay_peer().is_none() {
+        if usize::from(actor.team) != team {
             continue;
         }
-        let Some(frame) = frames.get_mut(idx) else {
+        let (Some(frame), Some(peer)) = (frames.get_mut(idx), seat.gameplay_peer()) else {
             continue;
         };
-        let ringo_ready =
-            seat.world_actor_written && seat.preamble.confirmed() && seat.peers[1].is_none();
-        let attack_ready =
-            seat.peers[1].is_some() || (seat.world_actor_written && seat.preamble.confirmed());
+        let ringo_ready = seat.control_events_ready() && seat.peers[1].is_none();
+        let attack_ready = seat.scene_events_ready();
         for (m, guard) in guarded_releases(out) {
             if can_receive(guard, ringo_ready, attack_ready, view, actor.id)
                 && (!tracked_ringo || ringo::track(view, m))
             {
+                if !basic_releases.is_empty()
+                    && !peer.unavailable()
+                    && let Some(pair) = actors(m)
+                {
+                    for &(_, projectile) in basic_releases
+                        .iter()
+                        .filter(|(targets, _)| *targets == pair)
+                    {
+                        view.remember_projectile(projectile, peer.generation);
+                    }
+                }
                 if tracked_ringo {
                     ringo::face_attack_target(
                         &mut frame.phase3_cast_launch,
@@ -533,7 +550,13 @@ pub(crate) fn append_into_frames(
                     && let Ok(pos_body) = halcyon_protocol::PositionBody::read_body(&m.body)
                     && let Some(actor_id) = pos_body.actor.checked_sub(1499)
                     && (view.mirror.recent_hero_corr(actor_id, world.tick)
-                        || view.mirror.recent_non_hero_corr(actor_id, world.tick)
+                        // In six-player Blitz the position belongs to the
+                        // lane unit's attack, even immediately after a walk correction.
+                        || (view.mirror.recent_non_hero_corr(actor_id, world.tick)
+                            && !(guard.is(crate::Opcode::PlayTargetAbility)
+                                && world.uses_standard_blitz_basic_attack_phases()
+                                && world.entities.gameplay_index(actor_id)
+                                    .is_some_and(|i| world.entities[i].kind == Kind::Minion)))
                         || (guard.is(crate::Opcode::PlayTargetAbility)
                             && defer_release_position(view, actor_id, pos_body, world.tick)))
                 {

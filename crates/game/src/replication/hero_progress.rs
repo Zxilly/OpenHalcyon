@@ -2,8 +2,7 @@ use halcyon_protocol::{
     ActorResource, AttributeChange, BuffApplication, BuffDefinition, BuffExtras, BuffPrefix,
     HeroSpawnBody, Message, ResourceChange, ce::KnownQueue,
 };
-use halcyon_sim::map_5v5::AmbientPayout;
-use halcyon_sim::{ActorView, Event, Kind, World};
+use halcyon_sim::{ActorView, AmbientPayout, Event, Kind, World};
 use halcyon_sim::{ProgressionEvent, RewardSource};
 
 use super::messages::{append_combat, wire_id};
@@ -59,10 +58,15 @@ pub(super) fn reconcile_hp(
     }
 }
 
-pub(super) fn uses_stamina_deltas(world: &World, queue: Option<KnownQueue>, id: u32) -> bool {
+pub(super) fn uses_secondary_deltas(world: &World, queue: Option<KnownQueue>, id: u32) -> bool {
     (queue == Some(KnownQueue::CasualAral)
         || (queue == Some(KnownQueue::SoloBots) && world.is_5v5_enabled()))
-        && world.actor_uses_stamina(id)
+        && (world.actor_uses_stamina(id)
+            || (queue == Some(KnownQueue::CasualAral)
+                && world.entities.gameplay_index(id).is_some_and(|idx| {
+                    world.entities[idx].type_id
+                        == halcyon_data::EntityTemplate::Blackfeather.as_raw()
+                })))
 }
 
 /// Live 041D only. Declarations and visibility recovery carry the post-tick
@@ -78,8 +82,8 @@ pub(crate) fn secondary_update(
             id, current, delta, ..
         }) => {
             // ff8a37e1 (Idris, Lance), b98d3255 (Lance) and c65272bb
-            // (Idris) use ADD for continuous stamina updates, including regen.
-            if uses_stamina_deltas(world, queue, id) {
+            // (Idris) use ADD for stamina. ARAL 04/08 do the same for Blackfeather's focus.
+            if uses_secondary_deltas(world, queue, id) {
                 (id, delta, false)
             } else {
                 (id, current, true)
@@ -142,7 +146,7 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
             body.item_ids[slot_idx] = slot.item_id;
             body.item_handles[slot_idx] = slot.handle;
             // CE ActionSpawnHero (0xc03b80) requires item_stacks >= 1 for equipped items (#253).
-            body.item_stacks[slot_idx] = 1;
+            body.item_stacks[slot_idx] = u32::from(slot.stacks);
             // Stormguard is a passive. Its timer is entirely in 048A, even
             // mid-cooldown (c65272bb, hero 1517, 50.042 s).
             if !world.is_5v5_enabled() || !crate::abilities::cooldowns::is_stormguard(slot.item_id)
@@ -172,6 +176,14 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     } else if world.uses_standard_blitz_basic_attack_phases() {
         body.move_speed_bonus = world.blitz_travel_speed(actor.id);
     }
+    if world.tick == 0
+        && world.is_aral_lane()
+        && actor.type_id == halcyon_data::EntityTemplate::Saw.as_raw()
+    {
+        // The pristine 03F3 already contains one stack. 03EF clears it.
+        body.attack_speed_bonus += halcyon_sim::SPIN_UP_ATTACK_SPEED;
+        body.move_speed_bonus += halcyon_sim::SPIN_UP_MOVE_SPEED;
+    }
     if let Some((current, maximum)) = world.actor_alt_hp(actor.id) {
         body.alt_hp = current;
         body.max_alt_hp = maximum;
@@ -186,20 +198,9 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     let (pending_gold, pending_xp) = world.pending_passive_income(actor);
     if let Some(score) = world.player_score(actor.id) {
         let income = score.gold_income;
-        let worth = u64::from(income.starting_balance)
-            + income.passive_awards
-            + income.last_hit_bounties
-            + income.assist_quarter_coins / 4
-            + income.lane_proximity_awards;
-        let fraction = if world
-            .ambient_gold_5v5(actor.id)
-            .is_some_and(|a| a.half_coin)
-        {
-            0.5
-        } else {
-            0.
-        };
-        let fraction = fraction + income.assist_fraction();
+        let lane_half = world.ambient_gold(actor.id).is_some_and(|a| a.half_coin);
+        let worth = income.cumulative_coins(lane_half);
+        let fraction = income.wallet_fraction(lane_half);
         body.set_gold(
             actor.gold() as f32 + fraction + pending_gold,
             worth as f32 + fraction + pending_gold,
@@ -237,6 +238,14 @@ pub(crate) fn append(
     previously_declared: impl Fn(u32) -> bool,
 ) -> bool {
     match *event {
+        Event::Progression(ProgressionEvent::RespawnTimer { id, seconds }) => {
+            if previously_declared(id) {
+                out.push(Message::actor_respawn_timer(
+                    u32::from(wire_id(id)),
+                    seconds,
+                ));
+            }
+        }
         Event::HeroAbility(halcyon_sim::HeroAbilityEvent::AlphaCoreRecovery {
             source,
             seconds,
@@ -342,16 +351,20 @@ pub(crate) fn append(
         Event::Progression(ProgressionEvent::GoldAward {
             id,
             amount,
-            reward: RewardSource::HeroKill { victim },
+            reward:
+                reward @ RewardSource::HeroKill {
+                    victim,
+                    extra_quarters,
+                },
         }) => {
             if previously_declared(id) {
                 // All 36 credited deaths in c65272bb and the three ARAL
                 // streams place the killer's payment immediately before 41.
                 out.push(reward_change(
                     id,
-                    amount as f32,
+                    amount as f32 + f32::from(extra_quarters) / 4.,
                     ActorResource::SpendableGold,
-                    RewardSource::HeroKill { victim },
+                    reward,
                 ));
                 out.push(super::messages::hero_kill_count(id));
                 out.push(counter_change(id, ActorResource::KillStreak, 1.));
@@ -363,7 +376,7 @@ pub(crate) fn append(
                 }
             }
         }
-        Event::Progression(ProgressionEvent::Assist { id, shared, gold }) => {
+        Event::Progression(ProgressionEvent::Assist { id, share, gold }) => {
             if previously_declared(id) {
                 if world.uses_incremental_counters() {
                     if let Some(amount) = gold
@@ -380,7 +393,7 @@ pub(crate) fn append(
                     out.push(counter_change(
                         id,
                         ActorResource::AssistStreak,
-                        if shared { 0.5 } else { 1. },
+                        share.weight(),
                     ));
                 } else {
                     append_counters(
@@ -457,11 +470,11 @@ pub(super) fn counter_change(id: u32, resource: ActorResource, value: f32) -> Me
     .message()
 }
 
-fn counter_message(
+fn absolute_counter(
     id: u32,
     scores: halcyon_sim::CombatCounters,
     resource: ActorResource,
-) -> Message {
+) -> ResourceChange {
     let value = match resource {
         ActorResource::KillStreak => scores.kill_streak,
         ActorResource::DeathStreak => scores.death_streak,
@@ -474,12 +487,15 @@ fn counter_message(
     };
     ResourceChange {
         actor: u32::from(wire_id(id)),
-        value: value as f32,
+        value: if resource == ActorResource::AssistStreak {
+            scores.assist_streak_value()
+        } else {
+            value as f32
+        },
         index: resource.raw(),
         set_mode: 1,
         flags: [0, 0],
     }
-    .message()
 }
 
 pub(super) fn append_counters(
@@ -492,7 +508,7 @@ pub(super) fn append_counters(
         out.extend(
             resources
                 .iter()
-                .map(|&resource| counter_message(id, score.combat_counters, resource)),
+                .map(|&resource| absolute_counter(id, score.combat_counters, resource).message()),
         );
     }
 }
@@ -512,7 +528,7 @@ fn ambient_payout(id: u32, payout: AmbientPayout, ticks: u64) -> Message {
         suffix: &[],
     }
     .to_message()
-    .expect("5v5 ambient payout")
+    .expect("lane ambient payout")
 }
 
 fn ambient_stacks(id: u32, instance: u32, stacks: u16) -> Message {
@@ -530,13 +546,13 @@ fn ambient_stacks(id: u32, instance: u32, stacks: u16) -> Message {
         suffix: &[],
     }
     .to_message()
-    .expect("5v5 ambient stacks")
+    .expect("lane ambient stacks")
 }
 
 pub(super) fn append_counter_snapshot(out: &mut Vec<Message>, world: &World, id: u32) {
     // c65272bb: every new 45 contributes to a single persistent instance, including
     // across Alpha's deaths at 56.501s and 99.435s. Never replay the gold delta.
-    if let Some(ambient) = world.ambient_gold_5v5(id) {
+    if let Some(ambient) = world.ambient_gold(id) {
         out.extend(
             ambient
                 .active(world.tick)
@@ -551,8 +567,34 @@ pub(super) fn append_counter_snapshot(out: &mut Vec<Message>, world: &World, id:
         && score.combat_counters != halcyon_sim::CombatCounters::default()
     {
         out.extend(
-            COUNTER_RESOURCES.map(|resource| counter_message(id, score.combat_counters, resource)),
+            COUNTER_RESOURCES
+                .map(|resource| absolute_counter(id, score.combat_counters, resource).message()),
         );
+    }
+}
+
+/// 03F3 carries totals for assists and last hits. The native bounty
+/// display also reads four independent streaks, absent from that body.
+/// Restore the resource values once on a new connection, without
+/// manufacturing extra kill, farm, or payment events in a VGR checkpoint.
+pub(super) fn append_rejoin_streaks(out: &mut Vec<Message>, world: &World, id: u32) {
+    if !world.uses_incremental_counters() {
+        return;
+    }
+    let Some(score) = world.player_score(id) else {
+        return;
+    };
+    for resource in [
+        ActorResource::KillStreak,
+        ActorResource::DeathStreak,
+        ActorResource::AssistStreak,
+        ActorResource::CreepScoreStreak,
+    ] {
+        let mut change = absolute_counter(id, score.combat_counters, resource);
+        if change.value > 0. {
+            change.flags = [1, 0];
+            out.push(change.message());
+        }
     }
 }
 
@@ -563,7 +605,7 @@ pub(crate) fn reward_change(
     reward: RewardSource,
 ) -> Message {
     let flagged = match reward {
-        RewardSource::Bounty | RewardSource::HeroKill { .. } => true,
+        RewardSource::Bounty | RewardSource::HeroKill { .. } | RewardSource::TowerTeam => true,
         RewardSource::PeriodicIncome => resource == ActorResource::Experience,
         RewardSource::Passive | RewardSource::LaneLastHit | RewardSource::CampLastHit { .. } => {
             false
