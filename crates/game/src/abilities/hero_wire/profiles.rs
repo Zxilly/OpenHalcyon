@@ -8,8 +8,8 @@ use halcyon_protocol::FlyoutText;
 use halcyon_sim::NativeItemStat;
 
 pub(super) use halcyon_data::ability_profiles::{
-    BuffKind, BuffTarget, BuffWireSpec, ProjectileKind, ProjectileWireSpec, SlotWireSpec, ZoneKind,
-    ZoneWireSpec, hero_ability_profile as hero_wire_profile,
+    BuffKind, BuffTarget, BuffWireSpec, ProjectileKind, ProjectileWireSpec, SlotWireSpec,
+    hero_ability_profile as hero_wire_profile,
 };
 #[cfg(test)]
 pub(super) use halcyon_data::ability_profiles::{

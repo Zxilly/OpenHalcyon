@@ -38,8 +38,231 @@ struct Lock {
     strafe: Timed,
 }
 
+// ARAL 08: each 0416/0 is followed by 61 and a 607 carrying the angle
+// in radians. The barrage keeps that angle while the launcher moves.
+const LOCKED_PENDING_SECONDS: f32 = 0.5;
+const BARRAGE_HIT_SECONDS: f32 = 0.2;
+const PIERCING_HIT_SECONDS: f32 = 0.6;
+
+#[derive(Clone, Copy)]
+struct Barrage {
+    timer: Timed,
+    angle: f32,
+}
+
+fn with_words(
+    source: u32,
+    target: u32,
+    instance: u32,
+    definition: Def,
+    seconds: f32,
+    extras: BuffExtras,
+) -> Message {
+    let mut prefix =
+        BuffPrefix::timed_self(u32::from(wire_id(target)), instance, definition, seconds);
+    prefix.source = u32::from(wire_id(source));
+    prefix.duration_bits = BuffPrefix::truncated_duration_bits(seconds);
+    BuffApplication {
+        prefix,
+        extras: Some(extras),
+        suffix: &[0; 4],
+    }
+    .to_message()
+    .expect("fixed Skye effect")
+}
+
+impl Barrage {
+    fn message(self, source: u32, tick: u64) -> Message {
+        with_words(
+            source,
+            source,
+            self.timer.instance,
+            Def::SkyeForwardBarrage,
+            self.timer.remaining(tick),
+            BuffExtras {
+                stacks: 1,
+                words: [self.angle.to_bits(), 0, 0, 0],
+            },
+        )
+    }
+}
+
+pub(super) fn begin_barrage(
+    world: &World,
+    state: &mut AbilityWireState,
+    frames: &mut AbilityTickFrames,
+    source: u32,
+    direction: [f32; 2],
+) {
+    if state.skye.get(&source).is_some_and(|p| p.barrage.is_some()) {
+        return;
+    }
+    let Some(remaining) = world.skye_barrage_remaining_ticks(source) else {
+        return;
+    };
+    let reveal = state.alloc_buff();
+    let channel = Barrage {
+        timer: Timed {
+            instance: state.alloc_buff(),
+            until: world.tick + remaining,
+        },
+        angle: direction[1].atan2(direction[0]),
+    };
+    state.skye.entry(source).or_default().barrage = Some(channel);
+    frames.cast_and_launch.push((
+        TargetedDelivery::VisibleTo {
+            source,
+            target: None,
+        },
+        vec![
+            apply(source, source, reveal, Def::Revealed, 2.2, false),
+            channel.message(source, world.tick),
+        ],
+    ));
+}
+
+fn finish_barrage(
+    world: &World,
+    frames: &mut AbilityTickFrames,
+    source: u32,
+    channel: Barrage,
+    alive: bool,
+) {
+    let mut messages = Vec::with_capacity(2);
+    // Natural expiry and death consume 607 locally. Only the two early
+    // Suri Strike interruptions (#28502 and #40398) explicitly cancel it.
+    if alive && channel.timer.until > world.tick {
+        messages.push(cancel(source, channel.timer.instance));
+    }
+    if let Some([ready, _, _]) = world.actor_cooldowns(source) {
+        let remaining = ready.saturating_sub(world.tick);
+        messages.push(super::packets::modify_cooldown(
+            u32::from(wire_id(source)),
+            halcyon_data::fnv1a_32_const("Ability__Skye__A"),
+            remaining as f32 / TICK_HZ as f32,
+            halcyon_protocol::CooldownMode::Set,
+        ));
+    }
+    frames.cast_and_launch.push((
+        TargetedDelivery::VisibleTo {
+            source,
+            target: None,
+        },
+        messages,
+    ));
+}
+
+#[derive(Clone, Copy, Default)]
+enum Launch {
+    #[default]
+    Basic,
+    Barrage,
+}
+
+impl Launch {
+    fn jets(self, source: u32, timer: Timed, tick: u64, snapshot: bool) -> Message {
+        match self {
+            Self::Basic => apply(
+                source,
+                source,
+                timer.instance,
+                Def::SkyeJumpJets,
+                timer.remaining(tick),
+                snapshot,
+            ),
+            Self::Barrage => with_words(
+                source,
+                source,
+                timer.instance,
+                Def::SkyeJumpJets,
+                timer.remaining(tick),
+                BuffExtras {
+                    stacks: 1,
+                    words: [0.5_f32.to_bits(), 0, 0, 0],
+                },
+            ),
+        }
+    }
+}
+
+fn barrage_timer(instance: u32, tick: u64) -> Timed {
+    Timed {
+        instance: instance + u32::from(wire_id(0)),
+        until: tick + seconds_to_ticks(LOCKED_PENDING_SECONDS),
+    }
+}
+
+pub(crate) fn contact(
+    out: &mut Vec<Message>,
+    source: u32,
+    target: u32,
+    effect: halcyon_sim::ImpactEffect,
+    tick: u64,
+) {
+    let halcyon_sim::ImpactEffect::SkyeBarrage {
+        lock_refresh,
+        piercing,
+        hit,
+        jump_jets,
+    } = effect
+    else {
+        return;
+    };
+    let base = u32::from(wire_id(0));
+    // ARAL 08 #39630..39636. A locked hit pulses the existing target,
+    // it does not add a new hard lock or a circle-strafing grant.
+    if let Some(instance) = lock_refresh {
+        out.push(with_words(
+            source,
+            target,
+            base + instance,
+            Def::SkyeLockedOnTarget,
+            0.,
+            BuffExtras {
+                stacks: 0,
+                words: [0; 4],
+            },
+        ));
+        let pending = base + instance + 1;
+        out.push(apply(
+            source,
+            source,
+            pending,
+            Def::SkyeJumpJetsPending,
+            LOCKED_PENDING_SECONDS,
+            false,
+        ));
+        if let Some(jet) = jump_jets {
+            out.push(cancel(source, pending));
+            out.push(Launch::Barrage.jets(source, barrage_timer(jet, tick), tick, false));
+        }
+    }
+    if let Some(id) = piercing {
+        out.push(apply(
+            source,
+            target,
+            base + id,
+            Def::SkyePiercingHit,
+            PIERCING_HIT_SECONDS,
+            false,
+        ));
+    }
+    out.push(apply(
+        source,
+        target,
+        base + hit,
+        Def::SkyeBarrageHit,
+        BARRAGE_HIT_SECONDS,
+        false,
+    ));
+}
+
 #[derive(Default)]
 pub(super) struct Perk {
+    pending_launch: Launch,
+    jet_launch: Launch,
+    barrage: Option<Barrage>,
+    strike: Option<Strike>,
     lock: Option<Lock>,
     pending: Option<Timed>,
     jets: Option<Timed>,
@@ -52,6 +275,7 @@ impl AbilityWireState {
         let instance = self.alloc_buff();
         let perk = self.skye.entry(source).or_default();
         let original = perk.pending.filter(|p| p.until > tick);
+        perk.pending_launch = Launch::Basic;
         perk.pending = Some(Timed {
             instance: original.map_or(instance, |p| p.instance),
             until: tick + seconds_to_ticks(PENDING_SECONDS),
@@ -78,7 +302,12 @@ fn apply(
     let mut prefix =
         BuffPrefix::timed_self(u32::from(wire_id(target)), instance, definition, seconds);
     prefix.source = u32::from(wire_id(source));
-    if jets && seconds >= JETS_MAX_SECONDS {
+    if matches!(
+        definition,
+        Def::SkyePiercingHit | Def::SkyeBarrageHit | Def::Revealed | Def::SkyeSuriStrike
+    ) {
+        prefix.duration_bits = BuffPrefix::truncated_duration_bits(seconds);
+    } else if jets && seconds >= JETS_MAX_SECONDS {
         prefix.duration_bits = JETS_MAX_BITS;
     } else if definition == Def::SkyeJumpJetsPending && seconds >= PENDING_SECONDS {
         prefix.duration_bits = PENDING_BITS;
@@ -124,6 +353,17 @@ impl Perk {
         if !visible(source) {
             return;
         }
+        if let Some(strike) = self.strike {
+            if strike.line.until > tick {
+                out.push(strike.line_message(source, strike.line.remaining(tick)));
+            }
+            if !strike.landed && strike.dash.until > tick {
+                out.push(strike.dash_message(source, strike.dash.remaining(tick)));
+            }
+        }
+        if let Some(active) = self.barrage.filter(|c| c.timer.until > tick) {
+            out.push(active.message(source, tick));
+        }
         let active = self.lock.filter(|l| l.target_mark.until > tick);
         if let Some(lock) = active {
             if visible(lock.target) {
@@ -156,7 +396,6 @@ impl Perk {
         for (definition, timer) in [
             (Def::SkyeCircleStrafing, active.map(|l| l.strafe)),
             (Def::SkyeJumpJetsPending, self.pending),
-            (Def::SkyeJumpJets, self.jets),
         ] {
             if let Some(timer) = timer.filter(|p| p.until > tick) {
                 out.push(apply(
@@ -168,6 +407,9 @@ impl Perk {
                     true,
                 ));
             }
+        }
+        if let Some(timer) = self.jets.filter(|p| p.until > tick) {
+            out.push(self.jet_launch.jets(source, timer, tick, true));
         }
     }
 }
@@ -319,6 +561,215 @@ impl Projection<'_> {
     }
 }
 
+// The 610 marker describes the straight line of landing points. It
+// outlives short dashes. The 609 dash marker ends on the landing event.
+const SALVO_SECONDS: f32 = 0.61;
+
+#[derive(Clone, Copy)]
+struct Strike {
+    line: Timed,
+    angle: f32,
+    length: f32,
+    dash: Timed,
+    travel_seconds: f32,
+    from_rest: bool,
+    landed: bool,
+    fired: u8,
+}
+
+impl Strike {
+    fn line_message(self, source: u32, remaining: f32) -> Message {
+        with_words(
+            source,
+            source,
+            self.line.instance,
+            Def::SkyeStrikeSalvo,
+            remaining,
+            BuffExtras {
+                stacks: 1,
+                words: [self.angle.to_bits(), self.length.to_bits(), 0, 0],
+            },
+        )
+    }
+
+    fn dash_message(self, source: u32, remaining: f32) -> Message {
+        if self.from_rest {
+            with_words(
+                source,
+                source,
+                self.dash.instance,
+                Def::SkyeSuriStrike,
+                remaining,
+                BuffExtras {
+                    stacks: 1,
+                    words: [0, 0, 1, 0],
+                },
+            )
+        } else {
+            apply(
+                source,
+                source,
+                self.dash.instance,
+                Def::SkyeSuriStrike,
+                remaining,
+                false,
+            )
+        }
+    }
+}
+
+fn cast(frames: &mut AbilityTickFrames, source: u32, messages: Vec<Message>) {
+    frames.cast_and_launch.push((
+        TargetedDelivery::VisibleTo {
+            source,
+            target: None,
+        },
+        messages,
+    ));
+}
+
+pub(super) fn strike_started(
+    world: &World,
+    state: &mut AbilityWireState,
+    frames: &mut AbilityTickFrames,
+    event: &halcyon_sim::HeroAbilityEvent,
+) {
+    let halcyon_sim::HeroAbilityEvent::SkyeStrikeStarted {
+        source,
+        target,
+        target_position,
+        destination,
+        travel_seconds,
+        lock_ticks,
+        from_rest,
+    } = *event
+    else {
+        return;
+    };
+    let tick = world.tick;
+    cast(
+        frames,
+        source,
+        vec![apply(
+            source,
+            source,
+            state.alloc_buff(),
+            Def::Revealed,
+            2.2,
+            false,
+        )],
+    );
+    frames.cast_and_launch.push((
+        TargetedDelivery::VisibleTo {
+            source,
+            target: Some(target),
+        },
+        vec![apply(
+            source,
+            target,
+            state.alloc_buff(),
+            Def::SkyeLockedOnTarget,
+            lock_ticks as f32 / TICK_HZ as f32,
+            false,
+        )],
+    ));
+    let perk = state.skye.entry(source).or_default();
+    if let Some(lock) = perk.lock.as_mut().filter(|l| l.target == target) {
+        lock.target_mark.until = tick + lock_ticks;
+        if lock.strafe.until > tick {
+            cast(frames, source, vec![cancel(source, lock.strafe.instance)]);
+            lock.strafe.until = tick;
+        }
+    }
+    if let Some(channel) = perk.barrage.take() {
+        finish_barrage(world, frames, source, channel, true);
+    }
+    let dx = destination.x - target_position.x;
+    let dz = destination.y - target_position.y;
+    let strike = Strike {
+        line: Timed {
+            instance: state.alloc_buff(),
+            until: tick + seconds_to_ticks(SALVO_SECONDS),
+        },
+        angle: dz.atan2(dx),
+        length: dx.hypot(dz),
+        dash: Timed {
+            instance: state.alloc_buff(),
+            until: tick + seconds_to_ticks(1. + travel_seconds),
+        },
+        travel_seconds,
+        from_rest,
+        landed: false,
+        fired: 0,
+    };
+    cast(
+        frames,
+        source,
+        vec![strike.line_message(source, SALVO_SECONDS)],
+    );
+    state.skye.entry(source).or_default().strike = Some(strike);
+}
+
+pub(super) fn strike_landed(
+    world: &World,
+    state: &mut AbilityWireState,
+    frames: &mut AbilityTickFrames,
+    source: u32,
+) {
+    let instance = state.alloc_buff();
+    let Some(perk) = state.skye.get_mut(&source) else {
+        return;
+    };
+    let Some(strike) = perk.strike.as_mut() else {
+        return;
+    };
+    strike.landed = true;
+    if let Some(lock) = perk.lock.as_mut() {
+        lock.strafe = Timed {
+            instance,
+            until: world.tick + seconds_to_ticks(STRAFE_SECONDS),
+        };
+    }
+    cast(
+        frames,
+        source,
+        vec![
+            cancel(source, strike.dash.instance),
+            apply(
+                source,
+                source,
+                instance,
+                Def::SkyeCircleStrafing,
+                STRAFE_SECONDS,
+                false,
+            ),
+        ],
+    );
+}
+
+pub(super) fn strike_projectile(
+    state: &mut AbilityWireState,
+    source: u32,
+) -> (u32, f32, Option<Message>) {
+    let strike = state.skye.get_mut(&source).and_then(|p| p.strike.as_mut());
+    let mut dash = None;
+    let right = if let Some(strike) = strike {
+        if strike.fired == 0 {
+            dash = Some(strike.dash_message(source, 1. + strike.travel_seconds));
+        }
+        let right = strike.fired % 2 != 0;
+        strike.fired += 1;
+        right
+    } else {
+        false
+    };
+    if right {
+        (halcyon_data::fnv1a_32_const("RocketPod_R"), -1., dash)
+    } else {
+        (halcyon_data::fnv1a_32_const("RocketPod_L"), 1., dash)
+    }
+}
+
 pub(super) fn collect(
     world: &World,
     state: &mut AbilityWireState,
@@ -333,10 +784,54 @@ pub(super) fn collect(
         scope,
         frames,
     };
+    use halcyon_sim::HeroAbilityEvent;
+    let striking = |source, target| {
+        events.iter().any(|ev| {
+            matches!(ev,Event::HeroAbility(
+        HeroAbilityEvent::SkyeStrikeStarted{source:s,target:t,..}) if *s==source && *t==target)
+        })
+    };
     for event in events {
         match *event {
+            Event::HeroAbility(HeroAbilityEvent::SkyeMissileHit { source, target }) => {
+                projection.frames.cast_and_launch.push((
+                    TargetedDelivery::VisibleTo {
+                        source,
+                        target: Some(target),
+                    },
+                    vec![apply(
+                        source,
+                        target,
+                        state.alloc_buff(),
+                        Def::SkyeMissileHit,
+                        1.,
+                        false,
+                    )],
+                ));
+            }
+            Event::Combat(CombatEvent::Damage {
+                source,
+                effect:
+                    halcyon_sim::ImpactEffect::SkyeBarrage {
+                        lock_refresh: Some(instance),
+                        jump_jets,
+                        ..
+                    },
+                ..
+            }) => {
+                let perk = state.skye.entry(source).or_default();
+                if let Some(jet) = jump_jets {
+                    perk.pending = None;
+                    perk.jet_launch = Launch::Barrage;
+                    perk.jets = Some(barrage_timer(jet, world.tick));
+                } else {
+                    perk.pending_launch = Launch::Barrage;
+                    perk.pending = Some(barrage_timer(instance + 1, world.tick));
+                }
+            }
             Event::Combat(CombatEvent::BuffApplied { buff })
-                if buff.kind == SimBuffKind::SkyeTargetLock =>
+                if buff.kind == SimBuffKind::SkyeTargetLock
+                    && !striking(buff.source, buff.target) =>
             {
                 projection.hit(
                     state,
@@ -352,7 +847,9 @@ pub(super) fn collect(
                 remaining_seconds: Some(seconds),
                 ..
             }) => {
-                if let Some(source) = lock_source(state, target, instance) {
+                if let Some(source) = lock_source(state, target, instance)
+                    && !striking(source, target)
+                {
                     projection.hit(state, source, target, instance, seconds);
                 }
             }
@@ -391,6 +888,17 @@ pub(super) fn collect(
         };
         let alive = world.entities.hp(i) > 0.;
         if perk
+            .strike
+            .is_some_and(|s| s.line.until <= tick && (s.landed || s.dash.until <= tick))
+        {
+            perk.strike = None;
+        }
+        if world.skye_barrage_remaining_ticks(source).is_none()
+            && let Some(channel) = perk.barrage.take()
+        {
+            finish_barrage(world, projection.frames, source, channel, alive);
+        }
+        if perk
             .lock
             .is_some_and(|l| !alive || l.target_mark.until <= tick)
             && let Some(lock) = perk.lock.take()
@@ -407,19 +915,25 @@ pub(super) fn collect(
             // All seven captured 606 applications immediately follow a 605
             // cancellation on movement. Bound the grant by the remaining
             // pending window and the longest observed duration (1.2 s).
-            let seconds = pending.remaining(tick).min(JETS_MAX_SECONDS);
+            let launch = perk.pending_launch;
+            let seconds = match launch {
+                Launch::Basic => pending.remaining(tick).min(JETS_MAX_SECONDS),
+                Launch::Barrage => LOCKED_PENDING_SECONDS,
+            };
             perk.pending = None;
-            let instance = state.alloc_buff();
-            state.skye.entry(source).or_default().jets = Some(Timed {
-                instance,
+            let timer = Timed {
+                instance: state.alloc_buff(),
                 until: tick + seconds_to_ticks(seconds),
-            });
+            };
+            let perk = state.skye.entry(source).or_default();
+            perk.jet_launch = launch;
+            perk.jets = Some(timer);
             projection.emit(
                 source,
                 source,
                 vec![
                     cancel(source, pending.instance),
-                    apply(source, source, instance, Def::SkyeJumpJets, seconds, false),
+                    launch.jets(source, timer, tick, false),
                 ],
             );
         }

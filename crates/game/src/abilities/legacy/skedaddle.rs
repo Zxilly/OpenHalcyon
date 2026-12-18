@@ -135,6 +135,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_eight_native_cleanses_use_the_original_selector_and_no_parameter() {
+        use crate::modes::aral::fixtures;
+        let mut count = 0;
+        for row in fixtures::flyouts().filter(|r| r.text.is_some_and(|text| &text[8..12] == "000d"))
+        {
+            let source = row.actor - u32::from(wire_id(0));
+            let mut flyout = observed_batch(source, 700, 701, 0.5, 2.2, false)
+                .unwrap()
+                .remove(2);
+            flyout.pad_transport_body();
+            assert_eq!(
+                flyout.body,
+                fixtures::bytes(row.text.unwrap()),
+                "{}",
+                row.line
+            );
+            count += 1;
+        }
+        assert_eq!(count, 8);
+    }
+
+    #[test]
     fn skedaddle_opened_cast_has_cleanse_then_speed_and_optional_talent_reset() {
         let messages = observed_batch(1, 700, 701, 0.5, 2.2, true).unwrap();
         assert_eq!(

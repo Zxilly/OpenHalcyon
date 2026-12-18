@@ -4,6 +4,7 @@ pub(crate) mod chill_winds;
 pub(super) mod energy;
 pub(crate) mod followups;
 pub(in crate::abilities) mod learned;
+pub(super) mod lorelai;
 pub(crate) mod mobile_bulwark;
 pub(crate) mod projectile;
 pub(crate) mod reboot;

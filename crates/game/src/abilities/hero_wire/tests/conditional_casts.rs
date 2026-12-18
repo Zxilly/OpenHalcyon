@@ -38,7 +38,7 @@ async fn celeste_queen_t3_uses_the_recorded_locator_on_both_hands_and_both_seats
             let mut shots = 0;
             for m in peer {
                 if let Ok(Fields::Projectile(ProjectileAction::FireTracked(f))) = m.fields()
-                    && f.slots[0] == 16
+                    && f.slots[0] == 14
                 {
                     assert_eq!((f.profile_word, f.operand), (locator, 16));
                     assert!(crate::transport::recording::is_recordable_message(
@@ -103,6 +103,78 @@ async fn idris_shroudstep_sends_the_dash_pair_or_one_blink_on_both_seats() {
                 .collect();
             assert_eq!(plays, expected, "WP {weapon}, CP {crystal}");
         }
+    }
+}
+
+#[tokio::test]
+async fn skye_ult_only_reports_multiple_charges_with_raining_death() {
+    let template = EntityTemplate::Skye.as_raw();
+    let key = halcyon_data::fnv1a_32_const("Ability__Skye__C");
+    let selector = catalog::primary_selector(template, AbilitySlot::C).unwrap();
+    let charges = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter(|m| m.is(Opcode::ModifyAbilityCharges))
+            .map(|m| ModifyAbilityChargesBody::read_exact_or_padded(&m.body).unwrap())
+            .filter(|c| c.owner == 1500 && c.ability_slot == u32::from(selector))
+            .map(|c| c.operand)
+            .collect::<Vec<_>>()
+    };
+    let cooldown = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter(|m| m.is(Opcode::ModifyCooldown))
+            .map(|m| ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap())
+            .find(|cd| cd.owner == 1500 && cd.key == key)
+            .unwrap()
+            .value
+    };
+    for talent in [false, true] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_room_with_two_peers(KnownQueue::BlitzBotsSolo, template, 244, 243);
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let enemy = room.world.entities[3].id;
+        room.world.entities.set_ability_ranks(0, [1, 1, 3]);
+        if talent {
+            room.world
+                .set_named_talent(
+                    source,
+                    Some((
+                        "Talent_Skye_RainingDeath",
+                        std::num::NonZeroU8::new(1).unwrap(),
+                    )),
+                    halcyon_data::GameData::builtin(),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            room.world.ability_charge_capacity(source, AbilitySlot::C),
+            Some(if talent { 2 } else { 1 })
+        );
+        room.world
+            .command(source, halcyon_sim::Command::Attack(enemy))
+            .unwrap();
+        tick_peers(&mut room, &mut owner, &mut ally, 20);
+        let aim = room.world.entities.position(3);
+        mage_cast(&mut room, AbilitySlot::C, CastTarget::Point(aim));
+        let batches = tick_peers(&mut room, &mut owner, &mut ally, 7);
+        let (available, remaining) = room
+            .world
+            .ability_charge_state(source, AbilitySlot::C)
+            .unwrap();
+        assert_eq!(available, u8::from(talent));
+        for batch in &batches {
+            assert_eq!(charges(batch), talent.then_some(1).as_slice());
+            let sent = cooldown(batch);
+            if !talent {
+                assert!(sent >= remaining as f32 / TICK_HZ as f32 && sent > 10.);
+            }
+        }
+        let mut resume = vec![];
+        super::super::resume_owner(&room.world, 0, room.world.tick - 1, &mut resume);
+        assert_eq!(charges(&resume), talent.then_some(1).as_slice());
+        assert_eq!(cooldown(&resume), remaining as f32 / TICK_HZ as f32);
     }
 }
 

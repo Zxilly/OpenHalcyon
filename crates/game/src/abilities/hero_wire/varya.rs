@@ -19,6 +19,11 @@ enum Effect {
     Secondary { previous: u32 },
     Watch { quick: bool },
     Impact,
+    StormCast { started: u64 },
+    Storm,
+    EnemyWarning,
+    Windup,
+    StrikeHit(Def),
     QuickSpear,
     Speed { cooldown: Option<f32> },
 }
@@ -52,6 +57,11 @@ impl Pulse {
                 if quick { 0x3800 } else { 0x3c66 },
             ),
             Effect::Impact => (Def::VaryaSpearImpact, 0x34cc),
+            Effect::StormCast { .. } => (Def::VaryaStormCast, 0x40cc),
+            Effect::Storm => (Def::VaryaStorm, 0x4900),
+            Effect::EnemyWarning => (Def::VaryaStormWarning, 0x4633),
+            Effect::Windup => (Def::VaryaStormWindup, 0x4000),
+            Effect::StrikeHit(def) => (def, 0x4000),
             Effect::QuickSpear => (Def::VaryaQuickSpearAvailable, 0x4100),
             Effect::Speed { .. } => (Def::SpeedDecayingUsingBuffVar, 0x4066),
         };
@@ -99,7 +109,15 @@ impl Pulse {
             Effect::Primary => Def::VaryaChainBeamPrimary,
             Effect::Secondary { .. } => Def::VaryaChainBeamSecondary,
             Effect::Impact => Def::VaryaSpearImpact,
-            Effect::Watch { .. } | Effect::Beam | Effect::QuickSpear | Effect::Speed { .. } => {
+            Effect::StrikeHit(def) => def,
+            Effect::StormCast { .. }
+            | Effect::Storm
+            | Effect::Windup
+            | Effect::EnemyWarning
+            | Effect::Watch { .. }
+            | Effect::Beam
+            | Effect::QuickSpear
+            | Effect::Speed { .. } => {
                 return None;
             }
         };
@@ -115,6 +133,11 @@ impl Pulse {
             Effect::Beam | Effect::Primary => Some([0, 0, prefix.source, 1]),
             Effect::Secondary { previous } => Some([0, 0, u32::from(wire_id(previous)), 0]),
             Effect::Speed { .. } => Some([1.1_f32.to_bits(), 0, 0, 0]),
+            // ARAL 00 #34272, #64788, #84140 and ARAL 07 #18244,
+            // #41058. The first word tracks time since StartSimulation.
+            Effect::StormCast { started } => {
+                Some([(started as f32 / TICK_HZ as f32).to_bits(), 0, 0, 0])
+            }
             _ => remaining.map(|_| [0; 4]),
         };
         BuffApplication {
@@ -151,21 +174,137 @@ impl Pulse {
     }
 }
 
-pub(super) fn spear_watch(state: &mut AbilityWireState, source: u32, tick: u64) -> Message {
-    Pulse::start(state, tick, source, source, Effect::Watch { quick: false }).live()
+// The quick window can expire between 0416 and the actual launch.
+// Keep the child play's exact coordinates (including elevation) and form.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::abilities) struct Spear {
+    pub(super) coordinates: [f32; 3],
+    pub(super) quick: bool,
 }
 
-pub(in crate::abilities) fn aral_spear(
+pub(in crate::abilities) fn begin_spear(
     state: &mut AbilityWireState,
     source: u32,
     tick: u64,
-    quick: bool,
+    play: halcyon_protocol::PlayPointAbilityBody,
     batch: &mut Vec<Message>,
 ) {
+    let quick = halcyon_data::lookup_hero_ability_slots_by_raw(
+        halcyon_data::EntityTemplate::Varya.as_raw(),
+    )
+    .and_then(|slots| slots.index_of("Ability__Varya__A_Quick"))
+        == Some(play.selector);
+    state.spear_casts.insert(
+        source,
+        Spear {
+            coordinates: play.coordinates,
+            quick,
+        },
+    );
+    // ff8a37e1 #27508..27509: quick cancels 968 and watches for 0.5s.
+    // Normal uses the 1.1s watch.
     if quick {
         batch.extend(consume_quick_spear(state, source));
     }
     batch.push(Pulse::start(state, tick, source, source, Effect::Watch { quick }).live());
+}
+
+pub(super) fn storm(
+    world: &World,
+    state: &mut AbilityWireState,
+    source: u32,
+    cost: f32,
+    frames: &mut AbilityTickFrames,
+) {
+    use halcyon_sim::AbilitySlot;
+    let Some(actor) = world.entities.iter_views().find(|e| e.id == source) else {
+        return;
+    };
+    let Some(selector) = super::catalog::primary_selector(actor.type_id, AbilitySlot::C) else {
+        return;
+    };
+    state
+        .cast_started
+        .insert((source, super::data_slot(AbilitySlot::C)), selector);
+    let started = world.tick;
+    let mut out = Vec::new();
+    if cost > 0. {
+        out.push(crate::abilities::legacy::energy::payment(source, cost));
+    }
+    out.push(Message::ability_target_used(
+        wire_id(source).into(),
+        u32::MAX,
+        selector,
+    ));
+    super::field::reveal_cast(source, actor.position(), state, &mut out);
+    for effect in [Effect::StormCast { started }, Effect::Storm] {
+        out.push(Pulse::start(state, started, source, source, effect).live());
+    }
+    frames.cast_and_launch.push((
+        TargetedDelivery::VisibleTo {
+            source,
+            target: None,
+        },
+        out,
+    ));
+    // Warning reaches the enemy even when the caster is in the fog.
+    let targets: Vec<_> = world
+        .entities
+        .iter_views()
+        .filter(|e| e.kind == halcyon_sim::Kind::Hero && e.team != actor.team && e.hp() > 0.)
+        .map(|e| e.id)
+        .collect();
+    for target in targets.into_iter().rev() {
+        let pulse = Pulse::start(state, started, source, target, Effect::EnemyWarning);
+        frames.cast_and_launch.push((
+            TargetedDelivery::AllDeclared { actor: target },
+            vec![pulse.live()],
+        ));
+    }
+}
+
+pub(super) fn advance_storm(
+    tick: u64,
+    state: &mut AbilityWireState,
+    frames: &mut AbilityTickFrames,
+) {
+    for i in 0..state.varya_pulses.len() {
+        let pulse = state.varya_pulses[i];
+        if matches!(pulse.effect, Effect::StormCast { started } if tick == started + TICK_HZ) {
+            let source = pulse.source;
+            let windup = Pulse::start(state, tick, source, source, Effect::Windup);
+            frames.cast_and_launch.push((
+                TargetedDelivery::VisibleTo {
+                    source,
+                    target: None,
+                },
+                vec![windup.live()],
+            ));
+        }
+    }
+}
+
+pub(super) fn cancel_storm(
+    state: &mut AbilityWireState,
+    source: u32,
+    frames: &mut AbilityTickFrames,
+) {
+    state.varya_pulses.retain(|p| {
+        if p.source != source
+            || !matches!(
+                p.effect,
+                Effect::StormCast { .. } | Effect::Storm | Effect::Windup | Effect::EnemyWarning
+            )
+        {
+            return true;
+        }
+        if let Some(end) = super::packets::end_buff(p.prefix.target, p.prefix.instance, false) {
+            frames
+                .impact_and_cleanup
+                .push((TargetedDelivery::AllDeclared { actor: p.target }, vec![end]));
+        }
+        false
+    });
 }
 
 pub(in crate::abilities) fn expire(state: &mut AbilityWireState, tick: u64) {
@@ -212,6 +351,20 @@ pub(super) fn collect(
         }
         Event::HeroAbility(HeroAbilityEvent::VaryaFallenPrimary { source, target }) => {
             (source, target, Effect::Primary)
+        }
+        Event::HeroAbility(HeroAbilityEvent::VaryaStrikeHit {
+            source,
+            target,
+            template,
+        }) => {
+            use halcyon_data::CombatChildTemplate as Child;
+            let def = match template {
+                Child::VaryaStrikeA => Def::VaryaStrikeHitA,
+                Child::VaryaStrikeB => Def::VaryaStrikeHitB,
+                Child::VaryaStrikeC => Def::VaryaStrikeHitC,
+                _ => return, // No captured talent impact identifier.
+            };
+            (source, target, Effect::StrikeHit(def))
         }
         Event::HeroAbility(HeroAbilityEvent::VaryaSpearHit { source, target }) => {
             (source, target, Effect::Impact)

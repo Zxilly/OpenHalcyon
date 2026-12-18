@@ -27,7 +27,7 @@ pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
         let grant = Message::ability_learned(wire_id(source).into(), selector.into());
         let mut shared = None;
         for (seat, view) in room.seats.iter().zip(&room.scene_views) {
-            if (seat.world_actor_written || seat.peers[1].is_some())
+            if seat.scene_events_ready()
                 && view.knows(source)
                 && let Some(peer) = seat.gameplay_peer()
             {

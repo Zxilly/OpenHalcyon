@@ -34,6 +34,11 @@ macro_rules! openings {
 }
 
 openings! {
+    // Pure six-seat reference: Kestrel and Catherine are each followed by
+    // seven initializers. Both clients use the same CFF ability names and
+    // 0.7 s shared timer. Only Kestrel has a hero-specific Withdraw.
+    Kestrel, Blitz => regular!("Kestrel", TAUNT, row("Ability__Kestrel__Withdraw", EmoteHalf), SEVEN_TENTHS),
+    Catherine, Blitz => regular!("Catherine", TAUNT, WITHDRAW, SEVEN_TENTHS),
     Ringo, Aral => regular!("Ringo", TAUNT, WITHDRAW, SEVEN_TENTHS),
     Petal, Aral => &[
         TAUNT,

@@ -62,6 +62,7 @@ pub(super) struct HeroCatalogSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PendingCatalogCast {
     pub source: u32,
+    pub target: CastTarget,
     pub slot: AbilitySlot,
     pub reply: Message,
 }
@@ -1141,7 +1142,10 @@ pub(super) fn cast_message_with_selector(
     let input = selector_spec(type_id, selector).map(|s| s.input);
     match input {
         Some(CatalogInputKind::Point) => {
-            let point = resolve_point(target);
+            let mut point = resolve_point(target);
+            if type_id == halcyon_data::EntityTemplate::Lance.as_raw() && slot == AbilitySlot::A {
+                point = super::hero_wire::lance::impale_aim(caster_pos, point);
+            }
             Some(Message::ability_point_used(
                 actor_wire,
                 [point.x, 0.0, point.y],
@@ -1572,6 +1576,22 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             vec![m, cancel]
         }
         Some(Opcode::RequestCancelAbility) => {
+            if room.legacy_aral() {
+                let Ok(req) = halcyon_protocol::RequestCancelAbilityBody::read_padded_zero(&m.body)
+                else {
+                    return Vec::new();
+                };
+                let Some(pending) = room.seats[seat].native_abilities.catalog_cast.as_ref() else {
+                    return Vec::new();
+                };
+                if req.cancel_flag != 0
+                    || reply_selector(&pending.reply) != Some(req.ability_slot)
+                    || !(room.world.cancel_cast(id, pending.slot, pending.target)
+                        || room.world.cancel_native_ability(id, pending.slot))
+                {
+                    return Vec::new();
+                }
+            }
             let selector = room.seats[seat]
                 .native_abilities
                 .catalog_cast
@@ -1650,6 +1670,14 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                     mut target,
                     mut reply,
                 } => {
+                    if room.legacy_aral()
+                        && let CastTarget::Entity(other) = target
+                        && other != id
+                        && (!room.scene_views[seat].knows(other)
+                            || !room.visible[usize::from(team)].contains(&other))
+                    {
+                        return Vec::new();
+                    }
                     // Shin's two stages share a simulation slot. An inactive
                     // follow-up would otherwise execute the primary action
                     // while both peers see the empowered selector.
@@ -1661,12 +1689,42 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                     {
                         return Vec::new();
                     }
+                    // ARAL 00 #74675: the host moved about 7.5 units during
+                    // attachment. The recorded direction is now 7.19 units
+                    // away. Only the subsequent leap is range limited.
+                    let shimmer = hero == halcyon_data::EntityTemplate::Idris.as_raw()
+                        && slot == AbilitySlot::C;
+                    if shimmer {
+                        let attached = room.world.actor_ability_recast_stage(id, slot).is_some();
+                        let recast = reply_selector(&reply)
+                            .and_then(|s| selector_spec(hero, s))
+                            .is_some_and(|s| s.role == CatalogSlotRole::Recast(slot));
+                        if attached != recast
+                            || !matches!(
+                                (attached, target),
+                                (true, CastTarget::Point(_)) | (false, CastTarget::Entity(_))
+                            )
+                        {
+                            return Vec::new();
+                        }
+                    }
                     if let CastTarget::Point(p) = target
+                        && !shimmer
                         && let Some(range) = room.world.effective_cast_range(id, slot)
                         && range < 180.0
                     {
                         let origin = room.world.entities.position(seat);
-                        if dist_2d(origin, p) > range {
+                        use halcyon_data::EntityTemplate as Hero;
+                        let tolerance = if matches!(
+                            (Hero::from_raw(hero), slot),
+                            (Some(Hero::Reim | Hero::Rona), AbilitySlot::A)
+                                | (Some(Hero::Skaarf), AbilitySlot::A | AbilitySlot::B)
+                        ) {
+                            halcyon_data::ability_profiles::POINT_AIM_TOLERANCE
+                        } else {
+                            0.
+                        };
+                        if dist_2d(origin, p) > range + tolerance {
                             let clamped = clamp_point_to_range(origin, p, (range - 0.1).max(0.5));
                             target = CastTarget::Point(clamped);
                             if reply.is(Opcode::PlayPointAbility)
@@ -1719,13 +1777,31 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                     } else {
                         return Vec::new();
                     };
-                    let _ = effective_target;
+                    if hero == halcyon_data::EntityTemplate::Lance.as_raw()
+                        && slot == AbilitySlot::A
+                        && let Ok(play) =
+                            halcyon_protocol::PlayPointAbilityBody::read_body(&reply.body)
+                    {
+                        let [x, height, y] = play.coordinates;
+                        let origin = room.world.entities.position(seat);
+                        let aim = super::hero_wire::lance::impale_aim(origin, Position { x, y });
+                        reply = Message::ability_point_used(
+                            wire,
+                            [aim.x, height, aim.y],
+                            play.selector,
+                        );
+                    }
                     room.seats[seat].native_abilities.catalog_cast = Some(PendingCatalogCast {
                         source: id,
+                        target: effective_target,
                         slot,
                         reply,
                     });
-                    Vec::new()
+                    if room.legacy_aral() && m.is(Opcode::RequestPointAbility) {
+                        native_abilities::accept_aral_point(room, id, m)
+                    } else {
+                        Vec::new()
+                    }
                 }
             }
         }

@@ -35,11 +35,11 @@ fn check_pair(messages: &[Message], cancelled: bool) {
                 plays += 1;
             }
         } else if let Ok(Fields::Projectile(ProjectileAction::FireTracked(f))) = m.fields()
-            && f.slots[0] == 16
+            && f.slots[0] == 14
         {
             assert_eq!(
                 (f.profile_word, f.values, f.slots),
-                (0x4a1d_b8d6, [0.], [16, 16, 21])
+                (0x4a1d_b8d6, [0.], [14, 14, 19])
             );
             assert_eq!(f.padding, [0; 5]);
             shots.push((i, f.operand, f.projectile));
@@ -196,4 +196,395 @@ async fn lyra_marker_only_owns_the_movement_slot_when_it_actually_slows() {
         let active = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
         assert_eq!(lyra_slow(&active).is_empty(), movement_instance.is_some());
     }
+}
+
+fn portal_applications<'a>(messages: impl Iterator<Item = &'a Message>) -> Vec<(u32, u16, f32)> {
+    messages
+        .filter_map(|msg| {
+            let Fields::BuffApplication(buff) = msg.fields().ok()? else {
+                return None;
+            };
+            let p = buff.prefix;
+            matches!(p.definition, 66 | 702..=707).then_some((p.target, p.definition, p.duration()))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn lyra_passage_declares_both_ends_before_transit_activation_and_rejoin() {
+    use crate::modes::aral::fixtures::bytes;
+    use halcyon_protocol::{PositionBody, TeleportToBody};
+    // ARAL: both recorded casts. Columns are 0416, 042E, four forming
+    // effects, the initial 0409, three caster effects and both 703s.
+    let archive = include_str!("../../../modes/aral/fixtures/aral_lyra_portals.tsv");
+    let mut samples = Vec::new();
+    for line in archive.lines() {
+        let body: Vec<_> = line.split_whitespace().map(bytes).collect();
+        let play = PlayPointAbilityBody::read_exact_or_padded(&body[0]).unwrap();
+        let start = PositionBody::read_body(&body[1]).unwrap();
+        let transit = TeleportToBody::read_exact_or_padded(&body[6]).unwrap();
+        assert_eq!(
+            (play.actor, play.selector, transit.actor, transit.flag),
+            (start.actor, 3, start.actor, 0)
+        );
+        let [x, _, z] = play.coordinates;
+        let (dx, dz) = (x - start.x, z - start.y);
+        let length = dx.hypot(dz);
+        assert!((transit.position[0] - x - dx / length).abs() < 0.001);
+        assert!((transit.position[2] - z - dz / length).abs() < 0.001);
+        let buffs: Vec<_> = body[2..6]
+            .iter()
+            .chain(&body[7..])
+            .map(|b| Message::known(Opcode::ApplyBuffCompact, b.clone()))
+            .collect();
+        let applications = portal_applications(buffs.iter());
+        let [a, b] = [applications[0].0, applications[2].0];
+        assert_eq!(
+            applications.iter().map(|p| p.0).collect::<Vec<_>>(),
+            [a, a, b, b, start.actor, start.actor, start.actor, b, a]
+        );
+        samples.push(
+            applications
+                .into_iter()
+                .map(|(_, def, sec)| (def, sec))
+                .collect::<Vec<_>>(),
+        );
+    }
+    assert_eq!(samples.len(), 2);
+    assert_eq!(samples[0], samples[1]);
+
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lyra.as_raw(),
+        EntityTemplate::Silvernail.as_raw(),
+        EntityTemplate::Petal.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let origin = room.world.entities.position(0);
+    let exit = Position { x: 16.0, y: 0.0 };
+    room.world.entities.set_position(1, origin);
+    room.world.entities.set_position(5, exit);
+    room.world.entities.set_ability_ranks(0, [1, 0, 1]);
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::Point(exit));
+    let mut born = None;
+    let mut actual = Vec::new();
+    let mut gates = Vec::new();
+    for _ in 0..200 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        let messages = frames
+            .cast_and_launch
+            .iter()
+            .chain(&frames.impact_and_cleanup)
+            .flat_map(|(_, batch)| batch)
+            .collect::<Vec<_>>();
+        if messages.iter().any(|m| m.is(Opcode::PlayPointAbility)) {
+            assert!(born.replace(room.world.tick).is_none());
+        }
+        let Some(birth) = born else {
+            assert!(skin_checked_child(&frames, CombatChildTemplate::LyraPortal).is_none());
+            continue;
+        };
+        let age = room.world.tick - birth;
+        if age == 0 {
+            let batch = frames
+                .cast_and_launch
+                .iter()
+                .find(|(audience, batch)| {
+                    matches!(audience, TargetedDelivery::AllDeclared { .. })
+                        && batch[0].is(Opcode::EntitySpawn)
+                })
+                .unwrap()
+                .1
+                .as_slice();
+            assert!(batch.iter().cloned().all(is_recordable_message));
+            let [a, b] = [0, 3].map(|i| EntitySpawnBody::read_body(&batch[i].body).unwrap());
+            assert_eq!((a.forward[0], b.forward[0]), (1., -1.));
+            assert_eq!((a.position[0], b.position[0]), (origin.x, exit.x));
+            assert_ne!(a.slot, b.slot);
+            gates = vec![a.actor, b.actor];
+            assert_eq!(
+                batch
+                    .iter()
+                    .filter(|m| m.is(Opcode::ModifyVisibility))
+                    .count(),
+                16
+            );
+        }
+        for (target, def, seconds) in portal_applications(messages.iter().copied()) {
+            if gates.contains(&target) || (target == 1500 && matches!(def, 704 | 706 | 707)) {
+                assert_eq!(
+                    age,
+                    match def {
+                        702 | 66 => 0,
+                        703 => 8,
+                        _ => 4,
+                    }
+                );
+                actual.push((def, seconds));
+            }
+        }
+        if matches!(age, 0 | 4 | 8 | 13 | 178) {
+            let join = state.reconnect_frames(&room.world, &room.scene_views[5], 1);
+            let buffs = portal_applications(join.iter())
+                .into_iter()
+                .filter(|b| gates.contains(&b.0))
+                .collect::<Vec<_>>();
+            let mut expected = Vec::new();
+            if age < 178 {
+                for &gate in &gates {
+                    expected.extend([(gate, 702, -1.), (gate, 66, -1.)]);
+                }
+                if age >= 8 {
+                    for &gate in gates.iter().rev() {
+                        expected.push((gate, 703, (178 - age) as f32 / TICK_HZ as f32));
+                    }
+                }
+            }
+            assert_eq!(buffs, expected);
+        }
+        match age {
+            3 => assert_eq!(room.world.entities.position(0), origin),
+            4 => assert_eq!(room.world.entities.position(0).x, exit.x + 1.0),
+            7 => assert_eq!(room.world.entities.position(1), origin),
+            8 => {
+                assert_eq!(room.world.entities.position(1), origin);
+                room.world
+                    .entities
+                    .set_position(1, Position { x: 13., y: 0. });
+                room.world
+                    .entities
+                    .set_position(5, Position { x: 13., y: 0. });
+            }
+            9 => {
+                room.world.entities.set_position(1, origin);
+                room.world.entities.set_position(5, exit);
+            }
+            10 => assert_eq!(room.world.entities.position(1), exit),
+            94 => assert_eq!(room.world.entities.position(0).x, exit.x + 1.0),
+            27 => assert_eq!(room.world.entities.position(5), exit),
+            28 => assert_eq!(room.world.entities.position(5), origin),
+            29 => {
+                room.world
+                    .entities
+                    .set_position(5, Position { x: 13., y: 0. });
+            }
+            30 => {
+                room.world.entities.set_position(5, origin);
+            }
+            117 => assert_eq!(room.world.entities.position(5), origin),
+            118 => assert_eq!(room.world.entities.position(5), exit),
+            178 => {
+                assert_eq!(
+                    messages
+                        .iter()
+                        .filter(|m| m.is(Opcode::DestroyEntity))
+                        .count(),
+                    2
+                );
+                assert!(state.lyra_portals.is_empty());
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(actual, samples[0]);
+    assert_eq!(room.world.tick, born.unwrap() + 178);
+}
+
+#[test]
+fn lyra_sigil_resource_and_extended_effects_match_the_recorded_field() {
+    use crate::abilities::hero_wire::lyra;
+    use crate::modes::aral::fixtures::bytes;
+    let sample: Vec<_> = include_str!("../../../modes/aral/fixtures/aral_lyra_sigil.tsv")
+        .lines()
+        .map(|line| {
+            let (code, body) = line.split_once('\t').unwrap();
+            (u16::from_str_radix(code, 16).unwrap(), bytes(body))
+        })
+        .collect();
+    let mut seen = Vec::new();
+    for (code, body) in &sample {
+        if *code == Opcode::ApplyBuffExtended as u16 || *code == Opcode::ApplyBuffCompact as u16 {
+            let message = Message::known(
+                if *code == Opcode::ApplyBuffExtended as u16 {
+                    Opcode::ApplyBuffExtended
+                } else {
+                    Opcode::ApplyBuffCompact
+                },
+                body.clone(),
+            );
+            let Fields::BuffApplication(application) = message.fields().unwrap() else {
+                panic!()
+            };
+            let p = application.prefix;
+            seen.push((p.target, p.definition));
+            match BuffDefinition::from_raw(p.definition).unwrap() {
+                def @ (BuffDefinition::LyraSpiritFlameHeal
+                | BuffDefinition::LyraSpiritFlameHarm) => {
+                    let pulse = lyra::sigil_pulse(p.target, 1502, p.instance, 4761, def);
+                    assert_eq!(&pulse.body, body);
+                    assert!(is_recordable_message(pulse));
+                }
+                BuffDefinition::LyraSpiritFlameDetonateAvailable => {
+                    let msg = lyra::detonate_available(1502, p.instance).unwrap();
+                    assert_eq!(msg.body[..msg.body.len()], body[..msg.body.len()]);
+                    assert_eq!(p.duration(), -1.);
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        seen,
+        [
+            (4761, 61),
+            (4761, 712),
+            (1502, 716),
+            (1505, 715),
+            (1501, 714),
+            (1505, 713)
+        ]
+    );
+    let drain = lyra::sigil_drain(4761, 16.);
+    assert_eq!(&drain.body, &sample[6].1);
+    assert!(is_recordable_message(drain));
+}
+
+#[tokio::test]
+async fn lyra_sigil_heals_six_times_then_detonates_with_remaining_charge() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lyra.as_raw(),
+        EntityTemplate::Silvernail.as_raw(),
+        EntityTemplate::Petal.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let point = room.world.entities.position(1);
+    room.world.entities.set_hp(1, 1500.);
+    room.world.entities.set_ability_ranks(0, [1, 0, 1]);
+    let owner = room.world.entities[0].id;
+    let ally = room.world.entities[1].id;
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(point));
+    let mut field = None;
+    let mut pulses = 0;
+    let mut end = false;
+    for _ in 0..35 {
+        let (events, frames) = mage_tick(&mut room, &mut state);
+        if let Some(id) = skin_checked_child(&frames, CombatChildTemplate::LyraSigil) {
+            assert!(field.replace(id).is_none());
+            assert!(wire_applied(&frames, id, 61).is_some());
+            assert!(wire_applied(&frames, id, 712).is_some());
+            assert!(wire_applied(&frames, 1500, 716).is_some());
+        }
+        let Some(sigil) = field else {
+            continue;
+        };
+        let heals: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Heal {
+                    source,
+                    target,
+                    amount,
+                    ..
+                }) if *source == owner && *target == ally => Some(*amount),
+                _ => None,
+            })
+            .collect();
+        let messages = frames
+            .impact_and_cleanup
+            .iter()
+            .flat_map(|(_, batch)| batch)
+            .collect::<Vec<_>>();
+        let drain = messages
+            .iter()
+            .filter_map(|m| ResourceChange::read(m))
+            .find(|r| r.actor == sigil);
+        if let Some(delta) = drain {
+            pulses += 1;
+            assert_eq!(delta.resource(), ActorResource::Hp);
+            assert_eq!(delta.set_mode, 0);
+            assert_eq!(delta.value.to_bits(), 0xc285_5555);
+            assert_eq!(heals, [2.5]);
+            for (target, def) in [(1501, 715), (1505, 714)] {
+                assert!(messages.iter().any(
+                    |m| matches!(m.fields(),Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == target && b.prefix.definition == def &&
+                    b.extras.is_some_and(|extra| extra.words == [0,0,sigil,0]))
+                ));
+            }
+            if pulses == 6 {
+                let snapshot = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+                assert!(
+                    snapshot
+                        .iter()
+                        .filter_map(ResourceChange::read)
+                        .any(|r| r.actor == sigil
+                            && r.set_mode == 1
+                            && (r.value - 600.).abs() < 0.01)
+                );
+                mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
+            }
+        }
+        if messages.iter().any(|m| m.is(Opcode::DestroyEntity)) {
+            assert_eq!(heals.len(), 1);
+            assert!((heals[0] - 13.5).abs() < 0.001);
+            assert!(wire_applied(&frames, 1501, 713).is_some());
+            end = true;
+            break;
+        }
+    }
+    assert!(end);
+    assert_eq!(pulses, 6);
+    assert!(
+        !room
+            .world
+            .active_combat_children()
+            .any(|c| c.template == CombatChildTemplate::LyraSigil)
+    );
+}
+
+#[tokio::test]
+async fn loading_elapsed_time_is_removed_from_the_rejoining_portal_cooldown() {
+    use halcyon_protocol::{CooldownMode, ModifyCooldownBody};
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lyra.as_raw(),
+        EntityTemplate::Silvernail.as_raw(),
+        EntityTemplate::Petal.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [4, 3, 2]);
+    mage_cast(
+        &mut room,
+        AbilitySlot::C,
+        CastTarget::Point(Position { x: 16., y: 0. }),
+    );
+    for _ in 0..TICK_HZ {
+        room.world.step();
+    }
+    let snapshot = room.world.tick;
+    let ready = room.world.actor_cooldowns(1).unwrap()[2];
+    let mut out = vec![];
+    resume_owner(&room.world, 0, snapshot, &mut out);
+    assert!(out.is_empty());
+    room.world.tick += 25 * TICK_HZ;
+    assert!(ready > room.world.tick);
+    resume_owner(&room.world, 0, snapshot, &mut out);
+    let cooldown = ModifyCooldownBody::read_exact_or_padded(&out[0].body).unwrap();
+    assert_eq!(cooldown.owner, 1500);
+    assert_eq!(cooldown.key, fnv1a_32("Ability__Lyra__C"));
+    assert_eq!(cooldown.cooldown_mode(), Some(CooldownMode::Set));
+    assert_eq!(
+        cooldown.value,
+        (ready - room.world.tick) as f32 / TICK_HZ as f32
+    );
+    room.world.tick = ready;
+    out.clear();
+    resume_owner(&room.world, 0, snapshot, &mut out);
+    assert_eq!(
+        ModifyCooldownBody::read_exact_or_padded(&out[0].body)
+            .unwrap()
+            .value,
+        0.
+    );
 }

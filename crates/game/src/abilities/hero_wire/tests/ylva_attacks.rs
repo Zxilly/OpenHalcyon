@@ -15,7 +15,7 @@ fn check_shots(messages: &[Message]) -> Vec<u8> {
                 assert!(pending.replace(play.selector).is_none());
             }
         } else if let Ok(Fields::Projectile(ProjectileAction::FireTracked(f))) = m.fields()
-            && f.slots[0] == 16
+            && f.slots[0] == 14
         {
             let selector = pending
                 .take()
@@ -28,7 +28,7 @@ fn check_shots(messages: &[Message]) -> Vec<u8> {
                 other => panic!("unexpected basic {other}"),
             };
             assert_eq!((f.profile_word, f.operand), expected);
-            assert_eq!(f.slots, [16, 16, 21]);
+            assert_eq!(f.slots, [14, 14, 19]);
             assert_eq!(f.values, [0.]);
             assert_eq!(f.padding, [0; 5]);
             assert!(is_recordable_message(m.clone()));

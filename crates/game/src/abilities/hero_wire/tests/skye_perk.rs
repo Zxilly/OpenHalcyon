@@ -271,8 +271,8 @@ async fn pending_jet_follows_only_a_visible_shot_and_the_first_walk_consumes_it(
 
 #[tokio::test]
 async fn suri_strike_updates_both_peers_only_when_it_shortens_forward_barrage() {
-    // Live 0428 keys in the local same-roster run. The Solo reference only
-    // contains ordinary Skye attacks, so this checks against the sim clock.
+    // ARAL 08 #28498 and #40394. A starts at departure, then
+    // receives a separate refund at the end of Suri Strike.
     const BARRAGE: u32 = 0x43a8_90d8;
     const STRIKE: u32 = 0x46a8_9591;
     for (cast_a, b_rank) in [(true, 1), (true, 5), (false, 1)] {
@@ -297,8 +297,11 @@ async fn suri_strike_updates_both_peers_only_when_it_shortens_forward_barrage() 
             mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(aim));
             tick_peers(&mut room, &mut owner, &mut ally, 6);
         }
-        let before = room.world.actor_cooldowns(source).unwrap()[0];
-        assert_eq!(before > room.world.tick, cast_a);
+        assert_eq!(room.world.actor_cooldowns(source).unwrap()[0], 0);
+        assert_eq!(
+            room.world.skye_barrage_remaining_ticks(source).is_some(),
+            cast_a
+        );
         mage_cast(
             &mut room,
             AbilitySlot::B,
@@ -308,30 +311,13 @@ async fn suri_strike_updates_both_peers_only_when_it_shortens_forward_barrage() 
         let tick = room.world.tick;
         let [ready, strike, _] = room.world.actor_cooldowns(source).unwrap();
         assert!(strike > tick);
-        assert_eq!(ready < before, cast_a);
-        if cast_a && b_rank == 1 {
-            assert_eq!(before - ready, 48);
-            assert!(ready > tick);
-        } else if cast_a {
-            assert_eq!(ready, tick);
-        }
-        let remaining = |end: u64| end.saturating_sub(tick) as f32 / TICK_HZ as f32;
-        let mut expected = vec![(STRIKE, remaining(strike))];
+        assert_eq!(room.world.skye_barrage_remaining_ticks(source), None);
+        assert_eq!(ready, if cast_a { tick + 6 * TICK_HZ } else { 0 });
+        let mut expected = vec![(STRIKE, (strike - tick) as f32 / TICK_HZ as f32)];
         if cast_a {
-            expected.push((BARRAGE, remaining(ready)));
+            expected.push((BARRAGE, 6.0));
         }
-        for batch in batches {
-            // At rank 1 the 6 s cooldown has run for 4 ticks and lost 48
-            // more. The remaining 68 ticks are 3.4 s, f32 0x4059999a.
-            if cast_a && b_rank == 1 {
-                assert!(batch.iter().any(|m| {
-                    m.is(Opcode::ModifyCooldown)
-                        && m.body[..]
-                            == [
-                                0, 0, 5, 0xdc, 0x43, 0xa8, 0x90, 0xd8, 0x40, 0x59, 0x99, 0x9a, 1, 0,
-                            ]
-                }));
-            }
+        let updates = |batch: &[Message]| {
             let updates: Vec<_> = batch
                 .iter()
                 .filter(|m| m.is(Opcode::ModifyCooldown))
@@ -342,7 +328,27 @@ async fn suri_strike_updates_both_peers_only_when_it_shortens_forward_barrage() 
                     (c.key, c.value)
                 })
                 .collect();
-            assert_eq!(updates, expected);
+            updates
+        };
+        for batch in batches {
+            assert_eq!(updates(&batch), expected);
         }
+        let mut refunded = false;
+        for _ in 0..15 {
+            let batches = tick_peers(&mut room, &mut owner, &mut ally, 1);
+            let now = room.world.tick;
+            let after = room.world.actor_cooldowns(source).unwrap()[0];
+            let mut expected = Vec::new();
+            if after != ready && !refunded {
+                assert!(cast_a);
+                assert_eq!(after, if b_rank == 1 { ready - 48 } else { now });
+                expected.push((BARRAGE, (after - now) as f32 / TICK_HZ as f32));
+                refunded = true;
+            }
+            for batch in batches {
+                assert_eq!(updates(&batch), expected);
+            }
+        }
+        assert_eq!(refunded, cast_a);
     }
 }

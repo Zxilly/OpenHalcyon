@@ -1,8 +1,8 @@
 //! Casual ARAL ff8a37e1 and b98d3255. Lance A/B/C and Idris A use the
 //! existing resource-3 debit. Shimmer Strike and its leap are free.
-use super::super::{catalog, hero_wire, publish_visible};
-use crate::{Message, Room};
-use halcyon_data::{EntityTemplate, lookup_hero_ability_slots_by_raw};
+use super::super::{catalog, hero_wire};
+use crate::Message;
+use halcyon_data::EntityTemplate;
 use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event, ProgressionEvent, World};
 
 /// The kit commits stamina directly after the validated release and cast.
@@ -53,68 +53,10 @@ pub(crate) fn after_debit(
     Some(std::iter::once(play).chain(dash))
 }
 
-pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
-    for (index, event) in events.iter().enumerate() {
-        let Event::Combat(CombatEvent::CastReleased {
-            source,
-            slot: AbilitySlot::C,
-            target,
-            energy_spent: None,
-        }) = *event
-        else {
-            continue;
-        };
-        let Some(i) = room.world.entities.gameplay_index(source) else {
-            continue;
-        };
-        let hero = room.world.entities[i].type_id;
-        if hero != EntityTemplate::Idris.as_raw() {
-            continue;
-        }
-        // C opens the host attachment and C_LeapOff clears it. A window
-        // expiring without a release is not a player-initiated leap.
-        let stage = events[index + 1..].iter().find_map(|e| match *e {
-            Event::Combat(CombatEvent::AbilityOverrideChanged {
-                source: actor,
-                slot: AbilitySlot::C,
-                stage,
-                ..
-            }) if actor == source => Some(stage),
-            _ => None,
-        });
-        let actors;
-        let (selector, visible): (_, &[u32]) = match (stage, target) {
-            (Some(1), CastTarget::Entity(host)) if host != source => {
-                actors = [source, host];
-                (None, &actors)
-            }
-            (Some(0), CastTarget::Point(_)) => {
-                let Some(leap) = lookup_hero_ability_slots_by_raw(hero)
-                    .and_then(|slots| slots.index_of("Ability__Idris__C_LeapOff"))
-                else {
-                    continue;
-                };
-                (Some(leap), std::slice::from_ref(&source))
-            }
-            _ => continue,
-        };
-        if let Some(play) = catalog::cast_message_with_selector(
-            &room.world,
-            source,
-            hero,
-            AbilitySlot::C,
-            selector,
-            target,
-        ) {
-            publish_visible(room, visible, &[play]);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Opcode, RoomPhase, Rooms, abilities, transport::Delivery};
+    use crate::{Opcode, Room, RoomPhase, Rooms, abilities, transport::Delivery};
     use halcyon_protocol::{ActorResource, PlayPointAbilityBody, ResourceChange};
     use halcyon_sim::{Command, Position, TICK_HZ};
     use halcyon_types::{MatchHost, Reservation};
@@ -167,6 +109,10 @@ mod tests {
         room.phase(RoomPhase::Running);
         room.world.select_hero(0, name, data).unwrap();
         room.picks[0].name = name.into();
+        // An ARAL roll can give the target a passive that resists the
+        // tested control effect. Keep its kit fixed for the wire trace.
+        room.world.select_hero(1, "Ringo", data).unwrap();
+        room.picks[1].name = "Ringo".into();
         room.world.enable_builtin_hero_kits();
         room.world.tick = 40 * TICK_HZ;
         room.world.entities.set_position(0, Position::default());
@@ -234,7 +180,12 @@ mod tests {
                         let play = PlayPointAbilityBody::read_body(&message.body).unwrap();
                         if play.actor == 1500 {
                             assert_eq!(j, index + 1 + actual.len());
-                            assert_eq!(play.coordinates, [3., 0., 0.]);
+                            let reach = if hero == "Lance" && slot == AbilitySlot::A {
+                                4.5
+                            } else {
+                                3.
+                            };
+                            assert_eq!(play.coordinates, [reach, 0., 0.]);
                             actual.push(play.selector);
                         }
                     }
@@ -245,8 +196,118 @@ mod tests {
                     }
                 }
                 assert_eq!(actual, selectors);
+                if hero == "Lance" {
+                    use halcyon_protocol::{BuffDefinition, Fields};
+                    let applied = |id: BuffDefinition| {
+                        frames
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(pos, m)| {
+                                if let Ok(Fields::BuffApplication(b)) = m.fields()
+                                    && b.prefix.definition == id.as_raw()
+                                    && b.prefix.source == 1500
+                                {
+                                    Some((pos, b.prefix))
+                                } else {
+                                    None
+                                }
+                            })
+                            .collect::<Vec<_>>()
+                    };
+                    let pauses = applied(BuffDefinition::LanceStaminaPause);
+                    if slot == AbilitySlot::B {
+                        assert!(pauses.is_empty());
+                        assert_eq!(applied(BuffDefinition::LanceGuard).len(), 1);
+                    } else {
+                        let dash = frames
+                            .iter()
+                            .position(|m| m.forced_move().is_some_and(|d| d.actor == 1500))
+                            .unwrap();
+                        assert_eq!(pauses.len(), 1);
+                        assert!(index + 1 < pauses[0].0 && pauses[0].0 < dash);
+                        assert_eq!(
+                            pauses[0].1.duration_bits,
+                            if slot == AbilitySlot::A {
+                                0x4033
+                            } else {
+                                0x3f99
+                            }
+                        );
+                        if slot == AbilitySlot::A {
+                            let markers = applied(BuffDefinition::LanceALandingIndicator);
+                            assert_eq!(markers.len(), 1);
+                            assert_eq!(markers[0].1.duration_bits, 0xbc00);
+                            assert!(index + 1 < markers[0].0 && markers[0].0 < pauses[0].0);
+                        } else {
+                            assert!(
+                                applied(BuffDefinition::LanceEmpoweredAutoattackAvailable)
+                                    .is_empty()
+                            );
+                        }
+                    }
+                }
             });
         }
+    }
+
+    #[tokio::test]
+    async fn aral_lance_hits_before_root_and_replaces_the_previous_stamina_pause() {
+        use halcyon_protocol::{BuffDefinition, Fields, ImpactBody};
+        with_hero("Lance", |room, rx| {
+            let target = CastTarget::Point(Position { x: 3., y: 0. });
+            let cast = release(room, AbilitySlot::A, target);
+            let applied = |m: &Message, definition: BuffDefinition| match m.fields() {
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.definition == definition.as_raw() && b.prefix.source == 1500 =>
+                {
+                    Some(b.prefix)
+                }
+                _ => None,
+            };
+            room.replicate(&cast);
+            let pause = drain(rx)
+                .iter()
+                .find_map(|m| applied(m, BuffDefinition::LanceStaminaPause))
+                .unwrap();
+            for elapsed in 1..=16 {
+                let events = room.world.step();
+                room.replicate(&events);
+                let frames = drain(rx);
+                let root = frames.iter().position(|m| {
+                    applied(m, BuffDefinition::LanceImmobilize).is_some_and(|b| b.target == 1501)
+                });
+                assert_eq!(root.is_some(), elapsed == 14);
+                if let Some(root) = root {
+                    assert!(frames[..root].iter().any(|m| m.is(Opcode::HealthImpact)
+                        && ImpactBody::read_body(&m.body).is_ok_and(|b| b.source == 1500
+                            && b.target == 1501
+                            && b.operand < 0.)));
+                }
+            }
+            let roll = release(room, AbilitySlot::C, target);
+            room.replicate(&roll);
+            let frames = drain(rx);
+            let cancelled = frames
+                .iter()
+                .position(|m| {
+                    m.is(Opcode::CancelBuff)
+                        && m.buff_mutation()
+                            .is_some_and(|b| b.instance == pause.instance)
+                })
+                .unwrap();
+            let replacement = frames
+                .iter()
+                .position(|m| {
+                    applied(m, BuffDefinition::LanceStaminaPause)
+                        .is_some_and(|b| b.duration_bits == 0x3f99)
+                })
+                .unwrap();
+            let dash = frames
+                .iter()
+                .position(|m| m.forced_move().is_some_and(|d| d.actor == 1500))
+                .unwrap();
+            assert!(cancelled < replacement && replacement < dash);
+        });
     }
 
     #[tokio::test]
@@ -316,6 +377,12 @@ mod tests {
                 plays[0].body[..],
                 [0, 0, 5, 220, 0, 0, 5, 221, 4, 0, 0, 0, 0, 0]
             );
+            // Pre Blink Delay and Post Blink Delay each take 0.2 s.
+            for _ in 0..2 * TICK_HZ / 5 {
+                let events = room.world.step();
+                room.replicate(&events);
+            }
+            drain(rx);
             let leap = release(
                 room,
                 AbilitySlot::C,

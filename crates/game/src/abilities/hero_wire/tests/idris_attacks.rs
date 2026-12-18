@@ -137,9 +137,9 @@ fn attacks(messages: &[Message]) -> Vec<(u8, Option<u16>)> {
                 attacks.push((b.selector, None));
             }
         } else if let Ok(Fields::Projectile(ProjectileAction::FireTracked(f))) = m.fields()
-            && f.slots[0] == 16
+            && f.slots[0] == 14
         {
-            assert_eq!(f.slots, [16, 16, 21]);
+            assert_eq!(f.slots, [14, 14, 19]);
             assert_eq!(f.profile_word, 0x3e32_70a0);
             assert_eq!(f.values, [0.]);
             assert!(is_recordable_message(m.clone()));

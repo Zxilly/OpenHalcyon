@@ -8,15 +8,15 @@ use halcyon_sim::Position;
 const PROFILE: u32 = 1_043_493_024;
 const SPIRE: u16 = 86;
 
-fn spire_message(view: &View, source: u32, id: u32, point: Position) -> Option<Message> {
+fn spire_message(view: &View, source: u32, id: u32, point: [f32; 3]) -> Option<Message> {
     let slot = view.slot(source)?;
     if !(16..22).contains(&slot) {
         return None;
     }
     ProjectileAction::FirePoint(ProjectileFire {
-        projectile: id.checked_add(1499)?,
+        projectile: id,
         profile_word: PROFILE,
-        values: [point.x, 0., point.y, 0.],
+        values: [point[0], point[1], point[2], 0.],
         operand: SPIRE,
         slots: [slot; 2],
         padding: &[],
@@ -24,7 +24,7 @@ fn spire_message(view: &View, source: u32, id: u32, point: Position) -> Option<M
     .message()
 }
 
-pub(crate) fn spire(room: &mut Room, source: u32, id: u32, point: Position) {
+pub(crate) fn spire(room: &mut Room, source: u32, point: Position) {
     let Some(actor) = source
         .checked_sub(1)
         .and_then(|i| room.world.entities.get(i as usize))
@@ -32,21 +32,24 @@ pub(crate) fn spire(room: &mut Room, source: u32, id: u32, point: Position) {
     else {
         return;
     };
-    let team = actor.team;
-    if room.visible[team as usize].contains(&source) {
-        for (i, seat) in room.seats.iter().enumerate() {
-            let viewer = &room.world.entities[i];
-            if viewer.id == source
-                || viewer.team != team
-                || !(seat.world_actor_written || seat.peers[1].is_some())
-            {
-                continue;
-            }
-            if let Some(peer) = seat.gameplay_peer()
-                && let Some(m) = spire_message(&room.scene_views[i], source, id, point)
-            {
-                peer.send(Delivery::Private(vec![m]));
-            }
+    // 38/38 ARAL 01 shots carry the exact play point, including the
+    // 29 non-zero elevations. Project the same flight into each view.
+    let point = room
+        .ability_wire
+        .primary_aim
+        .remove(&source)
+        .unwrap_or([point.x, 0., point.y]);
+    let id = room.ability_wire.projectile_ids.allocate();
+    for (i, seat) in room.seats.iter().enumerate() {
+        let viewer = &room.world.entities[i];
+        if !seat.scene_events_ready() || !room.visible[usize::from(viewer.team)].contains(&actor.id)
+        {
+            continue;
+        }
+        if let Some(peer) = seat.gameplay_peer()
+            && let Some(m) = spire_message(&room.scene_views[i], source, id, point)
+        {
+            peer.send(Delivery::Private(vec![m]));
         }
     }
     room.project_observer_scenes(|view| spire_message(view, source, id, point).map(|m| vec![m]));
@@ -86,8 +89,10 @@ pub(crate) fn recordable(m: &Message) -> bool {
 pub(crate) enum Chakram {
     Launch {
         id: u32,
+        projectile: u32,
         origin: Position,
         aim: Position,
+        height: f32,
     },
     Catch {
         id: u32,
@@ -100,19 +105,29 @@ const CATCH_HEIGHT: f32 = f32::from_bits(0x3f86630b);
 
 impl Chakram {
     fn message(self, view: &mut View, source: u32) -> Option<Message> {
-        let slot = view.slot(source)?;
-        let active = view.chakrams.get_mut(usize::from(slot.checked_sub(16)?))?;
         match self {
-            Self::Launch { id, origin, aim } => {
-                let projectile = id.checked_add(1499)?;
+            Self::Launch {
+                id,
+                projectile,
+                origin,
+                aim,
+                height,
+            } => {
+                let slot = view.slot(source).filter(|s| (16..22).contains(s))?;
                 let dx = aim.x - origin.x;
                 let dz = aim.y - origin.y;
                 let planar = dx.hypot(dz);
-                if !planar.is_finite() || planar == 0. || *active == Some(projectile) {
+                if !planar.is_finite()
+                    || planar == 0.
+                    || !height.is_finite()
+                    || view.chakrams.contains_key(&(source, id))
+                {
                     return None;
                 }
-                // The host's release point is on its zero-height plane.
-                let length = planar.hypot(LAUNCH_HEIGHT);
+                // Both clients send the clicked height. The first direction
+                // folds the vertical component into Z, the second is planar.
+                let vertical = LAUNCH_HEIGHT - height;
+                let length = planar.hypot(vertical);
                 let message = ProjectileAction::FireDirected(ProjectileFire {
                     projectile,
                     profile_word: PROFILE,
@@ -124,22 +139,18 @@ impl Chakram {
                         LAUNCH_HEIGHT,
                         origin.y,
                         dx / length,
-                        dz.hypot(LAUNCH_HEIGHT).copysign(dz) / length,
+                        dz.hypot(vertical).copysign(dz) / length,
                         dx / planar,
                         dz / planar,
                         0.,
                     ],
                 })
                 .message()?;
-                *active = Some(projectile);
+                view.chakrams.insert((source, id), projectile);
                 Some(message)
             }
             Self::Catch { id, position } => {
-                let projectile = id.checked_add(1499)?;
-                if *active != Some(projectile) {
-                    return None;
-                }
-                *active = None;
+                let projectile = view.chakrams.remove(&(source, id))?;
                 ProjectileAction::Detonate {
                     projectile,
                     position: [position.x, CATCH_HEIGHT, position.y],
@@ -153,18 +164,18 @@ impl Chakram {
 }
 
 pub(crate) fn chakram(room: &mut Room, source: u32, shot: Chakram) {
-    let Some(owner) = source
+    if source
         .checked_sub(1)
         .and_then(|i| room.world.entities.get(i as usize))
-        .filter(|a| a.id == source && a.type_id == EntityTemplate::Idris.as_raw())
-    else {
+        .is_none_or(|a| a.id != source || a.type_id != EntityTemplate::Idris.as_raw())
+    {
         return;
-    };
-    let team = owner.team;
+    }
     for (i, seat) in room.seats.iter().enumerate() {
-        if room.world.entities[i].team != team
-            || !room.visible[team as usize].contains(&source)
-            || !(seat.world_actor_written || seat.peers[1].is_some())
+        let team = room.world.entities[i].team;
+        if !seat.scene_events_ready()
+            || (matches!(shot, Chakram::Launch { .. })
+                && !room.visible[team as usize].contains(&source))
         {
             continue;
         }
@@ -193,6 +204,8 @@ mod tests {
         };
         let fire = Chakram::Launch {
             id: 800,
+            projectile: 2_307,
+            height: 0.,
             origin,
             aim,
         };
@@ -209,7 +222,7 @@ mod tests {
         let shot = fire.message(&mut view, 1).unwrap();
         assert!(recordable(&shot));
         assert!(fire.message(&mut view, 1).is_none());
-        assert_eq!(&shot.body[0..8], &[0, 0, 8, 251, 0x3e, 0x32, 0x70, 0xa0]);
+        assert_eq!(&shot.body[0..8], &[0, 0, 9, 3, 0x3e, 0x32, 0x70, 0xa0]);
         assert_eq!(&shot.body[12..16], &0x3d192e1fu32.to_be_bytes());
         assert_eq!(&shot.body[36..], &[0, 0, 0, 0, 0, 125, 17, 17]);
         for (offset, expected) in [(20, -0.96129), (24, 0.27555), (28, -0.96139), (32, 0.27535)] {

@@ -1,0 +1,545 @@
+//! Stationary child actors with a death animation. ARAL 04 #11561..12128
+//! and ARAL 08 use the same HP sentinel, reveal and corpse lifetime.
+use super::{AbilityWireState, Message, Position, TICK_HZ, World, packets};
+use halcyon_protocol::{
+    ActorDeadBody, ActorResource, BuffDefinition, MASK_FULL, MASK_HIDDEN, MASK_NORMAL,
+    ResourceChange, VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_NORMAL,
+};
+
+pub(super) const REVEAL_SECONDS: f32 = 2.2;
+pub(super) const CORPSE_TICKS: u64 = 38 * TICK_HZ / 10;
+const CELESTE_CORPSE_TICKS: u64 = 18 * TICK_HZ / 10;
+
+use halcyon_data::CombatChildTemplate as Child;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stage {
+    Live,
+    Supernova,
+    Dead,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Timed {
+    pub(super) definition: BuffDefinition,
+    instance: u32,
+    source: u32,
+    until: u64,
+}
+
+impl Timed {
+    pub(super) fn new(
+        state: &mut AbilityWireState,
+        definition: BuffDefinition,
+        source: u32,
+        until: u64,
+    ) -> Self {
+        Self {
+            definition,
+            instance: state.alloc_buff(),
+            source,
+            until,
+        }
+    }
+
+    pub(super) fn message(&self, actor: u32, tick: u64) -> Option<Message> {
+        (tick < self.until).then(|| {
+            packets::grant_effect(
+                actor,
+                self.source,
+                self.instance,
+                self.definition,
+                (self.until - tick) as f32 / TICK_HZ as f32,
+                None,
+            )
+        })
+    }
+}
+
+// ARAL 01 #3885..4175, #3923..4574, #33550..34035 and
+// ARAL 00 #35298..36137. The same reveal precedes both delays.
+pub(super) fn corpse_ticks(child: Child) -> Option<u64> {
+    match child {
+        Child::CelesteStar | Child::CelesteCore => Some(CELESTE_CORPSE_TICKS),
+        Child::RonaRupturedGround
+        | Child::ReimA
+        | Child::ReimC
+        | Child::VaryaStrikeA
+        | Child::VaryaStrikeB
+        | Child::VaryaStrikeC
+        | Child::VaryaStrikeTalent => Some(CORPSE_TICKS),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Visibility {
+    state: u8,
+    masks: [u8; 8],
+}
+
+pub(super) fn masks(
+    world: &World,
+    child: Child,
+    team: u8,
+    point: Position,
+    born: bool,
+    timed: &[Timed],
+) -> Visibility {
+    let state = if !born && child == Child::LyraBulwark && world.in_brush(point) {
+        VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_BRUSH
+    } else {
+        VISIBILITY_BIT_NORMAL
+    };
+    let masks = match child {
+        Child::VaryaStrikeA
+        | Child::VaryaStrikeB
+        | Child::VaryaStrikeC
+        | Child::VaryaStrikeTalent
+            if born =>
+        {
+            [MASK_HIDDEN; 8]
+        }
+        Child::LyraBulwark => {
+            // #6576..6583 are identical for all viewers. #6627 promotes
+            // only the caster's team, before #7074 changes brush state.
+            let mut rows = [halcyon_protocol::MASK_BRUSH; 8];
+            if !born {
+                rows[usize::from(team + 1)] = MASK_FULL;
+            }
+            rows
+        }
+        Child::ArdanArena => [halcyon_protocol::MASK_BRUSH; 8],
+        _ => visibility(
+            world,
+            team,
+            point,
+            child == Child::LyraSigil
+                || timed
+                    .iter()
+                    .any(|p| p.definition == BuffDefinition::Revealed && p.until > world.tick),
+        ),
+    };
+    Visibility { state, masks }
+}
+const END_HEALTH: f32 = -10_000.;
+
+pub(super) fn visibility(world: &World, team: u8, point: Position, revealed: bool) -> [u8; 8] {
+    let enemy = 1 - team;
+    let mut masks = [if revealed {
+        VISIBILITY_BIT_BRUSH
+    } else {
+        MASK_HIDDEN
+    }; 8];
+    masks[usize::from(team + 1)] = MASK_FULL;
+    if world.sees_position(enemy, point) {
+        masks[usize::from(enemy + 1)] |= MASK_NORMAL;
+    }
+    masks
+}
+
+pub(super) fn show(actor: u32, masks: [u8; 8], previous: Option<[u8; 8]>, out: &mut Vec<Message>) {
+    let visibility = |masks| Visibility {
+        state: VISIBILITY_BIT_NORMAL,
+        masks,
+    };
+    visibility(masks).show(actor, previous.map(visibility), out);
+}
+impl Visibility {
+    pub(super) fn show(self, actor: u32, previous: Option<Self>, out: &mut Vec<Message>) {
+        for (i, &mask) in self.masks.iter().enumerate() {
+            if previous.is_some_and(|p| p.state == self.state && p.masks[i] == mask) {
+                continue;
+            }
+            out.push(Message::actor_visibility(
+                actor,
+                i as u8,
+                self.state,
+                [mask, 0],
+            ));
+        }
+    }
+}
+
+pub(super) fn depleted(actor: u32) -> Message {
+    ResourceChange {
+        actor,
+        value: END_HEALTH,
+        index: ActorResource::Hp.raw(),
+        set_mode: 1,
+        flags: [1, 0],
+    }
+    .message()
+}
+
+pub(super) fn death(actor: u32, state: &mut AbilityWireState, out: &mut Vec<Message>) {
+    end(actor, state, out, Stage::Live);
+}
+
+pub(super) fn end(actor: u32, state: &mut AbilityWireState, out: &mut Vec<Message>, stage: Stage) {
+    out.push(depleted(actor));
+    out.push(Message::actor_death(actor, u32::MAX));
+    // #5928, #5957, #5960 and #5961. A triggered supernova depletes
+    // HP twice but has just one death event and one reveal.
+    if stage == Stage::Supernova {
+        out.push(depleted(actor));
+    }
+    out.push(packets::grant_effect(
+        actor,
+        actor,
+        state.alloc_buff(),
+        BuffDefinition::Revealed,
+        REVEAL_SECONDS,
+        None,
+    ));
+}
+
+pub(super) fn remove(actor: u32, out: &mut Vec<Message>) {
+    out.push(ActorDeadBody { actor }.encode_padded());
+    out.push(packets::destroy_entity(actor));
+}
+
+use super::{
+    AbilityTickFrames, PendingProjectileFire, PendingProjectilePayload, ProjectileScope, Seat,
+    View, emit_projected_projectile, seconds_to_ticks,
+};
+use halcyon_data::ability_profiles::{DEFAULT_MUZZLE_LOCATOR_HASH, FIELD_LAUNCH_DELAY_SECONDS};
+use halcyon_sim::ProjectileDefinition;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Launch {
+    tick: u64,
+    source: u32,
+    definition: ProjectileDefinition,
+    coordinates: [f32; 3],
+}
+
+impl Launch {
+    pub(super) fn new(
+        tick: u64,
+        source: u32,
+        definition: ProjectileDefinition,
+        coordinates: [f32; 3],
+    ) -> Self {
+        Self {
+            tick: tick + seconds_to_ticks(FIELD_LAUNCH_DELAY_SECONDS),
+            source,
+            definition,
+            coordinates,
+        }
+    }
+}
+
+// These 22 point shots share the position from 0416, including the tiny
+// non-zero Y values. They end on the client without an explicit 0410.
+pub(super) fn launch(
+    world: &World,
+    state: &mut AbilityWireState,
+    views: &[View],
+    seats: &[Seat],
+    scope: ProjectileScope,
+    frames: &mut AbilityTickFrames,
+) {
+    if state.field_launches.is_empty() {
+        return;
+    }
+    state.field_launches.retain(|shot| {
+        if shot.tick > world.tick {
+            return true;
+        }
+        let [x, height, y] = shot.coordinates;
+        let fire = PendingProjectileFire {
+            source: shot.source,
+            proj_id: state.projectile_ids.allocate(),
+            profile_word: DEFAULT_MUZZLE_LOCATOR_HASH,
+            baron_tube_instance: None,
+            operand: shot.definition as u16,
+            payload: PendingProjectilePayload::Point {
+                destination: Position { x, y },
+                height,
+                param: 0.,
+            },
+        };
+        emit_projected_projectile(frames, views, seats, world, scope, fire);
+        false
+    });
+}
+
+pub(in crate::abilities) fn reveal_cast(
+    source: u32,
+    position: Position,
+    state: &mut AbilityWireState,
+    out: &mut Vec<Message>,
+) {
+    let actor = super::wire_id(source);
+    out.push(Message::position(actor, position.x, position.y));
+    reveal(source, state, out);
+}
+
+pub(in crate::abilities) fn reveal(
+    source: u32,
+    state: &mut AbilityWireState,
+    out: &mut Vec<Message>,
+) {
+    let actor = super::wire_id(source);
+    out.push(packets::grant_effect(
+        actor.into(),
+        actor.into(),
+        state.alloc_buff(),
+        BuffDefinition::Revealed,
+        REVEAL_SECONDS,
+        None,
+    ));
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Contact {
+    pub(super) source: u32,
+    pub(super) target: u32,
+    timed: Timed,
+    stacks: u32,
+    applied_at: u64,
+    duration: f32,
+    pub(super) movement_instance: Option<u32>,
+}
+
+impl Contact {
+    pub(super) fn message(&self, tick: u64) -> Option<Message> {
+        use halcyon_protocol::{BuffApplication, BuffExtras, BuffPrefix};
+        let target = super::wire_id(self.target).into();
+        let remaining =
+            self.duration - tick.saturating_sub(self.applied_at) as f32 / TICK_HZ as f32;
+        (tick < self.timed.until && remaining > 0.).then(|| {
+            BuffApplication {
+                prefix: BuffPrefix {
+                    target,
+                    source: self.timed.source,
+                    instance: self.timed.instance,
+                    definition: self.timed.definition.as_raw(),
+                    // #33528 lasts 2.963 s. Preserve sub-frame interpolation.
+                    duration_bits: BuffPrefix::truncated_duration_bits(remaining),
+                },
+                extras: (self.stacks > 1).then(|| BuffExtras {
+                    stacks: u16::try_from(self.stacks).expect("hero count"),
+                    words: [0; 4],
+                }),
+                suffix: &[],
+            }
+            .to_message()
+            .expect("ground contact")
+        })
+    }
+
+    fn delivery(&self) -> super::TargetedDelivery {
+        super::TargetedDelivery::VisibleTo {
+            source: self.source,
+            target: Some(self.target),
+        }
+    }
+}
+
+pub(super) fn remove_movement(
+    state: &mut AbilityWireState,
+    target: u32,
+    instance: u32,
+    timed_out: bool,
+    frames: &mut super::AbilityTickFrames,
+) {
+    state.field_contacts.retain(|c| {
+        if c.target != target || c.movement_instance != Some(instance) {
+            return true;
+        }
+        if !timed_out
+            && let Some(end) =
+                packets::end_buff(super::wire_id(target).into(), c.timed.instance, false)
+        {
+            frames.impact_and_cleanup.push((c.delivery(), vec![end]));
+        }
+        false
+    });
+}
+
+// These effects expire on the client. In particular every 100 ms contact
+// with ruptured ground has its own instance even while the last is active.
+pub(super) fn wall_contact(
+    state: &mut AbilityWireState,
+    tick: u64,
+    source: u32,
+    target: u32,
+    stun: f32,
+    immunity: f32,
+    frames: &mut AbilityTickFrames,
+) {
+    // #43703 and #43704 are separate timers, even though the stun
+    // itself has already produced 22 and the disabled controls.
+    for (definition, duration) in [
+        (BuffDefinition::ArdanArenaStunned, stun),
+        (BuffDefinition::ArdanArenaImmunity, immunity),
+    ] {
+        let timed = Timed::new(
+            state,
+            definition,
+            super::wire_id(source).into(),
+            tick + seconds_to_ticks(duration),
+        );
+        let contact = Contact {
+            source,
+            target,
+            timed,
+            stacks: 1,
+            applied_at: tick,
+            duration,
+            movement_instance: None,
+        };
+        if let Some(message) = contact.message(tick) {
+            frames
+                .impact_and_cleanup
+                .push((contact.delivery(), vec![message]));
+            state.field_contacts.push(contact);
+        }
+    }
+}
+
+pub(super) fn contacts(
+    world: &World,
+    state: &mut AbilityWireState,
+    events: &[super::Event],
+    frames: &mut super::AbilityTickFrames,
+) {
+    use super::{AbilitySlot, Event, HeroAbilityEvent as Ability};
+    use BuffDefinition as Def;
+    state.field_contacts.retain(|c| {
+        c.timed.until > world.tick
+            && world
+                .entities
+                .gameplay_index(c.target)
+                .is_some_and(|i| world.entities.hp(i) > 0.)
+    });
+    for event in events {
+        let Event::HeroAbility(e) = event else {
+            continue;
+        };
+        let (source, target, definition, duration, stacks, movement_instance) = match *e {
+            Ability::CelesteImpact {
+                source,
+                target,
+                slot,
+            } => {
+                let def = match slot {
+                    AbilitySlot::A => Def::CelesteStarHit,
+                    AbilitySlot::B => Def::CelesteCoreHit,
+                    AbilitySlot::C => continue,
+                };
+                (source, target, def, 1., 1, None)
+            }
+            Ability::SkaarfPoolContact {
+                source,
+                target,
+                movement_instance,
+                burning,
+                duration,
+            } => (
+                source,
+                target,
+                if burning {
+                    Def::SkaarfBurningGoopSlow
+                } else {
+                    Def::SkaarfGoopPoolSlow
+                },
+                duration,
+                1,
+                movement_instance,
+            ),
+            Ability::RonaFortified {
+                source,
+                heroes,
+                duration,
+            } => (
+                source,
+                source,
+                Def::RonaRupturedGroundFortifiedHealth,
+                duration,
+                heroes,
+                None,
+            ),
+            Ability::BulwarkSlow {
+                source,
+                target,
+                duration,
+                movement_instance,
+            } => (
+                source,
+                target,
+                Def::LyraBulwarkSlow,
+                duration,
+                1,
+                Some(movement_instance),
+            ),
+            Ability::BulwarkHit {
+                source,
+                target,
+                immunity,
+            } => (source, target, Def::LyraBulwarkImmunity, immunity, 1, None),
+            Ability::BulwarkPortalLock {
+                source,
+                target,
+                duration,
+            } => (
+                source,
+                target,
+                Def::LyraPortalRecentlyUsed,
+                duration,
+                1,
+                None,
+            ),
+            Ability::RonaGroundSlow {
+                source,
+                target,
+                duration,
+                movement_instance,
+            } => (
+                source,
+                target,
+                Def::RonaStandingOnRupturedGround,
+                duration,
+                1,
+                Some(movement_instance),
+            ),
+            Ability::ReimValkyrieSlow {
+                source,
+                target,
+                duration,
+                movement_instance,
+            } => (
+                source,
+                target,
+                Def::ReimCSlow,
+                duration,
+                1,
+                Some(movement_instance),
+            ),
+            _ => continue,
+        };
+        let timed = Timed::new(
+            state,
+            definition,
+            super::wire_id(source).into(),
+            world.tick + super::seconds_to_ticks(duration),
+        );
+        let contact = Contact {
+            source,
+            target,
+            timed,
+            stacks,
+            applied_at: world.tick,
+            duration,
+            movement_instance,
+        };
+        if let Some(message) = contact.message(world.tick) {
+            frames
+                .impact_and_cleanup
+                .push((contact.delivery(), vec![message]));
+            state.field_contacts.push(contact);
+        }
+    }
+}

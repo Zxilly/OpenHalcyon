@@ -2,7 +2,7 @@
 use super::super::{hero_wire, publish_visible};
 use crate::replication::{attack_reveal_buff_message, messages::wire_id};
 use crate::{Message, Room};
-use halcyon_data::{EntityTemplate, lookup_hero_ability_slots_by_raw};
+use halcyon_data::EntityTemplate;
 use halcyon_protocol::{BuffDefinition, PlayPointAbilityBody};
 use halcyon_sim::{
     AbilitySlot, ArcRecursionPhase, CombatEvent, Event, HeroAbilityEvent, LifecycleEvent,
@@ -56,16 +56,11 @@ pub(super) fn varya_cast(
     if let Some(child) = child {
         batch.push(child.encode());
         batch.extend(reveal(room, source, BuffDefinition::Revealed));
-        // All 43 normal spears use 1.1s. All six quick spears cancel
-        // the original 968 and then use a 0.5s watch (i=27508..27509).
-        let quick = lookup_hero_ability_slots_by_raw(EntityTemplate::Varya.as_raw())
-            .and_then(|slots| slots.index_of("Ability__Varya__A_Quick"))
-            == Some(child.selector);
-        hero_wire::varya::aral_spear(
+        hero_wire::varya::begin_spear(
             &mut room.ability_wire,
             source,
             room.world.tick,
-            quick,
+            child,
             &mut batch,
         );
     }
@@ -111,6 +106,7 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
                 && let Some(seat) = room.seats.get_mut(idx)
             {
                 seat.native_abilities.pending_spear = None;
+                room.ability_wire.spear_casts.remove(&source);
             }
         }
         Event::Combat(CombatEvent::AbilityOverrideChanged {

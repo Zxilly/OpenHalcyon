@@ -738,6 +738,9 @@ async fn lorelai_learns_three_selectors_and_confirms_only_released_ally_or_point
     room.phase(crate::RoomPhase::Running);
     room.seats[0].world_actor_written = true;
     room.world.entities[0].type_id = LORELAI;
+    let hero =
+        halcyon_protocol::HeroSpawnBody::new(room.world.entities[0].type_id.into(), 0, 1500, 0, 16);
+    room.scene_views[0].declarations(&[hero.encode()]);
     room.world.entities.set_level(0, 10);
     room.world.entities.set_max_energy(0, 1000.);
     room.world.entities.set_energy(0, 1000.);
@@ -800,7 +803,7 @@ async fn lorelai_learns_three_selectors_and_confirms_only_released_ally_or_point
         };
         for _ in 0..60 {
             let events = room.world.step();
-            publish(&mut room, &events);
+            publish_before_impacts(&mut room, &events);
             if room.seats[0].native_abilities.cast.is_none() {
                 break;
             }
@@ -815,9 +818,18 @@ async fn lorelai_learns_three_selectors_and_confirms_only_released_ally_or_point
         );
         let batch = &batch[1..];
         assert_eq!(batch[0], expected);
+        assert!(batch[1].is(crate::Opcode::MoveToCorrection));
+        let Ok(halcyon_protocol::Fields::BuffApplication(reveal)) = batch[2].fields() else {
+            panic!("missing Lorelai reveal");
+        };
+        assert_eq!(
+            reveal.prefix.definition,
+            halcyon_protocol::BuffDefinition::Revealed.as_raw()
+        );
+        let tail = &batch[3..];
         if selector == 2 {
-            assert_eq!(batch.len(), 2);
-            let Ok(halcyon_protocol::Fields::BuffApplication(effect)) = batch[1].fields() else {
+            assert_eq!(tail.len(), 1);
+            let Ok(halcyon_protocol::Fields::BuffApplication(effect)) = tail[0].fields() else {
                 panic!("expected the targeted base Waterwall after its release");
             };
             assert_eq!(effect.prefix.source, 1500);
@@ -827,7 +839,7 @@ async fn lorelai_learns_three_selectors_and_confirms_only_released_ally_or_point
             assert!(effect.prefix.instance > 1505);
             assert_eq!(effect.suffix, [0; 6]);
         } else {
-            assert_eq!(batch.len(), 1);
+            assert!(tail.is_empty());
         }
     }
 }
@@ -881,7 +893,7 @@ async fn witnessed_releases_require_visible_source_and_target_and_skip_replaced_
         slot: AbilitySlot::C,
         target,
     });
-    publish(
+    publish_before_impacts(
         &mut room,
         &[
             cast.clone(),
@@ -894,18 +906,18 @@ async fn witnessed_releases_require_visible_source_and_target_and_skip_replaced_
     );
     assert!(streams[0].try_recv().is_err());
     assert_eq!(
-        streams[1].try_recv().unwrap().into_records(),
+        &streams[1].try_recv().unwrap().into_records()[..1],
         [Message::ability_target_used(1500, 1501, 2)]
     );
     assert!(streams[2].try_recv().is_err());
     room.visible[1].clear();
     room.visible[1].insert(2);
-    publish(&mut room, std::slice::from_ref(&cast));
+    publish_before_impacts(&mut room, std::slice::from_ref(&cast));
     assert!(streams[2].try_recv().is_err());
     room.visible[1].insert(1);
-    publish(&mut room, &[cast]);
+    publish_before_impacts(&mut room, &[cast]);
     assert_eq!(
-        streams[2].try_recv().unwrap().into_records(),
+        &streams[2].try_recv().unwrap().into_records()[..1],
         [Message::ability_target_used(1500, 1501, 2)]
     );
 }
@@ -1047,7 +1059,10 @@ async fn winter_spire_publishes_only_the_registered_visible_witness_form() {
     let batch = rx.try_recv().unwrap().into_records();
     let shot = &batch[0];
     assert!(recordable_spell_projectile(shot));
-    assert_eq!(&shot.body[0..4], &2299u32.to_be_bytes());
+    // First fire had no viewer. The retry gets a new key even with the
+    // same simulation ID. The next basic or ability fire cannot reuse it.
+    assert_eq!(&shot.body[0..4], &2201u32.to_be_bytes());
+    assert_eq!(room.ability_wire.projectile_ids.allocate(), 2202);
     assert_eq!(&shot.body[4..8], &1043493024u32.to_be_bytes());
     assert_eq!(&shot.body[8..12], &p.x.to_be_bytes());
     assert_eq!(&shot.body[12..16], &[0; 4]);
@@ -1228,6 +1243,9 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
     }
     room.phase(crate::RoomPhase::Running);
     room.world.entities[0].type_id = IDRIS;
+    let hero =
+        halcyon_protocol::HeroSpawnBody::new(room.world.entities[0].type_id.into(), 0, 1500, 0, 16);
+    room.scene_views[0].declarations(&[hero.encode()]);
     room.world.entities.set_level(0, 5);
     room.world.entities.set_skill_points(0, 2);
 

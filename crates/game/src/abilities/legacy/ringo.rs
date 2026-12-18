@@ -359,7 +359,14 @@ mod tests {
             Message::ability_target_used(1500, 1503, 3)
         );
         assert_eq!(seen[facing + 3], Message::position(1500, 0., 2.));
-        assert!(seen[facing + 4].is(crate::Opcode::CancelBuff));
+        // The two reveal effects follow the position before Double Down ends.
+        for (message, definition) in seen[facing + 4..facing + 6].iter().zip([61, 66]) {
+            assert!(
+                matches!(message.fields(), Ok(halcyon_protocol::Fields::BuffApplication(buff))
+                if buff.prefix.target == 1500 && buff.prefix.definition == definition)
+            );
+        }
+        assert!(seen[facing + 6].is(crate::Opcode::CancelBuff));
     }
 
     #[test]

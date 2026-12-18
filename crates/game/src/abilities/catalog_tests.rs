@@ -814,7 +814,7 @@ fn bot_cast_message_enforces_catalog_input_kind_opcodes() {
         .entities
         .set_position(3, Position { x: 15.0, y: -3.0 });
 
-    // Point ability with CastTarget::Entity must emit 0x0416 PlayPointAbility at enemy pos.
+    // Impale uses the target's direction and a fixed 4.5-unit dash.
     let lance_a = cast_message_with_selector(
         &world,
         caster_id,
@@ -828,7 +828,10 @@ fn bot_cast_message_enforces_catalog_input_kind_opcodes() {
     let (pt, _) = halcyon_protocol::PlayPointAbilityBody::read_with_padding(&lance_a.body)
         .expect("valid PlayPointAbility");
     assert_eq!(pt.selector, 0);
-    assert_eq!(pt.coordinates, [15.0, 0.0, -3.0]);
+    let component = 4.5 * std::f32::consts::FRAC_1_SQRT_2;
+    assert!((pt.coordinates[0] - (10.0 + component)).abs() < 1e-5);
+    assert_eq!(pt.coordinates[1], 0.);
+    assert!((pt.coordinates[2] - (2.0 - component)).abs() < 1e-5);
 
     // SelfOnly ability with CastTarget::Point must emit 0x0415 PlayTargetAbility(u32::MAX).
     let reim_b = cast_message_with_selector(

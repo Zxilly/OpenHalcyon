@@ -73,7 +73,7 @@ pub(super) fn collect(
         let mut recipients = BTreeMap::new();
         for (seat_idx, (seat, viewer)) in seats.iter().zip(&world.entities).enumerate() {
             if let Some(peer) = seat.gameplay_peer()
-                && (seat.world_actor_written || seat.peers[1].is_some())
+                && seat.scene_events_ready()
                 && (viewer.id == actor.id
                     || viewer.team == actor.team
                     || world.visible_index(viewer.team, idx))

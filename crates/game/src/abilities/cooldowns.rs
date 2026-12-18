@@ -7,7 +7,18 @@ use std::{collections::HashSet, sync::OnceLock};
 
 mod profiles;
 
+pub(crate) fn sigil(source: u32, seconds: f32) -> Message {
+    halcyon_protocol::ModifyCooldownBody::from_mode(
+        u32::from(wire_id(source)),
+        fnv1a_32("Ability__Lyra__A"),
+        seconds,
+        halcyon_protocol::CooldownMode::Set,
+    )
+    .encode_padded()
+}
+
 enum ModeSet {
+    Blitz,
     Aral,
     Solo,
     Both,
@@ -17,7 +28,8 @@ impl ModeSet {
     fn includes(&self, mode: NativeMode) -> bool {
         matches!(
             (self, mode),
-            (Self::Aral | Self::Both, NativeMode::Aral)
+            (Self::Blitz, NativeMode::Blitz)
+                | (Self::Aral | Self::Both, NativeMode::Aral)
                 | (Self::Solo | Self::Both, NativeMode::SoloBots)
         )
     }
@@ -211,6 +223,40 @@ pub(crate) fn rise_inventory(world: &halcyon_sim::World, index: usize, out: &mut
                 }
                 .encode(),
             );
+        }
+    }
+}
+
+/// Refresh the two 3v3 starters after a reconnect. A fresh 03F3 embeds the
+/// item handles, but the local controller would otherwise use Rise's capacity.
+pub(crate) fn resume_starters(world: &halcyon_sim::World, index: usize, out: &mut Batch) {
+    use halcyon_sim::{AralStarter, TICK_HZ};
+    if !world.standard_totem_adjustment() {
+        return;
+    }
+    let id = world.entities[index].id;
+    let owner = u32::from(wire_id(id));
+    for slot in world.hero_item_wire_slots(index) {
+        if slot.item_id == AralStarter::VisionTotem.grant().template
+            && let Some((capacity, period)) = world.cam_recharge_rules(index)
+        {
+            out.push(
+                halcyon_protocol::InitCooldownBody {
+                    owner,
+                    key: TOTEM_KEY,
+                    value: slot.cooldown_remaining,
+                    config_value: period as f32 / TICK_HZ as f32,
+                    flags: [slot.charges, capacity, ITEM_COOLDOWN_GROUP, 0, 0, 0],
+                }
+                .encode(),
+            );
+        } else if slot.item_id == AralStarter::HealingFlask.grant().template {
+            out.push(Message::cooldown_adjustment(
+                owner,
+                FLASK_KEY,
+                slot.cooldown_remaining,
+                halcyon_protocol::CooldownMode::Set,
+            ));
         }
     }
 }

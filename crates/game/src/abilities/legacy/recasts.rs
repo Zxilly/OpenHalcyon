@@ -54,10 +54,23 @@ fn play(world: &World, events: &[Event]) -> Option<(u32, Message)> {
     Some((*source, msg))
 }
 
-pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
-    if let Some((actor, msg)) = play(&room.world, events) {
-        publish_visible(room, &[actor], &[msg]);
+pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) -> bool {
+    let Some((actor, msg)) = play(&room.world, events) else {
+        return false;
+    };
+    if let Some(seat) = room
+        .world
+        .entities
+        .gameplay_index(actor)
+        .and_then(|i| room.seats.get_mut(i))
+        && let Some(Event::Combat(CombatEvent::CastReleased { slot, .. })) = events.first()
+    {
+        seat.native_abilities
+            .catalog_cast
+            .take_if(|p| p.slot == *slot);
     }
+    publish_visible(room, &[actor], &[msg]);
+    true
 }
 
 #[cfg(test)]

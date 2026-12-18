@@ -34,6 +34,33 @@ fn normalize_dir_2d(dx: f32, dz: f32) -> (f32, f32) {
     }
 }
 
+pub(super) fn fire_oriented(
+    shot: &super::PendingProjectileFire,
+    slot: u8,
+    origin: [f32; 3],
+    facing: [f32; 2],
+    direction: [f32; 2],
+) -> Option<Message> {
+    ProjectileAction::FireDirected(ProjectileFire {
+        projectile: shot.proj_id,
+        profile_word: shot.profile_word,
+        values: [
+            origin[0],
+            origin[1],
+            origin[2],
+            facing[0],
+            facing[1],
+            direction[0],
+            direction[1],
+            0.,
+        ],
+        operand: shot.operand,
+        slots: [slot, slot],
+        padding: &[],
+    })
+    .message()
+}
+
 /// Emit `0x040f` `FireDirectedProjectile` with exact unit 2D facing/flight direction and optional
 /// speed override (`0.0` instructs the client C++ `ProjectileDef` factory to use its native speed).
 ///
@@ -98,13 +125,15 @@ pub(super) fn fire_point(
     profile_word: u32,
     operand: u16,
     caster_slot: u8,
-    point: Position,
+    point: [f32; 3],
     param: f32,
 ) -> Option<Message> {
     if operand > halcyon_protocol::MAX_PROJECTILE_DEF_IDX {
         return None;
     }
-    let wire_param = if param.is_finite() && param > 0.0 {
+    // For Skye B the last float is the pod side (+1 left, -1 right).
+    let signed = operand == halcyon_sim::ProjectileDefinition::SkyeSuriStrike as u16;
+    let wire_param = if param.is_finite() && (signed || param > 0.0) {
         param
     } else {
         0.0
@@ -112,7 +141,7 @@ pub(super) fn fire_point(
     ProjectileAction::FirePoint(ProjectileFire {
         projectile,
         profile_word,
-        values: [point.x, GROUND_Y, point.y, wire_param],
+        values: [point[0], point[1], point[2], wire_param],
         operand,
         slots: [caster_slot, caster_slot],
         padding: &[],
@@ -202,26 +231,19 @@ pub(crate) fn play_withdraw_finish_pfx(actor: u32, pos: Position) -> Message {
 }
 
 /// Emit `0x0421` `CreateZoneOfControl`.
-pub(super) fn zone_create(id: u32, source: u32, radius: f32, facing_rad: f32) -> Option<Message> {
+pub(super) fn zone_create(
+    id: u32,
+    source: u32,
+    anchor: u32,
+    radius: f32,
+    facing_rad: f32,
+) -> Option<Message> {
     ZoneAction::Create {
         id,
         source,
-        anchor: source,
+        anchor,
         parameters: [radius.to_bits(), (-1.0_f32).to_bits(), facing_rad.to_bits()],
         flag: 1,
-        suffix: &[],
-    }
-    .to_message()
-    .ok()
-}
-
-/// Emit `0x0422` `CreateRectZoneOfControl` line-segment wall/barrier.
-pub(super) fn zone_rect(id: u32, owner: u32, p0: Position, p1: Position) -> Option<Message> {
-    ZoneAction::Rectangle {
-        id,
-        owner,
-        p0_xz_bits: [p0.x.to_bits(), p0.y.to_bits()],
-        p1_xz_bits: [p1.x.to_bits(), p1.y.to_bits()],
         suffix: &[],
     }
     .to_message()
@@ -248,7 +270,13 @@ pub(super) fn apply_buff_raw(
         prefix: BuffPrefix {
             target,
             source,
-            duration_bits: duration_bits(seconds),
+            duration_bits: if definition == BuffDefinition::LanceStaminaPause.as_raw()
+                || definition == BuffDefinition::LanceImmobilize.as_raw()
+            {
+                BuffPrefix::truncated_duration_bits(seconds)
+            } else {
+                duration_bits(seconds)
+            },
             instance,
             definition,
         },
@@ -464,41 +492,94 @@ pub(super) fn end_buff_for_def(
     end_buff(target, instance, timed_out && !force_cancel)
 }
 
-/// Emit `0x03f2` `EntitySpawn` for an ability combat child entity (e.g. Baron A/C warning,
-/// Kestrel B trap, Lance A landing indicator).
-///
-/// Always carries [`halcyon_data::CombatChildTemplate::default_skin_hash`] because Android
-/// `Actor::findSkinDef` (`0xc5cdac`) returns `NULL` on `EMPTY_SKIN` and crashes at `0xc567f0`.
+pub(super) fn grant_effect(
+    target: u32,
+    source: u32,
+    instance: u32,
+    def: BuffDefinition,
+    seconds: f32,
+    dir: Option<[f32; 2]>,
+) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix {
+            target,
+            source,
+            instance,
+            definition: def.as_raw(),
+            duration_bits: BuffPrefix::truncated_duration_bits(seconds),
+        },
+        extras: dir.map(|[x, z]| BuffExtras {
+            stacks: 1,
+            words: [x.to_bits(), z.to_bits(), 0, 0],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("valid combat effect")
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ChildOwner {
+    pub wire: u32,
+    skin: Option<u32>,
+}
+
+impl ChildOwner {
+    pub(super) fn declared(views: &[super::View], actor: u32) -> Self {
+        let skin = views
+            .iter()
+            .find_map(|v| v.mirror.get(actor)?.hero.as_ref().map(|h| h.skin));
+        Self {
+            wire: u32::from(super::wire_id(actor)),
+            skin,
+        }
+    }
+}
+impl From<u32> for ChildOwner {
+    fn from(wire: u32) -> Self {
+        Self { wire, skin: None }
+    }
+}
+
+/// Android Actor::findSkinDef requires a skin recognized by the child template.
 pub(super) fn spawn_child_entity(
     template: halcyon_data::CombatChildTemplate,
     actor: u32,
-    owner_wire: u32,
+    owner: impl Into<ChildOwner>,
     slot: u8,
     team: u8,
-    pos: Position,
+    position: [f32; 3],
     dir: (f32, f32),
 ) -> Message {
+    let owner = owner.into();
     let (fx, fz) = normalize_dir_2d(dir.0, dir.1);
     let wire_team = if team == 0 { 1 } else { 2 };
     let mut body = EntitySpawnBody::new(
         u32::from(template.as_raw()),
-        template.default_skin_hash(),
+        template.skin_for_owner(owner.skin),
         actor,
         slot,
         wire_team,
     );
-    body.position = [
-        pos.x,
-        f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
-        pos.y,
-    ];
-    body.forward = [fx, 0.0, fz];
-    body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
-    body.visibility_mask[0] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
-    body.visibility_mask[1] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
-    body.visibility_mask[2] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
-    body.set_owner_actor(Some(owner_wire));
-    body.flag117 = 1;
+    body.position = position;
+    if template.starts_with_team_visibility() {
+        body.forward = [fx, template.forward_y(fx, fz), fz];
+        body.set_team_visibility(
+            halcyon_protocol::MASK_HIDDEN,
+            halcyon_protocol::VISIBILITY_BIT_NORMAL,
+        );
+    } else {
+        body.forward = [fx, 0., fz];
+        body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+        body.visibility_mask[..3].fill(EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+    }
+    if template == halcyon_data::CombatChildTemplate::LyraBulwark
+        && position[1].to_bits() == EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS
+    {
+        body.visibility_required = EntitySpawnBody::BULWARK_VISIBILITY_REQUIRED;
+    }
+    body.set_owner_actor(Some(owner.wire));
+    body.set_stat_mask(halcyon_protocol::EntityStatMask::Pristine);
     body.encode()
 }
 
@@ -665,7 +746,8 @@ mod tests {
     #[test]
     fn fire_point_baron_a_encodes_ground_dst_and_zero_param() {
         let dst = Position { x: 18.5, y: -4.25 };
-        let msg = fire_point(2202, 0xace1_5df5, 13, 17, dst, 0.0).expect("valid 0x040E");
+        let msg = fire_point(2202, 0xace1_5df5, 13, 17, [dst.x, GROUND_Y, dst.y], 0.0)
+            .expect("valid 0x040E");
         let ProjectileAction::FirePoint(wire) =
             ProjectileAction::read_body(Opcode::FirePointProjectile, &msg.body)
                 .expect("decode 0x040E")
@@ -723,7 +805,7 @@ mod tests {
                 1500,
                 200,
                 0,
-                Position { x: 10.0, y: -2.0 },
+                [10.0, GROUND_Y, -2.0],
                 (1.0, 0.0),
             );
             let body = EntitySpawnBody::read_body(&msg.body).expect("decode 0x03F2");
