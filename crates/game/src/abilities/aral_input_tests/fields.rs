@@ -1,0 +1,409 @@
+//! Original ARAL 00 and 04 point inputs. The recording's actor 1502 in
+//! slot 18 maps to actor 1500 in slot 16 in this six-seat control session.
+use super::*;
+use crate::modes::aral::fixtures;
+use halcyon_data::{AbilityParameter, AbilitySlot as Slot, CombatChildTemplate as Child};
+use halcyon_protocol::{
+    BuffApplication, EntitySpawnBody, Fields, PlayPointAbilityBody, PositionBody, ProjectileAction,
+    ProjectileFire, ResourceChange,
+};
+use std::collections::BTreeMap;
+
+mod bulwark;
+mod celeste;
+mod chakram;
+mod dash_projectiles;
+mod gauntlet;
+mod glaive;
+mod idris;
+mod lyra;
+mod reim;
+mod rona;
+mod skaarf;
+mod storm;
+
+const LORELAI: &str = include_str!("../../modes/aral/fixtures/lorelai_pools.tsv");
+const LYRA: &str = include_str!("../../modes/aral/fixtures/lyra_sigil.tsv");
+
+fn shots(m: &Message) -> Option<ProjectileFire<'_, 4, 2>> {
+    match m.fields().ok()? {
+        Fields::Projectile(ProjectileAction::FirePoint(p)) => Some(p),
+        _ => None,
+    }
+}
+
+fn tracked(m: &Message) -> Option<ProjectileFire<'_, 1, 3>> {
+    match m.fields().ok()? {
+        Fields::Projectile(ProjectileAction::FireTracked(p)) => Some(p),
+        _ => None,
+    }
+}
+fn end(m: &Message, id: u32) -> Option<([f32; 3], u8)> {
+    match m.fields().ok()? {
+        Fields::Projectile(ProjectileAction::Detonate {
+            projectile,
+            position,
+            flag,
+            ..
+        }) if id == projectile => Some((position, flag)),
+        _ => None,
+    }
+}
+
+fn near(dest: [f32; 3], expected: [f32; 3]) {
+    for (a, b) in dest.into_iter().zip(expected) {
+        assert!((a - b).abs() < 0.001, "{dest:?} vs {expected:?}");
+    }
+}
+
+fn grant(m: &Message) -> Option<BuffApplication<'_>> {
+    match m.fields().ok()? {
+        Fields::BuffApplication(b) => Some(b),
+        _ => None,
+    }
+}
+
+fn spawn(m: &Message) -> Option<EntitySpawnBody> {
+    m.is(Opcode::EntitySpawn)
+        .then(|| EntitySpawnBody::read_padded(&m.body).unwrap().0)
+}
+
+fn watch_from(r: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> {
+    let (tx, rx) = mpsc::channel(512);
+    r.seats[seat].peers[1] = Some(Peer {
+        generation: 1,
+        tx,
+        stalled: watch::channel(false).0,
+    });
+    for i in [0, seat] {
+        let e = &r.world.entities[i];
+        r.scene_views[seat].declarations(&[HeroSpawnBody::new(
+            e.type_id.into(),
+            0,
+            wire_id(e.id).into(),
+            e.team.into(),
+            16 + i as u8,
+        )
+        .encode()]);
+    }
+    rx
+}
+
+fn advance(r: &mut Room, rx: &mut mpsc::Receiver<Delivery>, ticks: u64) -> Vec<Message> {
+    let mut sent = vec![];
+    for _ in 0..ticks {
+        r.tick();
+        while let Ok(batch) = rx.try_recv() {
+            sent.extend(batch.into_records());
+        }
+    }
+    sent
+}
+
+fn replay_fields(hero: EntityTemplate, original: &str) -> (usize, usize) {
+    let fixture: BTreeMap<_, _> = fixtures::indexed(original)
+        .map(|(_, i, m)| (i, m))
+        .collect();
+    let mut count = (0, 0);
+    for (&index, play) in &fixture {
+        if !play.is(Opcode::PlayPointAbility) {
+            continue;
+        }
+        let aim = PlayPointAbilityBody::read_exact_or_padded(&play.body).unwrap();
+        let request = fixture
+            .range(..index)
+            .rev()
+            .find(|(_, m)| m.is(Opcode::RequestPointAbility))
+            .unwrap()
+            .1;
+        let anchor = PositionBody::read_body(&fixture[&(index + 1)].body).unwrap();
+        let cost = fixture
+            .range(..index)
+            .rev()
+            .find_map(|(_, m)| ResourceChange::read(m))
+            .unwrap();
+        let slot = if aim.selector == 0 { Slot::A } else { Slot::B };
+        let rank = GameData::builtin()
+            .ability_ranks_for_slot(hero, slot, AbilityParameter::EnergyCost.as_str())
+            .unwrap()
+            .iter()
+            .position(|&x| x == -cost.value)
+            .unwrap()
+            + 1;
+        let (&born, birth) = fixture
+            .range(index..)
+            .find(|(_, m)| m.is(Opcode::EntitySpawn))
+            .unwrap();
+        let expected = spawn(birth).unwrap();
+        let shot = fixture.range(index..born).find_map(|(_, m)| shots(m));
+        aral(hero, |r, rx| {
+            let mut ranks = [0; 3];
+            ranks[slot.ordinal()] = rank as u8;
+            r.world.entities.set_ability_ranks(0, ranks);
+            r.world.entities.set_position(
+                0,
+                Position {
+                    x: anchor.x,
+                    y: anchor.y,
+                },
+            );
+            for i in 1..6 {
+                r.world.entities.set_position(i, Position { x: 50., y: 0. });
+            }
+            assert_eq!(
+                r.receive(0, 0, request.clone()).unwrap(),
+                std::slice::from_ref(request),
+                "#{index}"
+            );
+            let mut sent = advance(r, rx, TICK_HZ + 6);
+            let animation = Message::ability_point_used(1500, aim.coordinates, aim.selector);
+            let matching = sent
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| **m == animation)
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>();
+            assert_eq!(matching.len(), 1, "#{index}");
+            let pos = matching[0];
+            let debit = ResourceChange::read(&sent[pos - 1]).unwrap();
+            assert_eq!(
+                (debit.actor, debit.value, debit.index),
+                (1500, cost.value, cost.index)
+            );
+            assert_eq!(
+                sent[pos + 1],
+                Message::position(1500, anchor.x, anchor.y),
+                "#{index}"
+            );
+            if hero == EntityTemplate::Lorelai {
+                let reveal = grant(&sent[pos + 2]).unwrap().prefix;
+                let want = grant(&fixture[&(index + 2)]).unwrap().prefix;
+                assert_eq!(
+                    (reveal.definition, reveal.duration_bits),
+                    (want.definition, want.duration_bits)
+                );
+            }
+            let children = sent
+                .iter()
+                .enumerate()
+                .filter_map(|(n, m)| Some((n, spawn(m)?)))
+                .filter(|(_, d)| d.template == expected.template)
+                .collect::<Vec<_>>();
+            assert_eq!(children.len(), 1, "#{index}");
+            let (arrival, got) = &children[0];
+            assert!(*arrival > pos);
+            assert!(
+                crate::transport::recording::is_recordable_message(sent[*arrival].clone()),
+                "#{index} {got:?}"
+            );
+            let mut pristine = expected.clone();
+            pristine.visibility_required = pristine.visibility_required.map(|v| v & 1);
+            pristine.set_owner_actor(Some(1500));
+            pristine.visibility_mask.swap(1, 2);
+            pristine.actor = got.actor;
+            pristine.slot = got.slot;
+            pristine.team_index = got.team_index;
+            pristine.forward = got.forward;
+            assert!(got.bit_eq(&pristine), "#{index} {got:?} {pristine:?}");
+            assert_eq!(got.owner_actor(), Some(1500));
+            assert_eq!(got.team_index, 1);
+            assert_eq!(got.skin, expected.skin, "#{index}");
+            assert_eq!(got.position, expected.position, "#{index}");
+            for (x, y) in got.forward.iter().zip(expected.forward) {
+                assert!(
+                    // Two very short casts start within 0.0003 m of the 042E anchor.
+                    (x - y).abs() < 0.0002,
+                    "#{index} {:?} {:?}",
+                    got.forward,
+                    expected.forward
+                );
+            }
+            let mut id = None;
+            let actual = sent
+                .iter()
+                .enumerate()
+                .filter_map(|(n, m)| Some((n, shots(m)?)))
+                .collect::<Vec<_>>();
+            if let Some(original) = shot {
+                assert_eq!(actual.len(), 1, "#{index}");
+                let (n, projected) = &actual[0];
+                assert!(pos < *n && n < arrival);
+                assert_eq!(projected.operand, original.operand);
+                assert_eq!(projected.values, original.values);
+                assert_eq!(projected.profile_word, original.profile_word);
+                assert_eq!(projected.slots, [16, 16]);
+                id = Some(projected.projectile);
+                count.1 += 1;
+            } else {
+                assert!(actual.is_empty(), "#{index}");
+                assert_eq!(
+                    expected.template,
+                    u32::from(Child::LorelaiFishFood.as_raw())
+                );
+            }
+            let markers = if expected.template == u32::from(Child::LorelaiSplashdown.as_raw()) {
+                1
+            } else if hero == EntityTemplate::Lyra {
+                3
+            } else {
+                2
+            };
+            for offset in 1..=markers {
+                let actual = grant(&sent[arrival + offset]).unwrap().prefix;
+                let want = grant(&fixture[&(born + offset)]).unwrap().prefix;
+                let remap = |who| {
+                    if who == expected.actor {
+                        got.actor
+                    } else {
+                        assert_eq!(who, aim.actor);
+                        1500
+                    }
+                };
+                assert_eq!(
+                    (actual.target, actual.source),
+                    (remap(want.target), remap(want.source))
+                );
+                assert_eq!(
+                    (actual.definition, actual.duration_bits),
+                    (want.definition, want.duration_bits),
+                    "#{index}"
+                );
+            }
+            let mut restored = vec![];
+            r.ability_wire
+                .resume_children(&r.world, &r.scene_views[0], Some(0), &mut restored);
+            let resumed = restored
+                .iter()
+                .filter_map(spawn)
+                .filter(|x| x.actor == got.actor)
+                .collect::<Vec<_>>();
+            assert_eq!(resumed.len(), 1, "#{index}");
+            assert_eq!(
+                (resumed[0].position, resumed[0].slot),
+                (got.position, got.slot)
+            );
+            assert!(!restored.iter().any(|m| shots(m).is_some()));
+            count.0 += 1;
+            if matches!(index, 10341 | 12271) {
+                sent.extend(advance(r, rx, 13 * TICK_HZ));
+                verify_pool_cleanup(&fixture, born, got.actor, &sent);
+            }
+            if let Some(projectile) = id {
+                assert!(!sent.iter().any(|m| matches!(m.fields(),
+                    Ok(Fields::Projectile(ProjectileAction::Detonate { projectile: p, .. })) if p==projectile)));
+            }
+        });
+    }
+    count
+}
+
+#[tokio::test]
+async fn lorelai_replays_eleven_point_casts_and_only_splashdown_launches_a_shot() {
+    assert_eq!(replay_fields(EntityTemplate::Lorelai, LORELAI), (11, 5));
+}
+
+#[tokio::test]
+async fn lyra_replays_seventeen_point_casts_and_grants_recast_on_landing() {
+    assert_eq!(replay_fields(EntityTemplate::Lyra, LYRA), (17, 17));
+}
+
+fn verify_pool_cleanup(
+    fixture: &BTreeMap<usize, Message>,
+    born: usize,
+    actor: u32,
+    sent: &[Message],
+) {
+    let lifecycle = if born == 10476 {
+        [11512, 11561, 11574, 11575, 12114, 12128]
+    } else {
+        [13848, 13899, 13922, 13923, 14629, 14646]
+    };
+    verify_cleanup(fixture, &lifecycle, actor, sent);
+}
+
+fn verify_cleanup(
+    fixture: &BTreeMap<usize, Message>,
+    lifecycle: &[usize],
+    actor: u32,
+    sent: &[Message],
+) {
+    let transitions = sent
+        .iter()
+        .filter(|m| {
+            grant(m).is_some_and(|g| {
+                g.prefix.target == actor
+                    && g.prefix.definition == halcyon_protocol::BuffDefinition::DelayedKill.as_raw()
+            }) || ResourceChange::read(m).is_some_and(|c| c.actor == actor && c.value < 0.)
+                || (matches!(
+                    m.known_opcode(),
+                    Some(Opcode::ActorDeath | Opcode::ActorDead | Opcode::DestroyEntity)
+                ) && m.body.starts_with(&actor.to_be_bytes()))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(transitions.len(), lifecycle.len() - 1);
+    let reveal_index = lifecycle.len() - 3;
+    for (m, i) in transitions
+        .into_iter()
+        .zip((0..lifecycle.len()).filter(|i| *i != reveal_index))
+    {
+        let original = &fixture[&lifecycle[i]];
+        assert_eq!(m.opcode, original.opcode);
+        if let Some(buff) = grant(m) {
+            assert_eq!(
+                buff.prefix.duration_bits,
+                grant(original).unwrap().prefix.duration_bits
+            );
+        } else {
+            let mut padded = m.clone();
+            padded.pad_transport_body();
+            assert_eq!(&padded.body[4..], &original.body[4..]);
+        }
+    }
+    let reveal = grant(&fixture[&lifecycle[reveal_index]]).unwrap().prefix;
+    let death = sent
+        .iter()
+        .position(|m| m.is(Opcode::ActorDeath) && m.body.starts_with(&actor.to_be_bytes()))
+        .unwrap();
+    let actual = sent[death + 1..]
+        .iter()
+        .filter_map(grant)
+        .find(|g| g.prefix.target == actor)
+        .unwrap()
+        .prefix;
+    assert_eq!(
+        (
+            actual.target,
+            actual.source,
+            actual.definition,
+            actual.duration_bits
+        ),
+        (actor, actor, reveal.definition, reveal.duration_bits)
+    );
+}
+
+#[tokio::test]
+async fn lorelai_rejects_nonfinite_aim_before_reserving_a_cast() {
+    aral(EntityTemplate::Lorelai, |r, rx| {
+        r.world.entities.set_ability_ranks(0, [1, 1, 0]);
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for selector in [0, 1] {
+                for axis in 0..3 {
+                    let mut coordinates = [2., 0., 4.];
+                    coordinates[axis] = invalid;
+                    let request = RequestPointAbilityBody {
+                        coordinates,
+                        selector,
+                    }
+                    .encode_padded();
+                    assert!(r.receive(0, 0, request).unwrap().is_empty());
+                    assert!(r.seats[0].native_abilities.cast.is_none());
+                }
+            }
+        }
+        assert!(
+            !advance(r, rx, TICK_HZ)
+                .iter()
+                .any(|m| m.is(Opcode::PlayPointAbility))
+        );
+    });
+}
