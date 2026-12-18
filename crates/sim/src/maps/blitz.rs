@@ -23,9 +23,6 @@ pub const BLITZ_STAGE_RECHARGE_DURATION_TICKS: u64 = 3 * TICK_HZ / 2;
 const BLITZ_STAGE_INITIAL_SPEED: f32 = 2.45;
 // Mid-match fountain recharge (def=256) heals without injecting independent stat[18] speed.
 const BLITZ_STAGE_RECHARGE_SPEED: f32 = 0.;
-const TRAVEL_STACK_SPEED: f32 = 1. / 6.;
-const TRAVEL_MAX_STACKS: u8 = 3;
-const TRAVEL_RECOVERY_DELAY: u64 = 5 * TICK_HZ;
 pub const BLITZ_DURATION_TICKS: u64 = 5 * 60 * TICK_HZ;
 pub const BLITZ_TARGET_POINTS: u32 = 15;
 pub const BLITZ_START_GOLD: u32 = 6000;
@@ -604,14 +601,16 @@ impl Room<'_> {
     }
 }
 
-/// Raw lane-minion damage against another lane minion in Standard Blitz.
+/// Raw lane-minion damage against another lane minion in Standard Blitz and ARAL.
 pub fn blitz_lane_peer_weapon(template: EntityTemplate, level: u8) -> Option<f32> {
     let growth = f32::from(level.saturating_sub(1));
     match template {
         // Stock 040D raw operands at levels 4/5/6: 64.5/73.5/82.5 and 86/98/110.
         EntityTemplate::RangedMinion => Some(37.5 + 9. * growth),
         EntityTemplate::LeadMinion => Some(50. + 12. * growth),
-        // The tank has no projectile. Stock 041E gives raw 26/29 at levels 4/5.
+        // The tank has no projectile. ARAL 041E gives raw 19/22/26 at levels
+        // 2–4. Standard Blitz continues with 29 at level 5.
+        EntityTemplate::TankMinion if matches!(level, 2 | 3) => Some(16. + 3. * growth),
         EntityTemplate::TankMinion => Some(17. + 3. * growth),
         _ => None,
     }
@@ -1059,8 +1058,8 @@ pub struct BlitzState {
     spawn_recharge_until: [u64; 6],
     #[serde(skip_serializing_if = "no_match_start_grants")]
     match_start_speed_granted: [bool; 6],
-    travel_stacks: [u8; 6],
-    travel_ready_at: [u64; 6],
+    #[serde(flatten)]
+    pub(crate) travel: super::travel::Travel,
 }
 
 fn no_spawn_speed_deadlines(deadlines: &[u64; 6]) -> bool {
@@ -1087,8 +1086,7 @@ impl BlitzState {
             spawn_speed_until: [0; 6],
             spawn_recharge_until: [0; 6],
             match_start_speed_granted: [false; 6],
-            travel_stacks: [u8::from(variant == BlitzVariant::Standard); 6],
-            travel_ready_at: [0; 6],
+            travel: super::travel::Travel::blitz(variant),
         }
     }
 
@@ -1158,6 +1156,10 @@ impl Room<'_> {
                 self.entities.set_progression(idx, prog);
             }
             self.entities.apply_growth(idx, variant.start_level() - 1);
+            if variant == BlitzVariant::Standard {
+                self.entities[idx].aral_inventory =
+                    Some(Box::new(crate::AralInventory::starting()));
+            }
             self.state.scores[(id - 1) as usize]
                 .gold_income
                 .starting_balance = BLITZ_START_GOLD;
@@ -1423,15 +1425,11 @@ impl Room<'_> {
     }
 
     pub(crate) fn blitz_travel_stacks(&self, actor: u32) -> u8 {
-        actor
-            .checked_sub(1)
-            .and_then(|seat| self.blitz_state()?.travel_stacks.get(seat as usize))
-            .copied()
-            .unwrap_or(0)
+        self.blitz_state().map_or(0, |b| b.travel.stacks(actor))
     }
 
     pub fn blitz_travel_speed(&self, actor: u32) -> f32 {
-        f32::from(self.blitz_travel_stacks(actor)) * TRAVEL_STACK_SPEED
+        self.blitz_state().map_or(0., |b| b.travel.speed(actor))
     }
 
     pub(crate) fn blitz_spawn_stage_speed(&self, actor: u32) -> f32 {
@@ -1442,29 +1440,6 @@ impl Room<'_> {
             * self.blitz_spawn_recharge_remaining_ticks(actor) as f32
             / BLITZ_STAGE_RECHARGE_DURATION_TICKS as f32;
         match_start.max(recharge)
-    }
-
-    pub(crate) fn interrupt_blitz_travel(&mut self, seat: usize, events: &mut Vec<Event>) {
-        let tick = self.tick;
-        let Some(state) = self
-            .state
-            .blitz
-            .as_mut()
-            .filter(|b| b.variant == BlitzVariant::Standard)
-        else {
-            return;
-        };
-        let Some(stacks) = state.travel_stacks.get_mut(seat) else {
-            return;
-        };
-        state.travel_ready_at[seat] = tick + TRAVEL_RECOVERY_DELAY;
-        if *stacks > 0 {
-            let actor = self.entities[seat].id;
-            let delta = -f32::from(*stacks) * TRAVEL_STACK_SPEED;
-            *stacks = 0;
-            events.push(ProgressionEvent::TravelSpeedChanged { id: actor, delta }.into());
-            self.emit_sim_buff_removed(actor, crate::SimBuffKind::TravelSpeed, false, events);
-        }
     }
 
     /// Cancels opening Homeguard (`SpawnStageMatchStartSpeedBoost`, `def=254`) immediately
@@ -1489,56 +1464,6 @@ impl Room<'_> {
         }
     }
 
-    fn advance_blitz_travel(&mut self, events: &mut Vec<Event>) {
-        let tick = self.tick;
-        if tick % TICK_HZ != TICK_HZ / 2 {
-            return;
-        }
-        let mut updates = Vec::new();
-        {
-            let Some(state) = self
-                .state
-                .blitz
-                .as_mut()
-                .filter(|b| b.variant == BlitzVariant::Standard)
-            else {
-                return;
-            };
-            for (seat, stacks) in state.travel_stacks.iter_mut().enumerate() {
-                if *stacks < TRAVEL_MAX_STACKS
-                    && tick >= state.travel_ready_at[seat]
-                    && self.entities.hp(seat) > 0.
-                {
-                    *stacks += 1;
-                    updates.push((self.entities[seat].id, u32::from(*stacks)));
-                }
-            }
-        }
-        for (actor, stacks) in updates {
-            events.push(
-                ProgressionEvent::TravelSpeedChanged {
-                    id: actor,
-                    delta: TRAVEL_STACK_SPEED,
-                }
-                .into(),
-            );
-            self.emit_sim_buff_applied(
-                crate::ActiveSimBuff {
-                    instance: crate::ecs::world::sim_buff_instance(
-                        actor,
-                        crate::SimBuffKind::TravelSpeed,
-                    ),
-                    target: actor,
-                    source: actor,
-                    kind: crate::SimBuffKind::TravelSpeed,
-                    remaining_seconds: -1.0,
-                    stacks,
-                },
-                events,
-            );
-        }
-    }
-
     pub fn blitz_spawn_recharge_remaining_ticks(&self, actor: u32) -> u64 {
         actor
             .checked_sub(1)
@@ -1550,7 +1475,7 @@ impl Room<'_> {
         if !matches!(self.layout, Layout::Blitz { .. }) {
             return;
         }
-        self.advance_blitz_travel(events);
+        self.advance_travel(events);
         self.advance_blitz_timer(events);
         if self.state.winner.is_some() {
             return;

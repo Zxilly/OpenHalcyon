@@ -1,3 +1,4 @@
+pub(crate) mod turrets;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
@@ -9,13 +10,247 @@ use crate::ecs::world::Stats;
 use halcyon_data::EntityTemplate;
 use halcyon_data::GameData;
 use serde::Serialize;
+pub use turrets::TurretEffect;
+
+/// A hosted match keeps simulating after the outcome is decided. A standalone
+/// world terminates at the objective, as it has no client settlement phase.
+#[derive(Clone, Copy, Default, Serialize)]
+pub(crate) enum Settlement {
+    #[default]
+    Immediate,
+    Playing,
+    Shattered {
+        winner: u8,
+        tick: u64,
+    },
+    Surrendered {
+        winner: u8,
+        tick: u64,
+    },
+}
+
+impl Room<'_> {
+    pub fn enable_aral_settlement(&mut self) {
+        if self.is_aral_lane() && matches!(self.aral_settlement, Settlement::Immediate) {
+            self.aral_settlement = Settlement::Playing;
+        }
+    }
+
+    pub fn begin_aral_surrender(&mut self, winner: u8) -> bool {
+        if winner > 1 || !matches!(self.aral_settlement, Settlement::Playing) {
+            return false;
+        }
+        self.aral_settlement = Settlement::Surrendered {
+            winner,
+            tick: self.tick,
+        };
+        true
+    }
+
+    pub(crate) fn defer_aral_crystal(&mut self, winner: u8) -> bool {
+        if matches!(self.aral_settlement, Settlement::Playing) {
+            self.aral_settlement = Settlement::Shattered {
+                winner,
+                tick: self.tick,
+            };
+        }
+        self.pending_aral_winner().is_some()
+    }
+
+    pub fn pending_aral_winner(&self) -> Option<u8> {
+        match self.aral_settlement {
+            Settlement::Shattered { winner, .. } | Settlement::Surrendered { winner, .. } => {
+                Some(winner)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn aral_crystal_shattered(&self) -> bool {
+        matches!(self.aral_settlement, Settlement::Shattered { .. })
+    }
+
+    pub fn aral_settlement_ticks(&self) -> Option<u64> {
+        match self.aral_settlement {
+            Settlement::Shattered { tick, .. } | Settlement::Surrendered { tick, .. } => {
+                Some(self.tick - tick)
+            }
+            _ => None,
+        }
+    }
+
+    pub fn finish_aral_settlement(&mut self) {
+        if let Some(winner) = self.pending_aral_winner() {
+            self.winner = Some(winner);
+            self.aral_settlement = Settlement::Immediate;
+        }
+    }
+}
 
 /// Official CFF0 `GameplaySettings[+0x00]` opening countdown for ARAL (`15.0s`).
 pub const ARAL_PREP_TICKS: u64 = 15 * TICK_HZ;
+pub const ARAL_STAGE_SPEED_TICKS: u64 = 20 * TICK_HZ;
+pub const ARAL_STAGE_PULSE_TICKS: u64 = TICK_HZ / 2;
+pub const ARAL_PLATFORM_TICKS: u64 = 3 * TICK_HZ / 2;
+// 042E positions in ff8a37e1, 8033dd36 and b98d3255, excluding
+// purchased boots. Buff 254 decays outside StatBlock[18].
+const ARAL_STAGE_INITIAL_SPEED: f32 = 4.0;
+
+pub const ARAL_RECHARGE_TICKS: u64 = 2 * TICK_HZ;
+pub const ARAL_RESPAWN_SPEED_TICKS: u64 = 5 * TICK_HZ;
+// Median arrival times at 20 Hz over all 63 archived hero respawns.
+// The final grant coincides with the end of 251.
+pub const ARAL_RESPAWN_PULSES: [u64; 7] = [4, 11, 17, 23, 29, 35, ARAL_RECHARGE_TICKS];
+
+#[derive(Serialize)]
+pub(crate) struct Stage {
+    last_pulse: [Option<u64>; 6],
+    #[serde(skip_serializing_if = "turrets::Turrets::is_empty")]
+    turrets: turrets::Turrets,
+    pub(crate) travel: super::travel::Travel,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self {
+            last_pulse: [Some(0); 6],
+            turrets: Default::default(),
+            travel: super::travel::Travel::aral(),
+        }
+    }
+}
+
+impl Room<'_> {
+    pub(crate) fn advance_aral_stage(&mut self, events: &mut Vec<Event>) {
+        self.advance_travel(events);
+        self.advance_aral_turret_levels();
+        let tick = self.tick;
+        if !tick.is_multiple_of(ARAL_STAGE_PULSE_TICKS) {
+            return;
+        }
+        for seat in 0..self.entities.len().min(6) {
+            let hero = self.entities.view(seat);
+            if hero.kind != Kind::Hero || hero.id != seat as u32 + 1 {
+                continue;
+            }
+            let alive = hero.hp() > 0.;
+            let on_pad = tick <= ARAL_PREP_TICKS || self.in_spawn_stage(hero.team, hero.position());
+            if let Layout::Aral { stage, .. } = &mut self.state.layout {
+                if !alive {
+                    stage.last_pulse[seat] = None;
+                } else if on_pad {
+                    stage.last_pulse[seat] = Some(tick);
+                }
+            }
+        }
+    }
+
+    fn stage_remaining(&self, actor: u32, duration: u64) -> u64 {
+        let Layout::Aral { stage, .. } = &self.layout else {
+            return 0;
+        };
+        actor
+            .checked_sub(1)
+            .and_then(|seat| stage.last_pulse.get(seat as usize).copied().flatten())
+            .map_or(0, |pulse| (pulse + duration).saturating_sub(self.tick))
+    }
+
+    pub fn aral_platform_remaining_ticks(&self, actor: u32) -> u64 {
+        self.stage_remaining(actor, ARAL_PLATFORM_TICKS)
+    }
+
+    pub fn aral_spawn_speed_remaining_ticks(&self, actor: u32) -> u64 {
+        self.stage_remaining(actor, ARAL_STAGE_SPEED_TICKS)
+    }
+
+    /// Age of the current life, excluding the initial spawn and dead heroes.
+    /// ActorLifecycle retains the deadline after the respawn step.
+    fn aral_return_age(&self, actor: u32) -> Option<u64> {
+        if !matches!(self.layout, Layout::Aral { .. }) {
+            return None;
+        }
+        let seat = actor.checked_sub(1)? as usize;
+        let hero = self.entities.get_view(seat)?;
+        if hero.id != actor || hero.kind != Kind::Hero || hero.hp() <= 0. {
+            return None;
+        }
+        let at = self.entities.respawn_tick(seat);
+        (at > 0).then_some(self.tick.checked_sub(at)?)
+    }
+
+    pub fn aral_recharge_remaining_ticks(&self, actor: u32) -> u64 {
+        self.aral_return_age(actor)
+            .map_or(0, |age| ARAL_RECHARGE_TICKS.saturating_sub(age))
+    }
+
+    pub fn aral_respawn_speed_remaining_ticks(&self, actor: u32) -> u64 {
+        let Some(age) = self.aral_return_age(actor) else {
+            return 0;
+        };
+        ARAL_RESPAWN_PULSES
+            .into_iter()
+            .rev()
+            .find(|&at| age >= at)
+            .map_or(0, |at| (at + ARAL_RESPAWN_SPEED_TICKS).saturating_sub(age))
+    }
+
+    pub(crate) fn aral_stage_speed(&self, actor: u32) -> f32 {
+        let opening = ARAL_STAGE_INITIAL_SPEED
+            * self.aral_spawn_speed_remaining_ticks(actor) as f32
+            / ARAL_STAGE_SPEED_TICKS as f32;
+        // Use the shared 253 curve while the longer 254 pulse is absent.
+        let homeguard = super::sovereigns_5v5::HOMEGUARD_SPEED_BONUS
+            * self.aral_respawn_speed_remaining_ticks(actor) as f32
+            / ARAL_RESPAWN_SPEED_TICKS as f32;
+        opening.max(homeguard)
+    }
+}
+
+// Lane timers restart on the first tick after a full 23 s period.
+const WAVE_INTERVAL: u64 = 23 * TICK_HZ + 1;
+const LEVEL_SCALING_START: u64 = 240 * TICK_HZ;
+const LEVEL_INTERVAL: u64 = 165 * TICK_HZ;
+
+/// Standard_3v3_MinionSettings. The initial level lasts through the
+/// scaling delay and the first full interval (first change at 405 s).
+pub(crate) fn lane_level(tick: u64) -> u8 {
+    (2 + tick.saturating_sub(LEVEL_SCALING_START) / LEVEL_INTERVAL).min(6) as u8
+}
 
 // Slots 0, 2, 8 and 10 are presentation-only shop/beacon declarations.
 // Native scene IDs use simulation ID + 1499. Opening actors and tower attachments occupy wire IDs through 2083.
-const FIRST_STATIC_ACTOR: u32 = 501;
+pub const ARAL_FIRST_STATIC_ACTOR: u32 = 501;
+const FIRST_STATIC_ACTOR: u32 = ARAL_FIRST_STATIC_ACTOR;
+pub const ARAL_SIDE_SLOTS: u8 = 8;
+
+/// Per-side scene slots. The crystal loses one guard for each fallen
+/// base turret. Both base turrets share the same inner lane turret.
+pub const ARAL_GUARDS: [(u8, &[u8]); 5] =
+    [(1, &[3, 4]), (3, &[5]), (4, &[5]), (5, &[6]), (6, &[7])];
+
+impl Room<'_> {
+    pub(crate) fn aral_structure_protected(&self, target: &crate::Entity) -> bool {
+        let Some(slot) = target.id.checked_sub(FIRST_STATIC_ACTOR) else {
+            return false;
+        };
+        let per_side = u32::from(ARAL_SIDE_SLOTS);
+        let base = u32::from(target.team) * per_side;
+        let Some((_, guards)) = ARAL_GUARDS
+            .iter()
+            .find(|(local, _)| slot == base + u32::from(*local))
+        else {
+            return false;
+        };
+        guards.iter().any(|&guard| {
+            self.index(FIRST_STATIC_ACTOR + base + u32::from(guard))
+                .is_some_and(|i| {
+                    self.entities[i].kind == Kind::Tower
+                        && self.entities[i].team == target.team
+                        && self.entities.hp(i) > 0.
+                })
+        })
+    }
+}
 const FIRST_DYNAMIC_ACTOR: u32 = FIRST_STATIC_ACTOR + 84;
 
 pub(crate) const PADS: [[(f32, f32); 3]; 2] = [
@@ -42,12 +277,16 @@ impl Default for Units {
             Stats::new(EntityTemplate::TankMinion, 400., 13., 0., 1.2, 3.2),
             Stats::new(EntityTemplate::VainCrystalHome3v3, 10000., 0., 0., 0., 0.),
             Stats::new(EntityTemplate::VainCrystalAway3v3, 10000., 0., 0., 0., 0.),
-            Stats::new(EntityTemplate::Turret, 3500., 300., 100., 9., 0.),
-            Stats::new(EntityTemplate::VainTurret, 2600., 400., 100., 9., 0.),
+            Stats::new(EntityTemplate::Turret, 3500., 300., 32., 9., 0.),
+            Stats::new(EntityTemplate::VainTurret, 2600., 400., 32., 9., 0.),
         ];
         for (s, (hp, weapon)) in rows.iter_mut().zip([(56., 4.), (272., 15.), (96., 3.)]) {
             s.growth.hp = hp;
             s.growth.weapon = weapon;
+        }
+        for stats in &mut rows[5..] {
+            stats.growth.armor = 13.;
+            stats.growth.shield = 13.;
         }
         Self(rows)
     }
@@ -64,34 +303,89 @@ impl Units {
             "VainTurret",
         ]) {
             if let Some(unit) = data.unit(name) {
-                let mut loaded = Stats::load(stats.id, unit, data);
-                if matches!(name, "Turret" | "VainTurret") {
-                    // Official ARAL turrets carry 100 armor / 100 shield.
-                    loaded.armor = 100.;
-                    loaded.shield = 100.;
-                }
-                *stats = loaded;
+                // ARAL uses Turret / VainTurret (32 defenses). In ARAL 06,
+                // a level-four Baptiste hits the outer tower for
+                // 152.3/1.32 weapon and 120/1.32 crystal (#6299, #7389).
+                *stats = Stats::load(stats.id, unit, data);
             }
         }
     }
 }
 
-/// Official v7 CFF0 ARAL respawn curve: `10s` (0–6m) linearly ramping to `50s` (35m).
-pub(crate) fn respawn_ticks(tick: u64) -> u64 {
-    const MIN_TICKS: u64 = 10 * TICK_HZ;
-    const MAX_TICKS: u64 = 50 * TICK_HZ;
-    const START_RAMP: u64 = 6 * 60 * TICK_HZ;
-    const END_RAMP: u64 = 35 * 60 * TICK_HZ;
-    if tick <= START_RAMP {
-        MIN_TICKS
-    } else if tick >= END_RAMP {
-        MAX_TICKS
+/// The two linear segments seen in 0433 go from 10 to 35 seconds
+/// over the first six minutes, then to 50 at ten minutes.
+pub(crate) fn respawn_seconds(tick: u64) -> f32 {
+    const FIRST: u64 = 360 * TICK_HZ;
+    const LAST: u64 = 600 * TICK_HZ;
+    if tick < FIRST {
+        10. + 25. * tick as f32 / FIRST as f32
+    } else if tick < LAST {
+        35. + 15. * (tick - FIRST) as f32 / (LAST - FIRST) as f32
     } else {
-        MIN_TICKS + (tick - START_RAMP) * (MAX_TICKS - MIN_TICKS) / (END_RAMP - START_RAMP)
+        50.
     }
 }
 
+pub(crate) fn respawn_ticks(tick: u64) -> u64 {
+    (respawn_seconds(tick) * TICK_HZ as f32).ceil() as u64
+}
+
 impl Room<'_> {
+    /// A tower pays the entire opposing team in descending seat order,
+    /// including dead heroes. Defenders receive a countdown refresh only.
+    pub(crate) fn aral_tower_loss(&mut self, i: usize, events: &mut Vec<Event>) {
+        use crate::{CombatEvent, CombatFeedback, ProgressionEvent, RewardSource};
+
+        let tower = &self.entities[i];
+        let side = tower.team;
+        let amount = if tower.type_id == EntityTemplate::VainTurret.as_raw() {
+            100
+        } else {
+            300
+        };
+        let instance = self.state.next_id;
+        self.state.next_id += 1;
+        events.push(
+            CombatEvent::Feedback {
+                actor: self.entities[i].id,
+                feedback: CombatFeedback::DeathReveal { instance },
+            }
+            .into(),
+        );
+        for j in (0..6).rev() {
+            let hero = &self.entities[j];
+            if hero.team == side {
+                continue;
+            }
+            let id = hero.id;
+            let gold = self.entities.gold(j) + amount;
+            self.entities.set_gold(j, gold);
+            self.state.scores[j].gold_income.tower_team_awards += u64::from(amount);
+            events.push(
+                ProgressionEvent::GoldAward {
+                    id,
+                    amount,
+                    reward: RewardSource::TowerTeam,
+                }
+                .into(),
+            );
+        }
+        for j in (0..6).rev() {
+            let hero = &self.entities[j];
+            if hero.team == side
+                && let Some(seconds) = self.respawn_seconds(hero.id)
+            {
+                events.push(
+                    ProgressionEvent::RespawnTimer {
+                        id: hero.id,
+                        seconds,
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+
     /// Activate once after assigning the six human ARAL seats, before the first simulated tick.
     pub fn use_aral_lane(&mut self) -> Result<(), String> {
         if self.tick != 0 {
@@ -118,6 +412,7 @@ impl Room<'_> {
         }
         self.layout = Layout::Aral {
             hero_starts: starts,
+            stage: Box::default(),
         };
         self.aral_left_spawn = [false; 6];
         self.entities.retain(|actor| actor.kind == Kind::Hero);
@@ -165,8 +460,12 @@ impl Room<'_> {
         Ok(())
     }
 
+    pub fn is_aral_lane(&self) -> bool {
+        matches!(self.layout, Layout::Aral { .. })
+    }
+
     pub fn aral_structure_slot(&self, actor: u32) -> Option<u8> {
-        if !matches!(self.layout, Layout::Aral { .. }) {
+        if !self.is_aral_lane() {
             return None;
         }
         let slot = actor.checked_sub(FIRST_STATIC_ACTOR)?;
@@ -188,10 +487,10 @@ impl Room<'_> {
     }
 
     pub(crate) fn spawn_aral_wave(&mut self, events: &mut Vec<Event>) {
-        let Some(elapsed) = self.tick.checked_sub(15 * TICK_HZ) else {
+        let Some(elapsed) = self.tick.checked_sub(ARAL_PREP_TICKS) else {
             return;
         };
-        let offset = elapsed % (23 * TICK_HZ);
+        let offset = elapsed % WAVE_INTERVAL;
         if !offset.is_multiple_of(TICK_HZ) {
             return;
         }
@@ -307,6 +606,223 @@ mod tests {
     }
 
     #[test]
+    fn aral_respawn_refreshes_speed_seven_times_after_the_return_step() {
+        let mut w = lane();
+        let at = 20 * TICK_HZ + 3;
+        w.tick = at - 4;
+        w.entities.set_hp(0, 0.);
+        w.entities.set_respawn(0, at);
+        assert_eq!(w.aral_respawn_speed_remaining_ticks(1), 0);
+        while w.tick < at {
+            w.step();
+        }
+        assert!(w.entities.hp(0) > 0.);
+        assert_eq!(w.aral_recharge_remaining_ticks(1), 40);
+        assert_eq!(w.aral_respawn_speed_remaining_ticks(1), 0);
+        w.entities.set_position(0, Position::default());
+        let mut refreshes = Vec::new();
+        for age in 1..=140 {
+            w.step();
+            assert_eq!(
+                w.aral_recharge_remaining_ticks(1),
+                40u64.saturating_sub(age)
+            );
+            let remaining = w.aral_respawn_speed_remaining_ticks(1);
+            if remaining == 100 {
+                refreshes.push(age);
+                assert_eq!(w.aral_stage_speed(1), 2.05);
+            }
+            if age == 90 {
+                assert_eq!(remaining, 50);
+                assert_eq!(w.aral_stage_speed(1), 1.025);
+            }
+        }
+        assert_eq!(refreshes, [4, 11, 17, 23, 29, 35, 40]);
+        assert_eq!(w.aral_respawn_speed_remaining_ticks(1), 0);
+        assert_eq!(w.aral_stage_speed(1), 0.);
+    }
+
+    #[test]
+    fn guarded_structures_block_damage_until_the_last_guard_falls_on_either_side() {
+        use crate::{CombatFeedback, DamageSchool, FeedbackEffect, ProgressionEvent, RewardSource};
+        for side in [0, 1] {
+            let mut w = lane();
+            let src = w
+                .entities
+                .iter()
+                .find(|e| e.kind == Kind::Hero && e.team != side)
+                .unwrap()
+                .id;
+            let slot =
+                |local: u8| ARAL_FIRST_STATIC_ACTOR + u32::from(side * ARAL_SIDE_SLOTS + local);
+            let mut events = vec![];
+            for (target, guard) in [(5, 6), (3, 5), (4, 5), (6, 7), (1, 3)] {
+                let i = w.index(slot(target)).unwrap();
+                let hp = w.entities.hp(i);
+                assert!(w.structure_protected(&w.entities[i]));
+                for show in [true, false, true] {
+                    events.clear();
+                    w.hurt(src, 1 - side, i, hp * 2., DamageSchool::True, &mut events);
+                    assert_eq!(w.entities.hp(i), hp, "slot {target} with guard {guard}");
+                    assert!(
+                        matches!(events.as_slice(), [Event::Combat(CombatEvent::Feedback {
+                        actor, feedback: CombatFeedback::Timed {
+                            effect: FeedbackEffect::StructureProtection, show_text, ..
+                        }
+                    })] if *actor == slot(target) && *show_text == show)
+                    );
+                    if !show {
+                        w.tick += FeedbackEffect::StructureProtection.duration_ticks();
+                    }
+                }
+            }
+            // A dead teammate must still receive every tower payment.
+            for team in [0, 1] {
+                let j = (0..6)
+                    .find(|&j| w.entities[j].team == team && w.entities[j].id != src)
+                    .unwrap();
+                w.entities.set_hp(j, 0.);
+                w.entities.set_respawn(j, w.tick + 100);
+            }
+            let mut paid = 0;
+            for (local, reward) in [(7, 300), (6, 300), (5, 300), (3, 100), (4, 100)] {
+                let i = w.index(slot(local)).unwrap();
+                let crystal = w.index(slot(1)).unwrap();
+                assert!(w.structure_protected(&w.entities[crystal]));
+                assert!(!w.structure_protected(&w.entities[i]));
+                events.clear();
+                w.hurt(src, 1 - side, i, 100000., DamageSchool::True, &mut events);
+                assert_eq!(w.entities.hp(i), 0.);
+                paid += reward;
+                let awards = events
+                    .iter()
+                    .filter_map(|e| match *e {
+                        Event::Progression(ProgressionEvent::GoldAward {
+                            id,
+                            amount,
+                            reward: RewardSource::TowerTeam,
+                        }) => Some((id, amount)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                let expected = (0..6)
+                    .rev()
+                    .filter(|&j| w.entities[j].team != side)
+                    .map(|j| (w.entities[j].id, reward))
+                    .collect::<Vec<_>>();
+                assert_eq!(awards, expected);
+                assert_eq!(
+                    events
+                        .iter()
+                        .filter(|e| matches!(
+                            e,
+                            Event::Progression(ProgressionEvent::RespawnTimer { seconds: 5., .. })
+                        ))
+                        .count(),
+                    1
+                );
+                assert!(matches!(
+                    events.last(),
+                    Some(Event::Progression(ProgressionEvent::RespawnTimer { .. }))
+                ));
+                assert!(
+                    !events
+                        .iter()
+                        .any(|e| matches!(e, Event::Progression(ProgressionEvent::XpGain { .. })))
+                );
+                for (id, _) in &awards {
+                    assert_eq!(
+                        w.player_score(*id).unwrap().gold_income.tower_team_awards,
+                        u64::from(paid)
+                    );
+                }
+            }
+            let crystal = w.index(slot(1)).unwrap();
+            assert!(!w.structure_protected(&w.entities[crystal]));
+            w.hurt(
+                src,
+                1 - side,
+                crystal,
+                100000.,
+                DamageSchool::True,
+                &mut events,
+            );
+            assert_eq!(w.winner, Some(1 - side));
+        }
+    }
+
+    #[test]
+    fn timer_curve_matches_all_74_deaths_and_29_tower_refreshes() {
+        use crate::DamageSchool;
+        let mut count = [0; 2];
+        // Times use arrival timestamps minus the median 0451 clock origin.
+        // Quantize the death and elapsed interval separately to 20 Hz.
+        let mut w = lane();
+        let mut events = vec![];
+        for line in include_str!("../ecs/score/aral_respawns.tsv")
+            .lines()
+            .skip(1)
+        {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            let at = |i: usize| fields[i].parse::<u64>().unwrap();
+            let to_ticks = |ms: u64| (ms * TICK_HZ + 500) / 1000;
+            let start = to_ticks(at(2));
+            let elapsed = to_ticks(at(3) - at(2));
+            let refresh = fields[4] != "death";
+            count[usize::from(refresh)] += 1;
+            let body = fields[6];
+            let expected = f32::from_bits(u32::from_str_radix(&body[8..16], 16).unwrap());
+            let id = at(5) as u32 - 1499;
+            let i = w.index(id).unwrap();
+            let side = 1 - w.entities[i].team;
+            let killer = w
+                .entities
+                .iter()
+                .find(|e| e.team == side && e.kind == Kind::Hero)
+                .unwrap()
+                .id;
+            w.tick = start;
+            w.entities.set_hp(i, 1.);
+            events.clear();
+            w.hurt(killer, side, i, 10000., DamageSchool::True, &mut events);
+            w.tick += elapsed;
+            let remaining = w.respawn_seconds(id).unwrap();
+            let tolerance = if refresh { 0.075 } else { 0.008 };
+            assert!(
+                (remaining - expected).abs() < tolerance,
+                "{line}: {remaining} vs {expected}"
+            );
+            let scheduled = (w.entities.respawn_tick(i) - w.tick) as f32 / TICK_HZ as f32;
+            assert!((0.0..=0.05001).contains(&(scheduled - remaining)));
+        }
+        assert_eq!(count, [74, 29]);
+    }
+
+    #[test]
+    fn level_changes_during_the_wave_crossing_570_seconds() {
+        let mut w = lane();
+        let mut births = Vec::new();
+        // Stream 4, declarations 88393, 88575, 88683, 88802, one side.
+        let mut units = Vec::new();
+        for tick in 568 * TICK_HZ..572 * TICK_HZ {
+            w.tick = tick;
+            w.spawn_aral_wave(&mut births);
+            for event in births.drain(..) {
+                if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = event {
+                    let unit = w.entities.view(w.index(id).unwrap());
+                    if unit.team == 0 {
+                        units.push((unit.type_id, unit.level()));
+                    }
+                }
+            }
+        }
+        assert_eq!(units, [(289, 3), (289, 3), (288, 4), (287, 4)]);
+        assert_eq!(lane_level(404 * TICK_HZ), 2);
+        assert_eq!(lane_level(405 * TICK_HZ), 3);
+        assert_eq!(lane_level(1800 * TICK_HZ), 6);
+    }
+
+    #[test]
     fn measured_seats_static_slots_and_staggered_waves() {
         let mut w = lane();
         w.use_aral_lane().unwrap();
@@ -358,7 +874,7 @@ mod tests {
             );
         }
         let mut rows = Vec::new();
-        for _ in 0..39 * TICK_HZ {
+        for _ in 0..40 * TICK_HZ {
             for ev in w.step() {
                 if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = ev
                     && let Some(i) = w.index(id)

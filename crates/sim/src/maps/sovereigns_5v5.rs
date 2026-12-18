@@ -78,7 +78,7 @@ const COMBAT_LOCKOUT_TICKS: u64 = 3 * TICK_HZ;
 const RIVER_FLOW_SPEED_BONUS: f32 = 1.5;
 const RIVER_CROSS_SPEED_BONUS: f32 = 0.6;
 // Native 5v5 Homeguard (`def=254`/`def=253`) calibrated to official `OFF_SOLO_5V5` (+1.9..2.1 u/s).
-const HOMEGUARD_SPEED_BONUS: f32 = 2.05;
+pub(super) const HOMEGUARD_SPEED_BONUS: f32 = 2.05;
 const STAGE_MURDER_TRUE_DAMAGE_PER_TICK: f32 = 500.0;
 const TEAM_SHARE_RADIUS: f32 = 10.0;
 const TURRET_TRUE_SIGHT_RADIUS: f32 = 10.5;
@@ -624,44 +624,7 @@ impl UnitPalette5v5 {
     }
 }
 
-/// One 5v5 lane proximity award. The two effects have distinct instances even when the
-/// recipient already has the persistent ambient-gold counter.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AmbientPayout {
-    pub instance: u32,
-    pub stack_instance: u32,
-    pub half_coins: u32,
-    pub expires: u64,
-}
-
-impl AmbientPayout {
-    pub const DURATION_TICKS: u64 = TICK_HZ / 4;
-
-    pub fn gold(self) -> f32 {
-        self.half_coins as f32 * 0.5
-    }
-
-    pub fn stacks(self) -> u16 {
-        u16::try_from(self.half_coins.div_ceil(2)).unwrap_or(u16::MAX)
-    }
-}
-
-#[derive(Clone, Default, Serialize)]
-pub struct AmbientGold {
-    pub half_coin: bool,
-    pub first_instance: u32,
-    pub stacks: u16,
-    payouts: Vec<AmbientPayout>,
-}
-
-impl AmbientGold {
-    pub fn active(&self, tick: u64) -> impl Iterator<Item = AmbientPayout> + '_ {
-        self.payouts
-            .iter()
-            .copied()
-            .filter(move |p| p.expires > tick)
-    }
-}
+pub use crate::ecs::score::{AmbientGold, AmbientPayout};
 
 /// Complete authoritative 5v5 Sovereign's Rise runtime state.
 #[derive(Clone, Serialize)]
@@ -675,13 +638,9 @@ pub struct Map5v5State {
     neutral_homes: BTreeMap<u32, NeutralHome>,
     ghostwing: BossPitState,
     blackclaw: BossPitState,
-    // Item handles in Rise are scoped to the owning hero, including after a sale.
-    pub(crate) next_purchase: [u32; 10],
     jungle_roles: std::collections::BTreeSet<u16>,
     jungle_assignment: [Option<bool>; 10],
     heroes: [HeroBuffs5v5; 10],
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    ambient_gold: BTreeMap<u32, AmbientGold>,
     pending_camp_transitions: Vec<CampVisibilityTransition5v5>,
     boss_burns: Vec<BossBurnDot>,
     #[serde(skip)]
@@ -777,7 +736,6 @@ impl Map5v5State {
                 ability_a_ready_tick: 0,
                 ability_b_ready_tick: 0,
             },
-            next_purchase: [crate::AralStarter::VisionTotem.grant().instance + 1; 10],
             assisted_team: None,
             solo_camp_rewards: false,
             jungle_roles: data
@@ -797,7 +755,6 @@ impl Map5v5State {
                 last_combat_tick: 0,
                 recall: None,
             }; 10],
-            ambient_gold: BTreeMap::new(),
             pending_camp_transitions: Vec::new(),
             boss_burns: Vec::new(),
             in_boss_cleave: false,
@@ -1050,36 +1007,8 @@ impl Room<'_> {
     }
 
     pub fn ambient_gold_5v5(&self, id: u32) -> Option<&AmbientGold> {
-        self.map_5v5.as_ref()?.ambient_gold.get(&id)
-    }
-
-    /// A nearby ally receives half the last hitter's bounty. Spendable whole coins carry
-    /// fractions across awards, while each 45 contribution rounds up independently.
-    pub(crate) fn award_ambient_gold_5v5(&mut self, id: u32, bounty: u32) -> (u32, AmbientPayout) {
-        let tick = self.tick;
-        let payout = AmbientPayout {
-            instance: self.state.next_id,
-            stack_instance: self.state.next_id + 1,
-            half_coins: bounty,
-            expires: tick + AmbientPayout::DURATION_TICKS,
-        };
-        self.state.next_id += 2;
-        let account = self
-            .map_5v5
-            .as_mut()
-            .expect("5v5 lane reward")
-            .ambient_gold
-            .entry(id)
-            .or_default();
-        if account.stacks == 0 {
-            account.first_instance = payout.stack_instance;
-        }
-        account.stacks = account.stacks.saturating_add(payout.stacks());
-        account.payouts.retain(|p| p.expires > tick);
-        account.payouts.push(payout);
-        let half_coins = payout.half_coins + u32::from(account.half_coin);
-        account.half_coin = !half_coins.is_multiple_of(2);
-        (half_coins / 2, payout)
+        self.map_5v5.as_ref()?;
+        self.ambient_gold(id)
     }
 
     /// Returns the wire shopkeeper actor ID (`6530` left base, `6531` right base,
@@ -1674,7 +1603,7 @@ impl Room<'_> {
                 (self.entities.hp(j) > 0.
                     && e.team < 2
                     && e.team != bc_team
-                    && !self.solo_structure_protected(e)
+                    && !self.structure_protected(e)
                     && matches!(
                         e.kind,
                         Kind::Hero | Kind::Minion | Kind::Tower | Kind::Armory | Kind::Crystal
@@ -2263,7 +2192,7 @@ impl Room<'_> {
                 if other.team == bc_team || self.entities.hp(j) <= 0. || other.team >= 2 {
                     continue;
                 }
-                if self.solo_structure_protected(other) {
+                if self.structure_protected(other) {
                     continue;
                 }
                 let other_pos = self.entities.position(j);
@@ -2672,7 +2601,7 @@ impl Room<'_> {
                     (self.entities.hp(j) > 0.
                         && e.team < 2
                         && e.team != boss_team
-                        && !self.solo_structure_protected(e)
+                        && !self.structure_protected(e)
                         && (matches!(e.kind, Kind::Hero | Kind::Minion)
                             || (include_structures
                                 && matches!(e.kind, Kind::Tower | Kind::Armory | Kind::Crystal)))
@@ -2735,7 +2664,7 @@ impl Room<'_> {
                     if self.entities.hp(j) <= 0.
                         || e.team >= 2
                         || e.team == boss_team
-                        || self.solo_structure_protected(e)
+                        || self.structure_protected(e)
                         || !(matches!(e.kind, Kind::Hero | Kind::Minion)
                             || (include_structures
                                 && matches!(e.kind, Kind::Tower | Kind::Armory | Kind::Crystal)))
@@ -4214,7 +4143,7 @@ mod tests {
                 e.kind == Kind::Tower
                     && e.team == 1
                     && world.entities.hp(i) > 0.0
-                    && !world.solo_structure_protected(e)
+                    && !world.structure_protected(e)
             })
             .unwrap();
         let tower_id = world.entities[tower_idx].id;

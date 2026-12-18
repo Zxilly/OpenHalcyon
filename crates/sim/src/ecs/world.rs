@@ -4,7 +4,7 @@ use super::components::{
     ActorVisibilityState, ActorVitals, LaneStep,
 };
 use super::rules::{Layout, WorldRules};
-use super::score::{DamageSchool, PlayerScore, TeamScore};
+use super::score::{DamageSchool, PlayerScore, StructureDamage, TeamScore};
 use crate::Event;
 use crate::combat::{AbilityBook, AbilitySlot, CastTarget, SpellEffect};
 use crate::items::actives::ItemTarget;
@@ -124,6 +124,7 @@ pub struct HeroStatLayers {
 pub struct HeroWireItemSlot {
     pub item_id: u32,
     pub handle: u32,
+    pub stacks: u8,
     pub cooldown_remaining: f32,
     pub charges: u8,
 }
@@ -183,6 +184,7 @@ pub enum Command {
 pub enum ImpactEffect {
     #[default]
     Standard,
+    TurretExplosion,
     ChillWinds,
     RingoAchillesShot,
     AmaelKick,
@@ -191,11 +193,37 @@ pub enum ImpactEffect {
     VaryaChainSecondary,
     BaronMortar,
     InaraDanceOfLeaves,
+    RonaIntoTheFray,
+    GlaiveCleave,
+    GlaiveTwistedStroke,
+    GlaiveTwistedBonus,
+    GlaiveTwistedCleave,
+    GlaiveTwistedBonusCleave,
+    GlaiveAfterburn,
+    IdrisChakram,
+    IdrisLatch,
+    IdrisPulse,
+    IdrisSweep,
+    SkaarfBurn,
     StormguardHit,
     AlphaCoreStrike,
     AlphaCoreBlast,
     AlphaCoreSplash,
     TonyFinalPunch,
+    CaineBullet,
+    ScoutTrap,
+    SkyeMissile,
+    SkyeVolley,
+    SkyeBarrage {
+        lock_refresh: Option<u32>,
+        piercing: Option<u32>,
+        hit: u32,
+        jump_jets: Option<u32>,
+    },
+    BaptisteShade,
+    BaptisteBadMojo {
+        reveal: u32,
+    },
 }
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Stats {
@@ -424,11 +452,13 @@ pub struct RoomState {
     pub(crate) stats: [Stats; 8],
     pub(crate) layout: super::rules::Layout,
     pub(crate) aral_units: crate::maps::aral::Units,
+    pub(crate) aral_settlement: crate::maps::aral::Settlement,
     pub(crate) independent_bonesaw_stacks: bool,
     pub(crate) solo_inner_towers: [Stats; 2],
     pub(crate) solo_lane_rewards: Option<halcyon_data::SoloLaneRewards>,
     pub(crate) next_id: u32,
     hero_projectiles: u64,
+    pub(crate) captain_instances: u32,
     pub(crate) vision_device_ids: Vec<bevy_ecs::entity::Entity>,
     pub(crate) vision_charges: [crate::items::vision_devices::Charges; 6],
     pub(crate) next_item: u32,
@@ -454,7 +484,9 @@ pub struct RoomState {
     pub(crate) map_5v5: Option<Box<crate::maps::sovereigns_5v5::Map5v5State>>,
     pub(crate) first_blood: bool,
     pub(crate) scores: [PlayerScore; 10],
+    pub(crate) ambient_gold: std::collections::BTreeMap<u32, crate::AmbientGold>,
     pub(crate) team_scores: [TeamScore; 2],
+    pub(crate) structure_damage: StructureDamage,
     pub(crate) rally: [Option<Position>; 2],
     pub(crate) actor_deltas: ActorDeltaBatch,
     pub(crate) true_sight_active: bool,
@@ -557,7 +589,7 @@ impl Room<'_> {
                         || self.entities.hp(j) <= 0.0
                         || self.is_untargetable(j)
                         || !self.visible_index(team, j)
-                        || self.solo_structure_protected(cand)
+                        || self.structure_protected(cand)
                     {
                         continue;
                     }
@@ -765,6 +797,12 @@ impl Room<'_> {
             .native_navigation
             .as_ref()
             .and_then(|map| map.height_at(p))
+    }
+
+    /// Walkable surface height for stationary spawns, including impacts
+    /// beyond a walkable edge. Does not displace the actor or its target.
+    pub fn placement_height(&self, p: Position) -> Option<f32> {
+        self.state.native_navigation.as_ref()?.placement_height(p)
     }
 
     /// Enables or disables external virtual-player bot driving (`Room` submits AI hero
@@ -1032,6 +1070,7 @@ impl Room<'_> {
                     HeroWireItemSlot {
                         item_id: item.template,
                         handle: item.instance,
+                        stacks: item.stacks,
                         cooldown_remaining,
                         charges,
                     }
@@ -1046,6 +1085,7 @@ impl Room<'_> {
                     HeroWireItemSlot {
                         item_id,
                         handle: held.instance,
+                        stacks: 1,
                         cooldown_remaining,
                         charges,
                     }
@@ -1058,7 +1098,10 @@ impl Room<'_> {
     /// (`Buff_Turret_BackdoorBarrier`) active because no living enemy minions are within
     /// its protection radius.
     pub fn turret_backdoor_active(&self, index: usize) -> bool {
-        if matches!(self.layout, Layout::Validation) {
+        // In ARAL 00 #93888 the closest attacking lane unit's last 042E
+        // is 23 units away. Lance still deals 178.5 / 1.58 to the exposed
+        // Vain Turret. The separate guard chain continues to block inner towers.
+        if matches!(self.layout, Layout::Validation | Layout::Aral { .. }) {
             return false;
         }
         let Some(t) = self.entities.get(index) else {
@@ -1117,6 +1160,8 @@ impl Room<'_> {
         // OOC, `0.0` in combat). Other modes add permanent `boot_speed + max(blitz, boot) travel`.
         let boot_and_travel = if in_standard_blitz {
             blitz_travel
+        } else if let Layout::Aral { stage, .. } = &self.state.layout {
+            e.item_stats.boot_speed + stage.travel.speed(e.id)
         } else {
             e.item_stats.boot_speed + blitz_travel.max(boot_travel)
         };
@@ -1137,6 +1182,7 @@ impl Room<'_> {
         // outside StatBlock[18]. Keep them out of `flat_bonus` so 0x041C[18] never
         // double-counts or emits spurious +2.75/-2.75 deltas.
         let action_speed_boost = blitz_spawn
+            .max(self.aral_stage_speed(e.id))
             .max(homeguard_5v5)
             .max(sprint_bonus)
             .max(pursuit_speed)
@@ -1169,6 +1215,7 @@ impl Room<'_> {
                 1.
             };
         let mut flat_bonus = river_5v5
+            + self.ace_minion_bonus(index, crate::AceBuff::MOVE_SPEED)
             + boot_and_travel
             + status
                 .water_speed_bonus
@@ -1260,6 +1307,15 @@ impl Room<'_> {
 
         if let Some(kit) = self.entities.hero_kit(index) {
             use crate::heroes::engine::MusicalNote;
+            if e.type_id == EntityTemplate::Lance.as_raw() {
+                push_timed(
+                    &mut out,
+                    SimBuffKind::LanceStaminaPause,
+                    actor_id,
+                    kit.timers[crate::heroes::kits::LANCE_STAMINA_PAUSE].saturating_sub(tick),
+                    1,
+                );
+            }
             for (note, kind) in [
                 (MusicalNote::Harmony, SimBuffKind::ViolaHarmonyNotes),
                 (MusicalNote::Discord, SimBuffKind::ViolaDiscordNotes),
@@ -1393,7 +1449,7 @@ impl Room<'_> {
         push_timed(
             &mut out,
             SimBuffKind::Root,
-            actor_id,
+            status.root_source().unwrap_or(actor_id),
             status.root_until.saturating_sub(tick),
             1,
         );
@@ -1589,39 +1645,35 @@ impl Room<'_> {
                 && bs.stacks > 0
                 && e.type_id == EntityTemplate::Glaive.as_raw()
             {
-                push_timed(
-                    &mut out,
-                    SimBuffKind::GlaiveBloodsongStack,
-                    bs.source_id,
-                    bs.until.saturating_sub(tick),
-                    u32::from(bs.stacks),
-                );
+                let kind = SimBuffKind::GlaiveBloodsongStack;
+                out.push(ActiveSimBuff {
+                    instance: sim_buff_instance(actor_id, kind),
+                    target: actor_id,
+                    source: bs.source_id,
+                    kind,
+                    remaining_seconds: -1.,
+                    stacks: u32::from(bs.stacks),
+                });
             }
             if kit.fortified_until > tick && kit.fortified_health > 0.0 {
-                let phinn_id = self
+                // Source the active pool from the grant, not the team draft.
+                // A Phinn teammate need not have cast Polite Company.
+                let source = kit.fortified_by.unwrap_or(actor_id);
+                let phinn = self
                     .entities
-                    .iter()
-                    .find(|actor| {
-                        actor.team == e.team && actor.type_id == EntityTemplate::Phinn.as_raw()
-                    })
-                    .map(|actor| actor.id);
-                if let Some(phinn_id) = phinn_id {
-                    push_timed(
-                        &mut out,
-                        SimBuffKind::PhinnPoliteCompanyFortify,
-                        phinn_id,
-                        kit.fortified_until.saturating_sub(tick),
-                        1,
-                    );
-                } else {
-                    push_timed(
-                        &mut out,
-                        SimBuffKind::FortifiedHealth,
-                        actor_id,
-                        kit.fortified_until.saturating_sub(tick),
-                        1,
-                    );
-                }
+                    .gameplay_index(source)
+                    .is_some_and(|i| self.entities[i].type_id == EntityTemplate::Phinn.as_raw());
+                push_timed(
+                    &mut out,
+                    if phinn {
+                        SimBuffKind::PhinnPoliteCompanyFortify
+                    } else {
+                        SimBuffKind::FortifiedHealth
+                    },
+                    source,
+                    kit.fortified_until.saturating_sub(tick),
+                    1,
+                );
             }
             if kit.unstoppable_until > tick {
                 push_timed(
@@ -1664,6 +1716,16 @@ impl Room<'_> {
                     BuffStatKind::AttackRecoverySpeed => {}
                     BuffStatKind::MoveSpeedFlat | BuffStatKind::MoveSpeedPct => {
                         max_ms_rem = max_ms_rem.max(rem);
+                    }
+                    BuffStatKind::RoseOffensiveSpeed => push_timed(
+                        &mut out,
+                        SimBuffKind::BlackfeatherMoveSpeedAfterUlt,
+                        actor_id,
+                        rem,
+                        1,
+                    ),
+                    BuffStatKind::LanceGuard => {
+                        push_timed(&mut out, SimBuffKind::LanceGuard, actor_id, rem, 1)
                     }
                     BuffStatKind::DamageReduction => max_dr_rem = max_dr_rem.max(rem),
                     BuffStatKind::FortifiedHealth => {}
@@ -1740,6 +1802,13 @@ impl Room<'_> {
         events: &mut Vec<Event>,
     ) {
         let key = (buff.target, buff.kind);
+        // 36d93919: every Spin Up refresh has its own compact grant.
+        // The accumulated count lives on the hero, not the timed grant.
+        if self.is_aral_lane() && buff.kind == crate::SimBuffKind::SawSpinUp {
+            self.state.active_buff_cache.insert(key, buff);
+            events.push(CombatEvent::BuffApplied { buff }.into());
+            return;
+        }
         match self.state.active_buff_cache.get(&key).copied() {
             Some(prev) => {
                 let stacks_changed = prev.stacks != buff.stacks;
@@ -1797,6 +1866,12 @@ impl Room<'_> {
             let actor_id = self.entities[idx].id;
             // Finish simultaneous on-hit effects before clearing marks after a death.
             let alive = self.entities.hp(idx) > 0.0;
+            if !alive
+                && self.entities[idx].type_id == EntityTemplate::Baptiste.as_raw()
+                && let Some(kit) = self.entities.hero_kit_mut(idx)
+            {
+                crate::heroes::kits::baptiste::clear(kit, actor_id, self.state.tick, true, events);
+            }
             if (!alive || !dead_sources.is_empty())
                 && let Some(kit) = self.entities.hero_kit_mut(idx)
             {
@@ -1806,6 +1881,11 @@ impl Room<'_> {
                 });
             }
             for buff in self.active_actor_buffs(actor_id) {
+                // Each 411 has an individual compact grant. A single diff
+                // at end of tick would merge simultaneous attacks.
+                if buff.kind == crate::SimBuffKind::GlaiveBloodsongStack {
+                    continue;
+                }
                 current.insert((buff.target, buff.kind), buff);
             }
         }
@@ -1908,7 +1988,7 @@ impl Room<'_> {
                 &self.abilities,
                 &self.shop,
                 self.first_blood,
-                (&self.scores, &self.team_scores),
+                (&self.scores, &self.team_scores, &self.structure_damage),
                 self.rally,
                 self.nav_budget,
                 (
@@ -1940,6 +2020,10 @@ impl Room<'_> {
         if self.hero_projectiles != 0 {
             hash.update(self.hero_projectiles.to_le_bytes());
         }
+        if self.captain_instances != 0 {
+            hash.update(b"captain");
+            hash.update(self.captain_instances.to_le_bytes());
+        }
         let kit_effects = self
             .entities
             .spell_snapshot::<crate::heroes::engine::KitEffect>();
@@ -1963,6 +2047,16 @@ impl Room<'_> {
         }
         if let Some(map_5v5) = &self.map_5v5 {
             map_5v5.digest(&mut hash);
+        }
+        if !matches!(
+            self.aral_settlement,
+            crate::maps::aral::Settlement::Immediate
+        ) {
+            serde_json::to_writer(&mut hash, &self.aral_settlement).expect("ARAL settlement");
+        }
+        if !self.ambient_gold.is_empty() {
+            hash.update(b"lane-gold");
+            serde_json::to_writer(&mut hash, &self.ambient_gold).expect("lane gold");
         }
         if let Some(difficulty) = self.bot_difficulty {
             hash.update(difficulty.as_str().as_bytes());
@@ -2064,6 +2158,10 @@ impl Room<'_> {
                 hash.update(b"opening ranged contact");
                 hash.update(due.to_be_bytes());
                 hash.update(target.to_be_bytes());
+            }
+            if let Some(contributors) = clock.lane_contributors {
+                hash.update(b"lane-contributors");
+                hash.update(contributors);
             }
             if let Some(aid) = clock.lane_assist.filter(|aid| self.tick < aid.until) {
                 hash.update(aid.requested.to_be_bytes());
@@ -2168,7 +2266,10 @@ impl Room<'_> {
         } else {
             1.0
         };
-        let bonus_as = (e.item_stats.attack_speed + extra_attack_speed) * eff;
+        let bonus_as = (e.item_stats.attack_speed
+            + extra_attack_speed
+            + self.ace_minion_bonus(index, crate::AceBuff::ATTACK_SPEED))
+            * eff;
         let base_interval = if haste && twirl.is_none() {
             10.0
         } else if e.type_id == EntityTemplate::Baron.as_raw() && self.uses_baron_rocket_impact() {
@@ -2196,10 +2297,23 @@ impl Room<'_> {
             // within a tick. Heroes skip the silent three-tick preparation
             // on this map, so the full interval runs from the 0415 play.
             TICK_HZ as f32
+        } else if e.kind == Kind::Minion && matches!(self.layout, Layout::SoloMid { .. }) {
+            // 0415 repeat periods in c65272bb are 1.30 / 1.55 s including
+            // the three ticks spent preparing the attack.
+            match EntityTemplate::from_raw(e.type_id) {
+                Some(EntityTemplate::MinionSiege5v5) => 28.,
+                Some(
+                    EntityTemplate::MinionRange5v5
+                    | EntityTemplate::MinionMelee5v5
+                    | EntityTemplate::MinionCaptain5v5,
+                ) => 23.,
+                _ => 17.,
+            }
+        } else if e.kind == Kind::Tower && self.is_aral_lane() {
+            // ARAL turret 0415 repeats at 1.6 s including three ticks of preparation.
+            29.
         } else if e.kind == Kind::Minion
-            && self
-                .blitz_state()
-                .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard)
+            && (self.is_aral_lane() || self.uses_standard_blitz_basic_attack_phases())
         {
             // Stable stock 0415 chains span 27, 32, and 26 ticks between plays.
             // The normal three-tick preparation happens after this cooldown.
@@ -2221,6 +2335,12 @@ impl Room<'_> {
         // Atlas Pauldron slow applies below 1.0 so slow debuffs remain effective.
         let raw_as = (speed + bonus_as + twirl.map_or(0., |(b, r)| b.attack_speed[r])).max(1.0);
         let atlas = crate::items::actives::atlas_attack_speed_multiplier(rt, self.tick).max(0.05);
+        if self.is_aral_lane() && e.kind == Kind::Minion && raw_as > 1. {
+            // During Ace, play-to-play includes the silent preparation.
+            // Consecutive 0415s are ~0.76 s for ranged/tank and ~0.92 s for lead.
+            let prep = BASIC_ATTACK_WINDUP_TICKS as f32;
+            return (((base_interval + prep) / (raw_as * atlas)).round() - prep).max(2.) as u64;
+        }
         let scaled = (base_interval / (raw_as * atlas)).max(2.0);
         let interval = base_interval * (1.0 - as_weight) + scaled * as_weight;
         interval.ceil() as u64
@@ -2361,8 +2481,10 @@ impl Room<'_> {
                 winner: None,
                 next_id: 1,
                 hero_projectiles: 0,
+                captain_instances: 0,
                 layout: Layout::default(),
                 aral_units: rules.aral_units,
+                aral_settlement: Default::default(),
                 independent_bonesaw_stacks: false,
                 solo_lane_rewards: rules.solo_lane_rewards,
                 solo_inner_towers: rules.solo_inner_towers,
@@ -2392,7 +2514,9 @@ impl Room<'_> {
                 map_5v5: None,
                 first_blood: false,
                 scores: Default::default(),
+                ambient_gold: Default::default(),
                 team_scores: Default::default(),
+                structure_damage: Default::default(),
                 rally: [None; 2],
                 actor_deltas: ActorDeltaBatch::default(),
                 true_sight_active: false,
@@ -2521,6 +2645,16 @@ impl Room<'_> {
         self.entities.any_unordered(|(a, tf, vitals)| {
             a.team == team && vitals.hp > 0. && tf.position.dist(pos) <= a.stats.sight() + 1.0
         })
+    }
+
+    /// Last movement heading for projectiles whose muzzle and flight
+    /// vectors are independent (ARAL 07 #3176, #4377).
+    pub fn actor_motion_direction(&self, actor: u32) -> Option<[f32; 2]> {
+        let i = self.entities.gameplay_index(actor)?;
+        self.entities
+            .status(i)
+            .motion_heading
+            .map(|angle| [angle.cos(), angle.sin()])
     }
 
     pub fn entity_attack_range(&self, idx: usize) -> f32 {
@@ -2722,8 +2856,7 @@ impl Room<'_> {
         let has_sigils = self
             .entities
             .spells::<crate::heroes::native::sigil::Field>()
-            .next()
-            .is_some();
+            .any(|field| field.active(tick));
         let has_5v5 = self.state.map_5v5.is_some();
         let any_true_sight_sources = has_devices || has_sigils || has_5v5;
         let check_true_sight = any_true_sight_sources || self.state.true_sight_active;
@@ -2944,6 +3077,31 @@ impl Room<'_> {
         {
             return Err("blitz prep active");
         }
+        if self
+            .entities
+            .hero_kit(i)
+            .is_some_and(|k| k.shimmer_strike.is_some())
+            && matches!(
+                cmd,
+                Command::MoveTo(_)
+                    | Command::Attack(_)
+                    | Command::Recall
+                    | Command::Cast {
+                        slot: AbilitySlot::A | AbilitySlot::B,
+                        ..
+                    }
+            )
+        {
+            return Err("shimmer strike in progress");
+        }
+        if self.lance_recovering(i)
+            && matches!(
+                cmd,
+                Command::MoveTo(_) | Command::Attack(_) | Command::Cast { .. } | Command::Recall
+            )
+        {
+            return Err("recovering");
+        }
         if (self.entities.status(i).stun_until > self.tick
             || self.entities.hero_kit(i).is_some_and(|k| {
                 self.tick < k.sleep_until || self.tick < k.fear_until || self.tick < k.taunt_until
@@ -3016,33 +3174,37 @@ impl Room<'_> {
                 let result = self.begin_cast(i, slot, target);
                 if result.is_ok() {
                     self.cancel_active_channel_beams_pending(actor_id, false);
+                    self.lower_lance_guard(i);
                 }
                 return result;
             }
             Command::Attack(id) => {
-                let j = self.index(id).ok_or("unknown target")?;
-                let t = &self.entities[j];
-                if t.team == e.team
-                    || self.entities.hp(j) <= 0.
-                    || !self.visible_index(e.team, j)
-                        && (self.is_stealthed(j)
-                            || !visibility_grace.is_some_and(|until| self.tick < until))
-                    || self.is_untargetable(j)
-                {
-                    return Err("invalid target");
-                }
-                let tank = self.entities[i].type_id == EntityTemplate::TankMinion.as_raw();
-                let approaching_minion = self.entities[j].kind == Kind::Minion;
-                let tick = self.tick;
-                let clock = self.entities.combat_clock_mut(i);
-                if let Some(born) = clock.lane_march_start.take() {
-                    let period = crate::maps::blitz::LANE_MOVEMENT_TICKS;
-                    if approaching_minion {
-                        clock.opening_path_refresh = Some((tick + period, id));
+                if let Some(j) = self.index(id) {
+                    let t = &self.entities[j];
+                    if t.team == e.team
+                        || self.entities.hp(j) <= 0.
+                        || !self.visible_index(e.team, j)
+                            && (self.is_stealthed(j)
+                                || !visibility_grace.is_some_and(|until| self.tick < until))
+                        || self.is_untargetable(j)
+                    {
+                        return Err("invalid target");
                     }
-                    if tank {
-                        clock.opening_tank_phase = Some(born % period);
+                    let tank = self.entities[i].type_id == EntityTemplate::TankMinion.as_raw();
+                    let approaching_minion = self.entities[j].kind == Kind::Minion;
+                    let tick = self.tick;
+                    let clock = self.entities.combat_clock_mut(i);
+                    if let Some(born) = clock.lane_march_start.take() {
+                        let period = crate::maps::blitz::LANE_MOVEMENT_TICKS;
+                        if approaching_minion {
+                            clock.opening_path_refresh = Some((tick + period, id));
+                        }
+                        if tank {
+                            clock.opening_tank_phase = Some(born % period);
+                        }
                     }
+                } else {
+                    self.attackable_scout_cam(i, id).ok_or("unknown target")?;
                 }
                 let actor_id = self.entities[i].id;
                 self.interrupt_recall_from_command(i);
@@ -3054,6 +3216,9 @@ impl Room<'_> {
                 self.cancel_active_channel_beams_pending(actor_id, true);
             }
             Command::Stop => {}
+        }
+        if matches!(cmd, Command::MoveTo(_) | Command::Attack(_)) {
+            self.lower_lance_guard(i);
         }
         let keep_kit_cast = matches!(cmd, Command::MoveTo(_) | Command::Attack(_) | Command::Stop)
             && self
@@ -3162,24 +3327,28 @@ impl Room<'_> {
                         && e_order == Command::MoveTo(p)
                         && p == state.layout.objective(1 - e.team) =>
                 {
-                    if nav.solo_side == 0 {
-                        Some(crate::nav::solo_route::march(e.team, e_pos, &mut nav, p))
+                    let marker = if nav.solo_side == 0 {
+                        crate::nav::solo_route::march(e.team, e_pos, &mut nav, p)
                     } else {
-                        let marker = crate::maps::solo_side::march(e.team, e_pos, &mut nav, p);
+                        crate::maps::solo_side::march(e.team, e_pos, &mut nav, p)
+                    };
+                    // Avoidance can move a unit past the edge of the legacy
+                    // corridor. Route on the same mesh used for its feet.
+                    if state.map_5v5.is_some()
+                        && let Some(map) = &mut state.native_navigation
+                    {
+                        map.next_unit(e.id, e_pos, state.tick, marker, &mut state.nav_budget)
+                    } else if nav.solo_side == 0 {
+                        Some(marker)
+                    } else {
                         crate::maps::solo_side::steer(e_pos, marker)
                     }
                 }
                 Layout::SoloMid { .. } if state.map_5v5.is_some() => {
                     if e.kind == Kind::Minion
-                        && e_order == Command::MoveTo(p)
-                        && p == state.layout.objective(1 - e.team)
+                        && let Some(map) = &mut state.native_navigation
                     {
-                        if nav.solo_side == 0 {
-                            Some(crate::nav::solo_route::march(e.team, e_pos, &mut nav, p))
-                        } else {
-                            let marker = crate::maps::solo_side::march(e.team, e_pos, &mut nav, p);
-                            crate::maps::solo_side::steer(e_pos, marker)
-                        }
+                        map.next_unit(e.id, e_pos, state.tick, p, &mut state.nav_budget)
                     } else {
                         Some(p)
                     }
@@ -3218,16 +3387,9 @@ impl Room<'_> {
                 .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
             && let Some(prev) = nav.walked
             && state.tick.saturating_sub(prev.tick) <= 10
+            && prev.turns_back(e_pos, waypoint, -0.25)
         {
-            let vx = prev.position.x - prev.origin.x;
-            let vy = prev.position.y - prev.origin.y;
-            let dx = waypoint.x - e_pos.x;
-            let dy = waypoint.y - e_pos.y;
-            let v_len = vx.hypot(vy);
-            let d_len = dx.hypot(dy);
-            if v_len > 1e-3 && d_len > 1e-3 && (vx * dx + vy * dy) < -0.25 * v_len * d_len {
-                return;
-            }
+            return;
         }
         let step_dist = move_speed / TICK_HZ as f32;
         let old_pos = e_pos;
@@ -3381,8 +3543,9 @@ impl Room<'_> {
             }
             if e.type_id == EntityTemplate::Reim.as_raw()
                 || (e.type_id == EntityTemplate::Lyra.as_raw() && has_bulwark_5)
-                || (e.type_id == EntityTemplate::Joule.as_raw()
-                    && state.abilities.hero_kits.is_some())
+                // Core Collapse inherits the caster's last motion. Varya's
+                // warning can copy the heading of any enemy hero.
+                || (e.kind==Kind::Hero && state.abilities.hero_kits.is_some())
             {
                 status.motion_heading = Some((pos.y - old_pos.y).atan2(pos.x - old_pos.x));
             }
@@ -3419,6 +3582,12 @@ impl Room<'_> {
             )
         }
     }
+    /// Both teams' impacts in delivery order. Summing the two rounded team
+    /// totals at settlement loses the low bits of the native damage columns.
+    pub fn structure_damage(&self) -> StructureDamage {
+        self.structure_damage
+    }
+
     pub fn team_scores(&self) -> &[TeamScore; 2] {
         &self.team_scores
     }
@@ -3439,6 +3608,8 @@ impl Room<'_> {
         let level = if standard_blitz {
             // Official Blitz_3v3_MinionSettings: startLv=4, capLv=6.
             (4 + self.state.tick / level_step).min(6)
+        } else if matches!(self.state.layout, Layout::Aral { .. }) {
+            u64::from(crate::maps::aral::lane_level(self.state.tick))
         } else if matches!(self.state.layout, Layout::HalcyonFold { .. }) {
             // Official Standard_3v3_MinionSettings: startLv=2, scaleStart=240s, step=165s, capLv=6.
             let scale_start = 240 * TICK_HZ;
@@ -3449,6 +3620,8 @@ impl Room<'_> {
                 .checked_sub(scale_start)
                 .map_or(0, |dt| 1 + dt / fold_step);
             (2 + extra).min(6)
+        } else if matches!(self.state.layout, Layout::SoloMid { .. }) {
+            u64::from(crate::maps::rise_lane::lane_level(self.state.tick))
         } else {
             (2 + self.state.tick.saturating_sub(level_step) / level_step).min(12)
         } as u8;
@@ -3485,6 +3658,7 @@ impl Room<'_> {
     }
     pub(crate) fn spawn_tick_waves(&mut self, events: &mut Vec<Event>) {
         if matches!(self.layout, Layout::Aral { .. }) {
+            self.advance_aral_stage(events);
             self.spawn_aral_wave(events);
         } else if matches!(self.layout, Layout::HalcyonFold { .. }) {
             self.advance_halcyon_fold(events);
@@ -3843,6 +4017,10 @@ impl Room<'_> {
             {
                 self.advance_overwhelm(i, events);
             }
+            if self.lance_recovering(i) || self.entities.combat_clock(i).displaced_until > self.tick
+            {
+                continue;
+            }
             let hero = &self.entities[i];
             if self.entities.status(i).stun_until > self.tick
                 || self
@@ -4120,6 +4298,13 @@ impl Room<'_> {
                     );
                 }
             }
+            if self
+                .entities
+                .hero_kit(i)
+                .is_some_and(|k| k.shimmer_strike.is_some())
+            {
+                continue;
+            }
             match self.entities.order(i) {
                 Command::Stop
                 | Command::Recall
@@ -4157,8 +4342,7 @@ impl Room<'_> {
                 }
                 Command::Attack(id) => {
                     let Some(j) = self.index(id) else {
-                        self.entities.combat_clock_mut(i).winding = None;
-                        self.entities.set_order(i, Command::Stop);
+                        self.advance_scout_attack(i, id, events);
                         continue;
                     };
                     self.track_blitz_tank_peer(i, j);
@@ -4239,7 +4423,6 @@ impl Room<'_> {
                             return true;
                         }
                         let dx = goal.x - e_pos.x;
-                        let dy = goal.y - e_pos.y;
                         let retreats_from_target = goal.dist(t_pos) > e_pos.dist(t_pos) + 1e-3;
                         let backward_cell_settle = goal == crate::maps::blitz::combat_cell(e_pos)
                             && ((e.team == 0 && dx < -0.15) || (e.team == 1 && dx > 0.15));
@@ -4248,15 +4431,7 @@ impl Room<'_> {
                             .navigation(i)
                             .walked
                             .filter(|w| self.tick.saturating_sub(w.tick) <= 10)
-                            .is_some_and(|w| {
-                                let vx = w.position.x - w.origin.x;
-                                let vy = w.position.y - w.origin.y;
-                                let v_len = vx.hypot(vy);
-                                let d_len = dx.hypot(dy);
-                                v_len > 1e-3
-                                    && d_len > 1e-3
-                                    && (vx * dx + vy * dy) < -0.1 * v_len * d_len
-                            });
+                            .is_some_and(|w| w.turns_back(e_pos, goal, -0.1));
                         !backward_cell_settle
                             && !(reverses_walk && (retreats_from_target || !outside_range))
                     });
@@ -4276,7 +4451,12 @@ impl Room<'_> {
                         }
                         continue;
                     }
-                    if self.tick < e_clock.next_attack {
+                    // Forward Barrage allows movement and keeps the selected
+                    // target. The first new basic can start at channel end.
+                    if self.tick < e_clock.next_attack
+                        || e.type_id == EntityTemplate::Skye.as_raw()
+                            && self.skye_barrage_remaining_ticks(e.id).is_some()
+                    {
                         continue;
                     }
                     let joule_heading = (e.type_id == EntityTemplate::Joule.as_raw()
@@ -4387,9 +4567,8 @@ impl Room<'_> {
                             DamageSchool::Weapon
                         };
                     let standard_lane_attacker = if e.kind == Kind::Minion
-                        && self.blitz_state().is_some_and(|blitz| {
-                            blitz.variant == crate::maps::blitz::BlitzVariant::Standard
-                        }) {
+                        && (self.is_aral_lane() || self.uses_standard_blitz_basic_attack_phases())
+                    {
                         EntityTemplate::from_raw(e.type_id)
                             .filter(|template| template.is_aral_lane_minion())
                     } else {
@@ -4402,15 +4581,37 @@ impl Room<'_> {
                         } else {
                             None
                         };
-                    let base_wp = if target_lane_unit.is_some() {
-                        standard_lane_attacker
+                    let rise = matches!(self.layout, Layout::SoloMid { .. });
+                    let rise_weapon = rise
+                        .then(|| crate::maps::rise_lane::weapon(e, t, self.entities.level(i)))
+                        .flatten();
+                    let aral_structure = self.is_aral_lane()
+                        && standard_lane_attacker.is_some()
+                        && matches!(t.kind, Kind::Tower | Kind::Crystal);
+                    let committed_lane_attack =
+                        target_kind == Kind::Hero || target_lane_unit.is_some() || aral_structure;
+                    let base_wp = if aral_structure {
+                        // The structure operand is fixed across levels and unaffected by an Ace.
+                        if standard_lane_attacker == Some(EntityTemplate::TankMinion) {
+                            50.
+                        } else {
+                            100.
+                        }
+                    } else if let Some(weapon) = rise_weapon {
+                        weapon
+                    } else if target_lane_unit.is_some() {
+                        let peer_weapon = standard_lane_attacker
                             .and_then(|template| {
                                 crate::maps::blitz::blitz_lane_peer_weapon(
                                     template,
                                     self.entities.level(i),
                                 )
                             })
-                            .unwrap_or(e.stats.weapon)
+                            .unwrap_or(e.stats.weapon);
+                        // Ace changes the level as well as the peer operand. ARAL 040D
+                        // shows 161.25 / 215 against units but still 22 / 77 against heroes.
+                        peer_weapon
+                            * (1. + self.ace_minion_bonus(i, crate::AceBuff::PEER_WEAPON_BONUS))
                     } else {
                         e.stats.weapon
                     };
@@ -4430,9 +4631,13 @@ impl Room<'_> {
                     } else {
                         (t.stats.shield + kit_def.shield_flat) * (1. + kit_def.shield_pct)
                     };
-                    let weapon_defense = if standard_lane_attacker.is_some() && t.kind == Kind::Hero
+                    let weapon_defense = if aral_structure {
+                        // All 361 structure contacts, including after 0434 turret levels.
+                        if t.kind == Kind::Tower { 110. } else { 50. }
+                    } else if (standard_lane_attacker.is_some() || rise_weapon.is_some())
+                        && t.kind == Kind::Hero
                     {
-                        // Stock Standard Blitz lane damage averages the target's
+                        // Stock lane damage averages the target's
                         // armor and shield. Native melee heroes also have 33
                         // minion defense, independently witnessed on Catherine.
                         (eff_armor + eff_shield) * 0.5 + if t.stats.range < 4. { 33. } else { 0. }
@@ -4440,21 +4645,36 @@ impl Room<'_> {
                         target_lane_unit,
                         Some(EntityTemplate::TankMinion | EntityTemplate::LeadMinion)
                     ) {
-                        // Across stock levels 4–6, front-line minions take
+                        // Across stock levels 2–6, front-line minions take
                         // raw weapon × 100 / 180, while ranged minions take raw.
                         eff_armor + 80.
+                    } else if rise_weapon.is_some() && t.kind == Kind::Minion {
+                        eff_armor + crate::maps::rise_lane::minion_defense(t)
                     } else {
                         eff_armor
                     };
                     let double_down = e_status.double_down;
                     let mut consume_minions_foot = false;
-                    let npc_windup = self.npc_launch_delay(e, t).or_else(|| {
-                        // A stock Standard Blitz tank's swing reaches the target
-                        // half a second after its play action, with no projectile.
-                        (standard_lane_attacker == Some(EntityTemplate::TankMinion)
-                            && (target_kind == Kind::Hero || target_lane_unit.is_some()))
-                        .then_some(TICK_HZ / 2)
-                    });
+                    let npc_windup = self
+                        .npc_launch_delay(e, t)
+                        .or_else(|| {
+                            // A stock 3v3 tank's swing reaches the target
+                            // half a second after its play action, with no projectile.
+                            (standard_lane_attacker == Some(EntityTemplate::TankMinion)
+                                && committed_lane_attack)
+                                .then_some(TICK_HZ / 2)
+                        })
+                        .map(|ticks| {
+                            // Under 212 all three lane templates reach the muzzle
+                            // or melee contact at ~0.30 s instead of ~0.51 s.
+                            if standard_lane_attacker.is_some() {
+                                (ticks as f32
+                                    / (1. + self.ace_minion_bonus(i, crate::AceBuff::ATTACK_SPEED)))
+                                .round() as u64
+                            } else {
+                                ticks
+                            }
+                        });
                     let (damage, was_crit) = if e.type_id == crate::heroes::native::lorelai::HERO {
                         (
                             crate::items::shop::mitigated(
@@ -4495,7 +4715,9 @@ impl Room<'_> {
                         } else {
                             1.
                         };
-                        let buff_mult = if e.kind == Kind::Hero {
+                        let buff_mult = if rise_weapon.is_some() {
+                            self.captain_multiplier(i)
+                        } else if e.kind == Kind::Hero {
                             if basic_crystal {
                                 self.hero_5v5_crystal_multiplier(source, t.kind)
                             } else {
@@ -4524,7 +4746,7 @@ impl Room<'_> {
                         };
                         let turret_ramp_mult = if e.kind == Kind::Tower
                             && target_kind == Kind::Hero
-                            && !matches!(self.layout, Layout::Validation)
+                            && !matches!(self.layout, Layout::Validation | Layout::Aral { .. })
                         {
                             // Compare launch times, even though damage is
                             // calculated at the start of the windup.
@@ -4554,7 +4776,22 @@ impl Room<'_> {
                             * soul_multiplier
                             * turret_ramp_mult
                             * baron_quick_mult;
-                        let dmg = if basic_crystal {
+                        let dmg = if e.kind == Kind::Tower && self.is_aral_lane() {
+                            crate::maps::aral::turrets::shot(
+                                t,
+                                t_vitals.max_hp,
+                                raw,
+                                eff_armor,
+                                eff_shield,
+                            )
+                        } else if rise
+                            && let Some(damage) = crate::maps::rise_lane::outer_turret_damage(e, t)
+                        {
+                            // Both 217-protected melee minions hit by the outer
+                            // turret at 129.31 and 130.5 s take exactly half.
+                            let protection = if self.inspired(j) { 0.5 } else { 1. };
+                            damage * turret_ramp_mult * protection
+                        } else if basic_crystal {
                             crate::items::shop::mitigated(
                                 raw,
                                 eff_shield,
@@ -4749,8 +4986,8 @@ impl Room<'_> {
                                 position: e_pos,
                                 tick: self.tick,
                             });
-                        let is_tower_ramp =
-                            e.kind == Kind::Tower && !matches!(self.layout, Layout::Validation);
+                        let is_tower_ramp = e.kind == Kind::Tower
+                            && !matches!(self.layout, Layout::Validation | Layout::Aral { .. });
                         let now_tick = self.tick;
                         let clock = self.entities.combat_clock_mut(i);
                         clock.tank_hero_swing = tank_hero_swing;
@@ -4768,10 +5005,13 @@ impl Room<'_> {
                         && self.entities[i].type_id == EntityTemplate::Caine.as_raw()
                         && !crate::heroes::kits::caine_fire_basic(
                             &mut crate::heroes::engine::HeroKitContext::new(self, events, i),
+                            id,
                         )
                     {
+                        self.reveal_attacker_to_team(i, self.entities[j].team);
                         continue;
                     }
+                    self.spin_up_on_release(i, events);
                     if consume_minions_foot && let Some(rt) = self.entities.item_runtime_mut(i) {
                         rt.minions_foot_ready = false;
                     }
@@ -4798,13 +5038,13 @@ impl Room<'_> {
                     let projectile = ranged.then(|| self.next_hero_projectile());
                     // The 0415 selector belongs to the windup. Do not wait for
                     // a deferred melee hit to consume the empowerment.
-                    if self.entities[i].type_id == EntityTemplate::Glaive.as_raw()
+                    let punt = self.entities[i].type_id == EntityTemplate::Glaive.as_raw()
                         && self.entities.hero_kit(i).is_some_and(|k| {
                             k.empowered_attacks > 0
                                 && k.empowered_until > self.tick
                                 && k.empowered_knockback > 0.
-                        })
-                    {
+                        });
+                    if punt {
                         events.push(
                             crate::HeroAbilityEvent::GlaivePunt { source, target: id }.into(),
                         );
@@ -4930,8 +5170,8 @@ impl Room<'_> {
                             (matches!(
                                 standard_lane_attacker,
                                 Some(EntityTemplate::LeadMinion | EntityTemplate::RangedMinion)
-                            ) && (target_kind == Kind::Hero || target_lane_unit.is_some()))
-                            .then_some(base_wp),
+                            ) && committed_lane_attack)
+                                .then_some(base_wp),
                         ));
                     } else if lyra {
                         let attack =
@@ -5006,7 +5246,9 @@ impl Room<'_> {
                         // Melee basic attacks use a real attack-speed-scaled swing
                         // windup before landing impact damage (aligned with stock
                         // ~180-300ms swing timing) and can be cancelled mid-swing.
-                        let windup = if deferred_alpha {
+                        let windup = if punt {
+                            TICK_HZ / 10
+                        } else if deferred_alpha {
                             hero_windup
                         } else if deferred_catherine {
                             TICK_HZ / 5
@@ -7198,6 +7440,43 @@ mod tests {
             "minion past cell center -7.50 must not reverse backwards: before={before:?} after={after:?}"
         );
 
+        // Seed 20261131, tick 3466. A lead unit chases a hero behind its
+        // wave. Steering slowed to 0.00054 units but did not turn around.
+        let hero = 1;
+        let chase = Position {
+            x: 14.647957,
+            y: 5.2800994,
+        };
+        w.entities.set_position(hero, chase);
+        w.entities[hero].stats.speed = 0.;
+        let lead = w.blitz_state().unwrap().units.rows[1];
+        let walker = w.entities.len();
+        let pivot = Position {
+            x: 18.265202,
+            y: 6.1270657,
+        };
+        w.spawn_lane_minion(0, lead, pivot, &mut Vec::new());
+        assert_eq!(
+            w.entities[walker].type_id,
+            EntityTemplate::LeadMinion.as_raw()
+        );
+        let target = w.entities[hero].id;
+        w.entities.navigation_mut(walker).walked = Some(crate::ecs::components::WalkStep {
+            tick: w.tick,
+            origin: Position {
+                x: 18.26559,
+                y: 6.1274347,
+            },
+            position: pivot,
+            goal: chase,
+            route: crate::ecs::components::LaneStep(Some((chase, Some(target)))),
+        });
+        w.order(walker, Command::Attack(target)).unwrap();
+        for _ in 0..3 {
+            w.step();
+            assert!(w.entities.position(walker).dist(chase) <= pivot.dist(chase));
+        }
+
         // A TankMinion chasing left whose target switches 180° right must pause its
         // turnaround window (10 ticks = 0.50s) before reversing direction.
         let mover = w.entities.len();
@@ -7276,7 +7555,7 @@ mod tests {
         let (after_cast, max_stamina) = w.actor_secondary_resource(1).unwrap();
         assert!(after_cast < max_stamina);
 
-        // Advance 2s: Stamina regenerates smoothly (+12/s) and emits positive deltas.
+        // Advance past Impale's 2.1 s pause and the next 100 ms pulse.
         let mut saw_regen = false;
         for _ in 0..(2 * TICK_HZ) {
             for ev in w.step() {
@@ -8439,7 +8718,7 @@ mod tests {
         assert_eq!(fold.entities.gold(0) - g0, 6);
         assert!((fold.entities.xp(0) - x0 - 1.0).abs() < 1e-4);
 
-        // 3. ARAL: turret armor/shield = 100, respawn 10s (0-6m) -> 50s (35m), streak bounty.
+        // 3. ARAL: turret armor/shield = 32, respawn 10s -> 35s (6m) -> 50s (10m), streak bounty.
         let mut aral = World::from_data(509, 6, data).unwrap();
         aral.use_six_human_roster().unwrap();
         aral.use_aral_lane().unwrap();
@@ -8448,19 +8727,19 @@ mod tests {
             .iter()
             .find(|e| e.kind == Kind::Tower)
             .unwrap();
-        assert_eq!(aral_tower.armor(), 100.0);
-        assert_eq!(aral_tower.shield(), 100.0);
+        assert_eq!(aral_tower.armor(), 32.0);
+        assert_eq!(aral_tower.shield(), 32.0);
         assert_eq!(crate::maps::aral::respawn_ticks(0), 10 * TICK_HZ);
         assert_eq!(
             crate::maps::aral::respawn_ticks(6 * 60 * TICK_HZ),
-            10 * TICK_HZ
+            35 * TICK_HZ
         );
         assert_eq!(
-            crate::maps::aral::respawn_ticks(35 * 60 * TICK_HZ),
+            crate::maps::aral::respawn_ticks(10 * 60 * TICK_HZ),
             50 * TICK_HZ
         );
 
-        // 4. 5v5: respawn 5s (0m) -> 32s (22m) -> 75s (45m) & streak bounty (FB 375g, 2-death 175g).
+        // 4. 5v5: respawn 5s (0m) -> 32s (22m) -> 75s (45m) & streak bounty (FB 375g, one previous death 175g).
         assert_eq!(
             crate::maps::sovereigns_5v5::hero_respawn_ticks(0),
             5 * TICK_HZ
@@ -8476,9 +8755,10 @@ mod tests {
         let mut solo = World::from_data(510, 10, data).unwrap();
         solo.use_solo_mid_lane().unwrap();
         solo.state.first_blood = true;
-        solo.state.scores[1].combat_counters.death_streak = 2;
+        solo.state.scores[1].combat_counters.death_streak = 1;
         let g_before = solo.entities.gold(0);
-        solo.hurt(1, 0, 1, 50_000.0, DamageSchool::True, &mut ev);
+        // This frame belongs to the new world, excluding the earlier Blitz kill.
+        solo.hurt(1, 0, 1, 50_000.0, DamageSchool::True, &mut Vec::new());
         assert_eq!(solo.entities.gold(0) - g_before, 175);
     }
 
@@ -8611,7 +8891,18 @@ mod tests {
         let inf = w.purchase(1, BasicItem::WeaponInfusion).unwrap().granted;
         let boots = w.purchase(1, BasicItem::SprintBoots).unwrap().granted;
         let slots_before = w.hero_item_wire_slots(0);
-        assert_eq!(slots_before.len(), 2);
+        assert_eq!(
+            slots_before
+                .iter()
+                .map(|slot| (slot.item_id, slot.handle))
+                .collect::<Vec<_>>(),
+            [
+                (457, 2000),
+                (526, 2001),
+                (BasicItem::WeaponInfusion.template(), inf.instance),
+                (BasicItem::SprintBoots.template(), boots.instance),
+            ]
+        );
         assert!(
             slots_before
                 .iter()
@@ -9005,7 +9296,7 @@ mod tests {
                     e.kind == Kind::Tower
                         && e.team == 0
                         && w.entities.hp(idx) > 0.0
-                        && !w.solo_structure_protected(e)
+                        && !w.structure_protected(e)
                 })
                 .map(|(idx, _)| idx)
                 .unwrap_or_else(|| panic!("expected living team-0 outer tower in {mode}"));
@@ -9115,7 +9406,7 @@ mod tests {
                 e.kind == Kind::Tower
                     && e.team == 1
                     && w.entities.hp(idx) > 0.0
-                    && !w.solo_structure_protected(e)
+                    && !w.structure_protected(e)
             })
             .map(|(idx, _)| idx)
             .unwrap();

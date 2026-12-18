@@ -387,6 +387,7 @@ struct Route {
 
 pub(crate) struct NativeNavigation {
     walk: Arc<NavMesh>,
+    lane_height: Option<Arc<NavMesh>>,
     polyanya: Option<Arc<halcyon_data::polyanya::Mesh>>,
     vis: Option<VisOcclusion>,
     search: RouteSearch,
@@ -425,6 +426,7 @@ fn contains(area: &[[[f32; 2]; 3]], p: Position) -> bool {
 impl NativeNavigation {
     fn build(
         walk: Arc<NavMesh>,
+        lane_height: Option<Arc<NavMesh>>,
         maps: &NativeMaps,
         level: &halcyon_data::LevelLayout,
         aral: bool,
@@ -433,6 +435,7 @@ impl NativeNavigation {
         let vis = VisOcclusion::from_maps(maps, level);
         Self {
             walk,
+            lane_height,
             polyanya,
             vis,
             search: RouteSearch::default(),
@@ -584,8 +587,24 @@ impl NativeNavigation {
         self.walk.height_at(p.x, p.y).is_some()
     }
 
+    /// Height of an object placed on the walk mesh. Project only for the
+    /// sample, since the original impact can be inside a structure.
+    pub(crate) fn placement_height(&self, p: Position) -> Option<f32> {
+        self.walk.height_at(p.x, p.y).or_else(|| {
+            self.walk
+                .nearest_ground(horizontal(p), PROJECT_RADIUS)
+                .map(|[_, height, _]| height)
+        })
+    }
+
     pub(crate) fn height_at(&self, p: Position) -> Option<f32> {
-        self.walk.height_at(p.x, p.y)
+        // On A001 the lane triangles also differ on slopes remote from
+        // the pads (#15496 and #15615). Keep the original mesh for movement
+        // and for positions in the spawn areas missing from the lane mesh.
+        self.lane_height
+            .as_ref()
+            .and_then(|mesh| mesh.height_at(p.x, p.y))
+            .or_else(|| self.walk.height_at(p.x, p.y))
     }
 
     pub(crate) fn project_within(&self, p: Position, radius: f32) -> Option<Position> {
@@ -772,6 +791,99 @@ impl NativeNavigation {
 }
 
 impl Room<'_> {
+    /// Heights for 0403 and its 0410 when a dash ends outside the lane.
+    /// ARAL 02 #17615 and 04 #98953 use the adjacent lane surface even
+    /// where the walk mesh with spawn pads has a different elevation.
+    pub fn dash_height(&self, at: Position) -> Option<f32> {
+        const EDGE_DISTANCE: f32 = 2.;
+        self.native_navigation
+            .as_ref()
+            .and_then(|nav| nav.lane_height.as_ref())
+            .and_then(|lane| {
+                lane.height_at(at.x, at.y).or_else(|| {
+                    lane.nearest_ground(horizontal(at), EDGE_DISTANCE)
+                        .map(|p| p[1])
+                })
+            })
+            .or_else(|| self.ground_height(at))
+    }
+
+    /// ARAL uses the lane triangles for skill endpoints. Normal walking
+    /// continues to use the mesh with spawn pads. A short directional
+    /// tap still requests full range, even when the intervening ray
+    /// leaves the lane (Rose Offensive, 08 #22258 and #34014).
+    pub(crate) fn dash_goal(
+        &self,
+        origin: Position,
+        aim: Position,
+        range: f32,
+        kind: crate::DashProjectile,
+    ) -> Position {
+        use crate::DashProjectile as Dash;
+        let length = origin.dist(aim);
+        if length <= 0.01 {
+            return origin;
+        }
+        let ray = |distance: f32| Position {
+            x: origin.x + (aim.x - origin.x) / length * distance,
+            y: origin.y + (aim.y - origin.y) / length * distance,
+        };
+        let goal = ray(range);
+        let Some(lane) = self
+            .native_navigation
+            .as_ref()
+            .and_then(|nav| nav.lane_height.as_ref())
+        else {
+            return goal;
+        };
+        let grounded = |p: Position| lane.height_at(p.x, p.y).is_some();
+        if grounded(goal) {
+            return goal;
+        }
+        // 08 #40912 snaps 0.454 across the lane edge, 02 #27715
+        // snaps 0.091. The other directional dashes generally clip
+        // along their ray. Exact search radii are not on the wire.
+        let radius = match kind {
+            Dash::RoseOffensive => 0.5,
+            Dash::Rollout | Dash::AmaelClothesline => 0.1,
+            _ => 0.,
+        };
+        if radius > 0.
+            && let Some(p) = lane.nearest_ground(horizontal(goal), radius)
+        {
+            return point(p);
+        }
+        // 02 #17614 and 04 #98952 retain short outward movements
+        // of two and one units even with no ground at the requested tip.
+        let min_distance = match kind {
+            Dash::InaraRush => 2.0_f32.min(range),
+            Dash::Twister => 1.,
+            _ => 0.,
+        };
+        let mut hi = range;
+        while hi > min_distance {
+            let mut lo = (hi - 1.).max(min_distance);
+            let p = ray(lo);
+            if grounded(p) {
+                for _ in 0..16 {
+                    let middle = (lo + hi) * 0.5;
+                    if grounded(ray(middle)) {
+                        lo = middle;
+                    } else {
+                        hi = middle;
+                    }
+                }
+                return ray(lo);
+            }
+            // 04 #76802 ends at 4.0, just beyond the last triangle.
+            if lane.nearest_ground(horizontal(p), 0.05).is_some() {
+                return p;
+            }
+            hi = lo;
+        }
+        ray(min_distance)
+    }
+
     /// Install the configured geometry and placements for the selected native layout.
     pub fn install_map_data(&mut self, data: &GameData) -> Result<(), String> {
         if let Some(maps) = data.native_maps() {
@@ -820,6 +932,12 @@ impl Room<'_> {
             .mesh(&level.navmesh)
             .map_err(|e| e.to_string())?
             .ok_or("native walk mesh missing")?;
+        const ARAL_LANE: &str = "build://Environment/A001/navMesh_aramWOSpawn.navmesh";
+        let lane_height = if matches!(self.layout, Layout::Aral { .. }) {
+            maps.mesh(ARAL_LANE).map_err(|e| e.to_string())?
+        } else {
+            None
+        };
         let mut replacements = Vec::new();
         if is_aral {
             let mut pads = [[Position::default(); 3]; 2];
@@ -883,7 +1001,7 @@ impl Room<'_> {
                 replacements.push((e.id, point(p.pos)));
             }
             match &mut self.layout {
-                Layout::Aral { hero_starts }
+                Layout::Aral { hero_starts, .. }
                 | Layout::HalcyonFold { hero_starts }
                 | Layout::Blitz { hero_starts, .. } => {
                     *hero_starts = starts;
@@ -922,7 +1040,11 @@ impl Room<'_> {
             self.entities.set_position(i, position);
         }
         self.native_navigation = Some(Box::new(NativeNavigation::build(
-            walk, maps, level, is_aral,
+            walk,
+            lane_height,
+            maps,
+            level,
+            is_aral,
         )));
         self.sync_expirations_and_map_visibility();
         Ok(())

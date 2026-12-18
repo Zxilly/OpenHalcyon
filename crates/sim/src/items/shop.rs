@@ -95,11 +95,27 @@ pub struct HeldItem {
     pub kind: BasicItem,
     pub instance: u32,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PurchaseDelivery {
+    #[default]
+    Equip,
+    Stack,
+    UseImmediately,
+}
+
+impl PurchaseDelivery {
+    fn equipped(&self) -> bool {
+        *self == Self::Equip
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Purchase {
     pub actor: u32,
     pub paid: u32,
     pub granted: HeldItem,
+    #[serde(default, skip_serializing_if = "PurchaseDelivery::equipped")]
+    pub delivery: PurchaseDelivery,
     pub consumed: Vec<HeldItem>,
 }
 
@@ -875,6 +891,13 @@ impl BasicItem {
     pub fn template(self) -> u32 {
         self.definition().template
     }
+    /// Android and Windows Item_*.def +0x38. 90 of 93 definitions hold one.
+    pub const fn stack_capacity(self) -> u8 {
+        match self {
+            Self::Flare | Self::ScoutTrap | Self::MinionCandy => 5,
+            _ => 1,
+        }
+    }
     pub fn from_template(id: u32) -> Option<Self> {
         OFFERS.iter().find(|d| d.template == id).map(|d| d.kind)
     }
@@ -1645,28 +1668,56 @@ impl Room<'_> {
         }
         let (price, consumed) = self.shop.purchase_quote(item, &h.inventory);
         let gold = self.entities.gold(i);
-        if h.inventory.len() - consumed.len() >= 6 || u64::from(gold) < price {
+        let slots = h.aral_inventory.as_deref();
+        let existing = slots.and_then(|inv| inv.partial_stack(item));
+        if u64::from(gold) < price {
             return Ok(None);
         }
-        let next_item = if let Some(map) = &mut self.state.map_5v5 {
-            let seat = h.id.checked_sub(1).ok_or("invalid hero seat")? as usize;
-            map.next_purchase.get_mut(seat).ok_or("invalid hero seat")?
-        } else {
-            &mut self.state.next_item
-        };
+        let full = existing.is_none() && h.inventory.len() - consumed.len() >= 6;
         let granted = HeldItem {
             kind: item,
-            instance: *next_item,
+            instance: existing
+                .unwrap_or_else(|| slots.map_or(self.state.next_item, |inv| inv.next_instance())),
         };
-        let aral_inventory = if let Some(slots) = &h.aral_inventory {
+        if full {
+            // Nine ARAL grants on a full bar immediately target the buyer
+            // with 044C. They reserve an instance without displacing equipment.
+            let Some(slots) = slots.filter(|_| {
+                matches!(self.layout, Layout::Aral { .. })
+                    && matches!(item, WeaponInfusion | CrystalInfusion)
+                    && consumed.is_empty()
+            }) else {
+                return Ok(None);
+            };
+            let advanced = slots.with_transient_grant().ok_or("item instance limit")?;
+            let actor = h.id;
+            self.apply_infusion(i, granted, None)?;
+            self.entities.set_gold(i, gold - price as u32);
+            *self.entities[i]
+                .aral_inventory
+                .as_deref_mut()
+                .expect("validated inventory") = advanced;
+            return Ok(Some(Purchase {
+                actor,
+                paid: price as u32,
+                granted,
+                delivery: PurchaseDelivery::UseImmediately,
+                consumed,
+            }));
+        }
+        let aral_inventory = if let Some(slots) = slots {
             let Some(next) = slots.with_purchase(&consumed, granted) else {
                 return Ok(None);
             };
             Some(next)
         } else {
+            self.state.next_item = self
+                .state
+                .next_item
+                .checked_add(1)
+                .ok_or("item instance limit")?;
             None
         };
-        *next_item = next_item.checked_add(1).ok_or("item instance limit")?;
         if (item as usize) >= 76 {
             self.state.shop.extended_digest_active = true;
         }
@@ -1692,7 +1743,9 @@ impl Room<'_> {
         let new_gold = self.entities.gold(i) - price as u32;
         self.entities.set_gold(i, new_gold);
         let h = &mut self.entities[i];
-        h.inventory.push(granted);
+        if existing.is_none() {
+            h.inventory.push(granted);
+        }
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
         let actor_id = h.id;
@@ -1707,6 +1760,11 @@ impl Room<'_> {
             actor: actor_id,
             paid: price as u32,
             granted,
+            delivery: if existing.is_some() {
+                PurchaseDelivery::Stack
+            } else {
+                PurchaseDelivery::Equip
+            },
             consumed,
         }))
     }
@@ -1741,6 +1799,14 @@ fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, d
     h.item_stats.cooldown += delta.cooldown_speed;
     h.item_stats.crit_chance += delta.crit_chance;
     h.item_stats.crit_damage += delta.crit_damage;
+    if delta.energy < 0.
+        && h.type_id == EntityTemplate::Idris.as_raw()
+        && let Some(spec) = crate::heroes::kits::kit_spec(h.type_id)
+        && let Some(kit) = actors.hero_kit_mut(index)
+    {
+        let max = spec.resource_max + v.max_energy * spec.resource_energy_conversion.0;
+        kit.resource = kit.resource.min(max);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1908,10 +1974,7 @@ impl Room<'_> {
             delta.add(stat, -value);
         }
         let h = &mut self.entities[index];
-        if let Some(slots) = &mut h.aral_inventory {
-            slots.remove_held(sold)?;
-        }
-        h.inventory.remove(offset);
+        h.consume_inventory_unit(offset)?;
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
         self.entities.set_gold(index, balance);

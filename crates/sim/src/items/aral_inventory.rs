@@ -1,7 +1,7 @@
-//! ARAL and Sovereign's Rise starters occupy native slots independently of shop modifiers.
+//! ARAL, Standard Blitz and Sovereign's Rise starters occupy native slots independently of shop modifiers.
 #[cfg(test)]
 use crate::World;
-use crate::{HeldItem, Room};
+use crate::{BasicItem, Entity, HeldItem, Room};
 
 pub const ARAL_ITEM_CAPACITY: usize = 8;
 
@@ -9,6 +9,7 @@ pub const ARAL_ITEM_CAPACITY: usize = 8;
 pub struct AralItem {
     pub template: u32,
     pub instance: u32,
+    pub stacks: u8,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,43 +24,76 @@ impl AralStarter {
             Self::HealingFlask => AralItem {
                 template: 457,
                 instance: 2000,
+                stacks: 1,
             },
             Self::VisionTotem => AralItem {
                 template: 526,
                 instance: 2001,
+                stacks: 1,
             },
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
-pub struct AralInventory([Option<AralItem>; ARAL_ITEM_CAPACITY]);
+pub struct AralInventory {
+    slots: [Option<AralItem>; ARAL_ITEM_CAPACITY],
+    next_instance: u32,
+}
 
 impl AralInventory {
     pub(crate) fn starting() -> Self {
         let mut slots = [None; ARAL_ITEM_CAPACITY];
+        let totem = AralStarter::VisionTotem.grant();
         slots[0] = Some(AralStarter::HealingFlask.grant());
-        slots[1] = Some(AralStarter::VisionTotem.grant());
-        Self(slots)
+        slots[1] = Some(totem);
+        Self {
+            slots,
+            next_instance: totem.instance + 1,
+        }
     }
 
     pub fn slots(&self) -> &[Option<AralItem>; ARAL_ITEM_CAPACITY] {
-        &self.0
+        &self.slots
+    }
+
+    pub(crate) fn next_instance(&self) -> u32 {
+        self.next_instance
     }
 
     /// Current grants can reproduce the exact native slots only with no internal gap.
     pub fn is_dense(&self) -> bool {
         let first_free = self
-            .0
+            .slots
             .iter()
             .position(Option::is_none)
-            .unwrap_or(self.0.len());
-        self.0[first_free..].iter().all(Option::is_none)
+            .unwrap_or(self.slots.len());
+        self.slots[first_free..].iter().all(Option::is_none)
     }
 
-    pub(crate) fn remove_held(&mut self, held: HeldItem) -> Result<(), &'static str> {
+    pub(crate) fn with_transient_grant(&self) -> Option<Self> {
+        let mut next = self.clone();
+        next.next_instance = self.next_instance.checked_add(1)?;
+        Some(next)
+    }
+
+    pub(crate) fn partial_stack(&self, kind: BasicItem) -> Option<u32> {
+        let capacity = kind.stack_capacity();
+        if capacity == 1 {
+            return None;
+        }
+        self.slots
+            .iter()
+            .flatten()
+            .filter(|item| item.template == kind.template() && item.stacks < capacity)
+            .map(|item| item.instance)
+            .min()
+    }
+
+    /// Return true when the physical slot has become empty.
+    fn remove_held(&mut self, held: HeldItem) -> Result<bool, &'static str> {
         let slot = self
-            .0
+            .slots
             .iter_mut()
             .find(|slot| {
                 slot.is_some_and(|item| {
@@ -67,25 +101,59 @@ impl AralInventory {
                 })
             })
             .ok_or("item slot missing")?;
+        if let Some(item) = slot
+            && item.stacks > 1
+        {
+            item.stacks -= 1;
+            return Ok(false);
+        }
         *slot = None;
-        Ok(())
+        Ok(true)
     }
 
     pub(crate) fn with_purchase(&self, consumed: &[HeldItem], granted: HeldItem) -> Option<Self> {
         let mut next = self.clone();
         for item in consumed {
-            let slot = next
-                .0
-                .iter_mut()
-                .find(|slot| slot.is_some_and(|owned| owned.instance == item.instance))?;
-            *slot = None;
+            if !next.remove_held(*item).ok()? {
+                return None;
+            }
         }
-        let empty = next.0.iter_mut().find(|slot| slot.is_none())?;
-        *empty = Some(AralItem {
-            template: granted.kind.template(),
-            instance: granted.instance,
-        });
+        if let Some(stack) = next
+            .slots
+            .iter_mut()
+            .flatten()
+            .find(|s| s.instance == granted.instance)
+        {
+            if stack.template != granted.kind.template()
+                || stack.stacks >= granted.kind.stack_capacity()
+            {
+                return None;
+            }
+            stack.stacks += 1;
+        } else {
+            let empty = next.slots.iter_mut().find(|slot| slot.is_none())?;
+            *empty = Some(AralItem {
+                template: granted.kind.template(),
+                instance: granted.instance,
+                stacks: 1,
+            });
+            next.next_instance = next.next_instance.max(granted.instance.checked_add(1)?);
+        }
         Some(next)
+    }
+}
+
+impl Entity {
+    /// Keep the slot and the active item until the last unit is used or sold.
+    pub(crate) fn consume_inventory_unit(&mut self, offset: usize) -> Result<(), &'static str> {
+        let held = *self.inventory.get(offset).ok_or("item not held")?;
+        if let Some(slots) = self.aral_inventory.as_mut()
+            && !slots.remove_held(held)?
+        {
+            return Ok(());
+        }
+        self.inventory.remove(offset);
+        Ok(())
     }
 }
 
@@ -103,11 +171,11 @@ impl Room<'_> {
             || left == right
             || ![left, right]
                 .into_iter()
-                .all(|slot| inventory.0.get(slot).is_some_and(Option::is_some))
+                .all(|slot| inventory.slots.get(slot).is_some_and(Option::is_some))
         {
             return false;
         }
-        inventory.0.swap(left, right);
+        inventory.slots.swap(left, right);
         true
     }
 }
@@ -116,6 +184,44 @@ impl Room<'_> {
 mod tests {
     use super::*;
     use crate::BasicItem::*;
+
+    #[test]
+    fn full_inventory_still_tops_up_a_stack_then_sells_one_unit_at_a_time() {
+        let mut world = World::new(12, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.entities.set_gold(0, 50_000);
+        world.entities.set_gold(1, 50_000);
+        let trap = world.purchase(1, ScoutTrap).unwrap().granted;
+        let other = world.purchase(2, ScoutTrap).unwrap().granted;
+        assert_eq!(trap.instance, 2002);
+        assert_eq!(other.instance, trap.instance);
+        for _ in 0..5 {
+            world.purchase(1, WeaponBlade).unwrap();
+        }
+        assert!(world.reorder_aral_items(1, [2, 7]));
+        for count in 2..=5 {
+            let before = world.entities.gold(0);
+            let sale = world.purchase(1, ScoutTrap).unwrap();
+            assert_eq!(sale.delivery, crate::PurchaseDelivery::Stack);
+            assert_eq!(sale.granted, trap);
+            assert_eq!(before - world.entities.gold(0), 50);
+            assert_eq!(world.hero_item_wire_slots(0)[7].stacks, count);
+        }
+        let before = world.state_digest();
+        assert!(world.purchase(1, ScoutTrap).is_err());
+        assert_eq!(before, world.state_digest());
+        for count in (0..5).rev() {
+            let before = world.entities.gold(0);
+            let sale = world.sell_item(1, trap.instance).unwrap();
+            assert_eq!(world.entities.gold(0), before + sale.refund);
+            let slots = world.hero_item_wire_slots(0);
+            assert_eq!(slots.get(7).map_or(0, |s| s.stacks), count);
+            assert_eq!(world.hero_item_wire_slots(1)[2].stacks, 1);
+        }
+        assert!(world.sell_item(1, trap.instance).is_err());
+        assert_eq!(world.purchase(1, ScoutTrap).unwrap().granted.instance, 2008);
+    }
 
     #[test]
     fn starter_items_and_recipe_keep_eight_native_positions() {

@@ -23,6 +23,12 @@ pub struct ActiveCombatChild {
     pub owner: u32,
     pub template: halcyon_data::CombatChildTemplate,
     pub armed_at: Option<u64>,
+    /// Only the entrance of a paired Arcane Passage carries its destination.
+    pub portal_exit: Option<Position>,
+    /// The heading of a delayed field is fixed at release, even if its owner moves.
+    pub cast_origin: Option<Position>,
+    /// Some effects copy the actor's heading instead of facing the aim point.
+    pub motion_heading: Option<f32>,
     pub position: Position,
     pub remaining_seconds: f32,
     pub active_phase: bool,
@@ -72,6 +78,7 @@ pub enum ForcedMoveKind {
     Pull,
     Blink,
     Bounce,
+    Portal,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -196,6 +203,11 @@ pub enum SimBuffKind {
     SprintBootsEquipped,
     StormguardBannerEquipped,
     StormcrownEquipped,
+    LanceStaminaPause,
+    LanceGuard,
+    LyraPortalRecentlyUsed,
+    LyraPortalExitAnimOverride,
+    BlackfeatherMoveSpeedAfterUlt,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -209,29 +221,51 @@ pub struct ActiveSimBuff {
     pub stacks: u32,
 }
 
+/// Tracked effects bound to a committed self movement. All three slot
+/// operands refer to the moving actor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[repr(u16)]
+pub enum DashProjectile {
+    RoseOffensive = 14,
+    Rollout = 62,
+    InaraRush = 187,
+    AmaelForward = 213,
+    AmaelClothesline = 214,
+    Twister = 229,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[repr(u16)]
 pub enum ProjectileDefinition {
     AdagioEmpoweredBolt = 3,
     BaptisteSoulFragment = 5,
+    BaptisteBadMojo = 6,
     BaptisteBadMojoEmpowered = 7,
+    BaptisteFearsomeShade = 8,
     CatherineReflectShot = 15,
     CelesteLeadStar = 18,
     CelesteTrailStar = 19,
     ChurnwalkerChainHook = 20,
     KrulHellrazor = 53,
+    LyraImperialSigil = 67,
     MaleneTendril = 77,
     PhinnForcedAccord = 85,
     RingoHellfire = 94,
     SamuelBolt = 98,
     SamuelEmpoweredBolt = 99,
     SawMadCannon = 103,
+    SkaarfSpitfire = 104,
+    SkaarfFlamingSludge = 107,
+    SkyeForwardBarrage = 110,
     SkyeSuriStrike = 111,
     VoxResonance = 117,
     VoxResonanceSilent = 118,
     VoxSonicZoom = 119,
     VoxInitialWave = 120,
     VoxShockwave = 121,
+    IdrisShimmerStrike = 126,
+    LorelaiSplashdown = 130,
+    VaryaSpear = 132,
     MagnusSecondaryMissile = 139,
     KineticTracer = 143,
     KineticPlasma = 145,
@@ -254,7 +288,6 @@ pub enum ProjectileDefinition {
     KarasDustBurst = 228,
     ShinFireShot = 230,
     ShinFireShotEmpowered = 231,
-    BaptisteFearsomeShade = 232,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -283,6 +316,9 @@ pub enum HealKind {
     Lifesteal,
     Item,
     ItemOverTime,
+    Ace,
+    SoulFragment,
+    ShimmerStrike,
 }
 
 impl HealKind {
@@ -312,8 +348,65 @@ pub struct LyraHeavyRelease {
     pub cooldown_seconds: f32,
 }
 
+/// Short-lived self effects accompanying client combat text. Their timers
+/// are authoritative even when a repeat hit produces no new text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeedbackEffect {
+    StructureProtection,
+    LanceRecovery,
+    CaineDryFire,
+}
+
+impl FeedbackEffect {
+    pub const fn duration_ticks(self) -> u64 {
+        match self {
+            Self::StructureProtection => crate::TICK_HZ / 10,
+            Self::LanceRecovery => 7 * crate::TICK_HZ / 10,
+            Self::CaineDryFire => 2 * crate::TICK_HZ,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CombatFeedback {
+    DeathReveal {
+        instance: u32,
+    },
+    DebuffBlocked,
+    Timed {
+        effect: FeedbackEffect,
+        instance: u32,
+        show_text: bool,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum CombatEvent {
+    CaineDryFire {
+        source: u32,
+        target: u32,
+    },
+    CaineImpact {
+        source: u32,
+        target: u32,
+        effect: crate::CaineImpact,
+    },
+    AralTurret {
+        tower: u32,
+        change: crate::TurretEffect,
+    },
+    BaptisteReap {
+        actor: u32,
+        change: crate::Reap,
+    },
+    CaineAmmo {
+        actor: u32,
+        change: crate::CaineAmmo,
+    },
+    Feedback {
+        actor: u32,
+        feedback: CombatFeedback,
+    },
     BasicTargetChanged {
         actor: u32,
         target: Option<u32>,
@@ -462,6 +555,11 @@ pub enum CombatEvent {
         height: f32,
         duration_seconds: f32,
     },
+    /// Revoke an already published 0403 when a blocking field ends its flight.
+    ForcedMoveInterrupted {
+        actor: u32,
+        position: Position,
+    },
     ProjectileSpawned {
         projectile: ProjectileId,
         source: u32,
@@ -568,6 +666,82 @@ impl From<LifecycleEvent> for Event {
     }
 }
 
+/// Resource 11 gains a whole assist. Resource 12 and the assist gold
+/// are divided among all contributing heroes except the killer.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StoredShare", into = "StoredShare")]
+pub enum AssistShare {
+    #[default]
+    Full,
+    Half,
+    Third,
+    Quarter,
+}
+
+impl AssistShare {
+    pub(crate) fn for_helpers(count: usize) -> Option<Self> {
+        match count {
+            1 => Some(Self::Full),
+            2 => Some(Self::Half),
+            3 => Some(Self::Third),
+            4 => Some(Self::Quarter),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn twelfths(self) -> u8 {
+        match self {
+            Self::Full => 12,
+            Self::Half => 6,
+            Self::Third => 4,
+            Self::Quarter => 3,
+        }
+    }
+
+    pub fn weight(self) -> f32 {
+        f32::from(self.twelfths()) / 12.
+    }
+
+    fn is_full(&self) -> bool {
+        *self == Self::Full
+    }
+}
+
+// Preserve the original boolean field in archived one- and two-assistant
+// simulation events. Larger teams specify the number of recipients.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum StoredShare {
+    Shared(bool),
+    Helpers(u8),
+}
+
+impl From<AssistShare> for StoredShare {
+    fn from(value: AssistShare) -> Self {
+        match value {
+            AssistShare::Full => Self::Shared(false),
+            AssistShare::Half => Self::Shared(true),
+            AssistShare::Third => Self::Helpers(3),
+            AssistShare::Quarter => Self::Helpers(4),
+        }
+    }
+}
+
+impl TryFrom<StoredShare> for AssistShare {
+    type Error = &'static str;
+    fn try_from(value: StoredShare) -> Result<Self, Self::Error> {
+        match value {
+            StoredShare::Shared(false) => Ok(Self::Full),
+            StoredShare::Shared(true) => Ok(Self::Half),
+            StoredShare::Helpers(n) => Self::for_helpers(n.into()).ok_or("invalid assist count"),
+        }
+    }
+}
+
+fn zero_quarters(value: &u8) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RewardSource {
     #[default]
@@ -575,8 +749,12 @@ pub enum RewardSource {
     /// Carries the scored victim so simultaneous kills reset the right streak.
     HeroKill {
         victim: u32,
+        /// Fraction of a kill bounty above the whole coins in GoldAward.
+        #[serde(default, skip_serializing_if = "zero_quarters")]
+        extra_quarters: u8,
     },
     LaneLastHit,
+    TowerTeam,
     Passive,
     /// Rise and ARAL scheduled payments have distinct XP flags from gold.
     PeriodicIncome,
@@ -596,6 +774,11 @@ impl RewardSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProgressionEvent {
+    /// Re-send the countdown of a fallen defender when their tower falls.
+    RespawnTimer {
+        id: u32,
+        seconds: f32,
+    },
     TravelSpeedChanged {
         id: u32,
         delta: f32,
@@ -626,7 +809,7 @@ pub enum ProgressionEvent {
     },
     AmbientGold {
         id: u32,
-        payout: crate::map_5v5::AmbientPayout,
+        payout: crate::AmbientPayout,
     },
     XpGain {
         id: u32,
@@ -636,9 +819,12 @@ pub enum ProgressionEvent {
     },
     Assist {
         id: u32,
-        /// ARAL splits the streak increment between two assisting heroes.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        shared: bool,
+        #[serde(
+            default,
+            rename = "shared",
+            skip_serializing_if = "AssistShare::is_full"
+        )]
+        share: AssistShare,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gold: Option<f32>,
     },
@@ -681,9 +867,29 @@ pub enum ItemEvent {
     VisionDeployed {
         device: VisionDevice,
         instance: u32,
+        /// Only single-use traps and flares remove the inventory instance.
+        #[serde(default)]
+        consumed: bool,
+    },
+    ScoutCamAttack {
+        source: u32,
+        device: u32,
+        face: bool,
+    },
+    ScoutCamHit {
+        source: u32,
+        device: u32,
+        killed: bool,
+    },
+    ScoutTrapReveal {
+        device: u32,
+        target: u32,
+        duration_ticks: u64,
     },
     InfusionApplied {
         actor: u32,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        on_purchase: bool,
         item: u32,
         effect: u32,
         kind: BasicItem,
@@ -758,6 +964,18 @@ impl From<ItemEvent> for Event {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ObjectiveEvent {
+    CaptainEffect {
+        actor: u32,
+        effect: crate::maps::rise_lane::CaptainEffect,
+    },
+    Ace {
+        team: u8,
+    },
+    AceEffect {
+        actor: u32,
+        effect: crate::AceEffect,
+        change: crate::AceChange,
+    },
     ObjectiveCaptured {
         team: u8,
         actor: u32,
@@ -795,6 +1013,23 @@ impl From<ObjectiveEvent> for Event {
     }
 }
 
+/// ARAL 08 #18805, #23880, #29619 and #39323. The cluster is
+/// centered on the lock. The line lies on the child's local Z axis.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum SkyeVolleyShape {
+    Cluster,
+    Line { forward: [f32; 2] },
+}
+
+impl SkyeVolleyShape {
+    pub fn forward(self) -> [f32; 2] {
+        match self {
+            Self::Cluster => [1., 0.],
+            Self::Line { forward } => forward,
+        }
+    }
+}
+
 /// A charged first dash unlocks a single ordinary return dash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArcRecursionPhase {
@@ -805,6 +1040,41 @@ pub enum ArcRecursionPhase {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HeroAbilityEvent {
+    IdrisBlink {
+        source: u32,
+        host: u32,
+        origin: Position,
+        hostile: bool,
+    },
+    IdrisAttach {
+        source: u32,
+        host: u32,
+        origin: Position,
+        center: Position,
+        hostile: bool,
+        duration: f32,
+        heal_fraction: f32,
+    },
+    IdrisHeal {
+        source: u32,
+        target: u32,
+        amount: f32,
+    },
+    IdrisLeapReady {
+        source: u32,
+        host: u32,
+    },
+    IdrisDetach {
+        source: u32,
+        host: u32,
+        center: Position,
+        aim: Option<Position>,
+        cooldown: f32,
+    },
+    IdrisSweep {
+        source: u32,
+        center: Position,
+    },
     /// A swing started with Afterburn armed. The hit can still be cancelled.
     GlaivePunt {
         source: u32,
@@ -910,6 +1180,35 @@ pub enum HeroAbilityEvent {
         projectile: ProjectileId,
         fully_charged: bool,
     },
+    BloodsongStack {
+        source: u32,
+        attack_source: u32,
+        attack_target: u32,
+        stacks: u8,
+        lifesteal: f32,
+    },
+    BloodsongSpent {
+        source: u32,
+        stacks: u8,
+        lifesteal: f32,
+    },
+    /// The release pulse and the wall each grant their own 710.
+    BulwarkSlow {
+        source: u32,
+        target: u32,
+        movement_instance: u32,
+        duration: f32,
+    },
+    BulwarkHit {
+        source: u32,
+        target: u32,
+        immunity: f32,
+    },
+    BulwarkPortalLock {
+        source: u32,
+        target: u32,
+        duration: f32,
+    },
     MobileBulwarkStart {
         source: u32,
         anchor: u32,
@@ -920,6 +1219,11 @@ pub enum HeroAbilityEvent {
         source: u32,
         anchor: u32,
         position: Position,
+    },
+    DashProjectile {
+        source: u32,
+        kind: DashProjectile,
+        origin: Position,
     },
     TwisterDash {
         source: u32,
@@ -976,19 +1280,145 @@ pub enum HeroAbilityEvent {
         chain_target: Option<u32>,
         cooldown_seconds: f32,
     },
+    BaptisteMojoHit {
+        source: u32,
+        target: u32,
+        instance: u32,
+        movement_instance: Option<u32>,
+        seconds: f32,
+        sends_soul: bool,
+    },
+    BaptisteOrdained {
+        source: u32,
+        target: u32,
+        instance: u32,
+        reveal: u32,
+        center: Position,
+        duration: f32,
+    },
+    BaptisteShadeHit {
+        source: u32,
+        target: u32,
+        instance: u32,
+        direction: [f32; 2],
+        first: bool,
+        seconds: f32,
+    },
     VaryaSpearHit {
         source: u32,
         target: u32,
+    },
+    RonaFortified {
+        source: u32,
+        heroes: u32,
+        duration: f32,
+    },
+    GauntletContact {
+        source: u32,
+        target: u32,
+        stun: f32,
+        immunity: f32,
+    },
+    SkaarfPoolContact {
+        source: u32,
+        target: u32,
+        movement_instance: Option<u32>,
+        burning: bool,
+        duration: f32,
+    },
+    RonaGroundSlow {
+        source: u32,
+        target: u32,
+        movement_instance: u32,
+        duration: f32,
+    },
+    ReimValkyrieSlow {
+        source: u32,
+        target: u32,
+        movement_instance: u32,
+        duration: f32,
+    },
+    CelesteSupernova {
+        source: u32,
+        position: Position,
+    },
+    CelesteImpact {
+        source: u32,
+        target: u32,
+        slot: AbilitySlot,
+    },
+    VaryaStormStarted {
+        source: u32,
+        cost: f32,
+    },
+    /// First contact per target in one wave of Anvil's Hammer.
+    VaryaStrikeHit {
+        source: u32,
+        target: u32,
+        template: halcyon_data::CombatChildTemplate,
     },
     VaryaDash {
         source: u32,
         point: Position,
         phase: ArcRecursionPhase,
     },
+    /// A kill or assist cleared an active ability timer.
+    TakedownCooldownReset {
+        source: u32,
+        slot: AbilitySlot,
+    },
+    SkyeVolleyStarted {
+        source: u32,
+        center: Position,
+        shape: SkyeVolleyShape,
+        active_tick: u64,
+        end_tick: u64,
+    },
+    SkyeVolleyHit {
+        source: u32,
+        target: u32,
+    },
+    SkyeStrikeStarted {
+        source: u32,
+        target: u32,
+        target_position: Position,
+        destination: Position,
+        travel_seconds: f32,
+        lock_ticks: u64,
+        from_rest: bool,
+    },
+    SkyeStrikeLanded {
+        source: u32,
+    },
+    SkyeMissileHit {
+        source: u32,
+        target: u32,
+    },
     /// Suri Strike advanced the existing Forward Barrage deadline.
     SkyeBarrageCooldownReduced {
         source: u32,
         ready_tick: u64,
+    },
+    /// A cooldown starts when the sigil closes. If Lyra falls first,
+    /// the timer starts on death but the field keeps spending its charge.
+    LyraSigilCooldown {
+        source: u32,
+        seconds: f32,
+        on_death: bool,
+    },
+    LyraSigilHeal {
+        source: u32,
+        target: u32,
+    },
+    LyraSigilHarm {
+        source: u32,
+        target: u32,
+    },
+    /// One 100 ms Imperial Sigil charge sample. The last sample can
+    /// overshoot zero and is delivered before the field disappears.
+    LyraSigilDrain {
+        source: u32,
+        spent_ticks: f32,
     },
 }
 
@@ -1000,6 +1430,53 @@ impl From<HeroAbilityEvent> for Event {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assist_event_keeps_legacy_sharing_and_preserves_larger_teams() {
+        #[derive(Serialize)]
+        enum Archived<T> {
+            Assist {
+                id: u32,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                shared: Option<T>,
+                gold: f32,
+            },
+        }
+        fn archive<T: Serialize>(shared: Option<T>) -> Vec<u8> {
+            serde_json::to_vec(&Archived::Assist {
+                id: 7,
+                shared,
+                gold: 31.25,
+            })
+            .unwrap()
+        }
+        let event = |share| {
+            Event::Progression(ProgressionEvent::Assist {
+                id: 7,
+                share,
+                gold: Some(31.25),
+            })
+        };
+        for (share, bytes) in [
+            (AssistShare::Full, archive(None::<bool>)),
+            (AssistShare::Half, archive(Some(true))),
+            (AssistShare::Third, archive(Some(3_u8))),
+            (AssistShare::Quarter, archive(Some(4_u8))),
+        ] {
+            assert_eq!(serde_json::to_vec(&event(share)).unwrap(), bytes);
+            assert_eq!(
+                serde_json::from_slice::<Event>(&bytes).unwrap(),
+                event(share)
+            );
+        }
+        assert_eq!(
+            serde_json::from_slice::<Event>(&archive(Some(false))).unwrap(),
+            event(AssistShare::Full)
+        );
+        for bad in [0_u8, 5, u8::MAX] {
+            assert!(serde_json::from_slice::<Event>(&archive(Some(bad))).is_err());
+        }
+    }
 
     #[test]
     fn domain_events_round_trip_through_the_legacy_json_shape() {

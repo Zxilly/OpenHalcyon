@@ -1,0 +1,577 @@
+//! ARAL turret contacts. Damage amplification belongs to the turret and
+//! starts at a confirmed hit. It is shared across targets until it expires.
+use super::*;
+use crate::{CombatEvent, DamageSchool, ImpactEffect};
+use serde::Deserialize;
+
+// ff8a37e1: 0451 clocks and 10 Hz pulses locate the first two 0434
+// batches at 240.1 and 360.1 s. The longer match also has 480.1 and
+// 600.1 s. No stock match in the sample covers a fifth level increment.
+const PULSE_OFFSET: u64 = TICK_HZ / 10;
+const LEVEL_TICKS: [u64; 4] = [
+    240 * TICK_HZ + PULSE_OFFSET,
+    360 * TICK_HZ + PULSE_OFFSET,
+    480 * TICK_HZ + PULSE_OFFSET,
+    600 * TICK_HZ + PULSE_OFFSET,
+];
+
+const AMPLIFICATION: f32 = 0.625;
+const MAX_STACKS: u8 = 2;
+const RAMP_TIME: u64 = 4 * TICK_HZ;
+const MARK_TIME: u64 = 3 * TICK_HZ;
+// 35 observed falls. 041E follows 0430 by 2.28..2.40 seconds.
+// The edge lies around 7.7 units for hero centers.
+const BLAST_DELAY: u64 = 23 * TICK_HZ / 10;
+const BLAST_RADIUS: f32 = 7.;
+const BLAST_FRACTION: f32 = 0.25;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub enum TurretEffect {
+    Attackable {
+        attacker: u32,
+        instance: u32,
+        ticks: u64,
+    },
+    Amplify {
+        instance: u32,
+        ticks: u64,
+        delta: f32,
+    },
+    Reset {
+        delta: f32,
+    },
+    Fall {
+        instance: u32,
+    },
+}
+
+#[derive(Serialize, Default)]
+pub(super) struct Turrets {
+    ramps: Vec<Ramp>,
+    marks: Vec<Mark>,
+    blasts: Vec<Blast>,
+}
+
+#[derive(Serialize)]
+struct Ramp {
+    tower: u32,
+    instance: u32,
+    stacks: u8,
+    until: u64,
+}
+
+#[derive(Serialize)]
+struct Mark {
+    tower: u32,
+    attacker: u32,
+    instance: u32,
+    until: u64,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Blast {
+    tower: u32,
+    due: u64,
+}
+
+impl Turrets {
+    pub(super) fn is_empty(&self) -> bool {
+        self.ramps.is_empty() && self.marks.is_empty() && self.blasts.is_empty()
+    }
+}
+
+fn contact(out: &mut Vec<Event>, tower: u32, change: TurretEffect) {
+    out.push(CombatEvent::AralTurret { tower, change }.into());
+}
+
+impl Ramp {
+    fn reset(&self, out: &mut Vec<Event>) {
+        contact(
+            out,
+            self.tower,
+            TurretEffect::Reset {
+                delta: -AMPLIFICATION * f32::from(self.stacks),
+            },
+        );
+    }
+}
+
+/// Turret and VainTurret use half the mean of armor and shield.
+/// At level four Baptiste has 45 armor, 30.911 shield (#7554).
+fn mitigate(raw: f32, armor: f32, shield: f32) -> f32 {
+    raw * 100. / (100. + (armor + shield) * 0.25)
+}
+
+pub(crate) fn shot(
+    victim: &crate::Entity,
+    max_hp: f32,
+    weapon: f32,
+    armor: f32,
+    shield: f32,
+) -> f32 {
+    // Measured effective defenses versus turrets. Across #3948..#5705
+    // and the later level 3/4 volleys in ARAL 04, both turret templates
+    // use the same fractions of max health, independent of remaining HP.
+    let defense = match EntityTemplate::from_raw(victim.type_id) {
+        Some(EntityTemplate::RangedMinion) => 0.,
+        Some(EntityTemplate::LeadMinion) => 181.2,
+        Some(EntityTemplate::TankMinion) => 53.2,
+        _ => return mitigate(weapon, armor, shield),
+    };
+    max_hp * 0.8 * 100. / (100. + defense)
+}
+
+impl Room<'_> {
+    pub fn aral_turret_level_tick(&self) -> bool {
+        self.is_aral_lane() && LEVEL_TICKS.contains(&self.tick)
+    }
+
+    pub(super) fn advance_aral_turret_levels(&mut self) {
+        if !self.aral_turret_level_tick() {
+            return;
+        }
+        for i in 0..self.entities.len() {
+            if self.entities[i].kind == Kind::Tower {
+                // Fallen towers remain declared and receive the same 0434.
+                // Growth adds 13 armor/shield, zero HP or attack damage.
+                let level = self.entities.level(i);
+                self.entities.apply_growth(i, 1);
+                self.entities.set_level(i, level + 1);
+            }
+        }
+    }
+
+    pub(crate) fn aral_turret_multiplier(&self, tower: u32) -> f32 {
+        let Layout::Aral { stage, .. } = &self.layout else {
+            return 1.;
+        };
+        stage
+            .turrets
+            .ramps
+            .iter()
+            .find(|r| r.tower == tower && r.until > self.tick)
+            .map_or(1., |r| 1. + f32::from(r.stacks) * AMPLIFICATION)
+    }
+
+    pub(crate) fn aral_turret_contact(
+        &mut self,
+        tower: u32,
+        attacker: Option<u32>,
+        events: &mut Vec<Event>,
+    ) {
+        let live = self.index(tower).is_some_and(|i| self.entities.hp(i) > 0.);
+        let room = &mut *self.state;
+        let Layout::Aral { stage, .. } = &mut room.layout else {
+            return;
+        };
+        let state = &mut stage.turrets;
+        let tick = room.tick;
+        let instance = room.next_id;
+        room.next_id += 1;
+        if let Some(attacker) = attacker {
+            state
+                .marks
+                .retain(|m| (m.tower, m.attacker) != (tower, attacker));
+            state.marks.push(Mark {
+                tower,
+                attacker,
+                instance,
+                until: tick + MARK_TIME,
+            });
+            contact(
+                events,
+                tower,
+                TurretEffect::Attackable {
+                    attacker,
+                    instance,
+                    ticks: MARK_TIME,
+                },
+            );
+            return;
+        }
+        let until = tick + RAMP_TIME;
+        // In-flight hits after 0430 (#27811 in 01, #48828 in 07)
+        // still send 193, but cannot restart the dead tower's modifiers.
+        let previous = if !live {
+            MAX_STACKS
+        } else if let Some(ramp) = state.ramps.iter_mut().find(|r| r.tower == tower) {
+            ramp.instance = instance;
+            ramp.until = until;
+            let old = ramp.stacks;
+            ramp.stacks = (old + 1).min(MAX_STACKS);
+            old
+        } else {
+            state.ramps.push(Ramp {
+                tower,
+                instance,
+                stacks: 1,
+                until,
+            });
+            0
+        };
+        contact(
+            events,
+            tower,
+            TurretEffect::Amplify {
+                instance,
+                ticks: RAMP_TIME,
+                delta: if previous == MAX_STACKS {
+                    0.
+                } else {
+                    AMPLIFICATION
+                },
+            },
+        );
+    }
+
+    pub(crate) fn aral_turret_fall(&mut self, tower: u32, events: &mut Vec<Event>) {
+        let room = &mut *self.state;
+        let Layout::Aral { stage, .. } = &mut room.layout else {
+            return;
+        };
+        let state = &mut stage.turrets;
+        if let Some(i) = state.ramps.iter().position(|r| r.tower == tower) {
+            state.ramps.remove(i).reset(events);
+        }
+        state.marks.retain(|m| m.tower != tower);
+        let instance = room.next_id;
+        room.next_id += 1;
+        state.blasts.push(Blast {
+            tower,
+            due: room.tick + BLAST_DELAY,
+        });
+        contact(events, tower, TurretEffect::Fall { instance });
+    }
+
+    pub fn active_aral_turret_effects(&self) -> Vec<(u32, TurretEffect)> {
+        let Layout::Aral { stage, .. } = &self.layout else {
+            return Vec::new();
+        };
+        let state = &stage.turrets;
+        let mut out = Vec::new();
+        for r in &state.ramps {
+            if self.tick < r.until {
+                out.push((
+                    r.tower,
+                    TurretEffect::Amplify {
+                        instance: r.instance,
+                        ticks: r.until - self.tick,
+                        delta: AMPLIFICATION * f32::from(r.stacks),
+                    },
+                ));
+            }
+        }
+        for m in &state.marks {
+            if self.tick < m.until
+                && self
+                    .index(m.attacker)
+                    .is_some_and(|i| self.entities.hp(i) > 0.)
+            {
+                out.push((
+                    m.tower,
+                    TurretEffect::Attackable {
+                        attacker: m.attacker,
+                        instance: m.instance,
+                        ticks: m.until - self.tick,
+                    },
+                ));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn advance_aral_turrets(&mut self, events: &mut Vec<Event>) {
+        let room = &mut *self.state;
+        let Layout::Aral { stage, .. } = &mut room.layout else {
+            return;
+        };
+        let state = &mut stage.turrets;
+        let tick = room.tick;
+        state.marks.retain(|m| m.until > tick);
+        state.ramps.retain(|r| {
+            if r.until > tick {
+                return true;
+            }
+            r.reset(events);
+            false
+        });
+        // The entries are in death order. More than one tower can fall
+        // in one frame. Resolve all delayed effects in that same order.
+        let due = state.blasts.partition_point(|b| b.due <= tick);
+        if due == 0 {
+            return;
+        }
+        let blasts = state.blasts.drain(..due).collect::<Vec<_>>();
+        for blast in blasts {
+            self.aral_turret_blast(blast.tower, events);
+        }
+    }
+
+    fn aral_turret_blast(&mut self, tower: u32, events: &mut Vec<Event>) {
+        let Some(i) = self.index(tower) else {
+            return;
+        };
+        let team = self.entities[i].team;
+        let pos = self.entities.position(i);
+        // ARAL 06 #10387..10391: minions first, then enemy heroes.
+        // The counter-source remains the fallen tower, even after gold
+        // has already been paid. This hit cannot re-arm 193.
+        for target in (0..self.entities.len()).rev() {
+            let actor = &self.entities[target];
+            if actor.team == team
+                || !matches!(actor.kind, Kind::Hero | Kind::Minion)
+                || self.entities.hp(target) <= 0.
+                || self.is_untargetable(target)
+                || pos.dist(self.entities.position(target))
+                    > BLAST_RADIUS + crate::ecs::world::basic_attack_collision_radius(actor)
+            {
+                continue;
+            }
+            let raw = (self.entities.hp(target) * BLAST_FRACTION).round();
+            let (amount, school) = if actor.kind == Kind::Minion {
+                (raw, DamageSchool::True)
+            } else {
+                let bonus = self.kit_bonus_stats(target);
+                let armor = crate::items::actives::armor_with_shred(
+                    actor,
+                    self.entities.item_runtime(target),
+                    self.tick,
+                );
+                let armor = (armor + bonus.armor_flat) * (1. + bonus.armor_pct);
+                let shield = (actor.stats.shield + bonus.shield_flat) * (1. + bonus.shield_pct);
+                (mitigate(raw, armor, shield), DamageSchool::Crystal)
+            };
+            self.hurt_with_effect(
+                tower,
+                team,
+                target,
+                amount,
+                (school, ImpactEffect::TurretExplosion),
+                events,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, World};
+
+    fn setup() -> (World, usize) {
+        let data = GameData::builtin();
+        let mut world = World::from_data(76, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        for (i, k) in [(0, "Baptiste"), (2, "Magnus"), (3, "Vox")] {
+            world.select_hero(i, k, data).unwrap();
+        }
+        world.use_aral_lane().unwrap();
+        world.install_map_data(data).unwrap();
+        world.set_external_bot_driver(true);
+        let tower = world.index(ARAL_FIRST_STATIC_ACTOR + 15).unwrap();
+        world.tick = 30 * TICK_HZ;
+        (world, tower)
+    }
+    #[test]
+    fn aral_turret_levels_change_weapon_and_crystal_defense_on_the_wire_tick() {
+        // ARAL 00 #71309 and #93888. A bare level-ten Lance hits template
+        // 300 after the first 0434. At level twelve he hits 301 after two.
+        for (slot, level, play, expected) in [(5, 10, 352, 111.37931), (4, 12, 454, 112.974686)] {
+            let data = GameData::builtin();
+            let mut w = World::from_data(78, 6, data).unwrap();
+            w.use_six_human_roster().unwrap();
+            w.assign_teams(&[1, 0, 1, 0, 1, 0]).unwrap();
+            w.select_hero(0, "Lance", data).unwrap();
+            w.use_aral_lane().unwrap();
+            w.install_map_data(data).unwrap();
+            w.set_external_bot_driver(true);
+            let tower = ARAL_FIRST_STATIC_ACTOR + slot;
+            let i = w.index(tower).unwrap();
+            let fallen = w.index(ARAL_FIRST_STATIC_ACTOR + 7).unwrap();
+            for j in 0..w.entities.len() {
+                if w.entities[j].kind == Kind::Tower && i != j {
+                    w.entities.set_hp(j, 0.);
+                }
+            }
+            w.entities.apply_growth(0, level - 4);
+            w.entities.set_level(0, level);
+            for (epoch, second) in [240, 360].into_iter().enumerate() {
+                if second > play {
+                    break;
+                }
+                w.tick = second * TICK_HZ;
+                w.step();
+                assert_eq!(w.entities.level(i), epoch as u8 + 1);
+                w.step();
+                let defense = 45. + 13. * epoch as f32;
+                for t in [fallen, i] {
+                    assert_eq!(w.entities.level(t), epoch as u8 + 2);
+                    assert_eq!(
+                        (w.entities[t].stats.armor, w.entities[t].stats.shield),
+                        (defense, defense)
+                    );
+                }
+                assert_eq!(w.entities.hp(fallen), 0.);
+            }
+            w.tick = play * TICK_HZ;
+            let pos = w.entities.position(i);
+            w.entities.set_position(
+                0,
+                Position {
+                    x: pos.x + 2.,
+                    y: pos.y,
+                },
+            );
+            w.order(0, Command::Attack(tower)).unwrap();
+            let hit = (0..2 * TICK_HZ)
+                .find_map(|_| {
+                    w.step().into_iter().find_map(|e| match e {
+                        Event::Combat(CombatEvent::Damage {
+                            source: 1,
+                            target,
+                            amount,
+                            ..
+                        }) if target == tower => Some(amount),
+                        _ => None,
+                    })
+                })
+                .unwrap();
+            assert!((hit - expected).abs() < 0.0001, "{slot} {level} {hit}");
+        }
+    }
+
+    #[test]
+    fn aral_turret_shots_stack_only_on_confirmed_hits_and_expire_after_four_seconds() {
+        let (mut w, i) = setup();
+        let tower = w.entities[i].id;
+        let pos = w.entities.position(i);
+        w.entities.set_position(
+            0,
+            Position {
+                x: pos.x - 6.,
+                y: pos.y,
+            },
+        );
+        w.order(i, Command::Attack(1)).unwrap();
+        let mut shots = 0;
+        for _ in 0..9 * TICK_HZ {
+            w.entities.set_hp(0, 1100.);
+            let events = w.step();
+            for ev in &events {
+                match *ev {
+                    Event::Combat(CombatEvent::Damage {
+                        source,
+                        target: 1,
+                        amount,
+                        ..
+                    }) if source == tower => {
+                        // ARAL 06 #7554, #8169. 300 versus 45 and 30.911.
+                        let value = [252.148, 409.74048, 567.33295][shots];
+                        assert!((amount - value).abs() < 0.002, "{amount} vs {value}");
+                        shots += 1;
+                    }
+                    Event::Combat(CombatEvent::AralTurret {
+                        tower: id,
+                        change: TurretEffect::Amplify { delta, ticks, .. },
+                    }) if id == tower => {
+                        assert!(shots > 0);
+                        assert_eq!(delta, if shots > 2 { 0. } else { 0.625 });
+                        assert_eq!(ticks, 80);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                w.aral_turret_multiplier(tower),
+                [1., 1.625, 2.25, 2.25][shots]
+            );
+            if shots == 3 {
+                break;
+            }
+        }
+        assert_eq!(shots, 3);
+        w.entities.set_position(0, Position::default());
+        for _ in 0..79 {
+            w.step();
+            assert_eq!(w.aral_turret_multiplier(tower), 2.25);
+        }
+        assert!(matches!(
+            w.active_aral_turret_effects().as_slice(),
+            [(
+                _,
+                TurretEffect::Amplify {
+                    delta: 1.25,
+                    ticks: 1,
+                    ..
+                }
+            )]
+        ));
+        let reset = w.step();
+        assert!(reset.iter().any(|e|matches!(e,Event::Combat(CombatEvent::AralTurret{tower:id,change:TurretEffect::Reset{delta:-1.25}})if *id==tower)));
+        assert_eq!(w.aral_turret_multiplier(tower), 1.);
+    }
+
+    #[test]
+    fn aral_turret_formula_matches_level_and_template_changes() {
+        let (mut w, i) = setup();
+        let tower = w.entities[i].id;
+        for (index, levels, base, scale, expected) in [
+            (0, 0, 300., 1., 252.148),
+            (0, 0, 300., 1.625, 409.74048),
+            (2, 0, 300., 2.25, 576.69635),
+            (0, 1, 300., 1., 247.65349),
+            (2, 1, 300., 1., 252.14746),
+            (2, 0, 300., 1.625, 409.73962),
+            (2, 1, 300., 1., 248.11844),
+            (0, 1, 400., 1., 324.42188),
+            (0, 0, 400., 1.625, 527.18555),
+            (3, 2, 400., 1., 330.8246),
+            (3, 0, 400., 1.625, 537.58997),
+        ] {
+            if levels != 0 {
+                w.entities.apply_growth(index, levels);
+            }
+            let target = &w.entities[index];
+            let got = shot(
+                target,
+                w.entities.vitals(index).max_hp,
+                base,
+                target.armor(),
+                target.shield(),
+            ) * scale;
+            assert!(
+                (got - expected).abs() < 0.002,
+                "hero {index} {got} != {expected}"
+            );
+        }
+        w.aral_turret_contact(tower, None, &mut vec![]);
+        w.aral_turret_contact(tower, None, &mut vec![]);
+        for (template, hp, expected) in [
+            (EntityTemplate::RangedMinion, 406., 324.8),
+            (EntityTemplate::TankMinion, 496., 259.00784),
+            (EntityTemplate::LeadMinion, 794., 225.88905),
+            (EntityTemplate::LeadMinion, 1066., 303.2717),
+            (EntityTemplate::LeadMinion, 1338., 380.65434),
+            (EntityTemplate::TankMinion, 688., 359.26892),
+            (EntityTemplate::RangedMinion, 518., 414.4),
+        ] {
+            let id = w.spawn_with_stats(
+                0,
+                Kind::Minion,
+                Stats::new(template, 2000., 0., 0., 0., 0.),
+                Position::default(),
+                true,
+            );
+            let j = w.index(id).unwrap();
+            let damage = shot(&w.entities[j], hp, 300., 0., 0.);
+            assert!(
+                (damage - expected).abs() < 0.001,
+                "{template:?} {damage} vs {expected}"
+            );
+            w.hurt_basic(tower, 1, j, damage, DamageSchool::Weapon, &mut vec![]);
+            assert!((2000. - w.entities.hp(j) - expected * 2.25).abs() < 0.001);
+            assert_eq!(w.aral_turret_multiplier(tower), 2.25);
+        }
+    }
+}

@@ -5,7 +5,7 @@ use crate::Kind;
 use crate::Room;
 use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
-use crate::ecs::score::DamageSchool;
+use crate::ecs::score::{DamageSchool, HeroBounty};
 use crate::ecs::world::RESPAWN;
 use crate::{CombatEvent, DamagePresentation, HeroAbilityEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_data::EntityTemplate;
@@ -47,6 +47,19 @@ struct DamageSpec {
 }
 
 impl Room<'_> {
+    /// Magnitude shown in 041E and accumulated by 048D. The simulation
+    /// still spends and leeches only the HP removed from the target.
+    pub fn impact_damage(&self, damage: DamagePresentation, hp_lost: f32) -> f32 {
+        let visible = if self.uses_standard_blitz_basic_attack_phases()
+            || (self.is_aral_lane() && damage.source_kind.is_some())
+        {
+            damage.unclamped_hp_damage
+        } else {
+            hp_lost
+        };
+        visible + damage.absorbed
+    }
+
     /// The measured XP threshold attribute in modeled native scene layouts.
     pub fn native_xp_required(&self, level: u8) -> Option<f32> {
         self.layout.native_xp_required(level)
@@ -59,6 +72,17 @@ impl Room<'_> {
         let respawn = self.entities.respawn_tick(index);
         if actor.kind != Kind::Hero || self.entities.hp(index) > 0.0 || respawn <= self.tick {
             return None;
+        }
+        // Preserve the fractional timer in 0433. Only the actor's return
+        // is quantized to the first simulation tick at or after expiry.
+        if matches!(self.layout, Layout::Aral { .. })
+            && let Some(start) = self.state.scores[index].aral_death_tick
+            && start + crate::maps::aral::respawn_ticks(start) == respawn
+        {
+            return Some(
+                crate::maps::aral::respawn_seconds(start)
+                    - self.tick.saturating_sub(start) as f32 / TICK_HZ as f32,
+            );
         }
         Some((respawn - self.tick) as f32 / TICK_HZ as f32)
     }
@@ -96,13 +120,23 @@ impl Room<'_> {
         // All 102 observed hero levels follow a periodic payment. Eligibility
         // uses the balance *before* that payment, even when the last award was
         // a bounty. Explicit mode bonuses and other layouts still level now.
-        let timed = self.uses_incremental_counters() && reward != crate::RewardSource::Passive;
+        let timed = (self.is_5v5_enabled() || matches!(self.layout, Layout::Aral { .. }))
+            && reward != crate::RewardSource::Passive;
         if timed && reward == crate::RewardSource::PeriodicIncome {
             self.apply_earned_levels(i, events);
         }
         self.entities.set_xp(i, self.entities.xp(i) + xp);
         if !timed {
             self.apply_earned_levels(i, events);
+        }
+        if let Some(before) = self.state.scores[i].pulse_balance {
+            let mut balance = f64::from((before + f64::from(xp)) as f32);
+            for level in initial_level..self.entities.level(i) {
+                if let Some(need) = self.native_xp_required(level) {
+                    balance = f64::from((balance - f64::from(need)) as f32);
+                }
+            }
+            self.state.scores[i].pulse_balance = Some(balance);
         }
     }
 
@@ -196,6 +230,20 @@ impl Room<'_> {
             return;
         }
         let target_id = self.entities[i].id;
+        // The client displays the untruncated fragment heal. Combat metrics
+        // and on-heal item procs still use only the HP actually restored.
+        if kind == crate::HealKind::SoulFragment {
+            self.record_soul(target_id, adjusted, events);
+        } else if kind == crate::HealKind::ShimmerStrike {
+            events.push(
+                crate::HeroAbilityEvent::IdrisHeal {
+                    source: src,
+                    target: target_id,
+                    amount: adjusted,
+                }
+                .into(),
+            );
+        }
         let mut vitals = self.entities.vitals(i);
         let was = vitals.hp;
         vitals.hp = (was + adjusted).min(vitals.max_hp);
@@ -458,13 +506,43 @@ impl Room<'_> {
             tether_share,
         } = spec;
         let t = &self.entities[i];
-        if self.entities.hp(i) <= 0.
-            || n <= 0.
-            || self.solo_structure_protected(t)
-            || self.is_5v5_resetting(t.id)
+        if self.entities.hp(i) <= 0. || n <= 0. || self.is_5v5_resetting(t.id) {
+            return;
+        }
+        // An already airborne projectile or a queued damage tick can still
+        // reach an attached Idris after he disappears from target selection.
+        if t.kind == Kind::Hero
+            && self
+                .entities
+                .hero_kit(i)
+                .and_then(|k| k.shimmer_strike)
+                .is_some_and(|state| state.attached())
         {
             return;
         }
+        // A passed ballot or a shattered crystal has already fixed the
+        // outcome. A projectile in flight cannot produce a second ending.
+        if t.kind == Kind::Crystal && self.pending_aral_winner().is_some() {
+            return;
+        }
+        if self.structure_protected(t) {
+            if matches!(self.layout, crate::ecs::rules::Layout::Aral { .. }) {
+                self.feedback_effect(i, crate::FeedbackEffect::StructureProtection, events);
+            }
+            return;
+        }
+        // ARAL tower amplification advances at impact, including a change
+        // of hero target. A minion takes the amplified shot without resetting it.
+        let aral_shot = self.is_aral_lane()
+            && origin == crate::DamageOrigin::BasicAttack
+            && self
+                .index(src)
+                .is_some_and(|source| self.entities[source].kind == Kind::Tower);
+        let n = if aral_shot {
+            n * self.aral_turret_multiplier(src)
+        } else {
+            n
+        };
         let n = n * self.solo_rise_damage_multiplier(src, t, school, origin);
         let n = if school != DamageSchool::True && self.turret_backdoor_active(i) {
             n * 0.35
@@ -566,7 +644,25 @@ impl Room<'_> {
         // 72.121 s still carries type 4 and counts toward the 048D minion sum.
         let source_kind =
             npc_source_kind.or_else(|| self.index(src).map(|idx| self.entities[idx].kind));
-        let presentation = Some(DamagePresentation {
+        let effect = if origin == crate::DamageOrigin::BasicAttack
+            && effect == ImpactEffect::Standard
+            && let Some(index) = self.index(src)
+            && self.entities[index].type_id == EntityTemplate::Glaive.as_raw()
+            && self
+                .entities
+                .hero_kit(index)
+                .is_some_and(|k| k.empowered_attacks > 0 && self.tick < k.empowered_until)
+        {
+            ImpactEffect::GlaiveAfterburn
+        } else {
+            effect
+        };
+        let critical = critical
+            || matches!(
+                effect,
+                ImpactEffect::GlaiveCleave | ImpactEffect::GlaiveTwistedCleave
+            );
+        let presentation = DamagePresentation {
             origin,
             school,
             source_kind,
@@ -576,7 +672,7 @@ impl Room<'_> {
             absorbed,
             shield_before,
             shield_after,
-        });
+        };
         let mut vitals = self.entities.vitals(i);
         let amount = remaining.min(vitals.hp);
         if amount <= 0. {
@@ -588,6 +684,22 @@ impl Room<'_> {
             && team != self.entities[i].team
             && let Some(src_idx) = self.index(src)
         {
+            if self.uses_incremental_counters() && team < 2 {
+                let source = &self.entities[src_idx];
+                let owner = if source.kind == Kind::Hero {
+                    Some(src)
+                } else {
+                    source.owner.filter(|&owner| {
+                        self.index(owner).is_some_and(|j| {
+                            self.entities[j].kind == Kind::Hero && self.entities[j].team == team
+                        })
+                    })
+                };
+                if let Some(hero) = owner {
+                    let tick = self.state.tick;
+                    self.state.scores[i].contributors.hit(hero, tick);
+                }
+            }
             if self.entities[src_idx].type_id == EntityTemplate::Kestrel.as_raw()
                 && self.hero_kit_enabled()
             {
@@ -600,7 +712,7 @@ impl Room<'_> {
                     2,
                 );
             }
-            self.interrupt_blitz_travel(i, events);
+            self.interrupt_travel(i, events);
             self.interrupt_blitz_spawn_speed(i, events);
             self.interrupt_5v5_homeguard(i, events);
             if self.entities[src_idx].kind == Kind::Hero {
@@ -609,20 +721,31 @@ impl Room<'_> {
             }
         }
         self.break_stealth(i, true);
+        if amount == vitals.hp
+            && self.entities[i].kind == Kind::Minion
+            && self.is_aral_lane()
+            && (origin == crate::DamageOrigin::BasicAttack
+                || matches!(
+                    effect,
+                    ImpactEffect::GlaiveCleave | ImpactEffect::GlaiveTwistedCleave
+                ))
+            && let Some(attacker) = self.index(src)
+            && self.entities[attacker].type_id == EntityTemplate::Glaive.as_raw()
+        {
+            self.heal_glaive_last_hit(attacker, events);
+        }
+        let impact = self.impact_damage(presentation, amount);
         let t = &self.entities[i];
         if team < 2 && team != t.team && matches!(t.kind, Kind::Tower | Kind::Crystal) {
-            let damage = &mut self.state.team_scores[usize::from(team)].structure_damage;
-            let bucket = if t.kind == Kind::Tower {
-                &mut damage.towers
-            } else {
-                &mut damage.crystals
-            };
-            if source_kind == Some(Kind::Minion) {
-                bucket.minions += f64::from(amount);
-            } else {
-                bucket.others += f64::from(amount);
-            }
+            self.state.team_scores[usize::from(team)]
+                .structure_damage
+                .hit(t.kind, source_kind, impact);
+            self.state.structure_damage.hit(t.kind, source_kind, impact);
         }
+        // In all seven complete ARAL recordings the personal column sums
+        // turret impacts alone. The crystal has its own match-wide counters.
+        let personal_damage = !(self.is_aral_lane() && t.kind == Kind::Crystal);
+        let after_crystal = self.aral_crystal_shattered();
         let (id, victim_team, post_kind, armory_respawn) = {
             let t = &self.entities[i];
             vitals.hp -= amount;
@@ -642,17 +765,18 @@ impl Room<'_> {
             let victim_team = t.team;
             let kind = t.kind;
             if team != victim_team
+                && personal_damage
                 && let Some(score) = src
                     .checked_sub(1)
                     .and_then(|seat| self.state.scores.get_mut(seat as usize))
             {
-                score.hit(kind, amount, school, vitals.hp == 0.);
+                score.hit(kind, impact, school, vitals.hp == 0. && !after_crystal);
             }
             events.push(
                 CombatEvent::Damage {
                     projectile: None,
                     effect,
-                    presentation,
+                    presentation: Some(presentation),
                     source: src,
                     target: id,
                     amount,
@@ -663,6 +787,39 @@ impl Room<'_> {
             self.entities.set_vitals(i, vitals);
             (id, victim_team, kind, armory_respawn)
         };
+        if source_kind == Some(Kind::Hero)
+            && let Some(attacker) = self.index(src)
+            && (self.entities[attacker].type_id == EntityTemplate::Glaive.as_raw()
+                || self.entities[i].type_id == EntityTemplate::Glaive.as_raw())
+        {
+            crate::heroes::kits::glaive::on_impact(
+                self,
+                attacker,
+                i,
+                presentation,
+                effect,
+                amount,
+                events,
+            );
+        }
+        let shared_lane = post_kind == Kind::Minion
+            && team < 2
+            && team != victim_team
+            && self.entities[i].owner.is_none()
+            && EntityTemplate::from_raw(self.entities[i].type_id).is_some_and(|template| {
+                (self.is_aral_lane() && template.is_aral_lane_minion())
+                    || (self.is_5v5_enabled() && template.is_solo_lane_minion())
+            });
+        if shared_lane && source_kind == Some(Kind::Hero) {
+            self.record_lane_hit(i, src);
+        }
+        if self.is_aral_lane() && team != victim_team {
+            if post_kind == Kind::Tower && source_kind == Some(Kind::Hero) {
+                self.aral_turret_contact(self.entities[i].id, Some(src), events);
+            } else if post_kind == Kind::Hero && aral_shot {
+                self.aral_turret_contact(src, None, events);
+            }
+        }
         let post_order = self.entities.order(i);
         if let Some(src_idx) = self.index(src)
             && src_idx != i
@@ -671,9 +828,10 @@ impl Room<'_> {
             if team != victim_team
                 && post_kind == Kind::Hero
                 && self.entities[src_idx].kind == Kind::Hero
-                && self
-                    .blitz_state()
-                    .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard)
+                && (matches!(self.layout, crate::ecs::rules::Layout::SoloMid { .. })
+                    || self.blitz_state().is_some_and(|mode| {
+                        mode.variant == crate::maps::blitz::BlitzVariant::Standard
+                    }))
             {
                 let tick = self.tick;
                 // Keep the prior assistance lifetime of one attack cycle,
@@ -691,6 +849,7 @@ impl Room<'_> {
                     let actor = &self.entities[minion];
                     if actor.kind == Kind::Minion
                         && actor.team == victim_team
+                        && actor.owner.is_none()
                         && self.entities.hp(minion) > 0.
                         && self.entities.position(minion).dist(victim_pos) <= actor.stats.sight()
                         && attacker_visible
@@ -884,6 +1043,31 @@ impl Room<'_> {
                 _ => {}
             }
         }
+        // Preserve the actual last blow in 0430, including a nonhero
+        // source. Resolve the payment separately from this life’s hits.
+        if kind == Kind::Hero && matches!(self.layout, Layout::Aral { .. }) {
+            self.state.scores[i].aral_death_tick = Some(tick);
+            self.state.scores[i].death_after_crystal = after_crystal;
+        }
+        let contributors = (kind == Kind::Hero && self.uses_incremental_counters())
+            .then(|| std::mem::take(&mut self.state.scores[i].contributors));
+        // SoloMid shares Rise's streak prices even when run as a standalone
+        // lane with legacy counters and its own XP pool.
+        let hero_bounty = (kind == Kind::Hero
+            && !after_crystal
+            && (contributors.is_some() || matches!(self.layout, Layout::SoloMid { .. })))
+        .then(|| {
+            // Earlier takedowns and creep awards in this tick already affect
+            // the price of a return kill. The public scoreboard is committed
+            // after the tick, so project the same reducer onto a private copy.
+            let mut pending = self.state.scores;
+            super::score::tally_combat_counters(&mut pending, events, self.native_counter_seats());
+            HeroBounty::for_victim(
+                pending[i].combat_counters,
+                !self.state.first_blood,
+                &self.layout,
+            )
+        });
         let (bounty, xp) = {
             let t = &self.entities[i];
             match kind {
@@ -895,34 +1079,22 @@ impl Room<'_> {
                     if matches!(self.state.layout, Layout::Blitz { .. }) {
                         // Official Blitz CFF0 & recordings (14/14 kills): 0g / 0 XP per hero kill.
                         (0, 0.)
-                    } else if matches!(
-                        self.state.layout,
-                        Layout::Aral { .. } | Layout::HalcyonFold { .. } | Layout::SoloMid { .. }
-                    ) {
-                        // Official v7 CFF0 hero kill bounty: base 250 / max 1000 / FB +125 /
-                        // kill-streak +125 per kill / death-streak decay floor 75g.
-                        let (kill_streak, death_streak) = self
-                            .scores
-                            .get(t.id.saturating_sub(1) as usize)
-                            .map_or((0, 0), |s| {
-                                (
-                                    s.combat_counters.kill_streak,
-                                    s.combat_counters.death_streak,
-                                )
-                            });
-                        let base_gold = if kill_streak >= 2 {
-                            (250 + (kill_streak - 1).saturating_mul(125)).min(1000)
-                        } else if death_streak > 0 {
-                            250u32
-                                .saturating_sub(death_streak.saturating_mul(37) + death_streak / 2)
-                                .max(75)
-                        } else {
-                            250
-                        };
-                        let fb = if self.state.first_blood { 0 } else { 125 };
-                        (base_gold + fb, 90.)
+                    } else if let Some(bounty) = hero_bounty {
+                        // Only native kills split the hero XP pool below. A
+                        // tower kill without recent contributors pays no XP.
+                        (
+                            bounty.coins(),
+                            if contributors.is_some() { 0. } else { 90. },
+                        )
                     } else {
-                        (250 + if self.state.first_blood { 0 } else { 125 }, 90.)
+                        (
+                            250 + if self.state.first_blood {
+                                0
+                            } else {
+                                crate::FIRST_BLOOD_GOLD
+                            },
+                            90.,
+                        )
                     }
                 }
                 Kind::Tower => {
@@ -982,6 +1154,12 @@ impl Room<'_> {
                             None
                         };
                         measured.unwrap_or(match template {
+                            Some(EntityTemplate::LeadMinion) if self.is_aral_lane() => (160, 24.),
+                            Some(EntityTemplate::TankMinion | EntityTemplate::RangedMinion)
+                                if self.is_aral_lane() =>
+                            {
+                                (70, 12.)
+                            }
                             Some(EntityTemplate::MinionRange5v5) => (25, 6.),
                             Some(EntityTemplate::MinionSiege5v5) => (60, 12.),
                             Some(EntityTemplate::MinionCaptain5v5) => (100, 12.),
@@ -991,19 +1169,21 @@ impl Room<'_> {
                 }
             }
         };
-        let publish_native_counters = !matches!(self.state.layout, Layout::Validation);
-        let rise_last_hit = self.index(src).filter(|&index| {
-            self.is_5v5_enabled()
-                && enemy
-                && kind == Kind::Minion
-                && dead_owner.is_none()
-                && self.entities[index].kind == Kind::Hero
-                && EntityTemplate::from_raw(dead_type_id)
-                    .is_some_and(EntityTemplate::is_solo_lane_minion)
+        // ARAL 00 #100042 and #100595 still increment 041D/13 and grant
+        // XP. Neither last hitter gets 6, 14 or 15 after the shatter.
+        let bounty = if after_crystal { 0 } else { bounty };
+        let publish_native_counters =
+            !after_crystal && !matches!(self.state.layout, Layout::Validation);
+        let lane_contributors = shared_lane.then(|| {
+            self.entities
+                .combat_clock_mut(i)
+                .lane_contributors
+                .take()
+                .unwrap_or_default()
         });
         let score_index = events.len();
         if publish_native_counters
-            && rise_last_hit.is_none()
+            && !shared_lane
             && enemy
             && matches!(kind, Kind::Minion | Kind::Neutral)
             && self
@@ -1035,10 +1215,31 @@ impl Room<'_> {
             if kind != Kind::Armory {
                 self.entities.set_respawn(i, respawn_tick);
             }
+            // The defeat observer clears Status immediately. Save the inverse
+            // minion modifiers here and send them just after the death record.
+            let remove = if kind == Kind::Minion {
+                self.take_minion_ace(i)
+            } else {
+                None
+            };
             self.entities.notify_actor_defeated(i);
             events.push(LifecycleEvent::Death { id, killer: src }.into());
+            if kind == Kind::Hero
+                && self.entities[i].type_id == halcyon_data::EntityTemplate::Lyra.as_raw()
+            {
+                self.detach_sigil(i, events);
+            }
+            if kind == Kind::Tower {
+                self.aral_turret_fall(id, events);
+            }
+            events.extend(remove);
             team
         };
+        let finisher = src;
+        let src = contributors
+            .filter(|_| enemy && team < 2)
+            .and_then(|hits| hits.last_hit(tick))
+            .unwrap_or(src);
         if self.state.independent_bonesaw_stacks {
             crate::items::bonesaw::expire(self, i, u64::MAX, events);
         }
@@ -1115,19 +1316,39 @@ impl Room<'_> {
             }
         }
         if kind == Kind::Crystal {
-            if self.pending_blitz_surrender().is_none() {
+            if self.pending_blitz_surrender().is_none() && !self.defer_aral_crystal(team) {
                 self.winner = Some(team);
                 events.push(LifecycleEvent::End { winner: team }.into());
             }
             return;
         }
-        if kind == Kind::Hero && team < 2 {
+        if kind == Kind::Hero && team < 2 && !after_crystal {
             self.first_blood = true;
+        }
+        if kind == Kind::Tower && matches!(self.layout, Layout::Aral { .. }) {
+            if !after_crystal {
+                self.aral_tower_loss(i, events);
+            }
+            return;
         }
         if self.on_halcyon_fold_lethal(i, src, team, events) {
             return;
         }
         if self.on_blitz_lethal(i, src, team, events) {
+            return;
+        }
+        if let Some(contributors) = lane_contributors {
+            self.award_lane_defeat(
+                super::score::LaneDefeat {
+                    victim: i,
+                    finisher,
+                    team,
+                    bounty,
+                    xp,
+                    contributors,
+                },
+                events,
+            );
             return;
         }
         // Ten stable hero seats. A death awards its killer even if the projectile
@@ -1136,7 +1357,7 @@ impl Room<'_> {
         let hero_kill = killer_kind == Some(Kind::Hero);
         let credited_kill =
             kind == Kind::Hero && hero_kill && src != id && self.uses_incremental_counters();
-        if kind == Kind::Hero && team < 2 && self.entities[i].team != team {
+        if kind == Kind::Hero && team < 2 && self.entities[i].team != team && !after_crystal {
             let scoring_team = &mut self.team_scores[usize::from(team)];
             match killer_kind {
                 Some(Kind::Hero) => scoring_team.hero_kills += 1,
@@ -1149,10 +1370,7 @@ impl Room<'_> {
         }
         let mut allies = [0usize; 10];
         let mut count = 0;
-        // c65272bb: the last hitter's gold and creep score precede the allies' payouts,
-        // regardless of their roster order. Preserve the other modes' event order.
-        let rest = (0..self.entities.len().min(10)).filter(|&j| Some(j) != rise_last_hit);
-        for j in rise_last_hit.into_iter().chain(rest) {
+        for j in 0..self.entities.len().min(10) {
             let a_id = self.entities[j].id;
             let a_team = self.entities[j].team;
             let a_kind = self.entities[j].kind;
@@ -1162,16 +1380,11 @@ impl Room<'_> {
             let a_hp = self.entities.hp(j);
             let a_pos = self.entities.position(j);
             let nearby =
-                a_hp > 0. && (a_id == src || kind != Kind::Neutral && a_pos.dist(pos) <= 10.);
-            let mut payout = None;
+                a_hp > 0. && (a_id == finisher || kind != Kind::Neutral && a_pos.dist(pos) <= 10.);
             let amount = if a_id == src {
                 bounty
             } else if nearby && kind == Kind::Minion && dead_owner.is_none() {
-                if rise_last_hit.is_some() && bounty > 0 {
-                    let (coins, award) = self.award_ambient_gold_5v5(a_id, bounty);
-                    payout = Some(award);
-                    coins
-                } else if matches!(self.state.layout, Layout::Blitz { .. }) {
+                if matches!(self.state.layout, Layout::Blitz { .. }) {
                     // Official Blitz_3v3 ambient lane gold ratio = 0.75.
                     (bounty * 3 + 2) / 4
                 } else if hero_kill {
@@ -1183,39 +1396,31 @@ impl Room<'_> {
                 0
             };
             if amount > 0 {
-                let gold = self.entities.gold(j) + amount;
-                self.entities.set_gold(j, gold);
-                let income = &mut self.state.scores[(a_id - 1) as usize].gold_income;
-                if a_id == src {
-                    income.last_hit_bounties += u64::from(amount);
+                if let Some(bounty) = hero_bounty {
+                    self.pay_kill_gold(j, bounty);
                 } else {
-                    income.lane_proximity_awards += u64::from(amount);
-                }
-                let award = if let Some(payout) = payout {
-                    ProgressionEvent::AmbientGold { id: a_id, payout }
-                } else {
-                    ProgressionEvent::GoldAward {
-                        id: a_id,
-                        amount,
-                        reward: if credited_kill && a_id == src {
-                            crate::RewardSource::HeroKill { victim: id }
-                        } else if Some(j) == rise_last_hit {
-                            crate::RewardSource::LaneLastHit
-                        } else {
-                            crate::RewardSource::Bounty
-                        },
+                    let gold = self.entities.gold(j) + amount;
+                    self.entities.set_gold(j, gold);
+                    let income = &mut self.state.scores[(a_id - 1) as usize].gold_income;
+                    if a_id == src {
+                        income.last_hit_bounties += u64::from(amount);
+                    } else {
+                        income.lane_proximity_awards += u64::from(amount);
                     }
+                }
+                let award = ProgressionEvent::GoldAward {
+                    id: a_id,
+                    amount,
+                    reward: if credited_kill && a_id == src {
+                        crate::RewardSource::HeroKill {
+                            victim: id,
+                            extra_quarters: hero_bounty.map_or(0, HeroBounty::extra_quarters),
+                        }
+                    } else {
+                        crate::RewardSource::Bounty
+                    },
                 };
                 events.push(award.into());
-            }
-            if Some(j) == rise_last_hit {
-                events.push(
-                    ProgressionEvent::CreepScore {
-                        id: a_id,
-                        ambient: false,
-                    }
-                    .into(),
-                );
             }
             if !nearby {
                 continue;
@@ -1226,7 +1431,7 @@ impl Room<'_> {
                         events.push(
                             ProgressionEvent::Assist {
                                 id: a_id,
-                                shared: false,
+                                share: crate::AssistShare::Full,
                                 gold: None,
                             }
                             .into(),
@@ -1247,21 +1452,32 @@ impl Room<'_> {
             allies[count] = j;
             count += 1;
         }
-        if credited_kill && enemy {
-            // Resolve this death's helpers before distributing resource 12.
-            // The killer can be dead or out of range when a projectile lands.
-            let aral = matches!(self.state.layout, Layout::Aral { .. });
-            let shared = aral
-                && allies[..count]
-                    .iter()
-                    .filter(|&&j| self.entities[j].id != src)
-                    .count()
-                    == 2;
-            for &j in &allies[..count] {
-                let id = self.entities[j].id;
-                if id != src {
-                    let gold = aral.then(|| self.aral_assist_gold(j, bounty, shared));
-                    events.push(ProgressionEvent::Assist { id, shared, gold }.into());
+        let mut helpers = [0usize; 4];
+        let mut helper_count = 0;
+        if credited_kill
+            && enemy
+            && let (Some(hits), Some(bounty)) = (contributors, hero_bounty)
+        {
+            // Nearby living heroes receive XP independently. A hero that
+            // actually dealt damage can assist even if already dead.
+            for j in (0..self.native_counter_seats()).rev() {
+                let hero = &self.entities[j];
+                if hero.team == team && hero.id != src && hits.contains(hero.id, tick) {
+                    helpers[helper_count] = j;
+                    helper_count += 1;
+                }
+            }
+            if let Some(share) = crate::AssistShare::for_helpers(helper_count) {
+                for &j in &helpers[..helper_count] {
+                    let gold = self.pay_assist_gold(j, bounty, share);
+                    events.push(
+                        ProgressionEvent::Assist {
+                            id: self.entities[j].id,
+                            share,
+                            gold: Some(gold),
+                        }
+                        .into(),
+                    );
                 }
             }
         }
@@ -1279,7 +1495,7 @@ impl Room<'_> {
                 }
             }
         } else if credited_kill && enemy && count > 0 {
-            self.award_hero_kill_xp(src, dead_level, &allies[..count], events);
+            self.award_hero_kill_xp(finisher, dead_level, &allies[..count], events);
         } else if count > 0 {
             let shares = if count == 1 {
                 xp
@@ -1299,7 +1515,14 @@ impl Room<'_> {
             {
                 self.kit_on_kill_assist(kj, i, true, events);
             }
-            for &aj in &allies[..count] {
+            // A nearby spectator may share XP. Reset abilities and
+            // activate perks only for heroes credited with the assist.
+            let assists = if contributors.is_some() {
+                &helpers[..helper_count]
+            } else {
+                &allies[..count]
+            };
+            for &aj in assists {
                 if Some(aj) != killer_idx && aj != i && self.entities.hp(aj) > 0. {
                     self.kit_on_kill_assist(aj, i, false, events);
                 }
@@ -1309,7 +1532,7 @@ impl Room<'_> {
 
     fn award_hero_kill_xp(
         &mut self,
-        killer: u32,
+        finisher: u32,
         victim_level: u8,
         recipients: &[usize],
         events: &mut Vec<Event>,
@@ -1317,37 +1540,42 @@ impl Room<'_> {
         // Solo c65272bb and three ARAL matches: 6 XP at level one, +1.2 per
         // victim level. Keep the shared pool wide until the first award.
         let base = 1.2_f32.mul_add(f32::from(victim_level.saturating_sub(1)), 6.);
+        // 8033dd36 #35862 and ARAL #45736, #30797: a tower or
+        // minion landing the final blow shares 110% in descending
+        // seat order. Gold still goes to the credited hero.
+        let direct = self
+            .index(finisher)
+            .is_some_and(|j| self.entities[j].kind == Kind::Hero);
         let pool = if recipients.len() == 1 {
             f64::from(base)
         } else {
-            f64::from(base) * f64::from(1.2_f32) / recipients.len() as f64
+            let bonus = if direct { 1.2_f32 } else { 1.1_f32 };
+            f64::from(base) * f64::from(bonus) / recipients.len() as f64
         };
         let aral = matches!(self.state.layout, Layout::Aral { .. });
         let factor = |level: u8| {
-            // ARAL is the only sample with unequal levels. Limit the
-            // adjustment to the observed range and keep both extremes positive.
-            let gap = (i16::from(victim_level) - i16::from(level)).clamp(-2, 2);
+            // Update 3.7's level adjustment floors the loss at 90%.
+            // Four archived streams cover the interval -2 through +2.
+            let gap = (i16::from(victim_level) - i16::from(level)).max(-2);
             1.0 + f64::from(0.45_f32 * f32::from(gap))
         };
         let mut shared = pool as f32;
-        if let Some(&j) = recipients.iter().find(|&&j| self.entities[j].id == killer) {
-            let amount = if aral {
-                (pool * factor(self.entities.level(j))) as f32
-            } else {
-                shared
-            };
+        if let Some(&j) = recipients
+            .iter()
+            .find(|&&j| self.entities[j].id == finisher)
+        {
+            let amount = (pool * factor(self.entities.level(j))) as f32;
             self.award_xp(j, amount, events);
         }
-        // The killer's multiplier is independent. ARAL pays the remaining
+        // A hero finisher applies its own multiplier. ARAL pays the other
         // seats in descending order, carrying the first helper's adjusted
         // share into the next (e.g. 40f4fdf5, 40f4fdf6, 41319e85).
         for &j in recipients.iter().rev() {
-            if self.entities[j].id == killer {
+            if self.entities[j].id == finisher {
                 continue;
             }
-            if aral {
-                shared = (f64::from(shared) * factor(self.entities.level(j))) as f32;
-            }
+            let basis = if aral { f64::from(shared) } else { pool };
+            shared = (basis * factor(self.entities.level(j))) as f32;
             self.award_xp(j, shared, events);
         }
     }
@@ -1419,7 +1647,7 @@ mod tests {
     }
 
     #[test]
-    fn solo_hero_kill_xp_uses_victim_level_only_on_rise() {
+    fn solo_hero_kill_xp_uses_victim_level_on_rise() {
         for (rise, level, expected) in [
             (true, 1, 0x40c00000),
             (true, 2, 0x40e66666),
@@ -1437,6 +1665,25 @@ mod tests {
             let mut events = Vec::new();
             world.hurt(6, 1, 0, 100_000., DamageSchool::True, &mut events);
             assert_eq!(kill_xp(&events), [(6, expected)]);
+        }
+    }
+
+    #[test]
+    fn rise_hero_xp_applies_each_level_gap_without_multiplying_other_shares() {
+        let mut world = World::new(11, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.entities.set_level(0, 2);
+        world.entities.set_level(2, 8);
+        world.entities.set_level(4, 4);
+        let mut events = Vec::new();
+        world.award_hero_kill_xp(1, 3, &[0, 2, 4], &mut events);
+        let awards = kill_xp(&events);
+        assert_eq!(awards.len(), 3);
+        for ((actor, bits), (expected_id, amount)) in
+            awards.into_iter().zip([(1, 4.872), (5, 1.848), (3, 0.336)])
+        {
+            assert_eq!(actor, expected_id);
+            assert!((f32::from_bits(bits) - amount).abs() < 1e-5);
         }
     }
 

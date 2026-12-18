@@ -1,6 +1,8 @@
+pub(crate) mod ace;
 pub(crate) mod actors;
 pub(crate) mod components;
 pub(crate) mod events;
+pub(crate) mod feedback;
 pub(crate) mod fixed_tick;
 pub(crate) mod progression;
 pub(crate) mod rules;

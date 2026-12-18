@@ -17,7 +17,10 @@ pub enum NativeItemStat {
     ArmorPierce = 9,
     ShieldPierce = 11,
     AttackSpeed = 15,
+    AttackRange = 16,
     MoveSpeedAmplifier = 18,
+    WeaponVamp = 23,
+    CrystalVamp = 24,
     CooldownSpeed = 25,
     CritChance = 30,
     CritDamage = 31,
@@ -50,7 +53,10 @@ impl TryFrom<u8> for NativeItemStat {
             9 => Ok(Self::ArmorPierce),
             11 => Ok(Self::ShieldPierce),
             15 => Ok(Self::AttackSpeed),
+            16 => Ok(Self::AttackRange),
             18 => Ok(Self::MoveSpeedAmplifier),
+            23 => Ok(Self::WeaponVamp),
+            24 => Ok(Self::CrystalVamp),
             25 => Ok(Self::CooldownSpeed),
             30 => Ok(Self::CritChance),
             31 => Ok(Self::CritDamage),
@@ -73,7 +79,10 @@ impl NativeItemStat {
             Self::ArmorPierce => 9,
             Self::ShieldPierce => 11,
             Self::AttackSpeed => 15,
+            Self::AttackRange => 16,
             Self::MoveSpeedFlat | Self::MoveSpeedAmplifier => 18,
+            Self::WeaponVamp => 23,
+            Self::CrystalVamp => 24,
             Self::CooldownSpeed => 25,
             Self::CritChance => 30,
             Self::CritDamage => 31,
@@ -108,9 +117,12 @@ impl NativeItemStat {
             Self::Shield => CffItemStat::Shield,
             Self::AttackSpeed => CffItemStat::AttackSpeedDisplay,
             Self::CooldownSpeed => CffItemStat::CooldownSpeed,
+            Self::WeaponVamp => CffItemStat::WeaponVamp,
+            Self::CrystalVamp => CffItemStat::CrystalVamp,
             Self::CritChance => CffItemStat::CritChance,
             Self::CritDamage => CffItemStat::CritDamage,
-            Self::ArmorPierce
+            Self::AttackRange
+            | Self::ArmorPierce
             | Self::ShieldPierce
             | Self::WeaponPowerAmplifier
             | Self::MoveSpeedFlat
@@ -184,7 +196,11 @@ impl EffectDelta {
             NativeItemStat::Energy => self.energy += value,
             NativeItemStat::EnergyRegen => self.energy_regen += value,
             NativeItemStat::WeaponPower => self.weapon_power += value,
-            NativeItemStat::WeaponPowerAmplifier => {} // Map-owned, never granted by gear.
+            // Map, talent and ability modifiers. Gear vamp is an on-hit passive.
+            NativeItemStat::WeaponPowerAmplifier
+            | NativeItemStat::AttackRange
+            | NativeItemStat::WeaponVamp
+            | NativeItemStat::CrystalVamp => {}
             NativeItemStat::CrystalPower => self.crystal_power += value,
             NativeItemStat::Armor => self.armor += value,
             NativeItemStat::Shield => self.shield += value,

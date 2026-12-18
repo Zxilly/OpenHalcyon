@@ -7,6 +7,13 @@ use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
 use serde::Serialize;
 
+mod lane;
+pub(super) use lane::LaneDefeat;
+pub use lane::{AmbientGold, AmbientPayout};
+mod takedowns;
+pub(super) use takedowns::HeroBounty;
+pub use takedowns::{FIRST_BLOOD_GOLD, HeroDefeat};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub enum DamageSchool {
     Weapon,
@@ -19,21 +26,80 @@ pub enum DamageSchool {
 pub struct GoldIncome {
     pub starting_balance: u32,
     pub last_hit_bounties: u64,
+    #[serde(skip_serializing_if = "zero_coins")]
+    pub tower_team_awards: u64,
     pub lane_proximity_awards: u64,
     pub passive_awards: u64,
-    /// ARAL grants one half of the kill bounty, divided between helpers.
-    /// Keep fractional coins across purchases and subsequent awards.
-    #[serde(skip_serializing_if = "no_assists")]
+    /// The assist pool pays half the bounty across one to four helpers.
+    /// Retain the whole quarters exposed by earlier match summaries.
+    #[serde(skip_serializing_if = "zero_coins")]
     pub assist_quarter_coins: u64,
+    /// A quarter coin split by 2 * {1, 2, 3, 4} needs 96 parts per coin.
+    #[serde(skip_serializing_if = "zero_part")]
+    pub assist_remainder_96ths: u8,
+    #[serde(skip_serializing_if = "zero_part")]
+    pub last_hit_quarters: u8,
 }
 
-fn no_assists(coins: &u64) -> bool {
+fn zero_part(value: &u8) -> bool {
+    *value == 0
+}
+
+fn zero_coins(coins: &u64) -> bool {
     *coins == 0
 }
 
 impl GoldIncome {
+    const PARTS_PER_QUARTER: u64 = 24;
+    const PARTS_PER_COIN: u64 = 4 * Self::PARTS_PER_QUARTER;
+
+    fn assist_parts(self) -> u64 {
+        (self.assist_quarter_coins % 4) * Self::PARTS_PER_QUARTER
+            + u64::from(self.assist_remainder_96ths)
+    }
+
     pub fn assist_fraction(self) -> f32 {
-        (self.assist_quarter_coins % 4) as f32 / 4.
+        self.assist_parts() as f32 / Self::PARTS_PER_COIN as f32
+    }
+
+    fn bounty_parts(self) -> u64 {
+        self.assist_parts() + u64::from(self.last_hit_quarters) * Self::PARTS_PER_QUARTER
+    }
+
+    /// Fraction earned from kills and assists alone.
+    pub fn bounty_fraction(self) -> f32 {
+        (self.bounty_parts() % Self::PARTS_PER_COIN) as f32 / Self::PARTS_PER_COIN as f32
+    }
+
+    // The ambient stack counts its own half coins. Fold that
+    // remainder into the same wallet as kills and assists, in either
+    // order, without changing any individual wire delta or stack count.
+    fn pending_parts(self, lane_half: bool) -> u64 {
+        self.bounty_parts() % Self::PARTS_PER_COIN
+            + u64::from(lane_half) * (Self::PARTS_PER_COIN / 2)
+    }
+
+    fn wallet_parts(self, lane_half: bool) -> u64 {
+        self.pending_parts(lane_half) % Self::PARTS_PER_COIN
+    }
+
+    pub fn wallet_fraction(self, lane_half: bool) -> f32 {
+        self.wallet_parts(lane_half) as f32 / Self::PARTS_PER_COIN as f32
+    }
+
+    pub fn cumulative_coins(self, lane_half: bool) -> u64 {
+        u64::from(self.starting_balance)
+            + self.passive_awards
+            + self.bounty_income()
+            + self.lane_proximity_awards
+            + self.pending_parts(lane_half) / Self::PARTS_PER_COIN
+    }
+
+    pub fn bounty_income(self) -> u64 {
+        self.last_hit_bounties
+            + self.tower_team_awards
+            + self.assist_quarter_coins / 4
+            + self.bounty_parts() / Self::PARTS_PER_COIN
     }
 }
 
@@ -46,14 +112,29 @@ pub struct StructureKills {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct SourceDamage {
-    pub minions: f64,
-    pub others: f64,
+    pub minions: f32,
+    pub others: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct StructureDamage {
     pub towers: SourceDamage,
     pub crystals: SourceDamage,
+}
+
+impl StructureDamage {
+    pub(super) fn hit(&mut self, target: Kind, source: Option<Kind>, impact: f32) {
+        let bucket = match target {
+            Kind::Tower => &mut self.towers,
+            Kind::Crystal => &mut self.crystals,
+            _ => return,
+        };
+        if source == Some(Kind::Minion) {
+            bucket.minions += impact;
+        } else {
+            bucket.others += impact;
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -101,13 +182,20 @@ pub struct CombatCounters {
     pub death_streak: u32,
     pub assists: u32,
     pub assist_streak: u32,
+    /// Fraction of the next streak point, shared evenly by up to four helpers.
+    pub assist_streak_twelfths: u8,
     pub ambient_minion_kills: u32,
     pub creep_score: u32,
     pub creep_score_streak: u32,
 }
 
-/// Nonzero native streaks. An uncredited tower kill in c65272bb changes the
-/// death total alone, so these cannot be inferred from the bounty counters.
+impl CombatCounters {
+    pub fn assist_streak_value(self) -> f32 {
+        self.assist_streak as f32 + f32::from(self.assist_streak_twelfths) / 12.
+    }
+}
+
+/// Reset just the previously nonzero native resources in the death event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Streaks {
     pub kills: bool,
@@ -122,24 +210,36 @@ pub struct PlayerScore {
     // Kill and death streaks also feed the bounty calculation.
     #[serde(skip)]
     pub combat_counters: CombatCounters,
-    #[serde(skip)]
-    active_streaks: Streaks,
     /// Stored on the victim so that a double kill clears the attacker's
     /// death streak on the first kill only, even in a single tick.
     #[serde(skip)]
     pub cleared_streaks: Streaks,
+    /// Resolved once per victim at the point of death, before later kills in the same tick.
+    #[serde(skip)]
+    pub defeat: Option<HeroDefeat>,
+    #[serde(skip)]
+    pub(super) contributors: takedowns::Contributors,
+    #[serde(skip)]
+    pub(super) aral_death_tick: Option<u64>,
+    /// After the crystal falls ARAL still reports deaths and XP, without KDA credit.
+    #[serde(skip)]
+    pub death_after_crystal: bool,
     /// Fractional XP already spent on a level before the next whole second.
     #[serde(skip)]
     spent_pulse_xp: f32,
+    /// Varya's 041D stream can straddle a level by less than a single f32
+    /// unit. Preserve the decoded fractions until a bounty or level.
+    #[serde(skip)]
+    pub(super) pulse_balance: Option<f64>,
     pub gold_income: GoldIncome,
     pub turret_deaths: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub scout_cam_uses: u32,
-    pub damage_to_heroes: f64,
-    pub damage_to_structures: f64,
-    pub weapon_damage_to_heroes: f64,
-    pub crystal_damage_to_heroes: f64,
-    pub true_damage_to_heroes: f64,
+    pub damage_to_heroes: f32,
+    pub damage_to_structures: f32,
+    pub weapon_damage_to_heroes: f32,
+    pub crystal_damage_to_heroes: f32,
+    pub true_damage_to_heroes: f32,
     pub lane_last_hits: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub jungle_last_hits: u32,
@@ -156,18 +256,17 @@ fn is_zero(value: &u32) -> bool {
 }
 
 impl PlayerScore {
-    pub(crate) fn hit(&mut self, target: Kind, amount: f32, school: DamageSchool, lethal: bool) {
-        let hp = f64::from(amount);
+    pub(crate) fn hit(&mut self, target: Kind, impact: f32, school: DamageSchool, lethal: bool) {
         match target {
             Kind::Hero => {
-                self.damage_to_heroes += hp;
+                self.damage_to_heroes += impact;
                 match school {
-                    DamageSchool::Weapon => self.weapon_damage_to_heroes += hp,
-                    DamageSchool::Crystal => self.crystal_damage_to_heroes += hp,
-                    DamageSchool::True => self.true_damage_to_heroes += hp,
+                    DamageSchool::Weapon => self.weapon_damage_to_heroes += impact,
+                    DamageSchool::Crystal => self.crystal_damage_to_heroes += impact,
+                    DamageSchool::True => self.true_damage_to_heroes += impact,
                 }
             }
-            Kind::Armory | Kind::Tower | Kind::Crystal => self.damage_to_structures += hp,
+            Kind::Armory | Kind::Tower | Kind::Crystal => self.damage_to_structures += impact,
             Kind::Minion if lethal => self.lane_last_hits += 1,
             Kind::Neutral if lethal => self.jungle_last_hits += 1,
             Kind::Minion | Kind::Neutral => {}
@@ -185,47 +284,76 @@ pub(super) fn tally_combat_counters(
             .get_mut(id.checked_sub(1)? as usize)
             .map(|score| &mut score.combat_counters)
     }
-    for player in &mut scores[..native_seats] {
+    for player in scores.iter_mut() {
+        player.defeat = None;
         player.cleared_streaks = Streaks::default();
     }
     for event in events {
         match *event {
             Event::Lifecycle(crate::LifecycleEvent::Death { id, killer }) => {
-                if let Some(victim) = counter(scores, id) {
-                    victim.death_streak += 1;
-                    victim.kill_streak = 0;
-                    victim.assist_streak = 0;
-                    victim.creep_score_streak = 0;
-                    if id != killer
-                        && let Some(attacker) = counter(scores, killer)
-                    {
-                        attacker.kill_streak += 1;
-                        attacker.death_streak = 0;
-                    }
-                    if (1..=native_seats).contains(&(killer as usize))
-                        && (id as usize) <= native_seats
-                        && id != killer
-                    {
-                        let killer_streaks = &mut scores[killer as usize - 1].active_streaks;
-                        killer_streaks.kills = true;
-                        let clear_deaths = std::mem::take(&mut killer_streaks.deaths);
-                        let victim = &mut scores[id as usize - 1];
-                        victim.cleared_streaks = Streaks {
+                let is_native = native_seats != 0;
+                let real_seat = |actor: u32| (1..=native_seats).contains(&(actor as usize));
+                if is_native && (!real_seat(id) || scores[id as usize - 1].death_after_crystal) {
+                    continue;
+                }
+                // 0430 carries the actual source. Only a paid takedown changes
+                // streaks when the last blow came from a tower, pet or minion.
+                let killer = if is_native && !real_seat(killer) {
+                    let Some(credited) = events.iter().find_map(|ev| match *ev {
+                        Event::Progression(ProgressionEvent::GoldAward {
+                            id: hero,
+                            reward: RewardSource::HeroKill { victim, .. },
+                            ..
+                        }) if victim == id && real_seat(hero) => Some(hero),
+                        _ => None,
+                    }) else {
+                        continue;
+                    };
+                    credited
+                } else {
+                    killer
+                };
+                if is_native && killer == id {
+                    continue;
+                }
+                let Some(victim) = counter(scores, id) else {
+                    continue;
+                };
+                let before = *victim;
+                victim.death_streak += 1;
+                victim.kill_streak = 0;
+                victim.assist_streak = 0;
+                victim.assist_streak_twelfths = 0;
+                victim.creep_score_streak = 0;
+                if id != killer
+                    && let Some(attacker) = counter(scores, killer)
+                {
+                    let clear_deaths = attacker.death_streak > 0;
+                    attacker.kill_streak += 1;
+                    attacker.death_streak = 0;
+                    let kill_streak = attacker.kill_streak;
+                    let entry = &mut scores[id as usize - 1];
+                    entry.defeat = Some(HeroDefeat {
+                        killer,
+                        kill_streak,
+                        victim_streak: before.kill_streak,
+                    });
+                    if is_native {
+                        entry.cleared_streaks = Streaks {
                             deaths: clear_deaths,
-                            ..victim.active_streaks
-                        };
-                        victim.active_streaks = Streaks {
-                            deaths: true,
-                            ..Streaks::default()
+                            kills: before.kill_streak > 0,
+                            assists: before.assist_streak > 0 || before.assist_streak_twelfths != 0,
+                            creeps: before.creep_score_streak > 0,
                         };
                     }
                 }
             }
-            Event::Progression(ProgressionEvent::Assist { id, .. }) => {
+            Event::Progression(ProgressionEvent::Assist { id, share, .. }) => {
                 if let Some(actor) = counter(scores, id) {
                     actor.assists += 1;
-                    actor.assist_streak += 1;
-                    scores[id as usize - 1].active_streaks.assists = true;
+                    let total = actor.assist_streak_twelfths + share.twelfths();
+                    actor.assist_streak += u32::from(total / 12);
+                    actor.assist_streak_twelfths = total % 12;
                 }
             }
             Event::Progression(ProgressionEvent::CreepScore { id, ambient }) => {
@@ -235,7 +363,6 @@ pub(super) fn tally_combat_counters(
                     } else {
                         actor.creep_score += 1;
                         actor.creep_score_streak += 1;
-                        scores[id as usize - 1].active_streaks.creeps = true;
                     }
                 }
             }
@@ -265,24 +392,13 @@ impl PassiveIncome {
 }
 
 impl Room<'_> {
-    pub(super) fn aral_assist_gold(&mut self, index: usize, bounty: u32, shared: bool) -> f32 {
-        // One helper gets two quarters per coin. Two helpers get one each.
-        let balance = self.entities.gold(index);
-        let income = &mut self.state.scores[index].gold_income;
-        let remainder = income.assist_quarter_coins % 4;
-        let quarters = u64::from(bounty) * if shared { 1 } else { 2 };
-        let available = (4 * u64::from(u32::MAX - balance)).saturating_sub(remainder);
-        let paid = quarters.min(available);
-        income.assist_quarter_coins += paid;
-        self.entities
-            .set_gold(index, balance + ((remainder + paid) / 4) as u32);
-        paid as f32 / 4.
-    }
-
     pub(super) fn native_counter_seats(&self) -> usize {
         if self.is_5v5_enabled() {
             10
-        } else if matches!(self.layout, Layout::Aral { .. }) {
+        } else if matches!(
+            self.layout,
+            Layout::Aral { .. } | Layout::HalcyonFold { .. }
+        ) {
             6
         } else {
             0
@@ -334,8 +450,11 @@ impl Room<'_> {
         {
             let parts = (self.tick % TICK_HZ / PULSE_TICKS) as f32;
             let (gold, xp) = rate.pulse(hero.gold());
-            let spent = self.player_score(hero.id).map_or(0., |s| s.spent_pulse_xp);
-            return (parts * gold, (parts * xp - spent).max(0.));
+            let pending = self
+                .player_score(hero.id)
+                .and_then(|s| s.pulse_balance)
+                .map_or(parts * xp, |balance| balance as f32 - hero.xp());
+            return (parts * gold, pending);
         }
         (0., 0.)
     }
@@ -345,24 +464,29 @@ impl Room<'_> {
         // previous pulse crossed the threshold. Only borrow the shortfall
         // from pending XP. Keep all other XP on the whole-second ledger.
         let level = self.entities.level(i);
+        let earned = self.entities.xp(i);
+        let before = self.state.scores[i]
+            .pulse_balance
+            .unwrap_or(f64::from(earned));
+        let mut balance = before + f64::from(rate.pulse(self.entities.gold(i)).1);
         if level < 12
             && let Some(need) = self.native_xp_required(level)
+            && before >= f64::from(need)
         {
-            let previous = (self.tick - PULSE_TICKS) % TICK_HZ / PULSE_TICKS;
-            let pending = previous as f32 * rate.pulse(self.entities.gold(i)).1
-                - self.state.scores[i].spent_pulse_xp;
-            let earned = self.entities.xp(i);
-            if earned + pending >= need {
-                if earned < need {
-                    // Preserve the same f32 rounding as a whole payment at
-                    // the original balance followed by a threshold debit.
-                    let carry = (earned + rate.xp) - need;
-                    self.state.scores[i].spent_pulse_xp += rate.xp - carry;
-                    self.entities.set_xp(i, need);
-                }
-                self.apply_earned_levels(i, events);
+            if earned < need {
+                // Keep the whole-second economy identical to the ordinary
+                // payment. Fractional credit changes when 0434 becomes due.
+                let carry = (earned + rate.xp) - need;
+                self.state.scores[i].spent_pulse_xp += rate.xp - carry;
+                self.entities.set_xp(i, need);
+            }
+            self.apply_earned_levels(i, events);
+            for paid in level..self.entities.level(i) {
+                let threshold = self.native_xp_required(paid).expect("native XP");
+                balance = f64::from((balance - f64::from(threshold)) as f32);
             }
         }
+        self.state.scores[i].pulse_balance = Some(balance);
         if self.tick.is_multiple_of(TICK_HZ) {
             let remaining = rate.xp - std::mem::take(&mut self.state.scores[i].spent_pulse_xp);
             self.entities.set_xp(i, self.entities.xp(i) + remaining);
@@ -491,7 +615,7 @@ mod tests {
     use crate::combat::SpellEffect;
     use crate::ecs::world::base;
     #[test]
-    fn counter_resets_follow_each_kill_in_a_tick_without_changing_bounties() {
+    fn uncredited_deaths_leave_the_bounty_intact_until_a_credited_kill() {
         let mut scores = [PlayerScore::default(); 10];
         let death = |id, killer| crate::LifecycleEvent::Death { id, killer }.into();
         let last_hit = |id| ProgressionEvent::CreepScore { id, ambient: false }.into();
@@ -504,7 +628,7 @@ mod tests {
                 last_hit(5),
                 ProgressionEvent::Assist {
                     id: 5,
-                    shared: true,
+                    share: crate::AssistShare::Half,
                     gold: None,
                 }
                 .into(),
@@ -512,8 +636,11 @@ mod tests {
             ],
             6,
         );
-        assert_eq!(scores[4].combat_counters.death_streak, 1);
-        assert_eq!(scores[4].combat_counters.kill_streak, 0);
+        assert_eq!(scores[4].combat_counters.death_streak, 0);
+        assert_eq!(scores[4].combat_counters.kill_streak, 1);
+        assert_eq!(scores[4].combat_counters.creep_score_streak, 1);
+        assert_eq!(scores[4].combat_counters.assist_streak_value(), 0.5);
+        assert!(scores[4].defeat.is_none());
         assert_eq!(scores[4].cleared_streaks, Streaks::default());
         // ff8a37e1, row 38008: actor 1504 clears resources 9, 12, 15
         // and the credited killer 1501 clears resource 10 only once.
@@ -529,7 +656,7 @@ mod tests {
         );
         assert_eq!(scores[2].cleared_streaks, Streaks::default());
         assert_eq!(scores[1].combat_counters.kill_streak, 2);
-        assert_eq!(scores[4].combat_counters.death_streak, 2);
+        assert_eq!(scores[4].combat_counters.death_streak, 1);
         tally_combat_counters(&mut scores, &[], 6);
         assert_eq!(scores[4].cleared_streaks, Streaks::default());
     }
@@ -546,16 +673,18 @@ mod tests {
                 .set_position(i, crate::Position { x: 0., y: 0. });
         }
         let mut events = Vec::new();
+        for helper in [3, 5] {
+            world.hurt(helper, 1, 0, 1., DamageSchool::True, &mut events);
+        }
         world.hurt(6, 1, 0, 100_000., DamageSchool::True, &mut events);
-        world
-            .entities
-            .set_position(4, crate::Position { x: 30., y: 0. });
+        // Only #3 damaged the second victim. #5 is still in XP range.
+        world.hurt(3, 1, 1, 1., DamageSchool::True, &mut events);
         world.hurt(6, 1, 1, 100_000., DamageSchool::True, &mut events);
         let assists = events
             .iter()
             .filter_map(|event| match event {
-                Event::Progression(ProgressionEvent::Assist { id, shared, gold }) => {
-                    Some((*id, *shared, *gold))
+                Event::Progression(ProgressionEvent::Assist { id, share, gold }) => {
+                    Some((*id, share.weight(), *gold))
                 }
                 _ => None,
             })
@@ -563,9 +692,9 @@ mod tests {
         assert_eq!(
             assists,
             [
-                (3, true, Some(93.75)),
-                (5, true, Some(93.75)),
-                (3, false, Some(125.))
+                (5, 0.5, Some(93.75)),
+                (3, 0.5, Some(93.75)),
+                (3, 1., Some(125.))
             ]
         );
         assert_eq!(world.entities.gold(2), 2218);
@@ -580,7 +709,10 @@ mod tests {
         );
         // Spending whole coins leaves the three quarters in the account.
         world.entities.set_gold(2, 0);
-        assert_eq!(world.aral_assist_gold(2, 115, true), 28.75);
+        assert_eq!(
+            world.pay_assist_gold(2, HeroBounty::whole(115), crate::AssistShare::Half),
+            28.75
+        );
         assert_eq!(world.entities.gold(2), 29);
         let income = world.player_score(3).unwrap().gold_income;
         assert_eq!(income.assist_quarter_coins, 990);
@@ -599,7 +731,7 @@ mod tests {
                 death(2, 1),
                 ProgressionEvent::Assist {
                     id: 1,
-                    shared: false,
+                    share: crate::AssistShare::Full,
                     gold: None,
                 }
                 .into(),
@@ -632,7 +764,7 @@ mod tests {
         assert_eq!(
             scores[0].combat_counters,
             CombatCounters {
-                death_streak: 2,
+                death_streak: 1,
                 assists: 1,
                 ambient_minion_kills: 1,
                 creep_score: 1,
@@ -766,6 +898,52 @@ mod tests {
             );
             assert_eq!(team.at_ten.unwrap().hero_kills, 1);
         }
+    }
+
+    #[test]
+    fn aral_report_keeps_full_impacts_and_excludes_crystals_from_personal_turret_damage() {
+        // ARAL 00, tower 2015 at #43643 and crystal 2001 at #98475.
+        let mut w = World::new(13, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        w.use_aral_lane().unwrap();
+        let mut events = Vec::new();
+        let source = w.entities[0].id;
+        // Leave only the final turret alive so both it and the crystal
+        // can take their real killing blows in succession.
+        for i in 0..w.entities.len() {
+            if w.entities[i].kind == Kind::Tower && w.entities[i].team == 1 {
+                w.entities.set_hp(i, 0.);
+            }
+        }
+        let tower_hit = f32::from_bits(0x4337_76d5);
+        let crystal_hit = f32::from_bits(0x434a_c5d9);
+        for (kind, hit) in [
+            (Kind::Hero, 90.),
+            (Kind::Tower, tower_hit),
+            (Kind::Crystal, crystal_hit),
+        ] {
+            let target = w
+                .entities
+                .iter()
+                .position(|e| e.kind == kind && e.team == 1)
+                .unwrap();
+            w.entities.set_hp(target, 2.);
+            w.hurt(source, 0, target, hit, DamageSchool::Crystal, &mut events);
+            let removed = events.iter().find_map(|e| match e {
+                Event::Combat(crate::CombatEvent::Damage {
+                    amount, target: id, ..
+                }) if *id == w.entities[target].id => Some(*amount),
+                _ => None,
+            });
+            assert_eq!(removed, Some(2.), "{kind:?}");
+        }
+        let score = w.player_score(source).unwrap();
+        assert_eq!(score.damage_to_structures, tower_hit);
+        assert_eq!(score.damage_to_heroes, 90.);
+        assert_eq!(score.crystal_damage_to_heroes, 90.);
+        assert_eq!(w.structure_damage().towers.others, tower_hit);
+        assert_eq!(w.structure_damage().crystals.others, crystal_hit);
     }
 
     #[test]
@@ -992,6 +1170,28 @@ mod native_income_tests {
             assert!((world.entities.xp(0) + pending - expected).abs() < 1e-5);
         }
         assert!((world.entities.xp(0) - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn aral_varya_waits_for_the_first_eligible_pulse_at_an_exact_decimal_boundary() {
+        let mut w = World::new(11, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[]).unwrap();
+        w.use_aral_lane().unwrap();
+        w.entities[0].type_id = EntityTemplate::Varya.as_raw();
+        // 500 * 3E3851EB is just below 90. A rounded ledger can make
+        // the 501st pulse advance the hero one pulse too early.
+        let delta = f64::from(f32::from_bits(0x3e38_51eb));
+        assert!(500. * delta < 90.);
+        for pulse in 1..=502 {
+            w.tick = 29 * TICK_HZ + pulse * PULSE_TICKS;
+            let mut events = Vec::new();
+            w.native_passive_income(&mut events);
+            assert_eq!(w.entities.level(0), if pulse <= 501 { 4 } else { 5 });
+            let pending = w.pending_passive_income(w.entities.view(0)).1;
+            let total = delta * pulse as f64 - if pulse <= 501 { 0. } else { 90. };
+            assert_eq!(w.entities.xp(0) + pending, total as f32);
+        }
     }
 
     #[test]

@@ -126,6 +126,7 @@ pub(crate) enum Layout {
     Validation,
     Aral {
         hero_starts: [Position; 6],
+        stage: Box<crate::maps::aral::Stage>,
     },
     HalcyonFold {
         hero_starts: [Position; 6],
@@ -176,7 +177,7 @@ impl Layout {
         match self {
             Self::SoloMid { hero_starts } if kind == Kind::Hero => hero_starts[(id - 1) as usize],
             Self::SoloMid { .. } => point(team, 90., 0.),
-            Self::Aral { hero_starts }
+            Self::Aral { hero_starts, .. }
             | Self::HalcyonFold { hero_starts }
             | Self::Blitz { hero_starts, .. }
                 if kind == Kind::Hero =>
@@ -244,7 +245,10 @@ impl Layout {
 
     pub fn walkable(&self, p: Position) -> bool {
         match self {
-            Self::Aral { .. } => (-95.0..=95.).contains(&p.x) && (-7.0..=21.).contains(&p.y),
+            // Broad phase only. The A001 WSpawn mesh spans Z -14.367 to
+            // 32.734. The crystal ramps (ARAL 04 #83597 and 07 #53374)
+            // are above 21 and participate in sight, casts and combat.
+            Self::Aral { .. } => (-95.0..=95.).contains(&p.x) && (-15.0..=33.).contains(&p.y),
             Self::HalcyonFold { .. } | Self::Blitz { .. } => {
                 (-95.0..=95.).contains(&p.x) && (-12.0..=55.).contains(&p.y)
             }
@@ -307,14 +311,12 @@ impl Room<'_> {
             } else {
                 [4, 4, 6, 5, 5]
             };
-            let id = self.spawn(
+            self.spawn_lane_minion(
                 team,
-                Kind::Minion,
-                mid_lineup[slot],
+                self.stats[mid_lineup[slot]],
                 self.layout.wave(team, 0),
-                false,
+                events,
             );
-            events.push(LifecycleEvent::Spawn { id }.into());
         }
         if slot < 4 && !aram_mid_only {
             for team in 0..2 {
@@ -332,16 +334,14 @@ impl Room<'_> {
                     } else {
                         [4, 4, 6, 5]
                     };
-                    let id = self.spawn(
+                    self.spawn_lane_minion(
                         team,
-                        Kind::Minion,
-                        side_lineup[slot],
+                        self.stats[side_lineup[slot]],
                         crate::maps::solo_side::anchor(team, side),
-                        false,
+                        events,
                     );
                     let last = self.entities.len() - 1;
                     self.entities.set_solo_side(last, side);
-                    events.push(LifecycleEvent::Spawn { id }.into());
                 }
             }
         }
@@ -1321,7 +1321,11 @@ impl Room<'_> {
             .is_some_and(|i| self.entities.lifecycle(i).alive)
     }
 
-    pub(crate) fn solo_structure_protected(&self, target: &Entity) -> bool {
+    pub(crate) fn structure_protected(&self, target: &Entity) -> bool {
+        if matches!(self.layout, Layout::Aral { .. }) {
+            return matches!(target.kind, Kind::Tower | Kind::Crystal)
+                && self.aral_structure_protected(target);
+        }
         match target.kind {
             Kind::Armory => self.armory_protected(target),
             Kind::Tower => self.turret_guard_active(target),

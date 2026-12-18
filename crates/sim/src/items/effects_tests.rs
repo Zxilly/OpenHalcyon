@@ -768,8 +768,7 @@ fn vision_items_flare_flaregun_contraption_pak_tuff_superscout_and_trap_damage()
         instance: 2001,
         point: p0,
     };
-    // 2 base + 1 ScoutPak = 3 ScoutCam charges.
-    w.command(1, cam).unwrap();
+    // One adjusted ARAL charge plus one from Scout Pak.
     w.command(1, cam).unwrap();
     w.command(1, cam).unwrap();
     assert!(w.command(1, cam).is_err());
@@ -777,7 +776,7 @@ fn vision_items_flare_flaregun_contraption_pak_tuff_superscout_and_trap_damage()
     // SuperScout2000 (+3 charges, -60s cd, +3 hits, +60s life) + ScoutTrap reveal + Flare.
     w.sell_item(1, pak.instance).unwrap();
     let super_scout = w.purchase(1, BasicItem::SuperScout2000).unwrap().granted;
-    w.tick += 120 * TICK_HZ; // -60s from 180s recharge
+    w.tick += 110 * TICK_HZ; // The first charge uses the Scout Pak period.
     w.command(1, cam).unwrap();
     let cam_id = w.vision_devices().last().unwrap().id;
     // Extra 3 hits => takes 8 hits total to destroy before stealth (40 ticks)!

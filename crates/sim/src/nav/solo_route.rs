@@ -21,7 +21,10 @@ const COMMON: [(f32, f32); 16] = [
     (14.85, 3.),
     (13.17, 0.),
 ];
-const AWAY_EXTENSION: [(f32, f32); 3] = [(6.26, 0.), (0., 0.), (-6.26, 0.)];
+// c65272bb: slot 56 reaches -6.26 at 41.579s. Slot 53 traverses
+// +6.26, 0, -6.26 and -13.17 before combat. Beyond that observation
+// continue along the opposite side's road in reverse order.
+const CENTER: [f32; 3] = [6.26, 0., -6.26];
 
 fn waypoint(team: u8, index: usize) -> Option<Position> {
     if let Some(&(x, z)) = COMMON.get(index) {
@@ -30,11 +33,14 @@ fn waypoint(team: u8, index: usize) -> Option<Position> {
             y: if team == 0 || z == 0. { z } else { -z },
         });
     }
-    if team != 1 {
-        return None;
+    if let Some(&x) = CENTER.get(index - COMMON.len()) {
+        return Some(Position {
+            x: if team == 0 && x != 0. { -x } else { x },
+            y: 0.,
+        });
     }
-    let &(x, y) = AWAY_EXTENSION.get(index - COMMON.len())?;
-    Some(Position { x, y })
+    let reverse = (2 * COMMON.len() + CENTER.len() - 1).checked_sub(index)?;
+    waypoint(1 - team, reverse)
 }
 
 use crate::ecs::components::ActorNavigation;
@@ -126,28 +132,41 @@ mod tests {
         assert_eq!(w.nav_budget, budget);
         assert_eq!(w.entities.lane_step(i), Some((close, Some(enemy))));
         let fallback = w.layout.objective(1);
+        assert_eq!(waypoint(0, 16).unwrap().x.to_bits(), 0xc0c851ec);
+        assert_eq!(waypoint(1, 16).unwrap().x.to_bits(), 0x40c851ec);
+        assert_eq!(waypoint(0, 17).unwrap().x.to_bits(), 0);
+        assert_eq!(waypoint(1, 17).unwrap().x.to_bits(), 0);
         w.entities.set_position(i, Position { x: 0., y: 0. });
         {
             let team = w.entities[i].team;
             let pos = w.entities.position(i);
             let nav = w.entities.navigation_mut(i);
-            assert_eq!(march(team, pos, nav, fallback), fallback);
+            assert_eq!(march(team, pos, nav, fallback), Position { x: 6.26, y: 0. });
         }
         w.entities.set_position(i, Position { x: -70., y: 0. });
         {
             let team = w.entities[i].team;
             let pos = w.entities.position(i);
             let nav = w.entities.navigation_mut(i);
-            assert_eq!(march(team, pos, nav, fallback), fallback);
+            assert_eq!(march(team, pos, nav, fallback), Position { x: 6.26, y: 0. });
         }
-        assert_eq!(w.entities.navigation(i).solo_route_index, 16);
+        assert_eq!(w.entities.navigation(i).solo_route_index, 18);
         let away = w.index(first[1].unwrap()).unwrap();
         w.entities.set_position(away, Position { x: -7., y: 0. });
         let away_goal = w.layout.objective(0);
         w.entities.set_order(away, Command::MoveTo(away_goal));
         w.walk(away, away_goal, &mut Vec::new());
         assert_eq!(w.entities.navigation(away).solo_route_index, 19);
-        assert_eq!(w.entities.lane_step(away), Some((away_goal, None)));
+        assert_eq!(
+            w.entities.lane_step(away),
+            Some((
+                Position {
+                    x: f32::from_bits(0xc152b852),
+                    y: 0.
+                },
+                None
+            ))
+        );
         assert_eq!(w.nav_budget, budget);
     }
 }

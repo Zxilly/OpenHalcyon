@@ -241,6 +241,22 @@ impl Room<'_> {
         index: usize,
         instance: u32,
     ) -> Result<(), &'static str> {
+        let (pos, held) = self.entities[index]
+            .inventory
+            .iter()
+            .copied()
+            .enumerate()
+            .find(|(_, item)| item.instance == instance)
+            .ok_or("item not held")?;
+        self.apply_infusion(index, held, Some(pos))
+    }
+
+    pub(super) fn apply_infusion(
+        &mut self,
+        index: usize,
+        held: crate::HeldItem,
+        slot: Option<usize>,
+    ) -> Result<(), &'static str> {
         if crate::items::actives::is_item_silenced(
             self.entities.item_runtime(index),
             self.state.tick,
@@ -249,12 +265,6 @@ impl Room<'_> {
         }
         let hero_level = self.entities.level(index);
         let hero = &mut self.entities[index];
-        let pos = hero
-            .inventory
-            .iter()
-            .position(|h| h.instance == instance)
-            .ok_or("item not held")?;
-        let held = hero.inventory[pos];
         let rule = self
             .state
             .shop
@@ -262,11 +272,10 @@ impl Room<'_> {
             .ok_or("infusion unavailable")?;
         let effect = self.state.next_id;
         let next = effect.checked_add(1).ok_or("effect instance limit")?;
-        if let Some(slots) = &mut hero.aral_inventory {
-            slots.remove_held(held)?;
+        if let Some(pos) = slot {
+            hero.consume_inventory_unit(pos)?;
         }
         self.state.next_id = next;
-        hero.inventory.remove(pos);
         let hero_id = hero.id;
         let removed_old = hero.item_stats.infusion.map(|old| {
             let d = self
@@ -316,7 +325,8 @@ impl Room<'_> {
         self.state.pending_item_events.push(
             ItemEvent::InfusionApplied {
                 actor: hero.id,
-                item: instance,
+                item: held.instance,
+                on_purchase: slot.is_none(),
                 effect,
                 kind: held.kind,
                 level: hero_level,

@@ -1946,8 +1946,8 @@ mod tests {
         assert_eq!(
             world.state_digest(),
             // The shot allocator and in-flight identities are part of the authoritative state.
-            // Updated in Sprint 10 after removing the 3-tick silent pre-0x0415 hero basic-attack windup.
-            "a6bc19655b29c7eb64f7990f9baf57b3a30b807a429b43c7986a5ad73cf35581"
+            // 048D needs ordered, single-precision hits and a match-wide structure total.
+            "594fce48f77709ec2f319f529eaf7037051634fd0f47885b169d2fef8de0fc3b"
         );
     }
 

@@ -87,6 +87,10 @@ pub(crate) struct Equipped {
 }
 
 impl ItemStats {
+    pub(crate) fn attack_vamp(&self) -> f32 {
+        self.attack_passives.vamp
+    }
+
     pub(crate) fn has_attack_passives(&self) -> bool {
         let p = &self.attack_passives;
         p.bow || p.current || p.book || p.on_hit
@@ -140,6 +144,21 @@ pub(crate) fn refresh(hero: &mut Entity, shop: &Shop) {
 }
 
 impl Room<'_> {
+    /// ARAL 02 #12154, #13610, #16365. The flat Book heal has its own
+    /// source and precedes the killing strike and its percentage vamp.
+    pub(crate) fn heal_glaive_last_hit(&mut self, attacker: usize, events: &mut Vec<Event>) {
+        let hero = &self.entities[attacker];
+        if hero.item_stats.attack_passives.book {
+            self.heal_with_kind(
+                hero.id,
+                attacker,
+                self.state.shop.attacks.melee_heal,
+                crate::HealKind::Item,
+                events,
+            );
+        }
+    }
+
     fn retarget_idris_after_last_hit(&mut self, i: usize, victim: usize, events: &mut Vec<Event>) {
         let hero = &self.entities[i];
         if !matches!(self.layout, Layout::Aral { .. })
@@ -266,6 +285,7 @@ impl Room<'_> {
         } else {
             0.
         };
+        let bloodsong = hero.type_id == halcyon_data::EntityTemplate::Glaive.as_raw();
         let vamp = passive.vamp;
         let heal = if passive.book && matches!(kind, Kind::Neutral | Kind::Minion) {
             if hero.stats.range >= 4. {
@@ -277,6 +297,10 @@ impl Room<'_> {
             0.
         };
         self.hurt_basic_with_critical(source, team, target, damage, attack, events);
+        let book_paid = bloodsong
+            && kind == Kind::Minion
+            && self.is_aral_lane()
+            && self.entities.hp(target) <= 0.;
         let primary_weapon_loss = if matches!(attack.school, DamageSchool::Weapon) {
             (hp - self.entities.hp(target)).max(0.)
         } else {
@@ -304,9 +328,14 @@ impl Room<'_> {
             self.retarget_idris_after_last_hit(i, target, events);
         }
         let restoration = if living_mob_or_hero {
-            weapon_loss * vamp
+            // Bloodsong combines the passive and item rates for the primary hit.
+            (if bloodsong {
+                weapon_loss - primary_weapon_loss
+            } else {
+                weapon_loss
+            }) * vamp
                 + serpent_extra
-                + if self.entities.hp(target) <= 0. {
+                + if !book_paid && self.entities.hp(target) <= 0. {
                     heal
                 } else {
                     0.
@@ -315,7 +344,12 @@ impl Room<'_> {
             0.
         };
         if restoration > 0. {
-            self.heal_with_kind(source, i, restoration, crate::HealKind::Lifesteal, events);
+            let kind = if bloodsong && !book_paid && heal > 0. && self.entities.hp(target) <= 0. {
+                crate::HealKind::Item
+            } else {
+                crate::HealKind::Lifesteal
+            };
+            self.heal_with_kind(source, i, restoration, kind, events);
         }
     }
 }

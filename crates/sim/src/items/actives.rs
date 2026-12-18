@@ -2167,10 +2167,7 @@ impl Room<'_> {
             .position(|h| h.instance == held.instance)
             .ok_or("minion candy not held")?;
         let h = &mut self.entities[i];
-        if let Some(aral) = &mut h.aral_inventory {
-            let _ = aral.remove_held(held);
-        }
-        h.inventory.remove(pos);
+        h.consume_inventory_unit(pos)?;
 
         for j in 0..self.entities.len() {
             let m = &self.entities[j];
@@ -2308,10 +2305,7 @@ impl Room<'_> {
         let mw = mortal_wounds_multiplier(self.entities.item_runtime(i), tick);
         let amp = {
             let h = &mut self.entities[i];
-            if let Some(aral) = &mut h.aral_inventory {
-                let _ = aral.remove_held(held);
-            }
-            h.inventory.remove(pos);
+            h.consume_inventory_unit(pos)?;
             capacitor_heal_amp(h, &rules)
         };
         let burst_hp =
@@ -2463,7 +2457,7 @@ impl Room<'_> {
                 rt.flare_spent += 1;
                 rt.flare_cast_ready = tick + cast_cd;
             }
-            self.spawn_flare_device(i, held.instance, point, duration, &rules)?;
+            self.spawn_flare_device(i, held.instance, point, duration, false)?;
             self.state.pending_item_events.push(
                 ItemEvent::ItemActivated {
                     actor: self.entities[i].id,
@@ -2492,13 +2486,10 @@ impl Room<'_> {
                 .position(|h| h.instance == held.instance)
                 .ok_or("flare not held")?;
             let h = &mut self.entities[i];
-            if let Some(aral) = &mut h.aral_inventory {
-                let _ = aral.remove_held(held);
-            }
-            h.inventory.remove(pos);
+            h.consume_inventory_unit(pos)?;
             let src_id = h.id;
             self.entities.item_runtime_or_insert(i).flare_cast_ready = tick + cast_cd;
-            self.spawn_flare_device(i, held.instance, point, duration, &rules)?;
+            self.spawn_flare_device(i, held.instance, point, duration, true)?;
             self.state.pending_item_events.push(
                 ItemEvent::ItemActivated {
                     actor: src_id,
@@ -2557,6 +2548,7 @@ impl Room<'_> {
             ItemEvent::VisionDeployed {
                 device,
                 instance: held.instance,
+                consumed: false,
             }
             .into(),
         );
@@ -2579,7 +2571,7 @@ impl Room<'_> {
         instance: u32,
         point: Position,
         duration: u64,
-        rules: &ActiveRules,
+        consumed: bool,
     ) -> Result<(), &'static str> {
         let id = self.next_actor_id();
         self.state.next_id = id.checked_add(1).ok_or("entity id exhausted")?;
@@ -2598,10 +2590,20 @@ impl Room<'_> {
         .with_extras(0, expires_at);
         let handle = self.entities.ecs.spawn(device).id();
         self.vision_device_ids.push(handle);
-        // Permanently reveal enemy ScoutTraps and temporarily reveal enemy heroes in Flare radius.
-        self.reveal_in_flare(team, point, rules.flare_sight_radius, expires_at);
-        self.pending_item_events
-            .push(ItemEvent::VisionDeployed { device, instance }.into());
+        self.reveal_in_flare(
+            team,
+            point,
+            self.shop.effect_rules.active.flare_sight_radius,
+            expires_at,
+        );
+        self.pending_item_events.push(
+            ItemEvent::VisionDeployed {
+                device,
+                instance,
+                consumed,
+            }
+            .into(),
+        );
         Ok(())
     }
 }

@@ -68,6 +68,18 @@ pub(crate) struct WalkStep {
     pub position: Position,
 }
 
+impl WalkStep {
+    /// A sub-millimeter steering step still gives a valid heading. The dot
+    /// product comparison also rejects a zero-length step without dividing.
+    pub(crate) fn turns_back(self, from: Position, to: Position, cosine: f32) -> bool {
+        let vx = self.position.x - self.origin.x;
+        let vy = self.position.y - self.origin.y;
+        let dx = to.x - from.x;
+        let dy = to.y - from.y;
+        vx * dx + vy * dy < cosine * vx.hypot(vy) * dx.hypot(dy)
+    }
+}
+
 impl PartialEq for WalkStep {
     fn eq(&self, other: &Self) -> bool {
         self.tick == other.tick
@@ -140,10 +152,16 @@ pub(crate) struct ActorCombatClock {
     /// Movement sample phase for an opening exchange between Standard Blitz tanks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) opening_tank_phase: Option<u64>,
+    /// A displaced minion resumes pursuit only when its 0403 slide lands.
+    #[serde(skip)]
+    pub(crate) displaced_until: u64,
     pub next_attack: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tank_hero_swing: Option<TankHeroSwing>,
     pub(crate) lane_assist: Option<LaneAssist>,
+    /// Hero ids in first damage order for this lane unit's lifetime.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) lane_contributors: Option<[u8; 5]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) interrupted_contact: Option<InterruptedTankContact>,
     #[serde(skip_serializing_if = "Option::is_none")]

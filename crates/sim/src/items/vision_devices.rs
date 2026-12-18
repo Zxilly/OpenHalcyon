@@ -109,8 +109,42 @@ pub struct VisionDevice {
     expires_at: u64,
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub revealed: bool,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    reveal_expires: u64,
 }
 impl VisionDevice {
+    /// A VisionTotem loses its starting HP over its configured lifespan.
+    /// Each enemy attack takes a further point, even between drain pulses.
+    pub const STARTING_CAM_HP: u8 = 5;
+
+    pub fn cam_max_health(&self) -> f32 {
+        f32::from(Self::STARTING_CAM_HP.saturating_add(self.extra_hits))
+    }
+
+    pub fn age(&self, tick: u64) -> u64 {
+        tick.saturating_sub(self.born)
+    }
+
+    pub fn trap_detonation_tick(&self) -> Option<u64> {
+        self.detonate
+    }
+
+    pub fn cam_drain_per_second(&self) -> f32 {
+        self.cam_max_health() * TICK_HZ as f32 / self.cam_lifetime() as f32
+    }
+
+    fn cam_lifetime(&self) -> u64 {
+        self.expires_at.saturating_sub(self.born).max(1)
+    }
+
+    pub fn cam_health(&self, tick: u64) -> f32 {
+        let duration = self.cam_lifetime();
+        let unspent = duration.saturating_sub(self.age(tick));
+        // Multiply before division so that exact per-hit lifetime boundaries
+        // (30, 60, 90, 120 seconds on a starter cam) reach exactly zero.
+        (self.cam_max_health() * unspent as f32 / duration as f32 - f32::from(self.hits)).max(0.)
+    }
+
     pub(crate) fn new(
         id: u32,
         owner: u32,
@@ -131,6 +165,7 @@ impl VisionDevice {
             extra_hits: 0,
             expires_at: 0,
             revealed: false,
+            reveal_expires: 0,
         }
     }
     pub(crate) fn with_extras(mut self, extra_hits: u8, expires_at: u64) -> Self {
@@ -166,6 +201,17 @@ impl Charges {
     }
 }
 impl Room<'_> {
+    pub fn standard_totem_adjustment(&self) -> bool {
+        matches!(
+            self.layout,
+            Layout::Aral { .. }
+                | Layout::Blitz {
+                    variant: crate::map_blitz::BlitzVariant::Standard,
+                    ..
+                }
+        )
+    }
+
     /// Maximum charges and ticks per charge, shared by casting and snapshots.
     pub fn cam_recharge_rules(&self, index: usize) -> Option<(u8, u64)> {
         let hero = self.entities.get(index)?;
@@ -184,10 +230,16 @@ impl Room<'_> {
         } else {
             0
         };
-        let max_charges = self.state.shop.vision.charges.saturating_add(bonus_charges);
-        // The Rise 048A preset for Ability__Item__VisionTotem (c65272bb,
-        // 10.04s) shows 150 seconds. ARAL has a different recharge period.
-        let base = if self.is_5v5_enabled() { 150 } else { 180 };
+        // 1062 Standard3v3ScoutCamAdjust follows the two grants. Android
+        // 147219 shows a single use and 134s left six seconds after 044C.
+        // The shortest same-owner interval among 48 ARAL activations is
+        // 143s. Rise instead registers 2/150s in c65272bb at 10.04s.
+        let (capacity, base) = if self.standard_totem_adjustment() {
+            (1u8, 140)
+        } else {
+            (self.state.shop.vision.charges, 150)
+        };
+        let max_charges = capacity.saturating_add(bonus_charges);
         let period = (base * TICK_HZ).saturating_sub(cd_reduction).max(TICK_HZ);
         Some((max_charges, period))
     }
@@ -210,20 +262,74 @@ impl Room<'_> {
         charges.snapshot(max_charges, self.state.tick, period)
     }
 
+    pub fn scout_device_stealthed(&self, device: &VisionDevice) -> bool {
+        let age = device.age(self.tick);
+        !device.revealed
+            && match device.kind {
+                VisionDeviceKind::ScoutCam => age >= self.shop.vision.stealth,
+                VisionDeviceKind::ScoutTrap => {
+                    age >= self.shop.vision.arm && device.detonate.is_none()
+                }
+                VisionDeviceKind::Flare => false,
+            }
+    }
+
+    pub fn sees_scout_device(&self, team: u8, device: &VisionDevice) -> bool {
+        match device.kind {
+            VisionDeviceKind::ScoutCam => self.sees_scout_cam(team, device),
+            VisionDeviceKind::ScoutTrap => {
+                team == device.team
+                    || self.sees_stealth(team, device.point)
+                    || !self.scout_device_stealthed(device)
+                        && self.sees_position(team, device.point)
+            }
+            VisionDeviceKind::Flare => false,
+        }
+    }
+
+    /// Opposing cameras reveal each other within their sight radius. Keep this
+    /// separate from flare true sight, which also exposes stealthed heroes.
+    pub fn sees_scout_cam(&self, team: u8, device: &VisionDevice) -> bool {
+        device.kind == VisionDeviceKind::ScoutCam
+            && (team == device.team
+                || self.sees_stealth(team, device.point)
+                || if self.scout_device_stealthed(device) {
+                    self.vision_devices().any(|ally| {
+                        ally.kind == VisionDeviceKind::ScoutCam
+                            && ally.team == team
+                            && self.cam_sight(ally.point, device.point)
+                    })
+                } else {
+                    self.sees_position(team, device.point)
+                })
+    }
+
+    fn cam_sight(&self, origin: Position, p: Position) -> bool {
+        const SCOUT_CAM_SIGHT: f32 = 10.;
+        origin.dist(p) <= SCOUT_CAM_SIGHT
+            && (self.is_5v5_enabled() || self.layout.clear(origin, p))
+            && self
+                .native_navigation
+                .as_ref()
+                .is_none_or(|nav| nav.can_see(origin, p))
+    }
+
+    pub(crate) fn attackable_scout_cam(&self, i: usize, id: u32) -> Option<Position> {
+        let actor = &self.entities[i];
+        let device = self.vision_devices().find(|v| v.id == id)?;
+        (actor.kind == Kind::Hero
+            && actor.team != device.team
+            && self.sees_scout_cam(actor.team, device))
+        .then_some(device.point)
+    }
+
     pub fn visible_enemy_cams(&self, actor: u32) -> Vec<u32> {
         let Some(i) = self.index(actor) else {
             return Vec::new();
         };
         let e = &self.entities[i];
         self.vision_devices()
-            .filter(|v| {
-                v.kind == VisionDeviceKind::ScoutCam
-                    && v.team != e.team
-                    && (self.tick < v.born + self.shop.vision.stealth
-                        || v.revealed
-                        || self.sees_stealth(e.team, v.point))
-                    && self.sees_position(e.team, v.point)
-            })
+            .filter(|v| v.team != e.team && self.sees_scout_cam(e.team, v))
             .map(|v| v.id)
             .collect()
     }
@@ -246,6 +352,7 @@ impl Room<'_> {
                 )
             {
                 v.revealed = true;
+                v.reveal_expires = v.reveal_expires.max(until);
             }
         }
         for idx in 0..self.entities.len() {
@@ -273,14 +380,7 @@ impl Room<'_> {
             v.team == team
                 && match v.kind {
                     VisionDeviceKind::Flare => v.point.dist(p) <= flare_radius,
-                    VisionDeviceKind::ScoutCam => {
-                        v.point.dist(p) <= 10.
-                            && (self.is_5v5_enabled() || self.layout.clear(v.point, p))
-                            && self
-                                .native_navigation
-                                .as_ref()
-                                .is_none_or(|nav| nav.can_see(v.point, p))
-                    }
+                    VisionDeviceKind::ScoutCam => self.cam_sight(v.point, p),
                     VisionDeviceKind::ScoutTrap => {
                         v.point.dist(p) <= self.shop.vision.sight
                             && (self.is_5v5_enabled() || self.layout.clear(v.point, p))
@@ -311,17 +411,17 @@ impl Room<'_> {
         let hero = &self.entities[i];
         let active_rules = self.shop.effect_rules.active;
         let (kind, point) = if let Some(p) = point {
-            let is_aral = matches!(self.layout, Layout::Aral { .. }) && i < 6;
+            let has_three_lane_slots = self.standard_totem_adjustment() && i < 6;
             let is_5v5 =
                 matches!(self.layout, Layout::SoloMid { .. }) && self.is_5v5_enabled() && i < 10;
-            if !is_aral && !is_5v5 {
+            if !has_three_lane_slots && !is_5v5 {
                 return Err("vision deployment unavailable");
             }
             let holds_scout_pak = hero
                 .inventory
                 .iter()
                 .any(|s| s.instance == instance && s.kind == BasicItem::ScoutPak);
-            if is_aral {
+            if has_three_lane_slots {
                 let holds_totem = hero.aral_inventory.as_ref().is_some_and(|slots| {
                     slots.slots().iter().flatten().any(|s| {
                         s.instance == instance
@@ -431,11 +531,7 @@ impl Room<'_> {
                     .iter()
                     .position(|item| item.instance == instance && item.kind == BasicItem::ScoutTrap)
                     .ok_or("scout trap not held")?;
-                let sold = hero.inventory[index];
-                if let Some(aral) = hero.aral_inventory.as_mut() {
-                    aral.remove_held(sold)?;
-                }
-                hero.inventory.remove(index);
+                hero.consume_inventory_unit(index)?;
                 if let Some(c) = self.state.vision_charges.get_mut(i) {
                     c.trap_ready = tick + vision_rules.cooldown;
                 } else {
@@ -457,11 +553,78 @@ impl Room<'_> {
         );
         let handle = self.entities.ecs.spawn(device).id();
         self.vision_device_ids.push(handle);
-        self.pending_item_events
-            .push(ItemEvent::VisionDeployed { device, instance }.into());
+        self.pending_item_events.push(
+            ItemEvent::VisionDeployed {
+                device,
+                instance,
+                consumed: kind == VisionDeviceKind::ScoutTrap,
+            }
+            .into(),
+        );
         Ok(())
     }
+    pub(crate) fn advance_scout_attack(
+        &mut self,
+        i: usize,
+        id: u32,
+        events: &mut Vec<crate::Event>,
+    ) {
+        let Some(point) = self.attackable_scout_cam(i, id) else {
+            self.entities.combat_clock_mut(i).winding = None;
+            self.entities.set_order(i, crate::Command::Stop);
+            return;
+        };
+        let clock = self.entities.combat_clock(i);
+        if self.entities.position(i).dist(point) > self.entity_attack_range(i) {
+            self.entities.combat_clock_mut(i).winding = None;
+            self.walk(i, point, events);
+            return;
+        }
+        if self.tick < clock.next_attack || self.entities.status(i).stun_until > self.tick {
+            return;
+        }
+        let source = self.entities[i].id;
+        const WINDUP_TICKS: u64 = TICK_HZ / 5;
+        if let Some((release, target)) = clock.winding {
+            if target != id {
+                self.entities.combat_clock_mut(i).winding = None;
+                return;
+            }
+            if self.tick < release {
+                return;
+            }
+            self.entities.combat_clock_mut(i).winding = None;
+            if let Ok(hit) = self.resolve_cam_hit(i, id, release.saturating_sub(WINDUP_TICKS)) {
+                events.push(hit.into());
+            }
+        } else {
+            // 0415 precedes 041E by one short basic-attack windup.
+            let face = clock.next_attack < self.tick;
+            let release = self.tick + WINDUP_TICKS;
+            self.entities.combat_clock_mut(i).winding = Some((release, id));
+            events.push(
+                ItemEvent::ScoutCamAttack {
+                    source,
+                    device: id,
+                    face,
+                }
+                .into(),
+            );
+        }
+    }
+
     pub(crate) fn hit_device(&mut self, i: usize, id: u32) -> Result<(), &'static str> {
+        let event = self.resolve_cam_hit(i, id, self.tick)?;
+        self.pending_item_events.push(event.into());
+        Ok(())
+    }
+
+    fn resolve_cam_hit(
+        &mut self,
+        i: usize,
+        id: u32,
+        started: u64,
+    ) -> Result<ItemEvent, &'static str> {
         let e = &self.entities[i];
         let e_pos = self.entities.position(i);
         let Some((j, v)) = self
@@ -472,15 +635,12 @@ impl Room<'_> {
         else {
             return Err("unknown device");
         };
-        let revealed = self.tick < v.born + self.shop.vision.stealth
-            || v.revealed
-            || self.sees_stealth(e.team, v.point);
+        let source = e.id;
         let clock = self.entities.combat_clock(i);
-        if v.kind != VisionDeviceKind::ScoutCam
+        if e.kind != Kind::Hero
             || v.team == e.team
-            || !revealed
-            || e_pos.dist(v.point) > e.stats.range
-            || !self.sees_position(e.team, v.point)
+            || !self.sees_scout_cam(e.team, &v)
+            || e_pos.dist(v.point) > self.entity_attack_range(i)
             || self.entities.status(i).stun_until > self.tick
             || clock.winding.is_some()
             || clock.next_attack > self.tick
@@ -488,10 +648,11 @@ impl Room<'_> {
             return Err("cannot hit scout cam");
         }
         let interval = self.basic_attack_interval(i, 0.);
-        self.entities.combat_clock_mut(i).next_attack = self.tick + interval;
+        // The windup belongs to the attack period, including on a device.
+        self.entities.combat_clock_mut(i).next_attack = (started + interval).max(self.tick + 1);
         let handle = self.vision_device_ids[j];
-        let max_hits = 5u8.saturating_add(v.extra_hits);
-        if v.hits + 1 >= max_hits {
+        let killed = v.cam_health(self.tick) <= 1.;
+        if killed {
             self.entities.ecs.despawn(handle);
             self.vision_device_ids.remove(j);
         } else {
@@ -501,7 +662,11 @@ impl Room<'_> {
                 .expect("registered scout cam")
                 .hits += 1;
         }
-        Ok(())
+        Ok(ItemEvent::ScoutCamHit {
+            source,
+            device: id,
+            killed,
+        })
     }
     pub(crate) fn advance_devices(&mut self) {
         if self.vision_device_ids.is_empty() {
@@ -542,13 +707,23 @@ impl Room<'_> {
                 {
                     continue;
                 }
+                if !self.entities.status(j).blocks_debuffs(self.tick) {
+                    trap_events.push(
+                        ItemEvent::ScoutTrapReveal {
+                            device: trap.id,
+                            target: target.id,
+                            duration_ticks: self.shop.vision.reveal,
+                        }
+                        .into(),
+                    );
+                }
                 let dmg = crate::items::shop::mitigated(raw, target.stats.shield, 0.);
-                self.hurt_item(
+                self.hurt_item_with_effect(
                     trap.owner,
                     trap.team,
                     j,
                     dmg,
-                    DamageSchool::Crystal,
+                    (DamageSchool::Crystal, crate::ImpactEffect::ScoutTrap),
                     &mut trap_events,
                 );
             }
@@ -559,6 +734,7 @@ impl Room<'_> {
 
 #[derive(Clone, Copy)]
 struct DetonatedTrap {
+    id: u32,
     owner: u32,
     team: u8,
     point: Position,
@@ -578,10 +754,13 @@ fn step_devices(
     mut commands: Commands,
 ) {
     for (handle, mut device) in &mut devices {
+        if device.revealed && tick >= device.reveal_expires {
+            device.revealed = false;
+            device.reveal_expires = 0;
+        }
         match device.kind {
             VisionDeviceKind::ScoutCam => {
-                let expiry = device.expires_at.max(device.born + rules.life);
-                if tick >= expiry {
+                if device.cam_health(tick) <= 0. {
                     commands.entity(handle).despawn();
                 }
             }
@@ -611,6 +790,7 @@ fn step_devices(
                             }
                         }
                         detonations.lock().unwrap().push(DetonatedTrap {
+                            id: device.id,
                             owner: device.owner,
                             team: device.team,
                             point: device.point,
@@ -669,13 +849,15 @@ mod tests {
             )
             .is_err()
         );
+        assert_eq!(w.cam_charge_snapshot(0), (1, 0));
         w.command(1, deploy).unwrap();
-        w.command(1, deploy).unwrap();
+        assert_eq!(w.cam_charge_snapshot(0), (0, 140 * TICK_HZ));
         assert!(w.command(1, deploy).is_err());
-        assert_ne!(
-            w.vision_devices().next().unwrap().id,
-            w.vision_devices().nth(1).unwrap().id
-        );
+        let first_id = w.vision_devices().next().unwrap().id;
+        w.tick = 140 * TICK_HZ - 1;
+        assert!(w.command(1, deploy).is_err());
+        w.tick += 1;
+        assert_eq!(w.cam_charge_snapshot(0), (1, 0));
         w.entities.set_position(0, Position { x: -88., y: 10. });
         assert!(w.device_sight(0, p));
         assert!(!w.device_sight(1, p));
@@ -683,9 +865,9 @@ mod tests {
         w.advance_devices();
         assert!(!w.device_sight(0, p));
         w.entities.set_position(0, p);
-        assert!(w.command(1, deploy).is_err());
-        w.tick = 180 * TICK_HZ;
         w.command(1, deploy).unwrap();
+        assert_ne!(w.vision_devices().next().unwrap().id, first_id);
+        assert!(w.command(1, deploy).is_err());
         assert!(w.command(1, deploy).is_err());
     }
     #[test]
@@ -716,14 +898,92 @@ mod tests {
             w.command(enemy, Command::HitScoutCam { device }).unwrap();
         }
         assert!(w.vision_devices().len() == 0);
+        w.tick = 140 * TICK_HZ;
         w.command(1, deploy).unwrap();
         let second = w.vision_devices().next().unwrap().id;
-        w.tick = 60;
+        w.tick += 60;
         assert!(
             w.command(enemies[0], Command::HitScoutCam { device: second })
                 .is_err()
         );
     }
+    #[test]
+    fn opposing_cameras_reveal_each_other_and_damage_shortens_life() {
+        let mut w = aral();
+        let p = Position { x: 0., y: 10. };
+        let other = Position { x: 8.68, ..p };
+        w.entities.set_position(0, p);
+        w.entities.set_position(1, other);
+        let deploy = |point| Command::DeployVisionTotem {
+            instance: AralStarter::VisionTotem.grant().instance,
+            point,
+        };
+        w.command(1, deploy(p)).unwrap();
+        let camera = *w.vision_devices().next().unwrap();
+        w.tick = 79 * TICK_HZ;
+        assert!(w.command(2, Command::Attack(camera.id)).is_err());
+        w.command(2, deploy(other)).unwrap();
+        assert_eq!(w.visible_enemy_cams(2), [camera.id]);
+        assert!(
+            !w.sees_stealth(1, p),
+            "cam detection must not reveal heroes"
+        );
+        assert!((camera.cam_health(w.tick) - 71. / 30.).abs() < 1e-5);
+        w.entities.set_position(1, p);
+        w.command(2, Command::HitScoutCam { device: camera.id })
+            .unwrap();
+        w.tick = 119 * TICK_HZ;
+        w.advance_devices();
+        assert_eq!(w.vision_devices().len(), 2);
+        w.tick = 120 * TICK_HZ;
+        w.advance_devices();
+        assert_eq!(w.vision_devices().len(), 1);
+        assert!(w.visible_enemy_cams(2).is_empty());
+        assert!(!w.device_sight(0, p));
+    }
+
+    #[test]
+    fn native_attack_order_winds_up_repeats_and_stops_when_the_cam_is_gone() {
+        let mut world = aral();
+        let point = Position { x: 0., y: 10. };
+        for i in [0, 1] {
+            world.entities.set_position(i, point);
+            world
+                .command(
+                    world.entities[i].id,
+                    Command::DeployVisionTotem {
+                        instance: AralStarter::VisionTotem.grant().instance,
+                        point,
+                    },
+                )
+                .unwrap();
+        }
+        let device = world.vision_devices().next().unwrap().id;
+        world.tick = 79 * TICK_HZ;
+        world.command(2, Command::Attack(device)).unwrap();
+        let mut plays = 0;
+        let mut hits = Vec::new();
+        for _ in 0..8 * TICK_HZ {
+            for event in world.step() {
+                match event {
+                    crate::Event::Item(ItemEvent::ScoutCamAttack { source: 2, .. }) => plays += 1,
+                    crate::Event::Item(ItemEvent::ScoutCamHit {
+                        source: 2, killed, ..
+                    }) => hits.push(killed),
+                    _ => {}
+                }
+            }
+            if world.entities.order(1) == Command::Stop {
+                break;
+            }
+        }
+        assert_eq!(plays, 3);
+        assert_eq!(hits, [false, false, true]);
+        assert!(world.visible_enemy_cams(2).is_empty());
+        assert_eq!(world.entities.order(1), Command::Stop);
+        assert!(world.entities.combat_clock(1).winding.is_none());
+    }
+
     #[test]
     fn trap_consumes_owned_instance_then_reveals_only_enemies_in_blast() {
         let mut w = aral();

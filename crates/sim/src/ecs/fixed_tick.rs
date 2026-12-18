@@ -233,6 +233,7 @@ fn advance_devices(ecs: &mut Ecs) {
 }
 fn spell_families(ecs: &mut Ecs) {
     let contested = with_room(ecs, |room, events, _| {
+        room.advance_aral_turrets(events);
         room.advance_spell_family::<crate::combat::SpellEffect>(events);
         room.advance_spell_family::<crate::heroes::native::chakram::Chakram>(events);
         room.advance_spell_family::<crate::heroes::native::lorelai::Water>(events);
@@ -253,6 +254,8 @@ fn team_upkeep(ecs: &mut Ecs) {
 }
 fn advance_active_effects(ecs: &mut Ecs) {
     with_room(ecs, |room, events, _| {
+        room.advance_ace_buffs(events);
+        room.advance_captains(events);
         crate::items::actives::advance_active_effects(room, events);
     });
 }
@@ -271,6 +274,7 @@ fn actor_turns(ecs: &mut Ecs) {
             None => room.resolve_actor_turns::<false>(events, None),
         }
         events.append(&mut room.state.pending_item_events);
+        room.resolve_aces(events);
     });
 }
 fn milestones(ecs: &mut Ecs) {
