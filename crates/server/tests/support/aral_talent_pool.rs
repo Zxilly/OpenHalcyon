@@ -474,7 +474,7 @@ async fn cross_home_aral_equips_only_committed_numeric_entitlements() {
     }
     {
         use axum::http::StatusCode;
-        use halcyon_protocol::player_actions::{ActionRequest, PlayerAction};
+        use halcyon_protocol::player_actions::{ActionContext, ActionRequest, PlayerAction};
         let member = node(&cluster, action_home);
         let secret = Uuid::new_v4().to_string();
         rpc(
@@ -492,14 +492,27 @@ async fn cross_home_aral_equips_only_committed_numeric_entitlements() {
         let router = &node(&cluster, action_home).rpc;
         let token = Some(public_guest.session_token.as_str());
         let route = format!("/api/v1/matches/{}/actions", allocation.id);
-        let private = rest(router, "GET", &route, token, Value::Null, StatusCode::OK).await;
+        let inspect = || async {
+            serde_json::from_value::<ActionContext>(
+                rest(router, "GET", &route, token, Value::Null, StatusCode::OK).await,
+            )
+            .unwrap()
+        };
+        let private = inspect().await;
+        let totem = halcyon_sim::AralStarter::VisionTotem.grant();
+        assert!(
+            private
+                .items
+                .iter()
+                .any(|item| item.template == totem.template && item.instance == totem.instance)
+        );
         let req = ActionRequest {
-            sequence: private["nextSequence"].as_u64().unwrap(),
+            sequence: private.next_sequence,
             expires_at_ms: chrono::Utc::now().timestamp_millis() + 25_000,
             action: PlayerAction::DeployVisionTotem {
-                instance: 2001,
-                x: private["x"].as_f64().unwrap() as f32,
-                z: private["z"].as_f64().unwrap() as f32,
+                instance: totem.instance,
+                x: private.x,
+                z: private.z,
             },
         };
         let payload = serde_json::to_value(req).unwrap();
@@ -514,24 +527,24 @@ async fn cross_home_aral_equips_only_committed_numeric_entitlements() {
             )
         };
         tokio::join!(call(), call());
-        let next = rest(router, "GET", &route, token, Value::Null, StatusCode::OK).await;
-        assert_eq!(next["nextSequence"], req.sequence + 1);
-        // The retry spent no second charge. A second, fresh placement succeeds; a third fails.
-        for (offset, code) in [(1, StatusCode::NO_CONTENT), (2, StatusCode::CONFLICT)] {
-            rest(
-                router,
-                "POST",
-                &route,
-                token,
-                serde_json::to_value(ActionRequest {
-                    sequence: req.sequence + offset,
-                    ..req
-                })
-                .unwrap(),
-                code,
-            )
-            .await;
-        }
+        assert_eq!(inspect().await.next_sequence, req.sequence + 1);
+        // Standard3v3ScoutCamAdjust gives ARAL one initial use. A new
+        // placement is on cooldown, while the original receipt stays valid.
+        rest(
+            router,
+            "POST",
+            &route,
+            token,
+            serde_json::to_value(ActionRequest {
+                sequence: req.sequence + 1,
+                ..req
+            })
+            .unwrap(),
+            StatusCode::CONFLICT,
+        )
+        .await;
+        call().await;
+        assert_eq!(inspect().await.next_sequence, req.sequence + 2);
     }
     for member in cluster.into_iter().flatten() {
         member.stop().await;
