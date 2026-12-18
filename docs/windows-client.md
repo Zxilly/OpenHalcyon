@@ -103,7 +103,9 @@ reserved that card, it tries Celeste, Joule, Lorelai and Baptiste in order.
 The first `0x0463` ends draft input. The check then waits for the
 scene, chooses a build, upgrades B, moves, aims a point ability and
 sends the Vision quick message. It checks the queue, control stream,
-13 first-message lengths and the server's acceptance of the quick message.
+13 common first-message lengths and the server's acceptance of the quick message.
+Blitz selects the first unlocked talent before the build and requires a
+six-byte `0x0484` body. The two pickers share a Select button.
 Fold also clicks the recommended item once before leaving base. It waits
 for a fourteenth control message, the `0x0439` purchase request with a
 14-byte body, and saves `purchase.png`. The request confirms the input.
@@ -166,8 +168,8 @@ name to loopback, where OpenHalcyon serves HTTP port 80. The port binding
 capability is scoped to this namespace. Host DNS and hosts files are untouched.
 Do not enter account credentials. All sessions start with a new local guest.
 
-The server defaults to `android-147219`. This harness selects
-`client_build = "windows-102405"` in its temporary server.toml. Windows
+The harness uses the default dual-build configuration without setting
+`client_build`. It leaves both native bootstrap URLs available. Windows
 accepts the local bootstrap authority and submits a guest request matching
 the 13-position arity, game name and revision checks. The Windows profile
 uses server start time as a fallback cohort because local accounts lack a

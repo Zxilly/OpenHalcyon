@@ -119,15 +119,27 @@ impl KnownQueue {
         match self {
             Self::BlitzBotsSolo => "*GameMode_Blitz_SoloBots*",
             Self::BlitzPvpPure => "*GameMode_Blitz_Pure*",
+            Self::BlitzPvpRanked | Self::BlitzRanked => "*GameMode_Blitz_Ranked*",
             Self::SoloBotsFold | Self::StandardBotsSolo => "*GameMode_HF_SoloBots*",
             Self::BattleRoyaleBotsSolo => "*GameMode_Aral_SoloBots*",
-            Self::Tutorial02 => "*GameMode_Tutorial_Tutorial02*",
-            Self::Tutorial5v5 => "*GameMode_Tutorial_Tutorial05_5v5*",
+            Self::Tutorial02 | Self::SinglePlayerTutorial02 => "*GameMode_Tutorial_Tutorial02*",
+            Self::Tutorial5v5 | Self::SinglePlayerTutorialFive => {
+                "*GameMode_Tutorial_Tutorial05_5v5*"
+            }
             Self::OnslaughtPrivate | Self::HordePrivate => "*GameMode_Horde_Private*",
             Self::OneForAllExperiment => "*GameMode_Experiment_OneForAll*",
             Self::AramExperiment => "*GameMode_Experiment_Aram*",
             _ => self.mode().asset(),
         }
+    }
+
+    /// Both CE builds link these modes to TestingGrounds_Blitz and
+    /// Blitz_3v3. Talent eligibility is independent of the map variant.
+    pub const fn uses_standard_blitz(self) -> bool {
+        matches!(
+            self,
+            Self::BlitzBotsSolo | Self::BlitzPvpPure | Self::BlitzPvpRanked | Self::BlitzRanked
+        )
     }
 
     /// True for single-human vs AI bots queues (auto-backfilled on room allocation).
@@ -198,6 +210,7 @@ queues! {
     PvpRankedFold = "3v3_pvp_ranked" => RankedFold,
     FoldRanked = "3v3_ranked" => RankedFold,
     RankedFold = "ranked_3v3" => RankedFold,
+    Casual = "casual" => CasualFold,
     PvpCasualFold = "3v3_pvp_casual" => CasualFold,
     FoldCasual = "3v3_casual" => CasualFold,
     CasualFold = "casual_3v3" => CasualFold,
@@ -221,6 +234,9 @@ queues! {
     Solo = "solo" => SoloBots,
     CoopBots = "5v5_bots_coop" => CoopBots,
     Coop = "5v5_coop" => CoopBots,
+    PrivatePartyFive = "private_party_vg_5v5" => Private,
+    PrivatePartyDraftFive = "private_party_draft_match_5v5" => PrivateDraft,
+    PrivateBotsPartyFive = "private_bots_party_5v5" => PrivateBots,
     Private = "5v5_private" => Private,
     PvpPrivate = "5v5_pvp_private" => Private,
     PrivateDraft = "5v5_private_draft" => PrivateDraft,
@@ -230,23 +246,30 @@ queues! {
     AralCasual = "aral_casual" => Aral,
     Aral = "aral" => Aral,
     BattleRoyaleBotsSolo = "battle_royale_bots_solo" => Aral,
+    SinglePlayerTutorial01 = "single_player_tutorial_01" => Tutorial,
+    SinglePlayerTutorial02 = "single_player_tutorial_02" => Tutorial,
+    SinglePlayerTutorialFive = "single_player_tutorial_05_5v5" => Tutorial,
     Tutorial = "tutorial" => Tutorial,
     Tutorial01 = "tutorial_01" => Tutorial,
     Tutorial02 = "tutorial_02" => Tutorial,
     Tutorial5v5 = "tutorial_5v5" => Tutorial,
     Onslaught = "onslaught" => Onslaught,
     Horde = "horde" => Onslaught,
+    CasualHorde = "casual_horde" => Onslaught,
     HordeCasual = "horde_casual" => Onslaught,
     OnslaughtPrivate = "onslaught_private" => Onslaught,
     HordePrivate = "horde_private" => Onslaught,
     Rumble = "rumble" => Rumble,
+    FiveRumbleCasual = "5v5_rumble_casual" => Rumble,
     RumbleCasual = "rumble_casual" => Rumble,
     HalcyonFold5v5 = "5v5_halcyon_fold" => Rumble,
     OneForAll = "one_for_all" => OneForAll,
+    PvpOneForAllFive = "5v5_pvp_oneforall" => OneForAll,
     OneForAllFive = "5v5_one_for_all" => OneForAll,
     OneForAllExperiment = "experiment_one_for_all" => OneForAll,
     Aram = "aram" => Aram,
     AramCasual = "aram_casual" => Aram,
+    FiveAramCasual = "5v5_aram_casual" => Aram,
     AramFive = "5v5_aram" => Aram,
     AramExperiment = "experiment_aram" => Aram,
     Bravery = "bravery" => Bravery,

@@ -160,12 +160,13 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [sampledAt, startedAt, serverVersion, clientBuild, onlinePlayers, queuedPlayers, activeMatches]
+                required: [sampledAt, startedAt, serverVersion, clientBuild, clientBuilds, onlinePlayers, queuedPlayers, activeMatches]
                 properties:
                   sampledAt: {$ref: '#/components/schemas/Timestamp'}
                   startedAt: {$ref: '#/components/schemas/Timestamp'}
                   serverVersion: {type: string}
-                  clientBuild: {type: integer, example: 147219}
+                  clientBuild: {type: integer, example: 147219, description: Fallback revision for calls without build information}
+                  clientBuilds: {type: array, items: {type: integer}, example: [147219, 102405]}
                   onlinePlayers: {type: integer, minimum: 0, description: 归属本实例且在线的去重玩家数，含在远端对局中的本服玩家}
                   queuedPlayers: {type: integer, minimum: 0, description: 本服处于 pending_auto 或 match_pending 的去重玩家数，含联邦队列}
                   activeMatches: {type: integer, minimum: 0, description: 本机托管且尚未进入 ended 的房间数}

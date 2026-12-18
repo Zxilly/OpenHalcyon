@@ -2,10 +2,11 @@ use halcyon_platform::{LobbyPhase, PlayerProfile};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{Error, Platform};
+use crate::{ClientBuild, Error, Platform};
 
 pub(crate) async fn begin(
     platform: &Platform,
+    build: ClientBuild,
     session: &str,
     params: &[Value],
 ) -> Result<Value, Error> {
@@ -38,12 +39,12 @@ pub(crate) async fn begin(
         && peers.spectate_friend(session, friend).await?
     {
         return platform
-            .start_session(session, &platform.app.profile(session).await?)
+            .start_session(build, session, &platform.app.profile(session).await?)
             .await;
     }
     platform.app.start_spectating(session, friend).await?;
     platform
-        .start_session(session, &platform.app.profile(session).await?)
+        .start_session(build, session, &platform.app.profile(session).await?)
         .await
 }
 
@@ -57,10 +58,14 @@ pub(crate) async fn leave(platform: &Platform, session: &str) -> Result<(), Erro
     Ok(())
 }
 
-pub(crate) async fn exit(platform: &Platform, session: &str) -> Result<Value, Error> {
+pub(crate) async fn exit(
+    platform: &Platform,
+    build: ClientBuild,
+    session: &str,
+) -> Result<Value, Error> {
     leave(platform, session).await?;
     platform
-        .project_player_info(&platform.app.profile(session).await?)
+        .project_player_info(build, &platform.app.profile(session).await?)
         .await
 }
 

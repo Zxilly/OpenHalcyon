@@ -1891,6 +1891,7 @@ impl Platform {
 
     pub(crate) async fn content_rpc(
         &self,
+        build: crate::ClientBuild,
         profile: &PlayerProfile,
         m: RpcMethod,
         params: &[Value],
@@ -1903,8 +1904,12 @@ impl Platform {
             };
             let fields = self.meta.player_fields(profile.player_id).await?;
             let entitlements = self.ownership_entitlements(profile.player_id).await?;
-            let mut info =
-                self.player_info_with_entitlements(profile, Default::default(), entitlements);
+            let mut info = self.player_info_with_entitlements(
+                build,
+                profile,
+                Default::default(),
+                entitlements,
+            );
             let target_currency = serde_json::to_value(TargetingCurrency {
                 currency: &fields.currency,
             })?;
@@ -1926,7 +1931,7 @@ impl Platform {
             }
             // The PC menu parses these two documents from a string returnValue.
             // getSkinManifest already has that representation on both builds.
-            if self.client_build == crate::ClientBuild::Windows102405
+            if build == crate::ClientBuild::Windows102405
                 && matches!(
                     m,
                     RpcMethod::GetBuffManifest | RpcMethod::GetSeasonRewardsManifest
@@ -1959,7 +1964,7 @@ impl Platform {
                     InventoryField::SkinProgress(SkinProgress::from_inventory(&owned.items))
                 }
                 InventoryClass::Mastery => {
-                    let hero_stats = match self.client_build {
+                    let hero_stats = match build {
                         crate::ClientBuild::Android147219 => {
                             let stats = self.meta.hero_stats(profile.player_id).await?;
                             stats
@@ -1978,7 +1983,7 @@ impl Platform {
                 InventoryClass::Trophy => InventoryField::TrophyCase(items.collect()),
                 InventoryClass::Badge => InventoryField::EsportsBadges(items.collect()),
             };
-            let mut info = self.project_player_info(profile).await?;
+            let mut info = self.project_player_info(build, profile).await?;
             let patch = serde_json::to_value(inventory)?;
             info.as_object_mut()
                 .expect("player profile")
@@ -2057,7 +2062,7 @@ impl Platform {
                 .execute(profile.player_id, Action::Inventory)
                 .await?,
         )?;
-        let mut info = self.project_player_info(profile).await?;
+        let mut info = self.project_player_info(build, profile).await?;
         let patch = serde_json::to_value(ReceiptInventory {
             owned: owned.items,
             success: true,

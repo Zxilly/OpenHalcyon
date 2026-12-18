@@ -515,7 +515,12 @@ async fn party_game_survives_two_home_elections_and_replays_result_once() {
         assert!((1..=ticket.max_latency_ms).contains(&ticket.latency_ms[&host_id]));
     }
     for (home, token) in homes.iter().zip(&tokens) {
-        state(&node(&cluster, *home).rpc, token, LobbyState::MatchPending).await;
+        state(
+            &node(&cluster, *home).rpc,
+            token,
+            LobbyState::MatchedPartners,
+        )
+        .await;
     }
     rpc(
         &node(&cluster, homes[0]).rpc,
@@ -1364,7 +1369,13 @@ async fn local_friend_spectates_read_only_and_revokes_on_exit() {
         .unwrap();
     let notification: Value =
         serde_json::from_slice(&to_bytes(poll.into_body(), 1 << 20).await.unwrap()).unwrap();
-    assert_eq!(notification["text"]["states"]["state"], "spectating");
+    let cursor: Uuid = serde_json::from_value(notification["tag"].clone()).unwrap();
+    assert_eq!(
+        notification["text"]["states"]["transition"],
+        cursor.as_u128().to_string()
+    );
+    assert_eq!(notification["text"]["counts"]["transition"], 0);
+    assert!(notification["text"]["states"].get("state").is_none());
     assert!(notification["text"]["states"].get("spectatorId").is_none());
     let other = halcyon_platform::MatchHost::spectate(&rooms, id, Uuid::new_v4()).unwrap();
     let mut other_stream = login(&other.address, other.spectator_id, &cipher).await;
@@ -1703,7 +1714,7 @@ async fn public_and_ce_players_share_a_pool_and_cross_home_match_chat() {
         (&ce_token, LobbyJoin { lobby: mode }),
     )
     .await;
-    state(b, ce_token, LobbyState::MatchPending).await;
+    state(b, ce_token, LobbyState::MatchedPartners).await;
     let id = timeout(Duration::from_secs(10), async {
         loop {
             let p = rest(
@@ -1740,7 +1751,7 @@ async fn public_and_ce_players_share_a_pool_and_cross_home_match_chat() {
     let expiry = first
         .expires
         .expect("federation publishes a committed deadline");
-    let projected = state(b, ce_token, LobbyState::MatchPending).await;
+    let projected = state(b, ce_token, LobbyState::MatchedPartners).await;
     assert_eq!(projected["expiry"], expiry);
     let ttl = projected["ttl"].as_i64().unwrap();
     assert!((1..=halcyon_matchmaking::OFFER_WINDOW_SECS).contains(&ttl));
@@ -1796,12 +1807,12 @@ async fn public_and_ce_players_share_a_pool_and_cross_home_match_chat() {
     assert_eq!(playing["matchId"], id);
     assert_eq!(playing["numPlayers"], 3);
     assert_eq!(playing["numQueuedEntries"], 2);
-    assert!(
-        pending().await["returnValue"]["responses"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let final_poll = pending().await;
+    let receipt = &final_poll["returnValue"];
+    assert_eq!(receipt["matchId"], id);
+    let rows = receipt["responses"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|row| row["response"] == 1));
     rest(
         b,
         "DELETE",
@@ -1828,6 +1839,7 @@ async fn public_and_ce_players_share_a_pool_and_cross_home_match_chat() {
                 instance_id: member.peer_config.node_id,
                 started_at: chrono::Utc::now(),
                 client_build: 147219,
+                client_builds: vec![147219, 102405],
             },
             member.app.clone(),
             member.rooms.clone(),

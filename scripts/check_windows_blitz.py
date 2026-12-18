@@ -42,12 +42,15 @@ BODY_BYTES = {
     0x0412: 14,
     0x044F: 22,
 }
-FOLD_BODY_BYTES = {**BODY_BYTES, 0x0439: 14}
+MODE_BODY_BYTES = {
+    "3v3": {**BODY_BYTES, 0x0439: 14},
+    "blitz": {**BODY_BYTES, 0x0484: 6},
+}
 
 
 def verify_messages(log, mode):
     queue = QUEUES[mode]
-    sizes = FOLD_BODY_BYTES if mode == "3v3" else BODY_BYTES
+    sizes = MODE_BODY_BYTES.get(mode, BODY_BYTES)
     seen = set()
     for match in re.finditer(
         r"game shape queue=(\w+) channel=(\w+) opcode=(0x[A-F0-9]{4}) body_bytes=(\d+)\b",
@@ -213,6 +216,20 @@ def exercise(folder, finish, mode):
     expect("game first client opcode=0x0471")
     expect("game phase=running", 90)
     time.sleep(3)
+    if mode == "blitz":
+        # CE guest talents add a picker before the recommended build.
+        # Both screens share the Select button. Require the talent request
+        # before treating any click at that position as a build selection.
+        for attempt in range(3):
+            shot(f"talent-{attempt}")
+            click(80, 292)
+            click(958, 389)
+            try:
+                expect("game first client opcode=0x0484", 4)
+                break
+            except TimeoutError:
+                if attempt == 2:
+                    raise
     click_until_sent(
         shot, click, "spawn", (958, 389), "game first client opcode=0x0485"
     )

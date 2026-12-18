@@ -1,4 +1,4 @@
-//! Compatibility layer for Android Community Edition and the experimental Windows menu.
+//! Compatibility layer for Android and Windows Community Edition clients.
 //!
 //! ## Transport & TLS compatibility boundary
 //!
@@ -83,7 +83,7 @@ impl From<HostError> for Error {
     }
 }
 
-/// The bootstrap revision and RPC representation are fixed for each platform.
+/// Native bootstrap revision and session-specific RPC representation.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ClientBuild {
     #[default]
@@ -94,6 +94,14 @@ pub enum ClientBuild {
 }
 
 impl ClientBuild {
+    pub const ALL: [Self; 2] = [Self::Android147219, Self::Windows102405];
+
+    fn from_revision(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|build| build.revision().to_string() == value)
+    }
+
     pub const fn revision(self) -> u32 {
         match self {
             Self::Android147219 => 147219,
@@ -110,7 +118,7 @@ pub struct Config {
 }
 
 pub struct Platform {
-    client_build: ClientBuild,
+    client_build: Option<ClientBuild>,
     started_at_secs: u64,
     pub(crate) game_data: Option<Arc<halcyon_data::GameData>>,
     pub(crate) app: AppState,
@@ -121,7 +129,7 @@ pub struct Platform {
     pub(crate) unlock_all_talents: bool,
     pub(crate) xmpp: social::xmpp::Chat,
     pub(crate) sites: match_flow::ping::Sites,
-    pub(crate) versions: Mutex<HashMap<Uuid, (Uuid, u64)>>,
+    pub(crate) versions: Mutex<HashMap<Uuid, rpc::wire::StateRevision>>,
     pub(crate) queue_order: rpc::queue_order::QueueOrder,
     pub(crate) meta: Meta,
     pub(crate) provider: Option<auth::provider::Verifier>,
@@ -145,7 +153,13 @@ impl Platform {
         rpc::dispatch::create_platform(app, config, secret, database, manifests)
     }
 
-    /// Select the client contract before mounting any of the platform routers.
+    pub fn supported_builds(&self) -> impl Iterator<Item = ClientBuild> {
+        ClientBuild::ALL
+            .into_iter()
+            .filter(|build| self.client_build.is_none_or(|pin| pin == *build))
+    }
+
+    /// Restrict the default dual-build service to one client contract before mounting any of the platform routers.
     pub fn configure_client_build(
         platform: &mut Arc<Self>,
         build: ClientBuild,
@@ -154,7 +168,7 @@ impl Platform {
             .ok_or(Error::Config(
                 "configure client build before sharing the platform",
             ))?
-            .client_build = build;
+            .client_build = Some(build);
         Ok(())
     }
 
@@ -335,7 +349,12 @@ mod rate_limit_tests {
         let guest = platform.app.create_guest("CeA".into()).await.unwrap();
         let token = platform
             .tokens
-            .sign(guest.player_id, &guest.session_token, Scope::Session)
+            .sign(
+                guest.player_id,
+                &guest.session_token,
+                Scope::Session,
+                ClientBuild::default(),
+            )
             .unwrap();
         let invoke = |method: RpcMethod, body: Vec<u8>| {
             let request = rpc::dispatch::rpc(
@@ -454,7 +473,12 @@ mod rate_limit_tests {
         let other = platform.app.create_guest("CeB".into()).await.unwrap();
         let other_token = platform
             .tokens
-            .sign(other.player_id, &other.session_token, Scope::Session)
+            .sign(
+                other.player_id,
+                &other.session_token,
+                Scope::Session,
+                ClientBuild::default(),
+            )
             .unwrap();
         let other_update = invoke(
             RpcMethod::Update,
@@ -551,11 +575,21 @@ mod rate_limit_tests {
         let guest_b = platform.app.create_guest("CeB".into()).await.unwrap();
         let tok_a = platform
             .tokens
-            .sign(guest_a.player_id, &guest_a.session_token, Scope::Session)
+            .sign(
+                guest_a.player_id,
+                &guest_a.session_token,
+                Scope::Session,
+                ClientBuild::default(),
+            )
             .unwrap();
         let tok_b = platform
             .tokens
-            .sign(guest_b.player_id, &guest_b.session_token, Scope::Session)
+            .sign(
+                guest_b.player_id,
+                &guest_b.session_token,
+                Scope::Session,
+                ClientBuild::default(),
+            )
             .unwrap();
 
         let rpc_req = |method: &'static str, token: &str, ip: SocketAddr| {

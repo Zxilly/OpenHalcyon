@@ -35,6 +35,7 @@ pub(super) struct Overview {
     pub started_at: DateTime<Utc>,
     pub server_version: &'static str,
     pub client_build: u32,
+    pub client_builds: Vec<u32>,
     pub online_players: u64,
     pub queued_players: u64,
     pub active_matches: usize,

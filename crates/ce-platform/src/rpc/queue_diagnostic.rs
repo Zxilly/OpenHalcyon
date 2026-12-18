@@ -59,13 +59,7 @@ pub(super) fn post_match_rechecked(request: u64, room: Uuid) {
     tracing::debug!(target: TARGET, request, %room, "CE queue discarded an obsolete result projection");
 }
 
-pub(crate) fn notification(
-    initial: bool,
-    after: i64,
-    next: i64,
-    event: Option<EventKind>,
-    snapshot: &super::wire::StateSnapshot,
-) {
+pub(crate) fn notification(initial: bool, after: i64, next: i64, event: Option<EventKind>) {
     if !initial
         && !matches!(
             event,
@@ -73,6 +67,7 @@ pub(crate) fn notification(
                 EventKind::Queued
                     | EventKind::QueueLeft
                     | EventKind::MatchOffered
+                    | EventKind::MatchResponse
                     | EventKind::MatchPlaying
                     | EventKind::MatchFinished
                     | EventKind::MatchAborted
@@ -82,12 +77,8 @@ pub(crate) fn notification(
     {
         return;
     }
-    let room = snapshot.match_id.flatten();
     tracing::debug!(target: TARGET,
         initial, after, next, ?event,
-        state = snapshot.state.as_str(),
-        ?room,
-        has_endpoint = snapshot.host.is_some() && snapshot.port.flatten().is_some(),
         "CE queue notification constructed"
     );
 }

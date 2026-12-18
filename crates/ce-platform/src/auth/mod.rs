@@ -7,7 +7,7 @@ use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, deco
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{Error, now};
+use crate::{ClientBuild, Error, now};
 
 pub use halcyon_types::player_tag::{
     PLAYER_TAG_HEX_LEN, TRUNCATED_JWT_WINDOW_BYTES, extract_truncated_jwt_tag,
@@ -30,6 +30,9 @@ pub(crate) struct Claims {
     #[serde(rename = "playerUuid")]
     pub player_uuid: Uuid,
     pub scope: Scope,
+    // Older guest and session tokens predate per-session build negotiation.
+    #[serde(default)]
+    pub build: Option<ClientBuild>,
     pub credential: String,
     session_id: Uuid,
     game_id: String,
@@ -56,7 +59,13 @@ impl Tokens {
         })
     }
 
-    pub fn sign(&self, id: Uuid, credential: &str, scope: Scope) -> Result<String, Error> {
+    pub fn sign(
+        &self,
+        id: Uuid,
+        credential: &str,
+        scope: Scope,
+        build: ClientBuild,
+    ) -> Result<String, Error> {
         let time = now();
         let ttl = match scope {
             Scope::Guest => 10 * 365 * 86400,
@@ -67,6 +76,7 @@ impl Tokens {
             player_id: id,
             player_uuid: id,
             scope,
+            build: Some(build),
             credential: credential.to_owned(),
             session_id: Uuid::new_v4(),
             game_id: "kindred".into(),
@@ -75,7 +85,21 @@ impl Tokens {
             exp: time + ttl,
             nonce: Uuid::new_v4(),
         };
-        encode(&Header::new(Algorithm::HS256), &claims, &self.signer).map_err(|_| Error::Internal)
+        self.encode(&claims)
+    }
+
+    fn encode(&self, claims: &Claims) -> Result<String, Error> {
+        encode(&Header::new(Algorithm::HS256), claims, &self.signer).map_err(|_| Error::Internal)
+    }
+
+    /// Carry a recovered guest to the new client without extending its lifetime.
+    pub fn rebind_guest(&self, mut claims: Claims, build: ClientBuild) -> Result<String, Error> {
+        if claims.scope != Scope::Guest {
+            return Err(Error::Unauthorized);
+        }
+        claims.build = Some(build);
+        claims.d = player_truncation_tag(claims.player_id);
+        self.encode(&claims)
     }
 
     pub fn verify(&self, raw: &str, scope: Scope) -> Result<Claims, Error> {
@@ -105,9 +129,15 @@ mod tests {
         let player_b = Uuid::from_u128(2);
 
         for scope in [Scope::Guest, Scope::Session] {
-            let tok_a1 = tokens.sign(player_a, "cred-a1", scope).unwrap();
-            let tok_a2 = tokens.sign(player_a, "cred-a2", scope).unwrap();
-            let tok_b = tokens.sign(player_b, "cred-b", scope).unwrap();
+            let tok_a1 = tokens
+                .sign(player_a, "cred-a1", scope, ClientBuild::default())
+                .unwrap();
+            let tok_a2 = tokens
+                .sign(player_a, "cred-a2", scope, ClientBuild::default())
+                .unwrap();
+            let tok_b = tokens
+                .sign(player_b, "cred-b", scope, ClientBuild::default())
+                .unwrap();
 
             assert!(tok_a1.len() > TRUNCATED_JWT_WINDOW_BYTES);
             let prefix_a1 = &tok_a1[..TRUNCATED_JWT_WINDOW_BYTES];
@@ -203,6 +233,15 @@ mod tests {
         let verified = tokens.verify(&legacy, Scope::Guest).unwrap();
         assert_eq!(verified.player_id, id);
         assert!(verified.d.is_empty());
+        assert_eq!(verified.build, None);
+        let rebound = tokens
+            .rebind_guest(verified, ClientBuild::Windows102405)
+            .unwrap();
+        let updated = tokens.verify(&rebound, Scope::Guest).unwrap();
+        assert_eq!(updated.build, Some(ClientBuild::Windows102405));
+        assert_eq!(updated.exp, t + 3600);
+        assert_eq!(updated.player_id, id);
+        assert_eq!(updated.d, player_truncation_tag(id));
 
         let tampered = encode(
             &Header::new(Algorithm::HS256),
@@ -211,6 +250,7 @@ mod tests {
                 player_id: id,
                 player_uuid: id,
                 scope: Scope::Session,
+                build: Some(ClientBuild::default()),
                 credential: "cred".into(),
                 session_id: Uuid::new_v4(),
                 game_id: "kindred".into(),

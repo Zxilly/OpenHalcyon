@@ -761,6 +761,17 @@ async fn rest_difficulty_keeps_queue_variants_separate_and_survives_reopen() {
     #[derive(Default)]
     struct DifficultyHost(std::sync::Mutex<Vec<Reservation>>);
     impl MatchHost for DifficultyHost {
+        fn reserve_with_handles(
+            &self,
+            reservation: Reservation,
+            handles: std::collections::BTreeMap<Uuid, String>,
+        ) -> HostResult<HostedMatch> {
+            assert_eq!(handles.len(), 2);
+            assert_eq!(handles[&reservation.players[0]], "小鱼");
+            assert_eq!(handles[&reservation.players[1]], "C");
+            self.reserve(reservation)
+        }
+
         fn reserve(&self, reservation: Reservation) -> HostResult<HostedMatch> {
             self.0.lock().unwrap().push(reservation);
             Ok(HostedMatch {
@@ -779,6 +790,7 @@ async fn rest_difficulty_keeps_queue_variants_separate_and_survives_reopen() {
     let a = state.create_guest("A".into()).await.unwrap();
     let b = state.create_guest("B".into()).await.unwrap();
     let c = state.create_guest("C".into()).await.unwrap();
+    state.rename(&a.session_token, "小鱼".into()).await.unwrap();
     let app = router(state.clone());
     for (guest, difficulty) in [(&a, "easy"), (&b, "very_hard")] {
         assert_eq!(

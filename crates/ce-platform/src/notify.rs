@@ -34,6 +34,7 @@ struct GrantIndex {
 struct Grant {
     session: String,
     player: Uuid,
+    counts: Arc<Mutex<DeliveryCounts>>,
     expires: u64,
 }
 
@@ -73,6 +74,7 @@ impl Grants {
             Grant {
                 session: session.to_owned(),
                 player,
+                counts: Arc::default(),
                 expires: current + 86400,
             },
         );
@@ -174,9 +176,59 @@ enum TypedNotification {
     },
     StateUpdate {
         code: u8,
-        states: std::collections::BTreeMap<String, String>,
-        counts: [u8; 1],
+        states: Signals<String>,
+        counts: Signals<i32>,
     },
+}
+
+// Both CE parsers dispatch by signal name. Android 147219 (d80850,
+// 85fa74) and Windows 102405 (98ed13, 98ee3f) consume object pairs,
+// decimal strings for versions and integers for prior delivery counts.
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Signals<T> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transition: Option<T>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    match_response: Option<T>,
+}
+
+// LP and WS can request the same receipt. The client checks for missed
+// events before incrementing the counter, independently for each key.
+#[derive(Default)]
+struct Counter {
+    latest: Option<i64>,
+    sent: i32,
+}
+
+impl Counter {
+    fn previous(&mut self, cursor: i64) -> i32 {
+        if let Some(last) = self.latest {
+            if cursor == last {
+                return self.sent.saturating_sub(1);
+            }
+            // A stale receipt must not report newer messages as lost.
+            if cursor < last {
+                return 0;
+            }
+        }
+        let previous = self.sent;
+        self.latest = Some(cursor);
+        self.sent = self.sent.saturating_add(1);
+        previous
+    }
+}
+
+#[derive(Default)]
+struct DeliveryCounts {
+    transition: Counter,
+    match_response: Counter,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MatchResponse {
+    player_id: Uuid,
 }
 
 #[derive(serde::Serialize)]
@@ -233,44 +285,39 @@ async fn update(
     } else if let Some(notice) = kind.and_then(|raw| raw.parse::<PartyNotice>().ok()) {
         NotificationText::Party(PartyNotification { code: 0, notice })
     } else {
-        // The cursor read may wait for an event. Only serialize projection,
-        // after the event has arrived, with queue RPCs for this player.
-        let _turn = s.queue_order.lock(grant.player).await;
-        let profile = s
-            .app
-            .profile(&grant.session)
-            .await
-            .map_err(platform_status)?;
-        let mut state = s
-            .projected_state(&grant.session, &profile)
-            .await
-            .map_err(platform_status)?;
-        state.version = tag;
-        state.last_version = Uuid::from_u128(old.after as u128);
-        state.spectator_id = None;
-        crate::rpc::queue_diagnostic::notification(
-            old.initial,
-            old.after,
-            next.after,
-            event.as_ref().and_then(|event| event.kind()),
-            &state,
+        let event_kind = event.as_ref().and_then(|event| event.kind());
+        let response = matches!(
+            event_kind,
+            Some(
+                EventKind::MatchOffered
+                    | EventKind::MatchResponse
+                    | EventKind::MatchPlaying
+                    | EventKind::MatchAborted
+            )
         );
-        let state = serde_json::to_value(state).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let states = state
-            .as_object()
-            .expect("snapshot fields")
-            .iter()
-            .map(|(key, value)| {
-                let value = value
-                    .as_str()
-                    .map_or_else(|| value.to_string(), ToOwned::to_owned);
-                (key.clone(), value)
-            })
-            .collect();
+        // A peer's acceptance changes the response list. Only our own
+        // acceptance moves this client from matched_partners to match_pending.
+        let transition = old.initial
+            || event_kind != Some(EventKind::MatchResponse)
+            || event.as_ref().is_some_and(|event| {
+                MatchResponse::deserialize(&event.body)
+                    .is_ok_and(|response| response.player_id == grant.player)
+            });
+        crate::rpc::queue_diagnostic::notification(old.initial, old.after, next.after, event_kind);
+        let mut delivered = grant
+            .counts
+            .lock()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         NotificationText::Typed(TypedNotification::StateUpdate {
             code: 0,
-            states,
-            counts: [1],
+            states: Signals {
+                transition: transition.then(|| next.after.to_string()),
+                match_response: response.then(|| next.after.to_string()),
+            },
+            counts: Signals {
+                transition: transition.then(|| delivered.transition.previous(next.after)),
+                match_response: response.then(|| delivered.match_response.previous(next.after)),
+            },
         })
     };
     Ok((

@@ -249,7 +249,18 @@ impl AppState {
 
     pub(crate) fn reserve_match(&self, reservation: Reservation) -> Result<()> {
         let match_id = reservation.match_id.to_string();
-        let host = match self.host.reserve(reservation) {
+        // Read the persisted profiles in one query, including on recovery. Never
+        // use a name supplied in the join request as another seat's identity.
+        let handles = self.read(|db| {
+            players::table
+                .filter(players::id.eq_any(reservation.players.iter().map(Uuid::to_string)))
+                .select((players::id, players::name))
+                .load::<(String, String)>(db)?
+                .into_iter()
+                .map(|(id, name)| Ok((parse_id(&id)?, name)))
+                .collect::<Result<BTreeMap<_, _>>>()
+        })?;
+        let host = match self.host.reserve_with_handles(reservation, handles) {
             Ok(hosted) if !hosted.address.trim().is_empty() => hosted,
             result => {
                 if let Err(error) = result {
@@ -281,13 +292,19 @@ impl AppState {
     pub async fn expire_offers(&self) -> Result<()> {
         self.run(|state| {
             state.transaction(|db| {
-                let ids = matches::table
+                use crate::match_lifecycle::native_offer::{
+                    CE_OFFER_SECONDS, offer_deadline, offer_time,
+                };
+                let now = offer_time(db)?;
+                let candidates = matches::table
                     .filter(matches::phase.eq("offered"))
-                    .filter(matches::offered_at.le(unixepoch_after("now", "-30 seconds")))
-                    .select(matches::id)
-                    .load::<String>(db)?;
-                for id in ids {
-                    abort(db, &id, AbortReason::OfferExpired)?;
+                    .filter(matches::offered_at.le(now - CE_OFFER_SECONDS))
+                    .select((matches::id, matches::mode, matches::offered_at))
+                    .load::<(String, String, i64)>(db)?;
+                for (id, mode, start) in candidates {
+                    if offer_deadline(&mode, start) <= now {
+                        abort(db, &id, AbortReason::OfferExpired)?;
+                    }
                 }
                 Ok(())
             })

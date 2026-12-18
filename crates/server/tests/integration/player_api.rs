@@ -423,8 +423,14 @@ bucket_ttl_secs = 60
 
     // 1. Cleartext bootstrap listener enforces burst=2 -> 3rd returns 429 + Retry-After.
     let bootstrap_url = format!("http://{bootstrap}/kindred/live/147219-status-redirect");
-    for _ in 0..2 {
-        let resp = client.get(&bootstrap_url).send().await.unwrap();
+    for revision in ["147219", "102405"] {
+        let resp = client
+            .get(format!(
+                "http://{bootstrap}/kindred/live/{revision}-status-redirect"
+            ))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
     }
     let throttled_boot = client.get(&bootstrap_url).send().await.unwrap();

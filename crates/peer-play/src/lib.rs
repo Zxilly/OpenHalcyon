@@ -253,6 +253,7 @@ impl PeerPlay {
                 }));
             }
             authorized.then_some(NativeOffer {
+                local_offered_at: None,
                 id: a.id,
                 seats,
                 entries: a.tickets.len() as u32,
@@ -492,9 +493,13 @@ fn accepts_default_rules(queue: &Queue, base: &str, free_reroll: bool) -> bool {
     }
 }
 
+// Federation tickets group compatible simulation rules. Both CE clients share
+// the existing queue identity, independent of their menu RPC representation.
+const CE_QUEUE_BUILD: u32 = 147219;
+
 impl Inner {
     fn difficulty_for_queue(&self, queue: &Queue) -> anyhow::Result<Option<BotDifficulty>> {
-        if queue.build == 147219 {
+        if queue.build == CE_QUEUE_BUILD {
             if accepts_default_rules(queue, &self.cfg.rules_digest, self.rooms.free_aral_reroll()) {
                 return Ok(None);
             }
@@ -588,7 +593,7 @@ impl Inner {
             players: i.players.clone(),
             queue: Queue {
                 name: i.mode.clone(),
-                build: 147219,
+                build: CE_QUEUE_BUILD,
                 rules_digest,
                 seats: i.seats,
             },

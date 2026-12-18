@@ -45,6 +45,7 @@ pub struct AdminConfig {
     pub instance_id: Uuid,
     pub started_at: DateTime<Utc>,
     pub client_build: u32,
+    pub client_builds: Vec<u32>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -292,6 +293,7 @@ async fn overview(State(state): State<Admin>) -> Result<Json<Overview>> {
         started_at: state.config.started_at,
         server_version: env!("CARGO_PKG_VERSION"),
         client_build: state.config.client_build,
+        client_builds: state.config.client_builds.clone(),
         online_players: counts.online_players,
         queued_players: counts.queued_players,
         active_matches: active_rooms,

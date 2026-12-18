@@ -180,6 +180,7 @@ fn match_finished_rosters(
 impl Platform {
     pub(crate) async fn activity_rpc(
         &self,
+        build: crate::ClientBuild,
         profile: &PlayerProfile,
         m: RpcMethod,
         params: &[Value],
@@ -530,7 +531,7 @@ impl Platform {
                         Value::Array(params[1..].to_vec()),
                     )
                     .await?;
-                self.project_player_info(profile).await
+                self.project_player_info(build, profile).await
             }
             _ => Err(Error::Unsupported),
         }

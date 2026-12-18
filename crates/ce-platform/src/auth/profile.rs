@@ -65,13 +65,14 @@ impl Default for PlayerEntitlements {
 impl Platform {
     pub(crate) fn player_info_with_entitlements(
         &self,
+        build: ClientBuild,
         p: &PlayerProfile,
         fields: PlayerActivityFields,
         entitlements: PlayerEntitlements,
     ) -> Value {
         // The PC menu treats cohort as a Unix date. Local accounts have no
         // creation timestamp, so use the same fallback for this platform's lifetime.
-        let cohort = match self.client_build {
+        let cohort = match build {
             ClientBuild::Android147219 => 0,
             ClientBuild::Windows102405 => {
                 u32::try_from(self.started_at_secs.max(1)).unwrap_or(u32::MAX)

@@ -1,5 +1,5 @@
 //! Match-host reservation, observation, and shared boundary error contracts.
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use uuid::Uuid;
 
 use crate::{BotDifficulty, TalentLevels, player_actions};
@@ -38,6 +38,8 @@ pub struct NativeOffer {
     pub seats: Vec<NativeSeat>,
     pub entries: u32,
     pub expires: Option<i64>,
+    /// Local offer creation time. Federated pools own their own deadlines.
+    pub local_offered_at: Option<i64>,
 }
 
 /// Persist a native request to close this exact spectator grant.
@@ -65,6 +67,16 @@ pub type HostResult<T> = std::result::Result<T, HostError>;
 /// Implementations must make repeated reservations for the same match id idempotent.
 pub trait MatchHost: Send + Sync + 'static {
     fn reserve(&self, reservation: Reservation) -> HostResult<HostedMatch>;
+
+    /// Player handles come from authenticated account records. Hosts that do
+    /// not render a roster can use the ordinary reservation contract.
+    fn reserve_with_handles(
+        &self,
+        reservation: Reservation,
+        _handles: BTreeMap<Uuid, String>,
+    ) -> HostResult<HostedMatch> {
+        self.reserve(reservation)
+    }
 
     fn local_action(
         &self,

@@ -28,6 +28,10 @@ pub(crate) enum EventBody<'a> {
         match_id: Uuid,
         mode: &'a str,
     },
+    MatchResponse {
+        match_id: Uuid,
+        player_id: Uuid,
+    },
     MatchPlaying {
         match_id: Uuid,
         address: &'a str,
@@ -97,6 +101,7 @@ pub enum EventKind {
     Queued,
     QueueLeft,
     MatchOffered,
+    MatchResponse,
     MatchPlaying,
     MatchFinished,
     MatchAborted,

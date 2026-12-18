@@ -219,7 +219,6 @@ def start_server():
     for source, dest in (
         ("0.0.0.0", "127.0.0.1"),
         (":8080", ":80"),
-        ("android-147219", "windows-102405"),
     ):
         if source not in text:
             raise RuntimeError(f"unexpected server defaults, missing {source}")

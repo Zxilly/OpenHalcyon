@@ -23,10 +23,10 @@ use uuid::Uuid;
 
 use super::{
     queue_diagnostic,
-    wire::{CompactJson, Empty, PlayerHandle, Seconds, StateSnapshot, Success},
+    wire::{CompactJson, Empty, PlayerHandle, Seconds, StateRevision, StateSnapshot, Success},
 };
 use crate::{
-    Config, Error, Platform, RateLimitConfig,
+    ClientBuild, Config, Error, Platform, RateLimitConfig,
     auth::{Scope, Tokens, profile, provider},
     catalog::{content, talents},
     match_flow::{ping, spectator},
@@ -154,16 +154,18 @@ pub(crate) fn with_peers_platform(
 }
 
 pub(crate) fn bootstrap_router(platform: Arc<Platform>) -> Router {
-    let revision = platform.client_build.revision();
-    Router::new()
-        .route(
+    let mut router = Router::new();
+    for build in platform.supported_builds() {
+        let revision = build.revision();
+        router = router.route(
             &format!("/kindred/live/{revision}-status-redirect"),
-            get(|State(s): State<Arc<Platform>>| async move {
-                tracing::debug!(revision = s.client_build.revision(), "CE bootstrap");
+            get(move |State(s): State<Arc<Platform>>| async move {
+                tracing::debug!(revision, "CE bootstrap");
                 format!("{}\n", s.config.authority)
             }),
-        )
-        .with_state(platform)
+        );
+    }
+    router.with_state(platform)
 }
 
 pub(crate) fn rpc_router(platform: Arc<Platform>) -> Router {
@@ -274,17 +276,19 @@ async fn dispatch<'a>(
     if m == RpcMethod::CreateGuestPlayer {
         // Verified with Android 147219 and a fresh Windows 102405 guest.
         // Only the arity, game identifier and revision are checked here.
-        if params.len() != 13
-            || arg(params, 0)? != "kindred"
-            || arg(params, 8)? != s.client_build.revision().to_string()
-        {
+        if params.len() != 13 || arg(params, 0)? != "kindred" {
             return Err(Error::Invalid);
         }
-        return s.guest_response(s.app.create_guest("Guest".into()).await?, None);
+        let build = ClientBuild::from_revision(arg(params, 8)?).ok_or(Error::Invalid)?;
+        if s.client_build.is_some_and(|pin| pin != build) {
+            return Err(Error::Invalid);
+        }
+        return s.guest_response(build, s.app.create_guest("Guest".into()).await?, None);
     }
+    let fallback = s.client_build.unwrap_or_default();
     if m == RpcMethod::GetPlayerFromPlatform {
         let (name, password) = local_credentials(params)?;
-        return s.guest_response(s.app.login_account(name, password).await?, None);
+        return s.guest_response(fallback, s.app.login_account(name, password).await?, None);
     }
     if m == RpcMethod::Authenticate && params.first().is_some_and(Value::is_object) {
         let (name, password) = local_credentials(params)?;
@@ -296,11 +300,15 @@ async fn dispatch<'a>(
             .await?;
         s.ensure_starter_heroes_if_enforced(profile.player_id)
             .await?;
-        let token = s
-            .tokens
-            .sign(profile.player_id, &guest.session_token, Scope::Session)?;
+        let token = s.tokens.sign(
+            profile.player_id,
+            &guest.session_token,
+            Scope::Session,
+            fallback,
+        )?;
         let bootstrap = s
             .session_bootstrap(
+                fallback,
                 &guest.session_token,
                 &profile,
                 SessionProjection::AccountLogin,
@@ -310,17 +318,45 @@ async fn dispatch<'a>(
         return Ok((token, bootstrap));
     }
     let token = arg(params, 0)?;
+    // The native login calls carry the revision at different positions.
+    // Short calls and older tokens fall back to the signed build or instance
+    // default. Never infer it from a shared remote address or another player.
+    let revision = match m {
+        RpcMethod::GetPlayerForGuestAccount => params.get(3),
+        RpcMethod::StartSessionForPlayer => params.get(1),
+        _ => None,
+    }
+    .and_then(Value::as_str)
+    .and_then(ClientBuild::from_revision);
+    if revision.is_some_and(|build| s.client_build.is_some_and(|pin| pin != build)) {
+        return Err(Error::Invalid);
+    }
+    let resolve_build = |signed| s.client_build.or(revision).or(signed).unwrap_or_default();
     if m == RpcMethod::GetPlayerForGuestAccount {
         let claims = s.tokens.verify(token, Scope::Guest)?;
+        let build = resolve_build(claims.build);
+        let refreshed = if revision.is_some() && claims.build != Some(build) {
+            Some(s.tokens.rebind_guest(claims.clone(), build)?)
+        } else {
+            None
+        };
         let guest = s.app.resume_guest(claims.credential).await?;
-        return s.guest_response(guest, Some(token));
+        return s.guest_response(build, guest, Some(refreshed.as_deref().unwrap_or(token)));
     }
-    let (session, player) = match s.tokens.verify(token, Scope::Session) {
-        Ok(claims) => (claims.credential, claims.player_id),
+    let (session, player, build) = match s.tokens.verify(token, Scope::Session) {
+        Ok(claims) => (
+            claims.credential,
+            claims.player_id,
+            resolve_build(claims.build),
+        ),
         Err(_) if m == RpcMethod::StartSessionForPlayer || m == RpcMethod::Authenticate => {
             let resume = s.tokens.verify(token, Scope::Guest)?;
             let guest = s.app.resume_guest(resume.credential).await?;
-            (guest.session_token, guest.player_id)
+            (
+                guest.session_token,
+                guest.player_id,
+                resolve_build(resume.build),
+            )
         }
         Err(err) => return Err(err),
     };
@@ -400,7 +436,7 @@ async fn dispatch<'a>(
             s.meta
                 .set(id, Preference::LastLogin, Value::from(now() as f64))
                 .await?;
-            s.session_bootstrap(&session, &profile, SessionProjection::Resume, None)
+            s.session_bootstrap(build, &session, &profile, SessionProjection::Resume, None)
                 .await?
         }
         RpcMethod::GetPlayerInfo => {
@@ -414,7 +450,7 @@ async fn dispatch<'a>(
                         .await?
                         .ok_or(halcyon_community::CommunityError::Missing("unknown player"))?;
                     return Ok((
-                        s.tokens.sign(id, &session, Scope::Session)?,
+                        s.tokens.sign(id, &session, Scope::Session, build)?,
                         serde_json::to_value(PlayerHandle {
                             player_uuid: requested,
                             handle: other.profile.name,
@@ -422,7 +458,7 @@ async fn dispatch<'a>(
                     ));
                 }
             }
-            s.project_player_info(&profile).await?
+            s.project_player_info(build, &profile).await?
         }
         RpcMethod::GetSkinManifest => s.skins.clone(),
         RpcMethod::GetTalentsData => s.talents_for(id).await?,
@@ -482,10 +518,7 @@ async fn dispatch<'a>(
                 state: None,
                 num_players: None,
             };
-            if matches!(
-                KnownQueue::parse(mode),
-                Some(KnownQueue::CasualAral | KnownQueue::Ranked)
-            ) {
+            if KnownQueue::parse(mode).is_some_and(|queue| !queue.is_single_human()) {
                 let current = StateSnapshot::from_profile(&s.app.profile(&session).await?);
                 if current.state == LobbyState::PendingAuto {
                     joined.state = Some(current.state);
@@ -511,12 +544,12 @@ async fn dispatch<'a>(
             if requested.is_some() {
                 Value::Bool(true)
             } else {
-                s.start_session(&session, &s.app.profile(&session).await?)
+                s.start_session(build, &session, &s.app.profile(&session).await?)
                     .await?
             }
         }
-        RpcMethod::SpectateFriend => spectator::begin(s, &session, params).await?,
-        RpcMethod::SpectatorExitMatch => spectator::exit(s, &session).await?,
+        RpcMethod::SpectateFriend => spectator::begin(s, build, &session, params).await?,
+        RpcMethod::SpectatorExitMatch => spectator::exit(s, build, &session).await?,
         // The Android startup sequence calls exitLobby even after resuming a
         // live seat. Leaving the pre-match lobby must preserve that seat.
         RpcMethod::ExitLobby
@@ -572,7 +605,7 @@ async fn dispatch<'a>(
                     success: true,
                 })?
             } else {
-                s.project_player_info(&updated).await?
+                s.project_player_info(build, &updated).await?
             }
         }
         RpcMethod::UpdatePlatformPlayerConfig => {
@@ -597,7 +630,7 @@ async fn dispatch<'a>(
             s.meta
                 .set(id, Preference::Tutorial, serde_json::to_value(state)?)
                 .await?;
-            s.project_player_info(&profile).await?
+            s.project_player_info(build, &profile).await?
         }
         RpcMethod::RecordMatchExperienceMetrics => {
             let room = Uuid::parse_str(arg(params, 1)?).map_err(|_| Error::Invalid)?;
@@ -615,11 +648,11 @@ async fn dispatch<'a>(
             if params.len() == 3 && params[1..].iter().all(Value::is_string) {
                 serde_json::to_value(Empty {})?
             } else {
-                s.project_player_info(&profile).await?
+                s.project_player_info(build, &profile).await?
             }
         }
-        m if activity::handles(m) => s.activity_rpc(&profile, m, params).await?,
-        m if content::Content::handles(m) => s.content_rpc(&profile, m, params).await?,
+        m if activity::handles(m) => s.activity_rpc(build, &profile, m, params).await?,
+        m if content::Content::handles(m) => s.content_rpc(build, &profile, m, params).await?,
         RpcMethod::GetLeaderboardData => s.meta.ranking().await?,
         RpcMethod::EndSession => {
             let mut snapshot = s.projected_state(&session, &profile).await?;
@@ -650,6 +683,7 @@ async fn dispatch<'a>(
                     | RpcMethod::SetPresenceInvisibility
             ) {
                 s.session_bootstrap(
+                    build,
                     &session,
                     &profile,
                     SessionProjection::Current,
@@ -662,7 +696,7 @@ async fn dispatch<'a>(
             {
                 serde_json::to_value(Empty {})?
             } else if is_profile {
-                let mut info = s.project_player_info(&profile).await?;
+                let mut info = s.project_player_info(build, &profile).await?;
                 info.as_object_mut()
                     .ok_or(Error::Internal)?
                     .extend(patch.as_object().ok_or(Error::Internal)?.clone());
@@ -672,7 +706,7 @@ async fn dispatch<'a>(
             }
         }
     };
-    Ok((s.tokens.sign(id, &session, Scope::Session)?, rv))
+    Ok((s.tokens.sign(id, &session, Scope::Session, build)?, rv))
 }
 
 fn finished_room(profile: &PlayerProfile) -> Option<Uuid> {
@@ -734,11 +768,14 @@ pub(crate) async fn recheck_post_match<'a>(
 impl Platform {
     pub(crate) fn guest_response(
         &self,
+        build: ClientBuild,
         guest: Guest,
         recovery: Option<&str>,
     ) -> Result<(String, Value), Error> {
         let token = match guest.recovery_token.as_deref() {
-            Some(key) => self.tokens.sign(guest.player_id, key, Scope::Guest)?,
+            Some(key) => self
+                .tokens
+                .sign(guest.player_id, key, Scope::Guest, build)?,
             None => recovery.ok_or(Error::Unauthorized)?.to_string(),
         };
         Ok((
@@ -756,15 +793,69 @@ impl Platform {
         let mut versions = self.versions.lock().map_err(|_| Error::Internal)?;
         let current = now();
         if versions.len() >= 8192 {
-            versions.retain(|_, (_, expiry)| *expiry > current);
+            versions.retain(|_, entry| entry.valid_until > current);
         }
-        let version = Uuid::new_v4();
-        let previous = versions
-            .insert(id, (version, current + 3600))
-            .map(|p| p.0)
-            .unwrap_or_else(Uuid::new_v4);
-        state.version = version;
-        state.last_version = previous;
+        let prior = versions.get(&id).filter(|p| p.valid_until > current);
+        let same = prior.filter(|prior| {
+            prior.state == state.state
+                && prior.room == state.local_offer
+                && prior.players == state.num_players
+        });
+        let mut refresh_at = None;
+        let reuse = match state.state {
+            LobbyState::PendingAuto | LobbyState::MatchedPartners | LobbyState::PostMatch => {
+                same.filter(|prev| prev.expiry == state.expiry)
+            }
+            LobbyState::MatchPending if state.local_offer.is_some() => same,
+            LobbyState::Playing if state.local_offer.is_some() => {
+                // The hand-off and game heartbeat have independent deadlines.
+                // The first poll after assignment has notify=true and ttl=100.
+                // After ~20 s of loading the trace has ttl=40 and ~100 s
+                // left on the same 120 s game lease.
+                let assigned = prior.is_some_and(|p| {
+                    matches!(
+                        p.state,
+                        LobbyState::PendingAuto
+                            | LobbyState::MatchedPartners
+                            | LobbyState::MatchPending
+                    )
+                });
+                state.notify = assigned;
+                state.expiry = Seconds::Fraction(expiry_in(120));
+                refresh_at = Some(current + if assigned { 60 } else { 100 });
+                same.filter(|p| p.refresh_at.is_some_and(|until| until > current))
+            }
+            _ => None,
+        };
+        if let Some(prior) = reuse {
+            state.version = prior.current;
+            state.last_version = prior.previous;
+            state.expiry = prior.expiry;
+            state.timestamp.clone_from(&prior.timestamp);
+            if let Some(until) = prior.refresh_at {
+                state.ttl = Seconds::Whole(until.saturating_sub(current) as i64);
+            } else if state.state == LobbyState::MatchPending
+                && let Seconds::Fraction(until) = state.expiry
+            {
+                state.ttl = Seconds::Whole((until as i64 - current as i64).max(0));
+            }
+            return Ok(());
+        }
+        state.last_version = prior.map(|p| p.current).unwrap_or_else(Uuid::new_v4);
+        versions.insert(
+            id,
+            StateRevision {
+                current: state.version,
+                previous: state.last_version,
+                state: state.state,
+                players: state.num_players,
+                expiry: state.expiry,
+                room: state.local_offer,
+                timestamp: state.timestamp.clone(),
+                refresh_at,
+                valid_until: current + 3600,
+            },
+        );
         Ok(())
     }
 
@@ -779,24 +870,27 @@ impl Platform {
 
     pub(crate) async fn project_player_info(
         &self,
+        build: ClientBuild,
         profile: &PlayerProfile,
     ) -> Result<Value, Error> {
         let fields = self.meta.player_fields(profile.player_id).await?;
         let entitlements = self.ownership_entitlements(profile.player_id).await?;
-        Ok(self.player_info_with_entitlements(profile, fields, entitlements))
+        Ok(self.player_info_with_entitlements(build, profile, fields, entitlements))
     }
 
     pub(crate) async fn start_session(
         &self,
+        build: ClientBuild,
         session: &str,
         p: &PlayerProfile,
     ) -> Result<Value, Error> {
-        self.session_bootstrap(session, p, SessionProjection::Current, None)
+        self.session_bootstrap(build, session, p, SessionProjection::Current, None)
             .await
     }
 
     async fn session_bootstrap(
         &self,
+        build: ClientBuild,
         session: &str,
         p: &PlayerProfile,
         projection: SessionProjection,
@@ -839,7 +933,7 @@ impl Platform {
         Ok(serde_json::to_value(SessionBootstrap {
             state,
             player_uuid: p.player_id,
-            player_info: self.player_info_with_entitlements(p, fields, entitlements),
+            player_info: self.player_info_with_entitlements(build, p, fields, entitlements),
             handle: &p.name,
             platform_url: format!("https://{}", self.config.authority),
             region: "na",

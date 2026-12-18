@@ -1,11 +1,9 @@
-use diesel::{
-    OptionalExtension, dsl::exists, prelude::*, sql_types::Text, sqlite::SqliteConnection,
-};
+use diesel::{OptionalExtension, dsl::exists, prelude::*, sqlite::SqliteConnection};
 use halcyon_types::{NativeOffer, NativeSeat};
 use uuid::Uuid;
 
 use crate::{
-    AbortReason, PlatformError, Result,
+    AbortReason, Result,
     events::orm_schema::{
         federated_queue, federated_queue_members, matches, native_offer_seats, native_rejections,
         tickets,
@@ -13,7 +11,25 @@ use crate::{
     service::{AppState, abort, digest, parse_id, player},
 };
 
-diesel::define_sql_function!(#[sql_name = "unixepoch"] fn unixepoch_after(base: Text, modifier: Text) -> diesel::sql_types::BigInt);
+diesel::define_sql_function!(fn unixepoch() -> diesel::sql_types::BigInt);
+
+pub(crate) fn offer_time(db: &mut SqliteConnection) -> Result<i64> {
+    Ok(diesel::select(unixepoch()).get_result(db)?)
+}
+
+/// Original CE queryPendingMatch starts at 19 after the first one-second
+/// poll. Custom REST queues retain the host's 30-second window.
+pub(crate) const CE_OFFER_SECONDS: i64 = 20;
+const CUSTOM_OFFER_SECONDS: i64 = 30;
+
+pub(crate) fn offer_deadline(mode: &str, offered_at: i64) -> i64 {
+    let window = if halcyon_data::KnownQueue::parse(mode).is_some_and(|q| !q.is_single_human()) {
+        CE_OFFER_SECONDS
+    } else {
+        CUSTOM_OFFER_SECONDS
+    };
+    offered_at.saturating_add(window)
+}
 
 impl AppState {
     /// Local rejection and its retry receipt share one transaction.
@@ -33,15 +49,16 @@ impl AppState {
                 if previous {
                     return Ok(true);
                 }
-                let offered = diesel::select(exists(
-                    tickets::table
-                        .inner_join(matches::table)
-                        .filter(tickets::player.eq(&actor))
-                        .filter(matches::id.eq(&room))
-                        .filter(matches::phase.eq("offered"))
-                        .filter(matches::offered_at.gt(unixepoch_after("now", "-30 seconds"))),
-                ))
-                .get_result::<bool>(db)?;
+                let now = offer_time(db)?;
+                let offered = tickets::table
+                    .inner_join(matches::table)
+                    .filter(tickets::player.eq(&actor))
+                    .filter(matches::id.eq(&room))
+                    .filter(matches::phase.eq("offered"))
+                    .select((matches::mode, matches::offered_at))
+                    .first::<(String, i64)>(db)
+                    .optional()?
+                    .is_some_and(|(mode, start)| offer_deadline(&mode, start) > now);
                 if !offered {
                     return Ok(false);
                 }
@@ -164,15 +181,13 @@ fn read_native_offer(db: &mut SqliteConnection, owner: &str) -> Result<Option<Na
     let binding = tickets::table
         .inner_join(matches::table)
         .filter(tickets::player.eq(owner))
-        .select((matches::id, matches::offered_at))
-        .first::<(String, i64)>(db)
+        .select((matches::id, matches::mode, matches::offered_at))
+        .first::<(String, String, i64)>(db)
         .optional()?;
-    let Some((room, offered_at)) = binding else {
+    let Some((room, mode, offered_at)) = binding else {
         return Ok(None);
     };
-    let expires = offered_at
-        .checked_add(30)
-        .ok_or(PlatformError::WorkerUnavailable)?;
+    let expires = offer_deadline(&mode, offered_at);
     let mut entries = std::collections::BTreeSet::new();
     let seats = native_offer_seats::table
         .filter(native_offer_seats::room.eq(&room))
@@ -197,6 +212,7 @@ fn read_native_offer(db: &mut SqliteConnection, owner: &str) -> Result<Option<Na
         seats,
         entries: entries.len() as u32,
         expires: Some(expires),
+        local_offered_at: Some(offered_at),
     }))
 }
 

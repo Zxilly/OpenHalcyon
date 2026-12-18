@@ -143,7 +143,7 @@ function rows(selector, values, count, empty) {
 async function overview() {
   const data = await api("/overview");
   select("#server-version").textContent =
-    `Version ${data.serverVersion} · Client build ${data.clientBuild} · Started ${date(data.startedAt)}`;
+    `Version ${data.serverVersion} · Client builds ${data.clientBuilds.join(', ')} · Started ${date(data.startedAt)}`;
   select("#online-players").textContent = data.onlinePlayers;
   select("#queued-players").textContent = data.queuedPlayers;
   select("#active-matches").textContent = data.activeMatches;

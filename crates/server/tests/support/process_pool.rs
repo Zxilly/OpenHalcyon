@@ -5,9 +5,12 @@
 use super::RpcEnvelope;
 use super::{echo_clock, login, pool, until};
 use argon2::{Argon2, PasswordHasher, password_hash::SaltString};
-use halcyon_ce_platform::{LobbyState, RpcMethod};
+use halcyon_ce_platform::{ClientBuild, LobbyState, RpcMethod};
 use halcyon_federation::{Members, PoolAdmin as FederationAdmin};
-use halcyon_protocol::{Fields, MatchCipher, Message, Opcode, wire_opcode};
+use halcyon_protocol::{
+    Fields, LiveFields, MatchCipher, Message, Opcode, SurrenderPhase, SurrenderVote,
+    WorldClockBody, wire_opcode,
+};
 use reqwest::{Certificate, Client};
 use serde_json::Value;
 use std::{
@@ -91,14 +94,15 @@ async fn rpc(client: &Client, n: &Node, method: &str, args: impl serde::Serializ
     r
 }
 async fn session(client: &Client, n: &Node) -> (Uuid, Value) {
+    session_for_build(client, n, ClientBuild::Android147219).await
+}
+
+async fn session_for_build(client: &Client, n: &Node, build: ClientBuild) -> (Uuid, Value) {
     let guest = rpc(
         client,
         n,
         RpcMethod::CreateGuestPlayer.as_str(),
-        (
-            "kindred", "en", "US", "local", "en", "device", "android", "", "147219", 1, "model",
-            "brand", "0",
-        ),
+        super::native_rpc::guest_with_revision("device", "0", &build.revision().to_string()),
     )
     .await;
     let s = rpc(
@@ -377,8 +381,21 @@ async fn running_pool_with_selection(
 ) -> RunningPool {
     let (nodes, client, cookies) = start_cluster(dir, free_aral_reroll).await;
     let mut identities = vec![];
-    for n in &nodes[..2] {
-        identities.push(session(&client, n).await);
+    let builds = [ClientBuild::Android147219, ClientBuild::Windows102405];
+    for (n, build) in nodes.iter().zip(builds) {
+        let identity = session_for_build(&client, n, build).await;
+        let manifest = rpc(
+            &client,
+            n,
+            RpcMethod::GetBuffManifest.as_str(),
+            (&identity.1,),
+        )
+        .await;
+        assert_eq!(
+            manifest["returnValue"].is_string(),
+            build == ClientBuild::Windows102405
+        );
+        identities.push(identity);
     }
     // Two human homes use the configured 5v5 seat count and the separate
     // gameplay connection. The legacy ARAL queue requires six human seats.
@@ -392,7 +409,7 @@ async fn running_pool_with_selection(
                 LobbyJoin {
                     lobby: "5v5_pvp_casual",
                 },
-                "147219",
+                builds[i].revision().to_string(),
             ),
         )
         .await;
@@ -402,7 +419,7 @@ async fn running_pool_with_selection(
             &client,
             &nodes[i],
             &identities[i].1,
-            LobbyState::MatchPending,
+            LobbyState::MatchedPartners,
         )
         .await;
         rpc(
@@ -1154,7 +1171,7 @@ async fn subprocess_leader_failover_during_prepare_and_running_preserves_room() 
             &client,
             &nodes[i],
             &identities[i].1,
-            LobbyState::MatchPending,
+            LobbyState::MatchedPartners,
         )
         .await;
     }
@@ -1319,7 +1336,7 @@ async fn subprocess_leader_failover_during_prepare_and_running_preserves_room() 
 
     let recovered_players = join_5v5_casual_on_homes(&client, &nodes[..2]).await;
     for (n, (_, token)) in nodes[..2].iter().zip(&recovered_players) {
-        state(&client, n, token, LobbyState::MatchPending).await;
+        state(&client, n, token, LobbyState::MatchedPartners).await;
         rpc(&client, n, RpcMethod::AcceptMatch.as_str(), (token,)).await;
     }
     let second_a = state(
@@ -1526,9 +1543,41 @@ async fn start_aral_match(dir: &Path) -> RunningAral {
             .phase,
         "running"
     );
-    // Let the 20 Hz simulation advance a few ticks before voting to surrender.
-    sleep(Duration::from_millis(300)).await;
-    echo_clock(&mut seats[0].socket, &cipher, 1.0).await;
+    // The native ARAL rules open voting after five minutes of *match* time.
+    // Drain all six world streams so the peer queues stay live up to that point.
+    const ARAL_VOTE_SECONDS: f32 = 300.0;
+    let early_vote = cipher.encode(&Message::aral_surrender_request()).unwrap();
+    seats[0].socket.write_all(&early_vote).await.unwrap();
+    let mut playing = tokio::task::JoinSet::new();
+    for mut seat in seats.drain(..) {
+        let task_cipher = MatchCipher::new(&room_id);
+        playing.spawn(async move {
+            timeout(Duration::from_secs(360), async {
+                loop {
+                    let message =
+                        next_frame(&mut seat.socket, &task_cipher, Duration::from_secs(15)).await;
+                    assert!(
+                        !message.is(Opcode::TeamSurrenderStateChanged),
+                        "premature ARAL vote"
+                    );
+                    if message.is(Opcode::SyncWorldClock) {
+                        let (clock, _) = WorldClockBody::read_with_padding(&message.body).unwrap();
+                        if clock.seconds >= ARAL_VOTE_SECONDS {
+                            break;
+                        }
+                        echo_clock(&mut seat.socket, &task_cipher, clock.seconds).await;
+                    }
+                }
+            })
+            .await
+            .expect("ARAL match clock did not reach the voting window");
+            seat
+        });
+    }
+    while let Some(result) = playing.join_next().await {
+        seats.push(result.unwrap());
+    }
+    seats.sort_by_key(|s| s.seat);
     RunningAral {
         nodes,
         client,
@@ -1550,6 +1599,7 @@ async fn trigger_aral_surrender(
         .filter_map(|(i, s)| (s.wire_team == loser_wire_team).then_some(i))
         .collect();
     assert_eq!(losing_indices.len(), 3);
+    let actors: [u32; 3] = std::array::from_fn(|i| seats[losing_indices[i]].actor);
     let vote_frame = cipher.encode(&Message::aral_surrender_request()).unwrap();
     for &idx in &losing_indices {
         seats[idx].socket.write_all(&vote_frame).await.unwrap();
@@ -1558,13 +1608,22 @@ async fn trigger_aral_surrender(
         timeout(Duration::from_secs(6), async {
             loop {
                 let msg = next_frame(&mut seats[idx].socket, cipher, Duration::from_secs(6)).await;
-                if msg.opcode == wire_opcode::TeamSurrenderStateChanged
-                    && msg.body.len() >= 151
-                    && msg.body[148..151] == [loser_wire_team, 2, 3]
-                    && msg.body[68..71].iter().filter(|&&v| v == 1).count() == 3
-                {
+                if !msg.is(Opcode::TeamSurrenderStateChanged) {
+                    continue;
+                }
+                let Fields::Live(LiveFields::AralSurrenderBoard(board)) = msg.fields().unwrap()
+                else {
+                    panic!("expected an ARAL surrender board");
+                };
+                assert_eq!(board.wire_team, loser_wire_team);
+                if SurrenderPhase::from_wire(board.phase) == SurrenderPhase::Passed {
+                    let mut participants = board.actors;
+                    participants.sort_unstable();
+                    assert_eq!(participants, actors);
+                    assert_eq!(board.votes, [SurrenderVote::Yes.raw(); 3]);
                     break;
                 }
+                assert_eq!(SurrenderPhase::from_wire(board.phase), SurrenderPhase::Open);
             }
         })
         .await
@@ -1672,7 +1731,7 @@ async fn verify_aral_settlement(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "three local OS processes; fast 6-seat ARAL surrender settles once on both homes"]
+#[ignore = "three local OS processes; 5-minute ARAL surrender settles once on both homes"]
 async fn subprocess_aral_surrender_settles_on_both_homes() {
     let dir = tempfile::tempdir().unwrap();
     let RunningAral {

@@ -196,7 +196,9 @@ async fn serve_endpoints(
         )?,
     };
     let mut ce = ce;
-    Platform::configure_client_build(&mut ce, c.client_build)?;
+    if let Some(build) = c.client_build {
+        Platform::configure_client_build(&mut ce, build)?;
+    }
     Platform::configure_game_data(&mut ce, rooms.game_data().cloned())?;
     let mut ce = match c.content_file {
         Some(path) => ce.with_content(&path).await?,
@@ -249,7 +251,11 @@ async fn serve_endpoints(
                 password_hash: admin.password_hash,
                 instance_id: c.instance_id,
                 started_at: chrono::Utc::now(),
-                client_build: c.client_build.revision(),
+                client_build: c.client_build.unwrap_or_default().revision(),
+                client_builds: ce
+                    .supported_builds()
+                    .map(|build| build.revision())
+                    .collect(),
             },
             state.clone(),
             rooms.clone(),

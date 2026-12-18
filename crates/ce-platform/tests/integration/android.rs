@@ -117,7 +117,12 @@ async fn blitz_postmatch_acknowledgement_and_parallel_updates_keep_the_new_room(
     let old = poll().await;
     assert_eq!(old["returnValue"]["state"], "post_match");
     let old_notice = notification(fallback.to_owned()).await;
-    assert_eq!(old_notice["text"]["states"]["state"], "post_match");
+    let first_signal = old_notice["text"]["states"]["transition"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    assert_eq!(old_notice["text"]["counts"]["transition"], 0);
     let (raced, exit) = tokio::join!(
         poll(),
         rpc(&api, RpcMethod::NotifyExitPostMatch.as_str(), (token,)),
@@ -160,9 +165,17 @@ async fn blitz_postmatch_acknowledgement_and_parallel_updates_keep_the_new_room(
         old_notice["time"].as_str().unwrap(),
     ))
     .await;
-    assert_eq!(notice["text"]["states"]["state"], "playing");
-    assert_eq!(notice["text"]["states"]["matchId"], current);
-    assert_eq!(notice["text"]["states"]["lastVersion"], old_notice["tag"]);
+    let next_signal = notice["text"]["states"]["transition"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
+    assert!(next_signal > first_signal);
+    assert_eq!(notice["text"]["counts"]["transition"], 1);
+    assert!(notice["text"]["states"].get("matchId").is_none());
+    // The push invalidates the previous projection. Query the current
+    // binding even if the cursor was for an older match.
+    assert_eq!(poll().await["returnValue"]["matchId"], current);
 }
 
 #[tokio::test]
@@ -211,7 +224,241 @@ fn manifest_platform(
 }
 
 #[tokio::test]
-async fn windows_menu_and_default_android_have_isolated_revisions_and_manifest_shapes() {
+async fn both_native_builds_receive_the_captured_ce_guest_talent_catalog() {
+    use sha2::{Digest, Sha256};
+    // Independent Android 147219 official_getTalentsData.json returnValue,
+    // compact UTF-8, recursively sorted object keys, no trailing newline.
+    const CAPTURE_SHA256: &str = "1aff78b89197f16a1b43b1695519157b725ba979d4cc2fefc055e1f544e489a6";
+    let dir = tempfile::tempdir().unwrap();
+    let mut platform = manifest_platform(dir.path(), halcyon_data::GameData::builtin(), None);
+    Platform::configure_unlock_all_talents(&mut platform, true).unwrap();
+    let router = platform.rpc();
+    for revision in ["147219", "102405"] {
+        let guest = rpc(
+            &router,
+            RpcMethod::CreateGuestPlayer.as_str(),
+            native_rpc::guest_with_revision("device", "0", revision),
+        )
+        .await;
+        let start = rpc(
+            &router,
+            RpcMethod::StartSessionForPlayer.as_str(),
+            (&guest["returnValue"]["playerUUID"],),
+        )
+        .await;
+        let mut response = rpc(
+            &router,
+            RpcMethod::GetTalentsData.as_str(),
+            (&start["sessionToken"],),
+        )
+        .await;
+        let catalog = &mut response["returnValue"];
+        assert_eq!(catalog.as_object().unwrap().len(), 171);
+        catalog.sort_all_objects();
+        let digest = Sha256::digest(serde_json::to_vec(catalog).unwrap());
+        assert_eq!(format!("{digest:x}"), CAPTURE_SHA256, "{revision}");
+    }
+}
+
+#[tokio::test]
+async fn concurrent_native_clients_negotiate_and_recover_on_one_router() {
+    let dir = tempfile::tempdir().unwrap();
+    let platform = manifest_platform(dir.path(), halcyon_data::GameData::builtin(), None);
+    let bootstrap = platform.bootstrap();
+    let router = platform.rpc();
+    for revision in ["147219", "102405", "000000"] {
+        let response = bootstrap
+            .clone()
+            .oneshot(
+                Request::get(format!("/kindred/live/{revision}-status-redirect"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if revision == "000000" {
+            assert_eq!(response.status(), 404);
+            let rejected = rpc(
+                &router,
+                RpcMethod::CreateGuestPlayer.as_str(),
+                native_rpc::guest_with_revision("device", "0", revision),
+            )
+            .await;
+            assert_eq!(rejected["code"], -32602);
+        } else {
+            assert_eq!(response.status(), 200);
+            assert_eq!(
+                to_bytes(response.into_body(), 64).await.unwrap(),
+                "localhost:8443\n"
+            );
+        }
+    }
+
+    async fn login(router: &Router, revision: &str) -> Value {
+        let created = rpc(
+            router,
+            RpcMethod::CreateGuestPlayer.as_str(),
+            native_rpc::guest_with_revision("device", "0", revision),
+        )
+        .await;
+        assert_eq!(created["code"], 0);
+        let guest = &created["returnValue"]["playerUUID"];
+        let recovered = rpc(
+            router,
+            RpcMethod::GetPlayerForGuestAccount.as_str(),
+            (
+                guest,
+                "kindred",
+                "unhandled-platform",
+                revision,
+                1,
+                "production",
+                "en",
+                "BAKLAVA",
+                "device",
+                "model",
+                "0",
+            ),
+        )
+        .await;
+        assert_eq!(recovered["returnValue"]["playerUUID"], *guest);
+        let start = rpc(
+            router,
+            RpcMethod::StartSessionForPlayer.as_str(),
+            (
+                guest,
+                revision,
+                1,
+                "US",
+                "production",
+                "en",
+                "BAKLAVA",
+                "unhandled-platform",
+                "device",
+                "model",
+                "0",
+            ),
+        )
+        .await;
+        assert_eq!(start["code"], 0);
+        start
+    }
+    let (android, windows) = tokio::join!(login(&router, "147219"), login(&router, "102405"));
+    assert_ne!(
+        android["returnValue"]["playerUUID"],
+        windows["returnValue"]["playerUUID"]
+    );
+    async fn verify(router: &Router, start: Value, windows: bool) {
+        let cohort = &start["returnValue"]["playerInfo"]["targeting"]["cohort"];
+        assert_eq!(cohort.as_u64().unwrap() > 0, windows);
+        let mut token = start["sessionToken"].clone();
+        for method in [
+            RpcMethod::GetPlayerInfo,
+            RpcMethod::GetBuffManifest,
+            RpcMethod::GetSeasonRewardsManifest,
+            RpcMethod::GetPlayerInfo,
+        ] {
+            let reply = rpc(router, method.as_str(), (&token,)).await;
+            assert_eq!(reply["code"], 0);
+            token = reply["sessionToken"].clone();
+            let value = &reply["returnValue"];
+            assert_eq!(
+                value.is_string(),
+                windows && method != RpcMethod::GetPlayerInfo
+            );
+            let document: Value = match value.as_str() {
+                Some(encoded) => serde_json::from_str(encoded).unwrap(),
+                None => value.clone(),
+            };
+            assert_eq!(document["targeting"]["cohort"], *cohort);
+        }
+    }
+    tokio::join!(
+        verify(&router, android, false),
+        verify(&router, windows, true)
+    );
+}
+
+#[tokio::test]
+async fn switching_devices_keeps_identity_and_selects_the_resuming_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let platform = manifest_platform(dir.path(), halcyon_data::GameData::builtin(), None);
+    let router = platform.rpc();
+    let created = rpc(
+        &router,
+        RpcMethod::CreateGuestPlayer.as_str(),
+        android_guest("device", "0"),
+    )
+    .await;
+    let guest = &created["returnValue"]["playerUUID"];
+    let first = rpc(&router, RpcMethod::StartSessionForPlayer.as_str(), (guest,)).await;
+    assert_eq!(first["code"], 0);
+    let player = &first["returnValue"]["playerUUID"];
+    let recovered = rpc(
+        &router,
+        RpcMethod::GetPlayerForGuestAccount.as_str(),
+        (
+            guest,
+            "kindred",
+            "unhandled-platform",
+            "102405",
+            1,
+            "production",
+            "en",
+            "BAKLAVA",
+            "device",
+            "model",
+            "0",
+        ),
+    )
+    .await;
+    assert_eq!(recovered["code"], 0);
+    let rebound = &recovered["returnValue"]["playerUUID"];
+    let windows = rpc(
+        &router,
+        RpcMethod::StartSessionForPlayer.as_str(),
+        (rebound,),
+    )
+    .await;
+    assert_eq!(windows["returnValue"]["playerUUID"], *player);
+    let manifest = rpc(
+        &router,
+        RpcMethod::GetBuffManifest.as_str(),
+        (&windows["sessionToken"],),
+    )
+    .await;
+    assert!(manifest["returnValue"].is_string());
+
+    let android = rpc(
+        &router,
+        RpcMethod::StartSessionForPlayer.as_str(),
+        (
+            rebound,
+            "147219",
+            1,
+            "US",
+            "production",
+            "en",
+            "BAKLAVA",
+            "unhandled-platform",
+            "device",
+            "model",
+            "0",
+        ),
+    )
+    .await;
+    assert_eq!(android["returnValue"]["playerUUID"], *player);
+    let manifest = rpc(
+        &router,
+        RpcMethod::GetBuffManifest.as_str(),
+        (&android["sessionToken"],),
+    )
+    .await;
+    assert!(manifest["returnValue"].is_object());
+}
+
+#[tokio::test]
+async fn pinned_native_builds_have_isolated_revisions_and_manifest_shapes() {
     // The Windows client also passed the arity, game and revision checks.
     // Use synthetic values for the other guest fields on both platforms.
     let guest_request = |revision| native_rpc::guest_with_revision("device", "0", revision);
@@ -222,9 +469,7 @@ async fn windows_menu_and_default_android_have_isolated_revisions_and_manifest_s
         let dir = tempfile::tempdir().unwrap();
         let mut platform = manifest_platform(dir.path(), halcyon_data::GameData::builtin(), None);
         let windows = build == ClientBuild::Windows102405;
-        if windows {
-            Platform::configure_client_build(&mut platform, build).unwrap();
-        }
+        Platform::configure_client_build(&mut platform, build).unwrap();
         let bootstrap = platform.bootstrap();
         let get = |rev: &str| {
             bootstrap.clone().oneshot(
@@ -1116,11 +1361,14 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
     let (app, r) = open();
     let mut tokens = Vec::new();
     let mut players = Vec::new();
-    for n in 0..7 {
+    let revisions = [
+        "147219", "102405", "147219", "102405", "147219", "102405", "147219",
+    ];
+    for (n, revision) in revisions.iter().enumerate() {
         let guest = rpc(
             &r,
             RpcMethod::CreateGuestPlayer.as_str(),
-            android_guest("dev", &n.to_string()),
+            native_rpc::guest_with_revision("dev", &n.to_string(), revision),
         )
         .await;
         let session = rpc(
@@ -1147,13 +1395,21 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
     .await;
     assert_eq!(ranked["code"], 0);
     assert_eq!(ranked["returnValue"], sample("queue_status"));
-    let expiry =
-        rpc(&r, RpcMethod::Update.as_str(), (&tokens[6],)).await["returnValue"]["expiry"].clone();
+    let initial = rpc(&r, RpcMethod::Update.as_str(), (&tokens[6],)).await;
+    let expiry = initial["returnValue"]["expiry"].clone();
     let stamp = chrono::Utc::now().timestamp_millis() as f64 / 1000.;
     assert!((3595.0..=3600.1).contains(&(expiry.as_f64().unwrap() - stamp)));
     let repeat = rpc(&r, RpcMethod::Update.as_str(), (&tokens[6],)).await;
     assert_eq!(repeat["returnValue"]["ttl"], 10);
     assert_eq!(repeat["returnValue"]["expiry"], expiry);
+    assert_eq!(
+        repeat["returnValue"]["version"],
+        initial["returnValue"]["version"]
+    );
+    assert_eq!(
+        repeat["returnValue"]["lastVersion"],
+        initial["returnValue"]["lastVersion"]
+    );
     drop(r);
     drop(app);
     let (app, r) = open();
@@ -1165,7 +1421,7 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
         rpc(&r, RpcMethod::ExitLobby.as_str(), (&tokens[6],)).await["code"],
         0
     );
-    for t in &tokens[..6] {
+    for (t, revision) in tokens[..6].iter().zip(revisions) {
         assert_eq!(
             rpc(
                 &r,
@@ -1175,7 +1431,7 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
                     LobbyJoin {
                         lobby: "casual_aral"
                     },
-                    "147219",
+                    revision,
                 )
             )
             .await["code"],
@@ -1189,7 +1445,7 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
     let clock = rusqlite::Connection::open(&db).unwrap();
     clock
         .execute(
-            "UPDATE matches SET offered_at=unixepoch()-30 WHERE id=?",
+            "UPDATE matches SET offered_at=unixepoch()-20 WHERE id=?",
             [stale.as_str().unwrap()],
         )
         .unwrap();
@@ -1223,7 +1479,7 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
         rpc(&r, RpcMethod::RejectMatch.as_str(), (&tokens[0], &stale,)).await["returnValue"],
         true
     );
-    for t in &tokens[..6] {
+    for (t, revision) in tokens[..6].iter().zip(revisions) {
         assert_eq!(
             rpc(
                 &r,
@@ -1233,7 +1489,7 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
                     LobbyJoin {
                         lobby: "casual_aral"
                     },
-                    "147219",
+                    revision,
                 )
             )
             .await["code"],
@@ -1305,11 +1561,19 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
     assert_eq!(update["state"], "matched_partners");
     assert_eq!(update["numPlayers"], 6);
     assert_eq!(update["numQueuedEntries"], 6);
-    let expiry = update["expiry"].as_i64().unwrap();
+    let expiry = update["expiry"].as_f64().unwrap();
+    assert!(update["expiry"].is_f64());
     let ttl = update["ttl"].as_i64().unwrap();
+    assert!((61..=80).contains(&ttl));
+    assert!((1..=20).contains(&offer["ttl"].as_i64().unwrap()));
     drop(r);
     drop(app);
     let (app, r) = open();
+    for (token, revision) in tokens[..6].iter().zip(revisions) {
+        let manifest = rpc(&r, RpcMethod::GetBuffManifest.as_str(), (token,)).await;
+        assert_eq!(manifest["code"], 0);
+        assert_eq!(manifest["returnValue"].is_string(), revision == "102405");
+    }
     let reopened = rpc(&r, RpcMethod::Update.as_str(), (&tokens[0],)).await;
     assert_eq!(reopened["returnValue"]["expiry"], expiry);
     // Move the existing offer clock back ten seconds without a wall-clock sleep.
@@ -1321,7 +1585,7 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
         )
         .unwrap();
     let aged = rpc(&r, RpcMethod::Update.as_str(), (&tokens[0],)).await;
-    assert_eq!(aged["returnValue"]["expiry"], expiry - 10);
+    assert_eq!(aged["returnValue"]["expiry"], expiry - 10.0);
     assert!(aged["returnValue"]["ttl"].as_i64().unwrap() <= ttl - 10);
     assert_eq!(
         rpc(
@@ -1332,10 +1596,17 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
         .await["returnValue"],
         true
     );
+    let waiting = rpc(&r, RpcMethod::Update.as_str(), (&tokens[0],)).await;
+    assert_eq!(waiting["returnValue"]["state"], "match_pending");
     assert_eq!(
-        rpc(&r, RpcMethod::Update.as_str(), (&tokens[0],)).await["returnValue"]["state"],
-        "match_pending"
+        waiting["returnValue"]["lastVersion"],
+        aged["returnValue"]["version"]
     );
+    assert!(waiting["returnValue"].get("matchId").is_none());
+    let repeated = rpc(&r, RpcMethod::Update.as_str(), (&tokens[0],)).await;
+    for key in ["lastVersion", "version", "timestamp", "expiry"] {
+        assert_eq!(waiting["returnValue"][key], repeated["returnValue"][key]);
+    }
     let partial = rpc(&r, RpcMethod::QueryPendingMatch.as_str(), (&tokens[1],)).await;
     assert_eq!(partial["returnValue"]["isValid"], true);
     assert_eq!(partial["returnValue"]["responses"][0]["response"], 1);
@@ -1351,6 +1622,27 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
             0
         );
     }
+    let playing = rpc(&r, RpcMethod::Update.as_str(), (&tokens[0],)).await;
+    assert_eq!(playing["returnValue"]["state"], "playing");
+    assert_eq!(playing["returnValue"]["notify"], true);
+    assert_eq!(
+        playing["returnValue"]["lastVersion"],
+        waiting["returnValue"]["version"]
+    );
+    let loaded = rpc(&r, RpcMethod::Update.as_str(), (&tokens[0],)).await;
+    assert_eq!(loaded["returnValue"]["notify"], false);
+    assert_eq!(
+        loaded["returnValue"]["expiry"],
+        playing["returnValue"]["expiry"]
+    );
+    assert!((1..=60).contains(&loaded["returnValue"]["ttl"].as_i64().unwrap()));
+    let accepted = rpc(&r, RpcMethod::QueryPendingMatch.as_str(), (&tokens[0],)).await;
+    let receipt = &accepted["returnValue"];
+    assert_eq!(receipt["matchId"], offer["matchId"]);
+    assert_eq!(receipt["isValid"], true);
+    let rows = receipt["responses"].as_array().unwrap();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|row| row["response"] == 1));
     let resumed = rpc(&r, RpcMethod::StartSessionForPlayer.as_str(), (&tokens[2],)).await;
     assert_eq!(resumed["returnValue"]["state"], "playing");
     assert_eq!(resumed["returnValue"]["matchId"], offer["matchId"]);
@@ -1452,7 +1744,7 @@ async fn aral_offer_projection_is_private_read_only_and_survives_reopen() {
     .unwrap();
     let aged = rpc(&r, RpcMethod::Update.as_str(), (&tokens[2],)).await;
     assert_eq!(aged["returnValue"]["expiry"], settled - 30.0);
-    assert!(aged["returnValue"]["ttl"].as_u64().unwrap() <= 70);
+    assert!((85..=90).contains(&aged["returnValue"]["ttl"].as_u64().unwrap()));
     dbw.execute(
         "UPDATE native_settlements SET at_ms=at_ms-100000 WHERE room=?",
         [room.to_string()],

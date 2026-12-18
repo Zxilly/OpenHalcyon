@@ -17,9 +17,9 @@ pub struct Config {
     pub bootstrap_listen: SocketAddr,
     pub platform_listen: SocketAddr,
     pub notify_listen: SocketAddr,
-    /// Select one bootstrap revision and menu response format for this instance.
+    /// Omit to accept both native revisions, or pin a single client build.
     #[serde(default)]
-    pub client_build: halcyon_ce_platform::ClientBuild,
+    pub client_build: Option<halcyon_ce_platform::ClientBuild>,
     #[serde(default)]
     pub native_state_updates: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -105,7 +105,9 @@ impl Config {
             .to_string();
         let config = Self {
             free_aral_reroll: false,
-            unlock_all_talents: false,
+            // New CE guests use the observed rare/epic/legendary levels.
+            // Existing configurations without the key retain local progression.
+            unlock_all_talents: true,
             instance_id: Uuid::new_v4(),
             public_host: host.clone(),
             bootstrap_listen: SocketAddr::new(bound, 8080),
@@ -193,7 +195,7 @@ mod latency_config_tests {
     use super::{Config, Peers};
 
     #[test]
-    fn client_build_defaults_to_android_and_requires_a_known_revision() {
+    fn client_build_defaults_to_both_and_accepts_only_known_pins() {
         use halcyon_ce_platform::ClientBuild;
 
         let dir = tempfile::tempdir().unwrap();
@@ -203,21 +205,20 @@ mod latency_config_tests {
             .unwrap()
             .parse::<toml::Table>()
             .unwrap();
-        assert_eq!(
-            settings.remove("client_build").unwrap().as_str(),
-            Some("android-147219")
-        );
+        assert!(Config::read(&path).unwrap().unlock_all_talents);
+        settings.remove("unlock_all_talents");
         std::fs::write(&path, toml::to_string(&settings).unwrap()).unwrap();
-        assert_eq!(
-            Config::read(&path).unwrap().client_build,
-            ClientBuild::Android147219
-        );
-        settings.insert("client_build".into(), "windows-102405".into());
-        std::fs::write(&path, toml::to_string(&settings).unwrap()).unwrap();
-        assert_eq!(
-            Config::read(&path).unwrap().client_build,
-            ClientBuild::Windows102405
-        );
+        assert!(!Config::read(&path).unwrap().unlock_all_talents);
+        assert!(!settings.contains_key("client_build"));
+        assert_eq!(Config::read(&path).unwrap().client_build, None);
+        for (name, build) in [
+            ("android-147219", ClientBuild::Android147219),
+            ("windows-102405", ClientBuild::Windows102405),
+        ] {
+            settings.insert("client_build".into(), name.into());
+            std::fs::write(&path, toml::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(Config::read(&path).unwrap().client_build, Some(build));
+        }
         settings.insert("client_build".into(), "windows-147219".into());
         std::fs::write(&path, toml::to_string(&settings).unwrap()).unwrap();
         assert!(Config::read(&path).is_err());

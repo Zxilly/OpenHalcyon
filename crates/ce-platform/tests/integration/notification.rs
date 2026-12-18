@@ -170,12 +170,15 @@ async fn socket_and_long_poll_share_recipient_cursor_and_social_refresh() {
     };
     let base = next().await;
     assert_eq!(base["httpStatus"], 200);
-    assert_eq!(base["text"]["states"]["state"], "menus");
+    assert_eq!(base["text"]["states"]["transition"], "0");
+    assert_eq!(base["text"]["counts"]["transition"], 0);
+    assert!(base["text"]["states"].get("matchResponse").is_none());
+    assert!(base["text"]["states"].get("state").is_none());
     assert_eq!(http(addr, &lp_path).await.1["tag"], base["tag"]);
     let (status, alternate) = http(addr, &ws_path).await;
     assert_eq!(status, 200);
     assert_eq!(alternate["tag"], base["tag"]);
-    assert_eq!(alternate["text"]["states"]["state"], "menus");
+    assert_eq!(alternate["text"], base["text"]);
     assert_eq!(http(addr, &format!("/ws/{}", Uuid::new_v4())).await.0, 401);
 
     rpc(
@@ -192,11 +195,12 @@ async fn socket_and_long_poll_share_recipient_cursor_and_social_refresh() {
     .await;
     let queued = next().await;
     assert_eq!(queued["tag"], Uuid::from_u128(1).to_string());
-    assert_eq!(queued["text"]["states"]["state"], "pending_auto");
+    assert_eq!(queued["text"]["states"]["transition"], "1");
+    assert_eq!(queued["text"]["counts"]["transition"], 1);
     let (status, polled) = http(addr, &resume(&lp_path, &base)).await;
     assert_eq!(status, 200);
     assert_eq!(polled["tag"], queued["tag"]);
-    assert_eq!(polled["text"]["states"]["version"], queued["tag"]);
+    assert_eq!(polled["text"], queued["text"]);
 
     rpc(
         &api,
@@ -449,9 +453,11 @@ async fn match_acceptance_is_bound_to_the_supplied_offer() {
     .unwrap();
     let api = platform.rpc();
     let mut tokens = Vec::new();
+    let mut paths = Vec::new();
     for handle in ["North", "South", "West"] {
         let player = guest(&api, handle).await;
         let token = player["sessionToken"].clone();
+        paths.push(path(&player["returnValue"]["notifyFallbackUrl"]));
         rpc(
             &api,
             RpcMethod::JoinLobby.as_str(),
@@ -464,6 +470,38 @@ async fn match_acceptance_is_bound_to_the_supplied_offer() {
         )
         .await;
         tokens.push(token);
+    }
+    let poll = |uri: String| {
+        let router = platform.notifications();
+        async move {
+            let response = tokio::time::timeout(
+                Duration::from_secs(2),
+                router.oneshot(Request::get(uri).body(Body::empty()).unwrap()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            serde_json::from_slice::<Value>(&to_bytes(response.into_body(), 4096).await.unwrap())
+                .unwrap()
+        }
+    };
+    let first = poll(paths[0].clone()).await;
+    let peer = poll(paths[1].clone()).await;
+    for offer in [&first, &peer] {
+        assert_eq!(
+            offer["text"]["states"]["transition"],
+            offer["text"]["states"]["matchResponse"]
+        );
+        assert!(
+            offer["text"]["states"]["matchResponse"]
+                .as_str()
+                .unwrap()
+                .parse::<i64>()
+                .unwrap()
+                > 0
+        );
+        assert_eq!(offer["text"]["counts"]["matchResponse"], 0);
+        assert_eq!(offer["text"]["counts"]["transition"], 0);
     }
     let db = rusqlite::Connection::open(database).unwrap();
     let offered: String = db
@@ -505,6 +543,20 @@ async fn match_acceptance_is_bound_to_the_supplied_offer() {
         true
     );
     assert_eq!(accepted(), 2);
+    let own = poll(resume(&paths[0], &first)).await;
+    let other = poll(resume(&paths[1], &peer)).await;
+    assert_eq!(own["text"]["counts"]["transition"], 1);
+    assert_eq!(own["text"]["counts"]["matchResponse"], 1);
+    assert_eq!(other["text"]["counts"]["matchResponse"], 1);
+    assert!(other["text"]["states"].get("transition").is_none());
+    assert!(other["text"]["counts"].get("transition").is_none());
+    // Retrying the first accept does not produce a second change.
+    let response = poll(resume(&paths[0], &own)).await;
+    assert!(response["text"]["states"].get("transition").is_none());
+    assert_eq!(response["text"]["counts"]["matchResponse"], 2);
+    let response = poll(resume(&paths[1], &other)).await;
+    assert_eq!(response["text"]["counts"]["transition"], 1);
+    assert_eq!(response["text"]["counts"]["matchResponse"], 2);
 }
 
 #[tokio::test]

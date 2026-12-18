@@ -51,6 +51,7 @@ fn service_with_data(data: Option<Arc<halcyon_data::GameData>>) -> (Router, AppS
             instance_id: Uuid::new_v4(),
             started_at: chrono::Utc::now(),
             client_build: 147219,
+            client_builds: vec![147219, 102405],
         },
         platform.clone(),
         rooms,
@@ -285,6 +286,11 @@ async fn admin_auth_origin_rotation_players_and_termination() {
         .await
         .2;
     assert_eq!(overview["onlinePlayers"], 1);
+    assert_eq!(overview["clientBuild"], 147219);
+    assert_eq!(
+        overview["clientBuilds"],
+        serde_json::to_value([147219, 102405]).unwrap()
+    );
     let (_, _, pools) = request(
         &app,
         "GET",

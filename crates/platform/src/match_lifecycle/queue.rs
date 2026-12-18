@@ -1,8 +1,5 @@
 use diesel::{
-    OptionalExtension, RunQueryDsl,
-    dsl::exists,
-    prelude::*,
-    sql_types::{BigInt, Text},
+    OptionalExtension, RunQueryDsl, dsl::exists, prelude::*, sql_types::BigInt,
     sqlite::SqliteConnection,
 };
 use halcyon_community::{CommunityError, queue as community_queue};
@@ -18,8 +15,6 @@ use crate::{
     },
     service::{AppState, abort, announce, digest, insert_event, parse_id, player},
 };
-
-diesel::define_sql_function!(#[sql_name = "unixepoch"] fn unixepoch_after(base: Text, modifier: Text) -> BigInt);
 
 #[derive(QueryableByName)]
 struct NowMs {
@@ -386,30 +381,55 @@ impl AppState {
         self.run(move |state| {
             let reservation = state.transaction(|db| {
                 let id = player(db, &key)?;
-                let (mode, phase, difficulty) = tickets::table
+                let (mode, phase, difficulty, offered_at) = tickets::table
                     .inner_join(matches::table)
                     .filter(tickets::player.eq(&id))
                     .filter(matches::id.eq(&match_id))
-                    .filter(
-                        matches::phase
-                            .ne("offered")
-                            .or(matches::offered_at.gt(unixepoch_after("now", "-30 seconds"))),
-                    )
-                    .select((matches::mode, matches::phase, matches::difficulty))
-                    .first::<(String, String, Option<String>)>(db)
+                    .select((
+                        matches::mode,
+                        matches::phase,
+                        matches::difficulty,
+                        matches::offered_at,
+                    ))
+                    .first::<(String, String, Option<String>, i64)>(db)
                     .optional()?
                     .ok_or(PlatformError::Conflict("no offer for this match"))?;
                 let difficulty = parse_difficulty(difficulty)?;
                 match LobbyPhase::parse(&phase) {
                     Some(LobbyPhase::Playing | LobbyPhase::Reserving) => return Ok(None),
-                    Some(LobbyPhase::Offered) => {}
+                    Some(LobbyPhase::Offered) => {
+                        if super::native_offer::offer_deadline(&mode, offered_at)
+                            <= super::native_offer::offer_time(db)?
+                        {
+                            return Err(PlatformError::Conflict("no offer for this match"));
+                        }
+                    }
                     _ => return Err(PlatformError::Conflict("match is already starting")),
                 }
-                diesel::update(tickets::table.filter(tickets::player.eq(&id)))
-                    .set(tickets::accepted.eq(true))
-                    .execute(db)?;
+                let changed = diesel::update(
+                    tickets::table
+                        .filter(tickets::player.eq(&id))
+                        .filter(tickets::accepted.eq(false)),
+                )
+                .set(tickets::accepted.eq(true))
+                .execute(db)?;
                 let (players, teams, confirmed) = match_players(db, &match_id, &mode)?;
                 if !confirmed {
+                    // Only a new native response advances the acceptance UI.
+                    // The final response is announced by the Playing transition.
+                    if changed != 0
+                        && halcyon_data::KnownQueue::parse(&mode)
+                            .is_some_and(|queue| !queue.is_single_human())
+                    {
+                        announce(
+                            db,
+                            &match_id,
+                            EventBody::MatchResponse {
+                                match_id: match_uuid,
+                                player_id: parse_id(&id)?,
+                            },
+                        )?;
+                    }
                     return Ok(None);
                 }
                 let talent_levels = state.resolve_talent_levels(db, &mode, &players)?;

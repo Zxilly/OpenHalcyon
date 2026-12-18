@@ -118,6 +118,19 @@ class WindowsFlowTests(unittest.TestCase):
             for code, size in observed
         )
         windows.verify_messages(log, "3v3")
+        blitz = log.replace("queue=solo_bots", "queue=blitz_bots_solo").replace(
+            "0x0439 body_bytes=14", "0x0484 body_bytes=6"
+        )
+        windows.verify_messages(blitz, "blitz")
+        with self.assertRaisesRegex(RuntimeError, "missing measurements for 0x0484"):
+            windows.verify_messages(
+                "\n".join(line for line in blitz.splitlines() if "0x0484" not in line),
+                "blitz",
+            )
+        with self.assertRaisesRegex(RuntimeError, "0x0484 got Control 14 bytes"):
+            windows.verify_messages(
+                blitz.replace("0x0484 body_bytes=6", "0x0484 body_bytes=14"), "blitz"
+            )
         with self.assertRaisesRegex(RuntimeError, "missing measurements for 0x0439"):
             windows.verify_messages(
                 "\n".join(line for line in log.splitlines() if "0x0439" not in line),

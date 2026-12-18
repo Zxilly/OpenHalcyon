@@ -70,16 +70,33 @@ impl PartyNotice {
     }
 }
 
-#[derive(Clone, Copy, Serialize)]
+#[derive(Clone, Copy, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Seconds {
     Whole(i64),
     Fraction(f64),
 }
 
+/// The CE update stream identifies state transitions independently of the
+/// refresh timer. Keep the receipt for a repeated queue poll.
+pub(crate) struct StateRevision {
+    pub valid_until: u64,
+    pub current: Uuid,
+    pub previous: Uuid,
+    pub state: LobbyState,
+    pub players: usize,
+    pub expiry: Seconds,
+    pub room: Option<Uuid>,
+    pub timestamp: Option<String>,
+    pub refresh_at: Option<u64>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct StateSnapshot {
+    /// Not a wire matchId. MatchedPartners/MatchPending omit that field.
+    #[serde(skip)]
+    pub local_offer: Option<Uuid>,
     pub state: LobbyState,
     pub ttl: Seconds,
     pub expiry: Seconds,
@@ -105,7 +122,9 @@ pub(crate) struct StateSnapshot {
     pub prev_state: Option<LobbyState>,
 }
 
-pub(crate) const POST_MATCH_TTL_MS: i64 = 100_000;
+// A native update caps its poll interval at 100 seconds. The absolute
+// expiry remains 120 seconds after the transition (samples 43, 46, 47).
+pub(crate) const POST_MATCH_TTL_MS: i64 = 120_000;
 
 impl StateSnapshot {
     pub fn from_profile(profile: &PlayerProfile) -> Self {
@@ -126,6 +145,7 @@ impl StateSnapshot {
         let game = lobby.filter(|_| matches!(state, LobbyState::Playing | LobbyState::Spectating));
         let endpoint = game.and_then(|l| l.address.as_deref()).and_then(endpoint);
         Self {
+            local_offer: None,
             state,
             ttl: Seconds::Whole(ttl as i64),
             expiry: Seconds::Fraction(expiry),
