@@ -1,10 +1,10 @@
 /// Standard Bob Jenkins `lookup2` hash (`0x81ed5c`, initval `0x12345678`) used by
-/// `libGameKindred.so` (`0xc9ff34`/`0xc9ff9c`) for skin definition names in
-/// `KindredSkinManifest.def`. Tail bytes `8..=10` shift into bits `8..=31` of `c`,
+/// `libGameKindred.so` for definition names, including skins and announcements.
+/// Tail bytes `8..=10` shift into bits `8..=31` of `c`,
 /// reserving the lowest byte of `c` for `length`.
-pub fn skin_hash(name: &str) -> u32 {
+pub fn client_name_hash(name: &str) -> u32 {
     const GOLDEN_RATIO: u32 = 0x9e37_79b9;
-    const SKIN_SEED: u32 = 0x1234_5678;
+    const NAME_SEED: u32 = 0x1234_5678;
 
     fn mix(a: &mut u32, b: &mut u32, c: &mut u32) {
         *a = a.wrapping_sub(*b).wrapping_sub(*c) ^ (*c >> 13);
@@ -17,7 +17,7 @@ pub fn skin_hash(name: &str) -> u32 {
         *b = b.wrapping_sub(*c).wrapping_sub(*a) ^ (*a << 10);
         *c = c.wrapping_sub(*a).wrapping_sub(*b) ^ (*b >> 15);
     }
-    let (mut a, mut b, mut c) = (GOLDEN_RATIO, GOLDEN_RATIO, SKIN_SEED);
+    let (mut a, mut b, mut c) = (GOLDEN_RATIO, GOLDEN_RATIO, NAME_SEED);
     let (chunks, rem) = name.as_bytes().as_chunks::<12>();
     let add = |a: u32, bytes: &[u8]| a.wrapping_add(u32::from_le_bytes(bytes.try_into().unwrap()));
     for chunk in chunks {
@@ -36,6 +36,9 @@ pub fn skin_hash(name: &str) -> u32 {
     mix(&mut a, &mut b, &mut c);
     c
 }
+
+/// Compatibility name for callers hashing skin definitions.
+pub use client_name_hash as skin_hash;
 
 #[cfg(test)]
 mod tests {

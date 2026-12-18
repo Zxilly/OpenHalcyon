@@ -589,6 +589,13 @@ pub(crate) struct RequestEquipTalentWire {
 fixed_packet!(RequestEquipTalentWire, Opcode::RequestEquipTalent, 4);
 
 impl TalentSelection {
+    pub const fn slot(self) -> Option<u8> {
+        match self {
+            Self::NoTalent => None,
+            Self::Slot0 | Self::Slot1 | Self::Slot2 => Some(self as u8),
+        }
+    }
+
     pub const fn from_wire(value: u8) -> Option<Self> {
         match value {
             0 => Some(Self::Slot0),

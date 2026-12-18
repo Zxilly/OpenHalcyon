@@ -270,6 +270,8 @@ impl EntitySpawnBody {
 
     /// Structure_DefaultSkin for crystals, turrets, beacons and river shops.
     pub const STRUCTURE_SKIN: u32 = 0xc10b_41da;
+    /// All 29 archived ARAL ScoutTrap declarations use ScoutTrap_DefaultSkin.
+    pub const SCOUT_TRAP_SKIN: u32 = 0x5012_b22b;
     /// Verified skin hash for 5v5 Solo armories (`VainNode`).
     pub const ARMORY_SKIN: u32 = 0x4a2e_ed42;
     /// Verified skin hash for lane minions.
@@ -282,6 +284,11 @@ impl EntitySpawnBody {
     pub const EMPTY_SKIN: u32 = 0x3df6_41a9;
     /// Measured ground terrain Y coordinate bits (`0x3d75_be29`).
     pub const GROUND_HEIGHT_BITS: u32 = 0x3d75_be29;
+    /// ARAL field plane used by volleys, pools and sigils, including slope edges.
+    pub const ARAL_FIELD_HEIGHT_BITS: u32 = 0x3d19_2e1f;
+    /// ARAL 00. These eight bytes repeat on all 17 moving 272 actors.
+    pub const BULWARK_VISIBILITY_REQUIRED: [u8; 8] =
+        [0x59, 0x37, 0xc9, 0xff, 0x65, 0x37, 0xc9, 0xff];
     /// All eight viewer indices marked required (`[1; 8]`).
     pub const VISIBILITY_ALL_REQUIRED: [u8; 8] = [1; 8];
     /// Standard active visibility mask (`15`).

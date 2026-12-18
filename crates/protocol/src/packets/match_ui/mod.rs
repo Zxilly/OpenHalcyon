@@ -17,7 +17,7 @@ pub use clock_end::{
     WorldClockBody,
 };
 pub use flyout::{Flyout, FlyoutText};
-pub use hud::{HudQuickMessage, MapPing};
+pub use hud::{HudQuickMessage, HudQuickSelector, MapPing, MapPingSelector};
 pub use statistics::{
     MatchStatistics, MatchStatisticsMut, PlayerStatistics, StatisticsReport, StatisticsWireBody,
     TeamStatistics,

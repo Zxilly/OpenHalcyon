@@ -3,6 +3,7 @@
 mod abilities;
 mod buffs;
 mod impacts;
+mod inventory;
 mod items;
 mod lifecycle;
 mod movement;
@@ -26,6 +27,7 @@ pub use impacts::{
     EntityStatBody, EntityStatPrefix, HealthImpactType, ImpactBody, ModifyBasicAttackTargetBody,
     RequestModifyBasicAttackTargetBody, ResourceChange, StatModifierPrefix,
 };
+pub use inventory::{ItemStack, ItemStacks, reconcile_inventory};
 pub use items::{
     BuyItemBody, ConsumeItemBody, ItemAction, ItemActivationMode, ItemGrantBody,
     RecommendedBuildPath, RejectBuyItemBody, RequestRecommendedBuildPathBody,

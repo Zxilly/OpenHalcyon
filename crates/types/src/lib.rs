@@ -21,4 +21,4 @@ pub use host::{
     Reservation, SpectatorExit,
 };
 pub use peer_play::{BoxFuture, PeerPlayPort};
-pub use skin::skin_hash;
+pub use skin::{client_name_hash, skin_hash};

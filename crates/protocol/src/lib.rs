@@ -37,9 +37,9 @@ pub use packets::combat::{
     ConsumeItemBody, CooldownMode, DeathBody, DecrementBuffStackBody, DestroyEntityBody,
     EntityStatBody, EntityStatPrefix, EquippedTalent, FaceDirBody, ForcedMove, ForcedMoveMode,
     GrantAbilityBody, HealthImpactType, ImpactBody, InitCooldownBody, InitCooldownPayload,
-    ItemAction, ItemActivationMode, ItemGrantBody, LaneBasicSwing, LevelUpBody, MASK_BRUSH,
-    MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT, MAX_KINDRED_BUFF_DEF_ID,
-    MAX_PROJECTILE_DEF_IDX, MinimapSpawnPhase, ModifyAbilityChargesBody,
+    ItemAction, ItemActivationMode, ItemGrantBody, ItemStack, ItemStacks, LaneBasicSwing,
+    LevelUpBody, MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT,
+    MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, MinimapSpawnPhase, ModifyAbilityChargesBody,
     ModifyBasicAttackTargetBody, ModifyCooldownBody, ModifyVisibilityBody, MoveAndFaceBody,
     MoveCmd, MovePointRequestBody, MoveToBody, OrbitAction, OrbitPosition, OverrideAbilityBody,
     PlayPfxAtLocation, PlayPointAbilityBody, PlayTargetAbilityBody, PositionBody, ProjectileAction,
@@ -49,7 +49,7 @@ pub use packets::combat::{
     SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody, SetRecommendedBuildPathBody,
     StatModifierPrefix, StopActorBody, TalentSelection, TeleportToBody, TowerAggro,
     VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_DEEP_STEALTH, VISIBILITY_BIT_NORMAL,
-    VISIBILITY_BIT_STEALTH, VisibilityBody, ZoneAction,
+    VISIBILITY_BIT_STEALTH, VisibilityBody, ZoneAction, reconcile_inventory,
 };
 pub use packets::lobby::draft_5v5 as draft;
 pub use packets::lobby::draft_5v5::{
@@ -65,14 +65,15 @@ pub use packets::lobby::{
 };
 pub use packets::match_ui::{
     AnnouncementBody, AnnouncementKey, AralSurrenderBoard, ClockSyncBody, CrystalShatteredBody,
-    EndMatchBody, EndMatchReason, Flyout, FlyoutText, HudQuickMessage, KickPlayerBody,
-    MAX_PLAYBACK_SPEED, MAX_SURRENDER_SLOTS, MIN_PLAYBACK_SPEED, MapPing, MatchStatistics,
-    MatchStatisticsMut, ModifyGameModeVarBody, PauseCommand, PauseTutorialBody, PlayerStatistics,
-    REPLAY_FORMAT_VERSION, REPLAY_MANIFEST_FILE, ReplayChunkMetadata, ReplayManifest,
-    ReplayParticipantSummary, SetPlayerAsSpectatorBody, SetSimulationSpeedBody, SpectatorSeekUnit,
-    SpectatorTimelineControl, StartMatchBody, StatisticsReport, StatisticsWireBody, SurrenderPhase,
-    SurrenderRequestBody, SurrenderVote, TeamStatistics, TeamSurrenderBoard,
-    VGR_HEADER_EXTENSION_OPCODE, VgrHeaderFrame, WorldClockBody,
+    EndMatchBody, EndMatchReason, Flyout, FlyoutText, HudQuickMessage, HudQuickSelector,
+    KickPlayerBody, MAX_PLAYBACK_SPEED, MAX_SURRENDER_SLOTS, MIN_PLAYBACK_SPEED, MapPing,
+    MapPingSelector, MatchStatistics, MatchStatisticsMut, ModifyGameModeVarBody, PauseCommand,
+    PauseTutorialBody, PlayerStatistics, REPLAY_FORMAT_VERSION, REPLAY_MANIFEST_FILE,
+    ReplayChunkMetadata, ReplayManifest, ReplayParticipantSummary, SetPlayerAsSpectatorBody,
+    SetSimulationSpeedBody, SpectatorSeekUnit, SpectatorTimelineControl, StartMatchBody,
+    StatisticsReport, StatisticsWireBody, SurrenderPhase, SurrenderRequestBody, SurrenderVote,
+    TeamStatistics, TeamSurrenderBoard, VGR_HEADER_EXTENSION_OPCODE, VgrHeaderFrame,
+    WorldClockBody,
 };
 pub use packets::spawn::{
     EntityLifeState, EntitySpawnBody, EntityStatMask, HeroDeathState, HeroSpawnBody,

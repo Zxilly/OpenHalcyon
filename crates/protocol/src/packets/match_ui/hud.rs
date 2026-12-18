@@ -3,6 +3,96 @@ use crate::codec::fixed_body::{self, fixed_packet};
 use crate::{Message, Opcode};
 use binrw::{BinRead, BinWrite};
 
+/// Selector order in both HUDQuickMessageSet assets. Keep the raw
+/// selector on the packet so unrecognized extensions still round-trip.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum HudQuickSelector {
+    RecommendItem = 0,
+    ItemCooldown,
+    AbilityCooldown,
+    Missing,
+    NotReady,
+    Together,
+    Careful,
+    Teamfight,
+    Vision,
+    NeedHelp,
+    Sorry,
+    DontGiveUp,
+    GoodLuck,
+    GoodGame,
+}
+
+impl HudQuickSelector {
+    pub fn from_raw(raw: u8) -> Option<Self> {
+        [
+            Self::RecommendItem,
+            Self::ItemCooldown,
+            Self::AbilityCooldown,
+            Self::Missing,
+            Self::NotReady,
+            Self::Together,
+            Self::Careful,
+            Self::Teamfight,
+            Self::Vision,
+            Self::NeedHelp,
+            Self::Sorry,
+            Self::DontGiveUp,
+            Self::GoodLuck,
+            Self::GoodGame,
+        ]
+        .get(usize::from(raw))
+        .copied()
+    }
+
+    /// Entries 12 and 13 at 0x3c8 and 0x408 both have +0x1c = 1.
+    pub fn visible_to_opponents(self) -> bool {
+        matches!(self, Self::GoodLuck | Self::GoodGame)
+    }
+}
+
+/// Wire slots 7..11 address the five social icons in the equipped
+/// pack, including SOCIAL_PINGS_DEFAULT_PACK. Tactical labels are
+/// deliberately left unspecified until paired with a HUD recording.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum MapPingSelector {
+    Tactical2 = 2,
+    Tactical3 = 3,
+    Tactical4 = 4,
+    Tactical5 = 5,
+    ThumbsUp = 7,
+    Smile = 8,
+    Frown = 9,
+    Cheers = 10,
+    Okay = 11,
+}
+
+impl MapPingSelector {
+    pub fn from_raw(raw: u8) -> Option<Self> {
+        Some(match raw {
+            2 => Self::Tactical2,
+            3 => Self::Tactical3,
+            4 => Self::Tactical4,
+            5 => Self::Tactical5,
+            7 => Self::ThumbsUp,
+            8 => Self::Smile,
+            9 => Self::Frown,
+            10 => Self::Cheers,
+            11 => Self::Okay,
+            _ => return None,
+        })
+    }
+
+    pub fn social(self) -> bool {
+        matches!(
+            self,
+            Self::ThumbsUp | Self::Smile | Self::Frown | Self::Cheers | Self::Okay
+        )
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct MapPing {
@@ -58,9 +148,13 @@ impl HudQuickMessage {
     /// In the two recorded item-message forms, the final operand names an item
     /// template. Keep all other selectors and operands available to the caller.
     pub fn item_template(&self) -> Option<u32> {
-        match (self.selector, self.target) {
-            (0, Some(_)) if self.value == 0.0 => Some(self.operand),
-            (1, None) if self.value.is_finite() && self.value > 0.0 => Some(self.operand),
+        match (HudQuickSelector::from_raw(self.selector)?, self.target) {
+            (HudQuickSelector::RecommendItem, Some(_)) if self.value == 0.0 => Some(self.operand),
+            (HudQuickSelector::ItemCooldown, None)
+                if self.value.is_finite() && self.value > 0.0 =>
+            {
+                Some(self.operand)
+            }
             _ => None,
         }
     }

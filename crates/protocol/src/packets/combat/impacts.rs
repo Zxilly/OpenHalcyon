@@ -219,6 +219,24 @@ fixed_packet!(AttributeChange, Opcode::ModifyActorAttribute, 15);
 pub type ActorAttributeBody = AttributeChange;
 
 impl AttributeChange {
+    pub const HERO_KILLS_INDEX: u8 = 41;
+    pub const HERO_DEATHS_INDEX: u8 = 42;
+    pub const MAX_ALT_ENERGY_INDEX: u8 = 43;
+
+    /// All 42 recorded ARAL players receive exactly one absolute base
+    /// assignment at 03EF. Keep this separate from earned gold and streaks.
+    pub const ARAL_START_INDEX: u8 = 21;
+    pub fn aral_start(actor: u32) -> Self {
+        Self {
+            actor,
+            source: u32::MAX,
+            value: 400.,
+            index: Self::ARAL_START_INDEX,
+            layer: 0,
+            set_mode: 1,
+        }
+    }
+
     pub fn flat_move_speed(actor: u32, value: f32) -> Self {
         Self {
             actor,

@@ -11,8 +11,9 @@ const SURRENDER_BOARD_PREFIX_LEN: usize = 151;
 const SURRENDER_BOARD_WIRE_LEN: usize = 155;
 
 /// Observed phase values in `0x0473` (`TeamSurrenderStateChanged`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SurrenderPhase {
+    #[default]
     Idle,
     Open,
     Passed,
@@ -43,8 +44,9 @@ impl SurrenderPhase {
 }
 
 /// Observed vote byte values per slot in `0x0473` and `0x0472`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SurrenderVote {
+    #[default]
     None,
     Yes,
     No,

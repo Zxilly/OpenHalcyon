@@ -19,10 +19,10 @@ impl<const N: usize> Default for FixedAscii<N> {
 impl<const N: usize> FixedAscii<N> {
     pub const LEN: usize = N;
 
-    /// Encodes `s` into a zero-padded `N`-byte buffer, truncating at `N` bytes.
+    /// Encodes `s` into a zero-padded `N`-byte buffer, truncating at a UTF-8 boundary.
     pub fn from_str_trunc(s: &str) -> Self {
         let mut buf = [0u8; N];
-        let len = s.len().min(N);
+        let len = s.floor_char_boundary(N);
         buf[..len].copy_from_slice(&s.as_bytes()[..len]);
         Self(buf)
     }
@@ -99,5 +99,8 @@ mod tests {
         let truncated = FixedAscii::<4>::from_str_trunc("ABCDEF");
         assert_eq!(truncated.as_bytes(), b"ABCD");
         assert_eq!(truncated.trimmed_str(), Some("ABCD"));
+        let name = FixedAscii::<5>::from_str_trunc("小鱼");
+        assert_eq!(name.as_bytes(), &[0xe5, 0xb0, 0x8f, 0, 0]);
+        assert_eq!(name.trimmed_str(), Some("小"));
     }
 }

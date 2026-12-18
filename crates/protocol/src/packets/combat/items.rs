@@ -425,7 +425,7 @@ pub struct ItemGrantBody {
     pub actor: u32,
     /// Item definition identifier.
     pub item: u32,
-    /// Newly assigned item instance identifier.
+    /// Newly assigned instance or [Self::STACK_EXISTING] for one extra unit.
     pub instance: u32,
 }
 fixed_packet!(ItemGrantBody, Opcode::ItemGrant, 12);
