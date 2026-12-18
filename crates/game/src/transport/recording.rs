@@ -356,7 +356,11 @@ pub(crate) fn is_recordable_message(mut m: Message) -> bool {
 }
 
 fn sanitize(m: &mut Message) -> bool {
-    if mobile_bulwark::recordable(m) || crate::abilities::hero_wire::inara::recordable(m) {
+    if mobile_bulwark::recordable(m)
+        || crate::abilities::hero_wire::bulwark::recordable(m)
+        || crate::abilities::hero_wire::shimmer_strike::recordable(m)
+        || crate::abilities::hero_wire::inara::recordable(m)
+    {
         return true;
     }
     match m.known_opcode() {
@@ -2106,27 +2110,29 @@ mod offline_ai_replay {
     }
 
     fn verify_blitz_terminal_chunk(records: &[halcyon_protocol::ReplayRecord]) {
-        let mut actors: BTreeMap<u32, BTreeMap<u32, u32>> = BTreeMap::new();
+        let mut actors: BTreeMap<u32, halcyon_protocol::ItemStacks> = BTreeMap::new();
         for record in records {
             let message = &record.message;
             match message.known_opcode() {
                 Some(Opcode::HeroSpawn) => {
                     let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body).unwrap();
-                    let items = actors.entry(spawn.actor).or_default();
-                    let count = (spawn.item_count as usize).min(spawn.item_ids.len());
-                    for idx in 0..count {
-                        let handle = spawn.item_handles[idx];
-                        let id = spawn.item_ids[idx];
-                        if handle != 0 && id != 0 {
-                            items.insert(handle, id);
-                        }
-                    }
+                    actors
+                        .entry(spawn.actor)
+                        .or_default()
+                        .extend(spawn.inventory_stacks().unwrap());
                 }
                 Some(Opcode::ItemGrant) => {
                     let (grant, _) =
                         halcyon_protocol::ItemGrantBody::read_with_padding(&message.body).unwrap();
                     if let Some(items) = actors.get_mut(&grant.actor) {
-                        items.insert(grant.instance, grant.item);
+                        grant.apply_to(items);
+                    }
+                }
+                Some(Opcode::ItemActivated) => {
+                    if let Some((actor, handle)) = message.self_targeted_item()
+                        && let Some(items) = actors.get_mut(&actor)
+                    {
+                        halcyon_protocol::ItemStack::consume_self_targeted(items, handle);
                     }
                 }
                 Some(Opcode::ConsumeItem) => {
@@ -2134,7 +2140,7 @@ mod offline_ai_replay {
                         halcyon_protocol::ConsumeItemBody::read_with_padding(&message.body)
                             .unwrap();
                     if let Some(items) = actors.get_mut(&consume.actor) {
-                        items.remove(&consume.instance);
+                        consume.apply_to(items);
                     }
                 }
                 Some(Opcode::PostMatchStats) => {
@@ -2144,8 +2150,22 @@ mod offline_ai_replay {
                     assert_eq!(actors.len(), 6);
                     for slot in 0..6 {
                         let hero = stats.slot(slot).unwrap();
+                        // 03F3 retains both free tools. 048D only lists purchases.
+                        let mut items = actors.remove(&hero.player).unwrap();
+                        for starter in [
+                            halcyon_sim::AralStarter::HealingFlask,
+                            halcyon_sim::AralStarter::VisionTotem,
+                        ] {
+                            let grant = starter.grant();
+                            assert_eq!(
+                                items.remove(&grant.instance),
+                                Some(halcyon_protocol::ItemStack::single(grant.template)),
+                                "missing {starter:?} on actor {}",
+                                hero.player
+                            );
+                        }
                         let mut visible_items =
-                            actors[&hero.player].values().copied().collect::<Vec<_>>();
+                            items.into_values().map(|s| s.template).collect::<Vec<_>>();
                         let mut authoritative_items = hero
                             .items
                             .into_iter()

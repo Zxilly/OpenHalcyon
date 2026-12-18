@@ -344,7 +344,14 @@ async fn blitz_late_reconnect_gets_terminal_frames_only_after_scene_delivery() {
                 assert_eq!(owner.hp, 0.0);
                 assert!(owner.respawn_seconds > 0.0);
                 assert!(!hidden.is_empty());
-                assert!(heroes.iter().all(|body| !hidden.contains(&body.actor)));
+                // The six heroes must all exist on the scoreboard. Their
+                // per-team visibility masks still enforce fog on the map.
+                assert_eq!(heroes.len(), 6);
+                let viewer = owner.team as usize;
+                for id in &hidden {
+                    let enemy = heroes.iter().find(|body| body.actor == *id).unwrap();
+                    assert_eq!(enemy.visibility_mask[viewer], 0);
+                }
             }
             timeout(Duration::from_secs(2), async {
                 while !shared.lock().unwrap().seats[0].scene_written {
@@ -362,7 +369,7 @@ async fn blitz_late_reconnect_gets_terminal_frames_only_after_scene_delivery() {
                 Message::known(Opcode::ClockSync, [0; 6]),
             )
             .await;
-            read_until(&mut client, &cipher, wire_opcode::StartMatch).await;
+            read_until(&mut client, &cipher, wire_opcode::SyncWorldClock).await;
             {
                 let mut room = shared.lock().unwrap();
                 let owner = room.world.entities[0].id;

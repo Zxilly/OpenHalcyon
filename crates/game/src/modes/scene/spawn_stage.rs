@@ -43,7 +43,7 @@ fn instance(base: u32, hero: u32) -> u32 {
     base + hero - 1
 }
 
-pub(super) fn periodic_instance(definition: BuffDefinition, hero: u32) -> u32 {
+pub(crate) fn periodic_instance(definition: BuffDefinition, hero: u32) -> u32 {
     0x30_0000 + (hero << 12) + u32::from(definition.as_raw())
 }
 
@@ -125,21 +125,106 @@ pub(crate) fn opening_blitz_mode_buffs(world: &World, hero: u32, batch: &mut Vec
     }
 }
 
+/// Pure Blitz prepares all six public spawn pads before 03EF. A grouped
+/// 256/254/174/173 block precedes the active shopping countdown (20bfc7d1
+/// and the long six-seat trace). All four effects are self-sourced.
+pub(crate) fn standard_blitz_pad(
+    hero: u32,
+    tick: u64,
+    include_icon: bool,
+    batch: &mut Vec<Message>,
+) {
+    use halcyon_protocol::SoloStructure;
+
+    let actor = u32::from(wire_id(hero));
+    let age = (tick % BLITZ_STAGE_SPEED_PULSE_TICKS) as f32 / TICK_HZ as f32;
+    let recharge = BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost;
+    batch.push(timed(
+        actor,
+        periodic_instance(recharge, hero),
+        recharge,
+        1.5 - age,
+        actor,
+    ));
+    batch.push(timed(
+        actor,
+        instance(SPEED_BOOST_BASE_INSTANCE, hero),
+        BuffDefinition::SpawnStageMatchStartSpeedBoost,
+        20. - age,
+        actor,
+    ));
+    batch.push(SoloStructure::shop_allow_purchase_for_store(
+        actor,
+        actor,
+        periodic_instance(BuffDefinition::ShopAllowStorePurchase, hero),
+        SoloStructure::STORE_BLITZ_OPERAND,
+    ));
+    if include_icon {
+        batch.push(timed(
+            actor,
+            periodic_instance(BuffDefinition::ShopCanShopIcon, hero),
+            BuffDefinition::ShopCanShopIcon,
+            -1.,
+            actor,
+        ));
+    }
+}
+
+fn shopping_delay(hero: u32, seconds: f32) -> Message {
+    BuffApplication::shopping_delay(
+        u32::from(wire_id(hero)),
+        instance(SHOPPING_DELAY_BASE_INSTANCE, hero),
+        seconds,
+    )
+    .to_message()
+    .expect("extended shopping-delay buff")
+}
+
+/// The public preparation phase has no dependence on hidden movements.
+/// The six 255 applications follow 03EF on the first 100ms world update.
+fn standard_blitz_countdown(room: &mut Room, frames: &mut [crate::replication::SeatTickFrame]) {
+    use halcyon_sim::map_blitz::BLITZ_PREP_TICKS;
+    let tick = room.world.tick;
+    let start = tick == TICK_HZ / 10;
+    if !start && !tick.is_multiple_of(BLITZ_STAGE_SPEED_PULSE_TICKS) {
+        return;
+    }
+    let mut batch = Vec::new();
+    for team in [1, 0] {
+        for index in (0..room.seats.len()).rev() {
+            let hero = &room.world.entities[index];
+            if hero.team != team || hero.kind != Kind::Hero {
+                continue;
+            }
+            let id = hero.id;
+            batch.clear();
+            if start {
+                batch.push(shopping_delay(id, BLITZ_PREP_TICKS as f32 / TICK_HZ as f32));
+            } else {
+                standard_blitz_pad(id, tick, false, &mut batch);
+            }
+            for ((seat, view), frame) in room
+                .seats
+                .iter()
+                .zip(&room.scene_views)
+                .zip(frames.iter_mut())
+            {
+                if seat.gameplay_peer().is_some() && view.knows(id) {
+                    frame.phase1_declare_aoi.extend(batch.iter().cloned());
+                }
+            }
+            room.publish_observer_actors(&[id], &batch);
+        }
+    }
+}
+
 pub(crate) fn opening(world: &World, hero: u32, batch: &mut Vec<Message>) {
     let Some(end) = prep_ticks(world) else { return };
     let actor = u32::from(wire_id(hero));
     if world.tick < end {
         let remaining = end.saturating_sub(world.tick) as f32 / TICK_HZ as f32;
         if remaining > 0.0 {
-            batch.push(
-                BuffApplication::shopping_delay(
-                    actor,
-                    instance(SHOPPING_DELAY_BASE_INSTANCE, hero),
-                    remaining,
-                )
-                .to_message()
-                .expect("extended shopping-delay buff"),
-            );
+            batch.push(shopping_delay(hero, remaining));
         }
     } else {
         let ticks = if refreshes_match_start_boost(world) {
@@ -202,6 +287,10 @@ pub(crate) fn collect_into_frames(
     if !super::modes_3v3_blitz::is_managed(room.known_queue) && !room.world.is_5v5_enabled() {
         return;
     }
+    if room.standard_blitz_pvp() && room.world.blitz_prep_active() {
+        standard_blitz_countdown(room, frames_by_seat);
+        return;
+    }
     let prep_end = prep_ticks(&room.world);
     let refresh_match_start = refreshes_match_start_boost(&room.world);
 
@@ -250,7 +339,7 @@ pub(crate) fn collect_into_frames(
                     .is_some_and(|m| m.active_buffs.remove(&speed_inst).is_some());
                 if had_active
                     && let Some(msg) = &cancel_msg
-                    && (seat.world_actor_written || seat.peers[1].is_some())
+                    && seat.scene_events_ready()
                     && seat.gameplay_peer().is_some()
                     && let Some(seat_frame) = frames_by_seat.get_mut(seat_idx)
                 {
@@ -309,7 +398,12 @@ pub(crate) fn collect_into_frames(
             frames.push(timed(actor, instance, definition, duration, source));
         };
         let own_stage = public_spawn || room.world.in_spawn_stage(hero.team, hero.position());
-        if own_stage {
+        let starts_speed = refresh_match_start
+            && room.world.blitz_spawn_speed_remaining_ticks(id) == BLITZ_STAGE_SPEED_DURATION_TICKS;
+        if starts_speed {
+            // The opening snapshot already includes the overlapping 256.
+            opening(&room.world, id, &mut frames);
+        } else if own_stage {
             if room.world.blitz_state().is_some() {
                 pulse(
                     BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost,
@@ -323,17 +417,13 @@ pub(crate) fn collect_into_frames(
         } else if room.world.in_spawn_stage(1 - hero.team, hero.position()) {
             pulse(BuffDefinition::SpawnStageMurder, 0.5, u32::MAX);
         }
-        if refresh_match_start
-            && room.world.blitz_spawn_speed_remaining_ticks(id) == BLITZ_STAGE_SPEED_DURATION_TICKS
-        {
-            opening(&room.world, id, &mut frames);
-        }
         if !unlock_cancel.is_empty() || !frames.is_empty() {
             let legacy = room.legacy_aral();
-            let rise_fountain = solo_rise && !public_spawn && own_stage;
+            let private_visit =
+                (solo_rise && !public_spawn && own_stage) || (refresh_match_start && !unlock);
             for (seat_idx, seat) in room.seats.iter().enumerate() {
                 let team = usize::from(room.world.entities[seat_idx].team);
-                if (seat.world_actor_written || seat.peers[1].is_some())
+                if seat.scene_events_ready()
                     && room.scene_views[seat_idx].knows(id)
                     && seat.gameplay_peer().is_some()
                     && let Some(seat_frame) = frames_by_seat.get_mut(seat_idx)
@@ -346,7 +436,7 @@ pub(crate) fn collect_into_frames(
                     if (!legacy || room.visible[team].contains(&id)) && !frames.is_empty() {
                         // The Solo loading snapshot declares all ten heroes. Knowing
                         // an actor does not reveal its subsequent fountain visits.
-                        let sent = if rise_fountain && !room.world.visible_index(team as u8, index)
+                        let sent = if private_visit && !room.world.visible_index(team as u8, index)
                         {
                             &frames[..public_prefix]
                         } else {

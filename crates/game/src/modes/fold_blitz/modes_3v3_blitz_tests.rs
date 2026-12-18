@@ -23,23 +23,183 @@ fn six_players() -> Vec<Uuid> {
     (0..6).map(|_| Uuid::new_v4()).collect()
 }
 
+fn check_blitz_starters(messages: &[Message]) {
+    let start = messages
+        .iter()
+        .position(|m| m.is(crate::Opcode::ItemGrant))
+        .unwrap();
+    let order = [1505, 1503, 1501, 1504, 1502, 1500];
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m.is(crate::Opcode::ItemGrant))
+            .count(),
+        12
+    );
+    for (chunk, actor) in messages[start..].as_chunks::<3>().0.iter().zip(order) {
+        for (message, item, instance) in [(&chunk[0], 457, 2000), (&chunk[1], 526, 2001)] {
+            assert!(message.is(crate::Opcode::ItemGrant));
+            let grant =
+                halcyon_protocol::ItemGrantBody::read_exact_or_padded(&message.body).unwrap();
+            assert_eq!(
+                (grant.actor, grant.item, grant.instance),
+                (actor, item, instance)
+            );
+        }
+        let Fields::BuffApplication(buff) = chunk[2].fields().unwrap() else {
+            panic!("missing camera adjustment")
+        };
+        assert_eq!(
+            (
+                buff.prefix.target,
+                buff.prefix.source,
+                buff.prefix.definition,
+                buff.prefix.duration_bits
+            ),
+            (actor, actor, 1062, 0xbc00)
+        );
+        assert!(buff.extras.is_none());
+    }
+}
+
 #[tokio::test]
-async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
+async fn pure_blitz_initial_declarations_match_six_seat_capture() {
     use crate::{Opcode, RoomPhase};
 
-    for mixed_streams in [false, true] {
+    let data = halcyon_data::GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        1,
+        Some(std::sync::Arc::clone(data)),
+    );
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            players: six_players(),
+            teams: vec![0, 1, 0, 1, 0, 1],
+            mode: "blitz_pvp_pure".into(),
+            talent_levels: Vec::new(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    for (index, name) in ["Ringo", "Gwen", "Alpha", "Kestrel", "Catherine", "Baron"]
+        .into_iter()
+        .enumerate()
+    {
+        room.world.select_hero(index, name, data).unwrap();
+        room.picks[index].name = name.into();
+    }
+    prepare_world(&mut room).unwrap();
+    room.phase(RoomPhase::Loading);
+    // 20bfc7d1, client 0, messages 396..491. Other seats have different
+    // numbers of draft refreshes, so anchor at the first hero.
+    let declarations: [(u32, usize, &[u32]); 6] = [
+        (1505, 8, &[585, 586, 596, 273, 132]),
+        (1503, 7, &[663, 664, 669, 152, 273, 132]),
+        (1501, 7, &[807, 809, 812, 273, 132]),
+        (1504, 7, &[369, 273, 132]),
+        (1502, 9, &[682, 685, 273, 132]),
+        (1500, 7, &[273, 132]),
+    ];
+    for seat in 0..6 {
+        let opening = control_opening(&mut room, seat);
+        let mut frames = opening.iter().skip_while(|m| !m.is(Opcode::HeroSpawn));
+        for (actor, cooldowns, _) in declarations {
+            let frame = frames.next().unwrap();
+            assert!(frame.is(Opcode::HeroSpawn));
+            let hero = halcyon_protocol::HeroSpawnBody::read_body(&frame.body).unwrap();
+            assert_eq!(hero.actor, actor);
+            for _ in 0..cooldowns {
+                let init = frames.next().unwrap();
+                assert!(init.is(Opcode::InitCooldown));
+                let body =
+                    halcyon_protocol::InitCooldownBody::read_exact_or_padded(&init.body).unwrap();
+                assert_eq!(body.owner, actor);
+            }
+        }
+        for slot in (0..16u8).rev() {
+            let frame = frames.next().unwrap();
+            assert!(frame.is(Opcode::EntitySpawn));
+            let object = EntitySpawnBody::read_body(&frame.body).unwrap();
+            assert_eq!((object.actor, object.slot), (2000 + u32::from(slot), slot));
+        }
+        for (actor, _, definitions) in declarations {
+            for &definition in definitions {
+                let frame = frames.next().unwrap();
+                assert!(frame.is(Opcode::ApplyBuffExtended));
+                let Fields::BuffApplication(buff) = frame.fields().unwrap() else {
+                    panic!("missing hero passive")
+                };
+                assert_eq!(
+                    (buff.prefix.target, u32::from(buff.prefix.definition)),
+                    (actor, definition)
+                );
+            }
+        }
+        // Repeated in both six-seat traces. 255 begins on the first
+        // post-start update. 174 alone has the extended store operands.
+        let pad: Vec<_> = frames
+            .filter_map(|frame| {
+                let Fields::BuffApplication(buff) = frame.fields().ok()? else {
+                    return None;
+                };
+                let prefix = buff.prefix;
+                (matches!(prefix.definition, 173 | 174 | 254..=256)
+                    && (1500..1506).contains(&prefix.target))
+                .then_some((
+                    prefix.target,
+                    prefix.source,
+                    prefix.definition,
+                    prefix.duration_bits,
+                    frame.opcode,
+                ))
+            })
+            .collect();
+        let expected: Vec<_> = declarations
+            .into_iter()
+            .flat_map(|(actor, _, _)| {
+                [
+                    (actor, actor, 256, 0x3e00, 0x043e),
+                    (actor, actor, 254, 0x4d00, 0x043e),
+                    (actor, actor, 174, 0x3e00, 0x043f),
+                    (actor, actor, 173, 0xbc00, 0x043e),
+                ]
+            })
+            .collect();
+        assert_eq!(pad, expected);
+    }
+}
+
+#[tokio::test]
+async fn blitz_accepts_native_control_loading_and_existing_data_peers() {
+    use crate::{Opcode, RoomPhase};
+
+    for (queue, mixed_streams) in [
+        ("blitz_pvp_pure", false),
+        ("blitz_pvp_pure", true),
+        ("blitz_pvp_ranked", false),
+        ("blitz_pvp_revamp", false),
+    ] {
         let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
         let id = Uuid::new_v4();
         let players = six_players();
+        let handle = |seat| if seat == 4 { "小鱼" } else { "Guest" };
         rooms
-            .reserve(Reservation {
-                match_id: id,
-                players: players.clone(),
-                teams: vec![0, 1, 0, 1, 0, 1],
-                mode: "blitz_pvp_pure".into(),
-                talent_levels: Vec::new(),
-                difficulty: None,
-            })
+            .reserve_with_handles(
+                Reservation {
+                    match_id: id,
+                    players: players.clone(),
+                    teams: vec![0, 1, 0, 1, 0, 1],
+                    mode: queue.into(),
+                    talent_levels: Vec::new(),
+                    difficulty: None,
+                },
+                [(players[4], handle(4).to_owned())].into(),
+            )
             .unwrap();
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
@@ -52,24 +212,67 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
             );
             receivers.push(rx);
         }
-        for seat in 0..6 {
+        // Six original streams saw the catalog once, 1..6 refreshes in
+        // descending arrival order and every ready, pick and lock.
+        let mut draft = vec![Vec::new(); players.len()];
+        for request in [
+            Message::known(Opcode::DraftRefreshRequest, [0; 6]),
+            halcyon_protocol::DraftAction::ReadyControl { control: 0 }.encode(),
+            halcyon_protocol::DraftAction::SelectHeroWithSkin {
+                hero_id: u32::from(EntityTemplate::Ringo.as_raw()),
+                skin_id: halcyon_data::skins::default_skin_hash("Ringo"),
+                padding: Some([0; 6]),
+            }
+            .encode(),
+        ] {
+            for (seat, records) in draft.iter_mut().enumerate() {
+                records.extend(room.receive(seat, 0, request.clone()).unwrap());
+            }
+        }
+        for (seat, records) in draft.iter_mut().enumerate() {
             let out = room
-                .receive(seat, 0, Message::known(Opcode::DraftLockHero, []))
+                .receive(
+                    seat,
+                    0,
+                    halcyon_protocol::DraftAction::LockHero { confirm: 0 }.encode(),
+                )
                 .unwrap();
-            assert_eq!(
-                out.iter().any(|m| m.is(Opcode::DraftTransitionToLoading)),
-                seat == 5
-            );
+            assert!(!out.iter().any(|m| m.is(Opcode::DraftTransitionToLoading)));
+            if seat == 5 {
+                let roster = halcyon_protocol::DraftRosterBody::read_body(&out[0].body).unwrap();
+                assert!((6.9..=7.0).contains(&roster.remaining_seconds));
+                assert_eq!(roster.slots[4].display_name.trimmed_str(), Some(handle(4)));
+            }
+            records.extend(out);
         }
         assert_eq!(room.phase, RoomPhase::Loading);
-        for rx in receivers.iter_mut().take(5) {
-            assert_eq!(
+        room.last_roster -= std::time::Duration::from_millis(100);
+        room.tick();
+        assert!(room.seats.iter().all(|s| !s.loading_roster_sent));
+        room.phase_start -= std::time::Duration::from_secs(7);
+        room.tick();
+        room.tick();
+        assert!(room.seats.iter().all(|s| s.loading_roster_sent));
+        for (seat, (rx, records)) in receivers.iter_mut().zip(draft.iter_mut()).enumerate() {
+            records.extend(
                 std::iter::from_fn(|| rx.try_recv().ok())
-                    .flat_map(transport::Delivery::into_records)
-                    .filter(|m| m.is(Opcode::DraftTransitionToLoading))
-                    .count(),
-                1
+                    .flat_map(transport::Delivery::into_records),
             );
+            for (opcode, expected) in [
+                (Opcode::DraftRefreshRequest, 6 - seat),
+                (Opcode::DraftReadyControl, 6),
+                (Opcode::DraftSelectHero, 6),
+                (Opcode::DraftLockHero, 6),
+                (Opcode::DraftTransitionToLoading, 1),
+                (Opcode::DraftCatalogEntry, 0),
+                (Opcode::EndMatch, 0),
+            ] {
+                assert_eq!(
+                    records.iter().filter(|m| m.is(opcode)).count(),
+                    expected,
+                    "seat {seat} {opcode:?}"
+                );
+            }
         }
         let control_count = if mixed_streams { 5 } else { 6 };
         let mut owner_notices = vec![Vec::new(); control_count];
@@ -95,6 +298,7 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
                 .receive(seat, 0, Message::known(Opcode::ConfirmSceneOwner, owner))
                 .unwrap();
             assert!(opening.iter().any(|m| m.is(Opcode::SceneSettings)));
+            assert!(!opening.iter().any(|m| m.is(Opcode::SceneLoadedDismiss)));
             let heroes: Vec<_> = opening
                 .iter()
                 .filter(|m| m.is(Opcode::HeroSpawn))
@@ -102,6 +306,7 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
                 .collect();
             assert_eq!(heroes.len(), 6);
             for hero in heroes {
+                assert_eq!(hero.item_count, 0);
                 let mut expected_mask = [0; 8];
                 expected_mask[hero.team as usize] = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
                 assert_eq!(
@@ -111,22 +316,33 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
                 assert_eq!(hero.visibility_mask, expected_mask);
             }
             notices.extend(opening.iter().filter_map(owner_id));
+            assert_eq!(
+                opening
+                    .iter()
+                    .filter(|m| m.is(Opcode::SceneReadyConfirm))
+                    .count(),
+                seat
+            );
             assert_eq!(room.phase, RoomPhase::Loading);
             let confirmed = room
                 .receive(seat, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
                 .unwrap();
-            if !mixed_streams && seat == 5 {
+            if mixed_streams || seat != 5 {
                 assert_eq!(
-                    confirmed
-                        .iter()
-                        .map(|m| m.known_opcode())
-                        .collect::<Vec<_>>(),
-                    [
-                        Some(Opcode::SceneReadyConfirm),
-                        Some(Opcode::SyncWorldClock),
-                        Some(Opcode::StartMatch)
-                    ]
+                    confirmed.as_slice(),
+                    [Message::known(Opcode::SceneReadyConfirm, [0; 6])]
                 );
+            } else {
+                assert!(confirmed[0].is(Opcode::SceneLoadedDismiss));
+                assert!(confirmed[1].is(Opcode::SceneReadyConfirm));
+                assert!(confirmed[2].is(Opcode::SceneLoadedDismiss));
+                assert!(confirmed.last().unwrap().is(Opcode::StartMatch));
+                if room.is_standard_blitz() {
+                    assert_eq!(confirmed.len(), 22);
+                    check_blitz_starters(&confirmed);
+                } else {
+                    assert_eq!(confirmed.len(), 4);
+                }
             }
         }
         if mixed_streams {
@@ -137,6 +353,7 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
                 .unwrap();
             assert_eq!(channel, 1);
             assert!(opening.iter().any(|m| m.is(Opcode::SceneSettings)));
+            check_blitz_starters(&opening);
         }
         assert_eq!(room.phase, RoomPhase::Running);
         assert!(room.seats.iter().all(|seat| seat.gameplay_peer().is_some()));
@@ -144,6 +361,46 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
             let messages: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
                 .flat_map(transport::Delivery::into_records)
                 .collect();
+            let other_ready = mixed_streams || seat != 5;
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m.is(Opcode::SceneLoadedDismiss))
+                    .count(),
+                2 * usize::from(other_ready)
+            );
+            if room.is_standard_blitz() && other_ready {
+                check_blitz_starters(&messages);
+            }
+            let late: Vec<_> = messages
+                .iter()
+                .filter(|m| m.is(Opcode::PlayerLoadedScene))
+                .map(|m| {
+                    let loaded = halcyon_protocol::PlayerLoadedSceneBody::read_padded(&m.body)
+                        .unwrap()
+                        .0;
+                    assert_eq!(
+                        loaded.player_name.trimmed_str(),
+                        Some(handle(loaded.seat as usize))
+                    );
+                    loaded.seat as usize
+                })
+                .collect();
+            assert_eq!(late, (seat + 1..control_count).collect::<Vec<_>>());
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m.is(Opcode::RequestSceneSnapshot))
+                    .count(),
+                late.len()
+            );
+            assert_eq!(
+                messages
+                    .iter()
+                    .filter(|m| m.is(Opcode::SceneReadyConfirm))
+                    .count(),
+                control_count - 1 - seat
+            );
             notices.extend(messages.iter().filter_map(owner_id));
             notices.sort_unstable();
             assert_eq!(
@@ -154,6 +411,30 @@ async fn pure_blitz_accepts_native_control_loading_and_existing_data_peers() {
                 messages.iter().filter(|m| m.is(Opcode::StartMatch)).count(),
                 usize::from(mixed_streams || seat != 5)
             );
+        }
+        if !room.is_standard_blitz() {
+            continue;
+        }
+        for (tick, count) in [(1, 0), (2, 6), (3, 0), (10, 0)] {
+            room.world.tick = tick;
+            let mut frames = vec![crate::replication::SeatTickFrame::default(); 6];
+            crate::modes::scene::spawn_stage::collect_into_frames(&mut room, &mut frames);
+            for frame in frames {
+                let definitions: Vec<_> = frame
+                    .phase1_declare_aoi
+                    .iter()
+                    .filter_map(|message| {
+                        let Fields::BuffApplication(buff) = message.fields().ok()? else {
+                            return None;
+                        };
+                        Some(buff.prefix.definition)
+                    })
+                    .collect();
+                assert_eq!(definitions.iter().filter(|&&def| def == 255).count(), count);
+                if tick == 10 {
+                    assert_eq!(definitions, [256, 254, 174].repeat(6));
+                }
+            }
         }
         if !mixed_streams {
             room.world.tick = 16 * TICK_HZ;
@@ -491,19 +772,22 @@ async fn gwen_impact_after_death_reaches_only_connections_that_saw_the_launch() 
 }
 
 #[tokio::test]
-async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
+async fn blitz_reconnect_restores_learned_skills_and_the_fogged_scoreboard_roster() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();
     let player = Uuid::new_v4();
     rooms
-        .reserve(Reservation {
-            talent_levels: Vec::new(),
-            match_id: id,
-            players: vec![player],
-            teams: vec![],
-            mode: "blitz_bots_solo".into(),
-            difficulty: None,
-        })
+        .reserve_with_handles(
+            Reservation {
+                talent_levels: Vec::new(),
+                match_id: id,
+                players: vec![player],
+                teams: vec![],
+                mode: "blitz_bots_solo".into(),
+                difficulty: None,
+            },
+            [(player, "Alpha".to_owned())].into(),
+        )
         .unwrap();
     let shared = rooms.room(id).unwrap();
     let mut room = shared.lock().unwrap();
@@ -513,6 +797,8 @@ async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
         .unwrap();
     room.phase(crate::RoomPhase::Running);
     room.world.tick = 200;
+    room.world.entities[0].type_id = EntityTemplate::Lyra.as_raw();
+    room.world.entities.set_ability_ranks(0, [4, 3, 2]);
     room.seats[0].control_world = true;
     room.detach(0, 0, generation);
 
@@ -527,6 +813,13 @@ async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
     let opening = room.receive(0, 0, owner).unwrap();
     room.receive(0, 0, ready).unwrap();
     assert!(room.seats[0].preamble.confirmed());
+    let player_info = opening
+        .iter()
+        .filter(|m| m.is(crate::Opcode::PlayerInfo))
+        .map(|m| halcyon_protocol::PlayerInfoBody::read_summary_prefix(&m.body).unwrap())
+        .find(|info| info.actor_id == 1500)
+        .unwrap();
+    assert_eq!(player_info.player_name.trimmed_str(), Some("Alpha"));
     let hero_declarations = |batch: &[Message]| {
         batch
             .iter()
@@ -539,6 +832,18 @@ async fn blitz_reconnect_only_registers_hidden_roster_members_at_settlement() {
             .collect::<Vec<_>>()
     };
     let known = hero_declarations(&opening);
+    let owner_spawn = opening
+        .iter()
+        .filter(|m| m.is(crate::Opcode::HeroSpawn))
+        .map(|m| halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+        .find(|s| s.actor == 1500)
+        .unwrap();
+    assert_eq!(owner_spawn.ability_levels, [4, 3, 2]);
+    assert_eq!(owner_spawn.ability_cooldown_flags, [1; 3]);
+    assert!(
+        !opening.iter().any(|m| m.is(crate::Opcode::InitCooldown)),
+        "unlearned opening presets disable the three restored buttons"
+    );
     assert_eq!(
         known.len(),
         6,
@@ -1874,6 +2179,8 @@ async fn round4_all_041f_mode_vars_are_client_registered_across_blitz_3v3_and_ti
 
     // Trigger a hero kill point (+1 on Team1Score = 0x7c9ddf52) and Sudden Death (PAUSED = 1).
     room.world.tick = halcyon_sim::map_blitz::BLITZ_PREP_TICKS;
+    // Keep the target idle so the new starter flask cannot absorb the test shot.
+    room.world.entities[1].bot = false;
     room.world.entities.set_hp(1, 1.0);
     let position = room.world.entities.position(0);
     room.world.entities.set_position(1, position);

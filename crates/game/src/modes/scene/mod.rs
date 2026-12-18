@@ -1,6 +1,6 @@
 //! Native scene negotiation on an authenticated control stream.
+pub(crate) mod hero_passives;
 pub(crate) mod mode_variables;
-pub(crate) mod rise_passives;
 pub(crate) mod rise_shop;
 pub(crate) mod rise_snapshot;
 pub(crate) mod spawn_common;
@@ -99,14 +99,20 @@ pub(crate) fn announce_aral_registration(room: &Room, entering: usize) {
     }
 }
 
-/// An ARAL connection already in the scene can observe another seat joining it.
-pub(crate) fn announce_aral_entry(room: &Room, entering: usize, registration: &Message) {
+/// A control connection already in the scene can observe another seat joining it.
+pub(crate) fn announce_control_entry(room: &Room, entering: usize, registration: &Message) {
     let mut recipients = room
         .seats
         .iter()
         .enumerate()
         .filter(|(index, seat)| {
-            *index != entering && seat.world_actor_written && seat.preamble.scene_requested()
+            *index != entering
+                && seat.preamble.scene_requested()
+                && if room.shared_scene() {
+                    seat.control_world && seat.peers[1].is_none()
+                } else {
+                    seat.world_actor_written
+                }
         })
         .filter_map(|(_, seat)| seat.peers[0].as_ref())
         .peekable();
@@ -115,7 +121,7 @@ pub(crate) fn announce_aral_entry(room: &Room, entering: usize, registration: &M
     }
     let actor = messages::wire_id(room.world.entities[entering].id);
     let loaded = halcyon_protocol::PlayerLoadedSceneBody::new(
-        messages::GUEST_HANDLE,
+        &room.picks[entering].handle,
         entering as u32,
         u32::from(actor),
     )
@@ -161,7 +167,11 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
     if let Some(batch) = modes_3v3_blitz::solo_opening(room, seat)? {
         return Ok(batch);
     }
-    let team = room.world.entities[seat].team;
+    rise_opening(room, seat)
+}
+
+pub(crate) fn rise_opening(room: &mut Room, seat: usize) -> std::io::Result<Batch> {
+    let shared = room.shared_rise_scene();
     let initial = room.phase == RoomPhase::Loading && room.world.tick == 0;
     if initial && !room.world.is_5v5_enabled() {
         room.world
@@ -171,16 +181,37 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
     if initial && room.known_queue == Some(KnownQueue::SoloBots) {
         room.world.configure_solo_rise_owner(seat);
     }
-    let mut out = vec![
-        messages::scene_mode_at(&room.queue, 1, room.world.tick),
-        Message::known(crate::Opcode::SceneLoadedDismiss, [0]),
-    ];
+    // The shared clock starts only after the last ready confirmation.
+    let mut out = vec![messages::scene_mode_at(
+        &room.queue,
+        u8::from(!shared),
+        room.world.tick,
+    )];
+    if !shared {
+        out.push(Message::known(crate::Opcode::SceneLoadedDismiss, [0]));
+    }
     out.extend(players(room));
     out.push(messages::world_clock(room.world.tick));
+    Ok(rise_declarations(room, seat, out))
+}
+
+/// The data socket supplies its own header. It must share slots and team
+/// visibility with every player who stays on the control socket.
+pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) -> Batch {
+    let shared = room.shared_rise_scene();
+    let team = room.world.entities[seat].team;
+    let initial = room.phase != RoomPhase::Running && room.world.tick == 0;
+    if initial {
+        room.ability_wire.seed_boomstick(&room.world);
+    }
     let mut starter_grants = Vec::new();
-    room.visible[team as usize].clear();
-    room.visibility_rows[team as usize].clear();
-    if !initial {
+    let mut declared_minions = std::collections::HashSet::new();
+    if !shared {
+        room.visible[team as usize].clear();
+        room.visibility_rows[team as usize].clear();
+    }
+    if !initial && !shared {
+        // A shared slot can still be waiting for 040B on another seat.
         room.solo_slots.retain_living(&room.world.entities);
     }
     for idx in 0..room.world.entities.len() {
@@ -212,14 +243,15 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
                 && let Ok(mut body) =
                     halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&decl.body)
             {
-                if !initial {
+                if !initial || shared {
                     body.visibility_required =
                         halcyon_protocol::EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
                     body.visibility_mask = [0; 8];
                     body.visibility_mask[usize::from(e.team) + 1] =
                         halcyon_protocol::EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
                     decl = body.encode();
-                } else if e.inventory.is_empty() && e.aral_inventory.is_some() {
+                }
+                if initial && e.inventory.is_empty() && e.aral_inventory.is_some() {
                     // Solo c65272bb declares the roster before the two independent
                     // 043D grants. Rejoin and respawn keep their full 03F3 slots.
                     for slot in 0..body.item_count as usize {
@@ -255,14 +287,17 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
                 } else {
                     None
                 };
-            messages::append_hero_snapshot_with_attack_timer(
+            if e.kind == halcyon_sim::Kind::Minion {
+                declared_minions.insert(e.id);
+            }
+            messages::append_hero_snapshot_for(
                 &mut out,
                 &room.world,
                 e,
-                attack_timer,
+                messages::HeroSnapshot::Client(attack_timer),
             );
             if is_hero {
-                rise_passives::append(&room.world, e, &mut out);
+                hero_passives::append(&room.world, e, &mut out);
             }
             if is_hero && e_hp <= 0.0 {
                 messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
@@ -299,9 +334,19 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
         }
     }
     if initial {
+        room.ability_wire.append_boomstick_overrides(&mut out);
         out.extend(starter_grants);
         out.extend(mode_variables::Opening::Solo.messages());
+        if shared {
+            append_initial_structures(room, seat, &mut out);
+        }
     } else {
+        crate::replication::captain::snapshot(
+            &mut out,
+            &room.world,
+            |id| declared_minions.contains(&id),
+            false,
+        );
         room.solo_structure_snapshot.append(&mut out);
         rise_shop::declare(
             room.known_queue,
@@ -319,21 +364,30 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
         }
     }
     out.extend(room.recommended_paths(Some(team)));
-    Ok(out)
+    out
 }
 
 /// First authoritative tick, before stepping the pristine world. Mark only structures
 /// actually sent to this team; normal replication handles everything else.
 pub(crate) fn initial_structures(room: &mut Room) {
-    let Some(peer) = room.seats[0].gameplay_peer() else {
-        return;
-    };
-    let team = room.world.entities[0].team;
+    let mut batch = Vec::new();
+    append_initial_structures(room, 0, &mut batch);
+    if !batch.is_empty()
+        && let Some(peer) = room.seats[0].gameplay_peer()
+    {
+        room.scene_views[0].declarations(&batch);
+        peer.send(transport::Delivery::Private(batch));
+    }
+}
+
+fn append_initial_structures(room: &mut Room, seat: usize, out: &mut Batch) {
+    let team = room.world.entities[seat].team;
+    let shared = room.shared_rise_scene();
     let known = &mut room.visible[usize::from(team)];
     let mut batch = Vec::new();
     let mut effects = Vec::new();
     for entity in room.world.entities.iter_views() {
-        if !known.contains(&entity.id)
+        if (shared || !known.contains(&entity.id))
             && room.world.visible(team, &entity)
             && let Some(message) = compact::structure(room.world.tick, entity)
         {
@@ -356,7 +410,7 @@ pub(crate) fn initial_structures(room: &mut Room) {
                 room.known_queue,
                 &room.world,
                 &mut room.solo_slots,
-                &mut room.scene_views[0],
+                &mut room.scene_views[seat],
                 &mut batch,
                 rise_shop::KeeperPhase::Live,
             );
@@ -367,12 +421,11 @@ pub(crate) fn initial_structures(room: &mut Room) {
             batch.extend(halcyon_protocol::SoloStructure::shopkeeper_opening_buffs(
                 actor,
             ));
-            room.scene_views[0].shop_base_declared = true;
+            room.scene_views[seat].shop_base_declared = true;
         }
         room.camp_markers
             .append_opening(&mut batch, &room.world, team + 1);
-        room.scene_views[0].declarations(&batch);
-        peer.send(transport::Delivery::Private(batch));
+        out.extend(batch);
     }
 }
 
@@ -408,7 +461,7 @@ fn shop_sync_mode(room: &Room) -> Option<ShopSyncMode> {
 pub(super) fn shop_peer_channel(seat: &Seat) -> Option<usize> {
     if seat.peers[1].is_some() {
         Some(1)
-    } else if seat.peers[0].is_some() && seat.world_actor_written && seat.preamble.confirmed() {
+    } else if seat.peers[0].is_some() && seat.control_events_ready() {
         Some(0)
     } else {
         None
@@ -423,6 +476,10 @@ pub(crate) fn collect_shops_into_frames(
 ) {
     if room.legacy_aral() {
         super::aral::shop::collect(room, frames);
+        return;
+    }
+    if room.standard_blitz_pvp() && room.world.blitz_prep_active() {
+        // Spawn-stage controllers carry all six grants during the countdown.
         return;
     }
     let Some(mode) = shop_sync_mode(room) else {
@@ -492,6 +549,21 @@ pub(crate) fn collect_shops_into_frames(
             continue;
         }
         let wire_actor = u32::from(messages::wire_id(actor_id));
+        if room.standard_blitz_pvp()
+            && room.scene_views[seat_idx]
+                .mirror
+                .get(actor_id)
+                .is_some_and(|actor| {
+                    actor
+                        .active_buffs
+                        .contains_key(&spawn_stage::periodic_instance(
+                            halcyon_protocol::BuffDefinition::ShopCanShopIcon,
+                            actor_id,
+                        ))
+                })
+        {
+            room.scene_views[seat_idx].shop_can_icon_sent = true;
+        }
         if !room.scene_views[seat_idx].shop_can_icon_sent {
             seat_frame
                 .phase5_cleanup_clock
@@ -570,5 +642,7 @@ pub(crate) fn sync_shops(room: &mut Room) {
     }
 }
 
+#[cfg(test)]
+mod shared_tests;
 #[cfg(test)]
 mod tests;

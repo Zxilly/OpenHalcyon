@@ -4,12 +4,151 @@ use crate::host::manager::Rooms;
 use halcyon_sim::ItemEvent;
 use halcyon_types::{MatchHost, Reservation};
 use uuid::Uuid;
+
+/// Replay the seven independent item ledgers through the live simulation.
+/// Fund each purchase at the pad, isolating instance, stack and component
+/// behavior from the unrelated timeline of gold income and movement.
+#[test]
+fn archived_inventory_transactions_preserve_handles_stacks_and_consumption() {
+    use halcyon_protocol::{ConsumeItemBody, Fields, ItemGrantBody, ItemStacks, LiveFields};
+    use halcyon_sim::{Command, ItemTarget, TICK_HZ};
+    use std::collections::BTreeMap;
+
+    let mut games = BTreeMap::<u8, Vec<Message>>::new();
+    for (game, _, m) in crate::modes::aral::fixtures::indexed(include_str!("fixtures/gear.tsv")) {
+        games.entry(game).or_default().push(m);
+    }
+    assert_eq!(games.len(), 7);
+    let mut counts = [0; 6];
+    for (game, records) in games {
+        let mut world = World::new(19, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        let mut live = BTreeMap::<u32, ItemStacks>::new();
+        let mut consumed = BTreeMap::<u32, Vec<Message>>::new();
+        let mut sales = BTreeMap::new();
+        let mut records = records.into_iter().peekable();
+        while let Some(m) = records.next() {
+            let actor = u32::from_be_bytes(m.body[..4].try_into().unwrap());
+            let id = actor - u32::from(wire_id(0));
+            let seat = id as usize - 1;
+            let inventory = live.entry(actor).or_default();
+            let pending = consumed.entry(actor).or_default();
+            match m.known_opcode().unwrap() {
+                Opcode::ItemGrant => {
+                    let grant = ItemGrantBody::read_exact_or_padded(&m.body).unwrap();
+                    let handle = grant.apply_to(inventory).unwrap();
+                    if handle <= 2001 {
+                        let starter = world.hero_item_wire_slots(seat)[inventory.len() - 1];
+                        assert_eq!((starter.item_id, starter.handle), (grant.item, handle));
+                        counts[0] += 1;
+                        continue;
+                    }
+                    world.entities.set_gold(seat, 50_000);
+                    let kind = BasicItem::from_template(grant.item).unwrap();
+                    let receipt = world
+                        .purchase(id, kind)
+                        .unwrap_or_else(|err| panic!("{game} {grant:?} {err}"));
+                    assert_eq!(receipt.granted.instance, handle, "{game} {grant:?}");
+                    let mut batch = Vec::new();
+                    crate::replication::messages::append_purchase(
+                        &mut batch, &world, &receipt, true,
+                    );
+                    batch.retain(|m| {
+                        m.is(Opcode::ConsumeItem)
+                            || m.is(Opcode::ItemGrant)
+                            || m.is(Opcode::ItemActivated)
+                    });
+                    batch.iter_mut().for_each(Message::pad_transport_body);
+                    pending.push(m);
+                    if records.peek().is_some_and(|m| m.is(Opcode::ItemActivated)) {
+                        let auto = records.next().unwrap();
+                        assert_eq!(auto.self_targeted_item(), Some((actor, handle)));
+                        assert!(halcyon_protocol::ItemStack::consume_self_targeted(
+                            inventory, handle
+                        ));
+                        pending.push(auto);
+                        counts[5] += 1;
+                    }
+                    assert_eq!(&batch, pending, "{game} {grant:?}");
+                    pending.clear();
+                    counts[1] += 1;
+                    counts[2] +=
+                        usize::from(receipt.delivery == halcyon_sim::PurchaseDelivery::Stack);
+                }
+                Opcode::SellItem => {
+                    let Fields::Live(LiveFields::Item(ItemAction::Sell { instance, .. })) =
+                        m.fields().unwrap()
+                    else {
+                        panic!()
+                    };
+                    let sale = world.sell_item(id, instance).unwrap();
+                    let mut batch = encode_sale(&world, &sale, actor);
+                    batch.iter_mut().for_each(Message::pad_transport_body);
+                    assert_eq!(batch[0], m);
+                    sales.insert(
+                        actor,
+                        batch
+                            .into_iter()
+                            .find(|m| m.is(Opcode::ConsumeItem))
+                            .unwrap(),
+                    );
+                    counts[3] += 1;
+                    continue;
+                }
+                Opcode::ConsumeItem => {
+                    let used = ConsumeItemBody::read_exact_or_padded(&m.body).unwrap();
+                    let instance = used.instance;
+                    let kind = BasicItem::from_template(inventory[&instance].template).unwrap();
+                    assert!(used.apply_to(inventory));
+                    counts[4] += 1;
+                    if let Some(sold) = sales.remove(&actor) {
+                        assert_eq!(m, sold);
+                    } else {
+                        let cmd = match kind {
+                            BasicItem::ScoutTrap => Command::DeployScoutTrap { instance },
+                            BasicItem::Flare => Command::ActivateItem {
+                                instance,
+                                target: ItemTarget::Point(world.entities.position(seat)),
+                            },
+                            BasicItem::CrystalInfusion | BasicItem::WeaponInfusion => {
+                                Command::ConsumeInfusion { instance }
+                            }
+                            _ => {
+                                pending.push(m);
+                                continue;
+                            }
+                        };
+                        world.tick += 60 * TICK_HZ;
+                        world.command(id, cmd).unwrap();
+                        let mut removed = consume_item(id, instance);
+                        removed.pad_transport_body();
+                        assert_eq!(removed, m);
+                    }
+                }
+                _ => panic!(),
+            }
+            let actual = world.hero_item_wire_slots(seat);
+            assert_eq!(actual.len(), inventory.len());
+            for slot in actual {
+                let stack = inventory[&slot.handle];
+                assert_eq!(
+                    (slot.item_id, u32::from(slot.stacks)),
+                    (stack.template, stack.count)
+                );
+            }
+        }
+        assert!(sales.is_empty() && consumed.values().all(Vec::is_empty));
+    }
+    assert_eq!(counts, [84, 341, 30, 4, 150, 9]);
+}
 #[test]
 fn infusion_replacement_and_level_require_the_original_scene_instance() {
     let mut seen = tower_aggro::View::default();
     let mut late = tower_aggro::View::default();
     let apply = |effect| {
         Event::Item(ItemEvent::InfusionApplied {
+            on_purchase: false,
             actor: 1,
             item: 40000,
             effect,
@@ -98,12 +237,124 @@ fn authoritative_cam_and_trap_choose_distinct_witness_prefixes() {
     ] {
         world.command(1, command).unwrap();
         let events = world.step();
-        let (owner, batch) = events.iter().find_map(|e| action(&world, e)).unwrap();
+        let (owner, batch) = events
+            .iter()
+            .find_map(|e| {
+                let Event::Item(ItemEvent::VisionDeployed {
+                    device,
+                    instance,
+                    consumed,
+                }) = *e
+                else {
+                    return None;
+                };
+                deployment(&device, instance, consumed, Some(16), 0.)
+            })
+            .unwrap();
         assert_eq!(owner, 1);
         assert_eq!(batch[0].opcode, expected as u16);
         assert_eq!(batch[1].opcode, Opcode::ItemActivated as u16);
         assert!(batch.iter().all(recordable));
     }
+}
+
+#[test]
+fn flare_and_trap_deployments_keep_native_actor_instance_and_projectile_order() {
+    use crate::modes::aral::fixtures;
+    use halcyon_protocol::{Fields, LiveFields};
+    use halcyon_sim::{Command, ItemTarget, Position};
+    let mut world = World::new(19, 6);
+    world.use_six_human_roster().unwrap();
+    world.use_aral_lane().unwrap();
+    let key = u32::from(wire_id(0));
+    let flare = fixtures::packets(include_str!("fixtures/aral_flare.tsv"));
+    let Fields::Live(LiveFields::Item(ItemAction::VectorRequest {
+        vector_bits,
+        argument,
+        ..
+    })) = flare[0].fields().unwrap()
+    else {
+        panic!()
+    };
+    let [x, height, y] = vector_bits.map(f32::from_bits);
+    let point = Position { x, y };
+    world.entities.set_gold(0, 50_000);
+    let gun = world.purchase(1, BasicItem::Flaregun).unwrap().granted;
+    let single = world.purchase(1, BasicItem::Flare).unwrap().granted;
+    let trap_item = world.purchase(1, BasicItem::ScoutTrap).unwrap().granted;
+    for (held, consumed) in [(single, true), (gun, false)] {
+        world.entities.set_position(0, point);
+        world
+            .command(
+                1,
+                Command::ActivateItem {
+                    instance: held.instance,
+                    target: ItemTarget::Point(point),
+                },
+            )
+            .unwrap();
+        let events = world.step();
+        let (mut device, spent) = events
+            .iter()
+            .find_map(|event| match *event {
+                Event::Item(ItemEvent::VisionDeployed {
+                    device, consumed, ..
+                }) => Some((device, consumed)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(spent, consumed);
+        assert_eq!(
+            world.entities[0]
+                .inventory
+                .iter()
+                .any(|item| item.instance == held.instance),
+            !consumed
+        );
+        device.owner = 1503 - key;
+        device.id = 3876 - key;
+        let (_, mut batch) = deployment(&device, argument, spent, Some(19), height).unwrap();
+        batch.iter_mut().for_each(Message::pad_transport_body);
+        assert_eq!(batch, flare[..if consumed { 4 } else { 3 }]);
+        world.tick += halcyon_sim::TICK_HZ * 60;
+    }
+    let trap = fixtures::packets(include_str!("fixtures/aral_scout_trap.tsv"));
+    let instance = trap_item.instance;
+    world
+        .command(1, Command::DeployScoutTrap { instance })
+        .unwrap();
+    let mut device = world
+        .vision_devices()
+        .find(|d| d.kind == halcyon_sim::VisionDeviceKind::ScoutTrap)
+        .copied()
+        .unwrap();
+    device.owner = 1504 - key;
+    let (_, mut prefix) = deployment(&device, 2005, true, Some(20), 0.).unwrap();
+    prefix.iter_mut().for_each(Message::pad_transport_body);
+    assert_eq!(prefix, trap[..2]);
+}
+
+#[test]
+fn recorded_item_vectors_retain_finite_ground_heights() {
+    use halcyon_protocol::{Fields, LiveFields};
+    let mut seen = 0;
+    let mut elevated = 0;
+    for (game, index, mut m) in
+        crate::modes::aral::fixtures::indexed(include_str!("fixtures/placements.tsv"))
+    {
+        assert!(recordable(&m), "{game} #{index}");
+        let Fields::Live(LiveFields::Item(a @ ItemAction::VectorRequest { vector_bits, .. })) =
+            m.fields().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(a.to_message().unwrap(), m);
+        seen += 1;
+        elevated += usize::from(f32::from_bits(vector_bits[1]) != 0.);
+        m.body[4..8].copy_from_slice(&f32::NAN.to_be_bytes());
+        assert!(!recordable(&m));
+    }
+    assert_eq!((seen, elevated), (66, 51));
 }
 
 #[test]
@@ -283,6 +534,80 @@ fn aral_room() -> (Rooms, Uuid) {
 }
 
 #[tokio::test]
+async fn full_inventory_infusion_targets_buyer_and_preserves_the_eight_native_slots() {
+    use halcyon_protocol::{HeroSpawnBody, ItemGrantBody};
+    let (rooms, id) = aral_room();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world.entities.set_gold(0, 50_000);
+    for _ in 0..6 {
+        room.world.purchase(1, BasicItem::WeaponBlade).unwrap();
+    }
+    let mut seed = crate::replication::messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(0),
+        &room.picks,
+        room.data.as_deref(),
+    );
+    seed.slot = 16;
+    let initial = seed.inventory_stacks().unwrap();
+    assert_eq!(initial.len(), 8);
+    room.scene_views[0].declarations(&[seed.encode()]);
+    let balance = room.world.entities.gold(0);
+    let receipt = room.buy(0, 1500, BasicItem::CrystalInfusion.template());
+    let [buy, debit, item, activation] = receipt.as_slice() else {
+        panic!("{receipt:?}")
+    };
+    assert!(buy.is(Opcode::BuyItem) && debit.is(Opcode::ModifyActorResource));
+    let grant = ItemGrantBody::read_exact(&item.body).unwrap();
+    assert_eq!(grant.instance, 2008);
+    assert_eq!(
+        activation.self_targeted_item(),
+        Some((1500, grant.instance))
+    );
+    assert_eq!(room.world.entities.gold(0), balance - 500);
+    assert_eq!(
+        room.scene_views[0]
+            .mirror
+            .get(1)
+            .unwrap()
+            .inventory_instances,
+        initial
+    );
+    let events = room.world.step();
+    let pos = events
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Event::Item(ItemEvent::InfusionApplied {
+                    actor: 1,
+                    on_purchase: true,
+                    ..
+                })
+            )
+        })
+        .unwrap();
+    let (_, effect) = transaction(&room.world, &events[..pos], &events[pos]).unwrap();
+    assert!(effect[0].is(Opcode::ApplyBuffCompact));
+    assert!(
+        !effect
+            .iter()
+            .any(|m| m.is(Opcode::ItemActivated) || m.is(Opcode::ConsumeItem))
+    );
+    let reconnect = crate::replication::messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(0),
+        &room.picks,
+        room.data.as_deref(),
+    );
+    let parsed = HeroSpawnBody::read_unpadded_or_padded(&reconnect.encode().body).unwrap();
+    assert_eq!(parsed.inventory_stacks().unwrap(), initial);
+    assert!(room.world.sell_item(1, grant.instance).is_err());
+}
+
+#[tokio::test]
 async fn infusion_transactions_split_the_real_bonus_between_level_and_consume() {
     use halcyon_protocol::AttributeChange;
     let reim_seat = 5;
@@ -442,6 +767,7 @@ async fn hidden_infusion_removes_only_a_granted_handle_without_revealing_the_cas
     let events = [
         Event::Item(ItemEvent::Purchase(receipt.clone())),
         Event::Item(ItemEvent::InfusionApplied {
+            on_purchase: false,
             actor,
             item,
             effect: 91,
@@ -480,7 +806,7 @@ async fn hidden_infusion_removes_only_a_granted_handle_without_revealing_the_cas
             .get(actor)
             .unwrap()
             .inventory_instances
-            .contains(&item)
+            .contains_key(&item)
     );
     let pending = room.publish_aral_items(&events[1..]);
     let mut frame = SeatTickFrame::default();
@@ -658,6 +984,7 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
             balance: 49_850,
         })),
         Event::Item(ItemEvent::InfusionApplied {
+            on_purchase: false,
             actor: ally0_id,
             item: inf.instance,
             effect: 90,

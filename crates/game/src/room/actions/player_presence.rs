@@ -35,7 +35,7 @@ enum Absence {
 const DESERTER_TICKS: u64 = 5 * 60 * halcyon_sim::TICK_HZ;
 
 impl Seat {
-    fn presence_peer(&self) -> Option<&Peer> {
+    pub(super) fn presence_peer(&self) -> Option<&Peer> {
         (0..2).rev().find_map(|ch| {
             self.peers[ch]
                 .as_ref()
@@ -97,6 +97,7 @@ impl Room {
             && self.phase == RoomPhase::Running
         {
             self.announce_presence(seat, ActorFlagChange::Reconnected);
+            self.surrender_presence(seat, false);
         }
         let snapshot = self.absent_players();
         if !snapshot.is_empty()
@@ -118,6 +119,7 @@ impl Room {
                 since: self.world.tick,
             };
             self.announce_presence(seat, ActorFlagChange::Afk);
+            self.surrender_presence(seat, true);
         }
     }
 }

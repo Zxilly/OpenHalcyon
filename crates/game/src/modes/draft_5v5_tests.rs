@@ -672,6 +672,7 @@ fn draft_selection_resolves_client_lookup2_default_skins_for_all_playable_heroes
     let mut world = World::new(7, 10);
     let mut picks: Vec<Pick> = (0..10)
         .map(|_| Pick {
+            handle: "Guest".into(),
             preferences: Default::default(),
             name: "Ringo".into(),
             skin: halcyon_data::skins::default_skin_hash("Ringo"),
@@ -1041,6 +1042,17 @@ async fn draft_timeout_auto_pass_hover_lock_dodge_and_casual_private_fallback() 
         }
         r.draft_5v5.as_mut().unwrap().step_started = Instant::now() - Duration::from_secs(31);
         r.tick();
+        if mode == "5v5_pvp_casual" {
+            assert_eq!(r.phase, RoomPhase::HeroSelect);
+            let roster = r.roster_update(None);
+            let (remaining, allotted) =
+                halcyon_protocol::DraftRosterBody::read_timers_prefix(&roster.body).unwrap();
+            assert_eq!(allotted, 60.0);
+            assert!((27.0..=29.0).contains(&remaining));
+            assert!(r.seats.iter().all(|s| !s.locked));
+            r.draft_5v5.as_mut().unwrap().step_started = Instant::now() - Duration::from_secs(61);
+            r.tick();
+        }
         assert!(r.dodgers.is_empty(), "{mode} must not dodge on timeout");
         if mode == "5v5_pvp_casual" {
             assert_eq!(r.phase, RoomPhase::Loading);

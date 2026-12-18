@@ -391,7 +391,7 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                     assert!(spawn_stage::recordable_shopping_delay(effect));
                     continue;
                 }
-                if rise_passives::persists_through_death(effect.prefix) {
+                if hero_passives::persists_through_death(effect.prefix) {
                     let actor = u16::try_from(effect.prefix.target).unwrap();
                     assert!(hero_ids.contains(&actor));
                     if effect.prefix.definition == 1061 {
@@ -1070,7 +1070,6 @@ async fn solo_loads_selected_roster_once_and_allows_separate_data_until_scene_re
 }
 
 #[tokio::test]
-#[ignore = "slow soak; run with cargo nextest run --run-ignored all"]
 async fn dead_hero_solo_reconnect_sets_world_actor_written_and_respawns() {
     use halcyon_protocol::{ACK_FRAME, MatchCipher, hello};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1196,11 +1195,55 @@ async fn dead_hero_solo_reconnect_sets_world_actor_written_and_respawns() {
     )
     .await;
     let opening = read_until(&mut socket, &cipher, crate::wire_opcode::SceneReadinessRows).await;
-    assert!(
-        opening
-            .iter()
-            .all(|m| !m.is(crate::Opcode::HeroSpawn) || m.body[8..12] != 1500u32.to_be_bytes()),
-        "dead hero must not be spawned in solo_opening"
+    use halcyon_protocol::{
+        ActorDeadBody, ActorRespawnBody, DeathBody, HeroSpawnBody, Opcode, RespawnTimerBody,
+    };
+
+    const OWNER: u32 = 1500;
+    let declares_owner = |m: &Message| {
+        m.is(Opcode::HeroSpawn)
+            && HeroSpawnBody::read_unpadded_or_padded(&m.body)
+                .unwrap()
+                .actor
+                == OWNER
+    };
+    // A rejoining client needs the roster entry for the scoreboard. It must also
+    // retire the owner's minimap icon before the eventual 0432 respawn.
+    let mut owner_events = Vec::new();
+    for m in &opening {
+        match m.known_opcode() {
+            Some(Opcode::HeroSpawn) if declares_owner(m) => owner_events.push(Opcode::HeroSpawn),
+            Some(Opcode::ActorDeath) => {
+                let death = DeathBody::read_body(&m.body).unwrap();
+                if death.victim == OWNER {
+                    assert_eq!(death.source, u32::MAX);
+                    owner_events.push(Opcode::ActorDeath);
+                }
+            }
+            Some(Opcode::ActorDead) => {
+                if ActorDeadBody::read_padded_zero(&m.body).unwrap().actor == OWNER {
+                    owner_events.push(Opcode::ActorDead);
+                }
+            }
+            Some(Opcode::ActorRespawnTimer) => {
+                let timer = RespawnTimerBody::read_padded_zero(&m.body).unwrap();
+                if timer.actor == OWNER {
+                    assert!(timer.seconds.is_finite() && timer.seconds > 0.);
+                    owner_events.push(Opcode::ActorRespawnTimer);
+                }
+            }
+            Some(Opcode::MakeAnnouncement) => panic!("historical announcement on reconnect"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        owner_events,
+        [
+            Opcode::HeroSpawn,
+            Opcode::ActorDeath,
+            Opcode::ActorDead,
+            Opcode::ActorRespawnTimer
+        ]
     );
     // Wait briefly for the server write-completion path to record the flushed ModeName.
     timeout(Duration::from_secs(2), async {
@@ -1217,7 +1260,7 @@ async fn dead_hero_solo_reconnect_sets_world_actor_written_and_respawns() {
     })
     .await
     .unwrap();
-    assert!(!shared.lock().unwrap().scene_views[0].knows(1));
+    assert!(shared.lock().unwrap().scene_views[0].knows(1));
     send(
         &mut socket,
         &cipher,
@@ -1226,34 +1269,38 @@ async fn dead_hero_solo_reconnect_sets_world_actor_written_and_respawns() {
     .await;
     read_until(&mut socket, &cipher, crate::wire_opcode::StartMatch).await;
 
-    // Advance simulation ticks while draining the TCP stream so 240 ticks of updates
-    // do not overflow the 16-batch peer output queue before respawn.
-    let mut saw_spawn = false;
-    let mut saw_respawn = false;
-    timeout(Duration::from_secs(4), async {
-        while !(saw_spawn && saw_respawn) {
-            if shared.lock().unwrap().world.entities.hp(0) <= 0.0 {
-                shared.lock().unwrap().tick();
-            }
-            while let Ok(Ok(body)) = timeout(
-                Duration::from_millis(5),
-                crate::transport::frame(&mut socket),
-            )
-            .await
+    // Keep reading complete frames while advancing the world. Cancelling a
+    // short read timeout mid-frame would desynchronize the TCP stream.
+    let advance = async {
+        while shared.lock().unwrap().world.entities.hp(0) <= 0.0 {
+            shared.lock().unwrap().tick();
+            tokio::task::yield_now().await;
+        }
+    };
+    let receive = async {
+        loop {
+            let body = crate::transport::frame(&mut socket).await.unwrap();
+            let msg = cipher.decode_owned(body).unwrap();
+            assert!(
+                !declares_owner(&msg),
+                "duplicate roster declaration at respawn"
+            );
+            if msg.is(Opcode::ActorRespawn)
+                && ActorRespawnBody::read_with_padding(&msg.body)
+                    .unwrap()
+                    .0
+                    .actor
+                    == OWNER
             {
-                let msg = cipher.decode_owned(body).unwrap();
-                if msg.is(crate::Opcode::HeroSpawn) && msg.body[8..12] == 1500u32.to_be_bytes() {
-                    saw_spawn = true;
-                }
-                if msg.is(crate::Opcode::ActorRespawn) && msg.body[..4] == 1500u32.to_be_bytes() {
-                    assert!(saw_spawn, "EntitySpawn must precede ActorRespawn");
-                    saw_respawn = true;
-                }
+                return;
             }
         }
+    };
+    timeout(Duration::from_secs(8), async {
+        tokio::join!(advance, receive);
     })
     .await
-    .unwrap();
+    .expect("rejoining owner did not receive a respawn");
 }
 
 #[tokio::test]
@@ -1989,4 +2036,44 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
             "leaving shop must emit BuffMutation::Cancel in {mode}"
         );
     }
+}
+
+#[tokio::test]
+async fn solo_opens_with_three_talent_descriptions_and_does_not_equip_or_refresh_them() {
+    let (rooms, id, _) = setup_confirmed_solo_room("5v5_bots_solo");
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    room.unlock_all_talents = true;
+    assert!(!room.talent_mode_enabled());
+    let mut samples = 0;
+    // c65272bb. Two bots share a hero, so there are nine distinct
+    // declarations per chunk. In chunk 1 the entire block is empty.
+    for row in include_str!("fixtures/rise_talents.tsv").lines().skip(1) {
+        let [chunk, template, bot, bytes]: [&str; 4] = row
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let index = usize::from(bot == "1");
+        room.world.tick = chunk.parse::<u64>().unwrap() * 10 * halcyon_sim::TICK_HZ;
+        room.world.entities[index].type_id = template.parse().unwrap();
+        let actor = room.world.entities.view(index);
+        assert_eq!(actor.bot, bot == "1");
+        let mut body = halcyon_protocol::HeroSpawnBody::new(
+            u32::from(actor.type_id),
+            0,
+            1500 + index as u32,
+            1,
+            14,
+        );
+        crate::room::populate_hero_spawn_body(&room, actor, &mut body);
+        assert_eq!(
+            &body.encode().body[597..705],
+            crate::modes::aral::fixtures::bytes(bytes),
+            "template {template} chunk {chunk}"
+        );
+        assert_eq!(body.equipped_talent_hash, 0);
+        samples += 1;
+    }
+    assert_eq!(samples, 18);
 }

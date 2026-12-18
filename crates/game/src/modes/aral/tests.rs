@@ -110,7 +110,7 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
                 let extras = effect.extras.unwrap();
                 assert_eq!(extras.stacks, 1);
                 if p.definition == 174 {
-                    assert_eq!(p.duration_bits, 0x3e00);
+                    assert!((1.0..=1.5).contains(&p.duration()));
                     assert_eq!(extras.words, [0, 0, 452, 0]);
                 } else {
                     assert_eq!(p.duration_bits, 0xbc00);
@@ -125,6 +125,23 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
                 assert_eq!(extras.words, [0; 4]);
                 if initial {
                     assert_eq!(extras.stacks, 1);
+                }
+            } else if (1500..1506).contains(&effect.prefix.target)
+                && (super::super::scene::hero_passives::persists_through_death(effect.prefix)
+                    || matches!(effect.prefix.definition, 121 | 254 | 255 | 809 | 1215))
+            {
+                let p = effect.prefix;
+                assert_eq!(p.target, p.source);
+                assert!(p.instance > 1505);
+                assert_eq!(effect.suffix, [0; 4]);
+                assert!(halcyon_protocol::BuffDefinition::from_raw(p.definition).is_some());
+                match p.definition {
+                    121 => assert!((0.0..=1.5).contains(&p.duration())),
+                    254 => assert!((0.0..=20.0).contains(&p.duration())),
+                    255 => assert!(super::super::scene::spawn_stage::recordable_shopping_delay(
+                        effect
+                    )),
+                    _ => assert_eq!(p.duration_bits, 0xbc00),
                 }
             } else if !initial && (1500..1506).contains(&effect.prefix.target) {
                 assert_eq!(effect.prefix.source, effect.prefix.target);
@@ -183,6 +200,19 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
                     1.777_397_4
                 };
                 assert_eq!(frame.body[22..26], height.to_be_bytes());
+                let measured = include_str!("fixtures/aral_pad_facing.tsv")
+                    .lines()
+                    .skip(1)
+                    .filter_map(|row| {
+                        let mut fields = row.split_whitespace();
+                        let position = super::fixtures::bytes(fields.next()?);
+                        let facing = super::fixtures::bytes(fields.next()?);
+                        let count = fields.next()?.parse::<u32>().ok()?;
+                        (position == frame.body[18..30]).then_some((count, facing))
+                    })
+                    .max_by_key(|(count, _)| *count)
+                    .unwrap();
+                assert_eq!(frame.body[30..42], measured.1);
             }
         }
         if frame.is(crate::Opcode::EntitySpawn) {
@@ -346,7 +376,8 @@ async fn lyra_native_mobile_bulwark_requires_the_seats_named_level_evidence() {
                     && b.extras.as_ref().is_some_and(|e| e.words[2] == 9)
         )
     }));
-    assert_eq!(r.world.state_digest(), original);
+    let equipped9 = r.world.state_digest();
+    assert_ne!(equipped9, original);
     r.talent_levels[0].insert(template, std::num::NonZeroU8::new(10).unwrap());
     let lv10 = talent_response(&mut r, 0, 0, Slot1);
     assert!(lv10.len() >= 4);
@@ -361,6 +392,7 @@ async fn lyra_native_mobile_bulwark_requires_the_seats_named_level_evidence() {
     }));
     let equipped = r.world.state_digest();
     assert_ne!(equipped, original);
+    assert_ne!(equipped, equipped9);
     assert_eq!(talent_response(&mut r, 0, 0, Slot1).len(), 2);
     assert_eq!(r.world.state_digest(), equipped);
     let cleared = talent_response(&mut r, 0, 0, NoTalent);
@@ -617,14 +649,53 @@ async fn play_six_seats(scenario: Scenario) {
         ready(socket, &cipher).await;
     }
     assert_eq!(rooms.detail(room_id).unwrap()["phase"], "loading");
-    ready(&mut clients[5], &cipher).await;
+    let done = Message::known(crate::Opcode::SceneReadyConfirm, [0; 6]);
+    clients[5]
+        .write_all(&cipher.encode(&done).unwrap())
+        .await
+        .unwrap();
     for socket in &mut clients {
+        until(socket, &cipher, crate::wire_opcode::SceneLoadedDismiss).await;
+        assert_eq!(next(socket, &cipher).await, done);
+        assert_eq!(
+            next(socket, &cipher).await.opcode,
+            crate::wire_opcode::SceneLoadedDismiss
+        );
         assert_eq!(
             until(socket, &cipher, crate::wire_opcode::StartMatch)
                 .await
                 .body,
             [0; 6]
         );
+        for actor in (1500..=1505).rev() {
+            loop {
+                let message = next(socket, &cipher).await;
+                if let Some(attr) = halcyon_protocol::AttributeChange::read(&message)
+                    && attr.index == 21
+                {
+                    assert_eq!(
+                        (
+                            attr.actor,
+                            attr.source,
+                            attr.layer,
+                            attr.set_mode,
+                            attr.value
+                        ),
+                        (actor, u32::MAX, 0, 1, 400.)
+                    );
+                    break;
+                }
+                assert!(matches!(
+                    message.known_opcode(),
+                    Some(
+                        crate::Opcode::ApplyBuffCompact
+                            | crate::Opcode::ModifyBuffStack
+                            | crate::Opcode::ModifyActorAttribute
+                            | crate::Opcode::OverrideAbility
+                    )
+                ));
+            }
+        }
     }
     assert!(
         room.lock()
@@ -1153,6 +1224,7 @@ async fn play_six_seats(scenario: Scenario) {
             assert_eq!(cam.body[20], 1);
         }
         for seat in [0, 1] {
+            let mut activations = Vec::new();
             clients[seat]
                 .write_all(&cipher.encode(&barrier).unwrap())
                 .await
@@ -1168,10 +1240,17 @@ async fn play_six_seats(scenario: Scenario) {
                         Opcode::SellItem
                             | Opcode::RequestActivateItemSelf
                             | Opcode::RequestActivateItemPoint
-                            | Opcode::ItemActivated
                     )
                 ));
+                if m.is(Opcode::ItemActivated) {
+                    assert_eq!(&m.body[..4], &1500_u32.to_be_bytes());
+                    activations.push(u32::from_be_bytes(m.body[4..8].try_into().unwrap()));
+                }
             }
+            // The placer receives the deployment result, without a duplicate
+            // point request. The opponent has no sight of this pad.
+            let expected: &[u32] = if seat == 0 { &[2001] } else { &[] };
+            assert_eq!(activations, expected);
         }
         rooms.revoke_observer(room_id, grant).unwrap();
         return;
@@ -1442,25 +1521,59 @@ async fn play_six_seats(scenario: Scenario) {
     clients[3] = returned;
 
     if surrender {
+        use halcyon_protocol::{AralSurrenderBoard, LiveFields, SurrenderPhase, SurrenderVote};
+        async fn board(socket: &mut TcpStream, cipher: &MatchCipher) -> AralSurrenderBoard {
+            let message = until(
+                socket,
+                cipher,
+                crate::wire_opcode::TeamSurrenderStateChanged,
+            )
+            .await;
+            let Fields::Live(LiveFields::AralSurrenderBoard(row)) = message.fields().unwrap()
+            else {
+                panic!("expected an ARAL surrender board")
+            };
+            assert_eq!(row.wire_team, 2);
+            row
+        }
+        // Seat 3 was the first participant. Its row is retained after returning,
+        // even though the other two players haven't appeared on the board yet.
+        for teammate in [1, 5] {
+            for state in [SurrenderVote::Abstain, SurrenderVote::None] {
+                let row = board(&mut clients[teammate], &cipher).await;
+                assert_eq!(row.phase, SurrenderPhase::Idle.raw());
+                assert_eq!(row.actors, [1503, u32::MAX, u32::MAX]);
+                assert_eq!(
+                    row.votes.map(SurrenderVote::from_wire),
+                    [state, SurrenderVote::None, SurrenderVote::None]
+                );
+                assert_eq!(row.cooldowns, [0.; 3]);
+            }
+        }
         room.lock().unwrap().world.tick = 300 * halcyon_sim::TICK_HZ;
-        let yes = cipher
-            .encode(&Message::known(
-                crate::Opcode::SetSurrenderStateRequest,
-                [1],
-            ))
-            .unwrap();
+        let yes = cipher.encode(&Message::aral_surrender_request()).unwrap();
         for (votes, seat) in [1, 3, 5].into_iter().enumerate() {
             clients[seat].write_all(&yes).await.unwrap();
             for teammate in [1, 3, 5] {
-                let board = until(
-                    &mut clients[teammate],
-                    &cipher,
-                    crate::wire_opcode::TeamSurrenderStateChanged,
-                )
-                .await;
-                assert_eq!(board.body[148..151], [2, if votes == 2 { 2 } else { 1 }, 3]);
+                let row = board(&mut clients[teammate], &cipher).await;
+                let phase = if votes == 2 {
+                    SurrenderPhase::Passed
+                } else {
+                    SurrenderPhase::Open
+                };
+                assert_eq!(row.phase, phase.raw());
                 assert_eq!(
-                    board.body[68..71].iter().filter(|v| **v == 1).count(),
+                    row.actors,
+                    [1503, 1501, if votes == 2 { 1505 } else { u32::MAX }]
+                );
+                assert!(row.cooldowns[0] >= 420.);
+                assert_eq!(row.cooldowns[0], row.cooldowns[1]);
+                assert_eq!(row.cooldowns[2], 0.);
+                assert_eq!(
+                    row.votes
+                        .iter()
+                        .filter(|&&v| v == SurrenderVote::Yes.raw())
+                        .count(),
                     votes + 1
                 );
             }
@@ -1507,6 +1620,13 @@ async fn play_six_seats(scenario: Scenario) {
             .unwrap();
         let crystal = room.world.entities.view(crystal_idx);
         let (target, position) = (crystal.id, crystal.position());
+        // The last attack is legal only after both enemy base towers fell.
+        for i in 0..room.world.entities.len() {
+            let actor = &room.world.entities[i];
+            if actor.kind == Kind::Tower && actor.team == 1 {
+                room.world.entities.set_hp(i, 0.);
+            }
+        }
         room.world.entities.set_hp(crystal_idx, 0.1);
         room.world.entities.set_position(0, position);
         room.world.tick = 15;
@@ -1562,6 +1682,19 @@ async fn play_six_seats(scenario: Scenario) {
                 &[0, 0, 0, 1, if surrender { 2 } else { 0 }, 0][..]
             )
         );
+        if !surrender {
+            for recipient in (1500..=1505).rev().chain([u32::MAX]) {
+                let message = next(socket, &cipher).await;
+                assert!(message.is(crate::Opcode::MakeAnnouncement));
+                let body =
+                    halcyon_protocol::AnnouncementBody::read_padded_zero(&message.body).unwrap();
+                assert_eq!(body.key, halcyon_protocol::AnnouncementKey::GameOver);
+                assert_eq!(
+                    (body.recipient, body.subject, body.arg),
+                    (recipient, 1504, 1)
+                );
+            }
+        }
     }
 }
 

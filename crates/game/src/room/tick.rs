@@ -10,6 +10,35 @@ use halcyon_sim::{BotDiagnostics, Event};
 use halcyon_sim::{CombatEvent, LifecycleEvent};
 use std::time::{Duration, Instant};
 
+// ARAL 04 #3357..3358, #6466..6467, #9240..9241. Fortification
+// follows the landing hits and immediately precedes the resource delta.
+fn place_fortification(impacts: &mut Vec<crate::Message>, message: &crate::Message) -> bool {
+    use halcyon_protocol::{ActorResource, BuffDefinition, Fields, ResourceChange};
+    if !matches!(
+        message.known_opcode(),
+        Some(crate::Opcode::ApplyBuffCompact | crate::Opcode::ApplyBuffExtended)
+    ) {
+        return false;
+    }
+    let Ok(Fields::BuffApplication(buff)) = message.fields() else {
+        return false;
+    };
+    if buff.prefix.definition != BuffDefinition::RonaRupturedGroundFortifiedHealth.as_raw() {
+        return false;
+    }
+    let Some(index) = impacts.iter().position(|m| {
+        ResourceChange::read(m).is_some_and(|delta| {
+            delta.actor == buff.prefix.target
+                && delta.index == ActorResource::FortifiedHealth.raw()
+                && delta.value > 0.
+        })
+    }) else {
+        return false;
+    };
+    impacts.insert(index, message.clone());
+    true
+}
+
 /// Hit-time applications are delivered in phase 5. Keep a same-batch update
 /// behind its application, without delaying updates to already active buffs.
 fn follows_buff_application(previous: &[crate::Message], update: &crate::Message) -> bool {
@@ -67,6 +96,7 @@ impl ProjectileFrame {
     }
 }
 
+const CRYSTAL_SETTLEMENT_DELAY: Duration = Duration::from_secs(6);
 const SURRENDER_SETTLEMENT_DELAY: Duration = Duration::from_secs(15);
 
 impl Room {
@@ -112,15 +142,16 @@ impl Room {
         if !self.admitted || *self.stop.borrow() {
             return Vec::new();
         }
-        let surrender_tail =
-            self.phase == RoomPhase::Ending && self.world.pending_blitz_surrender().is_some();
+        let settling = self.phase == RoomPhase::Ending
+            && (self.world.pending_blitz_surrender().is_some()
+                || self.world.pending_aral_winner().is_some());
         if self.phase == RoomPhase::Ending && self.reason == Some(RoomEndReason::Completed) {
             self.advance_ending();
-            if !surrender_tail || *self.stop.borrow() {
+            if !settling || *self.stop.borrow() {
                 return Vec::new();
             }
         }
-        if self.phase == RoomPhase::Ended || (self.phase == RoomPhase::Ending && !surrender_tail) {
+        if self.phase == RoomPhase::Ended || (self.phase == RoomPhase::Ending && !settling) {
             return Vec::new();
         }
         if self.last_active.elapsed().as_secs() > 300
@@ -135,19 +166,28 @@ impl Room {
             return Vec::new();
         }
         let legacy = self.legacy_aral();
-        let roster_interval = if legacy {
+        let shared_loading = self.shared_countdown() && self.phase == RoomPhase::Loading;
+        let roster_interval = if legacy || shared_loading {
             Duration::from_millis(100)
         } else {
             Duration::from_secs(1)
         };
-        if self.solo_scene() && self.phase == RoomPhase::Loading {
-            self.solo_loading();
+        if self.solo_scene() || shared_loading {
+            self.advance_control_loading();
         }
-        if (self.phase == RoomPhase::HeroSelect
-            || !legacy && self.phase == RoomPhase::Loading && !self.seats[0].loading_roster_sent)
+        let loading_roster = !legacy
+            && self.phase == RoomPhase::Loading
+            && self.seats.iter().any(|s| s.waiting_for_control_loading());
+        if (self.phase == RoomPhase::HeroSelect || loading_roster)
             && self.last_roster.elapsed() >= roster_interval
         {
-            self.last_roster = Instant::now();
+            // Anchor the countdown to lock-in, so jitter around a 50ms
+            // simulation tick does not add another tick to each update.
+            if shared_loading && self.last_roster.elapsed() < roster_interval * 2 {
+                self.last_roster += roster_interval;
+            } else {
+                self.last_roster = Instant::now();
+            }
             self.roster_update(None);
         }
 
@@ -163,12 +203,16 @@ impl Room {
         }
 
         // The world advances once the selected transport has confirmed admission.
-        if !(self.phase == RoomPhase::Running || surrender_tail) || self.tutorial_paused {
+        if !(self.phase == RoomPhase::Running || settling) || self.tutorial_paused {
             return Vec::new();
         }
-        if self.world.tick == 0 && self.solo_scene() && self.seats[0].control_world {
-            self.solo_structure_snapshot.start();
-            scene::initial_structures(self);
+        if self.world.tick == 0 {
+            if self.solo_scene() && self.seats[0].control_world {
+                self.solo_structure_snapshot.start();
+                scene::initial_structures(self);
+            } else if self.shared_rise_scene() && self.world.is_5v5_enabled() {
+                self.solo_structure_snapshot.start();
+            }
         }
         let next_tick = self.world.tick + 1;
         if next_tick.is_multiple_of(transport::recording::CHUNK_TICKS)
@@ -195,7 +239,9 @@ impl Room {
         fold_blitz::publish_tick(self, &events);
         let (observer_camps, team_camps) = self.collect_camp_messages();
         self.solo_structure_snapshot.observe(&events);
-        if !surrender_tail && self.tracks_absences() && self.world.winner.is_none() {
+        let outcome_decided =
+            self.world.winner.is_some() || self.world.pending_aral_winner().is_some();
+        if !settling && self.tracks_absences() && !outcome_decided {
             self.advance_absences();
         }
         aral::death::schedule(self, &events);
@@ -207,7 +253,13 @@ impl Room {
         }
         let attack_parities = self.next_attack_parities(&events);
         let attack_reveals = self.next_attack_reveals(&events);
-        self.tick_observers_with_parities(&events, &attack_parities, &attack_reveals);
+        let announcements = self.aral_announcements.prepare(&self.world, &events);
+        self.tick_observers_with_parities(
+            &events,
+            &attack_parities,
+            &attack_reveals,
+            &announcements,
+        );
         if !observer_camps.is_empty() {
             self.publish_observers(&observer_camps);
         }
@@ -224,6 +276,9 @@ impl Room {
         after_purchases.append(self, &mut seat_frames);
         aral::death::collect_flush_into_frames(self, self.world.tick, &mut seat_frames);
         aral::stun::collect(self, &events, &mut seat_frames);
+        if legacy {
+            aral::spin_up::collect(self, &events, &mut seat_frames);
+        }
         npc_projectile::collect_into_frames(self, &events, &attack_parities, &mut seat_frames);
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);
@@ -231,20 +286,26 @@ impl Room {
         if !legacy {
             self.collect_modern_abilities_into_frames(&events, &mut seat_frames);
         }
-        aral::announcements::collect_into_frames(self, &events, &mut seat_frames);
+        abilities::hero_wire::point_flights::collect(self, &events, &mut seat_frames);
+        crate::replication::caine::collect_markers(self, &mut seat_frames);
+        aral::announcements::collect_into_frames(self, &announcements, &mut seat_frames);
         self.flush_seat_frames(seat_frames);
         if legacy {
             abilities::publish(self, &events);
         } else {
             self.publish_legacy_hero_ability_fallbacks(&events);
         }
-        if !surrender_tail && self.world.winner.is_none() {
+        if !settling && !outcome_decided {
             self.advance_ballots();
         }
-        if self.world.winner.is_some() {
+        if outcome_decided {
             self.reason = Some(RoomEndReason::Completed);
             self.phase(RoomPhase::Ending);
-            if self.known_queue.map(KnownQueue::mode) != Some(NativeMode::Aral) {
+            if self.known_queue.map(KnownQueue::mode) != Some(NativeMode::Aral)
+                || self.world.aral_settlement_ticks().is_some_and(|ticks| {
+                    ticks >= self.settlement_delay().as_secs() * halcyon_sim::TICK_HZ
+                })
+            {
                 self.finish_world();
             }
         }
@@ -315,18 +376,24 @@ impl Room {
         virtual_events
     }
 
+    fn settlement_delay(&self) -> Duration {
+        if self.surrender.iter().any(surrender::Ballot::passed) {
+            SURRENDER_SETTLEMENT_DELAY
+        } else {
+            CRYSTAL_SETTLEMENT_DELAY
+        }
+    }
+
     fn advance_ending(&mut self) {
-        if self.world.pending_blitz_surrender().is_none() && !self.dead_actors.is_empty() {
+        if self.world.pending_blitz_surrender().is_none()
+            && self.world.pending_aral_winner().is_none()
+            && !self.dead_actors.is_empty()
+        {
             let elapsed =
                 self.phase_start.elapsed().as_millis() * u128::from(halcyon_sim::TICK_HZ) / 1000;
             aral::death::flush(self, self.world.tick.saturating_add(elapsed as u64));
         }
-        let delay = if self.surrender.iter().any(surrender::Ballot::passed) {
-            SURRENDER_SETTLEMENT_DELAY
-        } else {
-            Duration::from_secs(6)
-        };
-        if self.phase_start.elapsed() >= delay {
+        if self.phase_start.elapsed() >= self.settlement_delay() {
             self.finish_world();
         }
     }
@@ -337,8 +404,20 @@ impl Room {
                 Event::Lifecycle(LifecycleEvent::Death { id, killer })
                     if (1..=10).contains(&id) =>
                 {
+                    if self
+                        .world
+                        .player_score(id)
+                        .is_some_and(|score| score.death_after_crystal)
+                    {
+                        continue;
+                    }
                     self.combat[(id - 1) as usize].deaths += 1;
-                    if (1..=10).contains(&killer) {
+                    let killer = self
+                        .world
+                        .player_score(id)
+                        .and_then(|score| score.defeat)
+                        .map_or(killer, |credit| credit.killer);
+                    if id != killer && self.world.player_score(killer).is_some() {
                         self.combat[(killer - 1) as usize].kills += 1;
                     }
                 }
@@ -394,11 +473,27 @@ impl Room {
             &filtered_events,
             seat_frames,
         );
-        // Clear any pending human `catalog_cast` consumed by `collect_tick_frames`.
+        // Keep the original three-coordinate aim until its play is emitted.
         for event in events {
             let (source, slot) = match *event {
+                Event::Combat(CombatEvent::CastStarted {
+                    source,
+                    slot,
+                    target,
+                    ..
+                }) if self.world.entities.gameplay_index(source).is_some_and(|i| {
+                    abilities::hero_wire::plays_on_release(
+                        self.world.entities[i].type_id,
+                        slot,
+                        target,
+                    )
+                }) =>
+                {
+                    continue;
+                }
                 Event::Combat(
                     CombatEvent::CastStarted { source, slot, .. }
+                    | CombatEvent::CastCancelled { source, slot }
                     | CombatEvent::CastReleased { source, slot, .. }
                     | CombatEvent::Cast { source, slot, .. },
                 ) => (source, slot),
@@ -445,7 +540,7 @@ impl Room {
                         {
                             continue;
                         }
-                        let ready = seat.world_actor_written || seat.peers[1].is_some();
+                        let ready = seat.scene_events_ready();
                         if ready
                             && seat.gameplay_peer().is_some()
                             && self.scene_views[idx].knows(source)
@@ -460,10 +555,8 @@ impl Room {
                     if let Some(i) = actor.checked_sub(1).map(|n| n as usize)
                         && let Some(seat) = self.seats.get(i)
                         && (seat.peers[1].is_some()
-                            || ((self.solo_scene()
-                                || (self.blitz_pure_control_scene() && seat.control_world))
-                                && seat.world_actor_written
-                                && seat.preamble.confirmed()
+                            || ((self.solo_scene() || (self.shared_scene() && seat.control_world))
+                                && seat.control_events_ready()
                                 && target.is_none_or(|id| self.scene_views[i].knows(id))))
                         && self.world.entities.attack_target(i) == target
                         && target.is_none_or(|id| {
@@ -514,6 +607,9 @@ impl Room {
             self.route_ability_delivery_to_seats(*delivery, batch, false, seat_frames);
         }
         ability_frames.place_rise_reveals(&self.world, &self.scene_views, seat_frames);
+        ability_frames.place_shimmer(seat_frames);
+        ability_frames.place_chakram_hits(seat_frames);
+        ability_frames.place_dash_projectiles(seat_frames);
 
         // Coalesce all observer frames for this tick into one batch per observer.
         let has_observer_work = !extra_observer.is_empty()
@@ -522,6 +618,7 @@ impl Room {
         if !has_observer_work {
             return;
         }
+        let aral = self.legacy_aral();
         self.project_all_observers(|mut view_opt| {
             let mut batch = Vec::new();
             batch.extend(extra_observer.iter().cloned());
@@ -538,10 +635,22 @@ impl Room {
                 }
                 match *delivery {
                     TargetedDelivery::PrivateSeat(_) => {}
-                    TargetedDelivery::AllDeclared { .. } => {
-                        batch.extend(msgs.iter().cloned());
+                    TargetedDelivery::DeclaredChild { slot, actor } => {
+                        if view_opt
+                            .as_deref()
+                            .is_none_or(|v| v.mirror.child_declared(slot, actor, &batch))
+                        {
+                            batch.extend_from_slice(msgs);
+                        }
                     }
-                    TargetedDelivery::Observers { source, target } => {
+                    TargetedDelivery::AllDeclared { actor }
+                    | TargetedDelivery::AfterBasicHit { actor, .. } => {
+                        if !aral || view_opt.as_deref().is_some_and(|view| view.knows(actor)) {
+                            batch.extend(msgs.iter().cloned());
+                        }
+                    }
+                    TargetedDelivery::Observers { source, target }
+                    | TargetedDelivery::ProjectileEnd { source, target, .. } => {
                         if let Some(view) = view_opt.as_deref()
                             && view.knows(source)
                             && target.is_none_or(|t| view.knows(t))
@@ -549,7 +658,14 @@ impl Room {
                             batch.extend(msgs.iter().cloned());
                         }
                     }
-                    TargetedDelivery::VisibleTo { source, .. } => {
+                    TargetedDelivery::VisibleTo { source, target } => {
+                        if aral
+                            && !view_opt.as_deref().is_some_and(|view| {
+                                view.knows(source) && target.is_none_or(|id| view.knows(id))
+                            })
+                        {
+                            continue;
+                        }
                         let needs_zone_gate = msgs.iter().any(|m| {
                             matches!(
                                 m.known_opcode(),
@@ -578,6 +694,9 @@ impl Room {
                     }
                 }
             }
+            if let Some(view) = view_opt {
+                view.mirror.observe_child_lifecycle(&batch);
+            }
             (!batch.is_empty()).then_some(batch)
         });
     }
@@ -597,15 +716,46 @@ impl Room {
         }
         let push_to_frame = |frame: &mut crate::replication::SeatTickFrame,
                              msgs: &[crate::Message]| {
+            if !is_cast_or_launch
+                && abilities::hero_wire::bloodsong::place(
+                    &self.world,
+                    &mut frame.phase4_impacts_health,
+                    delivery,
+                    msgs,
+                )
+            {
+                return;
+            }
             if is_cast_or_launch {
-                frame.phase3_cast_launch.extend(msgs.iter().cloned());
+                if abilities::hero_wire::ring::formation(msgs) {
+                    frame.phase4_impacts_health.extend(msgs.iter().cloned());
+                } else if !abilities::hero_wire::skaarf::place_pool(
+                    &self.world,
+                    &mut frame.phase4_impacts_health,
+                    msgs,
+                ) {
+                    frame.phase3_cast_launch.extend(msgs.iter().cloned());
+                }
+            } else if matches!(delivery, TargetedDelivery::DeclaredChild { .. })
+                && msgs.iter().any(|m| m.is(Opcode::ActorDeath))
+            {
+                // ARAL 01 #5928, #5957, #5960..5961. Keep the death
+                // between the two HP writes and before the final reveal.
+                frame.phase4_impacts_health.extend(msgs.iter().cloned());
             } else {
                 for (i, m) in msgs.iter().enumerate() {
-                    if abilities::hero_wire::alpha::place_overload(
-                        &self.ability_wire,
-                        &mut frame.phase4_impacts_health,
-                        m,
-                    ) {
+                    if abilities::hero_wire::skaarf::place_burn(&mut frame.phase4_impacts_health, m)
+                        || abilities::hero_wire::bulwark::place_contact(
+                            &mut frame.phase4_impacts_health,
+                            m,
+                        )
+                        || place_fortification(&mut frame.phase4_impacts_health, m)
+                        || abilities::hero_wire::alpha::place_overload(
+                            &self.ability_wire,
+                            &mut frame.phase4_impacts_health,
+                            m,
+                        )
+                    {
                         continue;
                     }
                     match m.known_opcode() {
@@ -630,16 +780,28 @@ impl Room {
         match delivery {
             TargetedDelivery::PrivateSeat(seat_idx) => {
                 if let Some(seat) = self.seats.get(seat_idx)
-                    && (seat.world_actor_written || seat.peers[1].is_some())
+                    && seat.scene_events_ready()
                     && seat.gameplay_peer().is_some()
                     && let Some(frame) = seat_frames.get_mut(seat_idx)
                 {
+                    if is_cast_or_launch
+                        && let [message] = batch
+                        && let Some(view) = self.scene_views.get(seat_idx)
+                        && abilities::hero_wire::baptiste::place_fragment(
+                            view,
+                            &mut frame.phase4_impacts_health,
+                            message,
+                        )
+                    {
+                        return;
+                    }
                     push_to_frame(frame, batch);
                 }
             }
-            TargetedDelivery::AllDeclared { actor } => {
+            TargetedDelivery::AllDeclared { actor }
+            | TargetedDelivery::AfterBasicHit { actor, .. } => {
                 for (seat_idx, seat) in self.seats.iter().enumerate() {
-                    if (seat.world_actor_written || seat.peers[1].is_some())
+                    if seat.scene_events_ready()
                         && seat.gameplay_peer().is_some()
                         && self.scene_views[seat_idx].knows(actor)
                         && let Some(frame) = seat_frames.get_mut(seat_idx)
@@ -648,8 +810,29 @@ impl Room {
                     }
                 }
             }
+            TargetedDelivery::DeclaredChild { slot, actor } => {
+                for (index, frame) in seat_frames.iter_mut().enumerate() {
+                    if self.seats[index].scene_events_ready()
+                        && self.seats[index].gameplay_peer().is_some()
+                        && self.scene_views[index].mirror.child_declared(
+                            slot,
+                            actor,
+                            &frame.phase3_cast_launch,
+                        )
+                    {
+                        push_to_frame(frame, batch);
+                    }
+                }
+            }
             TargetedDelivery::Observers { .. } => {}
-            TargetedDelivery::VisibleTo { source, .. } => {
+            TargetedDelivery::ProjectileEnd { recipients, .. } => {
+                for (index, frame) in seat_frames.iter_mut().enumerate() {
+                    if recipients & (1u16 << index) != 0 && self.seats[index].scene_events_ready() {
+                        push_to_frame(frame, batch);
+                    }
+                }
+            }
+            TargetedDelivery::VisibleTo { source, target } => {
                 let needs_zone_gate = batch.iter().any(|m| {
                     matches!(
                         m.known_opcode(),
@@ -686,17 +869,29 @@ impl Room {
                     .collect();
 
                 let full_broadcast = !self.legacy_aral();
+                let wall_target = (!full_broadcast
+                    && abilities::hero_wire::ring::wall_marker(batch))
+                .then(|| target.and_then(|id| self.world.entities.gameplay_index(id)))
+                .flatten();
                 for (seat_idx, (seat, actor)) in
                     self.seats.iter().zip(&self.world.entities).enumerate()
                 {
-                    if !(seat.world_actor_written || seat.peers[1].is_some())
-                        || seat.gameplay_peer().is_none()
-                    {
+                    if !seat.scene_events_ready() || seat.gameplay_peer().is_none() {
                         continue;
                     }
                     let Some(frame) = seat_frames.get_mut(seat_idx) else {
                         continue;
                     };
+                    if !full_broadcast {
+                        let view = &self.scene_views[seat_idx];
+                        if !view.knows(source)
+                            || target.is_some_and(|id| !view.knows(id))
+                            || wall_target.is_some_and(|i| !self.world.visible_index(actor.team, i))
+                        {
+                            frame.phase5_cleanup_clock.extend(teardowns.iter().cloned());
+                            continue;
+                        }
+                    }
                     if actor.id == source || full_broadcast {
                         let view = self.scene_views.get(seat_idx);
                         if actor.id != source && !view.is_some_and(|v| v.knows(source)) {
@@ -772,8 +967,7 @@ impl Room {
             };
             let visible = &self.visible[usize::from(actor.team)];
             if include_lane_paths
-                && seat.world_actor_written
-                && seat.preamble.confirmed()
+                && seat.control_events_ready()
                 && seat.peers[1].is_none()
                 && seat.peers[0].is_some()
             {
@@ -782,10 +976,7 @@ impl Room {
                     |id| full_broadcast || visible.contains(&id),
                     &mut frame.phase2_movement,
                 );
-            } else if (seat.peers[1].is_some()
-                || (seat.world_actor_written && seat.preamble.confirmed()))
-                && seat.gameplay_peer().is_some()
-            {
+            } else if seat.scene_events_ready() && seat.gameplay_peer().is_some() {
                 self.scene_views[i].append_tower_aggro(
                     &self.world,
                     |id| full_broadcast || visible.contains(&id),

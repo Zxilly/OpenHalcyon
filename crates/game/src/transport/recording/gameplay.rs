@@ -21,29 +21,70 @@ fn projectile<const N: usize, const S: usize>(body: ProjectileFire<'_, N, S>) ->
 /// Hero effects use their own template table and the slot pool shared with
 /// Inara observers. Accept only the pristine birth emitted by hero_wire.
 fn combat_child_spawn(spawn: &EntitySpawnBody, template: CombatChildTemplate) -> bool {
-    let [x, _, z] = spawn.position;
+    let [x, height, z] = spawn.position;
     let [dx, _, dz] = spawn.forward;
     if !(40_000..u32::from(u16::MAX)).contains(&spawn.actor)
         || !(200..=250).contains(&spawn.slot)
         || !matches!(spawn.owner_actor(), Some(1500..=1509))
         || !matches!(spawn.team_index, 1 | 2)
-        || ![x, z, dx, dz].into_iter().all(f32::is_finite)
+        || ![x, height, z, dx, dz].into_iter().all(f32::is_finite)
         || (dx.hypot(dz) - 1.).abs() >= 1e-3
     {
         return false;
     }
     let mut expected = EntitySpawnBody::new(
         u32::from(template.as_raw()),
-        template.default_skin_hash(),
+        template.skin_for_owner(Some(spawn.skin)),
         spawn.actor,
         spawn.slot,
         spawn.team_index,
     );
     expected.set_owner_actor(spawn.owner_actor());
-    expected.position = [x, f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS), z];
-    expected.forward = [dx, 0., dz];
-    expected.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
-    expected.visibility_mask[..3].fill(EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+    let ground = match template {
+        CombatChildTemplate::SkyeMissileVolley | CombatChildTemplate::SkyeLineMissileVolley
+            if height.to_bits() == EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS =>
+        {
+            height
+        }
+        CombatChildTemplate::BaptisteZombie
+        | CombatChildTemplate::LyraPortal
+        | CombatChildTemplate::LyraSigil
+        | CombatChildTemplate::LorelaiFishFood
+        | CombatChildTemplate::LorelaiSplashdown
+        | CombatChildTemplate::LyraBulwark
+        | CombatChildTemplate::CelesteStar
+        | CombatChildTemplate::CelesteCore
+        | CombatChildTemplate::ReimA
+        | CombatChildTemplate::ReimC
+        | CombatChildTemplate::ArdanArena
+        | CombatChildTemplate::ArdanArenaWarningIndicator
+        | CombatChildTemplate::YlvaTrap
+        | CombatChildTemplate::YlvaShatteredFangTrap
+        | CombatChildTemplate::SkaarfGoop
+        | CombatChildTemplate::RonaRupturedGround
+        | CombatChildTemplate::VaryaStrikeA
+        | CombatChildTemplate::VaryaStrikeB
+        | CombatChildTemplate::VaryaStrikeC
+        | CombatChildTemplate::VaryaStrikeTalent => height,
+        _ => f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
+    };
+    expected.position = [x, ground, z];
+    expected.visibility_required = if template == CombatChildTemplate::LyraBulwark
+        && height.to_bits() == EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS
+        && spawn.visibility_required == EntitySpawnBody::BULWARK_VISIBILITY_REQUIRED
+    {
+        EntitySpawnBody::BULWARK_VISIBILITY_REQUIRED
+    } else {
+        EntitySpawnBody::VISIBILITY_ALL_REQUIRED
+    };
+    if template.starts_with_team_visibility() {
+        expected.forward = [dx, template.forward_y(dx, dz), dz];
+        expected.visibility_mask[usize::from(spawn.team_index)] =
+            halcyon_protocol::VISIBILITY_BIT_NORMAL;
+    } else {
+        expected.forward = [dx, 0., dz];
+        expected.visibility_mask[..3].fill(EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
+    }
     expected.set_stat_mask(EntityStatMask::Pristine);
     spawn.bit_eq(&expected)
 }
@@ -62,6 +103,9 @@ fn entity_spawn(bytes: &[u8]) -> bool {
     };
     if !zero(padding) {
         return false;
+    }
+    if crate::abilities::hero_wire::scout_devices::recordable(&spawn) {
+        return true;
     }
     if let Some(child) = CombatChildTemplate::from_raw(raw) {
         return combat_child_spawn(&spawn, child);
@@ -240,8 +284,13 @@ pub(super) fn recordable(m: &Message) -> bool {
         Opcode::CancelAbility => CancelAbilityBody::read_with_padding(&m.body)
             .is_ok_and(|(b, p)| b.is_item <= 1 && b.cancel_shared <= 1 && zero(p)),
         Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended => {
-            matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition<=MAX_KINDRED_BUFF_DEF_ID && b.prefix.duration().is_finite() && zero(b.suffix)
+            matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition<=MAX_KINDRED_BUFF_DEF_ID && zero(b.suffix)
+            && (b.prefix.duration().is_finite() || crate::replication::caine::recordable_increment(b))
             && match b.prefix.definition {
+                id if id == halcyon_protocol::BuffDefinition::Ace.as_raw() =>
+                    crate::replication::ace::recordable(b, halcyon_sim::AceBuff::Regeneration),
+                id if id == halcyon_protocol::BuffDefinition::MinionAce.as_raw() =>
+                    crate::replication::ace::recordable(b, halcyon_sim::AceBuff::Minion),
                 id if id == halcyon_protocol::BuffDefinition::TurretDamageReduction5v5.as_raw() =>
                     crate::replication::structure_effects::recordable(m),
                 id if id == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw() =>

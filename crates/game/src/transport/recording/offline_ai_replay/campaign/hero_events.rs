@@ -107,29 +107,63 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | VaryaBeamRefresh { source, .. }
         | VaryaFallenPrimary { source, .. }
         | VaryaSpeed { source, .. }
+        | BaptisteMojoHit { source, .. }
+        | BaptisteOrdained { source, .. }
+        | BaptisteShadeHit { source, .. }
         | VaryaSpearHit { source, .. }
+        | VaryaStrikeHit { source, .. }
+        | VaryaStormStarted { source, .. }
+        | CelesteSupernova { source, .. }
+        | CelesteImpact { source, .. }
+        | RonaFortified { source, .. }
+        | RonaGroundSlow { source, .. }
+        | GauntletContact { source, .. }
+        | SkaarfPoolContact { source, .. }
+        | ReimValkyrieSlow { source, .. }
         | VaryaDash { source, .. }
+        | TakedownCooldownReset { source, .. }
+        | SkyeVolleyStarted { source, .. }
+        | SkyeVolleyHit { source, .. }
+        | SkyeStrikeStarted { source, .. }
+        | SkyeStrikeLanded { source }
+        | SkyeMissileHit { source, .. }
         | SkyeBarrageCooldownReduced { source, .. }
         | Skedaddle { source, .. }
         | AmaelLunge { source, .. }
         | AmaelKick { source, .. }
         | BaronMortarSlow { source, .. }
         | LyraHeavySlow { source, .. }
+        | LyraSigilCooldown { source, .. }
+        | LyraSigilDrain { source, .. }
+        | LyraSigilHeal { source, .. }
+        | LyraSigilHarm { source, .. }
         | ChillWindsRoot { source, .. }
         | ChillWinds { source, .. }
         | DoubleDown { source, .. }
         | GwenBoomstick { source, .. }
         | RingoBasicShot { source, .. }
         | YlvaChargeShot { source, .. }
+        | BloodsongStack { source, .. }
+        | BloodsongSpent { source, .. }
+        | BulwarkSlow { source, .. }
+        | BulwarkHit { source, .. }
+        | BulwarkPortalLock { source, .. }
         | MobileBulwarkStart { source, .. }
         | MobileBulwarkEnd { source, .. }
         | VoxDash { source, .. }
+        | DashProjectile { source, .. }
         | TwisterDash { source, .. }
         | WinterSpireProjectile { source, .. }
         | ChakramLaunch { source, .. }
         | ChakramCatch { source, .. }
         | ChakramApplied { source, .. }
         | GlaivePunt { source, .. }
+        | IdrisBlink { source, .. }
+        | IdrisAttach { source, .. }
+        | IdrisHeal { source, .. }
+        | IdrisLeapReady { source, .. }
+        | IdrisDetach { source, .. }
+        | IdrisSweep { source, .. }
         | WaterwallApplied { source, .. } => source,
     }
 }

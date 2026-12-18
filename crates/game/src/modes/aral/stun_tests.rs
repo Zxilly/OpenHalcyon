@@ -291,13 +291,77 @@ async fn current_usable_inventory_handles_replace_consumed_ones() {
         for template in [485, 487, 488, 489, 493, 497] {
             assert!(cancellable_item(&AralItem {
                 template,
+                stacks: 1,
                 instance: 2100,
             }));
         }
         assert!(!cancellable_item(&AralItem {
             template: 481,
+            stacks: 1,
             instance: u32::MAX
         }));
+    });
+}
+
+#[tokio::test]
+async fn stun_replaces_only_the_matching_interrupted_cast_on_its_receivers() {
+    room_test(|room| {
+        room.world.entities[0].type_id = 285;
+        let target = HeroSpawnBody::new(285, 0, 1500, 1, 14).encode();
+        let source = HeroSpawnBody::new(413, 0, 1504, 2, 18).encode();
+        room.scene_views[0].declarations(&[target.clone(), source]);
+        room.scene_views[1].declarations(&[target]);
+        let events = [
+            Event::Combat(CombatEvent::CastCancelled {
+                source: 1,
+                slot: halcyon_sim::AbilitySlot::A,
+            }),
+            Event::Combat(CombatEvent::BuffApplied { buff: stun() }),
+        ];
+        let mut frames: Vec<_> = (0..super::super::SEATS)
+            .map(|_| SeatTickFrame::default())
+            .collect();
+        crate::abilities::hero_wire::collect_aral(room, &events, &mut frames);
+        let cancel = frames[0]
+            .phase5_cleanup_clock
+            .iter()
+            .find(|m| m.is(Opcode::CancelAbility))
+            .unwrap()
+            .clone();
+        let swing = CancelAbilityBody {
+            actor: 1500,
+            reference: 7,
+            is_item: 0,
+            cancel_shared: 0,
+        }
+        .encode();
+        let other = CancelAbilityBody {
+            actor: 1504,
+            reference: 7,
+            is_item: 0,
+            cancel_shared: 0,
+        }
+        .encode();
+        for frame in &mut frames[..2] {
+            frame
+                .phase3_cast_launch
+                .extend([swing.clone(), other.clone()]);
+        }
+        frames[1].phase5_cleanup_clock = vec![cancel.clone()];
+        collect(room, &events, &mut frames);
+        assert_eq!(frames[1].phase5_cleanup_clock, [cancel]);
+        assert_eq!(frames[1].phase3_cast_launch, [swing, other.clone()]);
+        assert_eq!(frames[0].phase3_cast_launch, [other]);
+        assert!(
+            !frames[0]
+                .phase5_cleanup_clock
+                .iter()
+                .any(|m| m.is(Opcode::CancelAbility))
+        );
+        assert_eq!(
+            frames[0].phase4_impacts_health,
+            opening(&room.world, stun()).unwrap()
+        );
     });
 }
 

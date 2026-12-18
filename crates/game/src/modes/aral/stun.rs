@@ -61,14 +61,14 @@ fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
         _ => return None,
     };
     let actor = u32::from(wire_id(buff.target));
-    let mut prefix = BuffPrefix {
+    let prefix = BuffPrefix {
         target: actor,
         source: u32::from(wire_id(buff.source)),
-        duration_bits: 0,
+        // ARAL 04 #22822, #83909 and #97739 truncate 0.6 and 1.2.
+        duration_bits: BuffPrefix::truncated_duration_bits(buff.remaining_seconds),
         instance: buff.instance,
         definition: BuffDefinition::Stunned.as_raw(),
     };
-    prefix.set_duration(buff.remaining_seconds);
     let pos = victim.position();
     let mut out = vec![
         BuffApplication {
@@ -171,8 +171,23 @@ fn interrupt(
     stun_index: usize,
     buff: ActiveSimBuff,
     view: &View,
-    tick: u64,
+    world: &World,
 ) {
+    let tick = world.tick;
+    // A stun interrupts the current windup and cast in the same simulation
+    // step. Their individual cancellations can already be queued. The stun
+    // group owns the matching selectors, but only on peers that see it.
+    let redundant = |message: &Message| {
+        message.is(crate::Opcode::CancelAbility)
+            && CancelAbilityBody::read_exact_or_padded(&message.body).is_ok_and(|cancel| {
+                messages.iter().any(|m| {
+                    m.is(crate::Opcode::CancelAbility)
+                        && CancelAbilityBody::read_exact_or_padded(&m.body).ok() == Some(cancel)
+                })
+            })
+    };
+    frame.phase3_cast_launch.retain(|m| !redundant(m));
+    frame.phase5_cleanup_clock.retain(|m| !redundant(m));
     let movement = &mut frame.phase2_movement;
     let correction = |m: &Message| {
         m.is(crate::Opcode::MoveToCorrection)
@@ -208,7 +223,42 @@ fn interrupt(
     } else {
         anchor_slide(view, tick, buff.target, &mut messages);
     }
-    frame.phase4_impacts_health.extend(messages);
+    // ARAL 02 #14597..14651. Stunning Bloodsong cancels every
+    // affected actor before the first victim takes damage.
+    let impacts = &mut frame.phase4_impacts_health;
+    let glaive = world
+        .entities
+        .gameplay_index(buff.source)
+        .is_some_and(|idx| world.entities[idx].type_id == EntityTemplate::Glaive.as_raw());
+    let bloodsong = |event: &Event| {
+        matches!(event, Event::Combat(CombatEvent::CastReleased {
+            source,slot:halcyon_sim::AbilitySlot::C,..
+        }) if *source==buff.source)
+    };
+    if glaive && events.iter().any(bloodsong) {
+        let source = u32::from(wire_id(buff.source));
+        if let Some(index) = impacts.iter().position(|m| {
+            m.is(crate::Opcode::HealthImpact)
+                && halcyon_protocol::ImpactBody::read_body(&m.body)
+                    .is_ok_and(|h| h.source == source && h.operand < 0.)
+        }) {
+            // Include the two directed reveals when the first hit is on a hero.
+            let first = impacts[..index]
+                .iter()
+                .rev()
+                .take(2)
+                .take_while(|m| {
+                    matches!(m.fields(),Ok(halcyon_protocol::Fields::BuffApplication(b))
+                    if b.prefix.definition==BuffDefinition::RevealToBestowersTeam.as_raw()
+                    && (b.prefix.target==source || b.prefix.source==source))
+                })
+                .count();
+            let start = index - first;
+            impacts.splice(start..start, messages);
+            return;
+        }
+    }
+    impacts.extend(messages);
 }
 
 // b98d3255 #27716..27784 and ff8a37e1 #57777..57825: a new
@@ -380,10 +430,7 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
             let seat = &room.seats[i];
             let view = &mut room.scene_views[i];
             if seat.gameplay_peer().is_none()
-                || !(seat.peers[1].is_some()
-                    || (seat.world_actor_written
-                        && seat.preamble.confirmed()
-                        && view.knows(target)))
+                || !(seat.peers[1].is_some() || (seat.control_events_ready() && view.knows(target)))
             {
                 continue;
             }
@@ -413,7 +460,15 @@ pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
                         });
                         continue;
                     }
-                    interrupt(frame, messages, events, event_index, buff, view, tick);
+                    interrupt(
+                        frame,
+                        messages,
+                        events,
+                        event_index,
+                        buff,
+                        view,
+                        &room.world,
+                    );
                 } else {
                     frame.phase4_impacts_health.extend(messages);
                 }

@@ -387,6 +387,11 @@ async fn client(
                 r.ability_wire.append_inara_spectator(&view, &mut b);
             }
         }
+        r.ability_wire
+            .resume_children(&r.world, &view, None, &mut b);
+        r.ability_wire
+            .append_scout_devices(&r.world, &view, None, &mut b);
+        view.mirror.observe_child_lifecycle(&b);
         let tick = r.world.tick;
         let o = r.observers.get_mut(&grant).unwrap();
         o.scene = scene;
@@ -637,7 +642,8 @@ impl Room {
     pub(crate) fn tick_observers(&mut self, events: &[Event]) {
         let parities = vec![false; events.len()];
         let reveals = self.next_attack_reveals(events);
-        self.tick_observers_with_parities(events, &parities, &reveals);
+        let announcements = self.aral_announcements.prepare(&self.world, events);
+        self.tick_observers_with_parities(events, &parities, &reveals, &announcements);
     }
 
     pub(crate) fn tick_observers_with_parities(
@@ -645,6 +651,7 @@ impl Room {
         events: &[Event],
         parities: &[bool],
         attack_reveals: &[crate::replication::AttackReveal],
+        announcements: &aral::announcements::TickAnnouncements,
     ) {
         self.observers.retain(|_, o| {
             if o.live.is_none() && Instant::now() >= o.expires {
@@ -697,6 +704,28 @@ impl Room {
                 continue;
             }
             result_frames::append_postgame(&mut out, ev, postgame);
+            if let Event::Objective(halcyon_sim::ObjectiveEvent::CaptainEffect { actor, effect }) =
+                *ev
+            {
+                out.push(crate::replication::captain::apply(
+                    actor,
+                    effect,
+                    self.world.tick,
+                    false,
+                ));
+                continue;
+            }
+            if let Event::Objective(halcyon_sim::ObjectiveEvent::AceEffect {
+                actor,
+                effect,
+                change,
+            }) = *ev
+            {
+                if !spawned(actor) {
+                    crate::replication::ace::append(&mut out, actor, effect, change);
+                }
+                continue;
+            }
             if let Some((id, message)) =
                 hero_progress::secondary_update(&self.world, self.known_queue, ev)
             {
@@ -717,6 +746,9 @@ impl Room {
                 continue;
             }
             match *ev {
+                Event::Combat(
+                    CombatEvent::CaineAmmo { actor, .. } | CombatEvent::BaptisteReap { actor, .. },
+                ) if spawned(actor) => {}
                 Event::Combat(CombatEvent::ForcedMove {
                     actor,
                     kind,
@@ -738,6 +770,13 @@ impl Room {
                         duration_seconds,
                         &mut out,
                     );
+                }
+                Event::Combat(CombatEvent::ForcedMoveInterrupted { actor, position }) => {
+                    out.push(crate::replication::slots::point_move::stop(
+                        &self.world,
+                        actor,
+                        position,
+                    ));
                 }
                 Event::Combat(CombatEvent::AttackSwingCancelled { source, .. }) => {
                     let alt_swing = !self
@@ -823,7 +862,13 @@ impl Room {
                         if let Some(declaration) =
                             fold_blitz::allocate_declaration(self, index, false, true)
                         {
-                            fold_blitz::append_spawn_with_lane_bonus(&mut out, declaration);
+                            fold_blitz::append_unit_declaration(
+                                &self.world,
+                                self.world.entities.view(index),
+                                declaration,
+                                true,
+                                &mut out,
+                            );
                         }
                         continue;
                     }
@@ -866,6 +911,15 @@ impl Room {
                     );
                     let start = out.len();
                     messages::append_combat(&mut out, &self.world, ev, |_| true);
+                    if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *ev {
+                        aral::death::append_presentation(
+                            &self.world,
+                            &self.dead_actors,
+                            id,
+                            &mut out,
+                            start,
+                        );
+                    }
                     self.ability_wire.append_idris_lockout(
                         &self.world,
                         ev,
@@ -873,9 +927,6 @@ impl Room {
                         &mut out,
                         start,
                     );
-                    if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev {
-                        messages::append_respawn_timer(&mut out, &self.world, *id);
-                    }
                 }
             }
         }
@@ -909,6 +960,7 @@ impl Room {
                 return true;
             }
             let mut batch = aral::bonesaw::observer_batch(&mut o.view, &out, &bonesaw);
+            announcements.append_to(&mut batch);
             if let Some(scene) = &mut o.scene {
                 scene.prepare(
                     &self.world,

@@ -30,7 +30,7 @@ pub(crate) enum ThreeLaneStructureMode {
 pub(crate) enum SceneryVariant {
     /// 3v3 Halcyon Fold (base shops `slv=1 / 450 HP`, vision beacons, Jungle Shop center).
     Fold,
-    /// Standard Blitz (`blitz_bots_solo` / `blitz_pvp_pure`: base shops `slv=3 / 526 HP`,
+    /// Standard Blitz (`blitz_bots_solo` / `blitz_pvp_pure` / `blitz_pvp_ranked`: base shops `slv=3 / 526 HP`,
     /// vision beacons, standard Jungle Shop center).
     BlitzStandard,
     /// Blitz Revamp (base shops `slv=3 / 526 HP`, vision beacons, Blitz Jungle Shop center).
@@ -127,7 +127,11 @@ pub(crate) fn three_lane_structure_spawn(
     if entity.kind == Kind::Tower {
         body.set_attack_speed(1.0);
     }
-    body.set_stat_level(stat_level);
+    body.set_stat_level(if strict_aral && entity.kind == Kind::Tower {
+        f32::from(entity.level())
+    } else {
+        stat_level
+    });
     body.set_owner_actor(None);
     body.set_life_state(if entity.hp() > 0.0 {
         EntityLifeState::Alive

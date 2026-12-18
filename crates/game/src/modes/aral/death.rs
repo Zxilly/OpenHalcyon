@@ -14,6 +14,8 @@ const MAX_SEATS: usize = 10;
 pub(crate) struct Pending {
     id: u32,
     minion: bool,
+    reveal: Option<Message>,
+    cooldown: Option<Message>,
     due: u64,
     teams: u8,
     // An attached but unready socket must not inherit another socket's declaration.
@@ -29,7 +31,6 @@ impl Pending {
 
 pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
     let legacy = room.legacy_aral();
-    let solo_scene = !legacy && room.solo_scene() && room.seats[0].control_world;
     for event in events {
         let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *event else {
             continue;
@@ -44,7 +45,6 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
         let mut generations = [None; MAX_SEATS];
         let mut teams = 0u8;
         if !legacy && minion {
-            let _ = solo_scene;
             for (index, (seat, actor)) in room
                 .seats
                 .iter()
@@ -70,14 +70,72 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
             // Fold/Blitz PvP also uses the shared native dynamic slot table.
             room.solo_slots.defer_destroy(id);
         }
+        let reveal = if legacy && !minion {
+            crate::replication::attack_reveal_buff_message(
+                id,
+                room.allocate_combat_buff_instance(),
+                halcyon_protocol::BuffDefinition::Revealed,
+            )
+        } else {
+            None
+        };
+        // ARAL 00 #55185..55188 orders 0430, 0428, 043E, 0433.
+        let cooldown = (!minion)
+            .then(|| {
+                events.iter().find_map(|event| match *event {
+                    Event::HeroAbility(halcyon_sim::HeroAbilityEvent::LyraSigilCooldown {
+                        source,
+                        seconds,
+                        on_death: true,
+                    }) if source == id => Some(crate::abilities::cooldowns::sigil(source, seconds)),
+                    _ => None,
+                })
+            })
+            .flatten();
         room.dead_actors.push(Pending {
             id,
+            cooldown,
+            reveal,
             minion,
             due: room.world.tick + halcyon_sim::TICK_HZ * if minion { 38 } else { 18 } / 10,
             generations,
             teams,
             observers,
         });
+    }
+}
+
+/// Each live ARAL death has a separate self-reveal before the respawn timer.
+/// Share its handle with observers, without creating it on reconnect.
+pub(crate) fn append_presentation(
+    world: &World,
+    pending: &[Pending],
+    id: u32,
+    batch: &mut Batch,
+    start: usize,
+) {
+    if !batch
+        .get(start)
+        .is_some_and(|m| m.is(crate::Opcode::ActorDeath))
+    {
+        return;
+    }
+    let death = pending.iter().rev().find(|d| d.id == id);
+    let mut next = start + 1;
+    if let Some(message) = death.and_then(|d| d.cooldown.as_ref()) {
+        batch.insert(next, message.clone());
+        next += 1;
+    }
+    if let Some(message) = death.and_then(|d| d.reveal.as_ref()) {
+        batch.insert(next, message.clone());
+        next += 1;
+        let before = batch.len();
+        crate::replication::messages::append_respawn_timer(batch, world, id);
+        if batch.len() != before {
+            batch[next..].rotate_right(1);
+        }
+    } else {
+        crate::replication::messages::append_respawn_timer(batch, world, id);
     }
 }
 
@@ -239,8 +297,7 @@ pub(crate) fn publish_approaches(room: &mut Room, events: &[Event]) {
                     && seat.peers[1].is_none()
                     && room.scene_views[i].knows(id)
             } else {
-                (seat.peers[1].is_some() || seat.world_actor_written && seat.preamble.confirmed())
-                    && (room.scene_views[i].knows(id) || !room.solo_scene())
+                seat.scene_events_ready() && (room.scene_views[i].knows(id) || !room.solo_scene())
             };
             // ARAL and Solo Rise show the fixed pad even for a fallen enemy
             // in fog. Require the same outstanding 0430 as the later 0432.

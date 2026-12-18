@@ -10,23 +10,34 @@ use crate::replication::{
 };
 use crate::transport::{self, reconnect};
 use chrono::Utc;
-use halcyon_protocol::{Message, ce::KnownQueue};
-use std::time::Instant;
+use halcyon_protocol::{Message, Opcode, ce::KnownQueue};
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use uuid::Uuid;
 
+const LOADING_COUNTDOWN: Duration = Duration::from_secs(7);
+// A matched_partners reply may be the last state CE sees before its
+// allocation poll. Bound the wait for seats which never connect.
+const INITIAL_DRAFT_GRACE: Duration = Duration::from_secs(80);
+
 impl Room {
-    pub(super) fn solo_loading(&mut self) {
+    /// A native control stream waits for the post-lock countdown. A seat
+    /// which has already opened a data channel has its own scene header.
+    pub(super) fn advance_control_loading(&mut self) {
         if self.phase != RoomPhase::Loading
-            || self.phase_start.elapsed() < std::time::Duration::from_secs(7)
-            || self.seats[0].loading_roster_sent
-            || self.seats[0].peers[1].is_some()
+            || self.phase_start.elapsed() < LOADING_COUNTDOWN
+            || !self.seats.iter().any(Seat::waiting_for_control_loading)
         {
             return;
         }
-        if let Some(peer) = &self.seats[0].peers[0] {
-            peer.send(transport::Delivery::Private(scene::begin_loading(self)));
-            self.seats[0].loading_roster_sent = true;
+        let opening = scene::begin_loading(self);
+        for seat in &mut self.seats {
+            if seat.waiting_for_control_loading()
+                && let Some(peer) = &seat.peers[0]
+            {
+                peer.send(transport::Delivery::Private(opening.clone()));
+                seat.loading_roster_sent = true;
+            }
         }
     }
 
@@ -55,7 +66,12 @@ impl Room {
         aral::inventory::append_starters(self, &mut records);
         records.push(halcyon_protocol::StartMatchBody.encode());
         if self.legacy_aral() {
-            scene::rise_passives::reset_amael_meters(&self.world, &mut records);
+            let start = records.len();
+            aral::match_started(&mut self.world, &mut records);
+            for view in &mut self.scene_views {
+                view.mirror
+                    .observe_batch(&records[start..], self.world.tick);
+            }
         }
         let marker = transport::TeamBatch::new(records);
         for peer in self.seats.iter().filter_map(Seat::gameplay_peer) {
@@ -64,17 +80,30 @@ impl Room {
         self.phase(RoomPhase::Running);
     }
 
-    pub(super) fn start_blitz_pure_world(&mut self, echo_seat: Option<usize>) -> bool {
-        if !self.blitz_pure_control_scene()
+    pub(super) fn start_shared_world(&mut self, echo_seat: Option<usize>) -> Vec<Message> {
+        if !self.shared_scene()
             || self.phase != RoomPhase::Loading
             || !self.seats.iter().all(|seat| seat.gameplay_peer().is_some())
         {
-            return false;
+            return Vec::new();
         }
-        let marker = transport::TeamBatch::new(vec![
-            messages::world_clock(self.world.tick),
-            halcyon_protocol::StartMatchBody.encode(),
-        ]);
+        let mut records = Vec::new();
+        if echo_seat.is_none() {
+            // A second socket completed this mixed room. Its data header
+            // replaces the final control-channel 046D for that seat.
+            let dismiss = Message::known(crate::Opcode::SceneLoadedDismiss, [0]);
+            records.extend([
+                dismiss.clone(),
+                messages::world_clock(self.world.tick),
+                dismiss,
+            ]);
+        }
+        aral::inventory::append_starters(self, &mut records);
+        records.push(halcyon_protocol::StartMatchBody.encode());
+        if self.shared_rise_scene() {
+            scene::hero_passives::match_started(&self.world, &mut records);
+        }
+        let marker = transport::TeamBatch::new(records.clone());
         for (index, seat) in self.seats.iter().enumerate() {
             if echo_seat != Some(index)
                 && seat.control_world
@@ -84,7 +113,7 @@ impl Room {
             }
         }
         self.phase(RoomPhase::Running);
-        true
+        records
     }
 
     pub(super) fn aral_progress(&mut self) {
@@ -101,12 +130,18 @@ impl Room {
                 let mut opening = vec![aral::roster(self, 0., false)];
                 opening.extend(scene::begin_loading(self));
                 let opening = transport::TeamBatch::new(opening);
-                for peer in self.seats.iter().filter_map(|seat| seat.peers[0].as_ref()) {
-                    peer.send(transport::Delivery::Team(opening.clone()));
+                for seat in &mut self.seats {
+                    if let Some(peer) = &seat.peers[0] {
+                        peer.send(transport::Delivery::Team(opening.clone()));
+                        seat.loading_roster_sent = true;
+                    }
                 }
                 self.phase(RoomPhase::Loading);
             }
-            RoomPhase::Loading => self.start_control_world(),
+            RoomPhase::Loading => {
+                aral::shop::refresh_loading(self);
+                self.start_control_world();
+            }
             _ => {}
         }
     }
@@ -157,10 +192,15 @@ impl Room {
         } else {
             self.seats[idx].loading_roster_sent = false;
             self.seats[idx].scene_written = false;
+            self.seats[idx].rejoin = None;
             self.seats[idx].world_actor_written = false;
             self.seats[idx].aral_reorder_view = None;
+            // A committed action can finish after reconnect, but a private
+            // confirmation belongs to the connection that requested it.
+            self.seats[idx].native_abilities.catalog_cast = None;
             self.scene_views[idx] = Default::default();
             self.seats[idx].draft_sync_sent = false;
+            self.seats[idx].draft_refreshed = false;
             self.seats[idx].preamble = Default::default();
         }
         self.seats[idx].seen[ch].clear();
@@ -174,8 +214,18 @@ impl Room {
         if self.phase == RoomPhase::Allocated {
             self.phase(RoomPhase::HeroSelect);
             if let Some(d) = &mut self.draft_5v5 {
-                d.step_started = Instant::now();
+                d.step_started = self.phase_start;
             }
+        }
+        // Only the initial turn shares the phase clock. Starting a new
+        // turn or reattaching a seat must never reset a running clock.
+        if first_registration
+            && self.phase == RoomPhase::HeroSelect
+            && self.seats.iter().all(|seat| seat.last.is_some())
+            && let Some(draft) = self.draft_5v5.as_mut()
+            && draft.step_started == self.phase_start
+        {
+            draft.step_started = Instant::now();
         }
         self.event(
             EventKind::Connection,
@@ -187,11 +237,11 @@ impl Room {
                 opcode: None,
             },
         );
-        let solo_rejoin = reconnect::is_solo_rejoin(self, idx, game);
-        let mut batch = if solo_rejoin {
+        let control_rejoin = reconnect::is_control_rejoin(self, idx, game);
+        let mut batch = if control_rejoin {
             // A fresh control stream has never received the seat and world mode.
             self.seats[idx].loading_roster_sent = true;
-            reconnect::solo_rejoin_batch(self, idx)
+            reconnect::control_rejoin_batch(self, idx)
         } else if legacy_aral {
             aral::setup(
                 self,
@@ -233,9 +283,14 @@ impl Room {
             out
         };
         if !game
+            && !control_rejoin
             && !self.solo_scene()
             && matches!(self.phase, RoomPhase::Loading | RoomPhase::Running)
-            && (legacy_aral || self.blitz_pure_control_scene() || self.draft_5v5.is_some())
+            && (legacy_aral
+                || self.draft_5v5.is_some()
+                || self.shared_countdown()
+                    && (self.phase == RoomPhase::Running
+                        || self.phase_start.elapsed() >= LOADING_COUNTDOWN))
         {
             self.seats[idx].loading_roster_sent = true;
             batch.extend(scene::begin_loading(self));
@@ -244,18 +299,25 @@ impl Room {
             let team = self.world.entities[idx].team;
             if fold_blitz::is_managed(self.known_queue) {
                 let declared = fold_blitz::append_opening(self, Some(team), false, &mut batch);
+                if self.is_standard_blitz() && self.phase == RoomPhase::Loading {
+                    // The dual data connection receives its opening in one batch.
+                    aral::inventory::append_starters(self, &mut batch);
+                }
                 scene::spawn_common::sync_opening_visibility(
                     self,
                     team,
                     Some(&declared),
                     &mut batch,
                 );
+            } else if self.shared_rise_scene() && self.world.is_5v5_enabled() {
+                batch = scene::rise_declarations(self, idx, batch);
             } else {
                 batch.extend(self.spawn_view(Some(team)));
             }
             self.scene_views[idx] = crate::replication::slots::tower_aggro::View::default();
             self.scene_views[idx].declarations(&batch);
             if self.world.tick > 0 {
+                crate::abilities::cooldowns::resume_starters(&self.world, idx, &mut batch);
                 let ability_reconnect =
                     self.ability_wire
                         .reconnect_frames(&self.world, &self.scene_views[idx], team);
@@ -290,7 +352,7 @@ impl Room {
             if self.seats.iter().all(|s| s.peers[1].is_some()) || ready_for_5v5 {
                 self.phase(RoomPhase::Running);
             } else {
-                self.start_blitz_pure_world(None);
+                self.start_shared_world(None);
             }
         }
         if legacy_aral && first_registration && self.phase == RoomPhase::HeroSelect {
@@ -339,20 +401,22 @@ impl Room {
             out.push(decl);
             messages::append_hero_snapshot(&mut out, &self.world, e);
             if is_hero {
-                let before = out.len();
-                crate::abilities::cooldowns::opening(
-                    &mut out,
-                    &e,
-                    halcyon_protocol::ce::NativeMode::SoloBots,
-                );
-                if out.len() == before {
+                if !reconnect {
+                    let before = out.len();
                     crate::abilities::cooldowns::opening(
                         &mut out,
                         &e,
-                        halcyon_protocol::ce::NativeMode::Aral,
+                        halcyon_protocol::ce::NativeMode::SoloBots,
                     );
+                    if out.len() == before {
+                        crate::abilities::cooldowns::opening(
+                            &mut out,
+                            &e,
+                            halcyon_protocol::ce::NativeMode::Aral,
+                        );
+                    }
                 }
-                scene::rise_passives::append(&self.world, e, &mut out);
+                scene::hero_passives::append(&self.world, e, &mut out);
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(&mut out, &self.world, e.id);
                 } else {
@@ -452,20 +516,29 @@ impl Room {
         let roster = if legacy {
             aral::roster(self, self.aral_remaining(), false)
         } else if self.phase == RoomPhase::HeroSelect {
+            let (started, seconds) = self
+                .draft_5v5
+                .as_ref()
+                .filter(|draft| !draft.is_ranked())
+                .map_or((self.phase_start, 300.), |draft| {
+                    (draft.step_started, draft.phase_seconds())
+                });
             messages::snapshot_with_timers(
                 &self.world,
                 &self.players,
                 &self.picks,
-                (300. - self.phase_start.elapsed().as_secs_f32()).max(0.),
-                300.,
+                (seconds - started.elapsed().as_secs_f32()).max(0.),
+                seconds,
             )
         } else if self.phase == RoomPhase::Loading {
             messages::snapshot_with_timers(
                 &self.world,
                 &self.players,
                 &self.picks,
-                (7. - self.phase_start.elapsed().as_secs_f32()).max(0.),
-                7.,
+                LOADING_COUNTDOWN
+                    .saturating_sub(self.phase_start.elapsed())
+                    .as_secs_f32(),
+                LOADING_COUNTDOWN.as_secs_f32(),
             )
         } else {
             snapshot(&self.world, &self.players, &self.picks)
@@ -480,6 +553,7 @@ impl Room {
             .flatten();
         for (i, s) in self.seats.iter().enumerate() {
             if except != Some(i)
+                && (!echo.is_some_and(|m| m.is(Opcode::DraftRefreshRequest)) || s.draft_refreshed)
                 && let Some(p) = &s.peers[0]
             {
                 let mut batch = vec![roster.clone()];
@@ -541,6 +615,15 @@ impl Room {
     }
 
     pub(crate) fn advance_draft_5v5_timeout(&mut self) {
+        if self
+            .draft_5v5
+            .as_ref()
+            .is_some_and(|draft| draft.step_started == self.phase_start)
+            && self.phase_start.elapsed() < INITIAL_DRAFT_GRACE
+            && self.seats.iter().any(|seat| seat.last.is_none())
+        {
+            return;
+        }
         let Some(mut draft) = self.draft_5v5.take() else {
             return;
         };
@@ -680,6 +763,7 @@ impl Room {
             return;
         }
         self.world.finish_blitz_surrender();
+        self.world.finish_aral_settlement();
         let ended = self.world.finish_projectiles();
         self.trace_projectiles(&ended);
         if !ended.is_empty() {
@@ -695,7 +779,8 @@ impl Room {
             self.route_ability_tick_frames(ability_frames, &mut end_frames);
             self.flush_seat_frames(end_frames);
         }
-        let result = match self.surrender.iter().position(surrender::Ballot::passed) {
+        let surrender = self.surrender.iter().position(surrender::Ballot::passed);
+        let result = match surrender {
             Some(loser) => Message::aral_surrender_result(2 - loser as u8).ok(),
             None => result_frames::crystal_end(&self.queue, &self.world)
                 .or_else(|| result_frames::score_or_time_end(&self.queue, &self.world)),
@@ -710,6 +795,15 @@ impl Room {
                 }
             }
             final_batch.push(result);
+            // Only the ARAL TCP captures have a post-result fanout. Other
+            // queues and replays use EndMatch as their terminal packet.
+            if surrender.is_none()
+                && self.known_queue.map(halcyon_protocol::ce::KnownQueue::mode)
+                    == Some(halcyon_protocol::ce::NativeMode::Aral)
+                && result_frames::lost_crystal(&self.world).is_some()
+            {
+                aral::announcements::append_game_over(&self.world, &mut final_batch);
+            }
             self.publish_observers(&final_batch);
             let delivery = transport::TeamBatch::new(final_batch);
             for (seat, state) in self.seats.iter().enumerate() {

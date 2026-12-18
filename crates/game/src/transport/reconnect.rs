@@ -1,4 +1,4 @@
-//! Native match reconnect handshake assembly for Solo and game-channel rejoin.
+//! Native match reconnect handshake for control and game channels.
 use crate::modes::scene;
 use crate::replication::{Batch, messages};
 use crate::{Message, Opcode, Pick, Room, RoomPhase};
@@ -6,7 +6,7 @@ use halcyon_sim::Entity;
 
 const DRAFT_TRANSITION_BODY: [u8; 1] = [0];
 
-/// Returns `true` when a single-socket Solo control connection is rejoining an
+/// Returns `true` when a single-socket control connection is rejoining an
 /// already-locked match in `Loading` or `Running`.
 ///
 /// Sending the direct loading rejoin batch in both phases avoids returning a
@@ -14,7 +14,10 @@ const DRAFT_TRANSITION_BODY: [u8; 1] = [0];
 /// draft screen has not finished activating) while ensuring the client receives
 /// the local seat's hero template and skin hash before entering the loading
 /// screen.
-pub(crate) fn is_solo_rejoin(room: &Room, seat: usize, game: bool) -> bool {
+pub(crate) fn is_control_rejoin(room: &Room, seat: usize, game: bool) -> bool {
+    if !game && room.shared_scene() && room.seats[seat].control_world {
+        return matches!(room.phase, RoomPhase::Loading | RoomPhase::Running);
+    }
     !game
         && room.solo_scene()
         && (room.seats[seat].control_world
@@ -56,9 +59,9 @@ pub(crate) fn populate_world_header(batch: &mut [Message], entity: &Entity, pick
     }
 }
 
-/// Builds the opening reconnect batch for a fresh Solo control stream in
+/// Builds the opening reconnect batch for a fresh control stream in
 /// `Loading` or `Running`.
-pub(crate) fn solo_rejoin_batch(room: &Room, seat: usize) -> Batch {
+pub(crate) fn control_rejoin_batch(room: &Room, seat: usize) -> Batch {
     let mut records: Batch = scene::players(room).collect();
     let mut settings = messages::world_settings(seat, &room.queue);
     populate_world_settings(

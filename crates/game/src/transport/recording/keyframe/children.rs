@@ -5,35 +5,102 @@ use halcyon_data::{
     CombatChildTemplate, EntityTemplate, GameData, hero_ability_profile_by_template,
 };
 use halcyon_protocol::{
-    BuffDefinition, BuffPrefix, EntitySpawnBody, EntityStatMask, TeleportToBody,
+    BuffDefinition, BuffPrefix, EntitySpawnBody, EntityStatMask, ForcedMove, TeleportToBody,
+    VisibilityBody,
 };
 
+struct Child {
+    body: EntitySpawnBody,
+    movement: Option<(u64, ForcedMove)>,
+}
+impl Child {
+    fn append(&self, tick: u64, out: &mut Batch) {
+        let mut body = self.body.clone();
+        let mut resume = None;
+        if let Some((start, motion)) = self.movement {
+            let elapsed = tick.saturating_sub(start) as f32 / halcyon_sim::TICK_HZ as f32;
+            let [x, _, z] = body.position;
+            let [end_x, _, end_z] = motion.destination;
+            let distance = (end_x - x).hypot(end_z - z);
+            let traveled = motion.speed * elapsed;
+            if traveled < distance {
+                let fraction = traveled / distance;
+                for (coord, goal) in body.position.iter_mut().zip(motion.destination) {
+                    *coord += (goal - *coord) * fraction;
+                }
+                resume = Some(motion.message());
+            } else {
+                body.position = motion.destination;
+            }
+        }
+        out.push(body.encode());
+        out.extend(resume);
+    }
+}
+
 #[derive(Default)]
-pub(super) struct CombatChildren(BTreeMap<u32, EntitySpawnBody>);
+pub(super) struct CombatChildren(BTreeMap<u32, Child>);
 
 impl CombatChildren {
     // Only sanitized live messages reach this cache. Inara's observer is
     // outside CombatChildTemplate and has a separate checkpoint projection.
-    pub(super) fn observe(&mut self, message: &Message) {
+    pub(super) fn observe(&mut self, tick: u64, message: &Message) {
+        if message.is(Opcode::AutoMoveTo) {
+            if let Some(motion) = message.forced_move()
+                && motion.speed > 0.
+                && let Some(child) = self.0.get_mut(&motion.actor)
+                && child.body.template == u32::from(CombatChildTemplate::BaptisteZombie.as_raw())
+            {
+                child.movement = Some((tick, motion));
+            }
+            return;
+        }
+        if message.is(Opcode::ModifyVisibility) {
+            if let Ok(vis) = VisibilityBody::read_body(&message.body)
+                && let Some(child) = self.0.get_mut(&vis.actor)
+                && matches!(
+                    CombatChildTemplate::from_raw(child.body.template as u16),
+                    Some(
+                        CombatChildTemplate::BaptisteZombie
+                            | CombatChildTemplate::SkyeMissileVolley
+                            | CombatChildTemplate::SkyeLineMissileVolley
+                            | CombatChildTemplate::LorelaiFishFood
+                            | CombatChildTemplate::LorelaiSplashdown
+                    )
+                )
+                && let Some(mask) = child.body.visibility_mask.get_mut(usize::from(vis.index))
+            {
+                *mask = vis.masks[0];
+            }
+            return;
+        }
         if message.is(Opcode::TeleportTo) {
             if let Ok((body, _)) = TeleportToBody::read_with_padding(&message.body)
                 && let Some(child) = self.0.get_mut(&body.actor)
             {
-                child.position = body.position;
+                child.body.position = body.position;
+                child.movement = None;
             }
             return;
         }
         let Ok((spawn, _)) = EntitySpawnBody::read_padded(&message.body) else {
             return;
         };
-        self.0.retain(|_, previous| previous.slot != spawn.slot);
+        self.0
+            .retain(|_, previous| previous.body.slot != spawn.slot);
         let Some(template) = u16::try_from(spawn.template)
             .ok()
             .and_then(CombatChildTemplate::from_raw)
         else {
             return;
         };
-        self.0.insert(spawn.actor, checkpoint_body(spawn, template));
+        self.0.insert(
+            spawn.actor,
+            Child {
+                body: checkpoint_body(spawn, template),
+                movement: None,
+            },
+        );
     }
 
     pub(super) fn remove(&mut self, actor: u32) {
@@ -50,7 +117,7 @@ impl CombatChildren {
         if prefix.definition != BuffDefinition::BaronAWarning.as_raw() {
             return None;
         }
-        let child = self.0.get(&prefix.target)?;
+        let child = &self.0.get(&prefix.target)?.body;
         let spec = hero_ability_profile_by_template(EntityTemplate::Baron)?
             .a
             .child_entity?;
@@ -61,7 +128,13 @@ impl CombatChildren {
         .then(|| crate::abilities::hero_wire::seconds_to_ticks(spec.duration_seconds))
     }
 
-    pub(super) fn append(&self, visible: &mut BTreeSet<u32>, out: &mut Batch, deltas: &[Message]) {
+    pub(super) fn append(
+        &self,
+        tick: u64,
+        visible: &mut BTreeSet<u32>,
+        out: &mut Batch,
+        deltas: &[Message],
+    ) {
         if self.0.is_empty() {
             return;
         }
@@ -73,14 +146,15 @@ impl CombatChildren {
             .filter_map(|m| EntitySpawnBody::read_padded(&m.body).ok())
             .map(|(body, _)| body.actor)
             .collect::<BTreeSet<_>>();
-        for child in self.0.values() {
+        for record in self.0.values() {
+            let child = &record.body;
             if child
                 .owner_actor()
                 .is_some_and(|owner| visible.contains(&owner))
                 && !pending.contains(&child.actor)
                 && visible.insert(child.actor)
             {
-                out.push(child.encode());
+                record.append(tick, out);
             }
         }
     }
@@ -211,6 +285,69 @@ mod tests {
             .filter(|m| m.is(Opcode::EntitySpawn))
             .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn seek_into_fearsome_shade_resumes_only_the_untraveled_segment() {
+        let rows = crate::modes::aral::fixtures::indexed(include_str!(
+            "../../../modes/aral/fixtures/fearsome_shade.tsv"
+        ))
+        .map(|(_, ix, m)| (ix, m))
+        .collect::<BTreeMap<_, _>>();
+        let birth = EntitySpawnBody::read_padded(&rows[&19716].body).unwrap().0;
+        let flight = rows[&19720].forced_move().unwrap();
+        let mut effects = Effects::default();
+        let mut frame = snapshot();
+        let start = frame.tick;
+        frame.solo_rise = false;
+        frame.actors = vec![HeroSpawnBody::new(399, birth.skin, 1500, 0, 16).encode()];
+        frame.visible = BTreeSet::from([1500]);
+        let child = (19716..=19722)
+            .map(|k| rows[&k].clone())
+            .collect::<Vec<_>>();
+        effects.observe(start, &child);
+        effects.observe(start + 2, std::slice::from_ref(&rows[&19795]));
+        frame.tick = start + TICK_HZ;
+        let out = frame.render(&effects);
+        let [now] = declarations(&out).try_into().unwrap();
+        assert_eq!(now.actor, birth.actor);
+        assert_eq!(now.skin, birth.skin);
+        assert_eq!(now.visibility_mask[1], halcyon_protocol::MASK_FULL);
+        assert!(
+            ((now.position[0] - birth.position[0]).hypot(now.position[2] - birth.position[2])
+                - flight.speed)
+                .abs()
+                < 0.0001
+        );
+        assert_eq!(now.position[1], birth.position[1]);
+        assert_eq!(
+            out.iter()
+                .filter_map(|m| m.forced_move())
+                .collect::<Vec<_>>(),
+            [flight]
+        );
+        let marker = out
+            .iter()
+            .find_map(|m| match m.fields().ok()? {
+                Fields::BuffApplication(b)
+                    if b.prefix.definition == BuffDefinition::DisplacementLock.as_raw() =>
+                {
+                    Some(b)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!((marker.prefix.duration() - (22. / 9. - 1.)).abs() < 0.01);
+        let duplicate = frame.render_before(&effects, &child);
+        assert!(declarations(&duplicate).is_empty());
+        assert!(!duplicate.iter().any(|m| m.forced_move().is_some()));
+        frame.tick = start + 50;
+        let arrived = frame.render(&effects);
+        assert_eq!(declarations(&arrived)[0].position, flight.destination);
+        assert!(!arrived.iter().any(|m| m.forced_move().is_some()));
+        frame.tick += 1;
+        effects.observe(frame.tick, std::slice::from_ref(&rows[&20193]));
+        assert!(declarations(&frame.render(&effects)).is_empty());
     }
 
     #[test]

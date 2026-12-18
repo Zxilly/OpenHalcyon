@@ -1,11 +1,14 @@
 pub(crate) mod announcements;
 pub(crate) mod bonesaw;
 pub(crate) mod death;
+#[cfg(test)]
+pub(crate) mod fixtures;
 pub(crate) mod guard;
 pub(crate) mod inventory;
 pub(crate) mod item_actions;
 pub(crate) mod shop;
 pub(crate) mod spawn;
+pub(crate) mod spin_up;
 pub(crate) mod stun;
 
 use crate::abilities::cooldowns as native_cooldown;
@@ -26,7 +29,7 @@ pub(crate) fn talent_response(
     channel: usize,
     selection: halcyon_protocol::TalentSelection,
 ) -> Batch {
-    use halcyon_protocol::{EquippedTalent, TalentSelection};
+    use halcyon_protocol::EquippedTalent;
     let session = &room.seats[seat];
     if !room.legacy_aral()
         || channel != 0
@@ -43,50 +46,19 @@ pub(crate) fn talent_response(
     };
     let actor = hero.id;
     let hero_type_id = hero.type_id;
-    // One independently identified Mobile Bulwark carried slot 1 and level 10.
-    // The reserved level is home-authorized. Other native selections still have only numeric evidence.
-    if room.unlock_all_talents
-        && let Some(data) = room.data.as_deref()
-    {
-        let wire_slot = match selection {
-            TalentSelection::Slot0 => Some(0u8),
-            TalentSelection::Slot1 => Some(1u8),
-            TalentSelection::Slot2 => Some(2u8),
-            TalentSelection::NoTalent => None,
-        };
-        let resolved = wire_slot
+    // Always resolve the same hero and slot as the 03F3 picker, including
+    // private inventory grants. The room has already authorized the level.
+    if let Some(data) = room.data.as_deref() {
+        let resolved = selection
+            .slot()
             .and_then(|slot| halcyon_sim::World::hero_talent_id(hero_type_id, slot, Some(data)))
             .zip(std::num::NonZeroU8::new(level));
-        let _ = room.world.set_named_talent(actor, resolved, data);
-    } else {
-        if hero_type_id == halcyon_data::EntityTemplate::Lyra.as_raw()
-            && let Some(data) = room.data.as_deref()
-        {
-            let talent = (selection == TalentSelection::Slot1 && level == 10).then(|| {
-                (
-                    halcyon_data::ModeledTalent::MobileBulwark.as_str(),
-                    std::num::NonZeroU8::new(10).unwrap(),
-                )
-            });
-            // Older content packages can still serve the numeric equip response.
-            let _ = room.world.set_named_talent(actor, talent, data);
-        }
-        let hero = room.world.entities.view(seat);
-        if hero.type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
-            && let Some(data) = room.data.as_deref()
-        {
-            let talent = (selection == TalentSelection::Slot0 && level == 1).then(|| {
-                (
-                    halcyon_data::ModeledTalent::SpeedLoader.as_str(),
-                    std::num::NonZeroU8::MIN,
-                )
-            });
-            let _ = room.world.set_named_talent(actor, talent, data);
+        if room.world.set_named_talent(actor, resolved, data).is_err() {
+            return Vec::new();
         }
     }
-    let hero = room.world.entities.view(seat);
     let equipped = EquippedTalent {
-        actor: u32::from(messages::wire_id(hero.id)),
+        actor: u32::from(messages::wire_id(actor)),
         selection,
         level,
     };
@@ -144,18 +116,8 @@ pub(crate) fn talent_snapshot(room: &Room) -> Vec<Message> {
         {
             out.push(msg);
         }
-        for &(stat, layer, delta) in &seat.active_talent_stat_deltas {
-            out.push(
-                halcyon_protocol::AttributeChange {
-                    actor: equipped.actor,
-                    source: u32::MAX,
-                    value: delta,
-                    index: stat.wire_index(),
-                    layer,
-                    set_mode: 0,
-                }
-                .message(),
-            );
+        for change in &seat.active_talent_stat_deltas {
+            out.push(change.message());
         }
     }
     out
@@ -269,13 +231,51 @@ pub(crate) fn refresh(room: &mut Room, seat: usize) -> Batch {
     batch
 }
 
-pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
+/// 8033dd36 #1727..1740 and six other original starts. Each hero
+/// finishes its own reset or initial reload before the next actor.
+pub(crate) fn match_started(world: &mut halcyon_sim::World, out: &mut Batch) {
+    use halcyon_data::EntityTemplate as Hero;
+    use halcyon_protocol::{AttributeChange, BuffDefinition as Buff};
+    use scene::hero_passives::controller_stack;
+    if world.tick != 0 || !world.is_aral_lane() {
+        return;
+    }
+    for index in (0..world.entities.len().min(SEATS)).rev() {
+        let hero = &world.entities[index];
+        if hero.kind != halcyon_sim::Kind::Hero {
+            continue;
+        }
+        let id = hero.id;
+        match Hero::from_raw(hero.type_id) {
+            Some(Hero::Amael) => out.push(scene::hero_passives::meter_update(id, 0)),
+            Some(Hero::Kinetic) => {
+                out.push(controller_stack(id, Buff::KineticBasicAttackMiniControl, 0))
+            }
+            Some(Hero::Shin) => out.push(controller_stack(id, Buff::ShinSetFlameMeter, 0)),
+            Some(Hero::Baptiste) => out.push(controller_stack(id, Buff::BaptistePerkSoulStacks, 0)),
+            Some(Hero::Saw) => spin_up::reset(id, out),
+            Some(Hero::Caine) => {
+                if let Some(change) = world.start_aral_caine(id) {
+                    crate::replication::caine::append(out, id, change);
+                }
+            }
+            _ => {}
+        }
+        out.push(AttributeChange::aral_start(u32::from(messages::wire_id(id))).message());
+    }
+}
+
+pub(crate) fn opening(room: &mut Room, seat: usize, team: Option<u8>) -> Batch {
     let mut batch: Batch = Vec::new();
     let initial = room.world.tick == 0 && team.is_none();
     batch.push(messages::scene_mode_at(&room.queue, 0, room.world.tick));
     batch.extend(scene::players(room));
     batch.push(messages::world_clock(room.world.tick));
     let mut map_objects: Vec<_> = spawn::scenery().collect();
+    if initial && room.legacy_aral() {
+        room.ability_wire.seed_boomstick(&room.world);
+    }
+    let mut heroes = Vec::with_capacity(SEATS);
     let mut lane_minions = Vec::new();
     for actor in room.world.entities.iter_views() {
         if actor.hp() <= 0.0 || team.is_some_and(|side| !room.world.visible(side, &actor)) {
@@ -291,32 +291,32 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
         ) {
             match actor.kind {
                 halcyon_sim::Kind::Hero => {
-                    let declaration = crate::room::populate_hero_spawn(room, actor, declaration);
-                    if initial {
-                        batch.push(inventory::defer_starters(actor, declaration));
-                        native_cooldown::opening(
-                            &mut batch,
-                            &actor,
-                            halcyon_protocol::ce::NativeMode::Aral,
-                        );
-                    } else {
-                        batch.push(declaration);
-                    }
-                    messages::append_hero_snapshot(&mut batch, &room.world, actor);
-                    if room.legacy_aral() {
-                        scene::rise_passives::aral_meter(&room.world, actor, &mut batch);
-                    }
-                    crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
-                        &room.world,
-                        &room.ability_wire,
-                        actor.id,
-                        &mut batch,
-                    );
+                    heroes.push((
+                        actor,
+                        crate::room::populate_hero_spawn(room, actor, declaration),
+                    ));
                 }
                 halcyon_sim::Kind::Minion => lane_minions.push(declaration),
                 _ => map_objects.push(declaration),
             }
         }
+    }
+    // The native scene visits the six hero slots in descending order,
+    // with each 03F3 immediately followed by its 048A declarations.
+    for (actor, declaration) in heroes.into_iter().rev() {
+        if initial {
+            batch.push(inventory::defer_starters(actor, declaration));
+            native_cooldown::opening(&mut batch, &actor, halcyon_protocol::ce::NativeMode::Aral);
+        } else {
+            batch.push(declaration);
+        }
+        messages::append_hero_snapshot(&mut batch, &room.world, actor);
+        crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
+            &room.world,
+            &room.ability_wire,
+            actor.id,
+            &mut batch,
+        );
     }
     let spawn_slot = |message: &Message| {
         halcyon_protocol::EntitySpawnBody::read_body(&message.body).map_or(0, |body| body.slot)
@@ -327,6 +327,12 @@ pub(crate) fn opening(room: &mut Room, team: Option<u8>) -> Batch {
         .filter_map(|message| 1_u16.checked_shl(u32::from(spawn_slot(message))))
         .fold(0, |map, mask| map | mask);
     batch.extend(map_objects);
+    if room.legacy_aral() {
+        shop::opening(room, seat, &mut batch);
+        if initial {
+            room.ability_wire.append_boomstick_overrides(&mut batch);
+        }
+    }
     batch.extend(lane_minions);
     if initial {
         batch.extend(

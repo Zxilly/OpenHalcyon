@@ -7,13 +7,39 @@ use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition as Buff, BuffExtras, BuffMutation, BuffPrefix,
     EntitySpawnBody, Fields, HeroSpawnBody, SoloStructure,
 };
-use halcyon_sim::{Position, TICK_HZ};
+use halcyon_sim::{
+    ARAL_RECHARGE_TICKS, ARAL_RESPAWN_PULSES, ARAL_RESPAWN_SPEED_TICKS, Position, TICK_HZ,
+};
 
-const GRANT_TICKS: u64 = TICK_HZ * 3 / 2;
+const GRANT_TICKS: u64 = halcyon_sim::ARAL_PLATFORM_TICKS;
+
+fn extended(actor: u32, instance: u32, definition: Buff, ticks: u64) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(actor, instance, definition, ticks as f32 / TICK_HZ as f32),
+        extras: Some(BuffExtras {
+            stacks: 1,
+            words: [0; 4],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("ARAL platform effect")
+}
+
+fn initial_delay(id: u32) -> u32 {
+    super::scene::spawn_stage::periodic_instance(Buff::SpawnStageMatchStartShoppingDelay, id)
+}
+
+fn delay(actor: u32, instance: u32, ticks: u64) -> Message {
+    BuffApplication::shopping_delay(actor, instance, ticks as f32 / TICK_HZ as f32)
+        .to_message()
+        .expect("ARAL shopping delay")
+}
+
 // Over ten seconds of stationary shopping the two keepers each issue 50
 // grants, alongside 18-20 self grants per hero (ff8a37e1, b98d3255).
 const KEEPER_INTERVAL: u64 = TICK_HZ / 5;
-const STAGE_INTERVAL: u64 = TICK_HZ / 2;
+const STAGE_INTERVAL: u64 = halcyon_sim::ARAL_STAGE_PULSE_TICKS;
 // The last observed moving keeper grant is at 6.98u. Only the two
 // closest opening pads receive a keeper-sourced icon in all three games.
 const KEEPER_RANGE: f32 = 7.;
@@ -37,6 +63,7 @@ struct Visit {
 pub(crate) struct State {
     keepers: [Option<Keeper>; 2],
     visits: [Option<Visit>; super::SEATS],
+    loading_tick: u64,
 }
 
 impl State {
@@ -45,6 +72,64 @@ impl State {
             .filter(|k| (k.position.x - at.x).hypot(k.position.y - at.y) <= KEEPER_RANGE)
             .map(|k| k.actor)
     }
+}
+
+// The scene runs on a loading clock before 03EF. It must never
+// consume preparation time or advance any cooldown/respawn timer.
+fn loading_ticks(room: &Room) -> u64 {
+    if room.phase == crate::RoomPhase::Loading {
+        (room.phase_start.elapsed().as_millis() * u128::from(TICK_HZ) / 1000) as u64
+    } else {
+        0
+    }
+}
+
+pub(crate) fn refresh_loading(room: &mut Room) {
+    let now = loading_ticks(room);
+    for seat in 0..room.seats.len() {
+        if !room.seats[seat].preamble.scene_requested() || room.seats[seat].peers[0].is_none() {
+            continue;
+        }
+        let batch = loading_frame(room, seat, now);
+        if !batch.is_empty()
+            && let Some(peer) = &room.seats[seat].peers[0]
+        {
+            peer.send(crate::transport::Delivery::Private(batch));
+        }
+    }
+}
+
+fn loading_frame(room: &mut Room, seat: usize, now: u64) -> Batch {
+    let state = &mut room.scene_views[seat].aral_shop;
+    let previous = std::mem::replace(&mut state.loading_tick, now);
+    let stage_due = now / STAGE_INTERVAL > previous / STAGE_INTERVAL;
+    let keeper_due = now / KEEPER_INTERVAL > previous / KEEPER_INTERVAL;
+    let mut out = Vec::new();
+    if !stage_due && !keeper_due {
+        return out;
+    }
+    for index in (0..super::SEATS).rev() {
+        let state = &room.scene_views[seat].aral_shop;
+        let Some(at) = state.visits[index].and_then(|visit| visit.opening_pad) else {
+            continue;
+        };
+        let hero = &room.world.entities[index];
+        let actor = u32::from(wire_id(hero.id));
+        let keeper = state.keeper(hero.team, at);
+        if stage_due {
+            out.push(delay(
+                actor,
+                room.allocate_combat_buff_instance(),
+                halcyon_sim::ARAL_PREP_TICKS,
+            ));
+            platform_pulse(room, actor, &mut out);
+            out.push(grant(room, actor, actor));
+        }
+        if keeper_due && let Some(source) = keeper {
+            out.push(grant(room, actor, source));
+        }
+    }
+    out
 }
 
 fn grant(room: &mut Room, actor: u32, source: u32) -> Message {
@@ -62,7 +147,22 @@ fn begin(
     source: u32,
     opening_pad: Option<Position>,
 ) -> (Visit, [Message; 2]) {
-    let permission = grant(room, actor, source);
+    let mut permission = grant(room, actor, source);
+    if opening_pad.is_some() {
+        let period = if source == actor {
+            STAGE_INTERVAL
+        } else {
+            KEEPER_INTERVAL
+        };
+        let elapsed = loading_ticks(room) % period;
+        if elapsed > 0
+            && let Ok(Fields::BuffApplication(mut app)) = permission.fields()
+        {
+            app.prefix
+                .set_duration((GRANT_TICKS - elapsed) as f32 / TICK_HZ as f32);
+            permission = app.to_message().expect("remaining shop permission");
+        }
+    }
     let icon = room.allocate_combat_buff_instance();
     let notification = BuffApplication {
         prefix: BuffPrefix {
@@ -84,7 +184,7 @@ fn begin(
     let visit = Visit {
         icon,
         expires: tick + GRANT_TICKS,
-        stage_due: tick + STAGE_INTERVAL,
+        stage_due: tick + STAGE_INTERVAL - tick % STAGE_INTERVAL,
         keeper_due: tick + KEEPER_INTERVAL,
         opening_pad,
     };
@@ -94,7 +194,11 @@ fn begin(
 /// Seed only the heroes and shops actually sent in this seat's snapshot.
 /// In particular, a reconnect does not declare enemy heroes outside sight.
 pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
-    let mut state = State::default();
+    let mut state = State {
+        loading_tick: loading_ticks(room),
+        ..State::default()
+    };
+    let stage_age = state.loading_tick % STAGE_INTERVAL;
     for m in out.iter().filter(|m| m.is(Opcode::EntitySpawn)) {
         if let Ok(store) = EntitySpawnBody::read_body(&m.body)
             && store.template == u32::from(EntityTemplate::NeutralJungleMinionStore.as_raw())
@@ -111,7 +215,7 @@ pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
         }
     }
     let mut effects = Vec::new();
-    for m in out.iter().rev().filter(|m| m.is(Opcode::HeroSpawn)) {
+    for m in out.iter().filter(|m| m.is(Opcode::HeroSpawn)) {
         let Ok(hero) = HeroSpawnBody::read_unpadded_or_padded(&m.body) else {
             continue;
         };
@@ -123,33 +227,120 @@ pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
         else {
             continue;
         };
+        super::scene::hero_passives::aral(
+            &room.world,
+            room.world.entities.view(index),
+            &mut effects,
+        );
         let team = room.world.entities[index].team;
         let at = Position {
             x: hero.position[0],
             y: hero.position[2],
         };
-        if !room.world.in_spawn_stage(team, at) {
+        let actor = hero.actor;
+        let id = room.world.entities[index].id;
+        if room.world.entities.hp(index) <= 0. {
             continue;
         }
-        let source = state.keeper(team, at).unwrap_or(hero.actor);
-        let (visit, grants) = begin(room, hero.actor, source, Some(at));
-        state.visits[index] = Some(visit);
-        effects.extend(grants);
+        let recharge_ticks = room.world.aral_recharge_remaining_ticks(id);
+        if recharge_ticks > 0 {
+            effects.push(recharge(room, actor, recharge_ticks));
+        }
+        let mid = room.world.aral_respawn_speed_remaining_ticks(id);
+        if mid > 0 {
+            effects.push(extended(
+                actor,
+                super::scene::spawn_stage::periodic_instance(
+                    Buff::SpawnStageMidMatchSpeedBoost,
+                    id,
+                ),
+                Buff::SpawnStageMidMatchSpeedBoost,
+                mid,
+            ));
+        }
+        let on_pad = room.world.in_spawn_stage(team, at);
+        let keeper = state.keeper(team, at);
+        let grants = on_pad.then(|| {
+            let (visit, grants) = begin(room, actor, keeper.unwrap_or(actor), Some(at));
+            state.visits[index] = Some(visit);
+            grants
+        });
+        // The two pads within a keeper's radius get their permission
+        // before the hero's own stage sequence. See ff8a37e1 #629..685.
+        if keeper.is_some()
+            && let Some(pair) = &grants
+        {
+            effects.extend(pair.iter().cloned());
+        }
+        let remaining = halcyon_sim::ARAL_PREP_TICKS.saturating_sub(room.world.tick);
+        if remaining > 0 {
+            effects.push(delay(actor, initial_delay(id), remaining));
+        }
+        for (definition, ticks) in [
+            (
+                Buff::AralOnSpawnPlatform,
+                room.world.aral_platform_remaining_ticks(id),
+            ),
+            (
+                Buff::SpawnStageMatchStartSpeedBoost,
+                room.world.aral_spawn_speed_remaining_ticks(id),
+            ),
+        ] {
+            let ticks = ticks.saturating_sub(stage_age);
+            if ticks > 0 {
+                effects.push(extended(
+                    actor,
+                    super::scene::spawn_stage::periodic_instance(definition, id),
+                    definition,
+                    ticks,
+                ));
+            }
+        }
+        if keeper.is_none()
+            && let Some(pair) = grants
+        {
+            effects.extend(pair);
+        }
     }
     room.scene_views[seat].aral_shop = state;
     out.extend(effects);
 }
 
-fn recharge(room: &mut Room, actor: u32) -> Message {
+fn platform_pulse(room: &mut Room, actor: u32, out: &mut Batch) {
+    for (definition, ticks) in [
+        (Buff::AralOnSpawnPlatform, GRANT_TICKS),
+        (
+            Buff::SpawnStageMatchStartSpeedBoost,
+            halcyon_sim::ARAL_STAGE_SPEED_TICKS,
+        ),
+    ] {
+        out.push(
+            BuffApplication {
+                prefix: BuffPrefix::timed_self(
+                    actor,
+                    room.allocate_combat_buff_instance(),
+                    definition,
+                    ticks as f32 / TICK_HZ as f32,
+                ),
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .expect("ARAL platform refresh"),
+        );
+    }
+}
+
+fn recharge(room: &mut Room, actor: u32, ticks: u64) -> Message {
     BuffApplication {
         prefix: BuffPrefix::timed_self(
             actor,
             room.allocate_combat_buff_instance(),
             Buff::SpawnStageRecharge,
-            2.,
+            ticks as f32 / TICK_HZ as f32,
         ),
         extras: Some(BuffExtras {
-            stacks: 7,
+            stacks: ARAL_RESPAWN_PULSES.len() as u16,
             words: [0; 4],
         }),
         suffix: &[],
@@ -174,15 +365,27 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                 continue;
             }
             let actor = u32::from(wire_id(id));
+            if tick == halcyon_sim::ARAL_PREP_TICKS {
+                frame.phase1_declare_aoi.push(
+                    BuffMutation {
+                        target: actor,
+                        instance: initial_delay(id),
+                        change: BuffChange::Cancel,
+                        padding: &[],
+                    }
+                    .to_message()
+                    .expect("end ARAL shopping delay"),
+                );
+            }
             let impacts = &mut frame.phase4_impacts_health;
             // The public respawn itself proves the visit. Its grants may be
             // sent even without sight, but subsequent hidden movement cannot
-            // refresh them. All 28 respawns have this sequence (e.g. #12282).
+            // refresh them. All 63 respawns have this sequence (e.g. #12282).
             if let Some(i) = impacts.iter().position(|m| m.is(Opcode::ActorRespawn)
                 && matches!(m.fields(), Ok(Fields::Respawn { actor: a, position: [x, _, y], .. })
                     if a == actor && room.world.in_spawn_stage(team, Position { x, y })))
             {
-                let first = recharge(room, actor);
+                let first = recharge(room, actor, ARAL_RECHARGE_TICKS);
                 let (visit, [access, icon]) = begin(room, actor, actor, None);
                 impacts.splice(i + 1..i + 1, [first, access, icon]);
                 room.scene_views[seat].aral_shop.visits[index] = Some(visit);
@@ -193,6 +396,25 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
             {
                 room.scene_views[seat].aral_shop.visits[index] = None;
                 continue;
+            }
+            // 37 allied and 26 opposing respawns all advertise seven
+            // self pulses. These follow the public respawn clock, even
+            // if the hero has already left the platform or entered fog.
+            if room.world.aral_respawn_speed_remaining_ticks(id) == ARAL_RESPAWN_SPEED_TICKS {
+                frame.phase5_cleanup_clock.push(
+                    BuffApplication {
+                        prefix: BuffPrefix::timed_self(
+                            actor,
+                            room.allocate_combat_buff_instance(),
+                            Buff::SpawnStageMidMatchSpeedBoost,
+                            ARAL_RESPAWN_SPEED_TICKS as f32 / TICK_HZ as f32,
+                        ),
+                        extras: None,
+                        suffix: &[],
+                    }
+                    .to_message()
+                    .expect("ARAL respawn speed refresh"),
+                );
             }
             let state = &room.scene_views[seat].aral_shop;
             let active = state.visits[index];
@@ -208,8 +430,9 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
                 let keeper = state.keeper(team, at);
                 let visit = if let Some(mut visit) = active {
                     if tick >= visit.stage_due {
+                        platform_pulse(room, actor, out);
                         out.push(grant(room, actor, actor));
-                        visit.stage_due = tick + STAGE_INTERVAL;
+                        visit.stage_due = tick + STAGE_INTERVAL - tick % STAGE_INTERVAL;
                         visit.expires = tick + GRANT_TICKS;
                     }
                     if tick >= visit.keeper_due
@@ -283,11 +506,17 @@ mod tests {
             tx,
             stalled: watch::channel(false).0,
         });
-        let mut snapshot = aral::opening(&mut room, None);
-        let start = snapshot.len();
-        opening(&mut room, 0, &mut snapshot);
+        let snapshot = aral::opening(&mut room, 0, None);
         room.scene_views[0].declarations(&snapshot);
-        check(&mut room, snapshot.split_off(start));
+        let grants = snapshot
+            .into_iter()
+            .filter(|m| {
+                matches!(m.fields(),
+            Ok(Fields::BuffApplication(b)) if matches!(Buff::from_raw(b.prefix.definition),
+                Some(Buff::ShopAllowStorePurchase | Buff::ShopCanShopIcon)))
+            })
+            .collect();
+        check(&mut room, grants);
     }
 
     fn tick(room: &mut Room, now: u64, actor: u32, respawn: Option<Position>) -> Batch {
@@ -316,6 +545,34 @@ mod tests {
             panic!("expected an ARAL buff");
         };
         app
+    }
+
+    #[tokio::test]
+    async fn loading_pulses_keep_public_stage_and_shop_live_without_starting_the_world() {
+        fixture(|room, _| {
+            let before = room.world.state_digest();
+            let mut handles = std::collections::BTreeSet::new();
+            let mut counts = std::collections::BTreeMap::new();
+            for tick in 1..=TICK_HZ {
+                let messages = loading_frame(room, 0, tick);
+                assert!(loading_frame(room, 0, tick).is_empty());
+                for msg in messages {
+                    let app = application(&msg);
+                    assert!(handles.insert(app.prefix.instance));
+                    assert!(is_recordable_message(msg.clone()));
+                    *counts.entry(app.prefix.definition).or_insert(0) += 1;
+                    if app.prefix.definition == 255 {
+                        assert_eq!(app.extras.unwrap().words, [15f32.to_bits(), 0, 0, 0]);
+                    }
+                }
+            }
+            assert_eq!(
+                counts.into_iter().collect::<Vec<_>>(),
+                [(121, 12), (174, 22), (254, 12), (255, 12)]
+            );
+            assert_eq!(room.world.tick, 0);
+            assert_eq!(room.world.state_digest(), before);
+        });
     }
 
     #[tokio::test]
@@ -351,7 +608,22 @@ mod tests {
             for now in 1..=TICK_HZ {
                 grants.extend(tick(room, now, actor, None));
             }
-            let pulses: Vec<_> = grants.iter().map(application).map(|b| b.prefix).collect();
+            let all = grants.iter().map(application).collect::<Vec<_>>();
+            for (def, duration) in [(121, 1.5), (254, 20.0)] {
+                let stage = all
+                    .iter()
+                    .filter(|a| a.prefix.definition == def)
+                    .collect::<Vec<_>>();
+                assert_eq!(stage.len(), 2);
+                assert!(stage.iter().all(|a| a.prefix.source == actor
+                    && a.extras.is_none()
+                    && a.prefix.duration() == duration));
+            }
+            let pulses: Vec<_> = all
+                .iter()
+                .map(|b| b.prefix)
+                .filter(|b| b.definition == 174)
+                .collect();
             assert!(
                 pulses
                     .iter()
@@ -373,6 +645,89 @@ mod tests {
             assert_eq!(gone[0].buff_mutation().unwrap().instance, icon);
             assert!(is_recordable_message(gone[0].clone()));
             assert!(tick(room, end + GRANT_TICKS + 1, actor, None).is_empty());
+        });
+    }
+
+    #[tokio::test]
+    async fn public_respawn_pulses_match_all_seven_games_and_restore_only_the_live_tail() {
+        fixture(|room, _| {
+            let schedule = [0, 4, 11, 17, 23, 29, 35, 40];
+            let actor = 1500;
+            let at = TICK_HZ * 45 + 3;
+            let home = room.world.entities.position(0);
+            room.world.entities.set_respawn(0, at);
+            let mut pulses = Vec::new();
+            for age in 0..=ARAL_RECHARGE_TICKS + 1 {
+                if age == 1 {
+                    room.world.entities.set_position(0, Position::default());
+                    room.visible[0].clear();
+                }
+                for m in tick(room, at + age, actor, (age == 0).then_some(home)) {
+                    if let Ok(Fields::BuffApplication(app)) = m.fields()
+                        && matches!(app.prefix.definition, 251 | 253)
+                    {
+                        assert_eq!(age, schedule[pulses.len()]);
+                        pulses.push(m);
+                    }
+                }
+            }
+            assert_eq!(pulses.len(), 8);
+            let fresh: std::collections::BTreeSet<_> = pulses
+                .iter()
+                .map(|m| application(m).prefix.instance)
+                .collect();
+            assert_eq!(fresh.len(), 8);
+            let mut seen = 0;
+            for (n, row) in include_str!("fixtures/respawn_pulses.tsv")
+                .lines()
+                .skip(1)
+                .enumerate()
+            {
+                let fields: Vec<_> = row.split_whitespace().collect();
+                let ordinal = n % 8;
+                let captured = Message::new(
+                    u16::from_str_radix(fields[4], 16).unwrap(),
+                    super::super::fixtures::bytes(fields[5]),
+                );
+                let recorded = application(&captured);
+                assert_eq!(recorded.prefix.target, recorded.prefix.source);
+                let mut actual = application(&pulses[ordinal]);
+                actual.prefix.target = recorded.prefix.target;
+                actual.prefix.source = recorded.prefix.target;
+                actual.prefix.instance = recorded.prefix.instance;
+                let mut wire = actual.to_message().unwrap();
+                wire.pad_transport_body();
+                assert_eq!(wire, captured, "{row}");
+                let stamp = fields[3].parse::<u64>().unwrap();
+                assert!(
+                    stamp.abs_diff(schedule[ordinal] * 1000 / TICK_HZ) <= 200,
+                    "{row}"
+                );
+                seen += 1;
+            }
+            assert_eq!(seen, 504);
+            for (age, expected) in [
+                (20, vec![(251, 1.), (253, 4.85)]),
+                (60, vec![(253, 4.)]),
+                (140, vec![]),
+            ] {
+                room.world.tick = at + age;
+                let snapshot = aral::opening(room, 0, None);
+                let mut found = Vec::new();
+                for m in snapshot {
+                    if let Ok(Fields::BuffApplication(app)) = m.fields()
+                        && app.prefix.target == actor
+                        && matches!(app.prefix.definition, 251 | 253)
+                    {
+                        found.push((app.prefix.definition, app.prefix.duration()));
+                    }
+                }
+                assert_eq!(found.len(), expected.len());
+                for ((def, seconds), (k, d)) in found.into_iter().zip(expected) {
+                    assert_eq!(def, k);
+                    assert!((seconds - d).abs() < 0.005, "{seconds} vs {d}");
+                }
+            }
         });
     }
 

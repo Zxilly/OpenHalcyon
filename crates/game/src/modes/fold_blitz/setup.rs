@@ -22,7 +22,9 @@ pub(crate) const fn non_hero_skin(template: EntityTemplate) -> Option<u32> {
         EntityTemplate::RangedMinion | EntityTemplate::LeadMinion | EntityTemplate::TankMinion => {
             Some(EntitySpawnBody::MINION_SKIN)
         }
-        EntityTemplate::VainCrystalHome3v3
+        EntityTemplate::ScoutTrap => Some(EntitySpawnBody::SCOUT_TRAP_SKIN),
+        EntityTemplate::VisionTotem
+        | EntityTemplate::VainCrystalHome3v3
         | EntityTemplate::VainCrystalAway3v3
         | EntityTemplate::VisionBeacon
         | EntityTemplate::Turret
@@ -123,9 +125,13 @@ pub(crate) fn prepare_world(room: &mut Room) -> std::io::Result<()> {
                 .map_err(std::io::Error::other)?;
         }
     } else if is_blitz(room.known_queue) {
-        let variant = match room.known_queue {
-            Some(KnownQueue::BlitzPvpPure | KnownQueue::BlitzBotsSolo) => BlitzVariant::Standard,
-            _ => BlitzVariant::Revamp,
+        let variant = if room
+            .known_queue
+            .is_some_and(KnownQueue::uses_standard_blitz)
+        {
+            BlitzVariant::Standard
+        } else {
+            BlitzVariant::Revamp
         };
         room.world
             .use_blitz_variant(variant)

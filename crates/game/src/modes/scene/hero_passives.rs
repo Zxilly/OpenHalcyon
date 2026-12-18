@@ -1,15 +1,26 @@
-//! Persistent self effects in the 14 Solo c65272bb checkpoints. The same actor
-//! keeps the same instance across death and reconnect. Baron's transient
-//! launcher effects use the same definition as the permanent controller.
+//! Hero controllers shared by the Android and Windows unit definitions.
+//! The controller order follows the unit, then the map-specific effects.
+//! Triggered perks, readiness and per-shot effects have separate lifetimes.
 
 use crate::replication::messages::wire_id;
 use halcyon_data::EntityTemplate as Hero;
 use halcyon_protocol::{BuffApplication, BuffDefinition as Buff, BuffExtras, BuffPrefix, Message};
 use halcyon_sim::{ActorView, World};
 
+// Android unit v7 and Windows v2, in declaration order. Exclude the
+// tutorial and hit-triggered entries (e.g. Ringo's Double Down).
 const PASSIVES: &[(Hero, &[Buff])] = &[
     (Hero::Amael, &[Buff::AmaelEmpowerMeter]),
+    (
+        Hero::Alpha,
+        &[
+            Buff::AlphaPerkReboot,
+            Buff::AlphaPerkBasicAttackCooldownReduction,
+        ],
+    ),
+    (Hero::Anka, &[Buff::AnkaPassiveBehaviors]),
     (Hero::Ardan, &[Buff::ArdanPerkStimArmor]),
+    (Hero::Baptiste, &[Buff::BaptistePerkSoulStacks]),
     (
         Hero::Baron,
         &[
@@ -19,19 +30,27 @@ const PASSIVES: &[(Hero, &[Buff])] = &[
         ],
     ),
     (
-        Hero::Skye,
+        Hero::Blackfeather,
         &[
-            Buff::SkyePerkLockOnControl,
-            Buff::SkyePlaySpawnOrRespawnAnimation,
+            Buff::BlackfeatherPerkUseFocus,
+            Buff::BlitzBlackfeatherBalance,
         ],
     ),
+    (Hero::Catherine, &[Buff::CatherineCaptainOfTheGuardControl]),
+    (Hero::Celeste, &[Buff::CelesteDeathVfxControl]),
+    (Hero::Churnwalker, &[Buff::ChurnwalkerMonsterStub]),
+    (Hero::Flicker, &[Buff::FlickerPerkBrushStealthControl]),
+    (Hero::Fortress, &[Buff::FortressPerkNearbyPackmate]),
     (
-        Hero::Alpha,
+        Hero::Glaive,
         &[
-            Buff::AlphaPerkReboot,
-            Buff::AlphaPerkBasicAttackCooldownReduction,
+            Buff::GlaiveAbilityPerkGrantTwistedStroke,
+            Buff::GlaiveAbilityPerkGrantBloodsong,
         ],
     ),
+    (Hero::Grace, &[Buff::GracePassiveBehaviors]),
+    (Hero::Grumpjaw, &[Buff::GrumpjawPerkArmor]),
+    (Hero::Gwen, &[Buff::GwenPerkPassive, Buff::GwenBTravel]),
     (
         Hero::Idris,
         &[
@@ -40,27 +59,140 @@ const PASSIVES: &[(Hero, &[Buff])] = &[
             Buff::IdrisPathHandler,
         ],
     ),
+    (Hero::Inara, &[Buff::InaraPerk]),
+    (
+        Hero::Ishtar,
+        &[Buff::IshtarPassiveBehaviors, Buff::IshtarOnDeath],
+    ),
+    (Hero::Joule, &[Buff::JouleHeroicPerkHeavyPlating]),
+    (Hero::Karas, &[Buff::KarasPerkBuff]),
+    (Hero::Kensei, &[Buff::KenseiPassiveBehaviorsControl]),
+    (
+        Hero::Kestrel,
+        &[
+            Buff::KestrelPerkShowHalcyonArrowCharges,
+            Buff::KestrelPerkAdrenalineControl,
+            Buff::KestrelPerkStealthDisableControl,
+            Buff::BlitzKestrelBalance,
+        ],
+    ),
+    (Hero::Kinetic, &[Buff::KineticBasicAttackMiniControl]),
+    (
+        Hero::Hero009,
+        &[
+            Buff::KrulHeroicPerkGrantShadowsEmpowerMe,
+            Buff::KrulAbilityPerkSpectralSmiteLifetap,
+            Buff::BlitzKrulBalance,
+        ],
+    ),
+    (Hero::Lance, &[Buff::LancePerkStamina]),
+    (Hero::Leo, &[Buff::LeoPassiveBehaviors]),
+    (Hero::Lorelai, &[Buff::RiverHero]),
+    (Hero::Lyra, &[Buff::LyraPerkRangeBonusControl]),
+    (Hero::Magnus, &[Buff::MagnusPassiveBehaviors]),
+    (Hero::Miho, &[Buff::MihoPerkUseFocus]),
+    (Hero::Ozo, &[Buff::OzoPerkGrantHealAmp]),
+    (Hero::Petal, &[Buff::PetalPerkSpawnMunion]),
+    (
+        Hero::Phinn,
+        &[
+            Buff::PhinnPerkResistCc,
+            Buff::PhinnPerkDefenseBonusBase,
+            Buff::RiverHero,
+        ],
+    ),
+    (Hero::Reim, &[Buff::ReimPerkFrost]),
+    (Hero::Reza, &[Buff::RezaPerkVolatileSparkControl]),
+    (Hero::Rona, &[Buff::RonaUseRageInsteadOfEnergy]),
+    (
+        Hero::Saw,
+        &[Buff::SawRotateGunBarrel, Buff::SawHeroicPerkSpinUp],
+    ),
+    (
+        Hero::Shin,
+        &[
+            Buff::ShinSetFlameMeter,
+            Buff::ShinGainFlames,
+            Buff::ShinFlamePfx,
+        ],
+    ),
+    (Hero::Silvernail, &[Buff::SilvernailAmmoChargeControl]),
+    (Hero::Skaarf, &[Buff::BlitzSkaarfBalance]),
+    (
+        Hero::Skye,
+        &[
+            Buff::SkyePerkLockOnControl,
+            Buff::SkyePlaySpawnOrRespawnAnimation,
+        ],
+    ),
+    (
+        Hero::Sayoc,
+        &[Buff::TakaHeroicPerkKiControl, Buff::BlitzTakaBalance],
+    ),
     (Hero::Tony, &[Buff::TonyPerkDurability]),
     (Hero::Varya, &[Buff::VaryaPassiveBehaviors]),
-    (Hero::Inara, &[Buff::InaraPerk]),
+    (
+        Hero::Viola,
+        &[
+            Buff::ViolaMusicNotePlacementTracker,
+            Buff::ViolaMusicNotePlacement1,
+            Buff::ViolaPassiveBehaviors,
+        ],
+    ),
+    (Hero::Vox, &[Buff::VoxHeroicPerk]),
+    (Hero::Ylva, &[Buff::YlvaPerk]),
 ];
 
-fn definitions(template: u16) -> impl Iterator<Item = Buff> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Aral,
+    StandardBlitz,
+    Rise,
+}
+
+fn balance(buff: Buff) -> bool {
+    matches!(
+        buff,
+        Buff::BlitzBlackfeatherBalance
+            | Buff::BlitzKestrelBalance
+            | Buff::BlitzKrulBalance
+            | Buff::BlitzSkaarfBalance
+            | Buff::BlitzTakaBalance
+    )
+}
+
+fn definitions(template: u16, mode: Mode) -> impl Iterator<Item = Buff> {
+    let tuning: &[Buff] = match mode {
+        Mode::Aral => &[Buff::AralHeroStats, Buff::AralHeroRegen, Buff::ItemTravel],
+        Mode::StandardBlitz => &[Buff::ItemTravel, Buff::BlitzRegeneration],
+        Mode::Rise => &[Buff::Standard5v5HeroTuning],
+    };
     PASSIVES
         .iter()
         .find(|(hero, _)| hero.as_raw() == template)
         .into_iter()
         .flat_map(|(_, buffs)| buffs.iter().copied())
-        .chain([Buff::Standard5v5HeroTuning])
+        .filter(move |&buff| mode != Mode::Rise || !balance(buff))
+        .chain(tuning.iter().copied())
 }
 
 pub(crate) fn persists_through_death(prefix: BuffPrefix) -> bool {
+    let Some(buff) = Buff::from_raw(prefix.definition) else {
+        return false;
+    };
+    // Native checkpoints use their own handle allocator. A controller is
+    // identified by its self target and lifetime, except per-shot tubes.
     prefix.target == prefix.source
         && prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
-        && Buff::from_raw(prefix.definition).is_some_and(|buff| {
-            buff == Buff::Standard5v5HeroTuning
-                || PASSIVES.iter().any(|(_, buffs)| buffs.contains(&buff))
-        })
+        && !transient_launcher(prefix)
+        && (matches!(
+            buff,
+            Buff::AralHeroStats
+                | Buff::AralHeroRegen
+                | Buff::ItemTravel
+                | Buff::BlitzRegeneration
+                | Buff::Standard5v5HeroTuning
+        ) || PASSIVES.iter().any(|(_, buffs)| buffs.contains(&buff)))
 }
 
 /// Only the controller survives a seek. Neither variant of the per-shot
@@ -78,14 +210,18 @@ pub(crate) fn transient_launcher(prefix: BuffPrefix) -> bool {
 }
 
 pub(crate) fn meter_update(hero: u32, count: u32) -> Message {
+    controller_stack(hero, Buff::AmaelEmpowerMeter, count)
+}
+
+pub(crate) fn controller_stack(hero: u32, definition: Buff, count: u32) -> Message {
     halcyon_protocol::BuffStack {
         target: u32::from(wire_id(hero)),
-        instance: super::spawn_stage::periodic_instance(Buff::AmaelEmpowerMeter, hero),
+        instance: super::spawn_stage::periodic_instance(definition, hero),
         count,
         suffix: &[],
     }
     .to_message()
-    .expect("Amael empower meter")
+    .expect("hero controller stack")
 }
 
 /// Solo 1500 has a one-stack declaration followed by 0443 count=0 directly
@@ -112,20 +248,38 @@ pub(crate) fn append(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>)
     if !world.is_5v5_enabled() {
         return;
     }
-    for definition in definitions(hero.type_id) {
-        out.push(declaration(world, hero, definition));
+    controllers(world, hero, Mode::Rise, out);
+}
+
+pub(crate) fn aral(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
+    controllers(world, hero, Mode::Aral, out);
+}
+
+/// 20bfc7d1, #463–491. Each controller chain precedes ItemTravel
+/// and BlitzRegeneration. No 5v5 tuning is present.
+pub(crate) fn standard_blitz(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
+    controllers(world, hero, Mode::StandardBlitz, out);
+}
+
+fn controllers(world: &World, hero: ActorView<'_>, mode: Mode, out: &mut Vec<Message>) {
+    let mut add = |buff| out.push(declaration(world, hero, mode, buff));
+    // A running Caine snapshot already contains the live controller.
+    if mode == Mode::Aral
+        && hero.type_id == Hero::Caine.as_raw()
+        && world.caine_magazine(hero.id).is_none()
+    {
+        add(Buff::CaineCKillMarkerController);
+    }
+    for buff in definitions(hero.type_id, mode) {
+        add(buff);
+        // hero_wire owns subsequent consumes, recharges and reconnects.
+        if buff == Buff::GwenPerkPassive && world.tick == 0 && world.gwen_boomstick_ready(hero.id) {
+            add(Buff::GwenPerkReady);
+        }
     }
 }
 
-// 8033dd36 #640 and b98d3255 #681 both start with a persistent self
-// meter. Later compact effects use separate instances.
-pub(crate) fn aral_meter(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
-    if hero.type_id == Hero::Amael.as_raw() {
-        out.push(declaration(world, hero, Buff::AmaelEmpowerMeter));
-    }
-}
-
-fn declaration(world: &World, hero: ActorView<'_>, definition: Buff) -> Message {
+fn declaration(world: &World, hero: ActorView<'_>, mode: Mode, definition: Buff) -> Message {
     let actor = u32::from(wire_id(hero.id));
     let prefix = BuffPrefix {
         target: actor,
@@ -137,17 +291,28 @@ fn declaration(world: &World, hero: ActorView<'_>, definition: Buff) -> Message 
     let application = BuffApplication {
         prefix,
         extras: Some(BuffExtras {
-            stacks: if definition == Buff::AmaelEmpowerMeter && world.tick > 0 {
-                world.amael_empower_meter(hero.id) as u16
-            } else {
-                1
+            stacks: match definition {
+                Buff::AmaelEmpowerMeter if world.tick > 0 => {
+                    world.amael_empower_meter(hero.id) as u16
+                }
+                Buff::BaptistePerkSoulStacks if world.tick > 0 => {
+                    u16::from(world.baptiste_souls(hero.id))
+                }
+                Buff::SawHeroicPerkSpinUp
+                | Buff::KineticBasicAttackMiniControl
+                | Buff::ShinSetFlameMeter
+                    if world.tick > 0 && mode == Mode::Aral =>
+                {
+                    0
+                }
+                Buff::PetalPerkSpawnMunion => 0,
+                _ => 1,
             },
-            words: [
-                0,
-                0,
-                u32::from(definition == Buff::BaronPerkAAlternateTubes),
-                0,
-            ],
+            words: match definition {
+                Buff::BaronPerkAAlternateTubes => [0, 0, 1, 0],
+                Buff::ItemTravel if mode == Mode::Aral => [1.0_f32.to_bits(), 0, 0, 0],
+                _ => [0; 4],
+            },
         }),
         suffix: &[],
     };
@@ -176,8 +341,11 @@ mod tests {
         }
         let mut opening = Vec::new();
         for actor in world.entities.iter_views().take(6) {
-            aral_meter(&world, actor, &mut opening);
+            aral(&world, actor, &mut opening);
         }
+        opening.retain(
+            |m| matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == 1371),
+        );
         reset_amael_meters(&world, &mut opening);
         assert_eq!(opening.len(), 2);
         // 8033dd36 #640, #1728. Only the allocated instance is local.
@@ -191,9 +359,9 @@ mod tests {
         assert_eq!(stack.instance.to_be_bytes(), opening[0].body[10..14]);
         world.tick = 1;
         let mut later = Vec::new();
-        aral_meter(&world, world.entities.view(4), &mut later);
+        aral(&world, world.entities.view(4), &mut later);
         reset_amael_meters(&world, &mut later);
-        assert_eq!(later.len(), 1);
+        assert_eq!(later.len(), 4);
         assert_eq!(later[0].body[16..18], [0, 0]);
     }
 
@@ -210,7 +378,9 @@ mod tests {
             (440, &[1156, 1061]),
             (925, &[1371, 1061]),
         ] {
-            let actual = definitions(template).map(Buff::as_raw).collect::<Vec<_>>();
+            let actual = definitions(template, Mode::Rise)
+                .map(Buff::as_raw)
+                .collect::<Vec<_>>();
             assert_eq!(actual, expected);
             for &id in expected {
                 assert_eq!(Buff::from_raw(id).unwrap().as_raw(), id);
@@ -298,6 +468,6 @@ mod tests {
             assert_eq!(self_effects(&rejoin), effects);
         }
         let (_rooms, _, _room, _rx, blitz) = confirm_solo_room("blitz_bots_solo", None, None);
-        assert!(self_effects(&blitz).is_empty());
+        assert!(self_effects(&blitz).iter().all(|(_, def, _)| *def != 1061));
     }
 }

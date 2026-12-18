@@ -20,19 +20,21 @@ use crate::replication::{Batch, messages, slots::point_move};
 use crate::{Opcode, Room, RoomPhase};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{
-    AttributeChange, BuffApplication, BuffPrefix, EntitySpawnBody, EntityStatMask, Message,
-    ce::KnownQueue,
+    AttributeChange, BuffApplication, BuffDefinition, BuffPrefix, EntitySpawnBody, EntityStatMask,
+    Message, ce::KnownQueue,
 };
 use halcyon_sim::{
     ActorView, Kind, World,
     maps::blitz::{BlitzVariant, blitz_lane_move_bonus, blitz_lane_spawn_position},
 };
 
-/// Opens a Pure PvP scene over the authenticated control stream, using its regular
+/// Opens a Fold or Blitz PvP scene over the authenticated control stream, using its regular
 /// team-filtered PvP declarations and slot numbering.
 pub(crate) fn control_opening(room: &mut Room, seat: usize) -> Batch {
     let team = room.world.entities[seat].team;
-    let mut out = vec![messages::scene_mode_at(&room.queue, 1, room.world.tick)];
+    // Sending 0470 in the snapshot lets CE skip its own loading
+    // confirmation. Only dismiss on the seat's matching 046D.
+    let mut out = vec![messages::scene_mode_at(&room.queue, 0, room.world.tick)];
     out.extend(scene::players(room));
     out.push(messages::world_clock(room.world.tick));
     let declared = append_opening(room, Some(team), false, &mut out);
@@ -47,7 +49,9 @@ pub(crate) fn control_opening(room: &mut Room, seat: usize) -> Batch {
         messages::append_dead_hero_reconnect_state(&mut out, &room.world, owner.id);
     }
     sync_opening_visibility(room, team, Some(&declared), &mut out);
-    out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
+    // Only a passed Pure ballot is public. During the outro the winner
+    // and the surrendering team both restore the same final panel.
+    out.extend(room.blitz_surrender_snapshot(team));
     out
 }
 
@@ -75,6 +79,9 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
     if is_managed(room.known_queue) {
         let view_team = (!initial).then_some(team);
         let declared = append_opening(room, view_team, true, &mut out);
+        if initial_standard_blitz(room) {
+            aral::inventory::append_starters(room, &mut out);
+        }
         if !initial && room.known_queue == Some(KnownQueue::BlitzBotsSolo) {
             let owner = room.world.entities.view(seat);
             if owner.hp() <= 0.0
@@ -292,23 +299,83 @@ pub(crate) fn recordable_blitz_lane_spawn(body: &EntitySpawnBody) -> bool {
     }
 }
 
-/// The native speed bonus is sent immediately after a pristine birth. Full
-/// state declarations already include effective speed and must not add it again.
-pub(crate) fn append_spawn_with_lane_bonus(out: &mut Batch, message: Message) {
-    let movement_bonus = if message.is(Opcode::EntitySpawn)
-        && let Ok(body) = EntitySpawnBody::read_body(&message.body)
-        && body.flag117 == 1
-        && recordable_blitz_lane_spawn(&body)
-    {
-        Some(
-            AttributeChange::flat_move_speed(body.actor, blitz_lane_move_bonus(body.level))
-                .message(),
-        )
-    } else {
-        None
-    };
+/// Six views of 20bfc7d1 show 24 lane, 15 jungle and 10 turret
+/// controllers. The numeric movement delta accompanies only a pristine
+/// birth. A full-state declaration already carries effective speed.
+pub(crate) fn append_unit_declaration(
+    world: &World,
+    unit: ActorView<'_>,
+    message: Message,
+    born: bool,
+    out: &mut Batch,
+) {
+    let first = out.len();
     out.push(message);
-    out.extend(movement_bonus);
+    if !out[first].is(Opcode::EntitySpawn)
+        || !world
+            .blitz_state()
+            .is_some_and(|s| s.variant == BlitzVariant::Standard)
+        || unit.owner.is_some()
+    {
+        return;
+    }
+    let actor = u32::from(messages::wire_id(unit.id));
+    let instance = |def| scene::spawn_stage::periodic_instance(def, unit.id);
+    let controller = |def: BuffDefinition| {
+        BuffApplication {
+            prefix: BuffPrefix {
+                target: actor,
+                source: actor,
+                duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+                instance: instance(def),
+                definition: def.as_raw(),
+            },
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .expect("Blitz unit controller")
+    };
+    use BuffDefinition as Buff;
+    match unit.kind {
+        Kind::Tower => out.push(controller(Buff::BlitzTurretStats)),
+        Kind::Minion if standard_blitz_lane_index(world, unit).is_some() => {
+            if born
+                && let Ok(body) = EntitySpawnBody::read_body(&out[first].body)
+                && body.flag117 == 1
+                && recordable_blitz_lane_spawn(&body)
+            {
+                out.push(
+                    AttributeChange::flat_move_speed(actor, blitz_lane_move_bonus(body.level))
+                        .message(),
+                );
+            }
+            out.push(controller(Buff::BlitzMinionStats));
+        }
+        Kind::Neutral if let Some(rotation) = world.blitz_spawn_rotation(unit.id) => {
+            out.push(controller(Buff::JungleMinionNetWorthScaling));
+            out.push(controller(Buff::BlitzMonsterStats));
+            match EntityTemplate::from_raw(unit.type_id) {
+                Some(EntityTemplate::JungleMinionTreeEnt) => {
+                    out.push(controller(Buff::TreeEntCancelRootOnDeath))
+                }
+                Some(EntityTemplate::BlitzAllySentry) => {
+                    out.push(controller(Buff::BlitzSentryDefense))
+                }
+                _ => {}
+            }
+            if born {
+                let (sin, cos) = rotation.to_radians().sin_cos();
+                out.extend(point_move::face_dir(unit.id, sin, cos));
+                out.extend(crate::replication::attack_reveal_buff_message(
+                    unit.id,
+                    instance(Buff::Revealed),
+                    Buff::Revealed,
+                ));
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Emits numeric state for visibility/rejoin snapshots; a pristine Standard
@@ -361,7 +428,7 @@ fn hero_spawn(room: &Room, entity: ActorView<'_>, slot: u8, solo: bool) -> Messa
         messages::hero_spawn_body(Some(&room.world), entity, &room.picks, room.data.as_deref());
     if solo {
         body.apply_solo_profile(entity.bot, entity.team, room.world.tick);
-        if room.world.tick > 0 {
+        if room.phase == RoomPhase::Running || room.world.tick > 0 {
             // Mid-match reconnect declares all roster heroes for full scoreboard KDA/items/timers,
             // while keeping enemy heroes hidden in fog until Enter-AoI visibility turns them on.
             body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
@@ -369,13 +436,16 @@ fn hero_spawn(room: &Room, entity: ActorView<'_>, slot: u8, solo: bool) -> Messa
             body.visibility_mask[usize::from(entity.team) + 1] =
                 EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
         }
-    } else if initial_standard_blitz(room) || room.world.tick > 0 {
+    } else if room.shared_scene() || room.phase == RoomPhase::Running || room.world.tick > 0 {
         body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
         body.visibility_mask[usize::from(entity.team) + 1] =
             EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
     }
     body.slot = slot;
     crate::room::populate_hero_spawn_body(room, entity, &mut body);
+    if initial_standard_blitz(room) {
+        aral::inventory::defer_initial_slots(entity, &mut body);
+    }
     body.encode()
 }
 
@@ -419,21 +489,42 @@ fn append_opening_with_slot(
     let standard_blitz = room.is_standard_blitz();
     let include_center =
         !standard_blitz || room.world.tick >= halcyon_sim::map_blitz::BLITZ_WAVE_START;
-    batch.extend(scenery(blitz, standard_blitz, include_center));
-    batch.extend(shopkeeper_opening_buffs(|actor| {
+    let initial = initial_standard_blitz(room);
+    let mut deferred = Vec::new();
+    let scenery_out = if initial { &mut deferred } else { &mut *batch };
+    scenery_out.extend(scenery(blitz, standard_blitz, include_center));
+    scenery_out.extend(shopkeeper_opening_buffs(|actor| {
         include_center || actor != JUNGLE_SHOP_ACTOR
     }));
     let viewer = team
         .or_else(|| solo.then_some(room.world.entities[0].team))
         .map_or(0, |t| t + 1);
-    room.camp_markers.append_opening(batch, &room.world, viewer);
-    let reconnect = room.world.tick > 0;
-    for e in room.world.entities.iter_views() {
+    room.camp_markers
+        .append_opening(scenery_out, &room.world, viewer);
+    let reconnect = room.phase == RoomPhase::Running || room.world.tick > 0;
+    // Opposing team in reverse seat order, then the home team, regardless of
+    // how the six connections were interleaved. Do not change actor IDs.
+    let initial_roster = || {
+        [1, 0].into_iter().flat_map(|team| {
+            room.world
+                .entities
+                .iter_views()
+                .rev()
+                .filter(move |e| initial && e.kind == Kind::Hero && e.team == team)
+        })
+    };
+    let actors = room
+        .world
+        .entities
+        .iter_views()
+        .filter(|e| !initial || e.kind != Kind::Hero)
+        .chain(initial_roster());
+    for e in actors {
         // CE declares the full hero roster at opening and mid-match reconnect so scoreboard
         // KDA, items, level, and respawn timers are complete; team masks keep fogged enemies hidden.
-        let roster_hero = e.kind == Kind::Hero && (initial_standard_blitz(room) || reconnect);
+        let roster_hero = e.kind == Kind::Hero && (room.shared_scene() || initial || reconnect);
         let public_structure =
-            matches!(e.kind, Kind::Tower | Kind::Crystal) && (standard_blitz || reconnect);
+            matches!(e.kind, Kind::Tower | Kind::Crystal) && (blitz || reconnect);
         if (e.hp() <= 0.0 && !roster_hero && !public_structure)
             || (!roster_hero
                 && !public_structure
@@ -442,7 +533,8 @@ fn append_opening_with_slot(
             continue;
         }
         if let Some(structure) = structure_spawn(&room.world, e) {
-            batch.push(structure);
+            let structure_out = if initial { &mut deferred } else { &mut *batch };
+            append_unit_declaration(&room.world, e, structure, false, structure_out);
             if e.hp() > 0.0
                 && let Some(slot) = room
                     .world
@@ -453,7 +545,7 @@ fn append_opening_with_slot(
                     room.world.turret_guard_active(&e),
                 )
             {
-                batch.extend(opening.messages());
+                structure_out.extend(opening.messages());
             }
             declared.insert(e.id);
             continue;
@@ -461,18 +553,28 @@ fn append_opening_with_slot(
         if e.kind == Kind::Hero {
             if let Some(slot) = hero_slot(&e) {
                 batch.push(hero_spawn(room, e, slot, solo));
-                let before = batch.len();
-                crate::abilities::cooldowns::opening(
-                    batch,
-                    &e,
-                    halcyon_protocol::ce::NativeMode::Aral,
-                );
-                if batch.len() == before {
-                    crate::abilities::cooldowns::opening(
-                        batch,
-                        &e,
-                        halcyon_protocol::ce::NativeMode::SoloBots,
-                    );
+                // The opening 048A presets have zero charges and zero capacity
+                // for unlearned skills. Replaying those over a live 03F3 leaves
+                // every learned skill disabled at zero seconds on Android.
+                if !reconnect {
+                    let before = batch.len();
+                    if standard_blitz {
+                        native_cooldown::opening(
+                            batch,
+                            &e,
+                            halcyon_protocol::ce::NativeMode::Blitz,
+                        );
+                    }
+                    if batch.len() == before {
+                        native_cooldown::opening(batch, &e, halcyon_protocol::ce::NativeMode::Aral);
+                    }
+                    if batch.len() == before {
+                        native_cooldown::opening(
+                            batch,
+                            &e,
+                            halcyon_protocol::ce::NativeMode::SoloBots,
+                        );
+                    }
                 }
                 declared.insert(e.id);
                 messages::append_hero_snapshot(batch, &room.world, e);
@@ -480,10 +582,22 @@ fn append_opening_with_slot(
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(batch, &room.world, e.id);
                 } else {
-                    if blitz {
-                        scene::spawn_stage::opening_blitz_mode_buffs(&room.world, e.id, batch);
+                    if !initial {
+                        if standard_blitz {
+                            scene::hero_passives::standard_blitz(&room.world, e, batch);
+                        } else if blitz {
+                            scene::spawn_stage::opening_blitz_mode_buffs(&room.world, e.id, batch);
+                        }
+                        if room.standard_blitz_pvp() && room.world.blitz_prep_active() {
+                            scene::spawn_stage::standard_blitz_pad(
+                                e.id,
+                                room.world.tick,
+                                true,
+                                batch,
+                            );
+                        }
+                        scene::spawn_stage::opening(&room.world, e.id, batch);
                     }
-                    scene::spawn_stage::opening(&room.world, e.id, batch);
                     let visible_to_viewer = team.is_none_or(|side| room.world.visible(side, &e));
                     if visible_to_viewer {
                         if reconnect {
@@ -507,7 +621,7 @@ fn append_opening_with_slot(
         if let Some(slot) = alloc_dynamic(e.id)
             && let Some(msg) = entity_spawn(&room.world, slot, e, false)
         {
-            batch.push(msg);
+            append_unit_declaration(&room.world, e, msg, false, batch);
             if reconnect {
                 crate::replication::mirror::append_active_sim_buffs_snapshot(
                     &room.world,
@@ -516,6 +630,33 @@ fn append_opening_with_slot(
                 );
             }
             declared.insert(e.id);
+        }
+    }
+    if initial {
+        // 20bfc7d1, seat 0: hero declarations and cooldowns #396..446,
+        // 2015..2000 #447..462, then hero controllers starting at #463.
+        let (mut statics, effects): (Batch, Batch) = deferred
+            .into_iter()
+            .partition(|m| m.is(Opcode::EntitySpawn));
+        statics.sort_by_cached_key(|message| {
+            std::cmp::Reverse(
+                EntitySpawnBody::read_body(&message.body)
+                    .expect("fixed 3v3 scenery declaration")
+                    .actor,
+            )
+        });
+        batch.extend(statics);
+        for hero in initial_roster() {
+            scene::hero_passives::standard_blitz(&room.world, hero, batch);
+        }
+        batch.extend(effects);
+        room.ability_wire.append_boomstick_overrides(batch);
+        for hero in initial_roster() {
+            if room.standard_blitz_pvp() {
+                scene::spawn_stage::standard_blitz_pad(hero.id, room.world.tick, true, batch);
+            } else {
+                scene::spawn_stage::opening(&room.world, hero.id, batch);
+            }
         }
     }
     if blitz {
@@ -542,6 +683,9 @@ pub(crate) fn append_opening(
     solo: bool,
     batch: &mut Batch,
 ) -> std::collections::HashSet<u32> {
+    if initial_standard_blitz(room) {
+        room.ability_wire.seed_boomstick(&room.world);
+    }
     let mut allocated = Vec::new();
     for i in 0..room.world.entities.len() {
         let e = room.world.entities.view(i);
@@ -673,8 +817,22 @@ mod tests {
                 assert_eq!(birth.position, [anchor.x, 0., anchor.y]);
                 assert!(recordable_blitz_lane_spawn(&birth));
                 let mut declarations = Vec::new();
-                append_spawn_with_lane_bonus(&mut declarations, frame);
-                assert_eq!(declarations.len(), 2);
+                append_unit_declaration(&world, minion, frame, true, &mut declarations);
+                assert_eq!(declarations.len(), 3);
+                let halcyon_protocol::Fields::BuffApplication(buff) =
+                    declarations[2].fields().unwrap()
+                else {
+                    panic!("missing lane stats")
+                };
+                assert_eq!(
+                    (
+                        buff.prefix.target,
+                        buff.prefix.definition,
+                        buff.prefix.duration_bits
+                    ),
+                    (birth.actor, 145, 0xbc00)
+                );
+                assert!(buff.extras.is_none());
                 let speed = AttributeChange::read(&declarations[1]).unwrap();
                 assert_eq!(
                     (speed.actor, speed.index, speed.layer, speed.set_mode),
@@ -689,8 +847,15 @@ mod tests {
                 world.entities.set_hp(idx, hp);
                 let snapshot = entity_spawn(&world, 52, world.entities.view(idx), false).unwrap();
                 let mut declarations = Vec::new();
-                append_spawn_with_lane_bonus(&mut declarations, snapshot);
-                assert_eq!(declarations.len(), 1);
+                append_unit_declaration(
+                    &world,
+                    world.entities.view(idx),
+                    snapshot,
+                    false,
+                    &mut declarations,
+                );
+                assert_eq!(declarations.len(), 2);
+                assert!(declarations[1].is(Opcode::ApplyBuffCompact));
                 let snapshot = EntitySpawnBody::read_body(&declarations[0].body).unwrap();
                 assert!((snapshot.move_speed() - (3.2 + f32::from(level) / 10.)).abs() < 0.0001);
                 assert_eq!((snapshot.flag117, snapshot.lane_index), (0, team));

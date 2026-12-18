@@ -91,6 +91,7 @@ impl Snapshot {
                 continue;
             }
             let mut published_waypoint = None;
+            let mut slide = None;
             let declaration = if actor.kind == Kind::Hero {
                 let mut body = messages::hero_spawn_body(
                     Some(&room.world),
@@ -158,6 +159,19 @@ impl Snapshot {
                     }
                     ability_timers.capture(&room.world, index, &body);
                 }
+                // Keyframes precede the next tick's deltas. A new 03F3 resets
+                // the client's path, including any 0403 crossing this boundary.
+                if actor.hp() > 0.
+                    && let Some((point, motion)) = view
+                        .mirror
+                        .get(actor.id)
+                        .filter(|sent| sent.slot == slot)
+                        .and_then(|sent| sent.slide_snapshot(tick))
+                {
+                    body.position[0] = point.x;
+                    body.position[2] = point.y;
+                    slide = Some(motion);
+                }
                 let mut message = body.encode();
                 if solo_rise {
                     message.body.truncate(HeroSpawnBody::UNPADDED_LEN);
@@ -206,10 +220,19 @@ impl Snapshot {
                 visible.insert(u32::from(wire));
                 actors.push(declaration);
                 if actor.kind == Kind::Hero {
-                    messages::append_hero_snapshot(&mut actors, &room.world, actor);
+                    messages::append_hero_snapshot_for(
+                        &mut actors,
+                        &room.world,
+                        actor,
+                        messages::HeroSnapshot::Recording,
+                    );
                     fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
+                } else if actor.kind == Kind::Minion {
+                    replication::ace::append_snapshot(&mut actors, &room.world, actor.id);
                 }
-                if let Some(point) = published_waypoint {
+                if let Some(motion) = slide {
+                    actors.push(motion.encode_padded());
+                } else if let Some(point) = published_waypoint {
                     actors.push(replication::slots::point_move::destination(slot, point));
                 } else if solo_rise
                     && in_sight
@@ -248,6 +271,14 @@ impl Snapshot {
                 }
             }
         }
+        if native_dynamic {
+            replication::captain::snapshot(
+                &mut actors,
+                &room.world,
+                |id| visible.contains(&u32::from(messages::wire_id(id))),
+                true,
+            );
+        }
         if solo_rise {
             room.ability_wire.append_inara_keyframe(
                 &room.world,
@@ -259,6 +290,12 @@ impl Snapshot {
                 scene::rise_shop::append_checkpoint(view, &mut actors, &mut visible);
             }
         }
+        room.ability_wire.append_scout_device_keyframe(
+            &room.world,
+            viewer.team,
+            &mut actors,
+            &mut visible,
+        );
         // Orient any visible living turret toward its current visible target so seeking to a
         // keyframe immediately rotates the barrel instead of leaving it frozen at rest pose.
         for actor in room.world.entities.iter_views() {
@@ -282,6 +319,11 @@ impl Snapshot {
                 actors.push(rot);
             }
         }
+        room.ability_wire.append_shimmer_orbits(
+            &room.world,
+            |id| visible.contains(&u32::from(messages::wire_id(id))),
+            &mut actors,
+        );
         Self {
             tick,
             solo_rise,
@@ -345,6 +387,13 @@ impl Snapshot {
     }
 
     #[cfg(test)]
+    pub(crate) fn render_observed(&self, records: &[Message]) -> Batch {
+        let mut effects = Effects::default();
+        effects.observe(self.tick, records);
+        self.render(&effects)
+    }
+
+    #[cfg(test)]
     pub(super) fn render(&self, effects: &Effects) -> Batch {
         self.render_before(effects, &[])
     }
@@ -378,7 +427,9 @@ impl Snapshot {
             }
         }
         let mut visible = self.visible.clone();
-        effects.children.append(&mut visible, &mut out, deltas);
+        effects
+            .children
+            .append(self.tick, &mut visible, &mut out, deltas);
         effects.append_snapshot(self.tick, &visible, &mut out, self.solo_rise);
         if self.solo_rise {
             scene::rise_snapshot::order(&mut out);
@@ -390,7 +441,7 @@ impl Snapshot {
 
 /// Public inventory and roster for a completed Blitz replay.
 pub(crate) struct BlitzSettlement {
-    heroes: Vec<(u32, Message, Vec<ItemGrantBody>)>,
+    heroes: Vec<(u32, Message, halcyon_protocol::ItemStacks)>,
 }
 
 impl BlitzSettlement {
@@ -415,15 +466,9 @@ impl BlitzSettlement {
                 }
                 crate::room::populate_hero_spawn_body(room, actor, &mut body);
                 let wire = body.actor;
-                let items = actor
-                    .inventory
-                    .iter()
-                    .map(|held| ItemGrantBody {
-                        actor: wire,
-                        item: held.kind.template(),
-                        instance: held.instance,
-                    })
-                    .collect();
+                // The client owns every slot from HeroSpawn. The purchase log
+                // excludes free starters and would consume both at settlement.
+                let items = body.inventory_stacks().expect("valid settlement inventory");
                 Some((wire, body.encode(), items))
             })
             .collect();
@@ -433,23 +478,17 @@ impl BlitzSettlement {
 
 /// Tracks actors and item instances delivered to one Blitz scene or replay chunk.
 #[derive(Default)]
-pub(crate) struct BlitzInventory(BTreeMap<u32, BTreeMap<u32, u32>>);
+pub(crate) struct BlitzInventory(BTreeMap<u32, halcyon_protocol::ItemStacks>);
 
 impl BlitzInventory {
     pub(crate) fn observe(&mut self, records: &[Message]) {
         for frame in records {
             match frame.known_opcode() {
                 Some(Opcode::HeroSpawn) => {
-                    if let Ok(spawn) = HeroSpawnBody::read_unpadded_or_padded(&frame.body) {
-                        let items = self.0.entry(spawn.actor).or_default();
-                        let count = (spawn.item_count as usize).min(spawn.item_ids.len());
-                        for idx in 0..count {
-                            let handle = spawn.item_handles[idx];
-                            let id = spawn.item_ids[idx];
-                            if handle != 0 && id != 0 {
-                                items.insert(handle, id);
-                            }
-                        }
+                    if let Ok(spawn) = HeroSpawnBody::read_unpadded_or_padded(&frame.body)
+                        && let Ok(items) = spawn.inventory_stacks()
+                    {
+                        self.0.entry(spawn.actor).or_default().extend(items);
                     }
                 }
                 Some(Opcode::DestroyEntity) => {
@@ -461,14 +500,21 @@ impl BlitzInventory {
                     if let Ok((item, _)) = ItemGrantBody::read_with_padding(&frame.body)
                         && let Some(items) = self.0.get_mut(&item.actor)
                     {
-                        items.insert(item.instance, item.item);
+                        item.apply_to(items);
+                    }
+                }
+                Some(Opcode::ItemActivated) => {
+                    if let Some((actor, handle)) = frame.self_targeted_item()
+                        && let Some(items) = self.0.get_mut(&actor)
+                    {
+                        halcyon_protocol::ItemStack::consume_self_targeted(items, handle);
                     }
                 }
                 Some(Opcode::ConsumeItem) => {
                     if let Ok((item, _)) = ConsumeItemBody::read_with_padding(&frame.body)
                         && let Some(items) = self.0.get_mut(&item.actor)
                     {
-                        items.remove(&item.instance);
+                        item.apply_to(items);
                     }
                 }
                 _ => {}
@@ -498,42 +544,9 @@ impl BlitzInventory {
         let mut missing = Vec::new();
         for (actor, spawn, held) in &settlement.heroes {
             if let Some(items) = self.0.get(actor) {
-                missing.extend(
-                    items
-                        .iter()
-                        .filter(|(instance, template)| {
-                            !held
-                                .iter()
-                                .any(|item| item.instance == **instance && item.item == **template)
-                        })
-                        .map(|(&instance, _)| {
-                            ConsumeItemBody {
-                                actor: *actor,
-                                instance,
-                                flags: 0,
-                            }
-                            .encode()
-                        }),
-                );
-                missing.extend(
-                    held.iter()
-                        .filter(|item| items.get(&item.instance) != Some(&item.item))
-                        .map(|item| item.encode()),
-                );
+                missing.extend(halcyon_protocol::reconcile_inventory(*actor, items, held));
             } else {
                 missing.push(spawn.clone());
-                let embedded_handles: std::collections::HashSet<u32> =
-                    HeroSpawnBody::read_unpadded_or_padded(&spawn.body)
-                        .map(|body| {
-                            let count = (body.item_count as usize).min(body.item_handles.len());
-                            body.item_handles[..count].iter().copied().collect()
-                        })
-                        .unwrap_or_default();
-                missing.extend(
-                    held.iter()
-                        .filter(|item| !embedded_handles.contains(&item.instance))
-                        .map(|item| item.encode()),
-                );
             }
         }
         self.observe(&missing);
@@ -589,8 +602,16 @@ impl Effects {
         // compact ID in one live batch. A seek restores only the first ID.
         let mut overload_refreshes = Vec::new();
         for message in batch {
-            if message.is(Opcode::EntitySpawn) || message.is(Opcode::TeleportTo) {
-                self.children.observe(message);
+            if matches!(
+                message.known_opcode(),
+                Some(
+                    Opcode::EntitySpawn
+                        | Opcode::TeleportTo
+                        | Opcode::AutoMoveTo
+                        | Opcode::ModifyVisibility
+                )
+            ) {
+                self.children.observe(tick, message);
                 continue;
             }
             if !matches!(
@@ -612,15 +633,48 @@ impl Effects {
                 continue;
             }
             if let Ok(Fields::BuffApplication(app)) = message.fields() {
-                // Hero snapshots restore the first ambient stack instance and the exact
-                // remaining payout windows from the simulation, including missed awards.
+                // Actor snapshots restore the current ambient payouts and ace
+                // buffs directly from the simulation, including missed awards.
                 if matches!(
                     BuffDefinition::from_raw(app.prefix.definition),
-                    Some(BuffDefinition::AmbientGoldPayout | BuffDefinition::AmbientGoldStacks)
+                    Some(
+                        // ARAL 00 #25331 accompanies a one-shot heal. The
+                        // checkpoint already contains its resulting health.
+                        BuffDefinition::HealPercentUsingBuffVar
+                            | BuffDefinition::AmbientGoldPayout
+                            | BuffDefinition::AmbientGoldStacks
+                            | BuffDefinition::Ace
+                            | BuffDefinition::MinionAce
+                            | BuffDefinition::MinionCaptain
+                            | BuffDefinition::MinionCaptainBuff
+                            | BuffDefinition::BaptistePerkEmpowered
+                            | BuffDefinition::CaineCKillMarkerController
+                            | BuffDefinition::CaineAmmoPerk
+                            | BuffDefinition::CaineAmmoPerkTalent
+                            | BuffDefinition::CaineAmmoControl
+                            | BuffDefinition::CaineOutOfAmmo
+                            | BuffDefinition::CaineSpeedBoost
+                            | BuffDefinition::CaineBFastCast
+                    )
                 ) {
                     continue;
                 }
-                if scene::rise_passives::transient_launcher(app.prefix) {
+                if replication::baptiste::fragment(&app) {
+                    // Compact increments have their own untimed handles. Merge
+                    // them into the original counter instead of replaying heals.
+                    if let Some(counter) = self.buffs.values_mut().find(|b| {
+                        b.prefix.target == app.prefix.target
+                            && b.prefix.definition == app.prefix.definition
+                    }) {
+                        let n = counter
+                            .stacks
+                            .unwrap_or_else(|| counter.extras.map_or(0, |e| u32::from(e.stacks)));
+                        counter.stacks =
+                            Some(n.saturating_add(1).min(halcyon_sim::REAP_CAPACITY.into()));
+                    }
+                    continue;
+                }
+                if scene::hero_passives::transient_launcher(app.prefix) {
                     continue;
                 }
                 let duration = app.prefix.duration();
@@ -696,6 +750,10 @@ impl Effects {
                         BuffDefinition::from_raw(app.prefix.definition),
                         Some(
                             BuffDefinition::SpeedDecayingUsingBuffVar
+                                | BuffDefinition::AralOnSpawnPlatform
+                                | BuffDefinition::SpawnStageMidMatchSpeedBoost
+                                | BuffDefinition::SpawnStageMatchStartShoppingDelay
+                                | BuffDefinition::SpawnStageMatchStartSpeedBoost
                                 | BuffDefinition::RevealToBestowersTeam
                                 | BuffDefinition::IdrisABarrierLockout
                                 | BuffDefinition::SkyeLockedOnSkye
@@ -811,7 +869,7 @@ impl Effects {
                         b.prefix.definition == BuffDefinition::Standard5v5HeroTuning.as_raw()
                     });
                 self.buffs.retain(|(target, _), buff| {
-                    *target != victim || scene::rise_passives::persists_through_death(buff.prefix)
+                    *target != victim || scene::hero_passives::persists_through_death(buff.prefix)
                         || idris::permanent_paths(buff.prefix).is_some()
                         // c65272bb Alpha keeps instance 10202 through the
                         // next death, with the same deadline as Reboot 048A.
@@ -873,8 +931,10 @@ impl Effects {
     ) {
         let now = seconds(tick);
         for buff in self.buffs.values() {
-            let meter = buff.prefix.definition
-                == halcyon_protocol::BuffDefinition::AmaelEmpowerMeter.as_raw();
+            let meter = matches!(
+                BuffDefinition::from_raw(buff.prefix.definition),
+                Some(BuffDefinition::AmaelEmpowerMeter | BuffDefinition::BaptistePerkSoulStacks)
+            );
             if !visible.contains(&buff.prefix.target)
                 || (solo_rise && scene::rise_shop::keeper_self_effect(buff.prefix))
                 || (buff.prefix.source != u32::MAX && !visible.contains(&buff.prefix.source))
@@ -998,6 +1058,68 @@ mod tests {
                 HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap()
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn rise_seek_resumes_only_the_unfinished_part_of_a_witnessed_slide() {
+        use halcyon_protocol::{ForcedMove, ForcedMoveMode};
+        use halcyon_sim::{ForcedMoveKind, Position};
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.tick();
+        let checkpoint = 10 * TICK_HZ;
+        room.world.tick = checkpoint - 1;
+        let id = room.world.entities[0].id;
+        let wire = messages::wire_id(id);
+        let origin = room.world.entities.view(0).position();
+        let end = Position {
+            x: origin.x - 6.,
+            y: origin.y,
+        };
+        let launch = ForcedMove {
+            actor: u32::from(wire),
+            speed: 40.,
+            destination: [end.x, f32::from_bits(0x3d75be29), end.y],
+            mode: ForcedMoveMode::Dash,
+        };
+        let mirror = &mut room.scene_views[0].mirror;
+        mirror.mark_forced_move(
+            id,
+            ForcedMoveKind::Dash,
+            origin,
+            end,
+            launch.speed,
+            0.,
+            checkpoint - 2,
+        );
+        mirror.observe_flush(&[launch.message()], checkpoint - 2);
+        let resumed = Snapshot::capture(&room, 0, checkpoint);
+        let heroes = checkpoint_heroes(&resumed.actors);
+        let hero = heroes.iter().find(|h| h.actor == launch.actor).unwrap();
+        assert!((hero.position[0] - (origin.x - 4.)).abs() < 0.0001);
+        assert_eq!(hero.position[2], origin.y);
+        let motions = |snapshot: &Snapshot| {
+            snapshot
+                .actors
+                .iter()
+                .filter_map(Message::forced_move)
+                .filter(|m| m.actor == launch.actor)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(motions(&resumed), [launch]);
+        assert!(
+            resumed
+                .actors
+                .iter()
+                .any(|m| { m.is(Opcode::AutoMoveTo) && m.body.len() == 22 && m.body[21] == 0 })
+        );
+        assert!(motions(&Snapshot::capture(&room, 0, checkpoint + 1)).is_empty());
+        room.scene_views[0].mirror.observe_flush(
+            &[Message::position(wire, origin.x - 1., origin.y)],
+            checkpoint - 1,
+        );
+        assert!(motions(&Snapshot::capture(&room, 0, checkpoint)).is_empty());
     }
 
     #[tokio::test]
@@ -1675,7 +1797,12 @@ mod tests {
         let settlement = BlitzSettlement::capture(&room, 0).unwrap();
 
         let mut inventory = BlitzInventory::default();
-        let (known, owner_spawn, owner_items) = &settlement.heroes[0];
+        let (known, owner_spawn, _) = &settlement.heroes[0];
+        let duplicate = ItemGrantBody {
+            actor: *known,
+            item: 457,
+            instance: 2000,
+        };
         let stale = ItemGrantBody {
             actor: *known,
             item: item.template(),
@@ -1685,7 +1812,7 @@ mod tests {
         let (hidden, destroyed_spawn, _) = &settlement.heroes[3];
         inventory.observe(&[
             owner_spawn.clone(),
-            owner_items[0].encode(),
+            duplicate.encode(),
             stale.encode(),
             enemy_spawn.clone(),
             destroyed_spawn.clone(),
@@ -1698,18 +1825,17 @@ mod tests {
         inventory.reconcile_terminal(&mut batch, &settlement);
 
         assert_eq!(inventory.0.len(), 6);
-        assert_eq!(
-            inventory.0[known],
-            BTreeMap::from([(friendly.instance, item.template())])
-        );
-        assert_eq!(
-            inventory.0[known_enemy],
-            BTreeMap::from([(enemy.instance, item.template())])
-        );
-        assert_eq!(
-            inventory.0[hidden],
-            BTreeMap::from([(destroyed.instance, item.template())])
-        );
+        for (actor, held) in [(known, friendly), (known_enemy, enemy), (hidden, destroyed)] {
+            use halcyon_protocol::ItemStack;
+            assert_eq!(
+                inventory.0[actor],
+                BTreeMap::from([
+                    (2000, ItemStack::single(457)),
+                    (2001, ItemStack::single(526)),
+                    (held.instance, ItemStack::single(item.template())),
+                ])
+            );
+        }
         let grants: Vec<_> = batch
             .iter()
             .filter(|frame| frame.is(Opcode::ItemGrant))
@@ -1735,8 +1861,21 @@ mod tests {
             })
             .unwrap();
         let hidden_spawn = HeroSpawnBody::read_unpadded_or_padded(&batch[spawn_idx].body).unwrap();
-        assert_eq!(hidden_spawn.item_count, 1);
-        assert_eq!(hidden_spawn.item_handles[0], destroyed.instance);
+        assert_eq!(hidden_spawn.item_count, 3);
+        assert_eq!(
+            &hidden_spawn.item_handles[..3],
+            &[2000, 2001, destroyed.instance]
+        );
+        assert_eq!(
+            batch.iter().filter(|m| m.is(Opcode::ConsumeItem)).count(),
+            1
+        );
+        assert_eq!(
+            ConsumeItemBody::read_exact_or_padded(&batch[0].body)
+                .unwrap()
+                .instance,
+            stale.instance
+        );
         assert!(!grants.iter().any(|grant| grant.actor == *hidden));
         assert!(batch[batch.len() - 2].is(Opcode::PostMatchStats));
         assert!(batch.last().unwrap().is(Opcode::EndMatch));

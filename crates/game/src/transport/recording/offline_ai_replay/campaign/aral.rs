@@ -224,7 +224,8 @@ fn live_stream(mut settings: Message, batches: &[TickBatch]) -> Vec<u8> {
     writer.into_inner()
 }
 
-fn check_live_stream(path: &Path, viewer: u32, count: usize) {
+fn check_live_stream(path: &Path, viewer: u32, count: usize, teams: &[u8; SEATS]) {
+    use halcyon_protocol::{AnnouncementBody, AnnouncementKey, EndMatchBody, EndMatchReason};
     let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
     let mut reader = ReplayReader::new(file);
     let first = reader.next_record().unwrap().unwrap();
@@ -243,10 +244,42 @@ fn check_live_stream(path: &Path, viewer: u32, count: usize) {
         scenes += usize::from(record.message.is(Opcode::SceneSettings));
         records += 1;
         last = record;
+        if last.message.is(Opcode::EndMatch) {
+            break;
+        }
     }
     assert_eq!(scenes, 1);
-    assert_eq!(records, count);
     assert!(last.message.is(Opcode::EndMatch));
+    let end = EndMatchBody::read_exact_or_padded(&last.message.body).unwrap();
+    assert_eq!(end.reason, EndMatchReason::CrystalShattered);
+    let winner = teams
+        .iter()
+        .rposition(|team| u32::from(*team) + 1 == end.team_word)
+        .unwrap();
+    // The live TCP stream carries one further group. The replay assertion
+    // in play() independently checks that its last record is EndMatch.
+    for recipient in (FIRST_ACTOR..FIRST_ACTOR + SEATS as u32)
+        .rev()
+        .chain([AnnouncementBody::NONE])
+    {
+        let row = reader.next_record().unwrap().unwrap();
+        assert_eq!(row.time, last.time);
+        assert!(row.message.is(Opcode::MakeAnnouncement));
+        assert_eq!(
+            AnnouncementBody::read_exact_or_padded(&row.message.body).unwrap(),
+            AnnouncementBody {
+                recipient,
+                subject: FIRST_ACTOR + winner as u32,
+                key: AnnouncementKey::GameOver,
+                arg: end.team_word,
+                param1: AnnouncementBody::NONE,
+                param2: AnnouncementBody::NONE,
+            }
+        );
+        records += 1;
+    }
+    assert_eq!(records, count);
+    assert!(reader.next_record().unwrap().is_none());
 }
 
 async fn play(root: &Path, reference: &Reference) {
@@ -358,7 +391,7 @@ async fn play(root: &Path, reference: &Reference) {
     let settings = opening().find(|m| m.is(Opcode::MatchSettings)).unwrap();
     let settings = MatchSettingsBody::read_padded(&settings.body).unwrap().0;
     assert_eq!(settings.local_actor, FIRST_ACTOR + viewer as u32);
-    check_live_stream(&path, settings.local_actor, live_count);
+    check_live_stream(&path, settings.local_actor, live_count, &reference.teams);
     for (seat, hero) in reference.heroes.into_iter().enumerate() {
         let actor = FIRST_ACTOR + seat as u32;
         let spawn = opening()

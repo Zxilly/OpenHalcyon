@@ -19,7 +19,7 @@ use halcyon_types::{
 };
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     net::IpAddr,
     sync::{
         Arc, Mutex,
@@ -318,7 +318,7 @@ impl Rooms {
     }
 
     pub fn prepare(&self, req: Reservation) -> HostResult<HostedMatch> {
-        self.allocate(req, false, None)
+        self.allocate(req, false, None, BTreeMap::new())
     }
 
     /// Prepare a room from the committed allocation and its ordered ticket roster.
@@ -331,7 +331,12 @@ impl Rooms {
         if homes.len() != req.players.len() {
             return Err(HostError::Invalid("invalid home roster"));
         }
-        self.allocate(req, false, Some(FederationOrigin { pool, homes }))
+        self.allocate(
+            req,
+            false,
+            Some(FederationOrigin { pool, homes }),
+            BTreeMap::new(),
+        )
     }
 
     pub fn activate(&self, id: Uuid) -> HostResult<()> {
@@ -508,6 +513,7 @@ impl Rooms {
         req: Reservation,
         admitted: bool,
         federation: Option<FederationOrigin>,
+        mut handles: BTreeMap<Uuid, String>,
     ) -> HostResult<HostedMatch> {
         if !halcyon_data::valid_talent_levels(&req.mode, req.players.len(), &req.talent_levels) {
             return Err(HostError::Invalid("invalid talent grants for roster"));
@@ -624,6 +630,7 @@ impl Rooms {
                 .use_aral_lane()
                 .map_err(|_| HostError::Invalid("invalid ARAL layout"))?;
             if legacy_aral {
+                world.enable_aral_settlement();
                 world.enable_independent_bonesaw_stacks();
             }
             if let Some(data) = &self.0.data {
@@ -708,6 +715,12 @@ impl Rooms {
                 }
             }
             picks.push(Pick {
+                handle: req
+                    .players
+                    .get(i)
+                    .and_then(|player| handles.remove(player))
+                    .filter(|s| !s.is_empty() && !s.chars().any(char::is_control))
+                    .unwrap_or_else(|| messages::GUEST_HANDLE.into()),
                 preferences: Default::default(),
                 name: name.into(),
                 skin: self
@@ -748,7 +761,6 @@ impl Rooms {
             visibility_rows: Default::default(),
             visibility_hold_until: Default::default(),
             attack_swing_parity: HashMap::new(),
-            next_hero_projectile_wire_id: 30_000,
             next_combat_buff_instance: 100_000,
             replay_bytes: Arc::default(),
             projectile_trace: None,
@@ -840,7 +852,15 @@ impl MatchHost for Rooms {
     }
 
     fn reserve(&self, req: Reservation) -> HostResult<HostedMatch> {
-        self.allocate(req, true, None)
+        self.reserve_with_handles(req, BTreeMap::new())
+    }
+
+    fn reserve_with_handles(
+        &self,
+        req: Reservation,
+        handles: BTreeMap<Uuid, String>,
+    ) -> HostResult<HostedMatch> {
+        self.allocate(req, true, None, handles)
     }
 }
 

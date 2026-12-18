@@ -1,5 +1,5 @@
 use super::actions::commands;
-use super::state::{Pick, Room};
+use super::state::Room;
 use crate::abilities;
 use crate::host::admin_views::{Channel, EventDetail, EventKind, RoomPhase};
 use crate::modes::{aral, draft_5v5, draft_preferences, fold_blitz, fun_modes, hud, scene};
@@ -9,7 +9,8 @@ use crate::replication::{
     slots::point_move,
 };
 use halcyon_protocol::{
-    Fields, LiveFields, Message, Opcode, StaticAction, StaticValue, ce::KnownQueue, wire_opcode,
+    DraftAction, Fields, LiveFields, Message, Opcode, StaticAction, StaticValue, ce::KnownQueue,
+    wire_opcode,
 };
 use halcyon_sim::{AbilitySlot, BlitzTalentSlot, Command, Kind, Position, native_learn_operand};
 use std::time::Instant;
@@ -26,13 +27,13 @@ impl Room {
         let solo_scene = self.solo_scene()
             && self.seats[i].loading_roster_sent
             && self.seats[i].peers[1].is_none();
-        let blitz_control = self.blitz_pure_control_scene()
+        let shared_control = self.shared_scene()
             && self.seats[i].loading_roster_sent
             && self.seats[i].peers[1].is_none();
-        let preamble = self.observe_scene_preamble(i, ch, legacy, solo_scene || blitz_control, &m);
+        let preamble = self.observe_scene_preamble(i, ch, legacy, solo_scene || shared_control, &m);
         let game = self.accepts_gameplay_input()
             && (ch == 1
-                || ((legacy || solo_scene || blitz_control)
+                || ((legacy || solo_scene || shared_control)
                     && ch == 0
                     && self.seats[i].preamble.confirmed()));
         let pending_world_input = solo_scene
@@ -42,8 +43,11 @@ impl Room {
             && !self.seats[i].preamble.confirmed();
         let mut accepted_world_input = false;
         let mut first_point_ack = None;
-        let sync_after_pick =
-            !legacy && ch == 0 && m.is(Opcode::DraftSelectHero) && !self.seats[i].draft_sync_sent;
+        let sync_after_pick = !legacy
+            && !self.pvp_blitz_scene()
+            && ch == 0
+            && m.is(Opcode::DraftSelectHero)
+            && !self.seats[i].draft_sync_sent;
         self.record_first_seen_opcode(i, ch, &m);
         if ch == 0
             && self.phase == RoomPhase::HeroSelect
@@ -130,11 +134,11 @@ impl Room {
                 }
             }
             Fields::Live(LiveFields::Item(halcyon_protocol::ItemAction::VectorRequest {
-                vector_bits: [x_bits, _, z_bits],
+                vector_bits,
                 argument: instance,
                 suffix,
             })) if game && suffix.iter().all(|&byte| byte == 0) => {
-                self.handle_item_vector_request(i, x_bits, z_bits, instance);
+                self.handle_item_vector_request(i, vector_bits, instance);
                 if let Some(id) = self.world.entities.get(i).map(|e| e.id) {
                     self.practice.clear_cooldowns_on_cast(&mut self.world, id);
                 }
@@ -211,6 +215,27 @@ impl Room {
                     out = aral::reroll(self, i);
                 }
             }
+            Fields::ControlByte {
+                value: 0,
+                remaining,
+            } if ch == 0
+                && self.pvp_blitz_scene()
+                && self.phase == RoomPhase::HeroSelect
+                && self.seats[i].peers[0].is_some()
+                && m.is(Opcode::DraftReadyControl)
+                && remaining.iter().all(|b| *b == 0) =>
+            {
+                let ready = DraftAction::ReadyControl { control: 0 }.encode();
+                // 046B does not mutate the roster.
+                for (seat, player) in self.seats.iter().enumerate() {
+                    if seat != i
+                        && let Some(peer) = &player.peers[0]
+                    {
+                        peer.send(crate::transport::Delivery::Private(vec![ready.clone()]));
+                    }
+                }
+                out.push(ready);
+            }
             Fields::ControlByte { value, remaining }
                 if ch == 0
                     && self.phase == RoomPhase::HeroSelect
@@ -237,6 +262,11 @@ impl Room {
             {
                 out = if legacy {
                     aral::refresh(self, i)
+                } else if self.pvp_blitz_scene() {
+                    // The catalog was sent at attach. Later entrants only see
+                    // refreshes from this point forward, paired with a roster.
+                    self.seats[i].draft_refreshed = true;
+                    vec![self.roster_with_echo(Some(i), Some(&m))]
                 } else {
                     let mut batch = messages::draft_catalog(
                         &self.world,
@@ -286,7 +316,7 @@ impl Room {
             Fields::StaticAction(action) => {
                 out = self.handle_static_action(i, ch, game, &m, action);
             }
-            _ if (legacy || solo_scene || blitz_control)
+            _ if (legacy || solo_scene || shared_control)
                 && matches!(
                     m.opcode,
                     wire_opcode::RequestSceneSnapshot
@@ -294,8 +324,13 @@ impl Room {
                         | wire_opcode::SceneReadyConfirm
                 ) =>
             {
-                out =
-                    self.handle_scene_preamble_message(i, solo_scene, blitz_control, &preamble, m)?;
+                out = self.handle_scene_preamble_message(
+                    i,
+                    solo_scene,
+                    shared_control,
+                    &preamble,
+                    m,
+                )?;
             }
             _ if [
                 wire_opcode::DraftRefreshRequest,
@@ -314,10 +349,7 @@ impl Room {
         }
         if accepted_world_input {
             self.seats[i].preamble.confirm_world_input();
-            self.phase(RoomPhase::Running);
-            out.push(messages::world_clock(self.world.tick));
-            out.push(halcyon_protocol::StartMatchBody.encode());
-            scene::rise_passives::match_started(&self.world, &mut out);
+            self.confirm_control_world(i, &mut out);
             out.extend(first_point_ack);
         }
         if sync_after_pick {
@@ -332,6 +364,13 @@ impl Room {
             self.seats[i].draft_sync_sent = true;
         }
         if ch == 0 && preamble.scene_requested {
+            // The transport enqueues this snapshot before releasing the
+            // room lock. Start streaming deltas on the very next tick.
+            self.seats[i].rejoin =
+                (self.phase == RoomPhase::Running).then_some(super::state::RejoinSnapshot {
+                    tick: self.world.tick,
+                    stream_updates: shared_control,
+                });
             self.scene_views[i].declarations(&out);
             if self.legacy_aral() {
                 self.scene_views[i].accept_guard_links(&out);
@@ -574,9 +613,10 @@ impl Room {
         true
     }
 
-    fn handle_item_vector_request(&mut self, i: usize, x_bits: u32, z_bits: u32, instance: u32) {
-        let (x, y) = (f32::from_bits(x_bits), f32::from_bits(z_bits));
-        if x.is_finite() && y.is_finite() {
+    fn handle_item_vector_request(&mut self, i: usize, vector_bits: [u32; 3], instance: u32) {
+        let [x, height, y] = vector_bits.map(f32::from_bits);
+        if x.is_finite() && y.is_finite() && height.is_finite() {
+            let before = self.world.vision_devices().len();
             let point = Position { x, y };
             let cmd = if instance == halcyon_sim::AralStarter::VisionTotem.grant().instance {
                 Command::DeployVisionTotem { instance, point }
@@ -586,7 +626,14 @@ impl Room {
                     target: halcyon_sim::ItemTarget::Point(point),
                 }
             };
-            let _ = self.submit_hero_command(i, cmd);
+            if let Err(reason) = self.submit_hero_command(i, cmd) {
+                tracing::debug!(seat = i, instance, reason, "point item activation rejected");
+            } else if let Some(device) = self.world.vision_devices().nth(before)
+                && device.owner == self.world.entities[i].id
+                && device.point == point
+            {
+                self.seats[i].placement_heights.push((device.id, height));
+            }
         }
     }
 
@@ -667,7 +714,7 @@ impl Room {
             };
             if let Command::Attack(target) = command {
                 match self.submit_hero_command(i, command) {
-                    Ok(()) if ch == 0 && self.blitz_pure_control_scene() => {
+                    Ok(()) if ch == 0 && self.pvp_blitz_scene() => {
                         // Six-seat pure Blitz echoes the accepted target request
                         // to the owner and witnesses before the first play.
                         abilities::witness(self, actor, Some(target), m, None);
@@ -732,6 +779,14 @@ impl Room {
             self.picks[i].skin = self.validated_skin(&name, 0);
             self.picks[i].name = name;
         }
+        let echo = if self.pvp_blitz_scene() && self.phase == RoomPhase::HeroSelect {
+            match m.draft_action() {
+                Some(lock @ DraftAction::LockHero { confirm: 0 | 1 }) => Some(lock.encode()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         out.push(m);
         if !self.seats[i].locked {
             self.seats[i].locked = true;
@@ -745,17 +800,19 @@ impl Room {
                     opcode: op.into(),
                 },
             );
-            let roster = self.roster_update(Some(i));
+            let all_locked = self.seats.iter().all(|s| s.locked);
+            if all_locked && self.shared_countdown() {
+                let _ = fold_blitz::prepare_world(self);
+                self.phase(RoomPhase::Loading);
+                self.last_roster = self.phase_start;
+            }
+            let roster = self.roster_with_echo(Some(i), echo.as_ref());
             if op == wire_opcode::DraftLockHero {
                 out.insert(0, roster);
             } else {
                 out.push(roster);
             }
-            if self.seats.iter().all(|s| s.locked) {
-                if self.blitz_pure_control_scene() {
-                    self.enter_5v5_loading(i, out);
-                    return;
-                }
+            if all_locked && !self.shared_countdown() {
                 let _ = fold_blitz::prepare_world(self);
                 let _ = fun_modes::prepare_world(self);
                 if self
@@ -797,64 +854,106 @@ impl Room {
                     halcyon_protocol::DraftHeroChoice::Flags(_) => 0,
                 };
                 let skin = self.validated_skin(&name, requested);
-                self.picks[i] = Pick {
-                    preferences: self.picks[i].preferences,
-                    name,
-                    skin,
-                    selected: true,
-                    locked: false,
-                };
-                out.push(self.roster_update(Some(i)));
+                self.picks[i].select(name, skin);
+                let echo =
+                    (self.pvp_blitz_scene() && self.phase == RoomPhase::HeroSelect).then(|| {
+                        match choice {
+                            halcyon_protocol::DraftHeroChoice::Flags(flags) => {
+                                DraftAction::SelectHero {
+                                    hero_id: template,
+                                    flags,
+                                }
+                            }
+                            halcyon_protocol::DraftHeroChoice::Skin(_) => {
+                                DraftAction::SelectHeroWithSkin {
+                                    hero_id: template,
+                                    skin_id: skin,
+                                    padding: Some([0; 6]),
+                                }
+                            }
+                        }
+                        .encode()
+                    });
+                out.push(self.roster_with_echo(Some(i), echo.as_ref()));
             }
         }
         out.push(m);
+    }
+
+    fn confirm_control_world(&mut self, seat: usize, out: &mut Batch) {
+        let snapshot_tick = self.seats[seat].rejoin.map(|snapshot| snapshot.tick);
+        let solo = self.solo_scene();
+        if solo {
+            self.phase(RoomPhase::Running);
+        }
+        out.push(messages::world_clock(self.world.tick));
+        // 03EF schedules a new preparation countdown on a Blitz client.
+        // A running Blitz snapshot already carries the match clock.
+        if snapshot_tick.is_none() || !self.is_standard_blitz() {
+            out.push(halcyon_protocol::StartMatchBody.encode());
+            if solo {
+                scene::hero_passives::match_started(&self.world, out);
+            }
+        }
+        if let Some(tick) = snapshot_tick {
+            abilities::hero_wire::resume_owner(&self.world, seat, tick, out);
+        }
+    }
+
+    fn ready_for_shared_scene(&mut self, i: usize, ready: Message, out: &mut Batch) {
+        // 0470 releases the local scene clock. Wait until the last seat
+        // is ready so slower clients do not see extra time on their HUD.
+        // ARAL capture 0, records 2699..2701, brackets the final 046D.
+        if self.seats.iter().all(|seat| seat.gameplay_peer().is_some()) {
+            let dismiss = Message::known(Opcode::SceneLoadedDismiss, [0]);
+            out.extend([dismiss.clone(), ready, dismiss]);
+        } else {
+            out.push(ready);
+        }
+        let progress = crate::transport::TeamBatch::new(out.clone());
+        for (other, seat) in self.seats.iter().enumerate() {
+            if i != other
+                && seat.preamble.scene_requested()
+                && seat.peers[1].is_none()
+                && let Some(peer) = &seat.peers[0]
+            {
+                peer.send(crate::transport::Delivery::Team(progress.clone()));
+            }
+        }
+        if self.shared_scene() {
+            out.extend(self.start_shared_world(Some(i)));
+        }
     }
 
     fn handle_scene_preamble_message(
         &mut self,
         i: usize,
         solo_scene: bool,
-        blitz_control: bool,
+        shared_control: bool,
         preamble: &PreambleStep,
         m: Message,
     ) -> std::io::Result<Batch> {
         let mut out = vec![];
-        let late = solo_scene && self.seats[i].preamble.take_late_confirmation(&m);
-        if preamble.scene_confirmed || late {
-            if solo_scene {
-                out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
-            }
-            out.push(m);
-            if solo_scene {
-                out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
-            }
-            if solo_scene && preamble.scene_confirmed {
-                self.phase(RoomPhase::Running);
-                out.push(messages::world_clock(self.world.tick));
-                out.push(halcyon_protocol::StartMatchBody.encode());
-                scene::rise_passives::match_started(&self.world, &mut out);
-            } else if blitz_control && self.phase == RoomPhase::Loading {
-                if self.start_blitz_pure_world(Some(i)) {
-                    out.push(messages::world_clock(self.world.tick));
-                    out.push(halcyon_protocol::StartMatchBody.encode());
-                }
-            } else if !solo_scene && self.phase == RoomPhase::Running {
-                out.push(messages::world_clock(self.world.tick));
-                out.push(halcyon_protocol::StartMatchBody.encode());
+        let late = self.seats[i].preamble.take_late_confirmation(&m);
+        if preamble.scene_confirmed && !solo_scene && self.phase == RoomPhase::Loading {
+            self.ready_for_shared_scene(i, m, &mut out);
+        } else if preamble.scene_confirmed || late {
+            let dismiss = Message::known(Opcode::SceneLoadedDismiss, [0]);
+            out.extend([dismiss.clone(), m, dismiss]);
+            if preamble.scene_confirmed {
+                self.confirm_control_world(i, &mut out);
             }
         } else if preamble.scene_requested {
             let team = (self.phase == RoomPhase::Running).then_some(self.world.entities[i].team);
             out = if solo_scene {
                 scene::solo_opening(self, i)?
-            } else if blitz_control {
+            } else if shared_control && self.shared_rise_scene() {
+                scene::rise_opening(self, i)?
+            } else if shared_control {
                 fold_blitz::control_opening(self, i)
             } else {
-                scene::announce_aral_entry(self, i, &m);
-                let mut snapshot = aral::opening(self, team);
-                if self.legacy_aral() {
-                    aral::shop::opening(self, i, &mut snapshot);
-                }
-                snapshot
+                scene::announce_control_entry(self, i, &m);
+                aral::opening(self, i, team)
             };
             if self.world.tick > 0 {
                 let viewer_team = self.world.entities[i].team;
@@ -866,16 +965,15 @@ impl Room {
                 out.extend(ability_reconnect);
             }
             out.push(Message::known(Opcode::RequestSceneSnapshot, [0; 6]));
-            if blitz_control && self.phase == RoomPhase::Loading {
+            if shared_control && self.phase == RoomPhase::Loading {
+                scene::announce_control_entry(self, i, &m);
                 for (other, seat) in self.seats.iter().enumerate() {
                     if other != i
                         && seat.control_world
                         && seat.preamble.scene_requested()
-                        && let Some(peer) = &seat.peers[0]
+                        && seat.peers[0].is_some()
                     {
-                        // The draft already made these owners public. Send only the owner
-                        // readiness ID, with no actor state or world visibility data.
-                        peer.send(crate::transport::Delivery::Private(vec![m.clone()]));
+                        // Registration is public. World state remains team-filtered.
                         out.push(
                             halcyon_protocol::ConfirmSceneOwnerBody {
                                 actor: u32::from(wire_id(self.world.entities[other].id)),
@@ -889,6 +987,17 @@ impl Room {
             out.push(m);
             if solo_scene {
                 out.push(scene::solo_table(self));
+            } else if self.phase == RoomPhase::Loading {
+                // Progress for earlier loaders must follow the recipient's
+                // scene and owner registration, even on a delayed socket.
+                for seat in &self.seats {
+                    if seat.preamble.confirmed()
+                        && seat.peers[0].is_some()
+                        && seat.peers[1].is_none()
+                    {
+                        out.push(Message::known(Opcode::SceneReadyConfirm, [0; 6]));
+                    }
+                }
             }
         }
         Ok(out)

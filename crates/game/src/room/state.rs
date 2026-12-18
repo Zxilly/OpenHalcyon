@@ -43,6 +43,14 @@ impl Peer {
     }
 }
 
+/// The snapshot may represent tick zero of an already running match.
+/// Shared scenes continue to publish actor lifetimes while CE loads assets.
+#[derive(Clone, Copy)]
+pub(crate) struct RejoinSnapshot {
+    pub(crate) tick: u64,
+    pub(crate) stream_updates: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Seat {
     pub(crate) last_hud: Option<Instant>,
@@ -51,28 +59,55 @@ pub(crate) struct Seat {
     pub(crate) action_receipts: player_actions::Receipts,
     pub(crate) locked: bool,
     pub(crate) draft_sync_sent: bool,
+    /// This control connection has entered the shared Pure Blitz draft.
+    pub(crate) draft_refreshed: bool,
     pub(crate) recommended_path: Option<halcyon_protocol::RecommendedBuildPath>,
     pub(crate) equipped_talent: Option<halcyon_protocol::EquippedTalent>,
     pub(crate) active_talent_buff: Option<(u32, u16, u8)>,
-    pub(crate) active_talent_stat_deltas: Vec<(halcyon_sim::NativeItemStat, u8, f32)>,
+    pub(crate) active_talent_stat_deltas: Vec<halcyon_protocol::AttributeChange>,
     pub(crate) next_talent_buff_seq: u32,
     pub(crate) aral_reorder_view: Option<aral::inventory::ProjectedSlots>,
     pub(crate) preamble: scene::Preamble,
     pub(crate) loading_roster_sent: bool,
     pub(crate) control_world: bool,
     pub(crate) scene_written: bool,
+    pub(crate) rejoin: Option<RejoinSnapshot>,
     pub(crate) world_actor_written: bool,
     pub(crate) native_abilities: abilities::NativeAbilities,
+    /// Client point height for an accepted placement, until the next tick flush.
+    pub(crate) placement_heights: Vec<(u32, f32)>,
     pub(crate) peers: [Option<Peer>; 2],
     pub(crate) last: Option<DateTime<Utc>>,
     pub(crate) seen: [HashSet<u16>; 2],
 }
 
 impl Seat {
+    pub(super) fn waiting_for_control_loading(&self) -> bool {
+        !self.loading_roster_sent && self.peers[0].is_some() && self.peers[1].is_none()
+    }
+
+    // The snapshot enters the same FIFO under the room lock. A fresh
+    // join waits for 046D, but a shared reconnect must not lose the
+    // events between 0471 and 046D, even on a slow socket.
+    fn streaming_rejoin(&self) -> bool {
+        self.rejoin.is_some_and(|snapshot| snapshot.stream_updates)
+    }
+
+    pub(crate) fn control_events_ready(&self) -> bool {
+        (self.world_actor_written && self.preamble.confirmed()) || self.streaming_rejoin()
+    }
+
+    pub(crate) fn scene_events_ready(&self) -> bool {
+        self.peers[1].is_some() || self.control_events_ready()
+    }
+
     pub(crate) fn gameplay_peer(&self) -> Option<&Peer> {
-        self.peers[1]
-            .as_ref()
-            .or_else(|| self.peers[0].as_ref().filter(|_| self.preamble.confirmed()))
+        self.peers[1].as_ref().or_else(|| {
+            // Outbound only. Room::receive still requires 046D for input.
+            self.peers[0]
+                .as_ref()
+                .filter(|_| self.preamble.confirmed() || self.streaming_rejoin())
+        })
     }
 }
 
@@ -113,23 +148,16 @@ pub(crate) fn authorize_talent_level(
     )
 }
 
-fn selection_wire_slot(selection: halcyon_protocol::TalentSelection) -> Option<u8> {
-    match selection {
-        halcyon_protocol::TalentSelection::Slot0 => Some(0),
-        halcyon_protocol::TalentSelection::Slot1 => Some(1),
-        halcyon_protocol::TalentSelection::Slot2 => Some(2),
-        halcyon_protocol::TalentSelection::NoTalent => None,
-    }
-}
-
-/// Populate `HeroSpawnBody` (`0x03F3`) talent arrays (`597..705`) when talents are active.
+/// Populate the native 03F3 talent catalogue. Solo c65272bb includes it
+/// only in the opening declarations. No talent is equipped in this mode.
 pub(crate) fn populate_hero_talents(
     room: &Room,
     entity: ActorView<'_>,
     body: &mut halcyon_protocol::HeroSpawnBody,
 ) {
     use halcyon_protocol::TalentSelection;
-    if !room.talent_mode_enabled() || entity.kind != halcyon_sim::Kind::Hero {
+    let solo_opening = room.known_queue == Some(KnownQueue::SoloBots) && room.world.tick == 0;
+    if (!room.talent_mode_enabled() && !solo_opening) || entity.kind != halcyon_sim::Kind::Hero {
         return;
     }
     let Some(seat_idx) = room.world.entities.iter().position(|e| e.id == entity.id) else {
@@ -146,7 +174,11 @@ pub(crate) fn populate_hero_talents(
         else {
             return;
         };
-        let level = authorize_talent_level(room, seat_idx, entity.type_id, sel).unwrap_or(0);
+        let level = if solo_opening && entity.bot {
+            1
+        } else {
+            authorize_talent_level(room, seat_idx, entity.type_id, sel).unwrap_or(0)
+        };
         slots.push((
             halcyon_data::talent_component_hash(talent_id),
             u32::from(level),
@@ -156,13 +188,17 @@ pub(crate) fn populate_hero_talents(
     if !slots.iter().any(|s| s.2) {
         return;
     }
+    if solo_opening {
+        body.set_talents(&slots, None);
+        return;
+    }
     let equipped = room
         .seats
         .get(seat_idx)
         .and_then(|s| s.equipped_talent)
         .filter(|eq| eq.selection != TalentSelection::NoTalent && eq.level > 0)
         .and_then(|eq| {
-            let wire_slot = selection_wire_slot(eq.selection)?;
+            let wire_slot = eq.selection.slot()?;
             let tid = halcyon_sim::World::hero_talent_id(
                 entity.type_id,
                 wire_slot,
@@ -199,8 +235,18 @@ pub(crate) fn populate_hero_spawn_body(
             .player_score(entity.id)
             .map_or(0.0, |score| score.combat_counters.assists as f32);
     }
-    if room.talent_mode_enabled() {
-        populate_hero_talents(room, entity, body);
+    populate_hero_talents(room, entity, body);
+    if room.legacy_aral() && room.world.tick == 0 {
+        let team_slot = room
+            .world
+            .entities
+            .iter()
+            .take_while(|other| other.id != entity.id)
+            .filter(|other| other.kind == halcyon_sim::Kind::Hero && other.team == entity.team)
+            .count();
+        if let Some(facing) = crate::modes::aral::spawn::pad_facing(entity.team, team_slot) {
+            body.forward = facing;
+        }
     }
 }
 
@@ -230,6 +276,7 @@ fn collect_passive_stat_deltas(
         (NativeItemStat::CrystalPower, 2, bonus.crystal_pct),
         (NativeItemStat::CrystalPower, 1, bonus.crystal_flat),
         (NativeItemStat::AttackSpeed, 1, bonus.attack_speed),
+        (NativeItemStat::AttackRange, 1, bonus.attack_range),
         (NativeItemStat::Armor, 2, bonus.armor_pct),
         (NativeItemStat::Armor, 1, bonus.armor_flat),
         (NativeItemStat::Shield, 2, bonus.shield_pct),
@@ -272,15 +319,11 @@ pub(crate) fn apply_talent_wire_effects(
     {
         out.push(cancel);
     }
-    for (stat, layer, delta) in room.seats[seat].active_talent_stat_deltas.drain(..) {
+    for prior in room.seats[seat].active_talent_stat_deltas.drain(..) {
         out.push(
             AttributeChange {
-                actor: wire_actor,
-                source: u32::MAX,
-                value: -delta,
-                index: stat.wire_index(),
-                layer,
-                set_mode: 0,
+                value: -prior.value,
+                ..prior
             }
             .message(),
         );
@@ -291,7 +334,7 @@ pub(crate) fn apply_talent_wire_effects(
     let Some(nz_level) = std::num::NonZeroU8::new(level) else {
         return;
     };
-    let Some(wire_slot) = selection_wire_slot(selection) else {
+    let Some(wire_slot) = selection.slot() else {
         return;
     };
     let talent_id =
@@ -309,25 +352,34 @@ pub(crate) fn apply_talent_wire_effects(
     }
     if let Some(tid) = talent_id {
         let bonus = room.world.talent_passive_bonuses(tid, nz_level);
-        let deltas = collect_passive_stat_deltas(bonus);
-        for &(stat, layer, value) in &deltas {
-            out.push(
-                AttributeChange {
-                    actor: wire_actor,
-                    source: u32::MAX,
-                    value,
-                    index: stat.wire_index(),
-                    layer,
-                    set_mode: 0,
-                }
-                .message(),
-            );
+        use halcyon_protocol::BuffDefinition as Buff;
+        // ARAL 00 (Mobile Bulwark) and 06 (The Reaper) carry the extended
+        // buff handle. The passive bonuses on Alpha, Reim and SAW use -1.
+        let source = room.seats[seat]
+            .active_talent_buff
+            .filter(|&(_, def, _)| {
+                def == Buff::LyraTalentMobileBulwark.as_raw()
+                    || def == Buff::BaptisteTalentTheReaper.as_raw()
+            })
+            .map_or(u32::MAX, |(instance, _, _)| instance);
+        for (stat, layer, value) in collect_passive_stat_deltas(bonus) {
+            let change = AttributeChange {
+                actor: wire_actor,
+                source,
+                value,
+                index: stat.wire_index(),
+                layer,
+                set_mode: 0,
+            };
+            out.push(change.message());
+            room.seats[seat].active_talent_stat_deltas.push(change);
         }
-        room.seats[seat].active_talent_stat_deltas = deltas;
     }
 }
 
 pub(crate) struct Pick {
+    /// Account handle follows the seat through hero changes and swaps.
+    pub(crate) handle: String,
     pub(crate) preferences: draft_preferences::Preferences,
     pub(crate) name: String,
     pub(crate) skin: u32,
@@ -336,6 +388,13 @@ pub(crate) struct Pick {
 }
 
 impl Pick {
+    pub(crate) fn select(&mut self, name: String, skin: u32) {
+        self.name = name;
+        self.skin = skin;
+        self.selected = true;
+        self.locked = false;
+    }
+
     /// The compact player profile omits the suffix. Keep the internal hero
     /// key intact for template, skin, ability and draft lookups.
     pub(crate) fn bot_name(&self, full: bool) -> String {
@@ -393,7 +452,6 @@ pub(crate) struct Room {
     pub(crate) visibility_rows: [HashMap<(u32, u8), crate::replication::VisibilityRow>; 2],
     pub(crate) visibility_hold_until: [HashMap<u32, u64>; 2],
     pub(crate) attack_swing_parity: HashMap<u32, bool>,
-    pub(crate) next_hero_projectile_wire_id: u32,
     pub(crate) next_combat_buff_instance: u32,
     pub(crate) projectile_trace: Option<tokio::sync::broadcast::Sender<crate::ProjectileFrame>>,
     pub(crate) replay_bytes: Arc<AtomicU64>,
@@ -488,7 +546,7 @@ impl Room {
                             .copied(),
                         bot_profile: s.is_none().then_some("lane-v1"),
                         display_name: if s.is_some() {
-                            "Guest".into()
+                            self.picks[slot].handle.clone()
                         } else {
                             self.picks[slot].bot_name(true)
                         },
@@ -527,8 +585,42 @@ impl Room {
         self.players.len() == 1 && self.known_queue.is_some_and(KnownQueue::is_single_human)
     }
 
-    pub(crate) fn blitz_pure_control_scene(&self) -> bool {
-        self.known_queue == Some(KnownQueue::BlitzPvpPure)
+    /// CE supports playing on the original authenticated stream or opening a
+    /// separate data stream. Decide before draft, even if Rise is installed
+    /// only after the last player locks a hero.
+    pub(crate) fn shared_rise_scene(&self) -> bool {
+        self.known_queue.is_some_and(|q| {
+            matches!(
+                q.mode(),
+                halcyon_types::NativeMode::CasualFive
+                    | halcyon_types::NativeMode::RankedFive
+                    | halcyon_types::NativeMode::CoopBots
+                    | halcyon_types::NativeMode::Private
+                    | halcyon_types::NativeMode::PrivateBots
+                    | halcyon_types::NativeMode::PrivateDraft
+                    | halcyon_types::NativeMode::OneForAll
+                    | halcyon_types::NativeMode::Aram
+                    | halcyon_types::NativeMode::Bravery
+            )
+        })
+    }
+
+    pub(crate) fn shared_scene(&self) -> bool {
+        self.shared_rise_scene() || (!self.solo_scene() && fold_blitz::is_managed(self.known_queue))
+    }
+
+    /// Ranked drafts broadcast their own transition. Blind Fold and Blitz
+    /// both stay on the post-lock roster until the loading countdown expires.
+    pub(crate) fn shared_countdown(&self) -> bool {
+        self.draft_5v5.is_none() && self.shared_scene()
+    }
+
+    pub(crate) fn pvp_blitz_scene(&self) -> bool {
+        !self.solo_scene() && fold_blitz::is_blitz(self.known_queue)
+    }
+
+    pub(crate) fn standard_blitz_pvp(&self) -> bool {
+        self.pvp_blitz_scene() && self.is_standard_blitz()
     }
 
     pub(crate) fn is_standard_blitz(&self) -> bool {

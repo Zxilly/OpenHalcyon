@@ -12,7 +12,10 @@ use halcyon_sim::{Kind, World};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
-const PHASE_DURATION_SECS: f32 = 30.0;
+const RANKED_TURN_SECONDS: f32 = 30.0;
+// 102405 and 147219 both show 53 seconds with ~7s elapsed in the
+// simultaneous 5v5 pick. The 0459 clock must agree with auto-lock.
+const CASUAL_PICK_SECONDS: f32 = 60.0;
 
 /// Closed distinction between simultaneous 5v5 Casual pick/lock and turn-based Ranked BP/Swap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -728,9 +731,16 @@ impl Draft5v5 {
         }
     }
 
+    pub(crate) fn phase_seconds(&self) -> f32 {
+        match self.mode {
+            Draft5v5Mode::RankedBp => RANKED_TURN_SECONDS,
+            Draft5v5Mode::Casual => CASUAL_PICK_SECONDS,
+        }
+    }
+
     pub(crate) fn ranked_packet(&self, world: &World, picks: &[Pick]) -> RankedDraftStatePacket {
         let elapsed = self.step_started.elapsed().as_secs_f32();
-        let remaining = (PHASE_DURATION_SECS - elapsed).max(0.0);
+        let remaining = (self.phase_seconds() - elapsed).max(0.0);
         let seats = std::array::from_fn(|idx| {
             let Some(actor) = world.entities.get(idx).filter(|e| e.kind == Kind::Hero) else {
                 return RankedDraftSeat::default();
@@ -760,7 +770,7 @@ impl Draft5v5 {
             bans: self.bans,
             seats,
             timer_remaining_seconds: remaining,
-            timer_total_seconds: PHASE_DURATION_SECS,
+            timer_total_seconds: self.phase_seconds(),
         }
     }
 
@@ -799,7 +809,7 @@ impl Draft5v5 {
         data: Option<&GameData>,
     ) -> DraftTimeoutOutcome {
         if matches!(self.phase, Draft5v5Phase::Complete)
-            || self.step_started.elapsed().as_secs_f32() < PHASE_DURATION_SECS
+            || self.step_started.elapsed().as_secs_f32() < self.phase_seconds()
         {
             return DraftTimeoutOutcome::None;
         }
@@ -1255,13 +1265,7 @@ fn apply_hero_selection(
             }),
         _ => default_skin_for(data, name),
     };
-    picks[seat] = Pick {
-        preferences: picks[seat].preferences,
-        name: name.to_owned(),
-        skin,
-        selected: true,
-        locked: false,
-    };
+    picks[seat].select(name.to_owned(), skin);
     Ok(())
 }
 
@@ -1325,6 +1329,7 @@ mod ownership_tests {
         let seats: Vec<Seat> = (0..hero_seats).map(|_| Seat::default()).collect();
         let picks: Vec<Pick> = (0..hero_seats)
             .map(|i| Pick {
+                handle: "Guest".into(),
                 preferences: Preferences::default(),
                 name: "Ringo".to_owned(),
                 skin: default_skin_for(data, "Ringo"),

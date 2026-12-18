@@ -163,8 +163,11 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
     });
     r.visible[1].insert(1);
     abilities::publish_before_impacts(&mut r, std::slice::from_ref(&cast));
-    let expected = vec![Message::ability_target_used(1500, u32::MAX, 2)];
-    assert_eq!(seats[2].try_recv().unwrap().into_records(), expected);
+    let expected = seats[2].try_recv().unwrap().into_records();
+    assert_eq!(expected[0], Message::ability_target_used(1500, u32::MAX, 2));
+    assert!(expected[1].is(crate::Opcode::MoveToCorrection));
+    assert!(expected[2].is(crate::Opcode::ApplyBuffCompact));
+    assert_eq!(expected.len(), 3);
     assert_eq!(observers[0].try_recv().unwrap(), expected);
     assert!(observers[1].try_recv().is_err());
     assert!(seats.iter_mut().all(|rx| rx.try_recv().is_err()));
@@ -482,6 +485,9 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
     room.world.clear_attack_reveal(1);
     room.visible[0].extend([1, 2]);
     room.visible[1].insert(2);
+    // Match the production tick. The frame builder can also publish
+    // supplemental hero effects to the observer in this tick.
+    room.tick_observers(&events);
     room.replicate(&events);
     let visible_enemy = streams[0].try_recv().unwrap().into_records();
     let death_index = visible_enemy
@@ -500,9 +506,11 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
     assert!(friendly_death_index < friendly_timer_index);
     assert_eq!(friendly.iter().filter(|m| **m == expected).count(), 1);
 
-    room.tick_observers(&events);
-    let observed = observer.try_recv().unwrap();
-    assert_eq!(observed.iter().filter(|m| **m == expected).count(), 1);
+    let observed = std::iter::from_fn(|| observer.try_recv().ok())
+        .flat_map(|batch| batch.into_iter())
+        .filter(|m| *m == expected)
+        .count();
+    assert_eq!(observed, 1);
     room.replicate(&[]);
     assert!(streams[0].try_recv().is_err());
 

@@ -1,24 +1,26 @@
 use crate::replication::{Batch, slots::tower_aggro::View};
 use crate::{Message, Opcode};
-use halcyon_protocol::{BuffApplication, BuffExtras, BuffPrefix, Fields};
-use halcyon_sim::World;
+use halcyon_protocol::{BuffApplication, BuffDefinition, BuffExtras, BuffPrefix, Fields};
+use halcyon_sim::{ARAL_FIRST_STATIC_ACTOR, ARAL_GUARDS, ARAL_SIDE_SLOTS, World};
 
-// Local target slot, protecting tower slots, first-side instance. Side two adds 8 slots and 35 instances.
-const TARGETS: [(u8, &[u8], u32); 5] = [
-    (1, &[3, 4], 2021),
-    (3, &[5], 2027),
-    (4, &[5], 2033),
-    (5, &[6], 2039),
-    (6, &[7], 2045),
-];
+// Applications in the original opening follow the guarded scene slots.
+const FIRST_GUARD_INSTANCE: u32 = 2021;
+const INSTANCE_STRIDE: u32 = 6;
+const INSTANCE_SIDE_OFFSET: u32 = 35;
 
 fn profile(slot: u8) -> Option<(&'static [u8], u32)> {
-    let side = slot / 8;
-    let (_, guards, instance) = TARGETS.iter().find(|x| x.0 == slot % 8 && side < 2)?;
-    Some((guards, instance + 35 * u32::from(side)))
+    let side = slot / ARAL_SIDE_SLOTS;
+    let (index, &(_, guards)) = ARAL_GUARDS
+        .iter()
+        .enumerate()
+        .find(|(_, x)| x.0 == slot % ARAL_SIDE_SLOTS && side < 2)?;
+    let instance = FIRST_GUARD_INSTANCE
+        + INSTANCE_STRIDE * index as u32
+        + INSTANCE_SIDE_OFFSET * u32::from(side);
+    Some((guards, instance))
 }
 fn sim_id(slot: u8) -> u32 {
-    501 + u32::from(slot)
+    ARAL_FIRST_STATIC_ACTOR + u32::from(slot)
 }
 fn wire_id(slot: u8) -> u32 {
     2000 + u32::from(slot)
@@ -35,7 +37,7 @@ fn application(slot: u8, count: u16) -> Option<Message> {
                 target: wire_id(slot),
                 source: wire_id(slot),
                 instance,
-                definition: 205,
+                definition: BuffDefinition::TurretInvulnerable.as_raw(),
                 duration_bits: 0xbc00,
             },
             extras: Some(BuffExtras {
@@ -58,7 +60,7 @@ pub(crate) fn restore(world: &World, team: Option<u8>, slot: u8) -> Option<Messa
     let (guards, _) = profile(slot)?;
     let mut count = 0;
     for &guard in guards {
-        let id = sim_id(guard + 8 * (slot / 8));
+        let id = sim_id(guard + ARAL_SIDE_SLOTS * (slot / ARAL_SIDE_SLOTS));
         let index = world.entities.binary_search_by_key(&id, |e| e.id).ok()?;
         let e = world.entities.view(index);
         if team.is_some_and(|side| !world.visible(side, &e)) {
@@ -105,7 +107,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
     m.is(Opcode::ApplyBuffExtended)
         && effect.prefix.source == wire_id(slot)
         && effect.prefix.instance == instance
-        && effect.prefix.definition == 205
+        && effect.prefix.definition == BuffDefinition::TurretInvulnerable.as_raw()
         && effect.prefix.duration_bits == 0xbc00
         && matches!(effect.suffix, [] | [0, 0, 0, 0])
         && effect.extras.is_some_and(|e| {
@@ -143,10 +145,10 @@ impl View {
             return;
         }
         self.guard_links.fallen |= 1 << slot;
-        let side = slot / 8;
-        for (target, guards, _) in TARGETS {
-            let target = target + side * 8;
-            if guards.contains(&(slot % 8))
+        let side = slot / ARAL_SIDE_SLOTS;
+        for (target, guards) in ARAL_GUARDS {
+            let target = target + side * ARAL_SIDE_SLOTS;
+            if guards.contains(&(slot % ARAL_SIDE_SLOTS))
                 && self.guard_links.granted & (1 << target) != 0
                 && self.registered(sim_id(target), target)
                 && self.guard_links.fallen & (1 << target) == 0
@@ -290,7 +292,7 @@ mod tests {
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
         room.world.use_aral_lane().unwrap();
-        let opening = super::super::opening(&mut room, None);
+        let opening = super::super::opening(&mut room, 0, None);
         let view = &mut room.scene_views[0];
         view.declarations(&opening);
         view.accept_guard_links(&opening);

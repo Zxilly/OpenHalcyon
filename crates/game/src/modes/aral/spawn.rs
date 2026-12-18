@@ -9,6 +9,30 @@ use crate::modes::scene::spawn_common::{
 };
 use crate::replication::{messages, messages::wire_id, slots::point_move};
 
+/// 42 opening frames across seven matches. The forward vector belongs
+/// to the pad on that team, irrespective of its occupant's actor ID.
+/// The east pad's Z component varied by one ULP (five vs two records).
+pub(crate) fn pad_facing(team: u8, slot: usize) -> Option<[f32; 3]> {
+    const DIRECTIONS: [[[u32; 3]; 3]; 2] = [
+        [
+            [0x3f7f_f357, 0, 0xbca1_02fb],
+            [0x3f7f_e53e, 0, 0xbcea_1179],
+            [0x3f7f_e278, 0x8000_0000, 0x3cf5_e62c],
+        ],
+        [
+            [0xbf7f_ec19, 0, 0x3cc9_e015],
+            [0xbf7f_68aa, 0, 0x3d8b_1965],
+            [0xbf7f_ef3b, 0, 0xbcb9_4fa3],
+        ],
+    ];
+    Some(
+        DIRECTIONS
+            .get(usize::from(team))?
+            .get(slot)?
+            .map(f32::from_bits),
+    )
+}
+
 /// One actual ARAL tower or crystal, registered at its observed map slot.
 pub(crate) fn structure(world: &World, entity: ActorView<'_>) -> Option<Message> {
     three_lane_structure_spawn(world, entity, ThreeLaneStructureMode::Aral)

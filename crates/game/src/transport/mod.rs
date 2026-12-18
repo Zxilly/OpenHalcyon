@@ -319,18 +319,31 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     // Hold ~12.8s of 20 Hz gameplay batches so brief Android `onPause` interruptions
     // (3–5s NFC popup / notification shade) never overflow backpressure and drop the socket.
     let (tx, mut rx) = mpsc::channel(256);
-    let (seat, ch, generation, initial) = room
-        .lock()
-        .unwrap()
-        .attach(uuid, tx.clone(), stalled)
-        .ok_or(bad("unavailable seat"))?;
-    let mut replay_root = (seat == 0
-        && (ch == 1 || {
-            let state = room.lock().unwrap();
-            state.legacy_aral() || state.solo_scene() || state.blitz_pure_control_scene()
-        }))
-    .then(|| manager.0.replay_directory.lock().unwrap().clone())
-    .flatten();
+    let mut replay_health = recording::health::ReplayHealth::default();
+    let mut replay_locomotion = recording::locomotion::ReplayLocomotion::default();
+    let replay_dir = manager.0.replay_directory.lock().unwrap().clone();
+    let ((seat, ch, generation, initial), mut replay_root, mut data_opening) = {
+        let mut state = room.lock().unwrap();
+        let connection = state
+            .attach(uuid, tx.clone(), stalled)
+            .ok_or(bad("unavailable seat"))?;
+        let (seat, ch, _, ref initial) = connection;
+        let root = replay_dir.filter(|_| {
+            seat == 0
+                && (ch == 1 || state.legacy_aral() || state.solo_scene() || state.shared_scene())
+        });
+        // A data-channel attach can release the simulation immediately. Bind
+        // the keyframe to its scene while still holding the same lock. A
+        // slow socket write must not turn a tick-zero opening into a rejoin.
+        let first = (root.is_some() && ch == 1).then(|| {
+            let snapshot = recording::keyframe::Snapshot::capture(&state, seat, state.world.tick);
+            let mut records = initial.clone();
+            replay_health.append(&state, seat, &mut records, true);
+            replay_locomotion.append(&state, seat, &mut records, true);
+            (snapshot, records)
+        });
+        (connection, root, first)
+    };
     let mut recording = None;
     let connected = Connected(room.clone(), seat, ch, generation);
     let (mut rd, mut wr) = sock.into_split();
@@ -346,9 +359,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         ) = {
             let state = room.lock().unwrap();
             let solo = ch == 0 && state.solo_scene();
-            let blitz_pure_control = ch == 0 && state.blitz_pure_control_scene();
+            let shared_control = ch == 0 && state.shared_scene();
             let actor = state.world.entities.view(seat);
-            let slot = if (ch == 0 && state.legacy_aral()) || solo || blitz_pure_control {
+            let slot = if (ch == 0 && state.legacy_aral()) || solo || shared_control {
                 state.hero_slot(&actor)
             } else {
                 None
@@ -365,7 +378,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 .then(draft_diagnostic::DraftDeliveries::default);
             let blitz_inventory = blitz_solo.then(recording::keyframe::BlitzInventory::default);
             (
-                solo || blitz_pure_control,
+                solo || shared_control,
                 registration,
                 aral_owner,
                 draft_deliveries,
@@ -373,8 +386,6 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             )
         };
         let mut zones = zone_lifecycle::ZoneLifecycle::default();
-        let mut replay_health = recording::health::ReplayHealth::default();
-        let mut replay_locomotion = recording::locomotion::ReplayLocomotion::default();
         let mut aral_inventory_known = false;
         let mut data_header = ch == 1;
         while let Some(mut batch) = next {
@@ -533,7 +544,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                         root,
                         state.id,
                         generation,
-                        state.world.tick,
+                        data_opening
+                            .as_ref()
+                            .map_or(state.world.tick, |(snapshot, _)| snapshot.tick),
                         state.replay_bytes.clone(),
                         metadata,
                     )
@@ -542,13 +555,18 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             }
             if let Some(recorder) = recording.as_mut() {
                 let mut state = room.lock().unwrap();
-                let tick = state.world.tick;
+                let (first_snapshot, first_batch) = data_opening.take().unzip();
+                let tick = first_snapshot
+                    .as_ref()
+                    .map_or(state.world.tick, |snapshot| snapshot.tick);
                 if state.seats[seat].peers[ch]
                     .as_ref()
                     .is_some_and(|peer| peer.generation == generation)
                 {
                     let fallback;
-                    let checkpoint = if recorder.wants_checkpoint(tick) {
+                    let checkpoint = if let Some(snapshot) = &first_snapshot {
+                        Some(snapshot)
+                    } else if recorder.wants_checkpoint(tick) {
                         if let Some(snapshot) = state.replay_keyframe.as_ref().filter(|snapshot| {
                             !recorder.is_first_sample()
                                 && snapshot.tick / recording::CHUNK_TICKS
@@ -562,10 +580,12 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                     } else {
                         None
                     };
-                    let mut records = replay_terminal.unwrap_or_else(|| batch.into_records());
+                    let mut records = first_batch
+                        .or(replay_terminal)
+                        .unwrap_or_else(|| batch.into_records());
                     // Only refresh seekable chunk-boundary keyframes; live non-checkpoint ticks
                     // must record the exact live TCP stream without .vgr-only synthetic packets.
-                    if checkpoint.is_some() {
+                    if first_snapshot.is_none() && checkpoint.is_some() {
                         replay_health.append(&state, seat, &mut records, true);
                         replay_locomotion.append(&state, seat, &mut records, true);
                     }

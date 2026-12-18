@@ -9,9 +9,9 @@ const STARTERS: [AralItem; 2] = [
     AralStarter::HealingFlask.grant(),
     AralStarter::VisionTotem.grant(),
 ];
-// All 18 observed starter pairs are followed by this permanent self buff.
-// Its gameplay effect is unknown. Do not apply an additional sim modifier.
-const STARTER_BUFF: u16 = 1062;
+// The same compact camera adjustment follows the two grants in ARAL
+// and Standard Blitz. The 3v3 recharge rule is already applied by the sim.
+const STARTER_BUFF: u16 = halcyon_protocol::BuffDefinition::Standard3v3ScoutCamAdjust.as_raw();
 
 fn starter_inventory(hero: ActorView<'_>) -> bool {
     hero.kind == halcyon_sim::Kind::Hero
@@ -32,23 +32,37 @@ pub(super) fn defer_starters(hero: ActorView<'_>, declaration: Message) -> Messa
     }
     let mut body = HeroSpawnBody::read_unpadded_or_padded(&declaration.body)
         .expect("locally encoded ARAL hero declaration");
+    defer_initial_slots(hero, &mut body);
+    body.encode()
+}
+
+pub(crate) fn defer_initial_slots(hero: ActorView<'_>, body: &mut HeroSpawnBody) {
+    if !starter_inventory(hero) {
+        return;
+    }
     body.item_count = 0;
     body.item_ids.fill(0);
     body.item_handles.fill(0);
     body.item_stacks.fill(0);
     body.item_cooldowns.fill(0.);
     body.item_charges.fill(0);
-    body.encode()
 }
 
 /// ff8a37e1 #2728, 8033dd36 #1708 and b98d3255 #1763: reverse seat
 /// order, two 043D then 043E per hero, immediately before 03EF.
 pub(crate) fn append_starters(room: &mut Room, out: &mut Vec<Message>) {
-    if !room.legacy_aral() || room.world.tick != 0 {
+    let blitz = room.is_standard_blitz();
+    if (!room.legacy_aral() && !blitz) || room.world.tick != 0 {
         return;
     }
     let start = out.len();
-    for seat in (0..super::SEATS).rev() {
+    // Pure uses team-major order even for alternating registration. In
+    // 20bfc7d1 the first grants are at #762/765/768/771/774/777.
+    let mut seats = std::array::from_fn::<_, { super::SEATS }, _>(|i| i);
+    if blitz {
+        seats.sort_by_key(|&seat| room.world.entities[seat].team);
+    }
+    for seat in seats.into_iter().rev() {
         let Some(hero) = room.world.entities.get_view(seat) else {
             continue;
         };
@@ -65,14 +79,21 @@ pub(crate) fn append_starters(room: &mut Room, out: &mut Vec<Message>) {
                     target: actor,
                     source: actor,
                     duration_bits: BuffApplication::INFINITE_DURATION_BITS,
-                    instance: room.allocate_combat_buff_instance(),
+                    instance: if blitz {
+                        crate::modes::scene::spawn_stage::periodic_instance(
+                            halcyon_protocol::BuffDefinition::Standard3v3ScoutCamAdjust,
+                            hero.id,
+                        )
+                    } else {
+                        room.allocate_combat_buff_instance()
+                    },
                     definition: STARTER_BUFF,
                 },
                 extras: None,
                 suffix: &[],
             }
             .to_message()
-            .expect("ARAL starter buff"),
+            .expect("3v3 starter buff"),
         );
     }
     for view in &mut room.scene_views {
@@ -81,7 +102,10 @@ pub(crate) fn append_starters(room: &mut Room, out: &mut Vec<Message>) {
 }
 
 #[derive(Default)]
-pub(crate) struct ProjectedSlots([Option<std::num::NonZeroU32>; halcyon_sim::ARAL_ITEM_CAPACITY]);
+pub(crate) struct ProjectedSlots {
+    handles: [Option<std::num::NonZeroU32>; halcyon_sim::ARAL_ITEM_CAPACITY],
+    stacks: halcyon_protocol::ItemStacks,
+}
 
 pub(crate) fn affects_owner(message: &Message, owner: u32) -> bool {
     match message.known_opcode() {
@@ -100,6 +124,9 @@ pub(crate) fn affects_owner(message: &Message, owner: u32) -> bool {
                 .ok()
                 .is_some_and(|body| body.actor == owner)
         }
+        Some(crate::Opcode::ItemActivated) => message
+            .self_targeted_item()
+            .is_some_and(|(actor, _)| actor == owner),
         Some(crate::Opcode::ConsumeItem) => {
             halcyon_protocol::ConsumeItemBody::read_exact_or_padded(&message.body)
                 .ok()
@@ -120,11 +147,15 @@ pub(crate) fn record_delivery(view: &mut Option<ProjectedSlots>, owner: u32, bat
                     && let Ok(spawn) =
                         halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body)
                 {
+                    let Ok(items) = spawn.inventory_stacks() else {
+                        continue;
+                    };
+                    slots.stacks = items;
                     let count = (spawn.item_count as usize).min(spawn.item_handles.len());
                     for &handle in &spawn.item_handles[..count] {
                         if let Some(instance) = std::num::NonZeroU32::new(handle)
-                            && !slots.0.contains(&Some(instance))
-                            && let Some(slot) = slots.0.iter_mut().find(|slot| slot.is_none())
+                            && !slots.handles.contains(&Some(instance))
+                            && let Some(slot) = slots.handles.iter_mut().find(|slot| slot.is_none())
                         {
                             *slot = Some(instance);
                         }
@@ -136,18 +167,36 @@ pub(crate) fn record_delivery(view: &mut Option<ProjectedSlots>, owner: u32, bat
                 if let (Some(view), Ok(grant)) = (
                     view.as_mut(),
                     halcyon_protocol::ItemGrantBody::read_exact_or_padded(&m.body),
-                ) && let Some(instance) = std::num::NonZeroU32::new(grant.instance)
-                    && let Some(slot) = view.0.iter_mut().find(|slot| slot.is_none())
+                ) && let Some(id) = grant.apply_to(&mut view.stacks)
+                    && let Some(instance) = std::num::NonZeroU32::new(id)
+                    && !view.handles.contains(&Some(instance))
+                    && let Some(slot) = view.handles.iter_mut().find(|slot| slot.is_none())
                 {
                     *slot = Some(instance);
+                }
+            }
+            Some(crate::Opcode::ItemActivated) => {
+                if let (Some(view), Some((_, id))) = (view.as_mut(), m.self_targeted_item())
+                    && halcyon_protocol::ItemStack::consume_self_targeted(&mut view.stacks, id)
+                    && let Some(handle) = view
+                        .handles
+                        .iter_mut()
+                        .find(|slot| slot.is_some_and(|h| h.get() == id))
+                {
+                    *handle = None;
                 }
             }
             Some(crate::Opcode::ConsumeItem) => {
                 if let (Some(view), Ok(consume)) = (
                     view.as_mut(),
                     halcyon_protocol::ConsumeItemBody::read_exact_or_padded(&m.body),
-                ) && let Some(instance) = std::num::NonZeroU32::new(consume.instance)
-                    && let Some(slot) = view.0.iter_mut().find(|slot| **slot == Some(instance))
+                ) && consume.apply_to(&mut view.stacks)
+                    && !view.stacks.contains_key(&consume.instance)
+                    && let Some(instance) = std::num::NonZeroU32::new(consume.instance)
+                    && let Some(slot) = view
+                        .handles
+                        .iter_mut()
+                        .find(|slot| **slot == Some(instance))
                 {
                     *slot = None;
                 }
@@ -203,8 +252,8 @@ fn authoritative_indices(
     indices: [u8; 2],
 ) -> Option<[u8; 2]> {
     let [i, j] = indices.map(usize::from);
-    let left = view.0.get(i).copied().flatten()?;
-    let right = view.0.get(j).copied().flatten()?;
+    let left = view.handles.get(i).copied().flatten()?;
+    let right = view.handles.get(j).copied().flatten()?;
     let find = |instance: std::num::NonZeroU32| {
         inventory
             .slots()
@@ -244,7 +293,7 @@ pub(crate) fn reorder(room: &mut Room, seat: usize, channel: usize, actor: u32, 
         .aral_reorder_view
         .as_mut()
         .expect("validated owner view")
-        .0
+        .handles
         .swap(usize::from(slots[0]), usize::from(slots[1]));
     let mut shared = None;
     for (other, session) in room.seats.iter().enumerate() {
@@ -294,7 +343,7 @@ mod tests {
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
         let before = room.world.state_digest();
-        let opening = crate::modes::aral::opening(&mut room, None);
+        let opening = crate::modes::aral::opening(&mut room, 0, None);
         let spawns = |messages: &[Message]| {
             messages
                 .iter()
@@ -344,7 +393,7 @@ mod tests {
         record_delivery(&mut view, 1500, &grants);
         let held: Vec<_> = view
             .unwrap()
-            .0
+            .handles
             .into_iter()
             .flatten()
             .map(|h| h.get())
@@ -353,7 +402,7 @@ mod tests {
         assert_eq!(room.world.state_digest(), before);
         let team = room.world.entities[0].team;
         room.world.tick = 1;
-        let rejoin = crate::modes::aral::opening(&mut room, Some(team));
+        let rejoin = crate::modes::aral::opening(&mut room, 0, Some(team));
         let hero = spawns(&rejoin)
             .into_iter()
             .find(|h| h.actor == 1500)
@@ -584,11 +633,11 @@ mod tests {
         let other = messages::item_grant(1501, 457, 2000);
         let mut view = None;
         record_delivery(&mut view, 1500, &[spawn.clone(), grant.clone()]);
-        assert_eq!(view.as_ref().unwrap().0[0].unwrap().get(), 2000);
+        assert_eq!(view.as_ref().unwrap().handles[0].unwrap().get(), 2000);
         let authored = [spawn.clone(), grant, modifier, other.clone()];
         let live = without_existing_baseline(&authored, 1500).unwrap();
         assert_eq!(live, [spawn, other]);
         record_delivery(&mut view, 1500, &live);
-        assert!(view.unwrap().0[1..].iter().all(Option::is_none));
+        assert!(view.unwrap().handles[1..].iter().all(Option::is_none));
     }
 }
