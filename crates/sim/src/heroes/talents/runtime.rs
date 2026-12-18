@@ -651,7 +651,15 @@ const RUNTIME_TALENT_SOURCES: &[(&str, &str)] = &[
         "kits/captains_supports.rs",
         include_str!("../kits/captains_supports.rs"),
     ),
+    ("kits/caine.rs", include_str!("../kits/caine.rs")),
+    ("kits/glaive.rs", include_str!("../kits/glaive.rs")),
+    (
+        "kits/shimmer_strike.rs",
+        include_str!("../kits/shimmer_strike.rs"),
+    ),
+    ("kits/skaarf.rs", include_str!("../kits/skaarf.rs")),
     ("kits/mages.rs", include_str!("../kits/mages.rs")),
+    ("kits/baptiste.rs", include_str!("../kits/baptiste.rs")),
     (
         "kits/warriors_brawlers.rs",
         include_str!("../kits/warriors_brawlers.rs"),

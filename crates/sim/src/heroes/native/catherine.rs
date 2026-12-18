@@ -262,6 +262,8 @@ impl Room<'_> {
                 ability.status.channel = 0;
                 ability.status.channel_until = 0;
                 self.entities.take_cast(j, tick);
+            } else {
+                self.blocked_debuff(j, team, events);
             }
             let applied = crate::items::shop::mitigated(damage, shield, pierce);
             self.hurt(src, team, j, applied, DamageSchool::Crystal, events);

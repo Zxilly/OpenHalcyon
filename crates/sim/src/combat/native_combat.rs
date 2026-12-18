@@ -948,7 +948,7 @@ mod tests {
                 events.contains(&Event::Progression(ProgressionEvent::GoldAward {
                     id: 1,
                     amount: gold,
-                    reward: crate::RewardSource::Bounty
+                    reward: crate::RewardSource::LaneLastHit
                 }))
             );
             assert!(
@@ -1001,6 +1001,121 @@ mod tests {
     }
 
     #[test]
+    fn chakram_is_interruptible_until_launch_but_returns_to_a_fallen_owner() {
+        for interrupt in [true, false] {
+            let mut w = room(original(), "Idris");
+            w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
+            w.command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(Position { x: 4., y: 0. }),
+                },
+            )
+            .unwrap();
+            w.tick = 4;
+            let mut events = vec![];
+            w.advance_cast(0, &mut events);
+            let mut advance = |world: &mut World, ticks: u64| {
+                for _ in 0..ticks {
+                    world.tick += 1;
+                    world.advance_spell_family::<crate::heroes::native::chakram::Chakram>(
+                        &mut events,
+                    );
+                }
+            };
+            if interrupt {
+                // #8866..8901. A rejected cast would not have paid 30.
+                advance(&mut w, 4);
+                w.entities.status_mut(0).stun_until = w.tick + 3;
+            } else {
+                advance(&mut w, 7);
+                w.entities.set_hp(0, 0.);
+                advance(&mut w, 2);
+                w.entities.set_position(0, Position { x: 55., y: 0. });
+            }
+            advance(&mut w, 45);
+            let catches: Vec<_> = events
+                .iter()
+                .filter_map(|evt| match evt {
+                    Event::HeroAbility(crate::HeroAbilityEvent::ChakramCatch {
+                        position, ..
+                    }) => Some(*position),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                events.iter().any(|evt| matches!(
+                    evt,
+                    Event::HeroAbility(crate::HeroAbilityEvent::ChakramLaunch { .. })
+                )),
+                !interrupt
+            );
+            assert_eq!(
+                catches,
+                if interrupt {
+                    vec![]
+                } else {
+                    vec![Position::default()]
+                }
+            );
+            assert_eq!(w.kit_resource_value(0), 70.);
+        }
+    }
+
+    #[test]
+    fn chakram_can_pass_its_owner_and_hit_a_third_time_during_dont_catch() {
+        let mut w = room(original(), "Idris");
+        w.entities.set_position(1, Position { x: 1., y: 0. });
+        w.entities.set_position(3, Position { x: -5., y: 0. });
+        w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
+        w.command(
+            1,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(Position { x: 2., y: 0. }),
+            },
+        )
+        .unwrap();
+        w.tick = 4;
+        let mut events = vec![];
+        w.advance_cast(0, &mut events);
+        w.entities.hero_kit_or_insert(0).timers[crate::heroes::native::chakram::DONT_CATCH] = 55;
+        for _ in 0..85 {
+            w.tick += 1;
+            w.advance_spell_family::<crate::heroes::native::chakram::Chakram>(&mut events);
+        }
+        let damage: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target,
+                    effect: crate::ImpactEffect::IdrisChakram,
+                    ..
+                }) => Some(*target),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            damage.iter().filter(|&&id| id == 2).count() >= 3,
+            "{damage:?}"
+        );
+        assert_eq!(damage.iter().filter(|&&id| id == 4).count(), 2);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(
+                    event,
+                    Event::HeroAbility(crate::HeroAbilityEvent::ChakramCatch { .. })
+                ))
+                .count(),
+            1
+        );
+        assert_eq!(w.kit_resource_value(0), 100.);
+    }
+
+    #[test]
     fn supplemented_chakram_refunds_each_hero_impact_and_debits_stamina_at_release() {
         let data = original();
         let mut w = room(data, "Idris");
@@ -1033,13 +1148,10 @@ mod tests {
         .unwrap();
         w.tick = 4;
         w.advance_cast(0, &mut Vec::new());
-        assert_eq!(
-            crate::heroes::native::chakram::stamina(w.entities.status(0), w.tick),
-            70.
-        );
+        assert_eq!(w.kit_resource_value(0), 70.);
         assert_eq!(w.entities.cooldown(0)[1], 174);
         let mut events = Vec::new();
-        for _ in 0..20 {
+        for _ in 0..42 {
             w.tick += 1;
             w.advance_spell_family::<crate::heroes::native::chakram::Chakram>(&mut events);
         }
@@ -1059,10 +1171,7 @@ mod tests {
         let expected = 85. + 0.8 * level_four_infusion;
         assert_eq!(hits.len(), 2);
         assert!(hits.iter().all(|hit| (hit - expected).abs() < 0.001));
-        assert!(
-            (crate::heroes::native::chakram::stamina(w.entities.status(0), w.tick) - 94.).abs()
-                < 0.01
-        );
+        assert_eq!(w.kit_resource_value(0), 90.);
     }
 
     #[test]

@@ -101,19 +101,8 @@ impl Room<'_> {
                 continue;
             }
             let amount = crate::items::shop::mitigated(damage, t.stats.shield, pierce);
-            if self.has_arcane_fire(t.id, source)
-                && !self
-                    .entities
-                    .status(j)
-                    .blocks_movement_impairment(self.state.tick)
-            {
-                let tick = self.state.tick;
-                let rt = self.entities.ability_runtime_mut(j);
-                rt.status.stun_until = rt.status.stun_until.max(stun_end);
-                rt.status.channel = 0;
-                rt.status.channel_until = 0;
-                self.entities.take_cast(j, tick);
-                self.entities.combat_clock_mut(j).winding = None;
+            if self.has_arcane_fire(t.id, source) {
+                self.apply_interrupting_stun(j, team, stun_end, events);
             }
             self.hurt(source, team, j, amount, DamageSchool::Crystal, events);
         }

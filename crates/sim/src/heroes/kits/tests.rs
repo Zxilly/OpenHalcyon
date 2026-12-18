@@ -105,6 +105,90 @@ fn inara_aral_kick_uses_lane_minion_travel_speed() {
 }
 
 #[test]
+fn fortress_packmates_charges_in_range_and_holds_two_seconds_after_separation() {
+    let (mut world, ..) = prepare_hero_matchup(kit_spec_by_hero_id("Fortress").unwrap(), 259);
+    let team = world.entities[0].team;
+    let indices: Vec<_> = world
+        .entities
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| *i != 0 && e.team == team && e.kind == Kind::Hero)
+        .map(|(i, _)| i)
+        .collect();
+    let origin = world.entities.position(0);
+    for &ally in &indices {
+        world.entities.set_position(
+            ally,
+            Position {
+                x: origin.x + 6.,
+                y: origin.y,
+            },
+        );
+    }
+    let sample = |w: &mut World, tick, distance| {
+        w.tick = tick;
+        w.entities.set_position(
+            indices[0],
+            Position {
+                x: origin.x + distance,
+                y: origin.y,
+            },
+        );
+        w.tick_hero_kits(&mut vec![]);
+        w.kit_bonus_stats(0).move_speed_flat
+    };
+    assert_eq!(sample(&mut world, 1, 4.), 0.);
+    assert_eq!(sample(&mut world, 20, 4.1), 0.);
+    assert_eq!(sample(&mut world, 21, 4.), 0.);
+    assert_eq!(sample(&mut world, 40, 4.), 0.);
+    assert_eq!(sample(&mut world, 41, 4.), 1.7);
+    assert_eq!(sample(&mut world, 80, 4.1), 1.7);
+    assert_eq!(sample(&mut world, 81, 4.1), 0.);
+    assert_eq!(sample(&mut world, 82, 3.), 0.);
+    assert_eq!(sample(&mut world, 102, 3.), 1.7);
+    assert_eq!(sample(&mut world, 103, 6.), 1.7);
+    assert_eq!(sample(&mut world, 141, 3.), 1.7);
+    assert_eq!(sample(&mut world, 145, 5.), 1.7);
+    world.kit_on_death(0);
+    assert_eq!(sample(&mut world, 146, 3.), 0.);
+}
+
+#[test]
+fn minion_pursuit_waits_for_knockback_landing() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(440, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+    world.select_hero(0, "Inara", data).unwrap();
+    world.use_blitz().unwrap();
+    world.install_map_data(data).unwrap();
+    world.enable_builtin_hero_kits();
+    step_ticks(&mut world, 10 * crate::TICK_HZ as usize);
+    let idx = world
+        .entities
+        .iter()
+        .position(|unit| {
+            unit.team == 1 && unit.type_id == halcyon_data::EntityTemplate::LeadMinion.as_raw()
+        })
+        .unwrap();
+    let before = world.entities.position(idx);
+    let mut events = vec![];
+    let from = Position {
+        x: before.x + 1.,
+        y: before.y,
+    };
+    HeroKitContext::new(&mut world, &mut events, 0).knockback(idx, from, 3., 0.);
+    let landing = world.entities.position(idx);
+    assert!(landing.dist(before) > 1.);
+    for _ in 0..4 {
+        world.step();
+        assert_eq!(world.entities.position(idx), landing);
+    }
+    world.step();
+    assert_ne!(world.entities.position(idx), landing);
+}
+
+#[test]
 fn inara_kick_origin_includes_the_close_wave_and_excludes_targets_outside_the_cone() {
     use halcyon_data::EntityTemplate;
 
@@ -272,6 +356,96 @@ fn ally_barriers_allow_range_leeway_only_at_release() {
                 "{hero}"
             );
         }
+    }
+}
+
+#[test]
+fn directional_channels_use_the_whole_ray_and_integrate_the_native_dps() {
+    use crate::heroes::engine::KitEffect;
+    // CE Joule C: CHANNEL_TIME=1.5, TICKS_PER_SECOND=6, DAMAGE_PER_SEC=600.
+    // CE SAW B: Channel_Duration=2, TicksDuringChannel=6, DPS=140.
+    for (name, slot, schedule, per_hit) in [
+        (
+            "Joule",
+            AbilitySlot::C,
+            &[1, 4, 7, 11, 14, 17, 21, 24, 27][..],
+            100.,
+        ),
+        (
+            "SAW",
+            AbilitySlot::B,
+            &[1, 7, 14, 21, 27, 34][..],
+            280. / 6.,
+        ),
+    ] {
+        let (mut world, source, _, close) =
+            prepare_hero_matchup(kit_spec_by_hero_id(name).unwrap(), 242);
+        let team = world.entities[world.index(close).unwrap()].team;
+        let mut targets = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.team == team && a.kind == Kind::Hero && a.id != close)
+            .map(|(idx, _)| idx)
+            .collect::<Vec<_>>();
+        targets.truncate(2);
+        let far = world.entities[targets[0]].id;
+        let off = world.entities[targets[1]].id;
+        world
+            .entities
+            .set_position(targets[0], Position { x: 34., y: 0. });
+        world
+            .entities
+            .set_position(targets[1], Position { x: 32., y: 3. });
+        world.entities[0].item_stats.crystal = 0.;
+        for victim in [close, far, off] {
+            let idx = world.index(victim).unwrap();
+            world.entities[idx].stats.shield = 0.;
+            world.entities.set_max_hp(idx, 4000.);
+            world.entities.set_hp(idx, 4000.);
+        }
+        let mut events = vec![];
+        world
+            .kit_execute_release(
+                0,
+                slot,
+                1,
+                CastTarget::Point(Position { x: 25., y: 0. }),
+                &mut events,
+            )
+            .unwrap();
+        let mut times = vec![];
+        for tick in 1..=45 {
+            world.tick = tick;
+            events.clear();
+            world.advance_spell_family::<KitEffect>(&mut events);
+            let mut victims = vec![];
+            for event in &events {
+                match event {
+                    Event::Combat(CombatEvent::ChannelPulse { source: id, .. })
+                        if *id == source =>
+                    {
+                        times.push(tick)
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source: id,
+                        target,
+                        amount,
+                        ..
+                    }) if *id == source && [close, far, off].contains(target) => {
+                        assert!((*amount - per_hit).abs() < 0.001, "{name} {tick} {amount}");
+                        victims.push(*target);
+                    }
+                    _ => {}
+                }
+            }
+            if schedule.contains(&tick) {
+                assert_eq!(victims, [close, far], "{name} at {tick}");
+            } else {
+                assert!(victims.is_empty(), "{name} at {tick}");
+            }
+        }
+        assert_eq!(times, schedule);
     }
 }
 
@@ -1611,15 +1785,18 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
             },
         )
         .unwrap();
+        let leap = Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::Point(Position { x: 29., y: 0. }),
+        };
         step_ticks(&mut w, 4);
-        w.command(
-            h,
-            Command::Cast {
-                slot: AbilitySlot::C,
-                target: CastTarget::Point(Position { x: 29.0, y: 0.0 }),
-            },
-        )
-        .unwrap();
+        assert_eq!(w.command(h, leap), Err("cooldown"));
+        let ready = step_ticks(&mut w, 6);
+        assert!(ready.iter().any(|e| matches!(
+            e,
+            Event::HeroAbility(crate::HeroAbilityEvent::IdrisLeapReady { .. })
+        )));
+        w.command(h, leap).unwrap();
         step_ticks(&mut w, 6);
         let enemy_idx = w.entities.iter().position(|u| u.id == e).unwrap();
         assert!(w.entities.hp(enemy_idx) < 4000.0);
@@ -2711,7 +2888,10 @@ mod wave_a_hero_kit_gap_tests {
             learn_all_round_robin(&mut wg, hg);
             equip_special(&mut wg, 0, TalentSpecial::GlaiveAfterburnPuntStun);
             let eidx = wg.entities.iter().position(|e| e.id == eg).unwrap();
-            let epos = wg.entities.position(eidx);
+            // Aim through the victim. Afterburn always travels eight
+            // units, including when the requested point is closer.
+            let epos = Position { x: 30., y: 0. };
+            wg.entities.set_position(eidx, epos);
             wg.command(
                 hg,
                 Command::Cast {
@@ -2831,8 +3011,7 @@ mod wave_a_hero_kit_gap_tests {
                 .map(|_| {
                     step_n(&mut wi, 1);
                     wi.entities
-                        .spells::<KitEffect>()
-                        .filter(|eff| matches!(eff.kind, KitEffectKind::Projectile { .. }))
+                        .spells::<crate::heroes::native::chakram::Chakram>()
                         .count()
                 })
                 .max()
@@ -3341,6 +3520,11 @@ mod wave_a_hero_kit_gap_tests {
             let (mut w2, h2, a2, e2) = setup_matchup(spec, seed);
             for (w, h, a, e) in [(&mut w1, h1, a1, e1), (&mut w2, h2, a2, e2)] {
                 learn_all_round_robin(w, h);
+                if spec.hero_id == "Glaive" {
+                    // Finish the eight-unit dash within Twisted Stroke range.
+                    let victim = w.index(e).unwrap();
+                    w.entities.set_position(victim, Position { x: 30., y: 0. });
+                }
                 if spec.hero_id == "Skye" {
                     w.command(h, Command::Attack(e)).unwrap();
                     step_n(w, 8);
@@ -3385,8 +3569,9 @@ mod wave_a_hero_kit_gap_tests {
                     w.command(h, Command::Cast { slot, target })
                         .unwrap_or_else(|err| panic!("{} {slot:?} failed: {err}", spec.hero_id));
                     step_n(w, 6);
+                    // A released dash can still be in flight or recovering.
                     for _ in 0..40 {
-                        if w.entities.cast(0).is_none() {
+                        if w.entities.cast(0).is_none() && !w.lance_recovering(0) {
                             break;
                         }
                         step_n(w, 1);
@@ -3750,7 +3935,7 @@ fn churnwalker_rejects_repeat_hooks_and_clears_broken_links() {
     step_ticks(&mut world, 12);
     assert_eq!(links(&world), [second]);
 
-    // Generic LungeHook effects have no required mark, even from the same caster.
+    // Generic tethers have no required mark, even from the same caster.
     world.entities.spawn_spell(KitEffect {
         child: None,
         projectile: None,
@@ -4765,7 +4950,80 @@ fn skye_forward_barrage_keeps_firing_from_the_current_position() {
 }
 
 #[test]
-fn skye_forward_barrage_stops_on_the_second_press_without_resetting_the_cooldown() {
+fn skye_preserves_attack_order_without_firing_during_forward_barrage() {
+    // ARAL 08: none of the fifteen channels interleaves a new 0415.
+    // #15397 and #17799 start an attack as the barrage cooldown starts.
+    let spec = kit_spec_by_hero_id("Skye").unwrap();
+    for cancel in [false, true] {
+        let (mut w, skye, _, target) = prepare_hero_matchup(spec, 412);
+        w.use_sovereigns_rise_5v5(None).unwrap();
+        let caster = w.index(skye).unwrap();
+        let victim = w.index(target).unwrap();
+        let aim = Position { x: 4., y: 0. };
+        w.entities.set_position(caster, Position::default());
+        w.entities.set_position(victim, aim);
+        w.entities.set_max_hp(victim, 4000.);
+        w.entities.set_hp(victim, 4000.);
+        w.entities[caster].stats.range = 5.5;
+        w.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
+        w.command(
+            skye,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(aim),
+            },
+        )
+        .unwrap();
+        let mut started = false;
+        for _ in 0..crate::TICK_HZ {
+            w.step();
+            if w.skye_barrage_remaining_ticks(skye).is_some() {
+                started = true;
+                break;
+            }
+        }
+        assert!(started);
+        w.command(skye, Command::Attack(target)).unwrap();
+        let mut first = None;
+        let mut ended = None;
+        let mut final_hit = None;
+        for frame in 0..4 * crate::TICK_HZ {
+            if cancel && frame == 4 {
+                assert!(w.cancel_skye_barrage(skye));
+            }
+            let events = w.step();
+            if w.skye_barrage_remaining_ticks(skye).is_none() {
+                ended.get_or_insert(frame);
+            }
+            for event in events {
+                match event {
+                    Event::Combat(
+                        CombatEvent::Attack {
+                            source, target: id, ..
+                        }
+                        | CombatEvent::AttackSwingStarted {
+                            source, target: id, ..
+                        },
+                    ) if source == skye && id == target => {
+                        first.get_or_insert(frame);
+                    }
+                    Event::Combat(CombatEvent::Damage {
+                        source,
+                        target: id,
+                        effect: crate::ImpactEffect::SkyeBarrage { .. },
+                        ..
+                    }) if source == skye && id == target => final_hit = Some(frame),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(first.unwrap(), ended.unwrap());
+        assert!(final_hit.unwrap() >= ended.unwrap());
+    }
+}
+
+#[test]
+fn skye_forward_barrage_second_press_starts_the_cooldown_once() {
     let spec = kit_spec_by_hero_id("Skye").unwrap();
     let (mut world, skye, _, target) = prepare_hero_matchup(spec, 412);
     world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
@@ -4816,7 +5074,14 @@ fn skye_forward_barrage_stops_on_the_second_press_without_resetting_the_cooldown
                     },
                 )
                 .unwrap();
-            stopped_at = Some(tick);
+            stopped_at = Some(
+                world
+                    .entities
+                    .cast(skye_idx)
+                    .unwrap()
+                    .release
+                    .max(world.tick + 1),
+            );
         }
         if let Some(stop_tick) = stopped_at
             && tick > stop_tick + 5
@@ -4840,8 +5105,13 @@ fn skye_forward_barrage_stops_on_the_second_press_without_resetting_the_cooldown
     assert_eq!(kit.timers[0], 0);
     assert_eq!(
         world.entities.cooldown(skye_idx)[0],
-        cast_ready.expect("the initial cast armed slot A"),
-        "the stop must not restart the cast cooldown armed at release (stopped at {stop_tick})"
+        stop_tick + 6 * crate::TICK_HZ,
+        "the stop arms slot A once at the cancellation tick"
+    );
+    assert_eq!(
+        cast_ready,
+        Some(0),
+        "the firing channel owns no running cooldown"
     );
     assert!(!world.cancel_skye_barrage(skye));
 }
@@ -4895,6 +5165,8 @@ fn skye_forward_barrage_locks_onto_the_perk_target_for_full_damage() {
     world.command(skye, Command::Learn(AbilitySlot::A)).unwrap();
     let skye_idx = world.index(skye).unwrap();
     let aim = world.entities.position(world.index(target).unwrap());
+    // ARAL 08 #28323. LockOnBonus is 10% plus 0.2% per CP.
+    world.entities[skye_idx].item_stats.crystal = 45.;
     cast_a(&mut world, skye, aim);
     let base_per_shot = modal_barrage_amount(&mut world, skye, target, 4 * crate::TICK_HZ as usize);
     assert!(
@@ -4920,8 +5192,8 @@ fn skye_forward_barrage_locks_onto_the_perk_target_for_full_damage() {
     let locked_per_shot =
         modal_barrage_amount(&mut world, skye, target, 4 * crate::TICK_HZ as usize);
     assert!(
-        (locked_per_shot / base_per_shot - 1.25).abs() < 0.001,
-        "locked shots deal LOCKED_TARGET_PERCENT damage: base {base_per_shot}, locked {locked_per_shot}"
+        (locked_per_shot / base_per_shot - 1.19).abs() < 0.001,
+        "locked shots at 45 CP receive a 19% bonus: base {base_per_shot}, locked {locked_per_shot}"
     );
 }
 
@@ -4939,11 +5211,19 @@ fn skye_barrage_cooldown_enforces_each_native_rank() {
         };
         world.command(skye, cast).unwrap();
         let source = world.index(skye).unwrap();
-        let release = world.entities.cast(source).unwrap().release;
-        while world.tick < release {
+        // A ready input is consumed on the first simulation step.
+        let release = world.tick + 1;
+        world.step();
+        assert_eq!(
+            world.skye_barrage_remaining_ticks(skye),
+            Some(3 * crate::TICK_HZ)
+        );
+        assert_eq!(world.entities.cooldown(source)[0], 0);
+        let end = release + 3 * crate::TICK_HZ;
+        while world.tick < end {
             world.step();
         }
-        let ready = release + seconds * crate::TICK_HZ;
+        let ready = end + seconds * crate::TICK_HZ;
         assert_eq!(
             world.entities.cooldown(source)[0],
             ready,
@@ -4964,6 +5244,8 @@ fn skye_barrage_lock_bonus_only_applies_to_the_enemy_it_hits() {
     fn barrage(pierces: bool, lock_far: bool) -> [Vec<f32>; 2] {
         let spec = kit_spec_by_hero_id("Skye").unwrap();
         let (mut world, skye, near, far) = prepare_hero_matchup(spec, 412);
+        // ARAL 08 #39630, after the second crystal power purchase.
+        world.entities[0].item_stats.crystal = 130.;
         let near_idx = world.index(near).unwrap();
         let far_idx = world.index(far).unwrap();
         world.entities[near_idx].team = world.entities[far_idx].team;
@@ -5034,7 +5316,7 @@ fn skye_barrage_lock_bonus_only_applies_to_the_enemy_it_hits() {
                 base[1]
                     .iter()
                     .zip(&locked[1])
-                    .all(|(base, locked)| { (locked / base - 1.25).abs() < 0.001 })
+                    .all(|(base, locked)| { (locked / base - 1.36).abs() < 0.001 })
             );
         } else {
             assert!(
@@ -5046,7 +5328,7 @@ fn skye_barrage_lock_bonus_only_applies_to_the_enemy_it_hits() {
 }
 
 #[test]
-fn skye_barrage_death_ends_the_channel_without_restarting_cooldown() {
+fn skye_barrage_death_ends_the_channel_and_starts_cooldown() {
     let spec = kit_spec_by_hero_id("Skye").unwrap();
     let (mut world, skye, _, target) = prepare_hero_matchup(spec, 412);
     let source = world.index(skye).unwrap();
@@ -5066,7 +5348,8 @@ fn skye_barrage_death_ends_the_channel_without_restarting_cooldown() {
         matches!(event, Event::Combat(CombatEvent::Damage { source, target: victim, .. })
             if *source == skye && *victim == target)
     }));
-    let ready = world.entities.cooldown(source)[0];
+    assert_eq!(world.entities.cooldown(source)[0], 0);
+    let ready = world.tick + 6 * crate::TICK_HZ;
     let enemy_team = world.entities[target_idx].team;
     world.apply_damage(
         target,
@@ -5453,6 +5736,55 @@ mod directed_b_slots {
         assert!(hit(&events, actor, enemy));
         assert!(world.entities.position(0).dist(aim) < 0.1);
         assert!(world.kit_resource(actor) < 10.0);
+    }
+
+    #[test]
+    fn petal_trampoline_crosses_fold_terrain_and_lands_where_announced() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(77, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.select_hero(0, "Petal", data).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        world.enable_builtin_hero_kits();
+        world.tick = 20 * crate::TICK_HZ;
+        let actor = world.entities[0].id;
+        world.entities.set_ability_ranks(0, [1, 1, 1]);
+        // At this bend of the Fold lane the ground segment is blocked
+        // after two ticks. A grounded dash never reaches the other side.
+        let origin = Position {
+            x: 20.308102,
+            y: 4.579921,
+        };
+        let aim = Position {
+            x: 13.848,
+            y: 2.148,
+        };
+        let expected = Position { x: 14.225, y: 2.29 };
+        world.entities.set_position(0, origin);
+        assert!(!world.spell_motion_clear(origin, expected));
+        assert_eq!(world.project_spell_landing(expected), Some(expected));
+        let events = cast_b(&mut world, actor, CastTarget::Point(aim));
+        let (destination, duration) = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Combat(CombatEvent::ForcedMove {
+                    actor: a,
+                    destination,
+                    duration_seconds,
+                    ..
+                }) if *a == actor => Some((*destination, *duration_seconds)),
+                _ => None,
+            })
+            .unwrap();
+        assert!(destination.dist(expected) < 0.01, "{destination:?}");
+        assert!((duration - 0.7).abs() < 0.001);
+        let landed = world.entities.position(0);
+        assert!(
+            landed.dist(destination) < 0.01,
+            "landed at {landed:?}, announced {destination:?}"
+        );
     }
 
     #[test]
@@ -6308,9 +6640,12 @@ mod mage_mechanics {
         let (mut world, _, enemy) = matchup("Celeste");
         let aim = CastTarget::Point(world.entities.position(enemy));
         release(&mut world, AbilitySlot::A, aim);
-        assert_eq!(world.active_combat_children().count(), 0);
+        let forming = world.active_combat_children().next().unwrap();
+        assert_eq!(forming.armed_at, Some(world.tick + 12));
+        assert_eq!(forming.remaining_seconds, 10.);
         step_ticks(&mut world, 13);
         let star = world.active_combat_children().next().unwrap();
+        assert_eq!(forming.id, star.id);
         assert_eq!(star.template, Child::CelesteStar);
         let hp = world.entities.hp(enemy);
         release(&mut world, AbilitySlot::A, aim);
@@ -6352,10 +6687,34 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn skaarf_isolated_burn_includes_the_four_second_pulse() {
+        let (mut world, _, enemy) = matchup("Hero010");
+        let point = CastTarget::Point(world.entities.position(enemy));
+        release(&mut world, AbilitySlot::A, point);
+        let victim = world.entities[enemy].id;
+        let mut pulses = Vec::new();
+        for frame in 0..6 * TICK_HZ {
+            for event in step_ticks(&mut world, 1) {
+                if matches!(event, Event::Combat(CombatEvent::Damage {
+                    target, effect: crate::ImpactEffect::SkaarfBurn, ..
+                }) if target == victim)
+                {
+                    pulses.push(frame);
+                }
+            }
+        }
+        assert_eq!(pulses.len(), 8, "{pulses:?}");
+        assert!(pulses.windows(2).all(|w| w[1] - w[0] == TICK_HZ / 2));
+        assert!(!has_buff(&world, enemy, SimBuffKind::SkaarfBurn));
+    }
+
+    #[test]
     fn skaarf_spitfire_ignites_goop_on_flight_and_burn_cancels() {
         let (mut world, _, enemy) = matchup("Hero010");
         let point = CastTarget::Point(world.entities.position(enemy));
         release(&mut world, AbilitySlot::B, point);
+        assert!(world.active_combat_children().next().is_none());
+        step_ticks(&mut world, (TICK_HZ / 4) as usize);
         assert!(!world.active_combat_children().next().unwrap().active_phase);
         assert!(!has_buff(&world, enemy, SimBuffKind::SkaarfBurn));
         release(&mut world, AbilitySlot::A, point);
@@ -6443,6 +6802,8 @@ mod mage_mechanics {
         assert_eq!(normal.0, 0.0);
         release(&mut world, AbilitySlot::B, aim);
         step_ticks(&mut world, 17);
+        assert!(!has_buff(&world, 0, SimBuffKind::LorelaiInPool));
+        step_ticks(&mut world, 2);
         assert!(has_buff(&world, 0, SimBuffKind::LorelaiInPool));
         let empowered = attack(
             &mut HeroKitContext::new(&mut world, &mut Vec::new(), 0),
@@ -6625,6 +6986,71 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn stormforged_spear_keeps_the_play_point_and_hits_only_the_first_eligible_enemy() {
+        use crate::{CombatEvent, ProjectileDefinition, ProjectileEnd, ProjectileLaunchKind};
+        for target in [
+            Some(Kind::Hero),
+            Some(Kind::Tower),
+            Some(Kind::Crystal),
+            None,
+        ] {
+            let mut world = aral_varya();
+            let victim = target.map(|kind| {
+                let index = world
+                    .entities
+                    .iter()
+                    .position(|e| e.kind == kind && e.team == 1)
+                    .unwrap();
+                sample(&mut world, index, 6., 4.);
+                world.entities[index].id
+            });
+            world.spawn_lane_minion(
+                1,
+                crate::ecs::world::Stats::new(
+                    halcyon_data::EntityTemplate::RangedMinion,
+                    350.,
+                    10.,
+                    0.,
+                    4.5,
+                    3.2,
+                ),
+                Position { x: 2., y: 4. },
+                &mut Vec::new(),
+            );
+            let aim = Position { x: 3., y: 4. };
+            let start = release(&mut world, AbilitySlot::A, CastTarget::Point(aim));
+            let id = start
+                .iter()
+                .find_map(|event| match event {
+                    Event::Combat(CombatEvent::ProjectileSpawned {
+                        projectile,
+                        def_override: Some(ProjectileDefinition::VaryaSpear),
+                        kind: ProjectileLaunchKind::Point { destination, .. },
+                        ..
+                    }) if *destination == aim => Some(*projectile),
+                    _ => None,
+                })
+                .expect("040E carries the actual aim, not the end of the ray");
+            let events = step_ticks(&mut world, 11);
+            let impacts: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::HeroAbility(crate::HeroAbilityEvent::VaryaSpearHit {
+                        target, ..
+                    }) => Some(*target),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(impacts, victim.as_slice(), "{target:?}");
+            assert!(events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::ProjectileEnded {
+                    projectile, target, reason: ProjectileEnd::Arrived, ..
+                }) if *projectile == id && *target == victim
+            )));
+        }
+    }
+
+    #[test]
     fn aral_varya_spear_stuns_only_with_the_equipped_talent() {
         // ff8a37e1 #3038 equips slot 0 level 20. #5467..5471 show a
         // spear impact followed by a 0.5s stun with the same source.
@@ -6671,6 +7097,46 @@ mod mage_mechanics {
                 equipped.then_some(1)
             );
         }
+    }
+
+    #[test]
+    fn varya_storm_tracks_until_warning_and_reduces_only_overlapping_strikes() {
+        let mut world = aral_varya();
+        let target = world.entities[1].id;
+        sample(&mut world, 1, 2., 4.);
+        sample(&mut world, 3, 4., 4.);
+        sample(&mut world, 5, 12., 4.);
+        release(&mut world, AbilitySlot::C, CastTarget::SelfCast);
+        step_ticks(&mut world, 10);
+        assert_eq!(world.active_combat_children().count(), 0);
+        sample(&mut world, 1, 3., 4.);
+        step_ticks(&mut world, 3);
+        let first = world
+            .active_combat_children()
+            .filter(|c| c.template == Child::VaryaStrikeA)
+            .collect::<Vec<_>>();
+        assert_eq!(first.len(), 3);
+        assert!(first.iter().any(|c| c.position.x == 3.));
+        // Two overlapping warnings. Move well clear after they appear.
+        sample(&mut world, 3, 20., 4.);
+        let hits = |events: &[Event]| {
+            events
+                .iter()
+                .filter_map(|e| match *e {
+                    Event::Combat(CombatEvent::Damage {
+                        target: t, amount, ..
+                    }) if t == target => Some(amount),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let events = step_ticks(&mut world, 19);
+        assert_eq!(world.entities.hp(3), 4000.);
+        let first = hits(&events);
+        assert_eq!(first.len(), 2);
+        assert!((first[1] - first[0] * 0.5).abs() < 0.001);
+        assert_eq!(events.iter().filter(|e|matches!(e, Event::HeroAbility(crate::HeroAbilityEvent::VaryaStrikeHit{target:t,..}) if *t==target)).count(),1);
+        assert_eq!(hits(&step_ticks(&mut world, 48)), [first[0], first[0]]);
     }
 
     #[test]
@@ -6990,7 +7456,13 @@ mod warrior_captain_mechanics {
         let second_before = world.entities.hp(second);
         let enemy_id = world.entities[enemy].id;
         release(&mut world, AbilitySlot::B, CastTarget::Entity(enemy_id));
-        assert_eq!(world.entities.combat_clock(0).next_attack, world.tick);
+        assert_eq!(
+            world.entities.combat_clock(0).next_attack,
+            world.tick + crate::TICK_HZ / 10
+        );
+        step_ticks(&mut world, 1);
+        assert_eq!(world.entities.hp(second), second_before);
+        step_ticks(&mut world, 1);
         assert!(world.entities.hp(second) < second_before);
         assert!(has_buff(&world, 0, SimBuffKind::GlaiveBloodsongStack));
     }
@@ -7210,10 +7682,54 @@ mod warrior_captain_mechanics {
     }
 
     #[test]
-    fn baptiste_ordained_stuns_on_ring_exit_and_shade_launches_opd_232() {
+    fn baptiste_bad_mojo_explodes_at_aim_and_never_splashes_the_primary_twice() {
+        let shoot = |x| {
+            let (mut world, _, _, enemy) = matchup("Baptiste");
+            let enemy_id = world.entities[enemy].id;
+            let mut events = release(
+                &mut world,
+                AbilitySlot::A,
+                CastTarget::Point(Position { x, y: 0. }),
+            );
+            events.extend(step_ticks(&mut world, 9));
+            let contacts = events.iter().filter(|ev| {
+                matches!(ev, Event::HeroAbility(crate::HeroAbilityEvent::BaptisteMojoHit {target,..}) if *target == enemy_id)
+            }).count();
+            assert_eq!(events.iter().filter(|ev|{
+                matches!(ev, Event::Combat(crate::CombatEvent::Damage{target,..}) if *target==enemy_id)
+            }).count(),1);
+            (4000. - world.entities.hp(enemy), contacts)
+        };
+        let (splash, miss) = shoot(26.);
+        let (direct, hit) = shoot(30.);
+        assert_eq!((miss, hit), (0, 1));
+        // Rank 1, 150 CP, 20 shield. The splash has its own CP ratio.
+        assert!(
+            (direct - (80. + 1.2 * 150.) / 1.2).abs() < 0.01
+                && (splash - (40. + 0.62 * 150.) / 1.2).abs() < 0.01,
+            "direct {direct}, splash {splash}"
+        );
+    }
+
+    #[test]
+    fn baptiste_ordained_stuns_on_ring_exit_and_shade_launches_once_after_half_a_second() {
         let (mut world, baptiste, _, enemy) = matchup("Baptiste");
         let enemy_id = world.entities[enemy].id;
         release(&mut world, AbilitySlot::B, CastTarget::Entity(enemy_id));
+        let before = world.entities.hp(enemy);
+        step_ticks(&mut world, 9);
+        assert_eq!(before, world.entities.hp(enemy));
+        assert!(!has_buff(
+            &world,
+            enemy,
+            SimBuffKind::BaptisteOrdainedTether
+        ));
+        let center = Position { x: 29., y: 0. };
+        world.entities.set_position(enemy, center);
+        step_ticks(&mut world, 1);
+        assert_eq!(world.ordained_center(baptiste, enemy_id), Some(center));
+        let first = world.entities.hp(enemy);
+        assert!(first < before);
         assert!(has_buff(&world, enemy, SimBuffKind::BaptisteOrdainedTether));
         assert!(world.entities.status(enemy).stun_until <= world.tick);
         // Move victim outside tether radius (4.0u) -> ring exit triggers stun and clears tether.
@@ -7221,6 +7737,9 @@ mod warrior_captain_mechanics {
             .entities
             .set_position(enemy, Position { x: 34.0, y: 0.0 });
         step_ticks(&mut world, 2);
+        let broken = world.entities.hp(enemy);
+        assert!(first - broken > before - first);
+        assert_eq!(world.ordained_center(baptiste, enemy_id), None);
         assert!(world.entities.status(enemy).stun_until > world.tick);
         assert!(!has_buff(
             &world,
@@ -7228,16 +7747,25 @@ mod warrior_captain_mechanics {
             SimBuffKind::BaptisteOrdainedTether
         ));
 
-        // Cast C -> real travelling projectile opd=232 that fears & knocks back on arrival.
+        // The projectile starts 0.5s after the cast. Its first contact applies fear.
         world
             .entities
             .set_position(enemy, Position { x: 29.0, y: 0.0 });
         let before_x = world.entities.position(enemy).x;
-        let launch = release(
+        let mut before_launch = release(
             &mut world,
             AbilitySlot::C,
             CastTarget::Point(Position { x: 35.0, y: 0.0 }),
         );
+        before_launch.extend(step_ticks(&mut world, 9));
+        assert!(!before_launch.iter().any(|e| matches!(
+            e,
+            Event::Combat(CombatEvent::ProjectileSpawned {
+                def_override: Some(ProjectileDefinition::BaptisteFearsomeShade),
+                ..
+            })
+        )));
+        let launch = world.step();
         assert!(launch.iter().any(|e| matches!(
             e,
             Event::Combat(CombatEvent::ProjectileSpawned {
@@ -7488,5 +8016,705 @@ mod warrior_captain_mechanics {
         assert!(has_buff(&w_yt, y_ally, SimBuffKind::YatesLandingBarrier));
         assert!(w_yt.entities.status(y_enemy).stun_until > w_yt.tick);
         assert!(w_yt.entities.position(y_enemy).x > enemy_x_before + 1.0);
+    }
+}
+
+#[test]
+fn lance_impale_resolves_at_landing_and_recovers_for_two_or_fourteen_ticks() {
+    use crate::heroes::engine::KitEffect;
+    use crate::{CombatFeedback, FeedbackEffect, ForcedMoveKind};
+    for miss in [true, false] {
+        let (mut world, id, _, enemy) =
+            prepare_hero_matchup(kit_spec_by_hero_id("Lance").unwrap(), 511);
+        let j = world.index(enemy).unwrap();
+        let origin = world.entities.position(0);
+        let aim = world.entities.position(j);
+        let hp = world.entities.hp(j);
+        let mut events = vec![];
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, CastTarget::Point(aim), &mut events)
+            .unwrap();
+        assert_eq!(world.entities.position(0), origin);
+        assert!(events.iter().any(|e| matches!(e,
+            Event::Combat(CombatEvent::ForcedMove { actor, kind: ForcedMoveKind::Dash, speed, duration_seconds, destination, .. })
+                if *actor == id && *duration_seconds == 0.7 && (*speed - 6.428572).abs() < 0.00001 && destination.x == 28.5
+        )));
+        for tick in 1..=14 {
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Event::Combat(CombatEvent::Feedback { .. })))
+            );
+            assert_eq!(world.entities.hp(j), hp);
+            assert_eq!(world.command(id, Command::MoveTo(aim)), Err("recovering"));
+            world.tick = tick;
+            if tick == 10 && miss {
+                world.entities.set_position(j, Position { x: 32., y: 0. });
+            }
+            world.advance_spell_family::<KitEffect>(&mut events);
+            let x = origin.x + 4.5 * tick as f32 / 14.;
+            assert!((world.entities.position(0).x - x).abs() < 0.0001);
+        }
+        let misses = events
+            .iter()
+            .filter(|event| {
+                matches!(event,
+            Event::Combat(CombatEvent::Feedback { actor, feedback: CombatFeedback::Timed {
+                effect: FeedbackEffect::LanceRecovery, show_text: true, ..
+            }}) if *actor == id)
+            })
+            .count();
+        assert_eq!(misses, usize::from(miss));
+        assert_eq!(world.entities.status(0).stun_until, 0);
+        assert_eq!(world.entities.hp(j) < hp, !miss);
+        assert_eq!(
+            world.entities.status(j).root_source(),
+            (!miss).then_some(id)
+        );
+        let end = if miss { 28 } else { 16 };
+        world.tick = end - 1;
+        assert_eq!(world.command(id, Command::Attack(enemy)), Err("recovering"));
+        world.tick = end;
+        world.command(id, Command::MoveTo(aim)).unwrap();
+    }
+}
+
+#[test]
+fn lance_roll_moves_for_twelve_ticks_then_empowers_and_waits_to_regenerate() {
+    use crate::SimBuffKind;
+    use crate::heroes::engine::KitEffect;
+    let (mut w, id, _, _) = prepare_hero_matchup(kit_spec_by_hero_id("Lance").unwrap(), 514);
+    let k = w.entities.hero_kit_or_insert(0);
+    k.resource = 75.;
+    k.resource_initialized = true;
+    let aim = Position { x: 25., y: 0. };
+    let mut events = vec![];
+    w.kit_execute_release(0, AbilitySlot::C, 1, CastTarget::Point(aim), &mut events)
+        .unwrap();
+    assert_eq!(w.entities.position(0).x, 24.);
+    assert!(events.iter().any(|e| matches!(e, Event::Combat(CombatEvent::ForcedMove {
+        actor, speed, duration_seconds, destination, ..
+    }) if *actor == id && *duration_seconds == 0.6 && (*speed - 8.333333).abs() < 0.00001 && destination.x == 29.)));
+    for t in 1..=40 {
+        w.tick = t;
+        w.tick_hero_kits(&mut events);
+        w.advance_spell_family::<KitEffect>(&mut events);
+        let buffs = w.active_actor_buffs(id);
+        assert_eq!(
+            buffs
+                .iter()
+                .any(|b| b.kind == SimBuffKind::LanceStaminaPause),
+            t < 38
+        );
+        assert_eq!(
+            buffs.iter().any(|b| b.kind == SimBuffKind::EmpowerAttacks),
+            t >= 12
+        );
+        assert_eq!(
+            w.kit_resource(id),
+            match t {
+                0..38 => 75.,
+                38..40 => 77.5,
+                _ => 80.,
+            }
+        );
+        let x = 24. + 5. * t.min(12) as f32 / 12.;
+        assert!((w.entities.position(0).x - x).abs() < 0.0001);
+        if t == 12 {
+            assert_eq!(w.entities.hero_kit(0).unwrap().empowered_until, 52);
+            w.command(id, Command::MoveTo(aim)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn lance_guard_resumes_half_rate_until_a_valid_movement_order() {
+    use crate::SimBuffKind;
+    let (mut w, id, _, _) = prepare_hero_matchup(kit_spec_by_hero_id("Lance").unwrap(), 515);
+    let k = w.entities.hero_kit_or_insert(0);
+    k.resource = 40.;
+    k.resource_initialized = true;
+    k.timers[super::LANCE_STAMINA_PAUSE] = 42;
+    let aim = Position { x: 25., y: 0. };
+    let mut events = vec![];
+    w.kit_execute_release(0, AbilitySlot::B, 1, CastTarget::Point(aim), &mut events)
+        .unwrap();
+    w.tick = 2;
+    w.tick_hero_kits(&mut events);
+    assert_eq!(w.kit_resource(id), 41.25);
+    assert!(w.command(id, Command::Attack(id)).is_err());
+    assert!(
+        w.active_actor_buffs(id)
+            .iter()
+            .any(|b| b.kind == SimBuffKind::LanceGuard)
+    );
+    w.command(id, Command::MoveTo(aim)).unwrap();
+    assert!(
+        !w.active_actor_buffs(id)
+            .iter()
+            .any(|b| b.kind == SimBuffKind::LanceGuard)
+    );
+    w.tick = 4;
+    w.tick_hero_kits(&mut events);
+    assert_eq!(w.kit_resource(id), 43.75);
+}
+
+#[test]
+fn caine_only_displays_reload_on_repeated_empty_attacks_inside_the_window() {
+    use crate::{CombatFeedback, FeedbackEffect};
+    let (mut world, id, _, target) =
+        prepare_hero_matchup(kit_spec_by_hero_id("Caine").unwrap(), 512);
+    let mut events = vec![];
+    for _ in 0..6 {
+        assert!(super::caine_fire_basic(
+            &mut HeroKitContext::new(&mut world, &mut events, 0),
+            target
+        ));
+    }
+    assert_eq!(world.kit_ammo(id, AbilitySlot::A), 0);
+    let mut progression = world.entities.progression(0);
+    progression.ability_ranks = [1; 3];
+    world.entities.set_progression(0, progression);
+    let aim = CastTarget::Point(Position { x: 26., y: 0. });
+    for slot in [AbilitySlot::A, AbilitySlot::C] {
+        assert_eq!(
+            world.kit_castable(0, slot, aim).err(),
+            Some("no ammunition")
+        );
+    }
+    assert!(world.kit_castable(0, AbilitySlot::B, aim).is_ok());
+
+    for (tick, show) in [(1, false), (24, true), (64, false)] {
+        events.clear();
+        world.tick = tick;
+        let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        // Keep the clip empty for this attempt, independent of auto-refill.
+        ctx.kit_or_insert()
+            .caine
+            .as_mut()
+            .unwrap()
+            .control
+            .as_mut()
+            .unwrap()
+            .until = tick + 1;
+        assert!(!super::caine_fire_basic(&mut ctx, target));
+        assert!(
+            matches!(events.as_slice(), [Event::Combat(CombatEvent::CaineDryFire {source, target: aimed}), Event::Combat(CombatEvent::Feedback {
+            actor, feedback: CombatFeedback::Timed {
+                effect: FeedbackEffect::CaineDryFire, show_text, ..
+            }
+        })] if *source == id && *aimed == target && *actor == id && *show_text == show)
+        );
+    }
+    world.tick += 1;
+    events.clear();
+    assert!(super::caine_fire_basic(
+        &mut HeroKitContext::new(&mut world, &mut events, 0),
+        target
+    ));
+    assert!(matches!(
+        events.as_slice(),
+        [
+            Event::Combat(CombatEvent::CaineAmmo {
+                change: crate::CaineAmmo::Load { .. },
+                ..
+            }),
+            Event::Combat(CombatEvent::CaineAmmo {
+                change: crate::CaineAmmo::Fire { remaining: 5, .. },
+                ..
+            }),
+        ]
+    ));
+}
+
+#[test]
+fn blocked_feedback_is_per_attempt_and_does_not_imply_stun() {
+    use crate::CombatFeedback;
+    let (mut world, _, ally, enemy) =
+        prepare_hero_matchup(kit_spec_by_hero_id("Lance").unwrap(), 513);
+    let j = world.index(enemy).unwrap();
+    let a = world.index(ally).unwrap();
+    for target in [j, a] {
+        world.entities.status_mut(target).spell_shield_up = true;
+    }
+    let mut events = vec![];
+    {
+        let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        assert!(ctx.target_blocks_debuffs(j));
+        ctx.apply_stun_ticks(a, 10);
+        ctx.apply_stun_ticks(j, 0);
+        ctx.apply_slow_ticks(j, 0., 10);
+        ctx.apply_stun_ticks(j, 10);
+        ctx.apply_slow_ticks(j, 0.5, 10);
+        ctx.apply_root_ticks(j, 10);
+        ctx.apply_silence_ticks(j, 10);
+        ctx.apply_taunt(j, 1.);
+        ctx.apply_fear(j, 1.);
+        ctx.apply_sleep_ticks(j, 10, false);
+    }
+    assert_eq!(
+        events,
+        vec![
+            Event::Combat(CombatEvent::Feedback {
+                actor: enemy,
+                feedback: CombatFeedback::DebuffBlocked
+            });
+            7
+        ]
+    );
+    assert_eq!(world.entities.status(j).stun_until, 0);
+    assert_eq!(world.entities.status(j).root_until, 0);
+    assert_eq!(world.entities.status(j).silence_until, 0);
+    world.entities.status_mut(j).spell_shield_up = false;
+    events.clear();
+    HeroKitContext::new(&mut world, &mut events, 0).apply_root_ticks(j, 10);
+    assert_eq!(world.entities.status(j).root_until, 10);
+    assert!(events.is_empty());
+}
+
+#[test]
+fn dash_interrupted_by_a_new_bulwark_stops_once_and_never_lands() {
+    use crate::heroes::engine::KitEffect;
+    for (hero, slot) in [
+        ("Lance", AbilitySlot::A),
+        ("Lance", AbilitySlot::C),
+        ("Petal", AbilitySlot::B),
+    ] {
+        let (mut world, id, _, enemy) =
+            prepare_hero_matchup(kit_spec_by_hero_id(hero).unwrap(), 516);
+        let other = world.index(enemy).unwrap();
+        world.entities[other].type_id = kit_spec_by_hero_id("Lyra").unwrap().type_id;
+        let mut events = vec![];
+        let aim = CastTarget::Point(world.entities.position(other));
+        world
+            .kit_execute_release(0, slot, 1, aim, &mut events)
+            .unwrap();
+        for tick in 1..=3 {
+            world.tick = tick;
+            world.advance_spell_family::<KitEffect>(&mut events);
+        }
+        let stopped = world.entities.position(0);
+        assert!(stopped.x > 24.);
+        world
+            .kit_execute_release(other, AbilitySlot::B, 1, CastTarget::SelfCast, &mut events)
+            .unwrap();
+        events.clear();
+        for tick in 4..=16 {
+            world.tick = tick;
+            world.advance_spell_family::<KitEffect>(&mut events);
+            assert_eq!(world.entities.position(0), stopped);
+        }
+        assert_eq!(events.iter().filter(|e| matches!(e,
+            Event::Combat(CombatEvent::ForcedMoveInterrupted{actor,position}) if *actor==id && *position==stopped
+        )).count(), 1);
+        assert!(!events.iter().any(|e| matches!(e,
+            Event::Combat(CombatEvent::Damage{source,..}) if *source==id
+        )));
+        assert!(world.entities.hero_kit(0).unwrap().forced_move_lock_until <= 4);
+    }
+}
+
+#[test]
+fn caine_triple_tap_spends_at_launch_and_reduces_once_more_only_on_hit() {
+    use crate::heroes::engine::KitEffect;
+    use crate::{CaineAmmo, CaineImpact, ProjectileDefinition};
+    for hit in [true, false] {
+        let (mut world, actor, _, enemy) =
+            prepare_hero_matchup(kit_spec_by_hero_id("Caine").unwrap(), 517);
+        let aim = CastTarget::Point(Position {
+            x: if hit { 28. } else { 20. },
+            y: 0.,
+        });
+        let mut events = vec![];
+        world.entities.cooldown_mut(0)[AbilitySlot::B.idx()] = 200;
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, aim, &mut events)
+            .unwrap();
+        let first = world.caine_magazine(actor).unwrap().instance;
+        let mut flights = Vec::new();
+        let mut rounds = Vec::new();
+        let mut impacts = Vec::new();
+        for tick in 0..=13 {
+            if tick != 0 {
+                world.tick = tick;
+                world.advance_spell_family::<KitEffect>(&mut events);
+            }
+            for event in events.drain(..) {
+                match event {
+                    Event::Combat(CombatEvent::CaineAmmo {
+                        change:
+                            CaineAmmo::Fire {
+                                instance,
+                                remaining,
+                                ..
+                            },
+                        ..
+                    }) => {
+                        assert_eq!(instance, first);
+                        rounds.push((tick, remaining));
+                    }
+                    Event::Combat(CombatEvent::ProjectileSpawned {
+                        def_override: Some(ProjectileDefinition::CaineTripleTap),
+                        ..
+                    }) => flights.push(tick),
+                    Event::Combat(CombatEvent::CaineImpact {
+                        source,
+                        target,
+                        effect,
+                    }) => {
+                        assert_eq!((source, target), (actor, enemy));
+                        impacts.push((tick, effect));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(flights, [0, 2, 4]);
+        assert_eq!(rounds, [(0, 5), (2, 4), (4, 3)]);
+        assert_eq!(
+            world.entities.cooldown(0)[AbilitySlot::B.idx()],
+            if hit { 140 } else { 200 }
+        );
+        assert_eq!(impacts.len(), if hit { 6 } else { 0 });
+        for (pair, launch) in impacts.as_chunks::<2>().0.iter().zip(flights) {
+            assert!(pair[0].0 > launch);
+            assert_eq!(pair[0].0, pair[1].0);
+            assert!(matches!(pair[0].1, CaineImpact::Slow { ticks: 40, .. }));
+            assert_eq!(pair[1].1, CaineImpact::OnceMoreReduction { seconds: 1. });
+        }
+        world.tick = 44;
+        world.tick_hero_kits(&mut events);
+        let clip = world.caine_magazine(actor).unwrap();
+        assert_eq!(clip.remaining, 6);
+        assert_eq!(clip.instance, first);
+        assert!(clip.control.is_none());
+    }
+}
+
+#[test]
+fn caine_aral_spawns_and_equips_with_a_two_second_reload_and_marks_low_enemies() {
+    use crate::{CAINE_RELOAD_TICKS, CaineAmmo};
+    let data = GameData::builtin();
+    let mut w = World::from_data(518, 6, data).unwrap();
+    w.use_six_human_roster().unwrap();
+    w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+    w.select_hero(0, "Caine", data).unwrap();
+    w.use_aral_lane().unwrap();
+    w.enable_builtin_hero_kits();
+    let mut prog = w.entities.progression(0);
+    prog.level = 6;
+    prog.ability_ranks = [1, 1, 0];
+    w.entities.set_progression(0, prog);
+    let aim = CastTarget::Point(Position { x: 0., y: 0. });
+    let mut events = vec![];
+    for rounds in [6, 12] {
+        let old = w.caine_magazine(1);
+        if rounds == 12 {
+            w.set_named_talent(
+                1,
+                Some(("Talent_Caine_TalentC", NonZeroU8::new(5).unwrap())),
+                data,
+            )
+            .unwrap();
+        }
+        events.clear();
+        w.tick += 1;
+        w.tick_hero_kits(&mut events);
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e,Event::Combat(CombatEvent::CaineAmmo{
+            actor:1, change: CaineAmmo::BeginReload{opening,replaced,..}
+        }) if *opening == old.is_none() && *replaced==old.map(|s|s.instance)))
+        );
+        assert_eq!(w.kit_ammo(1, AbilitySlot::A), 0);
+        assert_eq!(
+            w.kit_castable(0, AbilitySlot::A, aim).err(),
+            Some("no ammunition")
+        );
+        assert!(w.kit_castable(0, AbilitySlot::B, aim).is_ok());
+        w.tick += CAINE_RELOAD_TICKS - 1;
+        w.tick_hero_kits(&mut events);
+        assert_eq!(w.kit_ammo(1, AbilitySlot::A), 0);
+        w.tick += 1;
+        w.tick_hero_kits(&mut events);
+        assert_eq!(w.kit_ammo(1, AbilitySlot::A), rounds);
+        assert!(w.caine_markers(1).is_empty());
+    }
+    prog.ability_ranks[2] = 1;
+    w.entities.set_progression(0, prog);
+    w.entities.set_max_hp(3, 1000.);
+    w.entities.set_hp(3, 149.);
+    w.tick_hero_kits(&mut events);
+    let markers = w.caine_markers(1);
+    assert_eq!(
+        markers.iter().map(|m| m.target).collect::<Vec<_>>(),
+        [6, 4, 2]
+    );
+    let first = markers[1];
+    assert!(first.indicator.is_some());
+    for hp in [130., 0.] {
+        w.entities.set_hp(3, hp);
+        w.tick_hero_kits(&mut events);
+        assert_eq!(w.caine_markers(1)[1], first);
+    }
+    w.entities.set_hp(3, 300.);
+    w.tick_hero_kits(&mut events);
+    assert_eq!(w.caine_markers(1)[1].indicator, None);
+    w.entities.set_hp(3, 130.);
+    w.tick_hero_kits(&mut events);
+    let next = w.caine_markers(1)[1];
+    assert_eq!(next.instance, first.instance);
+    assert!(next.indicator.is_some() && next.indicator != first.indicator);
+}
+
+#[test]
+fn caine_once_more_moves_six_ticks_and_reloads_at_release() {
+    use crate::heroes::engine::KitEffect;
+    let (mut w, hero, _, _) = prepare_hero_matchup(kit_spec_by_hero_id("Caine").unwrap(), 519);
+    let mut events = vec![];
+    let origin = w.entities.position(0);
+    let target = CastTarget::Point(Position {
+        x: origin.x - 0.5,
+        y: origin.y,
+    });
+    for _ in 0..3 {
+        assert!(super::caine::fire(&mut HeroKitContext::new(
+            &mut w,
+            &mut events,
+            0
+        )));
+    }
+    w.kit_execute_release(0, AbilitySlot::B, 1, target, &mut events)
+        .unwrap();
+    assert_eq!(w.kit_ammo(hero, AbilitySlot::A), 5);
+    assert_eq!(w.entities.position(0), origin);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e,Event::Combat(CombatEvent::ForcedMove {
+        actor, kind:crate::ForcedMoveKind::Dash, speed, duration_seconds, ..
+    }) if *actor == hero && (*speed-13.).abs() < 0.001 && *duration_seconds==0.3))
+    );
+    for tick in 1..=6 {
+        w.tick = tick;
+        w.advance_spell_family::<KitEffect>(&mut events);
+        let pos = w.entities.position(0);
+        assert!(
+            (pos.x - (origin.x - 0.65 * tick as f32)).abs() < 0.001,
+            "{tick} {pos:?}"
+        );
+        assert_eq!(pos.y, origin.y);
+    }
+}
+
+mod shimmer_strike {
+    use super::*;
+    use crate::{DamageSchool, HeroAbilityEvent as Action, ImpactEffect};
+
+    fn game() -> (World, u32, u32, u32) {
+        let (mut w, h, a, e) =
+            prepare_hero_matchup(kit_spec_by_hero_id("Idris").unwrap(), 0x1d21_5000);
+        w.command(h, Command::Learn(AbilitySlot::C)).unwrap();
+        (w, h, a, e)
+    }
+    fn cast(w: &mut World, target: CastTarget) -> Vec<Event> {
+        let mut events = Vec::new();
+        w.kit_execute_release(0, AbilitySlot::C, 1, target, &mut events)
+            .unwrap();
+        events
+    }
+    fn hits(events: &[Event], effect: ImpactEffect) -> Vec<(u32, f32)> {
+        events
+            .iter()
+            .filter_map(|ev| match *ev {
+                Event::Combat(CombatEvent::Damage {
+                    effect: fx,
+                    target,
+                    amount,
+                    ..
+                }) if fx == effect => Some((target, amount)),
+                _ => None,
+            })
+            .collect()
+    }
+    const BLINK: usize = (crate::TICK_HZ / 5) as usize;
+    #[test]
+    fn hostile_latch_follows_the_host_and_hits_on_detach_then_sweeps_before_the_dash() {
+        let (mut w, h, _, e) = game();
+        let j = w.index(e).unwrap();
+        let origin = w.entities.position(0);
+        let events = cast(&mut w, CastTarget::Entity(e));
+        assert!(events.iter().any(|ev|matches!(ev,Event::HeroAbility(Action::IdrisBlink{host,hostile:true,..})if *host==e)));
+        step_ticks(&mut w, BLINK - 1);
+        assert_eq!(w.entities.position(0), origin);
+        assert!(!w.is_untargetable(0));
+        let at = w.step();
+        assert_eq!(hits(&at, ImpactEffect::IdrisLatch), [(e, 1.)]);
+        assert!(w.is_untargetable(0));
+        assert_eq!(w.entities.position(0), w.entities.position(j));
+        assert!(w.command(h, Command::Attack(e)).is_err());
+        assert!(w.command(h, Command::MoveTo(origin)).is_err());
+        let hp = w.entities.hp(0);
+        w.hurt(
+            e,
+            w.entities[j].team,
+            0,
+            300.,
+            DamageSchool::True,
+            &mut Vec::new(),
+        );
+        assert_eq!(w.entities.hp(0), hp);
+        let center = Position { x: 31., y: 0. };
+        w.entities.set_position(j, center);
+        let during = step_ticks(&mut w, BLINK * 2);
+        assert_eq!(w.entities.position(0), center);
+        let damage = hits(&during, ImpactEffect::IdrisPulse);
+        assert_eq!(damage.len(), 1);
+        assert!(damage[0].1 > 0.);
+        assert_eq!(w.entities.cooldown(0)[2], 0);
+        let exit = cast(&mut w, CastTarget::Point(Position { x: 31.5, y: 0. }));
+        assert!(!w.is_untargetable(0));
+        assert!(hits(&exit, ImpactEffect::IdrisPulse).is_empty());
+        assert!(hits(&exit, ImpactEffect::IdrisSweep).is_empty());
+        assert_eq!(w.entities.cooldown(0)[2], w.tick + 110 * crate::TICK_HZ);
+        step_ticks(&mut w, BLINK - 1);
+        assert_eq!(w.entities.position(0), center);
+        let launch = w.step();
+        assert!(
+            hits(&launch, ImpactEffect::IdrisSweep)
+                .iter()
+                .any(|&(target, _)| target == e)
+        );
+        assert!(launch.iter().any(|ev| matches!(*ev,Event::Combat(CombatEvent::ForcedMove{actor,origin,destination,speed,..})
+            if actor==h && origin==center && (destination.x-37.).abs()<0.001 && (speed-12.).abs()<0.001)));
+        assert!(
+            w.entities
+                .hero_kit(0)
+                .is_none_or(|k| k.shimmer_strike.is_none())
+        );
+    }
+    #[test]
+    fn allied_latch_only_heals_with_the_talent_and_times_out_toward_origin() {
+        for talent in [false, true] {
+            let (mut w, h, a, _) = game();
+            let j = w.index(a).unwrap();
+            w.entities[0].item_stats.crystal = 0.;
+            w.entities[0].item_stats.bonus_weapon = 0.;
+            if talent {
+                w.entities.hero_kit_or_insert(0).talent = Some(ActiveTalentState {
+                    id: "Talent_Idris_ShimmerHeal".into(),
+                    level: NonZeroU8::new(5).unwrap(),
+                });
+            }
+            let origin = w.entities.position(0);
+            w.entities.set_hp(j, 3900.);
+            let target = w.entities.position(j);
+            cast(&mut w, CastTarget::Entity(a));
+            let attach = step_ticks(&mut w, BLINK);
+            let shown: Vec<_> = attach
+                .iter()
+                .filter_map(|ev| match *ev {
+                    Event::HeroAbility(Action::IdrisHeal {
+                        source,
+                        target,
+                        amount,
+                    }) if source == h => Some((target, amount)),
+                    _ => None,
+                })
+                .collect();
+            assert!(hits(&attach, ImpactEffect::IdrisLatch).is_empty());
+            if talent {
+                assert_eq!(shown.len(), 2);
+                assert_eq!((shown[0].0, shown[1].0), (a, h));
+                assert!(shown.iter().all(|(_, amt)| (*amt - 2800.).abs() < 0.001));
+                assert_eq!(w.entities.hp(j), 4000.);
+                let restored: f32 = attach
+                    .iter()
+                    .filter_map(|ev| match *ev {
+                        Event::Combat(CombatEvent::Heal {
+                            kind: crate::HealKind::ShimmerStrike,
+                            amount,
+                            ..
+                        }) => Some(amount),
+                        _ => None,
+                    })
+                    .sum();
+                assert!((restored - 100.).abs() < 1.);
+            } else {
+                assert!(shown.is_empty());
+                assert!(w.entities.hp(j) < 4000.);
+            }
+            let until = w.entities.hero_kit(0).unwrap().recast_until[2];
+            let steps = (until - w.tick) as usize;
+            let wait = step_ticks(&mut w, steps - 1);
+            assert!(w.is_untargetable(0));
+            assert!(hits(&wait, ImpactEffect::IdrisPulse).is_empty());
+            let timeout = w.step();
+            assert!(
+                timeout.iter().any(|e| matches!(
+                    e,
+                    Event::HeroAbility(Action::IdrisDetach { aim: None, .. })
+                ))
+            );
+            assert!(!w.is_untargetable(0));
+            let flight = step_ticks(&mut w, BLINK * 3);
+            let p = w.entities.position(0);
+            assert!(
+                (p.dist(target) - 3.5).abs() < 0.001 && p.x < origin.x,
+                "{flight:?} {p:?}"
+            );
+        }
+    }
+    #[test]
+    fn a_lost_host_clears_the_window_without_fabricating_a_player_release() {
+        for attached in [false, true] {
+            let (mut w, h, a, _) = game();
+            let slot = AbilitySlot::C;
+            let action = |target| Command::Cast { slot, target };
+            assert!(w.command(h, action(CastTarget::Entity(h))).is_err());
+            assert!(w.command(h, action(CastTarget::SelfCast)).is_err());
+            cast(&mut w, CastTarget::Entity(a));
+            if attached {
+                step_ticks(&mut w, BLINK);
+            }
+            let j = w.index(a).unwrap();
+            let foe = w
+                .entities
+                .iter()
+                .position(|e| e.team != w.entities[j].team && e.kind == Kind::Hero)
+                .unwrap();
+            w.hurt(
+                w.entities[foe].id,
+                w.entities[foe].team,
+                j,
+                10000.,
+                DamageSchool::True,
+                &mut Vec::new(),
+            );
+            assert!(w.entities.respawn_tick(j) > w.tick + (BLINK * 3) as u64);
+            let after = step_ticks(&mut w, BLINK * 3);
+            assert!(!w.is_untargetable(0));
+            assert_eq!(
+                after
+                    .iter()
+                    .filter(|ev| matches!(
+                        ev,
+                        Event::HeroAbility(Action::IdrisDetach { aim: None, .. })
+                    ))
+                    .count(),
+                1
+            );
+            assert!(!after.iter().any(
+                |ev| matches!(ev,Event::Combat(CombatEvent::CastReleased{source,..})if *source==h)
+            ));
+            assert_eq!(
+                after
+                    .iter()
+                    .any(|ev| matches!(ev, Event::HeroAbility(Action::IdrisSweep { .. }))),
+                attached
+            );
+            assert!(w.entities.cooldown(0)[2] > w.tick);
+        }
     }
 }

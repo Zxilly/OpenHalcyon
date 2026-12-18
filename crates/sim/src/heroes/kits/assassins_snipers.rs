@@ -47,6 +47,9 @@ fn anka_on_kill_assist(ctx: &mut HeroKitContext<'_, '_>, _v: usize, _k: bool, is
     if let Some(k) = ctx.kit_mut() {
         k.timers[0] = 0;
     }
+    // A takedown refreshes Shimmer Blade. The old blink must not
+    // replace the newly available dagger or restart its timer later.
+    ctx.clear_recast(AbilitySlot::A);
     ctx.reset_slot_cd(AbilitySlot::A);
 }
 
@@ -108,6 +111,11 @@ fn anka_a_cast(
 }
 
 pub(crate) fn anka_dagger_impact(ctx: &mut HeroKitContext<'_, '_>, victim: usize, rank: u8) {
+    // The hit is resolved before the mark. A lethal dagger has no
+    // living blink destination and can itself trigger the perk.
+    if ctx.room.entities.hp(victim) <= 0. {
+        return;
+    }
     let vars = ctx.vars("Ability__Anka__A", rank);
     let mark_duration = vars.var("TARGET_MARK_DUR", [2.8; 5]);
     let blink_duration = vars.var("BLINK_AVAIL_DUR", [2.5; 5]);
@@ -394,54 +402,35 @@ pub(super) static BARON: HeroKitSpec = HeroKitSpec::new(
 // 8. Caine (tid=915)
 // ============================================================================
 
-fn caine_ammo_cap(ctx: &HeroKitContext<'_, '_>) -> u32 {
-    if ctx.talent_special() == TalentSpecial::CaineDoubleBullets {
-        12
-    } else {
-        6
-    }
-}
-
 fn caine_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    let cap = caine_ammo_cap(ctx);
-    let tick = ctx.tick;
-    let state = ctx.kit_or_insert();
-    if state.timers[0] <= tick {
-        state.counters[0] = cap;
-    }
-    if state.counters[0] == 0 {
-        ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.5, 3);
-        ctx.add_mark(ctx.caster, marks::CAINE_EMPTY, 1, 1, 0.15);
-    } else {
-        ctx.consume_mark(ctx.caster, marks::CAINE_EMPTY);
-    }
+    super::caine::update(ctx);
+    super::caine::update_markers(ctx);
 }
 
-fn caine_spend_ammo(ctx: &mut HeroKitContext<'_, '_>, count: u32) -> u32 {
-    let cap = caine_ammo_cap(ctx);
-    let tick = ctx.tick;
-    let state = ctx.kit_or_insert();
-    if state.timers[0] <= tick {
-        state.counters[0] = cap;
+pub(crate) fn caine_fire_basic(ctx: &mut HeroKitContext<'_, '_>, target: u32) -> bool {
+    if super::caine::fire(ctx) {
+        return true;
     }
-    let spent = count.min(state.counters[0]);
-    state.counters[0] -= spent;
-    if spent > 0 {
-        state.timers[0] = tick + seconds_to_ticks(2.0);
-    }
-    spent
+    ctx.events.push(
+        crate::CombatEvent::CaineDryFire {
+            source: ctx.caster_id(),
+            target,
+        }
+        .into(),
+    );
+    ctx.room
+        .feedback_effect(ctx.caster, crate::FeedbackEffect::CaineDryFire, ctx.events);
+    false
 }
 
-pub(crate) fn caine_fire_basic(ctx: &mut HeroKitContext<'_, '_>) -> bool {
-    if caine_spend_ammo(ctx, 1) == 0 {
-        return false;
-    }
-    let rank = ctx.room.entities.ability_ranks(ctx.caster)[1].max(1);
-    let reduction = ctx
-        .vars("Ability__Caine__B", rank)
-        .var("ATTACK_COOLDOWN_REDUCTION", [1.0; 5]);
-    ctx.reduce_slot_cd(AbilitySlot::B, reduction);
-    true
+fn caine_on_basic_attack(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target: usize,
+    _base: f32,
+    _crit: bool,
+) -> (f32, DamageSchool) {
+    super::caine::hit(ctx, target);
+    (0., DamageSchool::Weapon)
 }
 
 fn caine_a_cast(
@@ -450,7 +439,10 @@ fn caine_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let bullets = caine_spend_ammo(ctx, 3);
+    let bullets = super::caine::update(ctx).remaining.min(3);
+    if !super::caine::fire(ctx) {
+        return Ok(false);
+    }
     let tick = ctx.tick;
     let v = ctx.vars("Ability__Caine__A", rank);
     let range =
@@ -467,7 +459,10 @@ fn caine_a_cast(
         damage,
         DamageSchool::Weapon,
     )
-    .with_slow(slow, seconds_to_ticks(duration));
+    .with_slow(slow, seconds_to_ticks(duration))
+    .with_impact(ProjectileImpact::CaineTripleTap {
+        aim: ctx.resolve_target_pos(target, range),
+    });
     for index in 0..bullets {
         if index == 0 {
             ctx.spawn_effect_with_projectile(
@@ -500,15 +495,17 @@ fn caine_b_cast(
     if ctx.talent_special() == TalentSpecial::CaineOnceMoreInvuln {
         ctx.set_untargetable(ctx.caster, 0.4);
     }
-    let vars = ctx.vars("Ability__Caine__B", rank);
-    let goal = ctx.resolve_target_pos(target, vars.var("RANGE", [3.9; 5]));
-    ctx.move_self_forced(
-        goal,
-        crate::ForcedMoveKind::Dash,
-        vars.var("DASHSPEED", [50.0; 5]),
-        0.0,
+    use halcyon_data::ability_profiles::{CAINE_DASH_RANGE, CAINE_DASH_SECONDS};
+    let range = ctx
+        .vars("Ability__Caine__B", rank)
+        .var("RANGE", [CAINE_DASH_RANGE; 5]);
+    super::fixed_dash(
+        ctx,
+        target,
+        range,
+        CAINE_DASH_SECONDS,
+        super::FixedDashKind::OnceMore,
     );
-    let cap = caine_ammo_cap(ctx);
     let double = ctx.talent_special() == TalentSpecial::CaineDoubleBullets;
     let loaded = ctx.var(
         "Ability__Caine__B",
@@ -523,18 +520,8 @@ fn caine_b_cast(
         } else {
             [2.0, 3.0, 4.0, 5.0, 6.0]
         },
-    ) as u32;
-    let tick = ctx.tick;
-    let st = ctx.kit_or_insert();
-    if st.timers[0] <= tick {
-        st.counters[0] = cap;
-    }
-    st.counters[0] = (st.counters[0] + loaded).min(cap);
-    st.timers[0] = tick + seconds_to_ticks(2.0);
-    ctx.reset_slot_cd(AbilitySlot::A);
-    if ctx.talent_special() != TalentSpecial::CaineHigherExecuteNoRefresh {
-        ctx.reset_slot_cd(AbilitySlot::C);
-    }
+    ) as u8;
+    super::caine::once_more(ctx, loaded);
     Ok(true)
 }
 
@@ -544,15 +531,15 @@ fn caine_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    if caine_spend_ammo(ctx, 1) == 0 {
+    if !super::caine::fire(ctx) {
         return Ok(false);
     }
     let v = ctx.vars("Ability__Caine__C", rank);
     let damage = v.dmg3(0, [50.0, 75.0, 100.0], 1.0, 1.35, 0.0);
     let blast = v.dmg3(1, [125.0, 200.0, 275.0], 1.2, 0.0, 0.0) * ctx.talent_dmg_mult(slot);
-    let threshold = v.var3("EXECUTE_THRESHOLD", [0.15, 0.175, 0.20])
-        + ctx.talent_mod("EXECUTE_MODIFIER").unwrap_or(0.0);
-    let (origin, _, end) = ctx.aim_ray(target, v.var3("RANGE", [10.0; 3]));
+    let threshold = super::caine::execute_threshold(ctx, rank);
+    let range = v.var3("RANGE", [10.0; 3]);
+    let (origin, _, end) = ctx.aim_ray(target, range);
     ctx.spawn_effect_with_projectile(
         KitEffectKind::projectile(
             slot.idx() as u8,
@@ -563,7 +550,11 @@ fn caine_c_cast(
             DamageSchool::Weapon,
         )
         .with_piercing()
-        .with_impact(ProjectileImpact::CaineExecution { blast, threshold }),
+        .with_impact(ProjectileImpact::CaineExecution {
+            aim: ctx.resolve_target_pos(target, range),
+            blast,
+            threshold,
+        }),
         origin,
         end,
         Some(ProjectileDefinition::CaineExecution),
@@ -581,6 +572,7 @@ pub(crate) fn caine_execution_impact(
         if ctx.room.is_untargetable(j) {
             continue;
         }
+        super::caine::explosion(ctx, j);
         ctx.deal_damage(j, damage, DamageSchool::Crystal, 0.0, false);
         let tv = ctx.room.entities.vitals(j);
         if tv.hp > 0.0 && tv.max_hp > 0.0 && tv.hp / tv.max_hp <= threshold {
@@ -599,12 +591,17 @@ pub(crate) fn caine_execution_impact(
 
 pub(super) static CAINE: HeroKitSpec = HeroKitSpec::new(
     T::Caine,
-    HeroicPerkSpec::new("Peacemaker").on_tick(caine_on_tick),
+    HeroicPerkSpec::new("Peacemaker")
+        .on_tick(caine_on_tick)
+        .on_attack(caine_on_basic_attack),
     slot(T::Caine, S::A, CastTargeting::Directional)
         .with_range(ValueSpec::var("RANGE", [8.0, 8.0, 8.0, 8.0, 9.5]))
         .with_exec(caine_a_cast),
     slot(T::Caine, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("RANGE", [3.9; 5]))
+        .with_range(ValueSpec::var(
+            "RANGE",
+            [halcyon_data::ability_profiles::CAINE_DASH_RANGE; 5],
+        ))
         .with_exec(caine_b_cast),
     slot(T::Caine, S::C, CastTargeting::Directional)
         .with_range(ValueSpec::var3("RANGE", [10.0; 3]))
@@ -862,6 +859,8 @@ fn idris_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    crate::heroes::native::chakram::pause(ctx.room, ctx.caster);
+    crate::heroes::native::chakram::defer_catch(ctx, 0.6);
     let (wp_path, _cp_path) = idris_paths(ctx);
     let goal = ctx.resolve_target_pos(target, 5.5);
     if wp_path {
@@ -869,6 +868,7 @@ fn idris_a_cast(
     } else {
         idris_shroudstep_dash(ctx, goal);
     }
+    crate::heroes::native::chakram::after_movement(ctx, if wp_path { 0.1 } else { 0.5 });
     let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
     let lockout = ctx.room.idris_barrier_lockout_ticks(ctx.caster);
     if last_dmg == 0 || ctx.tick >= last_dmg + lockout {
@@ -1027,131 +1027,36 @@ fn idris_first_damage_locks_out_shroudstep_barrier_until_the_exact_deadline() {
     }
 }
 
-fn idris_c_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    let tj = ctx.resolve_target_idx(target).ok_or("target required")?;
-    let host_id = ctx.room.entities[tj].id;
-    let is_enemy = ctx.room.entities[tj].team != ctx.caster_team();
-    let window = if is_enemy { 1.2 } else { 2.8 };
-    let v = ctx.vars("Ability__Idris__C", rank);
-    let dot = if is_enemy {
-        v.var3_cp("Damage Over Time", [250.0, 425.0, 600.0], 1.5) / window
-    } else {
-        0.0
-    };
-    let sweep = v.dmg3(0, [150.0, 250.0, 350.0], 0.0, 1.25, 0.0);
-    ctx.cleanse_cc(ctx.caster);
-    ctx.set_untargetable(ctx.caster, window);
-    let host_pos = ctx.room.entities.position(tj);
-    ctx.spawn_effect(
-        KitEffectKind::attachment(
-            2,
-            host_id,
-            dot,
-            (sweep, 4.0),
-            DamageSchool::Weapon,
-            (ctx.tick + TICK_HZ / 4, ctx.tick + seconds_to_ticks(window)),
-        ),
-        host_pos,
-        host_pos,
-    );
-    ctx.open_recast(AbilitySlot::C, 1, host_id, window);
-    if ctx.talent_special() == TalentSpecial::IdrisShimmerHeal {
-        let pct = ctx.talent_mod("HEAL_PERCENT_MAX_HEALTH").unwrap_or(0.4);
-        ctx.heal_unit(ctx.caster, ctx.room.entities.max_hp(ctx.caster) * pct);
-        if !is_enemy {
-            ctx.heal_unit(tj, ctx.room.entities.max_hp(tj) * pct);
-        }
-    }
-    Ok(true)
-}
-
-fn idris_c_leap(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    ctx.clear_recast(AbilitySlot::C);
-    if let Some(state) = ctx.kit_mut() {
-        state.untargetable_until = 0;
-    }
-    ctx.room
-        .entities
-        .sync_visibility_flags(ctx.caster, ctx.tick);
-    ctx.remove_owned_effects(|eff| {
-        matches!(
-            eff.kind,
-            KitEffectKind::Attachment {
-                is_devour: false,
-                ..
-            }
-        )
-    });
-    let (_, cp_path) = idris_paths(ctx);
-    let dest = ctx.resolve_target_pos(target, if cp_path { 6.0 } else { 3.5 });
-    ctx.move_self(dest);
-    let sweep = ctx.dmg3(
-        "Ability__Idris__C",
-        rank,
-        0,
-        [150.0, 250.0, 350.0],
-        (0.0, 1.25, 0.0),
-    ) * ctx.talent_dmg_mult(AbilitySlot::C);
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), 4.0, false) {
-        ctx.deal_damage(j, sweep, DamageSchool::Weapon, 0.0, false);
-    }
-    Ok(true)
-}
-
 fn idris_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let range = 11.0;
-    let dmg = ctx.dmg(
+    use crate::heroes::native::chakram;
+    let damage = ctx.dmg(
         "Ability__Idris__B",
         rank,
         0,
         [60.0, 110.0, 160.0, 210.0, 260.0],
-        (1.0, 0.8, 0.0),
+        (1.0, 0.0, 0.8),
+    ) * ctx.talent_dmg_mult(slot);
+    let refund = ctx
+        .vars("Ability__Idris__B", rank)
+        .var("Stamina From Hero Impacts", [10.; 5]);
+    let spread = (ctx.talent_special() == TalentSpecial::IdrisTripleChakram)
+        .then(|| ctx.talent_mod("ANGLE_MODIFIER").unwrap_or(25.));
+    let aim = ctx.resolve_target_pos(target, halcyon_data::ability_profiles::IDRIS_CHAKRAM_AIM);
+    chakram::pause(ctx.room, ctx.caster);
+    chakram::throw(
+        ctx.room,
+        ctx.events,
+        ctx.caster,
+        aim,
+        damage,
+        Some(refund),
+        spread,
     );
-    let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
-    let (angles, single) = if ctx.talent_special() == TalentSpecial::IdrisTripleChakram {
-        let ang = ctx.talent_mod("ANGLE_MODIFIER").unwrap_or(25.0);
-        ([-ang, 0.0, ang], false)
-    } else {
-        ([0.0, 0.0, 0.0], true)
-    };
-    let slice = if single { &angles[..1] } else { &angles[..] };
-    for &deg in slice {
-        let (rx, ry) = rotate_dir(dx, dy, deg);
-        let end = clamp_pos(Position {
-            x: origin.x + rx * range,
-            y: origin.y + ry * range,
-        });
-        ctx.spawn_effect(
-            KitEffectKind::projectile(
-                slot.idx() as u8,
-                rank,
-                16.0 / TICK_HZ as f32,
-                1.0,
-                dmg,
-                DamageSchool::Crystal,
-            )
-            .with_piercing()
-            .with_return_to_caster(0.5)
-            .with_minion_mult(0.7),
-            origin,
-            end,
-        );
-    }
     Ok(true)
 }
 
@@ -1163,22 +1068,29 @@ pub(super) static IDRIS: HeroKitSpec = HeroKitSpec::new(
         .with_cost(ValueSpec::var("Alt Energy Cost", [70.0; 5]))
         .with_exec(idris_a_cast),
     slot(T::Idris, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::constant(11.0))
+        .with_range(ValueSpec::constant(
+            halcyon_data::ability_profiles::IDRIS_CHAKRAM_AIM,
+        ))
         .with_cost(ValueSpec::var("Alt Energy Cost", [30.0; 5]))
         .with_exec(idris_b_cast),
     slot(T::Idris, S::C, CastTargeting::TargetAnyHero)
         .with_range(ValueSpec::constant(6.0))
-        .with_exec(idris_c_cast),
+        .with_exec(super::shimmer_strike::cast),
 )
-.with_resource(ResourceKind::Stamina, 100.0, 100.0, 10.0)
-.with_energy_conversion(0.5, 0.5)
+.with_resource(ResourceKind::Stamina, 100.0, 100.0, 7.5)
+// ARAL 00 #57725..34: +300 energy, +30 stamina, +4 regen, then
+// 1.02/tenth instead of 0.75. The effective rate is from this purchase.
+.with_energy_conversion(
+    halcyon_data::ability_profiles::IDRIS_ENERGY_TO_STAMINA,
+    0.675,
+)
 .with_variants(&[variant(
     HeroSlot::C2,
     sub("Ability__Idris__C_LeapOff", CastTargeting::Directional)
         .with_max_rank(3)
         .with_range(ValueSpec::constant(6.0))
         .with_cd(ValueSpec::var3("Cooldown", [110.0, 90.0, 70.0]))
-        .with_exec(idris_c_leap),
+        .with_exec(super::shimmer_strike::leap),
 )]);
 
 // ============================================================================
@@ -2557,7 +2469,6 @@ fn saw_perk_attack(
             * ctx.talent_dmg_mult(AbilitySlot::A);
         return (damage, DamageSchool::Crystal);
     }
-    ctx.add_mark(ctx.caster, marks::SPIN_UP, 1, 12, 3.5);
 
     if ctx.talent_special() == TalentSpecial::SawPiercingBasics {
         let dmg_mod = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.9);

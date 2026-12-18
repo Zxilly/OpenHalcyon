@@ -25,9 +25,10 @@ use halcyon_data::GameData;
 use serde::Deserialize;
 use serde::Serialize;
 /// Official CE 4.13.4 linear cooldown reduction (`0xc6d900` / `0xd60720`):
-/// `eff_cd = base_cd * (1.0 - clamp(cdr, 0.0, 0.35))`.
+/// Subtract the reduction from the base. Rounding the multiplier first
+/// shifts 27 of 43 recorded 0428 durations by one float unit.
 pub(crate) fn apply_linear_cdr(base: f32, cdr: f32) -> f32 {
-    (base * (1.0 - cdr.clamp(0.0, 0.35))).max(0.0)
+    (base - base * cdr.clamp(0.0, 0.35)).max(0.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,11 +164,22 @@ pub const ATTACK_REVEAL_TICKS: u64 = 44;
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub(crate) struct Status {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ace: Option<crate::ecs::ace::ActiveAce>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) captain: Option<crate::maps::rise_lane::CaptainEffect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) inspired: Option<crate::maps::rise_lane::CaptainEffect>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) feedback: Option<crate::ecs::feedback::ActiveFeedback>,
     pub(crate) sigil_speed: f32,
     pub(crate) sigil_speed_until: u64,
     pub(crate) sigil_speed_duration: u64,
     pub(crate) bulwark_slow_until: u64,
     pub(crate) bulwark_slow_factor: f32,
+    /// Independent of the longer lock applied when a portal is traversed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bulwark_portal_until: Option<u64>,
     pub(crate) silence_until: u64,
     pub(crate) reveal_until: u64,
     #[serde(flatten)]
@@ -183,6 +195,8 @@ pub(crate) struct Status {
     #[serde(skip)]
     stun_source: Option<(u64, u32)>,
     pub(crate) root_until: u64,
+    #[serde(skip)]
+    root_source: Option<(u64, u32)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) skedaddle: Option<crate::heroes::native::skedaddle::Active>,
     #[serde(rename = "reim_heading")]
@@ -229,6 +243,19 @@ impl Status {
     pub(crate) fn stun_source(&self) -> Option<u32> {
         self.stun_source
             .filter(|(until, _)| *until == self.stun_until)
+            .map(|(_, source)| source)
+    }
+
+    pub(crate) fn root_from(&mut self, source: u32, until: u64) {
+        if until > self.root_until {
+            self.root_until = until;
+            self.root_source = Some((until, source));
+        }
+    }
+
+    pub(crate) fn root_source(&self) -> Option<u32> {
+        self.root_source
+            .filter(|(until, _)| *until == self.root_until)
             .map(|(_, source)| source)
     }
 
@@ -931,11 +958,14 @@ impl Room<'_> {
             .checked_sub(1)
             .ok_or("ability not learned")? as usize;
         if s == Skill::Sigil
-            && self
+            && let Some(field) = self
                 .entities
                 .spells::<crate::heroes::native::sigil::Field>()
-                .any(|f| f.source == e.id)
+                .find(|f| f.source == e.id)
         {
+            if !field.can_detonate(self.tick) {
+                return Err("sigil is in flight");
+            }
             if target != CastTarget::SelfCast {
                 return Err("a sigil is already active");
             }
@@ -958,7 +988,13 @@ impl Room<'_> {
             r.cooldown = (r.cooldown as f32 * t.cooldown).ceil() as u64;
         }
         r = self.apply_kit_talent_to_skill_rules(i, s, slot, r);
-        let resource = if s == Skill::Chakram {
+        if s == Skill::Chakram && self.hero_kit_enabled() {
+            r.range = halcyon_data::ability_profiles::IDRIS_CHAKRAM_AIM
+                + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE;
+        }
+        let resource = if s == Skill::Chakram && self.hero_kit_enabled() {
+            self.kit_resource_value(i)
+        } else if s == Skill::Chakram {
             crate::heroes::native::chakram::stamina(self.entities.status(i), self.tick)
         } else {
             e_energy
@@ -1044,13 +1080,23 @@ impl Room<'_> {
         }
         if (matches!(s, Skill::BlastTremor | Skill::WolfMaw | Skill::Chakram)
             && e_pos.dist(point) < 0.001)
-            || point.dist(e_pos) > r.range
+            || point.dist(e_pos)
+                > r.range
+                    + if s == Skill::WinterSpire {
+                        halcyon_data::ability_profiles::POINT_AIM_TOLERANCE
+                    } else {
+                        0.
+                    }
             || (s != Skill::IronMandate && !self.layout.clear(e_pos, point))
         {
             return Err("cast out of range");
         }
         Ok((s, rank, r))
     }
+    fn prepaid_storm(&self, i: usize, slot: AbilitySlot) -> bool {
+        slot == AbilitySlot::C && self.entities[i].type_id == EntityTemplate::Varya.as_raw()
+    }
+
     pub(crate) fn begin_cast(
         &mut self,
         i: usize,
@@ -1061,7 +1107,21 @@ impl Room<'_> {
             return Err("cast in progress");
         }
         if self.modeled_skill(self.entities[i].type_id, slot).is_none() {
-            let rank = self.kit_castable(i, slot, target)?.rank;
+            let cast = self.kit_castable(i, slot, target)?;
+            let rank = cast.rank;
+            // ARAL 00 #34267..34276. Both the payment and the enemy
+            // warnings precede Varya's channel, well before the strikes.
+            if self.prepaid_storm(i, slot) {
+                self.entities
+                    .set_energy(i, self.entities.energy(i) - cast.cost);
+                self.state.pending_item_events.push(
+                    crate::HeroAbilityEvent::VaryaStormStarted {
+                        source: self.entities[i].id,
+                        cost: cast.cost,
+                    }
+                    .into(),
+                );
+            }
             let windup = self.kit_windup_ticks(i, slot);
             let castable_during_move = self
                 .active_ability_spec(i, slot)
@@ -1275,9 +1335,13 @@ impl Room<'_> {
             // Allow movement during windup only at release. Commit the same check
             // that authorizes the release events, including costs and cooldown.
             const RELEASE_RANGE_LEEWAY: f32 = 1.5;
-            let Ok(validated) =
-                self.kit_castable_with_leeway(i, c.slot, c.target, RELEASE_RANGE_LEEWAY)
-            else {
+            let Ok(validated) = self.kit_castable_with_leeway(
+                i,
+                c.slot,
+                c.target,
+                RELEASE_RANGE_LEEWAY,
+                self.prepaid_storm(i, c.slot),
+            ) else {
                 events.push(
                     CombatEvent::CastCancelled {
                         source: src,
@@ -1384,7 +1448,11 @@ impl Room<'_> {
             0.0
         };
         let tick = self.state.tick;
-        if s == Skill::Chakram {
+        if s == Skill::Chakram && self.hero_kit_enabled() {
+            let next = self.kit_resource_value(i) - rule.cost;
+            self.set_kit_resource(i, next, -rule.cost, events);
+            crate::heroes::native::chakram::pause(self, i);
+        } else if s == Skill::Chakram {
             let available = crate::heroes::native::chakram::stamina(self.entities.status(i), tick);
             let status = self.entities.status_mut(i);
             status.stamina_spent = 100. - available + rule.cost;
@@ -1393,9 +1461,11 @@ impl Room<'_> {
             let energy = self.entities.energy(i) - rule.cost;
             self.entities.set_energy(i, energy);
         }
-        let item_cd = self.entities[i].item_stats.cooldown;
-        self.entities.cooldown_mut(i)[c.slot.idx()] =
-            tick + apply_linear_cdr(rule.cooldown as f32, item_cd + kit_cdr).ceil() as u64;
+        if s != Skill::Sigil || self.abilities.sigil.is_none() {
+            let item_cd = self.entities[i].item_stats.cooldown;
+            self.entities.cooldown_mut(i)[c.slot.idx()] =
+                tick + apply_linear_cdr(rule.cooldown as f32, item_cd + kit_cdr).ceil() as u64;
+        }
         crate::items::passives::on_ability_cast(
             &mut self.entities,
             i,
@@ -1592,6 +1662,8 @@ impl Room<'_> {
                     let rooted = !status.blocks_movement_impairment(tick);
                     if rooted {
                         status.root_until = status.root_until.max(end);
+                    } else {
+                        self.blocked_debuff(j, team, events);
                     }
                     let raw = if target_kind == Kind::Minion {
                         damage * 0.5
@@ -1648,12 +1720,22 @@ impl Room<'_> {
                 let second = first + (a.shatter_delay[r] * TICK_HZ as f32).round() as u64;
                 let first_dmg = a.first.at(r, cp, 0.) * dmg_mult;
                 let shatter_dmg = a.shatter.at(r, cp, 0.) * dmg_mult;
-                for (due, damage) in [(first, first_dmg), (second, shatter_dmg)] {
+                for (due, damage, phase) in [
+                    (first, first_dmg, SpirePhase::Impact),
+                    (
+                        second,
+                        shatter_dmg,
+                        SpirePhase::Shatter {
+                            formed: first,
+                            origin,
+                        },
+                    ),
+                ] {
                     self.entities.spawn_spell(SpellEffect {
                         due,
                         src,
                         team,
-                        area: Area::WinterSpire(point, a.radius[r]),
+                        area: Area::WinterSpire(point, a.radius[r], phase),
                         damage,
                         heal: 0.,
                         channel: 0,
@@ -1726,43 +1808,9 @@ impl Room<'_> {
                         None,
                     )
                 };
-                let projectile = if matches!(self.layout, Layout::Aral { .. }) {
-                    self.next_hero_projectile()
-                } else {
-                    self.launch_ability_projectile(src, c.slot, CastTarget::Point(point), events)
-                };
-                let mut shot = crate::heroes::native::chakram::Chakram::new(
-                    projectile, src, team, origin, point, damage, refund,
+                crate::heroes::native::chakram::throw(
+                    self, events, i, point, damage, refund, triple_ang,
                 );
-                if matches!(self.layout, Layout::Aral { .. }) {
-                    let id = self.next_id;
-                    // The two self-applied cast effects reserve consecutive world instances.
-                    self.next_id += 3;
-                    events.push(HeroAbilityEvent::ChakramApplied { source: src, id }.into());
-                    shot.arm_native(id + 2, self.tick + 6);
-                }
-                self.entities.spawn_spell(shot);
-                if let Some(ang) = triple_ang {
-                    let dx = point.x - origin.x;
-                    let dy = point.y - origin.y;
-                    for sign in [-1.0_f32, 1.0_f32] {
-                        let (s, c_a) = (sign * ang).to_radians().sin_cos();
-                        let side_pt = Position {
-                            x: origin.x + dx * c_a - dy * s,
-                            y: origin.y + dx * s + dy * c_a,
-                        };
-                        let projectile = self.launch_ability_projectile(
-                            src,
-                            c.slot,
-                            CastTarget::Point(side_pt),
-                            events,
-                        );
-                        self.entities
-                            .spawn_spell(crate::heroes::native::chakram::Chakram::new(
-                                projectile, src, team, origin, side_pt, damage, refund,
-                            ));
-                    }
-                }
             }
             Skill::Achilles => {
                 let j = aimed.unwrap();
@@ -1959,7 +2007,9 @@ impl Room<'_> {
                     s.agent_crystal_until = Some(until);
                 }
             }
-            Skill::Sigil if self.abilities.sigil.is_some() => self.start_sigil(i, r, point),
+            Skill::Sigil if self.abilities.sigil.is_some() => {
+                self.start_sigil(i, r, point);
+            }
             Skill::Sigil => {
                 let state = &mut *self.state;
                 let bonus = bonus_hp;
@@ -2135,6 +2185,40 @@ enum HeroWindup {
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
+enum SpirePhase {
+    Impact,
+    Shatter { formed: u64, origin: Position },
+}
+
+impl Room<'_> {
+    /// The second hit owns the field between emergence and shatter.
+    /// ARAL 01 #3666, #3736, #3923 (0.4 s flight, 1 s on the ground).
+    pub(crate) fn active_spires(&self) -> impl Iterator<Item = crate::ActiveCombatChild> + '_ {
+        self.entities
+            .spells_with_handles::<SpellEffect>()
+            .filter_map(move |(id, spell)| {
+                let Area::WinterSpire(position, _, SpirePhase::Shatter { formed, origin }) =
+                    spell.area
+                else {
+                    return None;
+                };
+                (formed <= self.tick && self.tick < spell.due).then(|| crate::ActiveCombatChild {
+                    id: id.to_bits(),
+                    owner: spell.src,
+                    template: halcyon_data::CombatChildTemplate::ReimA,
+                    armed_at: None,
+                    portal_exit: None,
+                    cast_origin: Some(origin),
+                    motion_heading: None,
+                    position,
+                    remaining_seconds: (spell.due - self.tick) as f32 / TICK_HZ as f32,
+                    active_phase: true,
+                })
+            })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
 enum Area {
     Kick(crate::heroes::native::amael::Flight),
     BasicTarget(u32, DamageSchool),
@@ -2169,7 +2253,7 @@ enum Area {
         bonus_crystal: f32,
     },
     Hellfire(u32, f32, bool),
-    WinterSpire(Position, f32),
+    WinterSpire(Position, f32, SpirePhase),
     Circle(Position, f32),
     Line(Position, Position, f32),
     Suppression {
@@ -2518,6 +2602,7 @@ fn npc_flight_ticks(template: u16, victim: u16, distance: f32) -> u64 {
                     | TemplateRole::MinionTank3v3
                     | TemplateRole::MinionCaptain5v5
                     | TemplateRole::CombatNeutral
+                    | TemplateRole::VisionDevice
                     | TemplateRole::SceneryOrShop,
                 )
                 | None => [4, 4, 6, 10, 14],
@@ -2536,6 +2621,7 @@ fn npc_flight_ticks(template: u16, victim: u16, distance: f32) -> u64 {
         TemplateRole::Hero
         | TemplateRole::MinionTank3v3
         | TemplateRole::MinionMelee5v5
+        | TemplateRole::VisionDevice
         | TemplateRole::SceneryOrShop => {
             unreachable!("only measured NPC ranged templates schedule a windup")
         }
@@ -2625,6 +2711,7 @@ impl Room<'_> {
                         | TemplateRole::MinionSiege5v5
                         | TemplateRole::MinionCaptain5v5
                         | TemplateRole::CombatNeutral
+                        | TemplateRole::VisionDevice
                         | TemplateRole::SceneryOrShop,
                     ) => None,
                 }
@@ -2658,6 +2745,7 @@ impl Room<'_> {
                         | TemplateRole::MinionSiege5v5
                         | TemplateRole::MinionCaptain5v5
                         | TemplateRole::CombatNeutral
+                        | TemplateRole::VisionDevice
                         | TemplateRole::SceneryOrShop,
                     ) => None,
                 }
@@ -3169,7 +3257,7 @@ impl SpellEffect {
             // A target can die between 0415 and 040D. Only a released
             // projectile can advance the tower's ramp or reset it on a minion.
             if world.entities[a].kind == Kind::Tower
-                && !matches!(world.layout, Layout::Validation)
+                && !matches!(world.layout, Layout::Validation | Layout::Aral { .. })
                 && let Some(b) = live_target
             {
                 let target_kind = world.entities[b].kind;
@@ -3358,7 +3446,7 @@ impl SpellEffect {
             }
             let e_pos = world.entities.position(i);
             let hit = match self.area {
-                Area::Circle(p, r) | Area::WinterSpire(p, r) => p.dist(e_pos) <= r,
+                Area::Circle(p, r) | Area::WinterSpire(p, r, _) => p.dist(e_pos) <= r,
                 Area::Suppression { from, to, .. } => line_distance(e_pos, from, to) <= 1.4,
                 Area::Line(a, b, r) => line_distance(e_pos, a, b) <= r,
                 Area::Kick(_)
@@ -4277,16 +4365,24 @@ mod tests {
                 if tick == 16 { hp - 42. } else { hp }
             );
         }
-        assert!(matches!(&events[events.len()-2..], [
+        // Late turret contacts still allocate effect 193, without reviving
+        // the dead shooter's amplification (ARAL 01 #27811).
+        assert!(
+            matches!(&events[1..], [
+                Event::Progression(crate::ProgressionEvent::TravelSpeedChanged{id:slowed,delta:-0.5}),
                 Event::Combat(CombatEvent::Damage{projectile: Some(crate::ProjectileId::Npc(hit)), source:a,target:b,..}),
+                Event::Combat(CombatEvent::AralTurret{tower,change:crate::TurretEffect::Amplify{instance,delta:0.,..}}),
                 Event::Combat(CombatEvent::ProjectileEnded{projectile: crate::ProjectileId::Npc(end), reason: crate::ProjectileEnd::Arrived,..})
-            ] if *a==source && *b==target && *hit==first_id && end==hit));
+            ] if *a==source && *b==target && *slowed==target && *hit==first_id && end==hit && *tower==source && *instance == first_id+1),
+            "{events:?}"
+        );
+        let next_shot = first_id + 2;
         w.entities
             .spawn_spell(SpellEffect::npc_windup(17, source, team, target, 42., None));
         w.tick = 17;
         w.advance_spell_family::<SpellEffect>(&mut events);
         assert!(w.entities.spells::<SpellEffect>().next().is_none());
-        assert_eq!(w.next_id, first_id + 1);
+        assert_eq!(w.next_id, next_shot);
 
         w.entities.set_hp(tower, 10.);
         w.entities
@@ -4300,7 +4396,7 @@ mod tests {
         assert!(
             matches!(&events[before..], [Event::Combat(CombatEvent::ProjectileEnded {
             projectile: crate::ProjectileId::Npc(id), reason: crate::ProjectileEnd::TargetLost, ..
-        })] if *id == first_id + 1)
+        })] if *id == next_shot)
         );
         assert!(w.entities.spells::<SpellEffect>().next().is_none());
     }
@@ -4359,7 +4455,7 @@ mod tests {
             } else {
                 (totals.crystals, totals.towers)
             };
-            assert_eq!(bucket.minions, f64::from(expected));
+            assert_eq!(bucket.minions, expected);
             assert_eq!(bucket.others, 0.);
             assert_eq!(untouched, Default::default());
         }
@@ -4476,6 +4572,19 @@ mod tests {
         assert!(w.entities.energy(0) < 145.);
         assert!(w.command(1, cast).is_err());
     }
+    #[test]
+    fn linear_cooldown_matches_native_duration_words_before_scheduling() {
+        // ARAL 00 Lyra A, 07 Varya B, 08 Skye A.
+        for (base, cdr, word) in [
+            (13., 0.075, 0x4140_6666),
+            (23., 0.15, 0x419c_6666),
+            (24., 0.15, 0x41a3_3333),
+            (6., 0.15, 0x40a3_3333),
+        ] {
+            assert_eq!(super::apply_linear_cdr(base, cdr).to_bits(), word);
+        }
+    }
+
     #[test]
     fn native_lorelai_cooldown_uses_release_tick_and_equipped_reduction() {
         let mut w = World::new(0, 10);

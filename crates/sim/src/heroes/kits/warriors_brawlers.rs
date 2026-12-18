@@ -90,7 +90,11 @@ fn amael_a_release(
         max_range * 0.55
     };
     let goal = ctx.resolve_target_pos(target, dash_dist);
+    let origin = ctx.caster_pos();
     amael_dash(ctx, goal, dash_time);
+    if ctx.caster_pos() != origin {
+        ctx.attach_dash_projectile(crate::DashProjectile::AmaelClothesline, origin);
+    }
     let hits = ctx.enemies_in_radius(ctx.caster_pos(), 3.5, false);
     let mut hit_hero = false;
     for &j in &hits {
@@ -184,6 +188,9 @@ fn amael_b_forward(ctx: &mut HeroKitContext<'_, '_>) {
     });
     amael_dash(ctx, goal, duration);
     let landing = ctx.caster_pos();
+    if landing != origin {
+        ctx.attach_dash_projectile(crate::DashProjectile::AmaelForward, origin);
+    }
     let hits: Vec<_> = ctx
         .enemies_in_radius(landing, origin.dist(landing) + PATH_HIT_RADIUS, false)
         .into_iter()
@@ -656,100 +663,6 @@ pub(super) static ALPHA: HeroKitSpec = HeroKitSpec::new(
 // 5. Baptiste (tid=399)
 // ============================================================================
 
-fn baptiste_collect_soul(ctx: &mut HeroKitContext<'_, '_>, victim_idx: Option<usize>) {
-    if ctx.mark_stacks(ctx.caster, marks::BAPTISTE_EMPOWERED) > 0
-        && ctx.talent_special() != TalentSpecial::BaptisteReaperOverflowSouls
-    {
-        return;
-    }
-    if let Some(vj) = victim_idx {
-        ctx.launch_homing(
-            ctx.caster,
-            Some(vj),
-            None,
-            crate::ProjectileDefinition::BaptisteSoulFragment,
-            6.0,
-            crate::heroes::engine::HomingImpact::VisualOnly,
-        );
-    }
-    let lvl = f32::from(ctx.room.entities.level(ctx.caster).saturating_sub(1));
-    let cp = ctx.eval_inputs().cp;
-    let heal =
-        (20.0 + 6.0 * lvl + 0.30 * cp) * ctx.talent_mod("HEAL_MODIFIER").map_or(1.0, |m| 1.0 + m);
-    ctx.heal_unit(ctx.caster, heal);
-    let stacks = ctx.add_mark(ctx.caster, marks::SOUL_FRAGMENT, 1, 4, 15.0);
-    if stacks >= 4 {
-        ctx.consume_mark(ctx.caster, marks::SOUL_FRAGMENT);
-        ctx.add_mark(ctx.caster, marks::BAPTISTE_EMPOWERED, 1, 1, 4.0);
-    }
-}
-
-fn baptiste_on_basic_attack(
-    ctx: &mut HeroKitContext<'_, '_>,
-    target: usize,
-    _base: f32,
-    _crit: bool,
-) -> (f32, DamageSchool) {
-    baptiste_collect_soul(ctx, Some(target));
-    (0.0, DamageSchool::Weapon)
-}
-
-fn baptiste_on_ability_hit(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, _dmg: f32) {
-    if ctx.room.entities[target_idx].kind == Kind::Hero {
-        baptiste_collect_soul(ctx, Some(target_idx));
-    }
-}
-
-fn baptiste_c_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    let bonus_range = ctx.talent_mod("RANGE").unwrap_or(0.0);
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let (range, dmg, fear) = {
-        let v = ctx.vars("Ability__Baptiste__C", rank);
-        (
-            v.var3("Range", [22.0; 3]) + bonus_range,
-            v.var3("DAMAGE_PER_SECOND", [120.0, 160.0, 200.0]) * d_mult,
-            v.var3("DEBUFF_DURATION", [1.0, 1.3, 1.6]),
-        )
-    };
-    let (origin, _, end) = ctx.aim_ray(target, range);
-    let wave = KitEffectKind::projectile(
-        slot.idx() as u8,
-        rank,
-        10.0 / TICK_HZ as f32,
-        2.8,
-        dmg,
-        DamageSchool::Crystal,
-    )
-    .with_piercing()
-    .with_impact(crate::heroes::engine::ProjectileImpact::BaptisteShade {
-        fear,
-        knockback: 2.5,
-    });
-    ctx.spawn_effect_with_projectile(
-        wave.clone(),
-        origin,
-        end,
-        Some(crate::ProjectileDefinition::BaptisteFearsomeShade),
-    );
-    if ctx.talent_special() == TalentSpecial::BaptisteArmyDualWave {
-        ctx.spawn_effect(
-            KitEffectKind::ScheduledProjectile {
-                release_tick: ctx.tick + TICK_HZ / 2,
-                shot: Box::new(wave),
-                definition: crate::ProjectileDefinition::BaptisteFearsomeShade,
-            },
-            origin,
-            end,
-        );
-    }
-    Ok(true)
-}
-
 static BAPTISTE_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
     ValueSpec::var_scaled(
         "Damage",
@@ -762,7 +675,9 @@ static BAPTISTE_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
     DamageKind::Crystal,
     ValueSpec::var("Range", [7.0, 7.0, 7.0, 7.0, 8.0]),
     ValueSpec::var("PROJECTILE_SPEED", [17.0; 5]),
-    ValueSpec::constant(1.0),
+    // The 1.0 contact radius on a standard hero includes its 0.7 body.
+    // At #17346 the bottle is still 2.19 units from the turret center.
+    ValueSpec::constant(0.3),
 )
 .with_splash(
     ValueSpec::var_scaled(
@@ -781,33 +696,11 @@ static BAPTISTE_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
 )
 .with_minion_mult(0.5)];
 
-static BAPTISTE_B_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::lunge_hook(
-    ValueSpec::var("Range", [6.0; 5]),
-    ValueSpec::var_scaled(
-        "Damage",
-        [45.0, 75.0, 105.0, 135.0, 195.0],
-        0.45,
-        0.0,
-        0.0,
-        0.0,
-    ),
-    DamageKind::Crystal,
-)
-.with_lunge_knockback(
-    ValueSpec::zero(),
-    ValueSpec::var("StunDuration", [1.2, 1.2, 1.2, 1.2, 1.5]),
-)
-.with_lunge_tether(
-    ValueSpec::var("TETHER_DURATION", [2.5; 5]),
-    ValueSpec::var("TETHER_RADIUS", [4.0; 5]),
-    ValueSpec::zero(),
-)];
-
 pub(super) static BAPTISTE: HeroKitSpec = HeroKitSpec::new(
     T::Baptiste,
     HeroicPerkSpec::new("Reap")
-        .on_attack(baptiste_on_basic_attack)
-        .on_ability_dmg(baptiste_on_ability_hit),
+        .on_attack(super::baptiste::basic)
+        .on_ability_dmg(super::baptiste::spell),
     slot(T::Baptiste, S::A, CastTargeting::Directional)
         .with_range(ValueSpec::var("Range", [7.0, 7.0, 7.0, 7.0, 8.0]))
         .with_cost(ValueSpec::var(
@@ -821,12 +714,14 @@ pub(super) static BAPTISTE: HeroKitSpec = HeroKitSpec::new(
             "Energy Cost",
             [60.0, 70.0, 80.0, 90.0, 100.0],
         ))
-        .with_effects(BAPTISTE_B_EFFS),
+        .with_exec(super::baptiste::ordained),
     slot(T::Baptiste, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::var3("CAST_DELAY", [0.7; 3]))
-        .with_range(ValueSpec::var3("Range", [22.0; 3]))
+        .with_range(ValueSpec::var3(
+            "Range",
+            [halcyon_data::baptiste::SHADE_RANGE; 3],
+        ))
         .with_cost(ValueSpec::var3("Energy Cost", [60.0, 80.0, 100.0]))
-        .with_exec(baptiste_c_cast),
+        .with_exec(super::baptiste::shade),
 );
 
 // ============================================================================
@@ -951,16 +846,17 @@ fn bf_b_cast(
     Ok(true)
 }
 
-static BF_C_EFFS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::cleanse(true, ValueSpec::constant(0.7), ValueSpec::zero()),
-    PrimitiveEffect::dash(ValueSpec::constant(6.5), ValueSpec::constant(0.5), false)
-        .with_unstoppable()
-        .with_path(
-            1.8,
-            ValueSpec::dmg3(0, [120.0, 170.0, 220.0], 0.6, 1.25, 0.0),
-        )
-        .with_arrival(2.0, ValueSpec::zero()),
-];
+static BF_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::dash(
+    ValueSpec::constant(6.),
+    ValueSpec::var3("DashDuration", [0.7; 3]),
+    false,
+)
+.with_unstoppable()
+.with_path(
+    1.8,
+    ValueSpec::dmg3(0, [120.0, 170.0, 220.0], 0.6, 1.25, 0.0),
+)
+.with_arrival(2.0, ValueSpec::zero())];
 
 pub(super) static BLACKFEATHER: HeroKitSpec = HeroKitSpec::new(
     T::Blackfeather,
@@ -979,7 +875,7 @@ pub(super) static BLACKFEATHER: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(bf_b_cast),
     slot(T::Blackfeather, S::C, CastTargeting::Directional)
-        .with_range(ValueSpec::constant(6.5))
+        .with_range(ValueSpec::constant(6.))
         .with_cost(ValueSpec::var3("Alt Energy Cost", [45.0, 30.0, 15.0]))
         .with_charges(
             ValueSpec::constant(2.0),
@@ -993,70 +889,21 @@ pub(super) static BLACKFEATHER: HeroKitSpec = HeroKitSpec::new(
 // 14. Glaive (tid=249)
 // ============================================================================
 
-fn glaive_on_basic_attack(
-    ctx: &mut HeroKitContext<'_, '_>,
-    target_idx: usize,
-    base: f32,
-    crit: bool,
-) -> (f32, DamageSchool) {
-    let stacks = ctx.add_mark(ctx.caster, marks::BLOODSONG, 1, 20, 12.0);
-    ctx.add_buff(
-        ctx.caster,
-        BuffStatKind::Lifesteal,
-        0.012 * f32::from(stacks),
-        12.0,
-    );
-    if crit {
-        let cleave_frac = 0.5;
-        let center = ctx.room.entities.position(target_idx);
-        for j in ctx.enemies_in_radius(center, 3.0, false) {
-            if j != target_idx {
-                let m = if ctx.room.entities[j].kind == Kind::Hero {
-                    1.0
-                } else {
-                    0.5
-                };
-                ctx.deal_damage(j, base * cleave_frac * m, DamageSchool::Weapon, 0.0, false);
-            }
-        }
-    }
-    (0.0, DamageSchool::Weapon)
-}
-
-fn glaive_on_take_damage(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _src: Option<usize>,
-    _dmg: f32,
-    _school: DamageSchool,
-) -> f32 {
-    ctx.add_mark(ctx.caster, marks::BLOODSONG, 1, 20, 12.0);
-    1.0
-}
-
-static GLAIVE_A_EFFS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::dash(
-        ValueSpec::var("Range", [8.0; 5]),
-        ValueSpec::constant(0.25),
-        false,
-    )
-    .with_school(DamageKind::Crystal)
-    .with_path(
-        1.8,
-        ValueSpec::dmg(0, [100.0, 150.0, 200.0, 250.0, 300.0], 1.3, 0.0, 0.0),
-    )
-    .with_arrival(2.0, ValueSpec::zero()),
-    PrimitiveEffect::self_buff(
-        BuffStatKind::MoveSpeedFlat,
-        ValueSpec::var("SpeedBoostStrength", [0.55; 5]),
-        ValueSpec::var("AfterburnBuffDuration", [5.0; 5]),
-    )
-    .with_empowered(1, ValueSpec::zero())
-    .with_empowered_cc(0.8, 0.0, 0.0, 5.5),
-];
+static GLAIVE_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::dash(
+    ValueSpec::var("Range", [8.0; 5]),
+    ValueSpec::constant(8. / 30.),
+    false,
+)
+.with_school(DamageKind::Crystal)
+.with_path(
+    1.8,
+    ValueSpec::dmg(0, [100.0, 150.0, 200.0, 250.0, 300.0], 1.3, 0.0, 0.0),
+)
+.with_arrival(2.0, ValueSpec::zero())];
 
 fn glaive_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
@@ -1079,58 +926,25 @@ fn glaive_b_cast(
             );
         }
     }
-    ctx.reset_attack_cd();
-    let dmg = (ctx.dmg(
-        "Ability__Glaive__B",
-        rank,
-        0,
-        [10.0, 20.0, 30.0, 40.0, 50.0],
-        (1.2, 1.0, 0.0),
-    ) * 1.5)
-        * ctx.talent_dmg_mult(slot);
-    if let Some(j) = ctx.resolve_target_idx(target) {
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
-        // Twisted Stroke is a guaranteed critical strike triggering Hunt The Weak cleave + Bloodsong.
-        let _ = glaive_on_basic_attack(ctx, j, dmg, true);
+    if let Some(victim) = ctx.resolve_target_idx(target) {
+        super::glaive::wind_up(ctx, rank, victim);
     }
     Ok(true)
 }
 
 fn glaive_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let stacks = ctx.consume_mark(ctx.caster, marks::BLOODSONG);
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let (base, per_stack) = {
-        let v = ctx.vars("Ability__Glaive__C", rank);
-        (
-            v.var3("Damage", [100.0, 200.0, 300.0]),
-            v.var3("DamagePerStack", [15.0, 20.0, 25.0]),
-        )
-    };
-    let total = (base + per_stack * f32::from(stacks)) * d_mult;
-    let stun = if ctx.talent_special() == TalentSpecial::GlaiveBloodsongStun {
-        ctx.talent_mod("STUN_DURATION").unwrap_or(0.75)
-    } else {
-        0.0
-    };
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), 5.4, false) {
-        ctx.deal_damage(j, total, DamageSchool::Crystal, 0.0, false);
-        if stun > 0.0 {
-            ctx.apply_stun(j, stun);
-        }
-    }
+    super::glaive::cast(ctx, rank);
     Ok(true)
 }
 
 pub(super) static GLAIVE: HeroKitSpec = HeroKitSpec::new(
     T::Glaive,
-    HeroicPerkSpec::new("Hunt The Weak")
-        .on_attack(glaive_on_basic_attack)
-        .on_damaged(glaive_on_take_damage),
+    HeroicPerkSpec::new("Hunt The Weak"),
     slot(T::Glaive, S::A, CastTargeting::Directional)
         .with_range(ValueSpec::var("Range", [8.0; 5]))
         .with_cost(ValueSpec::var(
@@ -1151,6 +965,7 @@ pub(super) static GLAIVE: HeroKitSpec = HeroKitSpec::new(
         )
         .with_exec(glaive_b_cast),
     slot(T::Glaive, S::C, CastTargeting::InstantSelf)
+        .with_startup(ValueSpec::var3("FirstSwingDelay", [0.2; 3]))
         .with_range(ValueSpec::constant(5.4))
         .with_cost(ValueSpec::var3("Energy Cost", [20.0, 25.0, 30.0]))
         .with_exec(glaive_c_cast),
@@ -2381,34 +2196,29 @@ fn reim_perk_ability_hit(ctx: &mut HeroKitContext<'_, '_>, _target_idx: usize, d
     reim_grant_chill_fortified(ctx, dealt);
 }
 
+// ARAL 01 #33379..33530. The 0416 is emitted on release, 400 ms
+// before the warning spawns. Its eighth 100 ms frame is the impact.
+const VALKYRIE_STARTUP: f32 = 0.2;
+
 fn reim_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let center = ctx.resolve_target_pos(target, 14.0);
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, inner, outer, stun, slow, slow_dur) = {
-        let v = ctx.vars("Ability__Reim__C", rank);
-        (
-            v.dmg3_cp(0, [300.0, 450.0, 600.0], 1.8) * d_mult,
-            v.var3("Stun Radius", [2.0; 3]),
-            v.var3("AOE Radius", [3.5; 3]),
-            v.var3("Stun Duration", [0.9, 1.2, 1.5]),
-            v.var3("Slow Magnitude", [0.8; 3]),
-            v.var3("Max Slow Duration", [4.0, 5.0, 6.0]),
-        )
-    };
-    for j in ctx.enemies_in_radius(center, outer, false) {
-        let dist = ctx.room.entities.position(j).dist(center);
-        let mult = if dist <= inner { 1.0 } else { 0.5 };
-        ctx.deal_damage(j, dmg * mult, DamageSchool::Crystal, 0.0, false);
-        if dist <= inner {
-            ctx.apply_stun(j, stun);
-        }
-        ctx.apply_slow(j, slow, slow_dur);
-    }
+    let center = ctx.resolve_target_pos(target, 14.);
+    let v = ctx.vars("Ability__Reim__C", rank);
+    let spawn =
+        ctx.tick + seconds_to_ticks(v.var3("Delay Before Spawn", [0.6; 3]) - VALKYRIE_STARTUP);
+    let impact_tick = spawn + seconds_to_ticks(v.var3("Spawn Warning Delay", [0.8; 3]) - 0.1);
+    ctx.spawn_child_effect(
+        KitEffectKind::Valkyrie { rank, impact_tick },
+        center,
+        center,
+        halcyon_data::CombatChildTemplate::ReimC,
+        spawn,
+        impact_tick,
+    );
     if ctx.talent_special() == TalentSpecial::None
         && let Some(pct) = ctx.talent_mod("MAX_HEALTH_TO_BARRIER")
     {
@@ -2419,24 +2229,45 @@ fn reim_c_cast(
     Ok(true)
 }
 
-const REIM_A_EFFECTS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::delayed_blast(
-        ValueSpec::var("First Hit Delay", [0.5; 5]),
-        ValueSpec::var("Radius", [2.0; 5]),
-        ValueSpec::dmg(0, [60.0, 100.0, 140.0, 180.0, 220.0], 0.8, 0.0, 0.0),
-        DamageKind::Crystal,
-    )
-    .with_slow(ValueSpec::constant(0.35), ValueSpec::constant(1.5))
-    .with_minion_mult(0.75),
-    PrimitiveEffect::delayed_blast(
-        ValueSpec::var("Second Hit Delay", [1.0; 5]),
-        ValueSpec::var("Radius", [2.0; 5]),
-        ValueSpec::dmg(1, [80.0, 140.0, 200.0, 260.0, 320.0], 1.6, 0.0, 0.0),
-        DamageKind::Crystal,
-    )
-    .with_slow(ValueSpec::constant(0.45), ValueSpec::constant(2.0))
-    .with_minion_mult(0.75),
-];
+pub(crate) fn valkyrie_impact(ctx: &mut HeroKitContext<'_, '_>, center: Position, rank: u8) {
+    let v = ctx.vars("Ability__Reim__C", rank);
+    let damage = v.dmg3_cp(0, [300., 450., 600.], 1.8) * ctx.talent_dmg_mult(AbilitySlot::C);
+    let edge = v.var3("Damage at Edge", [0.5; 3]);
+    let inner = v.var3("Stun Radius", [2.; 3]);
+    let outer = v.var3("AOE Radius", [3.5; 3]);
+    let stun = v.var3("Stun Duration", [0.9, 1.2, 1.5]);
+    let slow = v.var3("Slow Magnitude", [0.8; 3]);
+    let max_duration = v.var3("Max Slow Duration", [4., 5., 6.]);
+    let min_duration = v.var3("Min Slow Duration", [2., 3., 4.]);
+    for j in ctx.enemies_in_radius(center, outer, false) {
+        let dist = ctx.room.entities.position(j).dist(center);
+        let fraction = (dist / outer).clamp(0., 1.);
+        let amount = damage * (1. - fraction * (1. - edge));
+        let duration = max_duration - (max_duration - min_duration) * fraction;
+        ctx.deal_damage(j, amount, DamageSchool::Crystal, 0., false);
+        if ctx.room.entities.hp(j) <= 0. {
+            continue;
+        }
+        if ctx.try_slow_ticks(j, slow, seconds_to_ticks(duration)) {
+            let target = ctx.room.entities[j].id;
+            ctx.events.push(
+                crate::HeroAbilityEvent::ReimValkyrieSlow {
+                    source: ctx.caster_id(),
+                    target,
+                    duration,
+                    movement_instance: crate::ecs::world::sim_buff_instance(
+                        target,
+                        crate::SimBuffKind::Slow,
+                    ),
+                }
+                .into(),
+            );
+        }
+        if dist <= inner {
+            ctx.apply_stun(j, stun);
+        }
+    }
+}
 
 const REIM_B_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::delayed_blast(
     ValueSpec::zero(),
@@ -2457,7 +2288,32 @@ fn reim_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    ctx.exec_primitives("Ability__Reim__A", slot, rank, target, REIM_A_EFFECTS);
+    use halcyon_data::ability_profiles::WINTER_SPIRE_STARTUP;
+    let v = ctx.vars("Ability__Reim__A", rank);
+    let radius = v.var("Radius", [2.; 5]);
+    let impact =
+        ctx.tick + seconds_to_ticks(v.var("First Hit Delay", [0.5; 5]) - WINTER_SPIRE_STARTUP);
+    let shatter = impact + seconds_to_ticks(v.var("Second Hit Delay", [1.; 5]));
+    let initial = v.dmg_cp(0, [60., 100., 140., 180., 220.], 0.8);
+    let final_hit = v.dmg_cp(1, [80., 140., 200., 260., 320.], 1.6);
+    let point = ctx.resolve_target_pos(
+        target,
+        v.var("Range", [6., 6., 6., 6., 8.]) + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE,
+    );
+    let blast = |at, dmg, slow, duration| {
+        KitEffectKind::delayed_blast(slot.idx() as u8, at, radius, dmg, DamageSchool::Crystal)
+            .with_slow(slow, seconds_to_ticks(duration))
+            .with_minion_mult(0.75)
+    };
+    ctx.spawn_effect(blast(impact, initial, 0.35, 1.5), point, point);
+    ctx.spawn_child_effect(
+        blast(shatter, final_hit, 0.45, 2.),
+        point,
+        point,
+        halcyon_data::CombatChildTemplate::ReimA,
+        impact,
+        shatter,
+    );
     if ctx.talent_special() == TalentSpecial::ReimSpirePathDamage {
         let origin = ctx.caster_pos();
         let d_mult = ctx.talent_dmg_mult(slot);
@@ -2495,7 +2351,9 @@ pub(super) static REIM: HeroKitSpec = HeroKitSpec::new(
         .on_attack(reim_perk_attack)
         .on_ability_dmg(reim_perk_ability_hit),
     slot(T::Reim, S::A, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::var("Lock Time", [0.3; 5]))
+        .with_startup(ValueSpec::constant(
+            halcyon_data::ability_profiles::WINTER_SPIRE_STARTUP,
+        ))
         .with_range(ValueSpec::var("Range", [6.0, 6.0, 6.0, 6.0, 8.0]))
         .with_cost(ValueSpec::var(
             "Energy Cost",
@@ -2510,7 +2368,7 @@ pub(super) static REIM: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_effects(REIM_B_EFFECTS),
     slot(T::Reim, S::C, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::var3("Delay Before Spawn", [0.6; 3]))
+        .with_startup(ValueSpec::constant(VALKYRIE_STARTUP))
         .with_range(ValueSpec::constant(14.0))
         .with_cost(ValueSpec::var3("Energy Cost", [100.0, 125.0, 150.0]))
         .with_exec(reim_c_cast),
@@ -2583,55 +2441,124 @@ fn rona_perk_damaged(
 
 fn rona_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     ctx.end_rona_whirlwind();
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let (range, impact_dmg, rage_hit, fort, rup_dmg) = {
-        let v = ctx.vars("Ability__Rona__A", rank);
-        (
-            v.var("Range", [8.0; 5]),
-            v.dmg_cp(0, [60.0, 85.0, 110.0, 135.0, 185.0], 1.0) * d_mult,
-            v.var("RagePerHeroHit", [25.0, 25.0, 25.0, 25.0, 35.0]),
-            v.var(
-                "Fortified_Health_Strength",
-                [50.0, 70.0, 90.0, 110.0, 150.0],
-            ),
-            v.dmg_cp(1, [100.0, 140.0, 180.0, 220.0, 300.0], 2.0),
-        )
-    };
-    let dest = ctx.resolve_target_pos(target, range);
-    move_toward_or_dash(ctx, dest);
-    let mut hero_hits = 0u32;
-    for j in ctx.enemies_in_radius(dest, 2.2, false) {
-        if ctx.room.entities[j].kind == Kind::Hero {
-            hero_hits += 1;
-        }
-        ctx.deal_damage(j, impact_dmg, DamageSchool::Weapon, 0.0, false);
-    }
-    if hero_hits > 0 {
-        rona_gain_bloodrage(ctx, rage_hit * hero_hits as f32);
-        ctx.grant_fortified(ctx.caster, fort * hero_hits as f32, 4.0);
-    }
-    ctx.spawn_effect(
-        KitEffectKind::ground_zone(
-            slot.idx() as u8,
-            2.5,
-            TICK_HZ / 2,
-            ctx.tick + seconds_to_ticks(0.8),
-            ctx.tick + seconds_to_ticks(3.8),
-            rup_dmg / 3.0,
-            DamageSchool::Weapon,
-        )
-        .with_zone_opts(41, 0.0, 0.0, false, (0.0, 0.0))
-        .with_slow(0.4, 0)
-        .with_minion_mult(0.65),
-        dest,
-        dest,
+    let v = ctx.vars("Ability__Rona__A", rank);
+    let aim = ctx.resolve_target_pos(
+        target,
+        v.var("Range", [8.; 5]) + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE,
+    );
+    let travel = v.var("DashDuration", [0.5; 5]);
+    // 29/29 ARAL 04 0403 speeds use the actual planar distance
+    // divided by one half second. A short leap stays short.
+    super::fixed_dash(
+        ctx,
+        target,
+        ctx.caster_pos().dist(aim),
+        travel,
+        super::FixedDashKind::IntoTheFray { rank },
     );
     Ok(true)
+}
+
+pub(crate) fn land_into_the_fray(ctx: &mut HeroKitContext<'_, '_>, origin: Position, rank: u8) {
+    let center = ctx.caster_pos();
+    let v = ctx.vars("Ability__Rona__A", rank);
+    let radius = v.var("FirstImpactRadius", [1.9; 5]);
+    let raw = v.dmg_cp(0, [60., 85., 110., 135., 185.], 1.) * ctx.talent_dmg_mult(AbilitySlot::A);
+    let rage = v.var("RagePerHeroHit", [25., 25., 25., 25., 35.]);
+    let rupture = ctx.tick + seconds_to_ticks(v.var("RupturedGroundDelay", [0.8; 5]));
+    let end_tick = rupture + seconds_to_ticks(v.var("Ground_Rupture_Duration", [3.; 5]));
+    for j in ctx.enemies_in_radius(center, radius, false) {
+        if ctx.room.entities[j].kind == Kind::Hero {
+            rona_gain_bloodrage(ctx, rage);
+        }
+        fray_hit(ctx, j, raw);
+    }
+    ctx.spawn_child_effect(
+        KitEffectKind::RupturedGround {
+            rank,
+            rupture,
+            end_tick,
+        },
+        center,
+        origin,
+        halcyon_data::CombatChildTemplate::RonaRupturedGround,
+        ctx.tick,
+        end_tick,
+    );
+}
+
+fn fray_hit(ctx: &mut HeroKitContext<'_, '_>, victim: usize, damage: f32) {
+    // #6344 and #6458 are the 42.5 and 70 minion hits at rank two.
+    let damage = if ctx.room.entities[victim].kind == Kind::Hero {
+        damage
+    } else {
+        damage * 0.5
+    };
+    ctx.deal_damage_with_effect(
+        victim,
+        damage,
+        DamageSchool::Crystal,
+        0.,
+        false,
+        crate::ImpactEffect::RonaIntoTheFray,
+    );
+}
+
+pub(crate) fn rupture_ground(
+    ctx: &mut HeroKitContext<'_, '_>,
+    center: Position,
+    rank: u8,
+    initial: bool,
+) {
+    let v = ctx.vars("Ability__Rona__A", rank);
+    let damage =
+        v.dmg_cp(1, [100., 140., 180., 220., 300.], 2.) * ctx.talent_dmg_mult(AbilitySlot::A);
+    let fort = v.var("Fortified_Health_Strength", [50., 70., 90., 110., 150.]);
+    let duration = v.var("Fortified_Health_Duration", [4.; 5]);
+    let slow = v.var("Ground_Rupture_Slow_Strength", [0.4; 5]);
+    let mut heroes = 0;
+    let source = ctx.caster_id();
+    // #3352..3381: the second hit grants fortification, then the
+    // ground refreshes a short slow every 100 ms without more damage.
+    const RUPTURE_RADIUS: f32 = 2.5;
+    const SLOW_SECONDS: f32 = 0.2;
+    for j in ctx.enemies_in_radius(center, RUPTURE_RADIUS, false) {
+        if initial {
+            if ctx.room.entities[j].kind == Kind::Hero {
+                heroes += 1;
+            }
+            fray_hit(ctx, j, damage);
+        } else if ctx.try_slow_ticks(j, slow, seconds_to_ticks(SLOW_SECONDS)) {
+            ctx.events.push(
+                crate::HeroAbilityEvent::RonaGroundSlow {
+                    source,
+                    target: ctx.room.entities[j].id,
+                    movement_instance: crate::ecs::world::sim_buff_instance(
+                        ctx.room.entities[j].id,
+                        crate::SimBuffKind::Slow,
+                    ),
+                    duration: SLOW_SECONDS,
+                }
+                .into(),
+            );
+        }
+    }
+    if heroes > 0 && ctx.room.entities.hp(ctx.caster) > 0. {
+        ctx.grant_fortified(ctx.caster, fort * heroes as f32, duration);
+        ctx.events.push(
+            crate::HeroAbilityEvent::RonaFortified {
+                source,
+                heroes,
+                duration,
+            }
+            .into(),
+        );
+    }
 }
 
 fn rona_b_cast(

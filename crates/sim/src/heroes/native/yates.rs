@@ -200,6 +200,8 @@ impl Room<'_> {
                 self.entities.set_order(j, Command::Stop);
                 self.entities.combat_clock_mut(j).winding = None;
                 self.entities.status_mut(i).captain_effects.arm().flail = Some(s);
+            } else {
+                self.blocked_debuff(j, team, events);
             }
         } else if next != s.end {
             s.position = next;
@@ -267,6 +269,8 @@ impl Room<'_> {
                 if !status.blocks_movement_impairment(tick) {
                     status.slow_until = slow_end;
                     status.slow_factor = slow;
+                } else {
+                    self.blocked_debuff(j, team, events);
                 }
                 let amount = crate::items::shop::mitigated(dmg, t_shield, pierce);
                 self.hurt(src, team, j, amount, DamageSchool::Crystal, events);

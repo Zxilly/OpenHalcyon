@@ -32,6 +32,7 @@ impl Pool {
 
 #[derive(bevy_ecs::prelude::Component, Clone, Copy, Debug, Serialize)]
 pub(crate) struct Water {
+    origin: Position,
     owner: u32,
     team: u8,
     position: Position,
@@ -51,6 +52,7 @@ impl Water {
     #[cfg(test)]
     pub(crate) fn test_hazard_at(team: u8, position: Position) -> Self {
         Self {
+            origin: position,
             owner: 0,
             team,
             position,
@@ -65,6 +67,36 @@ impl Water {
 }
 
 impl Room<'_> {
+    pub(crate) fn active_water(&self) -> impl Iterator<Item = crate::ActiveCombatChild> + '_ {
+        use halcyon_data::CombatChildTemplate;
+        self.entities
+            .spells_with_handles::<Water>()
+            .filter_map(move |(id, water)| {
+                if water.follows.is_some() || self.tick >= water.start + DURATION {
+                    return None;
+                }
+                let (template, armed_at) = match water.pool {
+                    Pool::Fish { .. } => (CombatChildTemplate::LorelaiFishFood, Some(water.start)),
+                    Pool::Splash { .. } if self.tick >= water.start => {
+                        (CombatChildTemplate::LorelaiSplashdown, None)
+                    }
+                    Pool::Splash { .. } => return None,
+                };
+                Some(crate::ActiveCombatChild {
+                    id: id.to_bits(),
+                    owner: water.owner,
+                    template,
+                    armed_at,
+                    portal_exit: None,
+                    cast_origin: Some(water.origin),
+                    motion_heading: None,
+                    position: water.position,
+                    remaining_seconds: (water.start + DURATION - self.tick) as f32 / TICK_HZ as f32,
+                    active_phase: self.tick >= water.start,
+                })
+            })
+    }
+
     pub(crate) fn lorelai_action(&self, i: usize, enemy: Position) -> Option<Command> {
         let hero_team = self.entities[i].team;
         let ally = (0..self.entities.len())
@@ -167,17 +199,18 @@ impl Room<'_> {
             (AbilitySlot::B, CastTarget::Point(p)) => (
                 p,
                 None,
-                rules.map_or_else(
-                    || if empowered { 2 } else { 6 },
-                    |r| {
-                        ((if empowered {
+                {
+                    let flight = rules.map_or(if empowered { 0.2 } else { 0.8 }, |r| {
+                        if empowered {
                             r.empowered_delay[rank]
                         } else {
                             r.splash_delay[rank]
-                        }) * TICK_HZ as f32)
-                            .round() as u64
-                    },
-                ),
+                        }
+                    });
+                    let seconds =
+                        halcyon_data::ability_profiles::FIELD_LAUNCH_DELAY_SECONDS + flight;
+                    (seconds * TICK_HZ as f32).round() as u64
+                },
                 splash,
             ),
             (AbilitySlot::C, CastTarget::Entity(id)) => {
@@ -244,6 +277,7 @@ impl Room<'_> {
             return;
         }
         self.entities.spawn_spell(Water {
+            origin: center,
             owner,
             team,
             position,
@@ -309,6 +343,8 @@ impl crate::combat::persistent_spells::TimedSpell for Water {
                         rt.status.channel_until = 0;
                         world.entities.take_cast(i, tick);
                         world.entities.combat_clock_mut(i).winding = None;
+                    } else if elapsed == 0 {
+                        world.blocked_debuff(i, self.team, events);
                     }
                     let raw = if let Some(rules) = &world.state.abilities.lorelai {
                         (if elapsed == 0 {
@@ -452,9 +488,13 @@ mod tests {
         let mut w = setup();
         let p = Position { x: 27., y: 0. };
         cast(&mut w, AbilitySlot::B, CastTarget::Point(p));
-        for _ in 0..6 {
+        for _ in 0..17 {
+            assert!(w.active_water().next().is_none());
             w.step();
         }
+        assert!(w.active_water().next().is_none());
+        w.step();
+        assert!(w.active_water().next().is_some());
         assert!(w.entities.status(2).water_speed_until > w.tick);
         assert!(w.entities.status(1).water_slow_until > w.tick);
         assert_eq!(w.entities.status(2).haste_until, 0);
@@ -488,7 +528,7 @@ mod tests {
             if empowered {
                 let p = w.entities.position(0);
                 cast(&mut w, AbilitySlot::B, CastTarget::Point(p));
-                for _ in 0..6 {
+                for _ in 0..18 {
                     w.step();
                 }
             }

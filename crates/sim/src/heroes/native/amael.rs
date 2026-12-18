@@ -107,6 +107,8 @@ fn impact_victim(w: &mut Room<'_>, impact: Impact, j: usize, events: &mut Vec<Ev
         w.entities.take_cast(j, tick);
         w.entities.combat_clock_mut(j).winding = None;
         w.entities.set_order(j, Command::Stop);
+    } else {
+        w.blocked_debuff(j, impact.team, events);
     }
     let instance = w.next_id;
     w.next_id += 1;
@@ -725,9 +727,16 @@ mod tests {
                 )
             })
             .unwrap();
-        assert!(
-            matches!(ev[i+1],Event::Combat(CombatEvent::Damage{effect:ImpactEffect::AmaelKick,source:1,target:2,amount,..}) if (amount-540.).abs()<0.001)
-        );
+        assert!(matches!(
+            ev[i + 1],
+            Event::Progression(crate::ProgressionEvent::TravelSpeedChanged { id: 2, delta: -0.5 })
+        ));
+        assert!(matches!(
+            ev[i + 2],
+            Event::Combat(CombatEvent::Damage {
+                effect: ImpactEffect::AmaelKick, source: 1, target: 2, amount, ..
+            }) if (amount - 540.).abs() < 0.001
+        ));
         assert_eq!(w.entities.hp(1), 1460.);
         assert_eq!(w.entities.status(1).reveal_until, 73);
         assert_eq!(w.entities.status(1).stun_until, 0);

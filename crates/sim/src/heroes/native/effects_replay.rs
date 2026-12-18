@@ -66,6 +66,8 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     let mut full_events = Sha256::new();
     let mut before_release_costs = Sha256::new();
     let mut casts = 0;
+    let mut travel = Vec::new();
+    let mut bulwark = Vec::new();
     for tick in 1..=150 {
         if tick == 20 || tick == 60 {
             let y = world.entities.position(1).y;
@@ -78,6 +80,34 @@ fn overlapping_bulwark_and_fire_match_baseline() {
             );
         }
         let mut events = world.step();
+        // Track the new travel and Bulwark events independently of the
+        // original cast, impact, death and recovery trace.
+        events.retain(|event| {
+            if let Event::Progression(crate::ProgressionEvent::TravelSpeedChanged { id, delta }) =
+                event
+            {
+                travel.push((tick, *id, *delta));
+                return false;
+            }
+            if let Event::HeroAbility(
+                crate::HeroAbilityEvent::BulwarkSlow {
+                    source,
+                    target,
+                    duration,
+                    ..
+                }
+                | crate::HeroAbilityEvent::BulwarkHit {
+                    source,
+                    target,
+                    immunity: duration,
+                },
+            ) = event
+            {
+                bulwark.push((tick, *source, *target, *duration));
+                return false;
+            }
+            true
+        });
         casts += events
             .iter()
             .filter(|event| matches!(event, Event::Combat(CombatEvent::Cast { .. })))
@@ -113,25 +143,51 @@ fn overlapping_bulwark_and_fire_match_baseline() {
         serde_json::to_writer(&mut events_only, &legacy_events).unwrap();
         trace.update(world.state_digest().as_bytes());
     }
+    // Both fields hit three targets, pulse first. At tick 60 only
+    // actor 2 has left and returned after both immunities expired.
+    let mut contacts = vec![];
+    for source in [1, 3] {
+        for duration in [1.5, 2.5] {
+            contacts.extend([2, 4, 6].map(|target| (8, source, target, duration)));
+        }
+    }
+    contacts.extend([(60, 1, 2, 2.5), (60, 3, 2, 2.5)]);
+    assert_eq!(bulwark, contacts);
     assert_eq!(casts, 4);
+    let mut expected = vec![
+        (8, 2, -0.5),
+        (8, 4, -0.5),
+        (8, 6, -0.5),
+        (24, 1, -0.5),
+        (24, 3, -0.5),
+        (24, 5, -0.5),
+    ];
+    for tick in [110, 130, 150] {
+        expected.extend([(tick, 4, 1. / 6.), (tick, 6, 1. / 6.)]);
+    }
+    assert_eq!(travel, expected);
     assert_eq!(
         format!("{:x}", events_only.finalize()),
         "8b16db2bdc718af4d67ab0260b305e765b69298c60238e56f9dfad036d0730b4"
     );
+    // The initial slow now ends at tick 38 for targets that stay
+    // inside the wall. This changes the generic slow refresh trace.
     assert_eq!(
         format!("{:x}", full_events.finalize()),
-        "8dc6e6ef37b49b5dd58e1e9ef7310c1097a9869e0bef8db69939430913ce9465"
+        "397e467a859bf5d7f853bb9bca24b262b9e95d7cef7ee515b5378b614b5fba40"
     );
     assert_eq!(
         format!("{:x}", before_release_costs.finalize()),
-        "6e6654cff0286e7ad6d9e216a261694ecc236a7ce53df402bc279d4ea0aefa49"
+        "ac8823c9ecb92717ef99da07315f945e1a26f75f38aec0b2ce379a50081ff6d9"
     );
     // Arcane Renewal changes these casters' energy while preserving the event stream.
     assert!((world.entities.energy(1) - 468.1812).abs() < 0.001);
     assert!((world.entities.energy(3) - 473.97064).abs() < 0.001);
+    // The state digest now includes ARAL travel deadlines, platform stages
+    // and per-hero item IDs. It also covers the ARAL tower stats (32 defenses).
     let actual = format!("{:x}", trace.finalize());
     assert_eq!(
         actual,
-        "486b0428e913371399ecc6d99c0090d5311048f01307a4fe36e489991d0cfa26"
+        "87c2020a60ed456198aea68b77cd15629c62059d79581d887215636d8ca0287c"
     );
 }

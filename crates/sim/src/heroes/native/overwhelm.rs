@@ -87,14 +87,7 @@ impl Room<'_> {
             }
             let shield = e.stats.shield;
             let tick = self.state.tick;
-            if !self.entities.status(j).blocks_movement_impairment(tick) {
-                let rt = self.entities.ability_runtime_mut(j);
-                rt.status.stun_until = rt.status.stun_until.max(tick + charge.stun_ticks);
-                rt.status.channel = 0;
-                rt.status.channel_until = 0;
-                self.entities.take_cast(j, tick);
-                self.entities.combat_clock_mut(j).winding = None;
-            }
+            self.apply_interrupting_stun(j, team, tick + charge.stun_ticks, events);
             let damage = crate::items::shop::mitigated(charge.damage, shield, pierce);
             self.hurt(src, team, j, damage, DamageSchool::Crystal, events);
         }

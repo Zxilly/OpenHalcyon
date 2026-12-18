@@ -26,7 +26,7 @@ impl Room<'_> {
         target.team != team
             && self.entities.hp(index) > 0.0
             && !self.is_untargetable(index)
-            && !self.solo_structure_protected(target)
+            && !self.structure_protected(target)
             && self.visible_index(team, index)
     }
 
@@ -78,10 +78,14 @@ impl Room<'_> {
             && self
                 .blitz_state()
                 .is_some_and(|mode| mode.variant == crate::maps::blitz::BlitzVariant::Standard);
+        // In c65272bb, 8446 switches from hero 1519 to the arriving
+        // opposing minion 8409 at 47.86s while 1519 keeps firing at it.
+        let rise_lane = matches!(self.layout, crate::ecs::rules::Layout::SoloMid { .. })
+            && crate::maps::rise_lane::lane_template(e).is_some();
         let clock = self.entities.combat_clock(caster);
         let assisted_attacker = clock
             .lane_assist
-            .filter(|aid| blitz_lane && self.tick < aid.until)
+            .filter(|aid| (blitz_lane || rise_lane) && self.tick < aid.until)
             .map(|aid| aid.attacker);
         let turret_hero_aggro = (e.kind == Kind::Tower
             && !matches!(self.layout, crate::ecs::rules::Layout::Validation))
@@ -114,7 +118,9 @@ impl Room<'_> {
                 0.
             };
             if d > sensor + sensor_edge
-                || !self.layout.clear(e_pos, t_tf.position)
+                // The Rise mesh includes the lane shoulders. A minion
+                // pushed onto one can still see and fight its neighbours.
+                || (self.map_5v5.is_none() && !self.layout.clear(e_pos, t_tf.position))
                 || !self
                     .index(t.id)
                     .is_some_and(|j| self.bot_can_target(e.team, j))
@@ -137,7 +143,12 @@ impl Room<'_> {
                 }
                 Kind::Minion if e.kind == Kind::Tower => Priority::Preferred,
                 Kind::Tower | Kind::Crystal if e.kind == Kind::Minion => Priority::Preferred,
-                Kind::Minion if blitz_lane => Priority::LaneMinion,
+                Kind::Minion
+                    if blitz_lane
+                        || (rise_lane && crate::maps::rise_lane::lane_template(t).is_some()) =>
+                {
+                    Priority::LaneMinion
+                }
                 Kind::Hero if assisted_attacker == Some(t.id) => Priority::AlliedHeroAttacker,
                 Kind::Hero => Priority::Hero,
                 Kind::Minion => Priority::Minion,
@@ -593,6 +604,35 @@ mod tests {
         assert!(!world.can_finish_under_turret(0, 1, &threat));
         world.entities.set_position(1, Position { x: -7.5, y: 0. });
         assert!(world.bot_would_chase(0, 1));
+    }
+
+    #[test]
+    fn rise_minion_switches_from_hero_to_arriving_peer_and_assists_on_hero_damage() {
+        let mut world = World::new(5, 10);
+        world.use_solo_mid_lane().unwrap();
+        world.tick = 42 * TICK_HZ;
+        world.first_wave = u64::MAX;
+        let mine = world.spawn(0, Kind::Minion, 4, Position { x: -1., y: 0. }, false);
+        let i = world.index(mine).unwrap();
+        world.entities.set_position(0, Position { x: -2., y: 1. });
+        world.entities.set_position(1, Position { x: 0., y: 0. });
+        let hero = world.entities[1].id;
+        assert_eq!(world.choose_target(i), Some(1));
+        world.order(i, Command::Attack(hero)).unwrap();
+        let enemy = world.spawn(1, Kind::Minion, 4, Position { x: 1., y: 0. }, false);
+        assert_eq!(world.choose_target(i), world.index(enemy));
+        let own = world.entities[0].id;
+        world.command(hero, Command::Attack(own)).unwrap();
+        for _ in 0..2 * TICK_HZ {
+            if world.step().iter().any(|event| matches!(event, crate::Event::Combat(crate::CombatEvent::Damage { source, target, .. }) if (*source,*target) == (hero,own))) {
+                assert_eq!(world.choose_target(i), Some(1));
+                let until = world.entities.combat_clock(i).lane_assist.unwrap().until;
+                world.tick = until;
+                assert_eq!(world.choose_target(i), world.index(enemy));
+                return;
+            }
+        }
+        panic!("missing hero impact");
     }
 
     #[test]

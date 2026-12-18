@@ -98,7 +98,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn eval_var(&self, ability_id: &str, rank: u8, fallback: ValueSpec) -> f32 {
-        let inputs = self.eval_inputs();
+        self.eval_with_inputs(ability_id, rank, fallback, self.eval_inputs())
+    }
+
+    pub(crate) fn eval_with_inputs(
+        &self,
+        ability_id: &str,
+        rank: u8,
+        fallback: ValueSpec,
+        inputs: EvalInputs,
+    ) -> f32 {
         if let Some(book) = &self.room.abilities.hero_kits {
             book.eval_value(self.caster_type(), ability_id, rank, fallback, inputs)
         } else {
@@ -395,6 +404,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             DamageSchool::True => effective_raw,
         };
         let hp_before = self.room.entities.hp(target_idx);
+        if hp_before <= 0.
+            && matches!(
+                effect,
+                crate::ImpactEffect::GlaiveTwistedBonus
+                    | crate::ImpactEffect::GlaiveTwistedBonusCleave
+            )
+        {
+            crate::heroes::kits::glaive::finish_minion_strike(self, target_idx, mitigated, effect);
+            return;
+        }
         if triggers_basic {
             let _ = self.room.trigger_ability_basic_hit(
                 self.caster,
@@ -402,7 +421,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 mitigated,
                 crate::ecs::progression::AttackDamage {
                     effect,
-                    ..(school, false).into()
+                    ..(school, effect == crate::ImpactEffect::GlaiveTwistedStroke).into()
                 },
                 self.events,
             );
@@ -511,6 +530,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             } else {
                 0.0
             };
+            if scaled >= prev {
+                state.fortified_by = Some(source_id);
+            }
             state.fortified_health = prev.max(scaled);
             state.fortified_until = state.fortified_until.max(until);
         }
@@ -544,6 +566,24 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 .is_some_and(|k| self.tick < k.unstoppable_until)
     }
 
+    // Only a real application attempt can produce a block. Keep targeting
+    // queries side-effect free and do not expose untargetable heroes.
+    pub(crate) fn reject_debuff(&mut self, i: usize, movement: bool) -> bool {
+        if !self.target_blocks_debuffs(i)
+            && !(movement
+                && self
+                    .room
+                    .entities
+                    .status(i)
+                    .blocks_movement_impairment(self.tick))
+        {
+            return false;
+        }
+        let team = self.room.entities[self.caster].team;
+        self.room.blocked_debuff(i, team, self.events);
+        true
+    }
+
     pub(crate) fn apply_stun(&mut self, target_idx: usize, sec: f32) {
         self.apply_stun_ticks(target_idx, seconds_to_ticks(sec));
     }
@@ -551,7 +591,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     pub(crate) fn apply_stun_ticks(&mut self, target_idx: usize, dur: u64) {
         if dur == 0
             || target_idx >= self.room.entities.len()
-            || self.target_blocks_debuffs(target_idx)
+            || self.reject_debuff(target_idx, false)
         {
             return;
         }
@@ -612,18 +652,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     pub(crate) fn apply_slow_ticks(&mut self, target_idx: usize, slow_pct: f32, dur: u64) {
+        self.try_slow_ticks(target_idx, slow_pct, dur);
+    }
+
+    pub(crate) fn try_slow_ticks(&mut self, target_idx: usize, slow_pct: f32, dur: u64) -> bool {
         if dur == 0 || slow_pct <= 0.0 || target_idx >= self.room.entities.len() {
-            return;
+            return false;
         }
         let type_id = self.room.entities[target_idx].type_id;
-        if self.target_blocks_debuffs(target_idx)
-            || self
-                .room
-                .entities
-                .status(target_idx)
-                .blocks_movement_impairment(self.tick)
-        {
-            return;
+        if self.reject_debuff(target_idx, true) {
+            return false;
         }
         let phinn =
             crate::heroes::kits::kit_spec(type_id).is_some_and(|s| s.perk.unstoppable_cc_downgrade);
@@ -656,6 +694,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 .into(),
             );
         }
+        true
     }
 
     pub(crate) fn apply_root(&mut self, target_idx: usize, sec: f32) {
@@ -665,27 +704,20 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     pub(crate) fn apply_root_ticks(&mut self, target_idx: usize, dur: u64) {
         if dur == 0
             || target_idx >= self.room.entities.len()
-            || self.target_blocks_debuffs(target_idx)
+            || self.reject_debuff(target_idx, true)
         {
             return;
         }
         let type_id = self.room.entities[target_idx].type_id;
-        if self
-            .room
-            .entities
-            .status(target_idx)
-            .blocks_movement_impairment(self.tick)
-        {
-            return;
-        }
         let phinn =
             crate::heroes::kits::kit_spec(type_id).is_some_and(|s| s.perk.unstoppable_cc_downgrade);
         let tick = self.tick;
+        let source = self.caster_id();
         let status = self.room.entities.status_mut(target_idx);
         if phinn {
             status.push_slow(0.65, tick + dur, tick);
         } else {
-            status.root_until = status.root_until.max(tick + dur);
+            status.root_from(source, tick + dur);
         }
     }
 
@@ -696,7 +728,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     pub(crate) fn apply_silence_ticks(&mut self, target_idx: usize, dur: u64) {
         if dur == 0
             || target_idx >= self.room.entities.len()
-            || self.target_blocks_debuffs(target_idx)
+            || self.reject_debuff(target_idx, false)
         {
             return;
         }
@@ -709,7 +741,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let dur = seconds_to_ticks(sec);
         if dur == 0
             || target_idx >= self.room.entities.len()
-            || self.target_blocks_debuffs(target_idx)
+            || self.reject_debuff(target_idx, false)
         {
             return;
         }
@@ -729,7 +761,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     pub(crate) fn apply_sleep_ticks(&mut self, target_idx: usize, dur: u64, unwaking: bool) {
         if dur == 0
             || target_idx >= self.room.entities.len()
-            || self.target_blocks_debuffs(target_idx)
+            || self.reject_debuff(target_idx, false)
         {
             return;
         }
@@ -763,7 +795,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let dur = seconds_to_ticks(sec);
         if dur == 0
             || target_idx >= self.room.entities.len()
-            || self.target_blocks_debuffs(target_idx)
+            || self.reject_debuff(target_idx, false)
         {
             return;
         }
@@ -1257,10 +1289,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if entry.until <= tick || source_changed {
             entry.stacks = 0;
         }
+        let old = entry.stacks;
         entry.stacks = entry.stacks.saturating_add(add).min(max.max(1));
         entry.until = until;
         entry.source_id = src_id;
         let stacks = entry.stacks;
+        if mark == marks::SPIN_UP {
+            super::spin_up::change(target, old, stacks, self.events);
+        }
         if let Some(kind) = buff_kind {
             if source_changed {
                 self.room
@@ -1318,6 +1354,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         kit.buffs.retain(|b| b.owner_mark != Some(mark));
         if let Some(kind) = super::mark_buff(mark) {
             let target = self.room.entities[target_idx].id;
+            if mark == marks::SPIN_UP {
+                super::spin_up::change(target, stacks, 0, self.events);
+            }
             self.room
                 .emit_sim_buff_removed(target, kind, false, self.events);
         }
@@ -1512,18 +1551,11 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
 
     /// Stop Skye's active Forward Barrage channel, clearing its pending shots.
     pub(crate) fn end_skye_barrage(&mut self) -> bool {
-        let tick = self.tick;
-        let Some(k) = self.kit_mut() else {
+        if !self.room.finish_skye_barrage(self.caster) {
             return false;
-        };
-        let active = k.counters[0] > 0 && tick < k.timers[0];
-        if active {
-            k.counters[0] = 0;
-            k.timers[0] = 0;
-            k.timers[1] = 0;
-            self.clear_recast(AbilitySlot::A);
         }
-        active
+        self.clear_recast(AbilitySlot::A);
+        true
     }
 
     pub(crate) fn swap_form(&mut self, new_form: u8) {
@@ -1547,8 +1579,15 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let max = self.resource_max();
         let cur = self.resource();
         let next = (cur + delta).clamp(0.0, max);
+        let gain = if delta > 0.
+            && self.caster_type() == halcyon_data::EntityTemplate::Blackfeather.as_raw()
+        {
+            delta
+        } else {
+            next - cur
+        };
         self.room
-            .set_kit_resource(self.caster, next, next - cur, self.events);
+            .set_kit_resource(self.caster, next, gain, self.events);
     }
 
     /// The native ADD frame carries the basic attack reward before the client clamps its meter.
@@ -1581,6 +1620,16 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         duration_seconds: f32,
     ) {
         let source = self.caster_id();
+        if matches!(
+            kind,
+            crate::ForcedMoveKind::Knockback | crate::ForcedMoveKind::Pull
+        ) && let Some(index) = self.room.index(actor)
+            && self.room.entities[index].kind == Kind::Minion
+        {
+            let flight = (duration_seconds * TICK_HZ as f32).ceil() as u64;
+            let clock = self.room.entities.combat_clock_mut(index);
+            clock.displaced_until = self.tick + flight;
+        }
         // Fearsome Shade starts fear and a knockback on the same impact.
         // Walking the victim during the slide would move it past the
         // announced landing before the client can start the flee route.
@@ -1635,6 +1684,21 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     ) {
         self.room.entities.spawn_spell(KitEffect {
             child: Some(super::ChildVisual {
+                cast_origin: if matches!(
+                    template,
+                    halcyon_data::CombatChildTemplate::RonaRupturedGround
+                        | halcyon_data::CombatChildTemplate::ArdanArena
+                        | halcyon_data::CombatChildTemplate::SkaarfGoop
+                ) {
+                    goal
+                } else {
+                    self.caster_pos()
+                },
+                motion_heading: if template == halcyon_data::CombatChildTemplate::CelesteCore {
+                    self.room.entities.status(self.caster).motion_heading
+                } else {
+                    None
+                },
                 template,
                 visible_from,
                 until,
@@ -1664,21 +1728,35 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             KitEffectKind::Projectile {
                 ability_slot,
                 speed_per_tick,
+                impact,
                 ..
             } => {
+                // Caine and Varya repeat the 0416 aim in 040E, even
+                // when the shot continues along the full ray.
+                let destination = match *impact {
+                    super::ProjectileImpact::CaineTripleTap { aim }
+                    | super::ProjectileImpact::CaineExecution { aim, .. }
+                    | super::ProjectileImpact::VaryaSpear { aim, .. } => aim,
+                    _ => goal,
+                };
                 let slot = super::slot_from_idx(*ability_slot);
                 let id = self.room.launch_ability_projectile(
                     owner_id,
                     slot,
-                    crate::CastTarget::Point(goal),
+                    crate::CastTarget::Point(destination),
                     self.events,
                 );
                 let resolved_def = if definition.is_none()
                     && owner_type == halcyon_data::EntityTemplate::Baptiste.as_raw()
                     && slot == AbilitySlot::A
-                    && self.mark_stacks(self.caster, marks::BAPTISTE_EMPOWERED) > 0
                 {
-                    Some(crate::ProjectileDefinition::BaptisteBadMojoEmpowered)
+                    Some(
+                        if self.mark_stacks(self.caster, marks::BAPTISTE_EMPOWERED) > 0 {
+                            crate::ProjectileDefinition::BaptisteBadMojoEmpowered
+                        } else {
+                            crate::ProjectileDefinition::BaptisteBadMojo
+                        },
+                    )
                 } else {
                     definition
                 };
@@ -1700,12 +1778,15 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                                         | crate::ProjectileDefinition::KineticPlasma
                                         | crate::ProjectileDefinition::KineticChargedPlasma
                                         | crate::ProjectileDefinition::SilvernailBolt
+                                        | crate::ProjectileDefinition::BaptisteBadMojo
+                                        | crate::ProjectileDefinition::BaptisteBadMojoEmpowered
                                         | crate::ProjectileDefinition::CaineTripleTap
                                         | crate::ProjectileDefinition::CaineExecution
+                                        | crate::ProjectileDefinition::VaryaSpear
                                 )
                             ) {
                                 crate::ProjectileLaunchKind::Point {
-                                    destination: goal,
+                                    destination,
                                     radius: 0.0,
                                 }
                             } else {
@@ -1907,6 +1988,17 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     /// `CombatEvent::ForcedMove`, returning whether moved.
     pub(crate) fn move_self(&mut self, dest: Position) -> bool {
         self.move_self_forced(dest, crate::ForcedMoveKind::Dash, 16.0, 0.0)
+    }
+
+    pub(crate) fn attach_dash_projectile(&mut self, kind: crate::DashProjectile, origin: Position) {
+        self.events.push(
+            crate::HeroAbilityEvent::DashProjectile {
+                source: self.caster_id(),
+                kind,
+                origin,
+            }
+            .into(),
+        );
     }
 
     /// Moves the caster to `dest` and emits `CombatEvent::ForcedMove` with real origin and landing.
@@ -2227,7 +2319,13 @@ impl Room<'_> {
         }))
     }
 
-    fn set_kit_resource(&mut self, i: usize, next: f32, delta: f32, events: &mut Vec<Event>) {
+    pub(crate) fn set_kit_resource(
+        &mut self,
+        i: usize,
+        next: f32,
+        delta: f32,
+        events: &mut Vec<Event>,
+    ) {
         let k = self.entities.hero_kit_or_insert(i);
         k.resource = next;
         k.resource_initialized = true;
@@ -2268,7 +2366,12 @@ impl Room<'_> {
             return;
         }
         let prev = self.kit_resource_value(i);
-        let target = spec.resource_initial.min(self.kit_resource_max(i));
+        let max = self.kit_resource_max(i);
+        let target = if spec.resource == ResourceKind::Stamina {
+            max
+        } else {
+            spec.resource_initial.min(max)
+        };
         let delta = target - prev;
         self.set_kit_resource(i, target, delta, events);
     }
@@ -2291,7 +2394,12 @@ impl Room<'_> {
                 talents::talent_passive_stats(t, e.item_stats.crystal, e.stats.weapon, loaded)
                     .max_resource_bonus
             });
-        let bonus_energy = (max_energy - 200.0).max(0.0);
+        let bonus_energy = if e.type_id == halcyon_data::EntityTemplate::Idris.as_raw() {
+            // Idris has no innate mana. The entire equipment bonus converts.
+            max_energy
+        } else {
+            (max_energy - 200.0).max(0.0)
+        };
         spec.resource_max + bonus_energy * spec.resource_energy_conversion.0 + talent_bonus
     }
 
@@ -2413,6 +2521,13 @@ impl Room<'_> {
         };
         if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
+            if slot == AbilitySlot::A
+                && e.type_id == halcyon_data::EntityTemplate::Skaarf.as_raw()
+                && talents::find_talent(&t.id)
+                    .is_some_and(|s| s.special == TalentSpecial::SkaarfSpitfireDropsGoop)
+            {
+                return Some(9.);
+            }
             range += talents::talent_bonus_range(t, slot, inputs.cp, inputs.wp, loaded);
         }
         Some(range.max(1.5))
@@ -2452,7 +2567,6 @@ impl Room<'_> {
                 PrimitiveEffect::TargetedStrike { .. }
                 | PrimitiveEffect::SkillshotProjectile { .. }
                 | PrimitiveEffect::ConeWave { .. }
-                | PrimitiveEffect::LungeHook { .. }
                 | PrimitiveEffect::SelfBuff { .. }
                 | PrimitiveEffect::ChannelBeam { .. }
                 | PrimitiveEffect::SummonPet { .. }
@@ -2474,15 +2588,17 @@ impl Room<'_> {
         }
     }
 
+    pub(crate) fn valid_spell_landing(&self, goal: Position) -> bool {
+        self.native_navigation
+            .as_ref()
+            .map_or_else(|| self.layout.walkable(goal), |map| map.has_ground(goal))
+    }
+
     pub(crate) fn project_spell_landing(&self, goal: Position) -> Option<Position> {
-        if let Some(map) = &self.native_navigation {
-            if map.has_ground(goal) {
-                Some(goal)
-            } else {
-                map.project_within(goal, 3.0)
-            }
+        if self.valid_spell_landing(goal) {
+            Some(goal)
         } else {
-            self.layout.walkable(goal).then_some(goal)
+            self.native_navigation.as_ref()?.project_within(goal, 3.0)
         }
     }
 
@@ -2506,7 +2622,7 @@ impl Room<'_> {
         slot: AbilitySlot,
         target: CastTarget,
     ) -> Result<ValidatedKitCast, &'static str> {
-        self.kit_castable_with_leeway(i, slot, target, 0.0)
+        self.kit_castable_with_leeway(i, slot, target, 0.0, false)
     }
 
     pub(crate) fn kit_castable_with_leeway(
@@ -2515,6 +2631,7 @@ impl Room<'_> {
         slot: AbilitySlot,
         target: CastTarget,
         extra_range: f32,
+        prepaid: bool,
     ) -> Result<ValidatedKitCast, &'static str> {
         if !self.hero_kit_enabled() {
             return Err("ability unavailable");
@@ -2544,6 +2661,18 @@ impl Room<'_> {
         }
 
         let is_recast = kit.is_some_and(|k| self.tick < k.recast_until[slot.idx()]);
+        if kit.is_some_and(|k| k.shimmer_strike.is_some())
+            && !(slot == AbilitySlot::C && is_recast && matches!(target, CastTarget::Point(_)))
+        {
+            return Err("shimmer strike in progress");
+        }
+        if e.type_id == halcyon_data::EntityTemplate::Idris.as_raw()
+            && slot == AbilitySlot::C
+            && !is_recast
+            && !matches!(target, CastTarget::Entity(id) if id != e.id)
+        {
+            return Err("another hero required");
+        }
 
         let max_c = self.kit_max_charges(i, slot);
         if is_recast {
@@ -2558,10 +2687,23 @@ impl Room<'_> {
             return Err("cooldown");
         }
 
+        if !is_recast
+            && slot == AbilitySlot::A
+            && e.type_id == halcyon_data::EntityTemplate::Lyra.as_raw()
+            && self.sigil_pending(e.id)
+        {
+            return Err("sigil already in play");
+        }
+
         // Check preconditions.
         if e.type_id == halcyon_data::EntityTemplate::Caine.as_raw()
             && slot != AbilitySlot::B
-            && kit.is_some_and(|k| k.counters[0] == 0 && self.tick < k.timers[0])
+            && kit.and_then(|k| k.caine).is_some_and(|clip| {
+                clip.remaining == 0
+                    && clip
+                        .control
+                        .is_some_and(|control| self.tick < control.until)
+            })
         {
             return Err("no ammunition");
         }
@@ -2655,7 +2797,11 @@ impl Room<'_> {
             }
         };
 
-        let mut cost = if is_recast { 0.0 } else { eval_f(ab.cost) };
+        let mut cost = if is_recast || prepaid {
+            0.0
+        } else {
+            eval_f(ab.cost)
+        };
         if let Some(t) = kit.and_then(|k| k.talent.as_ref()) {
             let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
             if let Some(em) = talents::eval_talent_mod(
@@ -2821,14 +2967,8 @@ impl Room<'_> {
             }
         }
 
-        let mut cd_sec = eval_f(ab.cooldown);
-        if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
-            let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
-            cd_sec =
-                talents::apply_cooldown_modifier(t, slot, cd_sec, inputs.cp, inputs.wp, loaded);
-        }
         let cdr = e.item_stats.cooldown + bonus.cooldown_accel;
-        let cd_ticks = seconds_to_ticks(crate::combat::apply_linear_cdr(cd_sec, cdr));
+        let cd_ticks = self.adjusted_cooldown_ticks(i, slot, eval_f(ab.cooldown), inputs, cdr);
         Ok(ValidatedKitCast {
             rank: eval_rank,
             cost,
@@ -2894,7 +3034,19 @@ impl Room<'_> {
             let still_recast = ctx
                 .kit()
                 .is_some_and(|k| ctx.tick < k.recast_until[slot.idx()]);
-            if !still_recast {
+            // Closing Forward Barrage or Imperial Sigil starts the timer
+            // at the current rank, independent of the cancel variant.
+            if !still_recast
+                && !(slot == AbilitySlot::C
+                    && ctx.caster_type() == halcyon_data::EntityTemplate::Idris.as_raw())
+                && !(slot == AbilitySlot::A
+                    && matches!(
+                        halcyon_data::EntityTemplate::from_raw(ctx.caster_type()),
+                        Some(
+                            halcyon_data::EntityTemplate::Skye | halcyon_data::EntityTemplate::Lyra
+                        )
+                    ))
+            {
                 let tick = ctx.tick;
                 let existing = ctx.room.entities.cooldown(i)[slot.idx()];
                 let next_cd = existing.max(tick + cd_ticks);
@@ -2956,7 +3108,16 @@ impl Room<'_> {
             // 8033dd36: all six 0428s follow the shot or the end of
             // the window, including a death. The cancel remains usable.
             self.entities.hero_kit_or_insert(i).ylva_cooldown = Some(cd_ticks);
-        } else {
+        } else if self.entities[i].type_id == halcyon_data::EntityTemplate::Idris.as_raw()
+            && slot == AbilitySlot::C
+        {
+            // Shimmer Strike starts its cooldown on detachment (ARAL 00 #25558).
+        } else if slot != AbilitySlot::A
+            || !matches!(
+                halcyon_data::EntityTemplate::from_raw(self.entities[i].type_id),
+                Some(halcyon_data::EntityTemplate::Skye | halcyon_data::EntityTemplate::Lyra)
+            )
+        {
             let tick = self.tick;
             self.entities.cooldown_mut(i)[slot.idx()] = tick + cd_ticks;
         }
@@ -3083,6 +3244,18 @@ impl Room<'_> {
         let mut b = KitStatBonus::default();
         let e = &self.entities[i];
         let kit = self.entities.hero_kit(i);
+        if e.type_id == halcyon_data::EntityTemplate::Glaive.as_raw()
+            && kit.is_some_and(|k| {
+                k.empowered_knockback > 0.
+                    && k.empowered_attacks > 0
+                    && self.tick < k.empowered_until
+            })
+        {
+            // BonusBasicAttackRange and SpeedBoostStrength both end with
+            // this attack. Other sources of range or speed stay intact.
+            b.attack_range += halcyon_data::ability_profiles::GLAIVE_AFTERBURN_RANGE_BONUS;
+            b.move_speed_flat += 0.55;
+        }
         if let Some(mark) = kit
             .and_then(|k| k.marks.get(&marks::SPIN_UP))
             .filter(|mark| self.tick < mark.until)
@@ -3104,8 +3277,8 @@ impl Room<'_> {
                         self.abilities.hero_kits.as_ref().map(|book| &book.talents),
                     )
                 })
-                .unwrap_or(-0.05);
-            b.attack_speed += stacks * 0.08;
+                .unwrap_or(crate::SPIN_UP_MOVE_SPEED);
+            b.attack_speed += stacks * crate::SPIN_UP_ATTACK_SPEED;
             b.move_speed_flat += stacks * speed_per_stack;
         }
         if let Some(kit) = kit
@@ -3124,6 +3297,12 @@ impl Room<'_> {
                 .is_some_and(|m| self.tick < m.until)
         {
             b.move_speed_pct -= kit.values[2];
+        }
+        if e.type_id == halcyon_data::EntityTemplate::Idris.as_raw()
+            && kit
+                .is_some_and(|k| self.tick < k.timers[crate::heroes::native::chakram::POST_ABILITY])
+        {
+            b.attack_range += halcyon_data::ability_profiles::IDRIS_POST_ABILITY_RANGE;
         }
         if self.idris_unlocked_paths_index(i).1 {
             // Idris CP path (or Talent_Idris_PathOfTheSeeker) unlocks ranged chakram basic attacks.
@@ -3151,7 +3330,12 @@ impl Room<'_> {
                 .count()
                 .min(super::MISTRAL_SPEED_STACK_CAP) as f32
                 * super::MISTRAL_SPEED_PER_STACK;
-            let mut active_buff_ms_flat = 0.0_f32;
+            let mut active_buff_ms_flat = match k.packmates {
+                Some(super::Packmates::Active { until }) if self.tick < until => {
+                    super::Packmates::BONUS
+                }
+                _ => 0.,
+            };
             let mut active_buff_ms_pct = 0.0_f32;
             const STAT_SLOTS: usize = BuffStatKind::AttackRecoverySpeed as usize + 1;
             let mut active_buff_max = [0.0_f32; STAT_SLOTS];
@@ -3328,6 +3512,80 @@ impl Room<'_> {
         b
     }
 
+    pub(crate) fn lower_lance_guard(&mut self, i: usize) {
+        if self.entities[i].type_id != halcyon_data::EntityTemplate::Lance.as_raw() {
+            return;
+        }
+        let overdrive = self.entities.ability_ranks(i)[AbilitySlot::B.idx()] >= 5;
+        let Some(kit) = self.entities.hero_kit_mut(i) else {
+            return;
+        };
+        let Some(pos) = kit
+            .buffs
+            .iter()
+            .position(|b| b.stat == BuffStatKind::LanceGuard)
+        else {
+            return;
+        };
+        let guard = kit.buffs.remove(pos);
+        if overdrive && kit.unstoppable_until == guard.until {
+            kit.unstoppable_until = 0;
+        }
+    }
+
+    // ARAL 00 #55265..61551 and #15741..15896: stamina ticks even while
+    // dead, including when already full. Equipment may change during death.
+    fn regenerate_secondary(&mut self, i: usize, spec: &HeroKitSpec, events: &mut Vec<Event>) {
+        if matches!(spec.resource, ResourceKind::Energy | ResourceKind::None) {
+            return;
+        }
+        let regen = spec.resource_regen_per_sec
+            + self.entities[i].item_stats.energy_regen * spec.resource_energy_conversion.1;
+        if regen == 0. {
+            return;
+        }
+        let max = self.kit_resource_max(i);
+        let cur = self.kit_resource_value(i);
+        let focus = self.entities[i].type_id == halcyon_data::EntityTemplate::Blackfeather.as_raw();
+        if focus || spec.resource == ResourceKind::Stamina {
+            const PULSES_PER_SECOND: u64 = 10;
+            let tick = self.tick;
+            if !tick.is_multiple_of(TICK_HZ / PULSES_PER_SECOND) {
+                return;
+            }
+            // ARAL 04/08: focus pulses continue during Rose Offensive,
+            // independently of each on-hit award and even at the cap.
+            if focus {
+                let delta = regen / PULSES_PER_SECOND as f32;
+                self.set_kit_resource(i, (cur + delta).min(max), delta, events);
+                return;
+            }
+            let pause = if self.entities[i].type_id == halcyon_data::EntityTemplate::Idris.as_raw()
+            {
+                crate::heroes::native::chakram::STAMINA_PAUSE
+            } else {
+                crate::heroes::kits::LANCE_STAMINA_PAUSE
+            };
+            let kit = self.entities.hero_kit(i);
+            if kit.is_some_and(|k| tick < k.timers[pause]) {
+                return;
+            }
+            let guarding = kit.is_some_and(|k| {
+                k.buffs
+                    .iter()
+                    .any(|b| b.stat == BuffStatKind::LanceGuard && b.until > tick)
+            });
+            let rate = if guarding { 0.5 } else { 1. };
+            let delta = rate * regen / PULSES_PER_SECOND as f32;
+            self.set_kit_resource(i, (cur + delta).min(max), delta, events);
+        } else {
+            let next = (cur + regen / TICK_HZ as f32).clamp(0., max);
+            if (next - cur).abs() > 1e-5 {
+                self.set_kit_resource(i, next, next - cur, events);
+            }
+        }
+    }
+
     /// 20Hz per-actor HeroKit maintenance: resource regen, ammo recharge, HP regen talents, perk ticks.
     pub(crate) fn tick_hero_kits(&mut self, events: &mut Vec<Event>) {
         if !self.hero_kit_enabled() {
@@ -3343,6 +3601,11 @@ impl Room<'_> {
                 continue;
             };
             if self.entities.hp(i) <= 0.0 {
+                if spec.resource == ResourceKind::Stamina
+                    || type_id == halcyon_data::EntityTemplate::Blackfeather.as_raw()
+                {
+                    self.regenerate_secondary(i, spec, events);
+                }
                 if spec.resource == ResourceKind::Bloodrage
                     && let Some(decay) = spec.perk.on_tick
                 {
@@ -3351,12 +3614,27 @@ impl Room<'_> {
                 continue;
             }
 
+            if type_id == halcyon_data::EntityTemplate::Idris.as_raw() {
+                crate::heroes::native::chakram::advance(self, i);
+            }
+            // Advance the hosted spell before the generic recast timeout. A timeout
+            // also detaches, even if the player never sent a second command.
+            if self
+                .entities
+                .hero_kit(i)
+                .is_some_and(|k| k.shimmer_strike.is_some())
+            {
+                crate::heroes::kits::shimmer_strike::advance(&mut HeroKitContext::new(
+                    self, events, i,
+                ));
+            }
             // Prune expired buffs/marks cleanly.
             let tick = self.tick;
             let is_stopped = matches!(self.entities.order(i), crate::Command::Stop);
             if is_stopped && spec.perk.on_tick.is_some() {
                 self.entities.hero_kit_or_insert(i);
             }
+            let actor = self.entities[i].id;
             let mut expired_rona_fortification = false;
             let mut expired_recasts: [bool; 3] = [false; 3];
             if let Some(k) = self.entities.hero_kit_mut(i) {
@@ -3376,6 +3654,11 @@ impl Room<'_> {
                 {
                     k.rona_whirlwind_fortification = None;
                     expired_rona_fortification = true;
+                }
+                if type_id == halcyon_data::EntityTemplate::Saw.as_raw() {
+                    super::spin_up::decay(k, actor, tick, events);
+                } else if type_id == halcyon_data::EntityTemplate::Baptiste.as_raw() {
+                    crate::heroes::kits::baptiste::clear(k, actor, tick, false, events);
                 }
                 k.marks.retain(|_, m| m.until > tick);
                 if type_id == halcyon_data::EntityTemplate::Ishtar.as_raw()
@@ -3415,20 +3698,7 @@ impl Room<'_> {
                 self.entities.sync_shield_state(i, tick);
             }
 
-            // Regenerate non-Energy resources (Focus / Stamina / Vengeance / Bloodrage decay).
-            if spec.resource != ResourceKind::Energy && spec.resource != ResourceKind::None {
-                let regen = spec.resource_regen_per_sec
-                    + self.entities[i].item_stats.energy_regen * spec.resource_energy_conversion.1;
-                if regen != 0.0 {
-                    let max_r = self.kit_resource_max(i);
-                    let cur_r = self.kit_resource_value(i);
-                    let delta = regen / TICK_HZ as f32;
-                    let next = (cur_r + delta).clamp(0.0, max_r);
-                    if (next - cur_r).abs() > 1e-5 {
-                        self.set_kit_resource(i, next, next - cur_r, events);
-                    }
-                }
-            }
+            self.regenerate_secondary(i, spec, events);
 
             // Pre-compute bonus stats cleanly for charge recharge & passive regen.
             let bonus = self.kit_bonus_stats(i);
@@ -3926,32 +4196,91 @@ impl Room<'_> {
         true
     }
 
-    /// Telemetry helper for UI and unit tests: query active alternate form (`0` or `1`).
+    /// A Rollout projectile reaches the aim point while its caster is
+    /// still rolling. An interrupted roll no longer has a pending landing.
+    pub fn pending_rollout_landing(&self, source: u32) -> Option<Position> {
+        self.entities
+            .spells_with_handles::<KitEffect>()
+            .find_map(|(_, effect)| {
+                (effect.owner_id == source
+                    && matches!(
+                        effect.kind,
+                        KitEffectKind::FixedDash {
+                            kind: super::FixedDashKind::Lance(super::LanceLanding::CombatRoll {
+                                path_damage: Some(_),
+                                ..
+                            }),
+                            ..
+                        }
+                    ))
+                .then_some(effect.goal)
+            })
+    }
+
+    /// Opening participants still on this gate, and the enemy entry time.
+    pub fn lyra_portal_access(&self, id: u64) -> Option<(&[u32], u64)> {
+        self.entities
+            .spells_with_handles::<KitEffect>()
+            .find_map(|(key, effect)| {
+                if key.to_bits() == id
+                    && let KitEffectKind::LyraPortal {
+                        initial_occupants,
+                        enemy_open_tick,
+                        ..
+                    } = &effect.kind
+                {
+                    Some((initial_occupants.as_slice(), *enemy_open_tick))
+                } else {
+                    None
+                }
+            })
+    }
+
     pub fn active_combat_children(&self) -> impl Iterator<Item = crate::ActiveCombatChild> + '_ {
         self.entities
             .spells_with_handles::<KitEffect>()
             .filter_map(move |(id, effect)| {
                 let visual = effect.child?;
-                (self.tick >= visual.visible_from && self.tick < visual.until).then_some(
-                    crate::ActiveCombatChild {
+                // Fish Food is declared once in its warning phase. The same
+                // actor becomes the pool on impact.
+                let fish = visual.template == halcyon_data::CombatChildTemplate::LorelaiFishFood;
+                let star = visual.template == halcyon_data::CombatChildTemplate::CelesteStar;
+                ((fish || star || self.tick >= visual.visible_from) && self.tick < visual.until)
+                    .then_some(crate::ActiveCombatChild {
                         id: id.to_bits(),
                         owner: effect.owner_id,
                         template: visual.template,
+                        cast_origin: Some(visual.cast_origin),
+                        motion_heading: visual.motion_heading,
                         armed_at: match effect.kind {
+                            _ if fish || star => Some(visual.visible_from),
+                            KitEffectKind::SkaarfGoop(pool) => pool.last_flame,
+                            KitEffectKind::RupturedGround { rupture, .. } => Some(rupture),
                             KitEffectKind::TrapZone { armed_at, .. } => Some(armed_at),
+                            KitEffectKind::LyraPortal { opens_at, .. } => Some(opens_at),
                             _ => None,
                         },
+                        portal_exit: matches!(
+                            effect.kind,
+                            KitEffectKind::LyraPortal {
+                                caster_transit: Some(_),
+                                ..
+                            }
+                        )
+                        .then_some(effect.goal),
                         position: effect.position,
                         remaining_seconds: (visual.until.saturating_sub(self.tick)) as f32
                             / TICK_HZ as f32,
-                        active_phase: matches!(
-                            effect.kind,
-                            KitEffectKind::GroundZone { ignited, .. }
-                                if ignited || visual.template == halcyon_data::CombatChildTemplate::LorelaiFishFood
-                        ),
-                    },
-                )
+                        active_phase: match effect.kind {
+                            KitEffectKind::SkaarfGoop(pool) => pool.burning,
+                            _ => fish && self.tick >= visual.visible_from,
+                        },
+                    })
             })
+            .chain(self.active_water())
+            .chain(self.active_spires())
+            .chain(self.active_sigils())
+            .chain(self.active_bulwarks())
     }
 
     pub fn kit_form(&self, actor_id: u32) -> u8 {
@@ -4035,13 +4364,7 @@ impl Room<'_> {
                     .and_then(|t| find_talent(&t.id))
                     .is_some_and(|s| s.special == TalentSpecial::CaineDoubleBullets);
                 let cap = if has_double { 12 } else { 6 };
-                return kit.map_or(cap, |k| {
-                    if k.timers[0] == 0 {
-                        cap
-                    } else {
-                        k.counters[0].min(255) as u8
-                    }
-                });
+                return kit.and_then(|k| k.caine).map_or(cap, |s| s.remaining);
             }
             self.kit_ammo_charges(i, slot)
         })
@@ -4186,6 +4509,65 @@ impl Room<'_> {
             matches!(effect.kind, KitEffectKind::ChannelBeam { ability_slot, .. }
                 if ability_slot == AbilitySlot::B.idx() as u8)
         }) != 0
+    }
+
+    fn adjusted_cooldown_ticks(
+        &self,
+        i: usize,
+        slot: AbilitySlot,
+        base: f32,
+        inputs: EvalInputs,
+        cdr: f32,
+    ) -> u64 {
+        seconds_to_ticks(self.adjusted_cooldown_seconds(i, slot, base, inputs, cdr))
+    }
+
+    pub(crate) fn adjusted_cooldown_seconds(
+        &self,
+        i: usize,
+        slot: AbilitySlot,
+        base: f32,
+        inputs: EvalInputs,
+        cdr: f32,
+    ) -> f32 {
+        let mut seconds = base;
+        if let Some(t) = self.entities.hero_kit(i).and_then(|k| k.talent.as_ref()) {
+            let loaded = self.abilities.hero_kits.as_ref().map(|b| &b.talents);
+            seconds = talents::apply_cooldown_modifier(t, slot, base, inputs.cp, inputs.wp, loaded);
+        }
+        crate::combat::apply_linear_cdr(seconds, cdr)
+    }
+
+    fn finish_skye_barrage(&mut self, i: usize) -> bool {
+        let Some(kit) = self.entities.hero_kit_mut(i) else {
+            return false;
+        };
+        if kit.timers[0] == 0 {
+            return false;
+        }
+        kit.counters[..2].fill(0);
+        kit.timers[..2].fill(0);
+        // ARAL 08 #35604 upgrades A between the final shot and #35606.
+        // Evaluate both rank and cooldown modifiers when firing stops.
+        let rank = self.entities.ability_ranks(i)[AbilitySlot::A.idx()].max(1);
+        let cdr = self.entities[i].item_stats.cooldown + self.kit_bonus_stats(i).cooldown_accel;
+        let mut events = Vec::new();
+        let ctx = HeroKitContext::new(self, &mut events, i);
+        let base = crate::heroes::kits::skye_barrage_cooldown(&ctx, rank);
+        let inputs = ctx.eval_inputs();
+        let duration = self.adjusted_cooldown_ticks(i, AbilitySlot::A, base, inputs, cdr);
+        let ready = self.tick + duration;
+        self.entities.cooldown_mut(i)[AbilitySlot::A.idx()] = ready;
+        true
+    }
+
+    pub fn skye_barrage_remaining_ticks(&self, actor_id: u32) -> Option<u64> {
+        let i = self.index(actor_id)?;
+        if self.entities[i].type_id != halcyon_data::EntityTemplate::Skye.as_raw() {
+            return None;
+        }
+        let end = self.entities.hero_kit(i)?.timers[0];
+        (end > 0).then(|| end.saturating_sub(self.tick))
     }
 
     /// Cancel Skye's Forward Barrage windup or stop an active channel.
@@ -4468,12 +4850,20 @@ impl Room<'_> {
             if kb > 0.0 {
                 let pos = ctx.caster_pos();
                 let before_pos = ctx.room.entities.position(target_idx);
-                ctx.knockback(target_idx, pos, kb, 0.0);
                 if type_id == halcyon_data::EntityTemplate::Glaive.as_raw() {
-                    ctx.clear_buff_stat(ctx.caster, BuffStatKind::MoveSpeedFlat);
+                    let speed = ctx.var(
+                        "Ability__Glaive__A",
+                        ctx.room.entities.ability_ranks(attacker)[0].max(1),
+                        "KnockbackSpeed",
+                        [22.; 5],
+                    );
+                    ctx.knockback_with_speed(target_idx, pos, kb, 0., Some(speed));
+                } else {
+                    ctx.knockback(target_idx, pos, kb, 0.0);
                 }
                 let after_pos = ctx.room.entities.position(target_idx);
-                if type_id == 249 && ctx.talent_special() == TalentSpecial::GlaiveAfterburnPuntStun
+                if type_id == halcyon_data::EntityTemplate::Glaive.as_raw()
+                    && ctx.talent_special() == TalentSpecial::GlaiveAfterburnPuntStun
                 {
                     let rank_a = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
                     let base_a = ctx.eval_var(
@@ -4586,6 +4976,7 @@ impl Room<'_> {
         }
         let is_hero = self.entities[victim].kind == Kind::Hero;
         let type_id = self.entities[actor].type_id;
+        let before = *self.entities.cooldown(actor);
         let mut ctx = HeroKitContext::new(self, events, actor);
 
         if is_hero
@@ -4771,6 +5162,23 @@ impl Room<'_> {
         {
             cb(&mut ctx, victim, is_killer, is_hero);
         }
+        // Both the perk and the talent can reset the same slot. Only
+        // publish timers that changed from running to ready.
+        if is_hero {
+            for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
+                if before[slot.idx()] > self.tick
+                    && self.entities.cooldown(actor)[slot.idx()] == self.tick
+                {
+                    events.push(
+                        crate::HeroAbilityEvent::TakedownCooldownReset {
+                            source: self.entities[actor].id,
+                            slot,
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
     }
 
     /// Clean temporary HeroKit combat state on death while retaining permanent stacks & talent.
@@ -4781,11 +5189,14 @@ impl Room<'_> {
         let type_id = self.entities[i].type_id;
         if type_id == halcyon_data::EntityTemplate::Ylva.as_raw() {
             self.finish_ylva_cooldown(i);
+        } else if type_id == halcyon_data::EntityTemplate::Skye.as_raw() {
+            self.finish_skye_barrage(i);
         }
         let tick = self.tick;
         let Some(k) = self.entities.hero_kit_mut(i) else {
             return;
         };
+        k.packmates = None;
         k.fear_until = 0;
         k.fear_source = 0;
         k.sleep_until = 0;
@@ -4803,10 +5214,21 @@ impl Room<'_> {
         k.action_speed_until = 0;
         k.action_speed_entries.clear();
         k.forced_move_lock_until = 0;
+        if type_id == halcyon_data::EntityTemplate::Idris.as_raw() {
+            k.shimmer_strike = None;
+            k.timers[crate::heroes::native::chakram::STAMINA_PAUSE] = 0;
+            k.timers[crate::heroes::native::chakram::DONT_CATCH] = 0;
+            k.timers[crate::heroes::native::chakram::POST_ABILITY] = 0;
+            k.timers[crate::heroes::native::chakram::AFTER_MOVEMENT] = 0;
+        }
+        if type_id == halcyon_data::EntityTemplate::Lance.as_raw() {
+            k.timers[crate::heroes::kits::LANCE_STAMINA_PAUSE] = 0;
+        }
         k.unstoppable_until = 0;
         k.untargetable_until = 0;
         k.fortified_health = 0.0;
         k.fortified_until = 0;
+        k.fortified_by = None;
         k.rona_whirlwind_fortification = None;
         k.mortal_wound_until = 0;
         k.empowered_attacks = 0;
@@ -4818,8 +5240,7 @@ impl Room<'_> {
         k.buffs.retain(|b| b.until >= tick + TICK_HZ * 600);
         k.mistral_stacks_until.clear();
         if type_id == halcyon_data::EntityTemplate::Skye.as_raw() {
-            k.timers[..2].fill(0);
-            k.counters[..2].fill(0);
+            k.skye_strike = None;
             k.lock_target_id = 0;
             k.lock_target_until = 0;
         }

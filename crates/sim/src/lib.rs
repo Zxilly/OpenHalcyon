@@ -18,6 +18,7 @@ pub use combat::native_learn::{
     known_native_learn_operand, native_learn_operand, native_learn_request,
 };
 pub use combat::{ATTACK_REVEAL_DURATION_BITS, ATTACK_REVEAL_TICKS, AbilitySlot, CastTarget};
+pub use ecs::ace::{AceBuff, AceChange, AceEffect};
 pub use ecs::actors::{ActorView, Actors, MutView};
 pub use ecs::components::{
     ActorAttackTarget, ActorDeltaBatch, ActorIdentity, ActorLifecycle, ActorModeScore, ActorOrder,
@@ -25,28 +26,44 @@ pub use ecs::components::{
     ActorVitals,
 };
 pub use ecs::events::{
-    ActiveCombatChild, ActiveSimBuff, ArcRecursionPhase, CastProjectile, CombatEvent,
-    DamagePresentation, Event, ForcedMoveKind, HealKind, HeroAbilityEvent, ItemEvent,
-    LifecycleEvent, LyraHeavyRelease, ObjectiveEvent, ProgressionEvent, ProjectileDefinition,
-    ProjectileEnd, ProjectileId, ProjectileLaunchKind, RewardSource, SimBuffKind,
+    ActiveCombatChild, ActiveSimBuff, ArcRecursionPhase, AssistShare, CastProjectile, CombatEvent,
+    CombatFeedback, DamagePresentation, DashProjectile, Event, FeedbackEffect, ForcedMoveKind,
+    HealKind, HeroAbilityEvent, ItemEvent, LifecycleEvent, LyraHeavyRelease, ObjectiveEvent,
+    ProgressionEvent, ProjectileDefinition, ProjectileEnd, ProjectileId, ProjectileLaunchKind,
+    RewardSource, SimBuffKind, SkyeVolleyShape,
 };
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
-pub use ecs::score::{CombatCounters, DamageSchool, PlayerScore, TeamScore};
+pub use ecs::score::{
+    AmbientGold, AmbientPayout, CombatCounters, DamageSchool, FIRST_BLOOD_GOLD, HeroDefeat,
+    PlayerScore, TeamScore,
+};
 pub use ecs::world::{
     Command, Entity, FlatSpeedDecay, HeroStatLayers, HeroWireItemSlot, ImpactEffect, Kind,
     MoveSpeedSnapshot, Position, Room, RoomState, TICK_HZ, World, rules_digest, rules_version,
 };
 pub use halcyon_data::RULES_VERSION;
+pub use heroes::engine::spin_up::{SPIN_UP_ATTACK_SPEED, SPIN_UP_MOVE_SPEED};
 pub use heroes::engine::{ActiveStealth, StealthKind, StealthSource};
+pub use heroes::kits::baptiste::{REAP_CAPACITY, REAP_TICKS, Reap};
+pub use heroes::kits::caine::{
+    CAINE_FAST_CAST_TICKS, CAINE_RELOAD_TICKS, CaineAmmo, CaineImpact, CaineMagazine, CaineMarker,
+    CainePerk, CaineTimer,
+};
 pub use heroes::native::amael::KickKind;
 pub use heroes::talents::TalentStatBonus;
 pub use items::actives::DamageOrigin;
 pub use items::actives::ItemTarget;
 pub use items::actives::STORMGUARD_COOLDOWN_KEY;
 pub use items::aral_inventory::{ARAL_ITEM_CAPACITY, AralInventory, AralItem, AralStarter};
-pub use items::shop::{BasicItem, HeldItem, ItemSale, ItemStats, NativeItemStat, Purchase};
+pub use items::shop::{
+    BasicItem, HeldItem, ItemSale, ItemStats, NativeItemStat, Purchase, PurchaseDelivery,
+};
 pub use items::vision_devices::{VisionDevice, VisionDeviceKind};
-pub use maps::aral::ARAL_PREP_TICKS;
+pub use maps::aral::{
+    ARAL_FIRST_STATIC_ACTOR, ARAL_GUARDS, ARAL_PLATFORM_TICKS, ARAL_PREP_TICKS,
+    ARAL_RECHARGE_TICKS, ARAL_RESPAWN_PULSES, ARAL_RESPAWN_SPEED_TICKS, ARAL_SIDE_SLOTS,
+    ARAL_STAGE_PULSE_TICKS, ARAL_STAGE_SPEED_TICKS, TurretEffect,
+};
 pub use maps::blitz::{BLITZ_PREP_TICKS, BlitzTalentSlot};
 pub use maps::fold_3v3::FOLD_3V3_PREP_TICKS;
 pub use maps::minimap::MinimapCamp;

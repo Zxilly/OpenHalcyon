@@ -1,12 +1,10 @@
 use crate::AbilitySlot;
 use crate::Event;
 use crate::HeroAbilityEvent;
-use crate::Kind;
 use crate::Position;
 use crate::Room;
 use crate::TICK_HZ;
 use crate::combat::native_combat::{Damage, ranks};
-use crate::ecs::rules::Layout;
 use crate::ecs::score::DamageSchool;
 use halcyon_data::GameData;
 use halcyon_data::{AbilityParameter as P, DamageOperand};
@@ -26,7 +24,7 @@ pub(crate) struct Rules {
 #[derive(bevy_ecs::prelude::Component, Clone, Debug, Serialize)]
 pub(crate) struct Field {
     origin: Position,
-    mobile: bool,
+    start: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     anchor: Option<MobileAnchor>,
     source: u32,
@@ -43,10 +41,13 @@ pub(crate) struct Field {
 #[derive(Clone, Copy, Debug, Serialize)]
 struct MobileAnchor {
     id: u32,
-    start: u64,
     heading: f32,
+    fallen: bool,
 }
-const ANCHOR_DELAY: u64 = 5;
+const ANCHOR_DELAY: u64 = TICK_HZ / 4;
+const WALL_HALF_WIDTH: f32 = 1.;
+const SAMPLE_INTERVAL: u64 = TICK_HZ / 10;
+const CONTACT_DURATION: u64 = 2 * SAMPLE_INTERVAL;
 #[derive(Default, Clone, Debug, Serialize)]
 struct Contact {
     inside: bool,
@@ -75,64 +76,131 @@ impl Rules {
     }
 }
 impl Field {
+    fn center(&self, w: &Room<'_>) -> Position {
+        self.anchor
+            .filter(|a| !a.fallen)
+            .and_then(|_| w.index(self.source))
+            .map_or(self.origin, |idx| w.entities.position(idx))
+    }
+
     pub(crate) fn hazard_circle(&self, w: &Room<'_>) -> (u8, Position, f32) {
-        let center = self
-            .anchor
-            .and_then(|a| w.index(a.id))
-            .map_or(self.origin, |idx| w.entities.position(idx));
-        (self.team, center, self.radius)
+        (self.team, self.center(w), self.radius)
+    }
+
+    fn slow(&self, w: &mut Room<'_>, j: usize, duration: u64, events: &mut Vec<Event>) {
+        let tick = w.state.tick;
+        let status = w.entities.status_mut(j);
+        if status.blocks_movement_impairment(tick) {
+            w.blocked_debuff(j, self.team, events);
+            return;
+        }
+        if status.bulwark_slow_until <= tick {
+            status.bulwark_slow_factor = 1.;
+        }
+        status.bulwark_slow_until = status.bulwark_slow_until.max(tick + duration);
+        status.bulwark_slow_factor = status.bulwark_slow_factor.min(self.slow);
+        events.push(
+            HeroAbilityEvent::BulwarkSlow {
+                source: self.source,
+                movement_instance: crate::ecs::world::sim_buff_instance(
+                    w.entities[j].id,
+                    crate::SimBuffKind::Slow,
+                ),
+                target: w.entities[j].id,
+                duration: duration as f32 / TICK_HZ as f32,
+            }
+            .into(),
+        );
     }
 
     fn sample(&mut self, w: &mut Room<'_>, center: Position, events: &mut Vec<Event>) {
+        let tick = w.tick;
+        let opening = tick == self.start;
+        let refresh = (tick - self.start).is_multiple_of(SAMPLE_INTERVAL);
+        let lock = refresh
+            && w.index(self.source)
+                .is_some_and(|i| w.entities.ability_ranks(i)[AbilitySlot::C as usize] > 0);
+        let mut hits = Vec::new();
+        let mut wall = Vec::new();
+        let mut locks = Vec::new();
         for j in 0..w.entities.len() {
             let t = &w.entities[j];
-            let t_pos = w.entities.position(j);
-            if w.entities.hp(j) <= 0.
-                || self.team == t.team
-                || !matches!(t.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
-            {
+            if w.entities.hp(j) <= 0. || self.team == t.team {
                 continue;
             }
-            let inside = t_pos.dist(center) <= self.radius;
-            if !inside && !self.targets.contains_key(&t.id) {
+            let id = t.id;
+            let p = w.entities.position(j);
+            let distance = p.dist(center);
+            let inside = distance <= self.radius;
+            // A stationary turret at 5.12 and 6.20 keeps receiving 710,
+            // but loses it at 4.31 (ARAL 00 #14711..16028).
+            let edge = (distance - self.radius).abs() <= WALL_HALF_WIDTH;
+            if !inside && !edge && !self.targets.contains_key(&id) {
                 continue;
             }
-            let state = self.targets.entry(t.id).or_default();
-            if !w.layout.clear(center, t_pos) {
+            let state = self.targets.entry(id).or_default();
+            if !w.layout.clear(center, p) {
                 state.inside = false;
                 continue;
             }
             let crossed = inside != state.inside;
             state.inside = inside;
-            let hit = crossed && w.tick >= state.ready;
-            let tick = w.state.tick;
-            {
-                let status = w.entities.status_mut(j);
-                if (inside || hit) && !status.blocks_movement_impairment(tick) {
-                    let until = tick + self.linger;
-                    let previous = if status.bulwark_slow_until > tick {
-                        status.bulwark_slow_factor
-                    } else {
-                        1.
-                    };
-                    status.bulwark_slow_until = status.bulwark_slow_until.max(until);
-                    status.bulwark_slow_factor = previous.min(self.slow);
-                }
-            }
-            if hit {
+            // A continuous contact gets its next hit on the first
+            // sample after the immunity. #14641..15180 has 26 wall
+            // pulses between 711s. A new crossing can hit at expiry.
+            if (crossed && tick >= state.ready) || (edge && refresh && tick > state.ready) {
                 state.ready = tick + self.immunity;
-                let amount = crate::items::shop::mitigated(
-                    self.damage,
-                    w.entities[j].stats.shield,
-                    self.pierce,
-                );
-                w.hurt(
-                    self.source,
-                    self.team,
-                    j,
-                    amount,
-                    DamageSchool::Crystal,
-                    events,
+                hits.push(j);
+            }
+            if refresh && edge {
+                wall.push(j);
+            }
+            if lock && (inside || edge) {
+                locks.push(j);
+            }
+            if opening && inside {
+                self.slow(w, j, self.linger, events);
+            }
+        }
+
+        // #6536..6546 and #23714..23726. The whole opening pulse precedes
+        // damage, then each victim gets its immunity immediately before the
+        // impact. Short wall and portal grants are separate passes.
+        for j in hits {
+            events.push(
+                HeroAbilityEvent::BulwarkHit {
+                    source: self.source,
+                    target: w.entities[j].id,
+                    immunity: self.immunity as f32 / TICK_HZ as f32,
+                }
+                .into(),
+            );
+            let amount =
+                crate::items::shop::mitigated(self.damage, w.entities[j].stats.shield, self.pierce);
+            w.hurt(
+                self.source,
+                self.team,
+                j,
+                amount,
+                DamageSchool::Crystal,
+                events,
+            );
+        }
+        for j in wall {
+            if w.entities.hp(j) > 0. {
+                self.slow(w, j, CONTACT_DURATION, events);
+            }
+        }
+        for j in locks {
+            if w.entities.hp(j) > 0. {
+                w.entities.status_mut(j).bulwark_portal_until = Some(tick + CONTACT_DURATION);
+                events.push(
+                    HeroAbilityEvent::BulwarkPortalLock {
+                        source: self.source,
+                        target: w.entities[j].id,
+                        duration: CONTACT_DURATION as f32 / TICK_HZ as f32,
+                    }
+                    .into(),
                 );
             }
         }
@@ -155,34 +223,41 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
         let Some(i) = w.index(self.source) else {
             return false;
         };
-        let visual_end = self.end
-            + if self.anchor.is_some() {
-                ANCHOR_DELAY
-            } else {
-                0
+        if w.entities.hp(i) <= 0. {
+            let Some(anchor) = self.anchor.as_mut() else {
+                return false;
             };
-        if w.entities.hp(i) <= 0. || w.tick >= visual_end {
+            if w.tick <= self.start {
+                return false;
+            }
+            // ARAL 00 #55185: Lyra dies, then #55207..55208 still lock
+            // portal use before the scheduled #55226 orbit cancellation.
+            if !anchor.fallen {
+                self.origin = w.entities.position(i);
+                anchor.fallen = true;
+            }
+        }
+        let center = self.center(w);
+        if w.tick >= self.end {
             if let Some(anchor) = self.anchor
-                && w.tick > anchor.start
+                && w.tick > self.start
             {
                 events.push(
                     HeroAbilityEvent::MobileBulwarkEnd {
                         source: self.source,
                         anchor: anchor.id,
-                        position: w.entities.position(i),
+                        position: center,
                     }
                     .into(),
                 );
             }
             return false;
         }
-        let center = if self.mobile {
-            w.entities.position(i)
-        } else {
-            self.origin
-        };
+        if w.tick < self.start {
+            return true;
+        }
         if let Some(anchor) = self.anchor
-            && w.tick == anchor.start
+            && w.tick == self.start
         {
             events.push(
                 HeroAbilityEvent::MobileBulwarkStart {
@@ -194,9 +269,7 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
                 .into(),
             );
         }
-        if w.tick < self.end {
-            self.sample(w, center, events);
-        }
+        self.sample(w, center, events);
         true
     }
 }
@@ -211,19 +284,50 @@ impl Room<'_> {
             .as_ref()
             .is_some_and(|b| pos.dist(p) <= b.radius[usize::from(r)])
     }
+    pub(crate) fn active_bulwarks(&self) -> impl Iterator<Item = crate::ActiveCombatChild> + '_ {
+        self.entities
+            .spells_with_handles::<Field>()
+            .filter_map(|(id, field)| {
+                if self.tick < field.start || self.tick >= field.end {
+                    return None;
+                }
+                Some(crate::ActiveCombatChild {
+                    id: id.to_bits(),
+                    owner: field.source,
+                    template: halcyon_data::CombatChildTemplate::LyraBulwark,
+                    armed_at: None,
+                    portal_exit: None,
+                    cast_origin: None,
+                    motion_heading: field.anchor.map(|anchor| anchor.heading),
+                    position: field.center(self),
+                    remaining_seconds: (field.end - self.tick) as f32 / crate::TICK_HZ as f32,
+                    active_phase: field.anchor.is_some(),
+                })
+            })
+    }
+
     pub(crate) fn create_bulwark(&mut self, i: usize, r: usize, events: &mut Vec<Event>) {
-        let a = self.abilities.bulwark.as_ref().unwrap();
+        // Builtin-only HeroKit worlds do not load the native ability book.
+        static BUILTIN: std::sync::LazyLock<Rules> = std::sync::LazyLock::new(|| {
+            Rules::load(GameData::builtin())
+                .expect("builtin Lyra B")
+                .expect("Bright Bulwark")
+        });
+        let a = self.abilities.bulwark.as_ref().unwrap_or_else(|| &BUILTIN);
         let bonus = self.entities.mobile_bulwark(i);
         let heading = self.entities.status(i).motion_heading;
         let e = &self.entities[i];
         let pos = self.entities.position(i);
+        let source = e.id;
+        let team = e.team;
+        let start = self.tick + if bonus.is_some() { ANCHOR_DELAY } else { 0 };
         let mut field = Field {
             origin: pos,
-            mobile: bonus.is_some(),
+            start,
             anchor: None,
-            source: e.id,
-            team: e.team,
-            end: self.tick + ticks(a.duration[r] + bonus.unwrap_or(0.)),
+            source,
+            team,
+            end: start + ticks(a.duration[r] + bonus.unwrap_or(0.)),
             radius: a.radius[r],
             damage: a.damage.at(r, e.item_stats.crystal, 0.),
             pierce: e.item_stats.shield_pierce,
@@ -232,21 +336,17 @@ impl Room<'_> {
             immunity: ticks(a.immunity[r]),
             targets: BTreeMap::new(),
         };
-        if matches!(self.layout, Layout::Aral { .. })
-            && a.duration[r] == 3.0
-            && a.radius[r] == 5.5
-            && bonus == Some(5.0)
-            && let Some(heading) = heading
-        {
+        if bonus.is_some() {
             let id = self.next_id;
-            self.next_id += 4;
+            self.next_id += 1;
             field.anchor = Some(MobileAnchor {
                 id,
-                start: self.tick + ANCHOR_DELAY,
-                heading,
+                fallen: false,
+                heading: heading.unwrap_or(if team == 0 { 0. } else { std::f32::consts::PI }),
             });
+        } else {
+            field.sample(self, pos, events);
         }
-        field.sample(self, pos, events);
         self.entities.spawn_spell(field);
     }
     pub(crate) fn bulwark_blocks_leap(&self, i: usize, destination: Position) -> bool {
@@ -255,33 +355,13 @@ impl Room<'_> {
         }
         let e = &self.entities[i];
         let e_pos = self.entities.position(i);
-        use crate::heroes::engine::{KitEffect, KitEffectKind};
-        if self.entities.spells::<KitEffect>().any(|field| {
-            field.team != e.team && matches!(
-                field.kind,
-                KitEffectKind::GroundZone { zone_kind: crate::heroes::kits::LYRA_BULWARK_ZONE, radius, end_tick, .. }
-                    if self.tick < end_tick
-                        && self.index(field.owner_id).is_some_and(|owner| self.entities.hp(owner) > 0.0)
-                        && crate::combat::line_distance(field.position, e_pos, destination) <= radius
-            )
-        }) {
-            return true;
-        }
         self.entities.spells::<Field>().any(|f| {
-            if f.team == e.team || self.tick >= f.end {
+            if f.team == e.team || self.tick < f.start || self.tick >= f.end {
                 return false;
             }
             self.index(f.source).is_some_and(|s| {
-                self.entities.hp(s) > 0.
-                    && crate::combat::line_distance(
-                        if f.mobile {
-                            self.entities.position(s)
-                        } else {
-                            f.origin
-                        },
-                        e_pos,
-                        destination,
-                    ) <= f.radius
+                (f.anchor.is_some() || self.entities.hp(s) > 0.)
+                    && crate::combat::line_distance(f.center(self), e_pos, destination) <= f.radius
             })
         })
     }
@@ -295,7 +375,7 @@ mod tests {
     use crate::Command;
     use crate::World;
     #[test]
-    fn only_level_ten_mobile_field_announces_one_timed_anchor() {
+    fn only_mobile_field_announces_one_timed_anchor() {
         let data = GameData::builtin();
         let mut w = World::from_data(42, 6, data).unwrap();
         w.use_six_human_roster().unwrap();
@@ -356,7 +436,7 @@ mod tests {
         w.entities[0].item_stats.crystal = 40.;
         w.entities.set_position(1, Position { x: 5.5, y: 0. });
         w.entities.set_position(2, Position { x: 1., y: 0. });
-        w.entities.set_position(3, Position { x: 5.51, y: 0. });
+        w.entities.set_position(3, Position { x: 6.51, y: 0. });
         w.command(1, Command::Learn(AbilitySlot::B)).unwrap();
         w.command(2, Command::Learn(AbilitySlot::C)).unwrap();
         let cmd = Command::Cast {
@@ -420,9 +500,12 @@ mod tests {
         w.command(1, cmd).unwrap();
         w.tick = 76;
         w.advance_cast(0, &mut out);
-        assert_eq!(w.entities.spells::<Field>().next().unwrap().end, 236);
+        assert_eq!(w.entities.spells::<Field>().next().unwrap().end, 241);
         w.entities.set_position(0, Position { x: 12., y: 0. });
-        w.tick = 77;
+        w.tick = 80;
+        w.advance_spell_family::<Field>(&mut out);
+        assert_eq!(w.entities.hp(3), outside);
+        w.tick = 81;
         w.advance_spell_family::<Field>(&mut out);
         assert_eq!(w.entities.hp(3), outside - 92.);
         w.set_named_talent(1, None, d).unwrap();

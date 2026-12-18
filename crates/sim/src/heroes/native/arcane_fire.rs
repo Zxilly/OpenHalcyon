@@ -168,7 +168,6 @@ impl Room<'_> {
                 )
             };
             if hp <= 0.
-                || self.entities.status(idx).blocks_debuffs(self.state.tick)
                 || t_team == team
                 || !matches!(kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                 || t_pos.dist(pos) > radius
@@ -176,12 +175,14 @@ impl Room<'_> {
             {
                 continue;
             }
-            if i == j
-                && !self
-                    .entities
-                    .status(idx)
-                    .blocks_movement_impairment(self.state.tick)
-            {
+            let status = self.entities.status(idx);
+            if status.blocks_debuffs(self.tick) {
+                self.blocked_debuff(idx, team, events);
+                continue;
+            }
+            if i == j && status.blocks_movement_impairment(self.tick) {
+                self.blocked_debuff(idx, team, events);
+            } else if i == j {
                 let status = self.entities.status_mut(idx);
                 status.slow_factor = slow;
                 status.slow_until = slow_end;

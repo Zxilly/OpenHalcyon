@@ -8,13 +8,13 @@ use super::{
 use crate::combat::{AbilitySlot, CastTarget};
 #[allow(unused_imports)]
 use crate::ecs::score::DamageSchool;
-use crate::heroes::engine::ProjectileImpact;
 #[allow(unused_imports)]
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, BuffStatKind, CastGate, CastTargeting, DamageKind,
     HeroKitContext, HeroKitSpec, HeroSlot, HeroicPerkSpec, KitEffect, KitEffectKind, MarkKind,
     PrimitiveEffect, ResourceKind, ValueSpec, marks, seconds_to_ticks,
 };
+use crate::heroes::engine::{LanceLanding, ProjectileImpact};
 #[allow(unused_imports)]
 use crate::heroes::talents::TalentSpecial;
 #[allow(unused_imports)]
@@ -368,34 +368,7 @@ fn ardan_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    ctx.add_resource(100.0);
-    let goal = ctx.resolve_target_pos(target, 8.0);
-    ctx.move_self_forced(goal, crate::ForcedMoveKind::Bounce, 18.0, 2.5);
-    let (dmg, stun) = {
-        let v = ctx.vars("Ability__Ardan__C", rank);
-        (
-            v.dmg3_cp(0, [400.0, 500.0, 600.0], 2.5),
-            v.var3("StunDuration", [0.6, 0.9, 1.2]),
-        )
-    };
-    ctx.spawn_effect(
-        KitEffectKind::segment_barrier(
-            2,
-            goal,
-            7.0,
-            dmg,
-            DamageSchool::Crystal,
-            (
-                ctx.tick + seconds_to_ticks(1.0),
-                ctx.tick,
-                ctx.tick + seconds_to_ticks(7.0),
-            ),
-        )
-        .with_ring_arena()
-        .with_cc(seconds_to_ticks(stun), 0, 0),
-        goal,
-        goal,
-    );
+    super::gauntlet::cast(ctx, rank, target);
     Ok(true)
 }
 
@@ -873,7 +846,7 @@ fn flicker_b_cast(
         )
         .with_zone_opts(5, 0.0, 0.0, true, (0.0, 0.0))
         .with_slow(slow, 0)
-        .with_zone_end(end_dmg, root_ticks, 0, false)
+        .with_zone_end(end_dmg, root_ticks, 0)
         .with_minion_mult(0.5),
         center,
         center,
@@ -923,10 +896,32 @@ pub(super) static FLICKER: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 fn fortress_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    let allies = ctx.allies_in_radius(ctx.caster_pos(), 8.0, false, true);
-    if !allies.is_empty() {
-        ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.2, 4);
-    }
+    use crate::heroes::engine::Packmates;
+    let tick = ctx.tick;
+    let near = ctx.room.entities.iter_views().any(|ally| {
+        ally.id != ctx.caster_id()
+            && ally.kind == Kind::Hero
+            && ally.team == ctx.caster_team()
+            && ally.hp() > 0.
+            && ally.position().dist(ctx.caster_pos()) <= Packmates::RADIUS
+    });
+    let state = &mut ctx.kit_or_insert().packmates;
+    // Breaking contact resets a partial charge. Once active, any teammate
+    // returning during the grace period sustains the existing bonus.
+    *state = match (*state, near) {
+        (Some(Packmates::Active { until }), false) if tick < until => *state,
+        (_, false) => None,
+        (Some(Packmates::Charging { ready_at }), true) if tick < ready_at => *state,
+        (Some(Packmates::Active { until }), true) if tick < until => Some(Packmates::Active {
+            until: tick + Packmates::EXPIRE_TICKS,
+        }),
+        (Some(Packmates::Charging { .. }), true) => Some(Packmates::Active {
+            until: tick + Packmates::EXPIRE_TICKS,
+        }),
+        _ => Some(Packmates::Charging {
+            ready_at: tick + Packmates::CHARGE_TICKS,
+        }),
+    };
 }
 
 pub(crate) fn fortress_apply_bleed_stack(
@@ -1236,34 +1231,156 @@ fn lance_on_basic_attack(
     (0.0, DamageSchool::Weapon)
 }
 
+/// Lance does not use the generic per-hero timers for marks or recasts.
+pub(crate) const LANCE_STAMINA_PAUSE: usize = 0;
+
+fn lance_dash(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target: CastTarget,
+    range: f32,
+    travel: f32,
+    landing: LanceLanding,
+) {
+    use halcyon_data::ability_profiles::{LANCE_IMPALE_STAMINA_PAUSE, LANCE_ROLL_STAMINA_PAUSE};
+    let pause = match landing {
+        LanceLanding::Impale { .. } => LANCE_IMPALE_STAMINA_PAUSE,
+        LanceLanding::CombatRoll { .. } => LANCE_ROLL_STAMINA_PAUSE,
+    };
+    // A second dash within the first pause cancels 752 and grants a new
+    // timed instance, rather than just extending the old countdown.
+    ctx.room.emit_sim_buff_removed(
+        ctx.caster_id(),
+        crate::SimBuffKind::LanceStaminaPause,
+        false,
+        ctx.events,
+    );
+    ctx.kit_or_insert().timers[LANCE_STAMINA_PAUSE] = ctx.tick + seconds_to_ticks(pause);
+    super::fixed_dash(
+        ctx,
+        target,
+        range,
+        travel,
+        super::FixedDashKind::Lance(landing),
+    );
+}
+
 fn lance_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let dest = ctx.resolve_target_pos(target, 7.5);
-    ctx.move_self(dest);
+    use halcyon_data::ability_profiles::{LANCE_IMPALE_RANGE, LANCE_IMPALE_SECONDS};
     let d_mult = ctx.talent_dmg_mult(slot);
     let imp = ctx.talent_mod("IMPALE_DAMAGE_MODIFIER").unwrap_or(1.0);
-    let (dmg, root) = {
-        let v = ctx.vars("Ability__Lance__A", rank);
-        (
-            v.dmg(0, [220.0, 290.0, 360.0, 430.0, 500.0], 0.8, 0.8, 0.0) * d_mult * imp,
-            v.var_cp("Immobilize Duration", [1.0, 1.0, 1.0, 1.0, 1.2], 0.003)
-                .min(1.6),
-        )
-    };
-    let hits = ctx.enemies_in_radius(dest, 2.5, false);
-    let hit_any = !hits.is_empty();
-    for j in hits {
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-        ctx.apply_root(j, root);
-    }
-    if hit_any && rank >= 5 {
-        ctx.reset_slot_cd(AbilitySlot::C);
-    }
+    let v = ctx.vars("Ability__Lance__A", rank);
+    let damage = v.dmg(0, [220.0, 290.0, 360.0, 430.0, 500.0], 0.8, 0.8, 0.0) * d_mult * imp;
+    let root = v
+        .var_cp("Immobilize Duration", [1.0, 1.0, 1.0, 1.0, 1.2], 0.003)
+        .min(v.var("Immobilize Duration Cap", [1.6; 5]));
+    let travel = v.var("Travel Time", [LANCE_IMPALE_SECONDS; 5]);
+    lance_dash(
+        ctx,
+        target,
+        LANCE_IMPALE_RANGE,
+        travel,
+        LanceLanding::Impale {
+            rank,
+            damage,
+            root_ticks: seconds_to_ticks(root),
+        },
+    );
     Ok(true)
+}
+
+pub(crate) fn land_lance_dash(
+    ctx: &mut HeroKitContext<'_, '_>,
+    origin: Position,
+    landing: LanceLanding,
+) {
+    match landing {
+        LanceLanding::Impale {
+            rank,
+            damage,
+            root_ticks,
+        } => {
+            land_impale(ctx, origin, rank, damage, root_ticks);
+        }
+        LanceLanding::CombatRoll {
+            bonus,
+            window,
+            path_damage,
+        } => {
+            if let Some(damage) = path_damage {
+                let end = ctx.caster_pos();
+                for j in ctx.enemies_in_radius(origin, origin.dist(end) + 2.5, false) {
+                    if crate::heroes::engine::point_to_segment_dist(
+                        ctx.room.entities.position(j),
+                        origin,
+                        end,
+                    ) <= 2.5
+                    {
+                        ctx.deal_damage(j, damage, DamageSchool::Weapon, 0., false);
+                    }
+                }
+            }
+            ctx.empower_next_attacks(1, bonus, true, 0., 0., 0., 0., window);
+        }
+    }
+}
+
+fn land_impale(
+    ctx: &mut HeroKitContext<'_, '_>,
+    origin: Position,
+    rank: u8,
+    damage: f32,
+    root_ticks: u64,
+) {
+    // Re-evaluate the line at impact. The archived roots include lane units
+    // and turrets as well as heroes. Radius is a host collision estimate.
+    const HALF_WIDTH: f32 = 0.8;
+    let dest = ctx.caster_pos();
+    let mut hits = Vec::new();
+    for (j, actor) in ctx.room.entities.iter().enumerate() {
+        if actor.team == ctx.caster_team()
+            || ctx.room.entities.hp(j) <= 0.
+            || !matches!(
+                actor.kind,
+                Kind::Hero | Kind::Minion | Kind::Neutral | Kind::Tower
+            )
+            || ctx.room.is_untargetable(j)
+        {
+            continue;
+        }
+        let radius = crate::ecs::world::basic_attack_collision_radius(actor);
+        if crate::heroes::engine::point_to_segment_dist(ctx.room.entities.position(j), origin, dest)
+            <= HALF_WIDTH + radius
+        {
+            hits.push(j);
+        }
+    }
+    let hit = !hits.is_empty();
+    // All the damage rows precede the immobilizations for a multi-target hit.
+    for &j in &hits {
+        ctx.deal_damage(j, damage, DamageSchool::Weapon, 0., false);
+    }
+    for j in hits {
+        if ctx.room.entities.hp(j) > 0. && !ctx.room.structure_protected(&ctx.room.entities[j]) {
+            ctx.apply_root_ticks(j, root_ticks);
+        }
+    }
+    let recovery = if hit {
+        if rank >= 5 {
+            ctx.reset_slot_cd(AbilitySlot::C);
+        }
+        let v = ctx.vars("Ability__Lance__A", rank);
+        seconds_to_ticks(v.var("Recovery Time (Hit)", [0.1; 5]))
+    } else {
+        let effect = crate::FeedbackEffect::LanceRecovery;
+        ctx.room.feedback_effect(ctx.caster, effect, ctx.events);
+        effect.duration_ticks()
+    };
+    ctx.kit_or_insert().forced_move_lock_until = ctx.tick + recovery;
 }
 
 fn lance_b_cast(
@@ -1275,8 +1392,15 @@ fn lance_b_cast(
     if rank >= 5 {
         ctx.set_unstoppable(ctx.caster, 2.0);
     }
+    ctx.room.emit_sim_buff_removed(
+        ctx.caster_id(),
+        crate::SimBuffKind::LanceStaminaPause,
+        false,
+        ctx.events,
+    );
+    ctx.kit_or_insert().timers[LANCE_STAMINA_PAUSE] = 0;
     let dr = (0.6 + ctx.eval_inputs().cp * 0.0015).min(0.9);
-    ctx.add_buff(ctx.caster, BuffStatKind::DamageReduction, dr, 2.0);
+    ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, dr, 2.0);
     if ctx.talent_special() == TalentSpecial::LanceWallGrantsAllyBarrier {
         let pct = ctx.talent_mod("MAX_HEALTH_TO_BARRIER").unwrap_or(0.15);
         let bar = ctx.room.entities.max_hp(ctx.caster) * pct;
@@ -1317,24 +1441,28 @@ fn lance_c_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let dist = 5.0 + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
-    let goal = ctx.resolve_target_pos(target, dist);
-    ctx.move_self(goal);
-    if ctx.talent_special() == TalentSpecial::LanceRollDamagesPath {
+    use halcyon_data::ability_profiles::{LANCE_ROLL_DISTANCE, LANCE_ROLL_SECONDS};
+    let v = ctx.vars("Ability__Lance__C", rank);
+    let dist = v.var3("Roll Distance", [LANCE_ROLL_DISTANCE; 3])
+        + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
+    let travel = v.var3("Roll Duration", [LANCE_ROLL_SECONDS; 3]);
+    let window = v.var3("Empowered Attack Window", [2.; 3]);
+    let bonus = v.dmg3(0, [100., 175., 250.], 0.8, 0.3, 0.) * ctx.talent_dmg_mult(slot);
+    let path_damage = (ctx.talent_special() == TalentSpecial::LanceRollDamagesPath).then(|| {
         let mult = ctx.talent_mod("BASIC_ATTACK_TO_ROLL_DAMAGE").unwrap_or(1.2);
-        let dmg = ctx.room.entities[ctx.caster].weapon_power() * mult;
-        for j in ctx.enemies_in_radius(goal, 2.5, false) {
-            ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-        }
-    }
-    let bonus = ctx.dmg3(
-        "Ability__Lance__C",
-        rank,
-        0,
-        [100.0, 175.0, 250.0],
-        (0.8, 0.3, 0.0),
-    ) * ctx.talent_dmg_mult(slot);
-    ctx.empower_next_attacks(1, bonus, true, 0.0, 0.0, 0.0, 0.0, 2.0);
+        ctx.room.entities[ctx.caster].weapon_power() * mult
+    });
+    lance_dash(
+        ctx,
+        target,
+        dist,
+        travel,
+        LanceLanding::CombatRoll {
+            bonus,
+            window,
+            path_damage,
+        },
+    );
     Ok(true)
 }
 
@@ -1345,7 +1473,9 @@ pub(super) static LANCE: HeroKitSpec = HeroKitSpec::new(
         .with_cleave(2.2, 1.0)
         .on_attack(lance_on_basic_attack),
     slot(T::Lance, S::A, CastTargeting::Directional)
-        .with_range(ValueSpec::constant(7.5))
+        .with_range(ValueSpec::constant(
+            halcyon_data::ability_profiles::LANCE_IMPALE_RANGE,
+        ))
         .with_cost(ValueSpec::var("Alt Energy Cost", [30.0; 5]))
         .with_exec(lance_a_cast),
     slot(T::Lance, S::B, CastTargeting::Directional)
@@ -1358,7 +1488,7 @@ pub(super) static LANCE: HeroKitSpec = HeroKitSpec::new(
         .with_cost(ValueSpec::var3("Alt Energy Cost", [25.0, 20.0, 15.0]))
         .with_exec(lance_c_cast),
 )
-.with_resource(ResourceKind::Stamina, 100.0, 100.0, 12.0)
+.with_resource(ResourceKind::Stamina, 100.0, 100.0, 25.0)
 .with_energy_conversion(0.4, 0.4);
 
 // ============================================================================
@@ -1443,7 +1573,7 @@ fn lorelai_a_cast(
         )
     };
     let impact_tick = ctx.tick + seconds_to_ticks(delay);
-    ctx.spawn_child_effect(
+    ctx.spawn_effect(
         KitEffectKind::delayed_blast(
             slot.idx() as u8,
             impact_tick,
@@ -1455,9 +1585,6 @@ fn lorelai_a_cast(
         .with_minion_mult(0.65),
         center,
         center,
-        Child::LorelaiFishFood,
-        ctx.tick,
-        impact_tick,
     );
     let pool_expiry = impact_tick + seconds_to_ticks(8.0);
     let dps = ctx
@@ -1497,7 +1624,13 @@ fn lorelai_b_cast(
     } else {
         v.var("SHOT_SPEED", [0.8; 5])
     };
-    lorelai_spawn_splash(ctx, center, rank, delay, empowered);
+    lorelai_spawn_splash(
+        ctx,
+        center,
+        rank,
+        delay + halcyon_data::ability_profiles::FIELD_LAUNCH_DELAY_SECONDS,
+        empowered,
+    );
     Ok(true)
 }
 
@@ -1627,122 +1760,28 @@ pub(super) static LORELAI: HeroKitSpec = HeroKitSpec::new(
 // 31. Lyra (tid=269)
 // ============================================================================
 
-pub(crate) const LYRA_SIGIL_ZONE: u8 = 31;
-pub(crate) const LYRA_BULWARK_ZONE: u8 = 32;
-
 fn lyra_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let (range, rad, dur, dps, hps) = {
-        let v = ctx.vars("Ability__Lyra__A", rank);
-        (
-            v.var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]),
-            v.var("Radius", [3.5; 5]),
-            v.var("Duration", [12.0; 5]),
-            v.var_cp("DamagePerSecond", [65.0, 110.0, 155.0, 200.0, 290.0], 0.5),
-            v.var_scaled(
-                "HealPerSecond",
-                [25.0, 35.0, 45.0, 55.0, 75.0],
-                0.0,
-                0.0,
-                0.0,
-                0.15,
-            ),
-        )
-    };
+    let v = ctx.vars("Ability__Lyra__A", rank);
+    let range = v.var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]);
     let center = ctx.resolve_target_pos(target, range);
-    let expiry = ctx.tick + seconds_to_ticks(dur);
-    ctx.spawn_child_effect(
-        KitEffectKind::ground_zone(
-            slot.idx() as u8,
-            rad,
-            TICK_HZ / 2,
-            ctx.tick,
-            expiry,
-            dps,
-            DamageSchool::Crystal,
-        )
-        .with_zone_opts(LYRA_SIGIL_ZONE, hps, 0.0, false, (0.0, 0.0))
-        .with_minion_mult(0.5),
-        center,
-        center,
-        Child::LyraSigil,
-        ctx.tick,
-        expiry,
-    );
-    ctx.open_recast(AbilitySlot::A, 1, 0, dur);
+    ctx.room
+        .start_sigil(ctx.caster, usize::from(rank - 1), center);
     Ok(true)
 }
 
 fn lyra_a_detonate(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
-    rank: u8,
+    _slot: AbilitySlot,
+    _rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     ctx.clear_recast(AbilitySlot::A);
-    let sigil = ctx.pop_owned_effect(|eff| {
-        matches!(
-            eff.kind,
-            KitEffectKind::GroundZone {
-                zone_kind: LYRA_SIGIL_ZONE,
-                ..
-            }
-        )
-    });
-    let Some(sigil) = sigil else {
-        return Ok(true);
-    };
-    let center = sigil.position;
-    let remaining_heal = match sigil.kind {
-        KitEffectKind::GroundZone {
-            tick_heal,
-            end_tick,
-            ..
-        } => tick_heal * end_tick.saturating_sub(ctx.tick) as f32 / TICK_HZ as f32,
-        _ => 0.0,
-    };
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let h_mult = ctx.talent_heal_mult(slot);
-    let (dmg, heal, ms, ms_dur) = {
-        let v = ctx.vars("Ability__Lyra__A", rank);
-        (
-            v.var_cp(
-                "DetonateDamageHeroes",
-                [80.0, 130.0, 180.0, 230.0, 330.0],
-                0.6,
-            ) * d_mult,
-            v.var_scaled(
-                "DetonateHeal",
-                [40.0, 60.0, 80.0, 100.0, 140.0],
-                0.0,
-                0.0,
-                0.0,
-                0.15,
-            ) * h_mult,
-            v.var("SpeedBoost (Decaying)", [1.5; 5]),
-            v.var("SpeedBoostDuration", [2.0; 5]),
-        )
-    };
-    let v = ctx.vars("Ability__Lyra__A", rank);
-    let rad = v.var("Radius", [3.5; 5]);
-    let heal = heal + remaining_heal * v.var("DETONATION_EFFECT_RATIO", [0.3; 5]) * h_mult;
-    for j in ctx.enemies_in_radius(center, rad, false) {
-        let m = if ctx.room.entities[j].kind == Kind::Hero {
-            1.0
-        } else {
-            0.5
-        };
-        ctx.deal_damage(j, dmg * m, DamageSchool::Crystal, 0.0, false);
-    }
-    for a in ctx.allies_in_radius(center, rad, true, true) {
-        ctx.heal_unit(a, heal);
-        ctx.consume_mark(a, marks::LYRA_SIGIL_HEAL);
-        ctx.add_decaying_speed_mark(a, marks::LYRA_SIGIL_SPEED, ms, ms_dur);
-    }
+    ctx.room.release_sigil(ctx.caster, ctx.events);
     Ok(true)
 }
 
@@ -1753,40 +1792,9 @@ fn lyra_b_cast(
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
     let origin = ctx.caster_pos();
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let (rad, dmg, slow, slow_dur, dur) = {
-        let v = ctx.vars("Ability__Lyra__B", rank);
-        (
-            v.var("Radius", [5.5; 5]),
-            v.dmg_cp(0, [80.0, 160.0, 240.0, 320.0, 400.0], 0.3) * d_mult,
-            v.var("NonDecaying Slow Amount", [0.3, 0.3, 0.3, 0.3, 0.5]),
-            v.var("Slow Duration", [1.5, 1.5, 1.5, 1.5, 2.5]),
-            v.var("Duration", [3.0; 5]),
-        )
-    };
-    for j in ctx.enemies_in_radius(origin, rad, false) {
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        ctx.apply_slow(j, slow, slow_dur);
-    }
-    let expiry = ctx.tick + seconds_to_ticks(dur);
-    ctx.spawn_child_effect(
-        KitEffectKind::ground_zone(
-            slot.idx() as u8,
-            rad,
-            TICK_HZ / 2,
-            ctx.tick + TICK_HZ / 2,
-            expiry,
-            0.0,
-            DamageSchool::Crystal,
-        )
-        .with_zone_opts(LYRA_BULWARK_ZONE, 0.0, 0.0, false, (0.0, 0.0))
-        .with_slow(slow, 0),
-        origin,
-        origin,
-        Child::LyraBulwark,
-        ctx.tick,
-        expiry,
-    );
+    let rad = ctx.vars("Ability__Lyra__B", rank).var("Radius", [5.5; 5]);
+    ctx.room
+        .create_bulwark(ctx.caster, usize::from(rank - 1), ctx.events);
     if ctx.talent_special() == TalentSpecial::LyraGythianWardCleanseBarrier {
         let b_dur = ctx.talent_mod("BARRIER_DURATION").unwrap_or(2.0);
         let pct = ctx.talent_mod("MAX_HEALTH_TO_BARRIER").unwrap_or(0.1);
@@ -1826,12 +1834,26 @@ fn lyra_c_cast(
     if dest.dist(origin) <= portal_rad {
         return Ok(true);
     }
-    let end_tick = ctx.tick + seconds_to_ticks(portal_dur);
-    let enemy_open_tick = ctx.tick + seconds_to_ticks(enemy_delay);
-    for (position, goal) in [(origin, dest), (dest, origin)] {
+    // Both recorded casts declare the pair first. Lyra moves four ticks
+    // later, before either gate accepts ordinary traffic at eight ticks.
+    let caster_tick = ctx.tick + seconds_to_ticks(0.2);
+    let opens_at = ctx.tick + seconds_to_ticks(0.4);
+    let end_tick = opens_at + seconds_to_ticks(portal_dur);
+    let enemy_open_tick = opens_at + seconds_to_ticks(enemy_delay);
+    let cooldown_ticks = seconds_to_ticks(
+        ctx.vars("Ability__Lyra__C", rank)
+            .var3("Portal Use Cooldown", [4.5; 3]),
+    );
+    for (position, goal, caster_transit) in
+        [(origin, dest, Some(caster_tick)), (dest, origin, None)]
+    {
         ctx.spawn_child_effect(
             KitEffectKind::LyraPortal {
                 radius: portal_rad,
+                caster_transit,
+                initial_occupants: Vec::new(),
+                opens_at,
+                cooldown_ticks,
                 enemy_open_tick,
                 end_tick,
                 speed,
@@ -2295,7 +2317,7 @@ fn viola_c_cast(
         _ => {
             for j in ctx.enemies_in_radius(center, 6.5, true) {
                 if ctx.mark_stacks(j, marks::VIOLA_LULLABY_IMMUNITY) > 0
-                    || ctx.target_blocks_debuffs(j)
+                    || ctx.reject_debuff(j, false)
                 {
                     continue;
                 }

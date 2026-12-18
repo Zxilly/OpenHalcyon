@@ -289,6 +289,7 @@ impl Room<'_> {
         for field in self
             .entities
             .spells::<crate::heroes::native::sigil::Field>()
+            .filter(|field| field.active(self.tick))
         {
             let (team, center, radius) = field.hazard_circle();
             if team != hero.team && self.sees_position(hero.team, center) {

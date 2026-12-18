@@ -36,18 +36,28 @@ pub(crate) struct Dash {
     step: f32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     announce: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kit_heal: Option<f32>,
     damage: f32,
     pierce: f32,
     hit: Vec<u32>,
 }
 impl Room<'_> {
     pub(crate) fn begin_twister(&mut self, i: usize, r: usize, point: Position) {
-        let state = &mut *self.state;
-        let rules = state.abilities.twister.as_ref().unwrap();
+        let rules = self.abilities.twister.as_ref().unwrap();
         let e = &self.entities[i];
         let pos = self.entities.position(i);
-        let goal = pos.advance(point, rules.distance[r]);
-        let aral = matches!(state.layout, Layout::Aral { .. });
+        let aral = matches!(self.layout, Layout::Aral { .. });
+        let goal = if aral {
+            self.dash_goal(
+                pos,
+                point,
+                rules.distance[r],
+                crate::DashProjectile::Twister,
+            )
+        } else {
+            pos.advance(point, rules.distance[r])
+        };
         let distance = if aral {
             pos.dist(goal)
         } else {
@@ -58,9 +68,41 @@ impl Room<'_> {
             team: e.team,
             goal,
             announce: aral,
+            kit_heal: None,
             step: distance / (rules.duration[r] * TICK_HZ as f32),
             damage: rules.damage.at(r, e.item_stats.crystal, 0.),
             pierce: e.item_stats.shield_pierce,
+            hit: Vec::new(),
+        });
+    }
+}
+impl crate::heroes::engine::HeroKitContext<'_, '_> {
+    pub(crate) fn launch_twister(
+        &mut self,
+        aim: Position,
+        range: f32,
+        duration: f32,
+        damage: f32,
+        heal_per_hero: f32,
+    ) {
+        let origin = self.caster_pos();
+        let goal = self
+            .room
+            .dash_goal(origin, aim, range, crate::DashProjectile::Twister);
+        if goal == origin || self.room.bulwark_blocks_leap(self.caster, goal) {
+            return;
+        }
+        let until = self.tick + (duration * TICK_HZ as f32).ceil() as u64;
+        self.kit_or_insert().forced_move_lock_until = until;
+        self.room.entities.spawn_spell(Dash {
+            source: self.caster_id(),
+            team: self.caster_team(),
+            goal,
+            step: origin.dist(goal) / (duration * TICK_HZ as f32),
+            announce: true,
+            kit_heal: Some(heal_per_hero),
+            damage,
+            pierce: 0.,
             hit: Vec::new(),
         });
     }
@@ -87,15 +129,45 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
         }
         let start = world.entities.position(i);
         let next = start.advance(self.goal, self.step);
-        if !world.spell_motion_clear(start, next) || world.bulwark_blocks_leap(i, next) {
+        if (!world.is_aral_lane() && !world.spell_motion_clear(start, next))
+            || world.bulwark_blocks_leap(i, next)
+        {
             return false;
         }
         if std::mem::take(&mut self.announce) && start != next {
+            let height = world
+                .dash_height(self.goal)
+                .or_else(|| world.ground_height(start))
+                .unwrap_or_default();
+            let distance = start.dist(self.goal);
+            let duration = distance / (self.step * TICK_HZ as f32);
+            let speed = distance.hypot(height) / duration;
+            events.push(
+                crate::CombatEvent::ForcedMove {
+                    actor: self.source,
+                    source: self.source,
+                    origin: start,
+                    destination: self.goal,
+                    kind: crate::ForcedMoveKind::Dash,
+                    speed,
+                    height: 0.,
+                    duration_seconds: duration,
+                }
+                .into(),
+            );
+            events.push(
+                HeroAbilityEvent::DashProjectile {
+                    source: self.source,
+                    kind: crate::DashProjectile::Twister,
+                    origin: start,
+                }
+                .into(),
+            );
             events.push(
                 HeroAbilityEvent::TwisterDash {
                     source: self.source,
                     goal: self.goal,
-                    speed: self.step * TICK_HZ as f32,
+                    speed,
                 }
                 .into(),
             );
@@ -112,13 +184,26 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
             {
                 continue;
             }
-            if crate::combat::line_distance(target_pos, start, next)
-                > radius + target.stats.physiology.map_or(0., |p| p.collision_radius)
+            let reach = if self.kit_heal.is_some() {
+                2.2
+            } else {
+                radius + target.stats.physiology.map_or(0., |p| p.collision_radius)
+            };
+            if crate::combat::line_distance(target_pos, start, next) > reach
                 || !world.spell_motion_clear(next, target_pos)
             {
                 continue;
             }
             self.hit.push(target.id);
+            if let Some(heal) = self.kit_heal {
+                let hero = target.kind == Kind::Hero;
+                let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, i);
+                ctx.deal_damage(j, self.damage, DamageSchool::Crystal, 0., false);
+                if hero && heal > 0. {
+                    ctx.heal_unit(i, heal);
+                }
+                continue;
+            }
             let amount =
                 crate::items::shop::mitigated(self.damage, target.stats.shield, self.pierce);
             world.hurt(

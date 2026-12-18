@@ -59,6 +59,13 @@ fn celeste_a_cast(
     if let Some(first) =
         ctx.pop_owned_effect(|eff| is_formed_star(eff) && eff.position.dist(pos) <= radius)
     {
+        ctx.events.push(
+            crate::HeroAbilityEvent::CelesteSupernova {
+                source: ctx.caster_id(),
+                position: pos,
+            }
+            .into(),
+        );
         let mut stars = vec![first.position];
         if ctx.talent_special() == TalentSpecial::CelesteChainSupernova {
             stars.extend(
@@ -112,7 +119,9 @@ fn celeste_a_cast(
             "Celeste Star Duration",
             [10.; 5],
         ) + ctx.talent_mod("BONUS_DURATION").unwrap_or(0.0);
-        let expiry = impact_tick + seconds_to_ticks(star_dur);
+        // ARAL 01 #3493..3497: the ten-second lifetime starts at
+        // placement. The forming star is visible but cannot detonate.
+        let expiry = ctx.tick + seconds_to_ticks(star_dur);
         let (dot_dps, dot_interval) = if ctx.talent_special() == TalentSpecial::CelesteYoungStarDoT
         {
             let tps = ctx.talent_mod("TICKS_PER_SECOND").unwrap_or(2.0).max(0.5);
@@ -549,33 +558,16 @@ fn karas_b_cast(
             v.dmg_cp(0, [100.0, 120.0, 140.0, 160.0, 200.0], 0.85) * ctx.talent_dmg_mult(slot),
         )
     };
-    let origin = ctx.caster_pos();
     let dest = ctx.resolve_target_pos(target, range);
-    ctx.move_self(dest);
-    let caster_team = ctx.caster_team();
-    let hits: Vec<usize> = (0..ctx.room.entities.len())
-        .filter(|&j| {
-            let e = &ctx.room.entities[j];
-            e.team != caster_team
-                && ctx.room.entities.hp(j) > 0.0
-                && matches!(e.kind, Kind::Hero | Kind::Neutral | Kind::Minion)
-                && crate::combat::line_distance(ctx.room.entities.position(j), origin, dest) <= 2.2
-        })
-        .collect();
-    let mut heroes_hit = 0_u32;
-    for j in hits {
-        if ctx.room.entities[j].kind == Kind::Hero {
-            heroes_hit += 1;
-        }
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-    }
-    if heroes_hit > 0 && ctx.talent_special() == TalentSpecial::KarasTwisterHeal {
-        let per_hero = ctx.talent_mod("HEAL_ON_ATTACK").unwrap_or(125.0);
-        ctx.heal_unit(
-            ctx.caster,
-            per_hero * (heroes_hit as f32) * ctx.talent_heal_mult(slot),
-        );
-    }
+    let duration = ctx
+        .vars("Ability__Karas__B", rank)
+        .var("FORWARD_DASH_TIME", [0.32; 5]);
+    let heal = if ctx.talent_special() == TalentSpecial::KarasTwisterHeal {
+        ctx.talent_mod("HEAL_ON_ATTACK").unwrap_or(125.) * ctx.talent_heal_mult(slot)
+    } else {
+        0.
+    };
+    ctx.launch_twister(dest, range, duration, dmg, heal);
     Ok(true)
 }
 
@@ -639,6 +631,8 @@ pub(super) static KARAS: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(karas_a_cast),
     slot(T::Karas, S::B, CastTargeting::Directional)
+        // ARAL 04: the earliest of 16 launches is two server pulses after 0416.
+        .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::var("Range", [7.0; 5]))
         .with_cost(ValueSpec::var(
             "Energy Cost",
@@ -1356,19 +1350,15 @@ fn petal_b_cast(
 ) -> Result<bool, &'static str> {
     let seed_rank = ctx.room.entities.ability_ranks(ctx.caster)[0].max(1);
     petal_plant_seed(ctx, ctx.caster_pos(), seed_rank);
+    let vars = ctx.vars("Ability__Petal__B", rank);
+    let range = vars.var("MOVE_DISTANCE", [6.5; 5]);
+    let travel = vars.var("Dash Duration", [0.7; 5]);
+    super::fixed_dash(ctx, target, range, travel, super::FixedDashKind::Trampoline);
     ctx.exec_primitives("Ability__Petal__B", slot, rank, target, PETAL_B_EFFECTS);
     Ok(true)
 }
 
 const PETAL_B_EFFECTS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::dash(
-        ValueSpec::var("MOVE_DISTANCE", [6.5; 5]),
-        ValueSpec::var("Dash Duration", [0.7; 5]),
-        false,
-    )
-    .with_school(DamageKind::Crystal)
-    .with_path(1.0, ValueSpec::zero())
-    .with_arrival(1.5, ValueSpec::zero()),
     PrimitiveEffect::self_buff(
         BuffStatKind::AttackRange,
         ValueSpec::var("BonusAttackRange", [1.2; 5]),
@@ -1656,100 +1646,7 @@ pub(super) static SAMUEL: HeroKitSpec = HeroKitSpec::new(
 // 47. Hero010 / Skaarf (tid=255)
 // ============================================================================
 
-const SKAARF_GOOP_ZONE: u8 = 47;
-const SKAARF_BURN_DURATION: f32 = 4.0;
-
-pub(crate) fn skaarf_burn(ctx: &mut HeroKitContext<'_, '_>, target: usize) {
-    if ctx.room.entities.hp(target) <= 0.0 {
-        return;
-    }
-    let target_id = ctx.room.entities[target].id;
-    let until = ctx.tick + seconds_to_ticks(SKAARF_BURN_DURATION);
-    let handles = ctx.owned_effect_handles(|effect| {
-        matches!(
-            effect.kind,
-            KitEffectKind::DoT { target_id: id, .. } if id == target_id
-        )
-    });
-    if let Some(&handle) = handles.first() {
-        if let Some(mut effect) = ctx.room.entities.ecs.get_mut::<KitEffect>(handle)
-            && let KitEffectKind::DoT { end_tick, .. } = &mut effect.kind
-        {
-            *end_tick = until;
-        }
-    } else {
-        let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
-        let damage = 12.0 + 2.0 * (level - 1.0) + 0.15 * ctx.eval_inputs().cp;
-        super::spawn_single_hit_dot(
-            ctx,
-            AbilitySlot::A,
-            target,
-            damage,
-            DamageSchool::Crystal,
-            SKAARF_BURN_DURATION,
-            1.0,
-        );
-    }
-    ctx.add_mark(target, marks::GOOP, 1, 1, SKAARF_BURN_DURATION);
-}
-
-pub(crate) fn skaarf_ignite_goop(
-    ctx: &mut HeroKitContext<'_, '_>,
-    from: Position,
-    to: Position,
-    width: f32,
-) {
-    let handles = ctx.owned_effect_handles(|effect| matches!(
-        effect.kind,
-        KitEffectKind::GroundZone { zone_kind: SKAARF_GOOP_ZONE, radius, ignited: false, .. }
-            if crate::heroes::engine::point_to_segment_dist(effect.position, from, to) <= radius + width
-    ));
-    let tick = ctx.tick;
-    for handle in handles {
-        let Some(mut effect) = ctx.room.entities.ecs.get_mut::<KitEffect>(handle) else {
-            continue;
-        };
-        let center = effect.position;
-        let KitEffectKind::GroundZone {
-            ignited,
-            ignition: Some(config),
-            tick_damage,
-            slow_pct,
-            radius,
-            end_tick,
-            next_tick,
-            minion_mult,
-            ..
-        } = &mut effect.kind
-        else {
-            continue;
-        };
-        *ignited = true;
-        *tick_damage = config.dps;
-        *slow_pct = config.slow;
-        *end_tick = tick + config.duration;
-        *next_tick = tick + TICK_HZ / 2;
-        let (radius, burst, minion_mult, until) = (*radius, config.burst, *minion_mult, *end_tick);
-        if let Some(visual) = &mut effect.child {
-            visual.until = until;
-        }
-        for target in ctx.enemies_in_radius(center, radius, false) {
-            let multiplier = if ctx.room.entities[target].kind == Kind::Hero {
-                1.0
-            } else {
-                minion_mult
-            };
-            ctx.deal_damage(
-                target,
-                burst * multiplier,
-                DamageSchool::Crystal,
-                0.0,
-                false,
-            );
-            skaarf_burn(ctx, target);
-        }
-    }
-}
+use super::skaarf::{burn as skaarf_burn, ignite as skaarf_ignite_goop};
 
 fn skaarf_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -1786,7 +1683,7 @@ fn skaarf_a_cast(
     let speed = v.var("SHOT_SPEED", [14.5; 5]);
     let minion_mult = v.var("MINION_DAMAGE_REDUCTION", [0.5; 5]);
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
-    let aim = ctx.resolve_target_pos(target, range);
+    let flaming_sludge = ctx.talent_special() == TalentSpecial::SkaarfSpitfireDropsGoop;
     let is_splitfire = ctx.talent_special() == TalentSpecial::SkaarfSplitfireThreeCones;
     let spread = ctx
         .talent_mod("ANGLE_BETWEEN_FIREBALLS")
@@ -1809,7 +1706,7 @@ fn skaarf_a_cast(
             x: origin.x + (dx * c - dy * s) * range,
             y: origin.y + (dx * s + dy * c) * range,
         });
-        ctx.spawn_effect(
+        ctx.spawn_effect_with_projectile(
             KitEffectKind::projectile(
                 slot.idx() as u8,
                 rank,
@@ -1820,31 +1717,18 @@ fn skaarf_a_cast(
             )
             .with_repeat_mult(repeat_mult)
             .with_minion_mult(minion_mult)
-            .with_impact(ProjectileImpact::SkaarfSpitfire),
+            .with_impact(ProjectileImpact::SkaarfSpitfire {
+                launch_tick: ctx.tick,
+                origin,
+                flaming_sludge,
+            }),
             origin,
             end,
-        );
-    }
-    if ctx.talent_special() == TalentSpecial::SkaarfSpitfireDropsGoop {
-        let dot = dmg * 0.25 * ctx.talent_mod("GOOP_DAMAGE_MODIFIER").unwrap_or(1.0);
-        let slow = ctx.talent_mod("SLOW_MODIFIER").unwrap_or(0.25);
-        ctx.spawn_effect(
-            KitEffectKind::ground_zone(
-                slot.idx() as u8,
-                2.6,
-                TICK_HZ / 2,
-                ctx.tick + TICK_HZ / 2,
-                ctx.tick + seconds_to_ticks(4.5),
-                dot * 0.5,
-                DamageSchool::Crystal,
-            )
-            .with_zone_opts(47, 0.0, 0.0, false, (0.0, 0.0))
-            .with_slow(slow, 0)
-            .with_zone_end(0.0, 0, 0, true)
-            .with_minion_mult(0.5)
-            .with_mark(marks::GOOP, 1, seconds_to_ticks(4.0)),
-            aim,
-            aim,
+            Some(if flaming_sludge {
+                ProjectileDefinition::SkaarfFlamingSludge
+            } else {
+                ProjectileDefinition::SkaarfSpitfire
+            }),
         );
     }
     Ok(true)
@@ -1852,40 +1736,15 @@ fn skaarf_a_cast(
 
 fn skaarf_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let center = ctx.resolve_target_pos(target, 9.0);
-    let v = ctx.vars("Ability__Skaarf__B", rank);
-    let burst = v.var_cp("Damage", [60., 105., 150., 195., 240.], 0.7) * ctx.talent_dmg_mult(slot);
-    let dps = v.var_cp("DamageOverTime", [40., 70., 100., 130., 160.], 0.5);
-    let slow = v.var("Slow", [0.4; 5]);
-    let expiry = ctx.tick + seconds_to_ticks(v.var("Duration", [8., 8., 8., 8., 10.]));
-    let burn_slow = v.var("SlowOnFire", [0.2; 5]);
-    let burn_duration = seconds_to_ticks(v.var("DurationOnFire", [5., 5., 5., 5., 7.]));
-    let minion_mult = v.var("MinionDmgReduce", [0.5; 5]);
-    let mut pool = KitEffectKind::ground_zone(
-        slot.idx() as u8,
-        3.2,
-        TICK_HZ / 2,
-        ctx.tick + TICK_HZ / 2,
-        expiry,
-        0.0,
-        DamageSchool::Crystal,
-    )
-    .with_zone_opts(SKAARF_GOOP_ZONE, 0.0, 0.0, false, (0.0, 0.0))
-    .with_slow(slow, 0)
-    .with_minion_mult(minion_mult);
-    if let KitEffectKind::GroundZone { ignition, .. } = &mut pool {
-        *ignition = Some(crate::heroes::engine::GoopIgnition {
-            burst,
-            dps,
-            slow: burn_slow,
-            duration: burn_duration,
-        });
-    }
-    ctx.spawn_child_effect(pool, center, center, Child::SkaarfGoop, ctx.tick, expiry);
+    let center = ctx.resolve_target_pos(
+        target,
+        9.0 + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE,
+    );
+    super::skaarf::place(ctx, ctx.caster_pos(), center, rank, false);
     Ok(true)
 }
 
@@ -1997,44 +1856,67 @@ fn skye_perk_attack(
     ctx.add_mark_ticks(target_idx, marks::SKYE_LOCK, 1, 1, lock_ticks);
     // The caster's on-hit speed belongs to Circle Strafing (604). Keep it
     // separate from other speed sources so it does not also grant generic 21.
+    skye_circle_strafe(ctx);
+    (0.0, DamageSchool::Weapon)
+}
+
+fn skye_circle_strafe(ctx: &mut HeroKitContext<'_, '_>) {
     ctx.add_mark(ctx.caster, marks::SKYE_CIRCLE_STRAFING, 1, 1, 1.8);
     ctx.bind_mark_stats(
         marks::SKYE_CIRCLE_STRAFING,
         &[(BuffStatKind::MoveSpeedFlat, 1.4)],
     );
-    (0.0, DamageSchool::Weapon)
+}
+
+pub(crate) fn skye_barrage_cooldown(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
+    ctx.var("Ability__Skye__A", rank, "Cooldown", [6., 6., 6., 6., 5.])
+}
+
+pub(crate) fn skye_barrage_damage(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
+    let v = ctx.vars("Ability__Skye__A", rank);
+    v.var_scaled(
+        "DamagePerSecond",
+        [140.0, 180.0, 220.0, 260.0, 340.0],
+        1.8,
+        0.0,
+        1.2,
+        0.0,
+    ) / v.var("ShotsPerSecond", [10.0; 5]).max(1.0)
 }
 
 /// Native `Ability__Skye__A` Forward Barrage channel layout on `HeroKitState`:
 /// `timers[0]` holds the channel end tick, `timers[1]` the next shot tick,
-/// `counters[0]` the shots still to fire, `counters[1]` the shot interval in
-/// ticks, and `values` the per-shot damage, aim direction, and slow ticks.
-/// The channel re-arms slot A until its end tick, so pressing A again resolves
-/// the `A_Cancel` variant and stops the remaining shots.
+/// `counters[0]` the shots still to fire, `counters[1]` the interval, and
+/// `values` the aim direction and weapon slow.
 fn skye_spawn_barrage_shot(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
     rank: u8,
-    per_shot: f32,
-    slow_ticks: u64,
+    slow: f32,
     origin: Position,
     end: Position,
 ) {
-    let mut p = KitEffectKind::projectile(
+    // ARAL 08 #7412..7420: all three minions take 30.1, even after
+    // the bullet has already passed through another unit.
+    let mut shot = KitEffectKind::projectile(
         slot.idx() as u8,
         rank,
-        (16.0 / TICK_HZ as f32).max(0.5),
+        16. / TICK_HZ as f32,
         crate::heroes::engine::effects::SKYE_BARRAGE_RADIUS,
-        per_shot,
+        skye_barrage_damage(ctx, rank),
         DamageSchool::Crystal,
     )
-    .with_repeat_mult(0.75)
-    .with_slow(0.2, slow_ticks)
-    .with_minion_mult(0.7);
+    .with_slow(slow, TICK_HZ / 5)
+    .with_minion_mult(ctx.var("Ability__Skye__A", rank, "NONHERO_DAMAGE_PERCENT", [1.; 5]));
     if ctx.talent_special() == TalentSpecial::SkyePiercingBarrage {
-        p = p.with_piercing();
+        shot = shot.with_piercing();
     }
-    ctx.spawn_effect(p, origin, end);
+    ctx.spawn_effect_with_projectile(
+        shot,
+        origin,
+        end,
+        Some(crate::ProjectileDefinition::SkyeForwardBarrage),
+    );
 }
 
 fn skye_a_cast(
@@ -2045,60 +1927,42 @@ fn skye_a_cast(
 ) -> Result<bool, &'static str> {
     let range = 9.0 + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let v = ctx.vars("Ability__Skye__A", rank);
-    let dps = v.var_scaled(
-        "DamagePerSecond",
-        [140.0, 180.0, 220.0, 260.0, 340.0],
-        1.8,
-        1.2,
-        0.0,
-        0.0,
-    ) * ctx.talent_dmg_mult(slot);
     let dur = v.var("Duration", [3.0; 5]);
     let shots_per_second = v.var("ShotsPerSecond", [10.0; 5]);
-    let slow_ticks = seconds_to_ticks(dur * 0.5);
+    let slow = v
+        .var_scaled("Slow Amount", [0.; 5], 0., 0., 0.003, 0.)
+        .min(v.var("Maximum_Slow_Strength", [0.6; 5]));
     let interval = ((TICK_HZ as f32 / shots_per_second.max(1.0)).round() as u64).max(1);
     let shots = ((shots_per_second * dur).round() as u32).max(1);
-    let per_shot = dps / shots_per_second.max(1.0);
     let (origin, dir, end) = ctx.aim_ray(target, range);
-    skye_spawn_barrage_shot(ctx, slot, rank, per_shot, slow_ticks, origin, end);
+    skye_spawn_barrage_shot(ctx, slot, rank, slow, origin, end);
     let tick = ctx.tick;
     let k = ctx.kit_or_insert();
     k.timers[0] = tick + seconds_to_ticks(dur);
     k.timers[1] = tick + interval;
     k.counters[0] = shots.saturating_sub(1);
     k.counters[1] = u32::try_from(interval).unwrap_or(2);
-    k.values[0] = per_shot;
     k.values[1] = dir.0;
     k.values[2] = dir.1;
-    k.values[3] = slow_ticks as f32;
+    k.values[3] = slow;
     k.recast_until[AbilitySlot::A.idx()] = k.timers[0];
     Ok(true)
 }
 
-/// Pressing A again stops the pending shots. The channel's recast window is kept
-/// open on purpose so the generic recast release path does not restart slot A's
-/// already-running cast cooldown.
 fn skye_a_cancel(
     ctx: &mut HeroKitContext<'_, '_>,
     _slot: AbilitySlot,
     _rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let tick = ctx.tick;
-    if let Some(k) = ctx.kit_mut()
-        && k.counters[0] > 0
-        && tick < k.timers[0]
-    {
-        k.counters[0] = 0;
-        k.timers[0] = 0;
-        k.timers[1] = 0;
-    }
+    ctx.end_skye_barrage();
     Ok(true)
 }
 
 /// Per-tick Forward Barrage upkeep: fire the next bullet from the current
 /// position along the locked aim direction at the native shot cadence.
 fn skye_barrage_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    skye_strike_tick(ctx);
     if let Some((id, until)) = ctx.kit().map(|k| (k.lock_target_id, k.lock_target_until))
         && id != 0
     {
@@ -2137,21 +2001,17 @@ fn skye_barrage_tick(ctx: &mut HeroKitContext<'_, '_>) {
         return;
     }
     if tick >= end {
-        if let Some(k) = ctx.kit_mut() {
-            k.timers[0] = 0;
-            k.counters[0] = 0;
-        }
-        ctx.clear_recast(AbilitySlot::A);
+        ctx.end_skye_barrage();
         return;
     }
     if remaining == 0 || tick < next {
         return;
     }
-    let (per_shot, dx, dy, slow_ticks) = {
+    let (dx, dy, slow) = {
         let Some(k) = ctx.kit() else {
             return;
         };
-        (k.values[0], k.values[1], k.values[2], k.values[3])
+        (k.values[1], k.values[2], k.values[3])
     };
     let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::A.idx()].max(1);
     let range = 9.0 + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
@@ -2160,23 +2020,83 @@ fn skye_barrage_tick(ctx: &mut HeroKitContext<'_, '_>) {
         x: origin.x + dx * range,
         y: origin.y + dy * range,
     });
-    skye_spawn_barrage_shot(
-        ctx,
-        AbilitySlot::A,
-        rank,
-        per_shot,
-        slow_ticks as u64,
-        origin,
-        end,
-    );
+    skye_spawn_barrage_shot(ctx, AbilitySlot::A, rank, slow, origin, end);
     let k = ctx.kit_or_insert();
     k.counters[0] = remaining.saturating_sub(1);
     k.timers[1] = tick + u64::from(interval).max(1);
 }
 
+fn skye_strike_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    let Some(mut strike) = ctx.kit_or_insert().skye_strike.take() else {
+        return;
+    };
+    if strike.landing.is_some_and(|at| at <= ctx.tick) {
+        strike.landing = None;
+        skye_circle_strafe(ctx);
+        ctx.events.push(
+            crate::HeroAbilityEvent::SkyeStrikeLanded {
+                source: ctx.caster_id(),
+            }
+            .into(),
+        );
+        let previous = ctx.room.entities.cooldown(ctx.caster)[AbilitySlot::A.idx()];
+        if previous > ctx.tick && strike.refund_seconds > 0. {
+            ctx.reduce_slot_cd(AbilitySlot::A, strike.refund_seconds);
+            let ready_tick = ctx.room.entities.cooldown(ctx.caster)[AbilitySlot::A.idx()];
+            if ready_tick < previous {
+                ctx.events.push(
+                    crate::HeroAbilityEvent::SkyeBarrageCooldownReduced {
+                        source: ctx.caster_id(),
+                        ready_tick,
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+    if strike.remaining != 0 {
+        // ARAL 08 #8612..8745, #19007..19165, #24034..24121 and
+        // #28505..28619 all release at 0, 100, 200 and 400 ms.
+        let ordinal = strike.count - strike.remaining;
+        let frame = u64::from(ordinal) + u64::from(ordinal >= 3);
+        const FRAME_TICKS: u64 = TICK_HZ / 10;
+        if ctx.tick >= strike.start + frame * FRAME_TICKS {
+            let center = super::lerp_pos(
+                strike.from,
+                strike.destination,
+                f32::from(ordinal) / f32::from(strike.count.saturating_sub(1).max(1)),
+            );
+            // The first missile spends its first frame on the cast. The
+            // contacts in #19249..19434 are at 0.62, 0.82, 0.94, 1.13 s.
+            let travel = if ordinal == 0 {
+                strike.flight_ticks.saturating_sub(FRAME_TICKS)
+            } else {
+                strike.flight_ticks
+            };
+            ctx.spawn_effect_with_projectile(
+                KitEffectKind::delayed_blast(
+                    AbilitySlot::B.idx() as u8,
+                    ctx.tick + travel,
+                    strike.radius,
+                    strike.damage,
+                    DamageSchool::Crystal,
+                )
+                .with_minion_mult(0.7),
+                center,
+                center,
+                Some(crate::ProjectileDefinition::SkyeSuriStrike),
+            );
+            strike.remaining -= 1;
+        }
+    }
+    if strike.remaining > 0 || strike.landing.is_some() {
+        ctx.kit_or_insert().skye_strike = Some(strike);
+    }
+}
+
 fn skye_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
@@ -2195,41 +2115,59 @@ fn skye_b_cast(
     let aoe_r = v.var("MissileAOERadius", [2.2; 5]);
     let reset_pct = v.var("AbilityAreset", [0.4, 0.55, 0.7, 0.85, 1.0]);
     let dash_speed = v.var("DashSpeed", [18.0; 5]);
-    let count = v.var("NumberOfShots", [4.0; 5]).round().max(1.0) as u32;
+    let count = v.var("NumberOfShots", [4.0; 5]).round().max(1.0) as u8;
     let flight = v.var("ShotTravelTime", [0.7; 5]);
     let lock_extension = v.var("LockOnDurationBonus", [1., 1.5, 2., 2.5, 4.]);
+    let from_rest = ctx
+        .room
+        .entities
+        .walked_position(ctx.caster, ctx.tick)
+        .is_none();
     if !ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, dash_speed, 0.0) {
         return Ok(true);
     }
-    ctx.kit_or_insert().lock_target_until += seconds_to_ticks(lock_extension);
-    for i in 1..=count {
-        let center = super::lerp_pos(origin, lock_pos, i as f32 / count as f32);
-        ctx.spawn_effect_with_projectile(
-            KitEffectKind::delayed_blast(
-                slot.idx() as u8,
-                ctx.tick + seconds_to_ticks(flight + 0.08 * (i - 1) as f32),
-                aoe_r,
-                dmg,
-                DamageSchool::Crystal,
-            )
-            .with_minion_mult(0.7),
-            center,
-            center,
-            Some(crate::ProjectileDefinition::SkyeSuriStrike),
-        );
-    }
-    let previous = ctx.room.entities.cooldown(ctx.caster)[AbilitySlot::A.idx()];
-    ctx.reduce_slot_cd(AbilitySlot::A, 6.0 * reset_pct);
-    let ready_tick = ctx.room.entities.cooldown(ctx.caster)[AbilitySlot::A.idx()];
-    if ready_tick < previous {
-        ctx.events.push(
-            crate::HeroAbilityEvent::SkyeBarrageCooldownReduced {
-                source: ctx.caster_id(),
-                ready_tick,
-            }
-            .into(),
-        );
-    }
+    // ARAL 08 #28498..28610 and #40394..40440. Strike cancels the
+    // channel on departure. Its refund follows the dash, using the
+    // unmodified A cooldown, including the level-five reduction.
+    ctx.end_skye_barrage();
+    let a_rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::A.idx()];
+    let refund_seconds = if a_rank == 0 {
+        0.
+    } else {
+        skye_barrage_cooldown(ctx, a_rank) * reset_pct
+    };
+    let tick = ctx.tick;
+    let lock_ticks = seconds_to_ticks(3. + lock_extension);
+    let landing = ctx.kit_or_insert().forced_move_lock_until.max(tick + 1);
+    let destination = ctx.caster_pos();
+    ctx.consume_mark(ctx.caster, marks::SKYE_CIRCLE_STRAFING);
+    ctx.kit_or_insert().lock_target_until = tick + lock_ticks;
+    ctx.add_mark_ticks(locked, marks::SKYE_LOCK, 1, 1, lock_ticks);
+    ctx.events.push(
+        crate::HeroAbilityEvent::SkyeStrikeStarted {
+            source: ctx.caster_id(),
+            target: ctx.room.entities[locked].id,
+            target_position: lock_pos,
+            destination,
+            travel_seconds: origin.dist(destination) / dash_speed.max(1.),
+            lock_ticks,
+            from_rest,
+        }
+        .into(),
+    );
+    ctx.kit_or_insert().skye_strike = Some(crate::heroes::engine::SkyeStrike {
+        start: tick,
+        landing: Some(landing),
+        refund_seconds,
+        from: lock_pos,
+        destination,
+        remaining: count,
+        count,
+        flight_ticks: seconds_to_ticks(flight),
+        radius: aoe_r,
+        damage: dmg,
+    });
+    skye_strike_tick(ctx);
     if ctx.talent_special() == TalentSpecial::SkyeSuriGrantsSpeed {
         let ms = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(1.5);
         let dur = ctx.talent_mod("BONUS_MOVESPEED_DURATION").unwrap_or(3.0);
@@ -2240,7 +2178,7 @@ fn skye_b_cast(
 
 fn skye_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
@@ -2259,47 +2197,41 @@ fn skye_c_cast(
         .and_then(|k| ctx.room.index(k.lock_target_id))
         .map_or(center, |i| ctx.room.entities.position(i));
     let cluster_range = v.var3("Cluster Missile Range", [2.0; 3]);
-    let (dx, dy) = unit_dir(locked, center);
-    let cluster = locked.dist(center) <= cluster_range;
-    let offsets: &[f32] = if cluster { &[0.0] } else { &[-2.5, 0.0, 2.5] };
-    for &offset in offsets {
-        let point = clamp_pos(Position {
-            x: center.x - dy * offset,
-            y: center.y + dx * offset,
-        });
-        let radius = if cluster { 3.5 } else { 1.65 };
-        let modifier = if cluster { 1.0 } else { 0.6 };
-        ctx.spawn_effect_with_projectile(
-            KitEffectKind::delayed_blast(
-                slot.idx() as u8,
-                ctx.tick + seconds_to_ticks(delay),
-                radius,
-                damage * modifier,
-                DamageSchool::Crystal,
-            )
-            .with_cc(seconds_to_ticks(stun), 0, 0)
-            .with_slow(slow, seconds_to_ticks(dur))
-            .with_minion_mult(0.7),
-            point,
-            point,
-            Some(crate::ProjectileDefinition::SkyeDeathFromAbove),
-        );
-        ctx.spawn_effect(
-            KitEffectKind::ground_zone(
-                slot.idx() as u8,
-                radius,
-                TICK_HZ / 2,
-                ctx.tick + seconds_to_ticks(delay),
-                ctx.tick + seconds_to_ticks(delay + dur),
-                damage * modifier * 0.25,
-                DamageSchool::Crystal,
-            )
-            .with_slow(slow, 0)
-            .with_minion_mult(0.7),
-            point,
-            point,
-        );
-    }
+    let (center, shape) = if locked.dist(center) <= cluster_range {
+        (locked, crate::SkyeVolleyShape::Cluster)
+    } else {
+        let (x, z) = unit_dir(center, locked);
+        (center, crate::SkyeVolleyShape::Line { forward: [-z, x] })
+    };
+    // #19026..19089: the stun precedes the first damage by one
+    // 100 ms pulse. 250 DPS + 45 CP * 0.5 gives 27.25 per contact.
+    const PULSES_PER_SECOND: u64 = 10;
+    const INTERVAL: u64 = TICK_HZ / PULSES_PER_SECOND;
+    let active_tick = ctx.tick + seconds_to_ticks(delay).saturating_sub(INTERVAL);
+    let end_tick = active_tick + seconds_to_ticks(dur);
+    ctx.events.push(
+        crate::HeroAbilityEvent::SkyeVolleyStarted {
+            source: ctx.caster_id(),
+            center,
+            shape,
+            active_tick,
+            end_tick,
+        }
+        .into(),
+    );
+    ctx.spawn_effect(
+        KitEffectKind::SkyeVolley {
+            shape,
+            active_tick,
+            end_tick,
+            interval: INTERVAL,
+            damage: damage / PULSES_PER_SECOND as f32,
+            slow,
+            stun_ticks: seconds_to_ticks(stun),
+        },
+        center,
+        center,
+    );
     Ok(true)
 }
 
@@ -2317,9 +2249,9 @@ pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
     HeroicPerkSpec::new("Perk__Skye")
         .on_attack(skye_perk_attack)
         .on_tick(skye_barrage_tick),
+    // All 24 A/B/C requests in ARAL 08 play on the next update (0..83 ms).
     slot(T::Skye, S::A, CastTargeting::Directional)
         .with_cd(ValueSpec::var("Cooldown", [6.0, 6.0, 6.0, 6.0, 5.0]))
-        .with_startup(ValueSpec::constant(0.15))
         .with_range(ValueSpec::constant(9.0))
         .with_cost(ValueSpec::var(
             "Energy Cost",
@@ -2332,7 +2264,6 @@ pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
         .with_gate(CastGate::RequiresLockedTarget)
         .with_exec(skye_b_cast),
     slot(T::Skye, S::C, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::constant(12.0))
         .with_cost(ValueSpec::var3("Energy Cost", [70.0, 90.0, 110.0]))
         .with_charges(
@@ -2593,7 +2524,7 @@ fn varya_a_cast(
         0.0
     };
     varya_speed(ctx, None);
-    ctx.spawn_effect(
+    ctx.spawn_effect_with_projectile(
         KitEffectKind::projectile(
             slot.idx() as u8,
             rank,
@@ -2603,12 +2534,13 @@ fn varya_a_cast(
             DamageSchool::Crystal,
         )
         .with_impact(ProjectileImpact::VaryaSpear {
+            aim: ctx.resolve_target_pos(target, range),
             chain_damage: chain_dmg,
         })
-        .with_cc(seconds_to_ticks(stun), 0, 0)
-        .with_minion_mult(0.7),
+        .with_cc(seconds_to_ticks(stun), 0, 0),
         origin,
         end,
+        Some(crate::ProjectileDefinition::VaryaSpear),
     );
     Ok(true)
 }
@@ -2736,6 +2668,7 @@ fn varya_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
+    varya_speed(ctx, None);
     let v = ctx.vars("Ability__Varya__C", rank);
     let damage = v.var_cp("PER_STRIKE_DAMAGE", [120., 180., 240., 240., 240.], 0.75);
     let radius = v.var3("PER_STRIKE_RADIUS", [1.6, 1.8, 2.0]);
@@ -2743,7 +2676,8 @@ fn varya_c_cast(
     let first_delay = (v.var3("FIRST_STRIKE_DELAY", [3.; 3]) - windup).max(0.0);
     let interval = v.var3("STRIKE_AGAIN_DELAY", [1.2; 3]);
     let warning = v.var3("PER_STRIKE_WARNING", [0.8; 3]);
-    let repeat = v.var3("REPEAT_DAMAGE_REDUCED", [0.5; 3]);
+    let repeat_mult = v.var3("REPEAT_DAMAGE_REDUCED", [0.5; 3]);
+    let minion_mult = v.var3("MINION_DAMAGE", [0.5; 3]);
     let mut strikes = vec![
         Child::VaryaStrikeA,
         Child::VaryaStrikeB,
@@ -2759,17 +2693,21 @@ fn varya_c_cast(
         .filter(|e| e.kind == Kind::Hero && e.team != ctx.caster_team() && e.hp() > 0.0)
         .map(|e| (e.id, e.position()))
         .collect();
-    for (target, pos) in targets {
+    // ARAL 00 #34269 -> #34956 -> #35208. The first delay
+    // schedules the warning. The strike follows one warning later.
+    for (target, pos) in targets.into_iter().rev() {
         for (count, &template) in strikes.iter().enumerate() {
-            let delay = first_delay + count as f32 * interval;
+            let warning_tick = ctx.tick + seconds_to_ticks(first_delay + count as f32 * interval);
             ctx.spawn_effect(
                 KitEffectKind::VaryaStrike {
                     target,
-                    warning_tick: ctx.tick + seconds_to_ticks((delay - warning).max(0.0)),
-                    impact_tick: ctx.tick + seconds_to_ticks(delay),
+                    warning_tick,
+                    impact_tick: warning_tick + seconds_to_ticks(warning),
                     template,
                     radius,
-                    damage: damage * if count == 0 { 1.0 } else { repeat },
+                    damage,
+                    repeat_mult,
+                    minion_mult,
                 },
                 pos,
                 pos,
@@ -2944,7 +2882,7 @@ fn warhawk_b_cast(
             DamageSchool::Crystal,
         )
         .with_zone_opts(WARHAWK_GRENADE_ZONE, 0.0, 0.0, false, (0.0, 0.0))
-        .with_zone_end(dmg, 0, seconds_to_ticks(stun), false)
+        .with_zone_end(dmg, 0, seconds_to_ticks(stun))
         .with_minion_mult(0.7),
         center,
         center,

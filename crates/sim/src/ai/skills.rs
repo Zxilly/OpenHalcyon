@@ -42,16 +42,13 @@ impl Room<'_> {
         slot: AbilitySlot,
         enemy: Option<usize>,
     ) -> Option<Command> {
-        use crate::heroes::kits::{LYRA_SIGIL_ZONE, WARHAWK_GRENADE_ZONE};
-
         let hero = &self.entities[caster];
         let sigil = slot == AbilitySlot::A;
-        let kind = if sigil {
-            LYRA_SIGIL_ZONE
+        let (center, radius, end) = if sigil {
+            self.active_sigil_area(hero.id)?
         } else {
-            WARHAWK_GRENADE_ZONE
+            self.ai_active_zone(hero.id, crate::heroes::kits::WARHAWK_GRENADE_ZONE)?
         };
-        let (center, radius, end) = self.ai_active_zone(hero.id, kind)?;
         let inside = |i| self.entities.position(i).dist(center) <= radius;
         let rescue = sigil
             && self
@@ -1525,7 +1522,7 @@ mod tests {
     fn lyra_and_warhawk_only_detonate_their_existing_zone() {
         for (name, slot) in [("Lyra", AbilitySlot::A), ("Warhawk", AbilitySlot::B)] {
             let mut w = ready_hero(name, slot);
-            // Solo uses the unified HeroKit while ARAL has its own native Lyra field.
+            // Solo uses the same sigil field as ARAL through HeroKit recasts.
             w.tick = 0;
             w.use_solo_mid_lane().unwrap();
             w.tick = 350;
@@ -1543,6 +1540,14 @@ mod tests {
             )
             .unwrap();
             for _ in 0..crate::TICK_HZ {
+                if name == "Lyra" && w.active_sigil_area(1).is_none() {
+                    assert!(!w.can_cast(0, slot, CastTarget::SelfCast));
+                    assert!(
+                        w.entities
+                            .hero_kit(0)
+                            .is_none_or(|k| k.recast_until[slot.idx()] == 0)
+                    );
+                }
                 if w.entities
                     .hero_kit(0)
                     .is_some_and(|k| k.recast_until[slot.idx()] > w.tick)
@@ -2047,12 +2052,13 @@ mod tests {
         use crate::{CombatEvent, Event};
         let mut world = ready_hero("Blackfeather", AbilitySlot::C);
         world.set_external_bot_driver(true);
-        world.tick = 104; // Actor 1 has decisions due at 104, 109 and 114.
+        world.tick = 104; // Actor 1 has decisions due at 104, 109, 114 and 119.
         assert_eq!(world.virtual_player_action_due(1), Some(0));
-        let goal = Position { x: 19.8, y: 0. };
+        let aim = Position { x: 19.8, y: 0. };
+        let goal = Position { x: 19., y: 0. };
         let mut events = vec![];
         world
-            .kit_execute_release(0, AbilitySlot::C, 1, CastTarget::Point(goal), &mut events)
+            .kit_execute_release(0, AbilitySlot::C, 1, CastTarget::Point(aim), &mut events)
             .unwrap();
         let duration = events
             .iter()
@@ -2067,13 +2073,16 @@ mod tests {
             })
             .unwrap();
         let landing = world.tick + (duration * crate::TICK_HZ as f32).round() as u64;
-        assert_eq!(landing, 114);
+        assert_eq!(landing, 118);
+        assert_eq!(world.entities.hero_kit(0).unwrap().fortified_health, 75.);
         while world.tick < landing {
             assert_eq!(world.virtual_player_action_due(1), None);
             assert!(world.plan_virtual_player_actions(1).is_empty());
             world.step();
         }
         assert!(world.entities.position(0).dist(goal) < 1e-4);
+        assert_eq!(world.virtual_player_action_due(1), None);
+        world.step();
         assert_eq!(world.virtual_player_action_due(1), Some(0));
     }
 
@@ -2092,7 +2101,10 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(
-                world.entities.hero_kit(0).unwrap().forced_move_lock_until,
+                world
+                    .entities
+                    .hero_kit(0)
+                    .map_or(0, |kit| kit.forced_move_lock_until),
                 0
             );
         }

@@ -10,7 +10,63 @@ use crate::combat::Status;
 use crate::ecs::score::DamageSchool;
 use serde::Serialize;
 
-/// Idris has zero native mana. This project's stamina pool recharges lazily at 4 units/s.
+use crate::heroes::engine::{HeroKitContext, seconds_to_ticks};
+use crate::heroes::kits::shimmer_strike::ShimmerStrike;
+use halcyon_data::ability_profiles::IDRIS_POST_ABILITY_SECONDS;
+
+pub(crate) const STAMINA_PAUSE: usize = 0;
+pub(crate) const DONT_CATCH: usize = 1;
+pub(crate) const POST_ABILITY: usize = 2;
+pub(crate) const AFTER_MOVEMENT: usize = 3;
+const ATTACK_RECOVERY: f32 = 0.21;
+
+pub(crate) fn after_movement(ctx: &mut HeroKitContext<'_, '_>, seconds: f32) {
+    let tick = ctx.tick + seconds_to_ticks(seconds);
+    ctx.kit_or_insert().timers[AFTER_MOVEMENT] = tick;
+}
+
+pub(crate) fn advance(world: &mut Room<'_>, index: usize) {
+    if world
+        .entities
+        .hero_kit(index)
+        .is_some_and(|k| k.timers[AFTER_MOVEMENT] == world.tick)
+    {
+        let until = world.tick + seconds_to_ticks(IDRIS_POST_ABILITY_SECONDS);
+        let k = world.entities.hero_kit_or_insert(index);
+        k.timers[POST_ABILITY] = until;
+        k.timers[AFTER_MOVEMENT] = 0;
+    }
+}
+
+impl Room<'_> {
+    /// Shared 825 expiry and the attack timer to apply when throwing.
+    pub fn idris_post_ability(&self, i: usize) -> Option<(u64, f32)> {
+        if self.entities[i].type_id != halcyon_data::EntityTemplate::Idris.as_raw() {
+            return None;
+        }
+        let k = self.entities.hero_kit(i)?;
+        let until = k.timers[POST_ABILITY];
+        (until > self.tick).then(|| {
+            let hero = &self.entities[i];
+            let speed = hero.base_attack_speed(self.entities.level(i)).unwrap_or(1.)
+                + hero.item_stats.attack_speed
+                + self.kit_bonus_stats(i).attack_speed;
+            (until, ATTACK_RECOVERY / speed.max(0.01))
+        })
+    }
+}
+
+pub(crate) fn pause(world: &mut Room<'_>, i: usize) {
+    let until = world.tick + seconds_to_ticks(2.2);
+    world.entities.hero_kit_or_insert(i).timers[STAMINA_PAUSE] = until;
+}
+
+pub(crate) fn defer_catch(ctx: &mut HeroKitContext<'_, '_>, duration: f32) {
+    let until = ctx.tick + seconds_to_ticks(duration);
+    ctx.kit_or_insert().timers[DONT_CATCH] = until;
+}
+
+/// Only the minimal World::new simulation without a hero kit uses this pool.
 pub(crate) fn stamina(status: &Status, tick: u64) -> f32 {
     let recovery = tick.saturating_sub(status.stamina_spent_at) as f32 * 4. / TICK_HZ as f32;
     100. - (status.stamina_spent - recovery).max(0.)
@@ -24,7 +80,10 @@ pub(crate) struct Chakram {
     position: Position,
     aim: Position,
     #[serde(skip_serializing_if = "Option::is_none")]
-    native: Option<(u32, u64)>,
+    native: Option<u32>,
+    launch_at: Option<u64>,
+    fallen: Option<Position>,
+    primary: bool,
     returning: bool,
     hit: Vec<u32>,
     damage: f32,
@@ -52,31 +111,110 @@ impl Chakram {
         }
         .into()
     }
+}
 
-    pub(crate) fn arm_native(&mut self, id: u32, due: u64) {
-        self.native = Some((id, due));
-    }
-    pub fn new(
-        projectile: crate::ProjectileId,
-        source: u32,
-        team: u8,
-        position: Position,
-        aim: Position,
-        damage: f32,
-        stamina_refund: Option<f32>,
-    ) -> Self {
-        Self {
+const RELEASE_TICKS: u64 = 3 * TICK_HZ / 10;
+// Short and long taps have the same turnaround. ARAL 00 #64024
+// and 08 #33947 both come back to a stationary thrower in ~1.7 s.
+const FLIGHT_RANGE: f32 = 11.;
+const LEG_SECONDS: f32 = 0.85;
+const WIDTH: f32 = 1.1;
+const MINION_SCALE: f32 = 0.5;
+
+pub(crate) fn throw(
+    world: &mut Room<'_>,
+    events: &mut Vec<Event>,
+    caster: usize,
+    aim: Position,
+    damage: f32,
+    refund: Option<f32>,
+    spread: Option<f32>,
+) {
+    let source = world.entities[caster].id;
+    let team = world.entities[caster].team;
+    let position = world.entities.position(caster);
+    let pending = world.is_aral_lane() || world.hero_kit_enabled();
+    let native = world.is_aral_lane().then(|| {
+        let id = world.next_id;
+        world.next_id += 2;
+        events.push(HeroAbilityEvent::ChakramApplied { source, id }.into());
+        id + 2
+    });
+    let angle = spread.unwrap_or_default();
+    for (ordinal, degrees) in [0., -angle, angle].into_iter().enumerate() {
+        if ordinal != 0 && spread.is_none() {
+            break;
+        }
+        let aim = if ordinal == 0 {
+            aim
+        } else {
+            let dx = aim.x - position.x;
+            let dy = aim.y - position.y;
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            Position {
+                x: position.x + dx * cos - dy * sin,
+                y: position.y + dx * sin + dy * cos,
+            }
+        };
+        let projectile = if pending {
+            world.next_hero_projectile()
+        } else {
+            world.launch_ability_projectile(
+                source,
+                crate::AbilitySlot::B,
+                crate::CastTarget::Point(aim),
+                events,
+            )
+        };
+        let native = native.map(|first| {
+            world.next_id += 1;
+            first + ordinal as u32
+        });
+        let launch_at = pending.then_some(world.tick + RELEASE_TICKS);
+        world.entities.spawn_spell(Chakram {
             projectile,
             source,
             team,
             position,
             aim,
-            native: None,
+            native,
+            launch_at,
+            fallen: None,
+            primary: ordinal == 0,
             returning: false,
             hit: Vec::new(),
             damage,
-            stamina_refund,
-        }
+            stamina_refund: refund,
+        });
+    }
+}
+
+fn stamina_target(kind: Kind, template: u16) -> bool {
+    use halcyon_data::EntityTemplate::*;
+    kind == Kind::Hero
+        || matches!(
+            halcyon_data::EntityTemplate::from_raw(template),
+            Some(
+                JungleMinionGoldMiner
+                    | JungleMinionCrystalMiner
+                    | HfGoldMiner
+                    | HfCrystalMiner
+                    | KrakenJungle
+                    | KrakenCaptured
+                    | HfKrakenJungle
+                    | HfKrakenCaptured
+                    | Ghostwing
+                    | BlackclawUncaptured
+                    | BlackclawCaptured
+            )
+        )
+}
+
+fn ray(origin: Position, towards: Position) -> Position {
+    let scale = FLIGHT_RANGE / origin.dist(towards).max(0.001);
+    Position {
+        x: origin.x + (towards.x - origin.x) * scale,
+        y: origin.y + (towards.y - origin.y) * scale,
     }
 }
 
@@ -95,7 +233,14 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
         let source = self.source;
         let reason = if world.winner.is_some() {
             crate::ProjectileEnd::MatchEnded
-        } else if let Some(owner) = world.index(source).filter(|&i| world.entities.hp(i) > 0.) {
+        } else if let Some(owner) = world.index(source).filter(|&i| {
+            world.entities.hp(i) > 0. || world.hero_kit_enabled() && self.launch_at.is_none()
+        }) {
+            // ARAL 08 #34094: Idris dies 80 ms after launch. 0410 still
+            // follows 1.55 s later at his last position.
+            if world.entities.hp(owner) <= 0. {
+                self.fallen.get_or_insert(world.entities.position(owner));
+            }
             match world.resolve_projectile(self.projectile, events, |world, events| {
                 self.fly(world, owner, events)
             }) {
@@ -117,20 +262,26 @@ impl Chakram {
         owner: usize,
         events: &mut Vec<Event>,
     ) -> Result<(), crate::ProjectileEnd> {
-        if let Some((id, due)) = self.native {
+        let kit = world.hero_kit_enabled();
+        if let Some(due) = self.launch_at {
+            // ARAL 00 #8866: stun before release, payment and no 040F.
+            if world.entities.status(owner).stun_until > world.tick {
+                return Err(crate::ProjectileEnd::SourceLost);
+            }
             if world.tick < due {
                 return Ok(());
             }
-            if world.tick == due {
-                events.push(
-                    crate::CombatEvent::AbilityProjectile {
-                        projectile: self.projectile,
-                        source: self.source,
-                        slot: crate::AbilitySlot::B,
-                        target: crate::CastTarget::Point(self.aim),
-                    }
-                    .into(),
-                );
+            self.launch_at = None;
+            events.push(
+                crate::CombatEvent::AbilityProjectile {
+                    projectile: self.projectile,
+                    source: self.source,
+                    slot: crate::AbilitySlot::B,
+                    target: crate::CastTarget::Point(self.aim),
+                }
+                .into(),
+            );
+            if let Some(id) = self.native {
                 events.push(
                     HeroAbilityEvent::ChakramLaunch {
                         source: self.source,
@@ -141,58 +292,116 @@ impl Chakram {
                     .into(),
                 );
             }
+            if kit {
+                if self.primary {
+                    let until = world.tick + seconds_to_ticks(IDRIS_POST_ABILITY_SECONDS);
+                    let tick = world.tick;
+                    let k = world.entities.hero_kit_or_insert(owner);
+                    k.timers[POST_ABILITY] = until;
+                    if let Some((_, delay)) = world.idris_post_ability(owner) {
+                        world.entities.combat_clock_mut(owner).next_attack =
+                            tick + seconds_to_ticks(delay);
+                    }
+                }
+                self.aim = ray(self.position, self.aim);
+                return Ok(());
+            }
         }
         let goal = if self.returning {
-            world.entities.position(owner)
+            self.fallen
+                .unwrap_or_else(|| world.entities.position(owner))
         } else {
             self.aim
         };
-        let next = self.position.advance(goal, 18. / TICK_HZ as f32);
-        if !world.layout.clear(self.position, next) {
+        let speed = if kit { FLIGHT_RANGE / LEG_SECONDS } else { 18. };
+        let next = self.position.advance(goal, speed / TICK_HZ as f32);
+        if !kit && !world.layout.clear(self.position, next) {
             return Err(crate::ProjectileEnd::Obstructed);
         }
+        let width = if kit { WIDTH } else { 0.75 };
         for i in 0..world.entities.len() {
             let target = &world.entities[i];
             let t_pos = world.entities.position(i);
             if world.entities.hp(i) <= 0.
                 || target.team == self.team
-                || !matches!(target.kind, Kind::Hero | Kind::Minion)
+                || !(matches!(target.kind, Kind::Hero | Kind::Minion)
+                    || kit && matches!(target.kind, Kind::Tower | Kind::Neutral))
                 || self.hit.contains(&target.id)
                 || crate::combat::line_distance(t_pos, self.position, next)
-                    > 0.75 + target.stats.physiology.map_or(0., |p| p.collision_radius)
-                || !world.layout.clear(self.position, t_pos)
+                    > width + target.stats.physiology.map_or(0., |p| p.collision_radius)
+                || (!kit && !world.layout.clear(self.position, t_pos))
+                || world.is_untargetable(i)
             {
                 continue;
             }
             self.hit.push(target.id);
-            let hero = target.kind == Kind::Hero;
-            let (resist, pierce, school) = if self.stamina_refund.is_some() {
-                (
-                    target.stats.shield,
-                    world.entities[owner].item_stats.shield_pierce,
-                    DamageSchool::Crystal,
-                )
+            let grants_stamina = stamina_target(target.kind, target.type_id);
+            let scale = if kit && target.kind == Kind::Minion {
+                MINION_SCALE
             } else {
-                (
-                    target.stats.armor,
-                    world.entities[owner].item_stats.armor_pierce,
-                    DamageSchool::Weapon,
-                )
+                1.
             };
-            let damage = crate::items::shop::mitigated(self.damage, resist, pierce);
-            world.hurt(self.source, self.team, i, damage, school, events);
-            if hero && let Some(refund) = self.stamina_refund {
-                let tick = world.state.tick;
-                let available = stamina(world.entities.status(owner), tick);
-                let status = world.entities.status_mut(owner);
-                status.stamina_spent = (100. - available - refund).max(0.);
-                status.stamina_spent_at = tick;
+            if kit {
+                HeroKitContext::new(world, events, owner).deal_damage_with_effect(
+                    i,
+                    self.damage * scale,
+                    DamageSchool::Crystal,
+                    0.,
+                    false,
+                    crate::ImpactEffect::IdrisChakram,
+                );
+            } else {
+                let (resist, pierce, school) = if self.stamina_refund.is_some() {
+                    (
+                        target.stats.shield,
+                        world.entities[owner].item_stats.shield_pierce,
+                        DamageSchool::Crystal,
+                    )
+                } else {
+                    (
+                        target.stats.armor,
+                        world.entities[owner].item_stats.armor_pierce,
+                        DamageSchool::Weapon,
+                    )
+                };
+                let damage = crate::items::shop::mitigated(self.damage, resist, pierce);
+                world.hurt(self.source, self.team, i, damage, school, events);
+            }
+            if grants_stamina
+                && self.fallen.is_none()
+                && let Some(refund) = self.stamina_refund
+            {
+                if kit {
+                    let next = (world.kit_resource_value(owner) + refund)
+                        .min(world.kit_resource_max(owner));
+                    // ADD is the raw grant even at the cap, just like regen.
+                    world.set_kit_resource(owner, next, refund, events);
+                } else {
+                    let tick = world.state.tick;
+                    let available = stamina(world.entities.status(owner), tick);
+                    let status = world.entities.status_mut(owner);
+                    status.stamina_spent = (100. - available - refund).max(0.);
+                    status.stamina_spent_at = tick;
+                }
             }
         }
+        let last = self.position;
         self.position = next;
         if next == goal {
             if self.returning {
-                if let Some((id, _)) = self.native {
+                // Shroudstep / Shimmer Strike can let the returning blade
+                // pass through its thrower for another outward leg (#98844).
+                if world.entities.hero_kit(owner).is_some_and(|k| {
+                    world.tick < k.timers[DONT_CATCH]
+                        || matches!(k.shimmer_strike, Some(ShimmerStrike::Attached { .. }))
+                }) && last.dist(goal) > 0.001
+                {
+                    self.aim = ray(last, goal);
+                    self.returning = false;
+                    self.hit.clear();
+                    return Ok(());
+                }
+                if let Some(id) = self.native {
                     events.push(
                         HeroAbilityEvent::ChakramCatch {
                             source: self.source,
