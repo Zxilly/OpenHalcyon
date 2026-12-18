@@ -264,33 +264,56 @@ so a historical grant alone is insufficient to authorize a sale.
 
 ### ARAL announcements and flyout text
 
-All seven ARAL connections received seven consecutive `0435` rows per
-announcement. Word 0 ran through native hero IDs 1505 down to 1500, then
-`ffffffff`. Each connection saw all seven rows, including the opponents'
-rows. Two triggers repeated in all seven matches:
+The seven ARAL matches contain 30 groups of seven consecutive `0435` rows.
+Each gameplay connection received the whole group. Word 0 runs from hero
+1505 down to 1500, followed by `ffffffff` for observers. Words 4 and 5 are
+always `ffffffff`. The six big-endian words occupy 24 bytes in VGR or 30
+bytes with TCP padding. Both local client builds have the same
+`KindredAnnouncements` table. Hashing its entry names identifies these keys.
 
-| Trigger | Word 1 | Word 2 | Word 3 | Words 4–5 |
-|---|---|---|---|---|
-| First two template-289 lane spawns, about 15.1 seconds after start | Same as word 0 | `140be4b6` | `ffffffff` | Both `ffffffff` |
-| First hero death, killed by another hero in all seven | Killer's native actor ID | `46482c5d` | 125 | Both `ffffffff` |
+| Trigger | Groups | Word 1 | Word 2 | Word 3 |
+|---|---:|---|---|---|
+| First lane wave, about 15.1 s | 7 | Same as word 0 | `140be4b6` Welcome | `ffffffff` |
+| First credited hero death | 7 | Credited killer | `46482c5d` FirstBlood | 125 |
+| Third kill since death | 5 | Credited killer | `28375d05` HeroKillsImpressive | `ffffffff` |
+| Defeat of a hero on a streak of at least three | 4 | Defeated hero | `1f4bcfb8` HeroKillsShutdown | `ffffffff` |
+| Enemy team wiped out | 2 | Highest allied hero ID | `7eaa116f` Ace | `ffffffff` |
+| Crystal defeat, after the result | 5 | Highest winning hero ID | `11ff2afc` GameOver | Winning team, 1 or 2 |
 
-The original rows followed the spawn or death records. The host emits these
-two sequences once per ARAL room, after normal replication, to registered
-native world connections and active authorized observers. A reconnect receives
-future announcements. If a nonhero causes the first hero death, the simulator
-uses up first blood. The host therefore skips its announcement rather than
-assigning a later hero kill the bonus. Announcement delivery does not modify
-gold. Other captured keys lack equivalent coverage of their triggering rule.
+The room resolves each trigger once. It distributes the same groups to
+registered gameplay connections and authorized observers. First blood
+follows the victim's death counter. Streak and shutdown follow the killer's
+streak update. The team announcement follows the [Ace effects](aral.md#ace).
+Both surrenders lack GameOver. Rejoining restores current state and skips
+past announcements. The simulation owns [credit and gold](native-progression.md#aral-bounties).
+The ordinary kill feed and consecutive-kill banners also appear on the
+clients without an extra announcement from the host.
 
-The 60 `0440` flyouts had three operands: actor, 16-bit selector, and
-`ffffffff`. Selectors 5, 7, 8, 13 and 16 appeared 8, 33, 9, 8 and 2 times.
-All 60 were within 250 ms of a buff application to the same actor. For
-selector 5 the nearest such application by record order used definition 740
-in 8/8 cases, and for selector 13 it used 806 in 8/8. Only 2/60 flyouts
-were within that window of a death involving the actor, and 33/60 of a
-same-actor gold change. No rendered text or second simultaneous player
-perspective establishes the label or recipients. The host reads these flyouts.
+All 60 `0440` bodies have an actor, a 16-bit selector and `ffffffff`.
+The [sample rows](../crates/game/src/modes/aral/fixtures/aral_flyouts.tsv)
+preserve the adjacent compact effects and silent repetitions where applicable.
+
+| Selector | Count | Room trigger |
+|---|---:|---|
+| 5 Missed | 8 | Lance lands Impale without hitting an enemy, after 740 |
+| 7 Blocked | 33 | An attempted hostile control effect is blocked |
+| 8 Invulnerable | 9 | First protected structure hit in the 206 window |
+| 13 Cleansed | 8 | [Gwen Skedaddle](gwen-skedaddle.md), after 806 |
+| 16 Reloading | 2 | Caine tries to fire again within the 1206 window |
+
 All 14 Solo VGR chunks (43,160 records) contained zero `0435` and `0440`.
+The Rise, Fold and Blitz mappings use the client table and simulated events.
+The ARAL sample counts apply only to ARAL. The archive does not establish
+every higher streak, every immunity interaction or a second simultaneous
+camera's visibility rules.
+
+### Previously released ranged attacks
+
+When a hero or minion dies during an ordinary ranged attack's flight,
+the server can still deliver the damage and kill to a viewer who saw the
+release and can see the impact. A viewer who joined after the launch has no
+such witness. The witness belongs to the connection generation and expires
+with that projectile. This is covered by hosted room and replay tests.
 
 ### Directed lane-minion and tower attacks
 

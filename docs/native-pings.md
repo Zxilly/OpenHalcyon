@@ -1,31 +1,30 @@
 # Map pings and HUD quick messages
 
-The nine complete TCP captures contain 84 server map pings and 48 server HUD quick messages. Neither opcode occurs in the client direction or in the separately examined Android Solo VGR. Android 147219 establishes the field boundaries. The Windows action readers independently distinguish the numeric words from the floats. The project codec preserves unknown selector values, float bits and HUD padding. [Capture inventory](live-captures.md) · [Independent action readers](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/vg-binary-event-candidates-2026-09-09-details.md) · [Rust codec](../crates/protocol/src/hud.rs)
+The [seven ARAL match streams](live-captures.md) contain 84 server map pings and 48 server HUD quick messages. The [fixture](../crates/game/src/modes/aral/fixtures/hud.tsv) records all 132 bodies by capture ordinal and packet index. Neither opcode occurs in the client direction in that archive or in the separately examined Android Solo VGR. All senders in the fixture are declared heroes.
 
-| Opcode | Fields in wire order | Recorded variants |
+## Packet layout
+
+| Opcode | Big-endian fields | Recorded forms |
 |---|---|---|
-| `044E` | Actor at +0, target at +4, three big-endian float coordinates at +8/+12/+16, selector at +20, qualifier at +21 | Selectors 2–5 account for 54 map pings. Of those, 41 used the all-ones absent target and 13 named another declared actor. Selectors 7–11 account for the 30 self-targeted records. Qualifiers ranged from 1 to 3. |
-| `044F` | Actor at +0, selector at +4, target at +5, big-endian float at +9, word at +13, five transport padding bytes | Selector 0 named another hero, a zero float and an item template in all six records. Selector 1 had an absent target, positive float and item template in all four. Selector 2 had an absent target, positive float and operand 2 in all five. The remaining 33 had absent target, zero float and zero operand. |
+| `044E` | Actor at +0, target at +4, three floats at +8/+12/+16, selector at +20, qualifier at +21 | 41 tactical points with no target, 13 targeted tactical pings with three zero floats, 30 self-targeted social pings. Qualifiers range from 1 to 3. |
+| `044F` | Actor at +0, selector at +4, target at +5, float at +9, operand at +13, five transport padding bytes | Six recommendations, four item timers, five ability timers and 33 presets. |
 
-All 132 sender words resolved to declared heroes. The six item template IDs match the archived entity manifest entries for Healing Flask (457), Blazing Salvo (463), Chronograph (475), Reflex Block (485), Vision Totem (526) and Seraphic Shell (539). The selected HUD text, meaning of its float and the on-screen ping labels have no synchronized UI observation in this corpus.
+Both use `ffffffff` for an absent target. The [Rust codec](../crates/protocol/src/packets/match_ui/hud.rs) preserves unknown selector values, float bits and padding. The [independent readers](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/vg-binary-event-candidates-2026-09-09-details.md) support the field widths. The observed bytes establish the actor-first order.
 
-The authenticated receiver saw pings from 62 allied and 22 opposing senders, and HUD messages from 36 allied and 12 opposing senders. The project uses the actor-first layout from the retained records and their fixture. The position-first field order in the supplemental notes conflicts with those bytes.
+## Selector behavior
 
-An authenticated ARAL or Solo world connection can send tactical selectors
-2–5 with qualifiers 1–3. The host returns accepted pings to the sender and
-declared teammates. An actor-targeted ping needs a currently visible,
-declared target. The host substitutes its own horizontal coordinates.
-Cosmetic ping packs are not relayed.
+The 1,096-byte `HUDQuickMessageSet` instance and its pointer table match between Android 147219 and Windows 102405. Following the pointers puts GLHF at `0x3c8` and GG at `0x408`. Only these two entries have a one at offset `+0x1c`. The host interprets it as the opposing-team display flag.
 
-The host relays operand-free quick-message selectors 3–13 to declared
-teammates. GLHF (12) also reaches the opposite team. The supplied table and
-prose disagree on the enemy flag for GG (13), so its project scope remains
-team-only. Item recommendations and cooldown claims (0–2) remain decode-only.
-Pings and quick messages share a per-seat 750 ms interval and are omitted
-from spectator streams and server recordings.
+| Selector | Asset meaning | Host checks and delivery |
+|---|---|---|
+| 0 | Recommend item | Requires another declared allied hero, zero value and a known item template. |
+| 1 | Item cooldown | Requires no target and a positive finite value. The operand must identify an equipped item on cooldown with no available charge. The host supplies its remaining seconds. |
+| 2 | Ability cooldown | Same timer form for a learned ability. All five observations use operand 2. A and B use the inferred zero-based slot order. The host sends remaining time including an empty charge reservoir. |
+| 3–11 | Missing, not ready, together, be careful, teamfight, vision, need help, sorry, don't give up | No target, both numeric operands zero. |
+| 12–13 | Good luck, have fun and good game | Same empty operands. Also displayed across teams. |
 
-The [isolated Windows 102405 check](windows-client.md) adds an inbound
-observation outside that archive. Selecting “We need vision.” on the
-English HUD sent a 22-byte `044F` body on the control stream. The
-Practice host decoded selector 8 (Vision) and accepted the message.
-The isolated run does not demonstrate delivery to a second human.
+The [room handler](../crates/game/src/modes/hud.rs) binds requests to the seat's active world stream and declared sender. Tactical selectors 2–5 keep the point for a location or the declared, visible living actor for a target. A targeted tactical response clears all three coordinates. Selectors 7–11 require the sender as target. Their positions are retained, including the two nonzero samples. The default pack in `KindredSocialPingsManifest` maps them to thumbs up, smile, frown, cheers and okay. Opponents must see the sender for a social ping.
+
+The recorder received 62 allied and 22 opposing pings, plus 36 allied and 12 opposing quick messages. These observations do not establish which messages the native HUD displayed. The host keeps tactical information and presets 0–11 on the sender's team. It excludes HUD traffic from spectator and recording streams. The shared 300 ms per-seat pacing limit is a host choice. The shortest same-sender interval in the sample was 368 ms.
+
+An [isolated Windows 102405 check](windows-client.md) adds an inbound observation. Selecting “We need vision.” on the English HUD sent a 22-byte `044F` body on the control stream. The Practice host decoded and accepted selector 8.

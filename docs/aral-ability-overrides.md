@@ -88,3 +88,36 @@ For an ARAL human Idris, the host transfers an existing attack order after a kil
 All three ARAL `042F` records name wire actor 1501. Each is immediately followed by a self-applied `043E` definition 683, binary16 duration bits `4300` (3.5 seconds). Their effect instances in stream order are 5363, 11126 and 15121. The host sends the pair to registered players with current sight, including Alpha's controller, and to authorized observers with the declaration. The capture shows a remote witness. The controller receives the same state transition under host policy.
 
 A surviving reboot recovers in place. Alpha's native content sets the reboot pool to 600–2600 HP across levels, plus 65% of bonus maximum energy, and specifies a recovery fraction of 0.4. The separate pool can take lethal damage during the 3.5-second window. All three recoveries reset Prime Directive and Core Charge, set the Reboot cooldown and apply self-effect 684. In two recoveries a subsequent `0441` names the new 684 instance and sets the same duration (85 or 75 seconds). The host sends the absolute duration after its application in the recovery batch. The third recorded `0441` sets 26.4475 seconds on an existing 684 instance after a skill upgrade.
+
+## Glaive in b98d3255
+
+The Android and Windows records for Glaive and his three talents match byte for byte.
+The independent packet subsets are [Afterburn](../crates/game/src/modes/aral/fixtures/glaive_afterburn.tsv)
+and [Twisted Stroke and Bloodsong](../crates/game/src/modes/aral/fixtures/glaive_bloodsong.tsv).
+The tests rebase actor 1504 and slot 20 to the control connection's actor 1500 and slot 16.
+
+* **Afterburn** — All three selector-0 plays travel eight units at speed 30. Two
+  aim points are closer than the landing. The second origin correction follows
+  `0403`. Projectile 21 uses three copies of the caster slot, then detonates
+  at the landing with flag zero. At landing, 408 lasts five seconds, range
+  increases by one, and selectors 9–11 point to 1. The two punts stun for 0.8 s
+  before the 5.5-unit knockback at speed 22. Both consume 408 via `0445`.
+  Death at #19226 clears range and keys 1, 9, 10 and 11 without that cancellation.
+  The table also has a selector-4 distance variant. No observed play establishes
+  a grant condition for it.
+* **Twisted Stroke** — Seven selector-2 plays precede their hits by 92–114 ms.
+  The critical weapon hit uses word 15 and the extra crystal hit uses 3.
+  Their cleaves use 75 and 67. Other critical attacks use 5 and 65. The
+  observed minion cleaves deal half damage. The host approximates the arc
+  with a three-unit search around the victim restricted to the forward half.
+* **Bloodsong** — Learning C grants a second 410. Each of 34 landed attacks,
+  outgoing or from an enemy hero, grants its own permanent 411 after damage.
+  The simulation caps stacks at 20. Selector 3 spends 1, 6 and 16 stacks in
+  the recording. All three clears address the first 411, including the one
+  after death and respawn. Attribute deltas 23 and 24 use a fused multiply
+  and subtract against the previous rounded total. This matches all 74 wire
+  floats. The weapon hit uses the previous vamp rate and the crystal bonus
+  uses the new one. The three swings check range independently, round raw
+  damage before mitigation and clear the stacks 0.5 s after the first hit.
+  The recorded rank-one talent casts give 68/20/10, 113/32/16 and 202/58/29
+  against minions. Only the first swing of the last cast hits 1501.

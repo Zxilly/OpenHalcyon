@@ -180,7 +180,15 @@ On authoritative crystal defeat the game host sends the winning team's number (1
 
 On 2026-11-20 the locally configured Android 4.13.4 client (147219) entered 5v5 Solo Bots on the dedicated SwiftShader emulator. The server was built from `b09ef3082bde15c80954e533f7892d610ae846f5` with the base and supplemental delivery, using the generated manifests. It logged `046E` and `0471` on the original control connection before entering Running at 14:43:09.961 UTC+08. The client rendered the ten-hero loading page, the build picker, and Adagio with the live HUD. Joystick input moved the hero at game clocks 0:55 and 2:17, and the server received `03F4` and `03F5`.
 
-Android recorded a native app exit at 14:45:51.900, about 162 seconds after Running. The server logged the first control disconnect at 14:46:12.436. Automatic guest recovery and session startup succeeded, and a second control connection authenticated into the same room at 14:46:20.069. The client sent `exitLobby` and the connection closed at 14:46:20.537. The server logged no new `046E` or `0471` on the recovered connections. Subsequent native exits prevented the battlefield from rendering again. The isolated test stopped at 14:47:53 with the room still marked playing and no persisted result, before the ordinary empty-room timeout. Live Android 147219 crash reproduction, on-device reconnect, and on-device post-match UI remain unverified; subsequent server-side lifecycle, reconnect, fog-reentry, slot-recycling, and settlement-before-EOF fixes are verified by Rust unit and E2E tests (`crates/server/tests/solo_lifecycle.rs`, `crates/game/src/scene.rs`, `crates/game/src/transport.rs`).
+Android recorded a native app exit at 14:45:51.900, about 162 seconds after Running. The server logged the first control disconnect at 14:46:12.436. Automatic guest recovery and session startup succeeded, and a second control connection authenticated into the same room at 14:46:20.069. The client sent `exitLobby` and the connection closed at 14:46:20.537. The server logged no new `046E` or `0471` on the recovered connections. Subsequent native exits prevented the battlefield from rendering again. The isolated test stopped at 14:47:53 with the room still marked playing and no persisted result, before the ordinary empty-room timeout. That run predates the shared control-stream and reconnect changes.
+
+Later local tests on Android 147219 restored an active Solo Rise match
+and a mixed ten-seat match. Windows 102405 under Wine stayed in the
+latter game through an Android app restart. Both clients displayed
+20:58 and the same 2–2 kill totals at surrender, then returned to the
+menu. This run used eight scripted participants. It also exposed
+missing bounty streaks on the returning seat. The current host
+[restores them separately](native-progression.md#combat-counters).
 
 **Final statistics coverage.** All seven archived ARAL endings and the Android Solo ending contain one 1,614-byte report body immediately before 0x03F1. The native reader consumes the first 1,612 bytes. Across these eight reports the 52 occupied player slots have team 1 or 2 and byte 255 at +0x50 plus the slot index. The 76 unused slots have player ID 0xffffffff, team 255 and byte zero in that column. Both report team IDs at +0x62c are present in all eight. Android's analytics consumer divides +0x640 by the sum at +0x63c and +0x640 for minion damage to structures. It divides +0x648 by the sum at +0x644 and +0x648 for minion damage to crystals. Both calculations require a positive sum. The structure category's coverage of crystals remains unresolved. [Consumer analysis](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/evidence/2026-09-08-endgame/native-static-analysis.md)
 
@@ -267,10 +275,24 @@ their existing behavior through `exitLobby`. The separate `notifyExitPostMatch`
 acknowledges the current finished result, or succeeds when none remains. An
 active queue, offer, or game rejects the acknowledgement and retains its
 assignment. The restart trace establishes that the client calls
-exitLobby after reauthentication. An on-device check is still needed to
-determine whether this response alone is sufficient to return to the scene.
+exitLobby after reauthentication. In the later emulator test the client
+recovered its active assignment and sent 046E and 0471 again.
 
-On `ch == 0` (`solo_opening` and `aral::opening`), dead actors (`hp <= 0.0`) are omitted from the opening snapshot batch. When `SceneSettings` (`0x046F`) completes on `ch == 0` for a reconnecting seat whose hero is currently dead (`entities[seat].hp <= 0.0`), `transport.rs` sets `world_actor_written = true` and calls `world_connected(seat, 0)` immediately so live world replication and AFK recovery do not deadlock until respawn; when the hero is alive, the strict `EntitySpawn` write-completion gate remains active. Upon subsequent respawn, `replicate()` emits `0x03F3` followed by `0x0432` (`ActorRespawn`).
+Rise and Fold rejoin snapshots preserve the roster, including fallen
+heroes. After the 03F3 declaration of a fallen actor, the connection
+receives 0430 with source `0xffffffff`, 0431 and the remaining 0433
+timer. This sequence restores presentation without crediting a second
+death. The existing slot receives one 0432 on revival. Legacy ARAL still
+omits fallen actors from the opening and declares them at respawn.
+Finishing the scene write for a fallen owner allows the host to mark
+the world connected even when the opening omitted that actor.
+
+On a shared control connection the queue receives the running snapshot
+under the room lock. Subsequent ticks include deltas while the returning
+player loads the map. Scene confirmation gates input. At initial start
+all human seats must confirm before the host releases the game clock.
+The first shared snapshot and a reconnect on tick zero are distinguished
+by the room phase.
 
 Control connections (`ch == 0`) enforce a 600-second read timeout (`90` seconds on `ch == 1` data channels). `Room::attach` still rejects concurrent duplicate connections while an existing `ch == 0` socket is healthy (`"unavailable seat"` EOF), but if the existing `ch == 0` peer has already stalled (`*stalled.borrow()` or closed sender channel), an authenticated replacement cleanly detaches the stale generation and takes over the seat without waiting for the 600-second read timeout.
 

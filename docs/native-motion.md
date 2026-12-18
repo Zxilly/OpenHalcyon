@@ -46,6 +46,12 @@ The ARAL `03F9` and `03FB` tests use independent
 at two lane positions with elevation bits `0x3D192E1F`. Elevated terrain and
 off-mesh destinations still need independent wire samples.
 
+The server also retains the direction of the last movement step below
+0.001 units. A short final step into melee range can otherwise cause an
+immediate correction backwards into the previous contact cell. The replay
+check keeps a forced movement's original start time across unrelated
+attribute updates. A real interruption closes the movement at the stop.
+
 ## Solo stop timing
 
 All 34 Solo stop records are immediately followed by an ability play for the same actor at the same replay timestamp. There are 33 entity-targeted plays (`0415`) and one point play (`0416`). Seven bot heroes account for every stop. The human actor 1500 has no stops in this recording.
@@ -122,7 +128,9 @@ from an unchanged position against the same target, only one had a face action.
 The host emits `03FA`, an X/Z correction and the empowered release to
 scene-ready recipients that saw the perk and have both actors registered.
 It compares consecutive basic releases and drops the comparison on a cast or
-death. Fifty-nine of the 60 matching faces use height bits `3d192e1f` in
+death. In ARAL the release and second position correction precede reveal
+effect 61. Attacks on heroes, buildings and traps also apply 66. The three
+lane-minion templates omit 66. Fifty-nine of the 60 matching faces use height bits `3d192e1f` in
 the lane region X −69.44 to 52.15 and Z −2.13 to 14.30. The remaining one,
 near (−73.25, 21.23), has a different elevation. The host projects the flat
 profile inside the measured region. It omits the elevated and ambiguous

@@ -1,4 +1,67 @@
-# CE build 147219 compatibility
+# CE compatibility for Android 147219 and Windows 102405
+
+## Client selection
+
+The default instance serves both `/kindred/live/147219-status-redirect` and
+`/kindred/live/102405-status-redirect`. Each returns the same RPC authority
+followed by a newline. Unknown paths return HTTP 404. An explicit
+`client_build` in an older configuration still pins the instance. The admin
+overview lists accepted revisions in `clientBuilds` and retains `clientBuild`
+as the fallback for clients without a revision.
+
+The 13-argument `createGuestPlayer` request selects the contract by its
+revision string at zero-based position 8. Unknown revisions are rejected.
+The native Android recovery and start requests carry the revision at
+positions 3 and 1 respectively. A recognized revision there selects the
+resuming client. Otherwise the signed guest or session token supplies it.
+Old tokens and local account calls without build information use the pinned
+build or Android by default. The server preserves the leading player tag
+used by the game socket and the expiry of a rebound recovery credential.
+
+| Response | Android 147219 | Windows 102405 |
+| --- | --- | --- |
+| Buff and season rewards manifests | Object | JSON encoded as a string |
+| Skin manifest | JSON encoded as a string | JSON encoded as a string |
+| Default targeting cohort | 0 | Server start in Unix seconds |
+| Hero mastery | Player map with local history when present | Player map without local history |
+
+These projections follow the [native menu checks](windows-client.md).
+The cohort fallback is a local policy. The selected contract belongs to
+the signed session. It does not split rooms, queues or the existing
+federation rules identity. The integration suite exercises concurrent menu
+requests, device changes and a mixed six-seat ARAL offer across a restart.
+The three-process pool test connects one session of each build to a shared
+game endpoint using synthetic socket clients. In the natural completion
+test, a non-host leader restarted during play. Both home nodes recorded
+the same result once and acknowledged the end of the match.
+
+### Native Blitz checks
+
+The Android 147219 LAN client on an isolated emulator and the unmodified
+Windows 102405 client under Wine each completed a Very Easy Blitz Solo Bots
+match on separate local instances with both revisions enabled. The 13 shared first
+messages had matching padded body sizes. The clients sent `0458`, `046B`,
+`0463`, `045F`, `046E`, `0471`, `0000`, `0485` and `0436` (6 bytes each),
+`045E`, `03F4` and `0412` (14 each), and `044F` (22). The server accepted
+the Vision quick message and both clients called `notifyExitPostMatch`
+after the scoreboard. The Android joystick also sent `03F5` (14).
+These checks cover client interoperability. They do not establish identical
+simulation outcomes to the original service.
+
+The first Android run used local progression. The locked Amael talent
+preview displayed invalid percentages. With CE guest defaults and the same
+account, the native picker showed levels 10, 10, 5 and Galactic Punch
+showed 67% charge time and 137% damage. Windows displayed the same values.
+Both clients sent `0484` (6 bytes) followed by `0485`. After a deliberate
+Android app restart during the match, the same room
+accepted a second control connection. The client repeated `046E`, `0471`
+and clock sync, rendered the battlefield and sent `03F4` and `03F5` on
+that new connection. The Android client then displayed the result and
+returned to the menu. The 5v5 checks below used separate rooms.
+
+Both builds' guest catalog tests check the entire `returnValue`
+against an independently computed SHA-256 of the Android capture after
+sorting keys and removing insignificant whitespace.
 
 ## Platform
 
@@ -105,7 +168,7 @@ The fresh-connection path also sends the seated actor and mode in a world-form
 view against team visibility. In a separate Android run a normal app restart
 from the rendered battlefield recovered the guest and authenticated fresh
 control sockets. No second world session or rendered battlefield followed on
-the device. Native reentry and a complete native victory screen remain open.
+the device. That run did not reach the victory screen.
 
 A later Android 147219 run used the measured Solo mid-lane opening. Actor 1500
 started at X/Z (−90, 0). A touchscreen swipe produced 23 authoritative position
@@ -114,11 +177,28 @@ updates, from (−89.8311, 0.0975) at 8.30 simulated seconds to
 friendly base in the map. The first connection ended about 38.2 seconds after
 the simulation started. Android's process history reports a native crash.
 Four fresh control sockets authenticated to the same room. The per-connection
-log recorded no new scene request on them. A native client victory screen
-and a rendered native rejoin are still unverified. The server binary used
-for this check had SHA-256
+log recorded no new scene request on them. The server binary for that run had SHA-256
 `58570c9ef5f89f86329851e84b1f1dad38057015dd31cf2ce8a8e1b8c6e021c7`.
-The six-socket ARAL tests verify server-side delivery independently.
+
+On 2026-12-17 both stock clients finished separate local Solo 5v5 matches.
+Android 147219 on an isolated emulator showed kills, respawn clocks, the
+“Ally Is Impressive” banner, a 94–18 victory at 25:22, both scoreboard views
+and the main menu after Finish. The app kept the same process. The Android
+test host had SHA-256
+`d3ed3ce8d56ae2d1edb7feb825be18d33d30fa575f66ee13b122e4566ba7e2c4`.
+Windows 102405 under Wine showed a 75–12 victory at 25:50, acknowledged
+`notifyExitPostMatch` and returned to the menu. These runs did not reproduce
+or explain the older Android crash.
+
+A separate Android 147219 Solo 5v5 test deliberately stopped and relaunched
+the app. A new process recovered the same room on control generation two
+(`0458`, `046E`, `0471`), returned to the active map at 8:38 and sent
+`0436`, `03F4`, `03F5` and `0412`. The native HUD subsequently showed
+kills, a player death, a respawn and Last Rites. In Blitz the same host
+showed twelve rounds after talent selection, nine after Triple Tap and
+twelve after recharge. The game ended at 3–15 at 3:08 and returned to the
+menu. These are host interoperability checks. The six-socket ARAL tests
+check the individual streams and suppression of old announcements on rejoin.
 [Measured Solo mid lane](solo-lane.md) · [ARAL settlement](aral.md)
 
 The nine historical TCP archives supply full-sized encrypted frames, including

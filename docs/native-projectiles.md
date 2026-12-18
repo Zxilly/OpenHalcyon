@@ -77,11 +77,15 @@ Of 38 witnessed selector-3 point releases, 37 have a 040F for definition
 125 (33 ally views and four owner views). Each of the 37 distinct instance
 IDs has exactly one 0410 with flag zero. Release to launch took 0.176–0.421
 seconds (median 0.297). The host arms the shot for six 20 Hz ticks, then
-starts the existing simulation flight if its owner is alive. The launch
+starts the flight if the thrower survived the windup without a stun.
+ARAL 00 #8866 has the debit, play and self-buffs, then crowd control
+without a launch. The launch
 uses the aim from the accepted cast and the instance stays with the same
 Bevy spell across both legs. The first direction pair incorporates launch
-height and the second is the horizontal unit vector. The host projects its
-own two-dimensional cast point onto its zero-height plane.
+height **minus the original click height** and the second is the horizontal
+unit vector. The [37 launch regressions](../crates/game/src/abilities/aral_input_tests/fields/chakram.rs)
+compare the two pairs, slot, definition, profile and following attack timer
+against [the two streams](../crates/game/src/modes/aral/fixtures/idris_chakram.tsv).
 
 Launch to terminal took 1.292–4.387 seconds (median 1.689). In 28 cases a
 caster position update was available within 200 ms of termination. Its
@@ -92,6 +96,14 @@ The recordings do not establish a second launch as part of the ordinary
 return. Although the supplemental spec §3.2 proposes turning at the first
 0410, the host emits one flag-zero terminal when its returning shot
 actually reaches the caster. Flight time follows the hosted movement
-model; its speed is not a fitted native value. Cancellation on owner death
-or terrain has no evidenced terminal form. Only peers that received this
-instance's launch in their own registered scene receive its catch.
+model. A flight in progress survives the caster's death and returns to
+the last position (00 #87886 and 08 #34094). Each registered view tracks
+instances independently, including overlapping throws. A peer that missed
+the launch receives no catch. Enemy delivery to a registered visible view
+is a host decision, as the two original streams show owner and ally views.
+
+The 91 damage presentations use word 74 and crystal byte 1. Every hit
+gets a one-second 830 marker, including towers. All 42 hero hits have
+a paired 62 reveal, followed by the impact, optional lifesteal, marker
+and a +10 stamina delta. The marker does not prevent a return hit.
+See [simulation scope](../crates/sim/idris.md) for the trajectory model.

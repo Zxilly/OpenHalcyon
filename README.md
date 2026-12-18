@@ -1,19 +1,30 @@
 # OpenHalcyon
 
-OpenHalcyon is an independent Rust server project for the Vainglory Community Edition Android client (build 147219). Operators run their own instances. The design supports single-host games and matchmaking between trusted peers.
+OpenHalcyon is an independent Rust server project for the Vainglory Community Edition clients on Android (147219) and Windows (102405). Operators run their own instances. The design supports single-host games and matchmaking between trusted peers.
 
 The workspace targets stable Rust. The MIT license covers the project's original implementation. Supply any client-derived data locally.
 
 ## What works today
 
-The original Android client can create or recover a guest, queue for 5v5 Solo
-Bots, select a hero and skin, and load the battlefield. On build 147219 an
-isolated client displayed the ten-player loading screen, build selection, the
-battlefield and HUD. Moving the touchscreen joystick sent both movement
-opcodes on the original TCP connection. The native Solo opening uses measured
-hero and structure positions. The host now simulates all three lanes, their
-18 turrets and six armories using recorded slots and minion routes. A device run verified movement
-from its starting pad and later ended in a native crash. Pure-Rust unit and single-socket E2E tests now cover Solo bot slot routing, unconditional minion slot recycling, dead-hero reconnect, fog re-entry deduplication, stalled-peer replacement, and settlement completion before client TCP EOF (`crates/server/tests/solo_lifecycle.rs`). Live Android 147219 crash reproduction, on-device reconnect, and the on-device post-match UI remain unverified. [CE compatibility](docs/protocol-coverage.md) Â· [Solo lanes](docs/solo-lane.md)
+A single instance accepts both builds by default. To enable both on an older
+installation, remove the top-level `client_build` setting from `server.toml`
+and restart. Keeping `client_build = "android-147219"` or
+`client_build = "windows-102405"` restricts the instance to that build.
+Both clients need to reach the same advertised host. New instances enable
+CE guest talent levels (rare 10, epic 10, legendary 5). On an existing
+instance set `unlock_all_talents = true` to use those levels, or keep it
+disabled for [local progression](docs/local-content.md). See the
+[session contracts](docs/protocol-coverage.md) and
+[Windows client checks](docs/windows-client.md).
+
+The original Android 147219 and Windows 102405 clients each completed local
+5v5 and Blitz Solo Bots matches, displayed the results and returned to the
+menu. Android ran on an isolated emulator and Windows under Wine. The 5v5
+runs covered the three lanes, 18 turrets and six armories. An earlier Android
+run crashed during play. Its cause remains unknown. The
+[single-socket tests](crates/server/tests/integration/solo_lifecycle.rs)
+cover bot routing, slot recycling, reconnect and settlement independently.
+See [native checks](docs/protocol-coverage.md) and [Solo lanes](docs/solo-lane.md).
 
 The Rust game host runs a match through crystal destruction and settlement.
 An integration test starts three independent server processes, signs two CE

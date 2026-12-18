@@ -48,16 +48,84 @@ and selector reappeared in a 0x0416 response from the same actor after
 The positions cluster around the caster in world space. The vectors
 themselves have lengths 34–60 and do not represent unit directions.
 OpenHalcyon uses X/Z as the authored simulation point for Idris B. The
-server models the measured ARAL lane within explicit bounds. Tests use
-points inside those bounds and keep the historical vectors as codec fixtures.
+client's Y also contributes to the initial projectile vector. Tests play
+the original 37 successful throws through the input handler.
 
 Learning index 1 on an authenticated, registered native control seat
 spends an available skill point before confirming. Repeated learning in
 the same simulation tick receives no additional grant. Point casting uses
 the simulator's target, range, resource and cooldown checks. Only an
 authoritative release emits 0x0416 to the originating connection. All 15 observed accepted point-cast inputs first received a byte-identical 0x0412 on their originating connection. The room confirms that input at acceptance, including when a later interruption cancels the windup.
-Canceled windups and rejected inputs do not emit it. The capture does not establish the exact native stamina, collision or
-damage rules.
+An interrupted windup before payment has no 0416. A stun during the
+subsequent six-tick launch delay can suppress the 040F after payment.
+See [Chakram](native-projectiles.md#aral-idris-chakram).
+
+## Lance
+
+The [75 paired dashes](../crates/game/src/modes/aral/fixtures/aral_lance.tsv)
+in two ARAL streams preserve the original `0416`, origin `042E`, `0403`
+and `043E` pause bodies. A debit on resource 3 precedes the play. The
+client receives the stamina pause before movement.
+
+| Action | Motion | On landing | Stamina pause |
+|---|---|---|---|
+| Impale | 4.5 units in 0.7 s | Resolve damage, then immobilize surviving targets with 748 | 752 for 2.1 s, bits `4033` |
+| Combat Roll | 5 units in 0.6 s before range bonuses | Grant 739 for one empowered attack within 2 s | 752 for 1.9 s, bits `3f99` |
+
+The landing indicator uses template 387 and untimed effect 753. Two
+Impales stopped short at 1.5 and 4.284 units yet retained their full
+travel time. The room tests the line at landing. It uses a half-width
+of 0.8 plus the target's collision radius, an estimate that the captures
+do not establish. Recovery lasts 0.1 s on a hit. A miss adds 740 for
+0.7 s (bits `3999`) and triggers the Missed flyout.
+
+The base stamina pulse is 2.5 every 0.1 s. Gythian Wall replaces a
+pause with half-rate regeneration. The two-second guard is cancellable
+by movement, attack or another accepted cast. A rejected command leaves
+the guard in place.
+
+An opposing Bright Bulwark can interrupt either dash before landing. The
+host stops the slide at the last legal point, releases the movement lock and
+suppresses the remaining travel and landing effect. A shorter segment
+clipped by static terrain still reaches its scheduled landing.
+
+## Caine
+
+The [opening sequence](../crates/game/src/modes/aral/fixtures/aral_caine_opening.tsv)
+and [ammunition changes](../crates/game/src/modes/aral/fixtures/aral_caine.tsv)
+come from ARAL stream 01. The controller (1215) precedes the first reload.
+In both 01 and 07 the empty state lasts about two seconds. The initial
+reload clears attack overrides 8, 9 and 10 before granting six rounds.
+Equipping Double Bullets cancels the old clip, repeats the empty state,
+then grants twelve rounds before clearing the overrides. The timed opening
+is enabled in ARAL. Other modes start with the selected capacity.
+
+* Peacemaker uses an extended 1203 or 1204 grant. Each released bullet
+  changes its remaining stacks with `0443` against the original instance.
+  Zero changes all three attacks to NoAmmo (selector 3). A repeat attempt
+  during 1206 displays Reloading. A and C cannot fire on an empty clip.
+* Triple Tap spends up to three rounds 0.1 seconds apart. Last Rites spends
+  one. A hit reduces Once More by one second. Triple Tap applies a two-second
+  slow to surviving targets. Last Rites distinguishes passthrough and blast
+  effects. The blast does not grant a second cooldown reduction.
+* [Once More](../crates/game/src/modes/aral/fixtures/aral_caine_dashes.tsv)
+  travels 3.9 units in 0.3 seconds. Two of 30 dashes stop short. In all 30,
+  the length from the planar origin to the full three-coordinate destination
+  divided by wire speed gives 0.3 seconds to within a microsecond. Reload
+  happens on release. Its extra rounds use half-float `7c00` (positive
+  infinity). Snapshots use the actual balance and the usual −1 sentinel.
+* Learning Last Rites installs [1212 on enemy heroes](../crates/game/src/modes/aral/fixtures/aral_caine_markers.tsv).
+  The host uses the ability's execution threshold for 1213 and cancels the
+  indicator on recovery, including respawn. The exact client-side threshold
+  comparison and a second camera's view of a hidden enemy remain unverified.
+
+The [projectile bodies](../crates/game/src/modes/aral/fixtures/aral_caine_bullets.tsv)
+use each receiver's caster slot twice. The two streams contain 192 Triple
+Tap launches and 140 early stops. Eight Last Rites launches have no matching
+stop. Only recipients that received a particular round can see its early
+stop. The host uses the common lane collision height for Triple Tap. Seven
+of the 140 observed stops have other heights. The [hit effects](../crates/game/src/modes/aral/fixtures/aral_caine_hits.tsv)
+are separate from the launch and stop.
 
 ## Lorelai
 
@@ -145,8 +213,9 @@ Across all nine TCP captures the lossless codecs reproduced 44,346 short and
 17,018 extended applications, 385 duration updates, 1,398 explicit cancels
 and 18 timeouts. Matching by target and instance also yielded zero mutations
 for definitions 820 and 949 through 953. Across two matches, all 38 witnessed
-Idris B releases coincided with definition 820 on Idris. It also appeared
-25 times outside those releases, leaving its general trigger unresolved.
+Idris B releases coincided with definition 820 on Idris. The other 25
+are nine Shroudsteps and eight Shimmer Strikes with a pause both on
+attachment and on detachment. Each pauses resource-3 regeneration.
 
 All 38 Chakram applications had source equal to target. The four caster-view
 and 34 teammate-view releases shared the same stream timestamp and order:
@@ -164,9 +233,8 @@ connection and on the world streams of teammates who have the actor in view
 and registered. The host records the self-application from those streams.
 Opposing seats, observers and Solo lack an original recipient sample for
 this action. Early interruption consumes no instance, and late entry does
-not recreate expired applications. The simulation gains no extra combat
-effect from the visual application. Definition 61's gameplay role remains
-unverified.
+not recreate expired applications. The host handles stamina independently
+of the visual instance. The precise vision range of 61 remains unverified.
 
 ## Cooldown keys and initial state
 
@@ -274,6 +342,18 @@ Numeric native talent admission records a template and a shared authorized
 level. It cannot distinguish a named talent in a triplet. The authoritative
 named LongShot path needs an independently authenticated talent ID and level;
 the current native room does not infer it from selector or rarity.
+
+### Anka takedown refresh
+
+A hero kill or assist refreshes Execute Strike and Shimmer Blade as
+described in [Update 3.5](https://www.vainglorygame.com/news/update-3-5-anka-eviscerate-enemies-elusive-assassin/).
+For a running timer the server sends a single 0428 SET to zero for each
+refreshed ability. Anka's A uses key `232a20b9`. A lethal dagger cannot
+open a blink to a dead target. The perk clears any earlier blink so
+its window cannot later start a stale timer. The ordinary perk and
+the all-slots talent can overlap. Only the timers that actually reset
+produce messages. This encoding is covered by the hosted caster and
+ally streams. No Anka takedown appears in the seven ARAL captures.
 
 ### Supplemental Bot skills
 

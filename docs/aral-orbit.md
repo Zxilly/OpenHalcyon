@@ -9,7 +9,20 @@ The nine complete TCP recordings contain 25 server records each of `0x0402`, `0x
 
 Every orbit start had zero words at +4 and +8. For all 17 Bulwarks, the X/Z words at +20/+28 matched the actor's most recent declaration or position exactly. The float bits at +16 were `0x3e3270a0` for every Bulwark and zero for every Idris. The typed orbit reader and encoder reproduce all 25 starts and 25 cancels byte for byte, including the two unknown start words, coordinate bits and six alignment bytes. All 25 cancels referenced the same actor as their start, each once. Only three final XYZ tuples at +4..+15 repeated the start XYZ. These timings are differences between recorded stream timestamps.
 
-Lyra's authoritative simulation models Imperial Sigil and Bright Bulwark. The recorded orbit uses a separate Bulwark actor. Idris himself orbits a target here; his modeled Chakram has a separate projectile trajectory. Three of the eight Idris starts followed an Idris targeted release with selector 4 within 260 ms. The start and cancellation conditions for Idris’s orbit remain unresolved. Lyra’s level-ten Mobile Bulwark has its own hosted lifecycle below.
+Idris orbits the selected host after the blink delay. The eight
+[original attachments](../crates/game/src/modes/aral/fixtures/idris_shimmer.tsv)
+include four friendly and four hostile hosts. A 040D tracked projectile
+(126) precedes 0406. The 831 window lasts 3 seconds for an ally or
+1.4 for an enemy. After 0.2 seconds the 835 button accepts a directed
+leap. An explicit selector 5 or timeout ends the orbit, starts the C
+cooldown and releases protection. A hostile latch deals one true damage,
+with crystal pulses during the window and at detachment. A friendly latch
+can trigger the Shimmer Heal talent. The weapon sweep starts at the last
+host position after another 0.2 seconds. The tests compare the eight
+controls and both leap distances, plus reconnect and seek during the orbit.
+The 0.4-second pulse spacing is an estimate from packet timing.
+
+Lyra’s level-ten Mobile Bulwark has its own hosted lifecycle below.
 
 For bounce, the first word names the affected actor. The 25 records affected 8 Reim, 4 Ylva, 3 Ringo, 3 ranged minions, 2 lead minions, 2 tank minions, 1 Inara, 1 Lance and 1 Amael. The float at +4 was 10 in 23 records and 6 in two. The third word varied, the fourth was always 1 and all six padding bytes were zero. In 24 of 25 cases `0x0403` for that same actor preceded the bounce within 122 ms and 60 records. In 15 cases an Amael-origin application of definition 62 to that actor also fell in the window. The displacement frame carries no source actor. A nearby release alone cannot assign every bounce to one skill. Two target releases identify the ordinary Amael Super Kick described below. The remaining bounces have no general attribution.
 
@@ -28,27 +41,41 @@ For the zone angle at `0421` +20, compare the shortest angular difference to `at
 
 The separate named Mobile Bulwark talent explicitly causes the field to move with Lyra and adds 1.4 seconds at level one plus 0.4 per subsequent level. Level ten therefore yields exactly eight seconds including the ordinary three seconds. That agrees with the recordings. Lyra's sole 0481 equipped selector 1 at level ten. Together with the hero-specific movement and duration, this supports that one selector/level combination. The host enables the named talent when the home grants that level. Other selector/level combinations retain their numeric meaning. The untalented field stays at its cast location.
 
-All 17 0415 records were observed by an opposing Lorelai, with Lyra as source, a no-target word of ffffffff, selector 2 and five zero framing bytes. The host sends that release to a visible opponent whose current scene knows Lyra, and to a live full observer after Lyra's declaration. The originating native command remains open. The level-ten Mobile Bulwark orbit and zone sequence is described below.
+The 17 releases observed by an opposing Lorelai have no target (ffffffff)
+and selector 2. The host accepts the corresponding 0411 self request and
+sends one 0415, 042E and 61 to the caster, declared visible witnesses
+and full observers. The original capture does not include Lyra's input.
 
 ## Hosted Mobile Bulwark
 
-For all 17 level-ten mobile fields, the facing vector in the child actor's
-03F2 at +24/+32 gives the subsequent 0421 angle directly via atan2(Z,X).
-The child's +112 owner is Lyra. Its skin word, fixed height, movement
-profile and both initial effect definitions (66, 709) agree throughout.
-All 17 matching ends send 0407, 0423 and 040B for the same anchor/zone at
-the same timestamp. The host reserves a room-unique actor and zone, shares
-the dynamic slot allocator with minions and derives the orientation from
-its own caster movement. A known heading and authorized level-ten mobile
-talent are required. Its five-tick presentation delay falls inside the
-observed 0.193–0.367 seconds. The combat field retains its own timer.
+The tests replay the recorded 17 releases, positions, directions, ranks
+and end points in `lyra_bulwark.tsv`. The 272 child inherits Lyra's
+skin. Its forward vector gives the 0421 angle via atan2(Z,X). The
+simulation uses the last movement heading, with a team-facing fallback.
+The control sets each measured heading and uses extra HP to isolate the
+orbit from turret fire after swapping teams.
 
-Opening batches go to visible opposing witnesses with an existing Lyra
-declaration and to authorized observers. A recipient that missed the
-opening gets no terminal reference. A witness that loses sight receives
-zone and actor cleanup without an endpoint revealing Lyra's position.
-Normal expiration follows the caster's current authoritative position.
-Early cleanup on caster death follows the hosted field lifetime.
+An authorized Mobile Bulwark starts five ticks after release, within the
+original 0.193–0.367 seconds. Its duration includes the named talent
+bonus. The 03F2, 66, 709, 0406, 042E and 0421 refer to one child and
+one zone. The observed gap between their IDs ranges from 3 to 10.
+The server uses its shared child slots (200–250). A late witness or
+reconnecting player receives those same handles at the current position.
+At expiry the visible audience receives 0407, 0423 and 040B. A witness
+who lost sight gets only the latter two. A player who never saw the
+anchor gets no cleanup. In #55185–55226 the formed wall remains active
+at the last caster position after death until the scheduled expiration.
+
+On formation the long slow (710) precedes immunity (711) and damage.
+A wall contact refreshes a separate 0.2-second slow at 10 Hz. The
+2.5-second immunity gates damage independently. Turret 2007 receives
+three hits and 45 short grants in #14641–15990. The half-width of one
+unit around radius 5.5 is inferred from contact at distances 5.12 and
+6.20 with a gap at 4.31. The short portal lock (704) appears only
+after C is learned (#21826–21829) and is independent of the longer
+cooldown after a portal transit. These measurements come from the
+level-ten talent. Other mobile levels use the same protocol with their
+own duration. The base field stays at the cast position.
 
 ## Amael's ordinary Super Kick
 

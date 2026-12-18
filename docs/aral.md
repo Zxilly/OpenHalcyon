@@ -78,6 +78,31 @@ acknowledgement, actual motion in those coordinates, and a rejoining seat.
 The terrain and server-side replication are a supported subset. Rendering
 of the new scene and wave packets on the original client remains unverified.
 
+### Lane waves and announcements
+
+The first wave starts at 15 seconds. A wave repeats every 461 ticks at
+20 Hz and sends four minions per team at one-second intervals. New
+minions start at level two. After a 240-second delay they gain one
+level per completed 165-second interval, capped at six. The first two
+increases at 405 and 570 seconds account for the recorded higher levels.
+See [announcements and flyouts](live-captures.md#aral-announcements-and-flyout-text),
+[hero rewards and respawn timers](native-progression.md#aral-bounties)
+and [tower progression](aral-tower-opening.md#tower-levels).
+
+### Ace
+
+When a hero death leaves only one team with a living hero, the room
+grants surviving allies effect 30 for ten seconds. Each of ten pulses
+restores one tenth of the health and energy missing at the grant. A
+mutual wipe or a pending Alpha reboot does not count as an eliminated
+team. The two recorded wipes also granted effect 212 for 45 seconds to
+the 11 and 7 allied lane minions already on the map. It changes speed
+attributes 18 and 28 by +1.5 and attack speed 15 by +0.75. The room
+reverses the modifiers on removal. Affected minions below level four
+also receive one level. The archive shows 16 increments and two
+existing level-four minions. Re-entering the scene restores the
+remaining effects without awarding another level.
+
 ### Delayed actor death and lane slot reuse
 
 In seven ARAL game streams, all 958 server 0x0431 records followed a

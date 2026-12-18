@@ -8,14 +8,13 @@ The room emits these applications once in each seat's initial unfiltered scene b
 
 ## Tower levels
 
-Three batches in two ARAL recordings contain ten consecutive `0434`
-increments each. Each batch names 2011–2015, then 2003–2007. Even a
-destroyed tower can appear if the connection still has its declaration.
-There is no accompanying XP setter. The host schedules these batches at
-240.1 and 360.1 seconds, estimated from adjacent `0451` clocks and the
-fractional income updates between them. The recordings end before the
-next possible interval. They do not establish a further repetition or a
-specific tower stat increase.
+The seven recordings include nine batches of ten consecutive `0434`
+increments. Each batch names 2011–2015, then 2003–2007. A destroyed
+tower can appear while the connection still has its declaration.
+No XP setter follows. The first batch is at 240.1 seconds. Later batches
+repeat every 120 seconds, observed through 600.1. The host continues that
+interval for longer games. The samples do not establish the size of any
+tower stat increase.
 
 Solo ARAL spectators use slots 1 and 9 for the crystals, 3–7 and 11–15
 for towers, and 16–21 for heroes. The Solo dynamic pool begins at 52.
@@ -37,8 +36,15 @@ Across the same seven openings, definition 205 appeared on ten structures per ma
 
 All 41 ARAL `0447` actions followed the corresponding same-side `0430` tower death at the same receive timestamp. Target and instance matched the prior `043F` application. Each decrement carried the 32-bit operand 1 and two zero transport-padding bytes. To reproduce the join, register structures by their `03F2` actor ID and slot, index definition-205 applications by target and instance, and group the subsequent decrement by the last tower death and team. The two VainTurrets each decrement the crystal once.
 
-A confirmed native player receives decrements for deaths witnessed on that socket's team when the source and affected structure were registered and the introduction for that instance was delivered. Reconnecting players start with fresh scene registration. A restored player scene introduces the current remaining count only when the target has been declared and that team can see every upstream tower used to compute it. An authorized full-map observer initializes the remaining count from its declared live structures and the surviving upstream towers. The room suppresses duplicate death notifications per scene. The evidence establishes the stack transition; damage immunity, resistance and visual interpretation are unverified.
+A confirmed native player receives decrements for deaths witnessed on that socket's team when the source and affected structure were registered and the introduction for that instance was delivered. Reconnecting players start with fresh scene registration. A restored player scene introduces the current remaining count only when the target has been declared and that team can see every upstream tower used to compute it. An authorized full-map observer initializes the remaining count from its declared live structures and the surviving upstream towers. The room suppresses duplicate death notifications per scene. The same prerequisite table governs combat and scene registration.
 
 The 40 opening attachment IDs are distinct and end at 2083. The shared simulation allocator starts dynamic actors, shots and effect instances at wire ID 2084 or above. The seven captures first declare lane minions at IDs 3363–4536, after additional initialization by the original host.
 
-All 1,430 negative health impacts targeting these ten structures occurred with zero remaining stacks in the receiving stream. Three target-play actions named structures with one remaining stack. The observations do not give a controlled pre-unlock damage attempt or establish whether original protection acts on targeting, damage, or both. This projection therefore leaves damage resolution to the existing authoritative combat rules.
+All 1,430 negative health impacts targeting these ten structures occurred with zero remaining stacks in the receiving stream. Three target-play actions named structures with one remaining stack. The observations do not give a controlled pre-unlock damage attempt or establish whether original protection acts on targeting, damage, or both. The simulation permits targeting but prevents damage until the last prerequisite falls. A protected hit applies 206 and shows Invulnerable once per active window.
+
+Each of the 35 tower deaths paid all three opposing heroes, including dead
+heroes. Slots 5, 6 and 7 paid 300 gold each. Slots 3 and 4 paid 100. The
+105 payments follow descending hero ID with no corresponding XP.
+For dead defenders the host also sends the remaining respawn delay in
+`0433` before the guard stack changes. All 29 of these updates continue
+the original countdown.

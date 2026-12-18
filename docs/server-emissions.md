@@ -57,18 +57,18 @@ The host paths are in [room dispatch](../crates/game/src/lib.rs), [transport](..
 | `0430` | 1,032 | A | ActionActorDie · Visible death with its authoritative source |
 | `0431` | 958 | A | ActionActorDead · Delayed ARAL hero or minion death lifecycle |
 | `0432` | 63 | A | ActionActorRespawn · Simulated hero respawn |
-| `0433` | 103 | A | ActionStartRespawnTimer · Eligible ARAL hero respawn timer |
-| `0434` | 315 | A | ActionLevelUp · Hero level increase |
-| `0435` | 210 | A | ARAL first lane wave and first hero-on-hero death |
+| `0433` | 103 | A | ActionStartRespawnTimer · [74 initial timers and 29 updates after a tower falls](native-progression.md#aral-respawn-timers) |
+| `0434` | 315 | A | ActionLevelUp · 209 hero, [90 tower](aral-tower-opening.md#tower-levels) and [16 Ace minion](aral.md#ace) level increases |
+| `0435` | 210 | A | [ARAL welcome, first blood, streak, shutdown, Ace and crystal defeat](live-captures.md#aral-announcements-and-flyout-text) |
 | `0436` | 329 | E | ActionRequestUpgradeAbility_Client · Accepted supported ability learn request |
 | `0438` | 4 | A | [ActionReorderItem](aral-item-reorder.md) · Authenticated swaps of occupied ARAL slots, notified to visible peers |
 | `0439` | 342 | E | ActionBuyItem · Successful supported purchase |
 | `043A` | 317 | A | ActionGrantAbility · Granted rank for mapped native hero ability |
 | `043C` | 1,351 | E | ActionCancelAbility · Confirm the specific actor and selector on the originating connection after an accepted cancellation. [Cancellation](aral-ability-overrides.md) |
 | `043D` | 425 | A | ActionGrantItem · Acquired or restored held item instance |
-| `043E` | 44,346 | A | [Three alternating effect pairs on each declared Solo crystal at match start](solo-lane.md). [ARAL Waterwall on an ally (issuer), Chakram self-application (issuer and registered teammates), and the one-second Chill Winds root (registered teammates)](native-abilities.md) |
+| `043E` | 44,346 | A | [Ace](aral.md#ace), death reveal and combat feedback. [Three alternating effect pairs on each declared Solo crystal at match start](solo-lane.md). [ARAL Waterwall on an ally (issuer), Chakram self-application (issuer and registered teammates), and the one-second Chill Winds root (registered teammates)](native-abilities.md) |
 | `043F` | 17,018 | H | [Solo opening applications on visible structures](solo-lane.md). [Three initial self-sourced applications per declared ARAL tower](aral-tower-opening.md). [ActionApplyBuff opening and equipment instances](aral-item-activation.md#extended-applications-at-match-opening-and-on-purchase) |
-| `0440` | 60 | A | CLEANSED on witnessed Gwen Skedaddle. [Flyout and effect order](gwen-skedaddle.md) |
+| `0440` | 60 | A | [Missed, Blocked, Invulnerable, Cleansed and Reloading](live-captures.md#aral-announcements-and-flyout-text) |
 | `0441` | 385 | A | ActionModifyBuffDuration · Set the duration of Alpha’s cooldown effect when Infinite Reboot succeeds. |
 | `0443` | 1,831 | A | ActionModifyBuffStack · Set an active ARAL weapon or crystal infusion instance to the hero’s current level on activation or level-up. [Infusions](aral-item-activation.md) |
 | `0445` | 1,398 | A | [Cancellation of Ringo’s previously delivered Double Down instance](aral-ability-overrides.md#definition-379) |
