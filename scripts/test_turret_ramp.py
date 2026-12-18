@@ -120,12 +120,21 @@ class TonyTurretRampTests(unittest.TestCase):
         extra = balances + fires + hits
         burst = self.audit(rows, True, start=1160, extra=extra)
         self.assertEqual((burst["shielded_damage"], burst["ratio"]), (54.839, 2.25))
+        markers = [
+            (1166.75 + i / 10, (0x043E, struct.pack(
+                ">IIHIH6x", 1506, 1501, 0x3266, 5170 + i, 608
+            ))) for i in range(5)
+        ]
+        marked = self.audit(rows, True, start=1160, extra=balances + fires + markers)
+        self.assertEqual((marked["shielded_damage"], marked["ratio"]), (54.839, 2.25))
         shifted = (
             1166.95,
             (0x0410, struct.pack(">I", 3857) + bytes(12) + contact[12:]),
         )
         for label, events in [
             ("missing release", balances + fires[1:] + hits),
+            ("missing marker", balances + fires + markers[1:]),
+            ("insufficient earlier launches", balances + fires[1:] + markers),
             ("missing contact", balances + fires + hits[:-1]),
             ("different contact", balances + fires + hits[:2] + [shifted] + hits[3:]),
             ("ambiguous balance", extra + [(1166.9, self.shield(280))]),

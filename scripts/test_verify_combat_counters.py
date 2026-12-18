@@ -188,6 +188,32 @@ class CombatCounterTests(unittest.TestCase):
             ]
             self.assertIn("wrong ARAL assist gold", check(entries, aral=True).issues)
 
+    def test_rise_checks_entire_pool_for_three_or_four_distinct_helpers(self):
+        for count, amount, weight in (
+            (2, 93.75, 0.5),
+            (3, 62.5, 1 / 3),
+            (4, 46.875, 0.25),
+        ):
+            with self.subTest(count=count):
+                rows = [hero(i) for i in range(1502, 1502 + count)]
+                rows.extend(credited(1500, 1501))
+                for payee in range(1502, 1502 + count):
+                    rows.extend(
+                        (
+                            counter(payee, 6, amount),
+                            counter(payee, 11),
+                            counter(payee, 12, weight),
+                        )
+                    )
+                result = solo(*rows)
+                self.assertEqual(result.issues, {})
+                self.assertEqual(result.assist_payments, count)
+                self.assertIn("Rise assist split", solo(*rows[:-3]).issues)
+                duplicate = [*rows[:-3], *rows[-6:-3]]
+                self.assertIn("incorrect assistant", solo(*duplicate).issues)
+                rows[-3] = counter(payee, 6, amount + 0.01)
+                self.assertIn("wrong Rise assist gold", solo(*rows).issues)
+
     def test_missing_required_resets_are_not_hidden_by_the_next_kill(self):
         rows = [
             *credited(1500, 1501),

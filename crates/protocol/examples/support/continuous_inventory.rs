@@ -1,7 +1,8 @@
 use super::{HERO_COUNT, TICK_HZ, require, track_zone};
 use halcyon_protocol::{
-    AttributeChange, ConsumeItemBody, DestroyEntityBody, HeroSpawnBody, ItemGrantBody, Opcode,
-    ReplayManifest, ReplayReader, ReplayRecord, ReplayWriter, StatisticsWireBody, WorldClockBody,
+    AttributeChange, ConsumeItemBody, DestroyEntityBody, HeroSpawnBody, ItemGrantBody, ItemStacks,
+    Opcode, ReplayManifest, ReplayReader, ReplayRecord, ReplayWriter, StatisticsWireBody,
+    WorldClockBody,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,27 +10,12 @@ use std::{
     path::Path,
 };
 
-type Inventory = BTreeMap<u32, BTreeMap<u32, u32>>;
+type Inventory = BTreeMap<u32, ItemStacks>;
 
 /// Modern checkpoints and previously hidden heroes at settlement carry
 /// equipment in 0x03F3 itself. Legacy streams can still use 0x043D grants.
-pub(super) fn embedded_items(spawn: &HeroSpawnBody) -> io::Result<BTreeMap<u32, u32>> {
-    let count = spawn.item_count as usize;
-    require(count <= spawn.item_ids.len(), "invalid hero item count")?;
-    let mut items = BTreeMap::new();
-    for index in 0..count {
-        let handle = spawn.item_handles[index];
-        let item = spawn.item_ids[index];
-        require(
-            handle != 0 && item != 0 && spawn.item_stacks[index] > 0,
-            "invalid embedded hero item",
-        )?;
-        require(
-            items.insert(handle, item).is_none(),
-            "duplicate embedded item instance",
-        )?;
-    }
-    Ok(items)
+pub(super) fn embedded_items(spawn: &HeroSpawnBody) -> io::Result<ItemStacks> {
+    spawn.inventory_stacks()
 }
 
 pub(super) fn project(source: &Path, output: &Path, segment_name: &str) -> io::Result<()> {
@@ -100,7 +86,9 @@ fn project_chunk(
         {
             let (grant, _) = ItemGrantBody::read_with_padding(&record.message.body)?;
             if let Some(held) = terminal.get(&grant.actor)
-                && held.get(&grant.instance) == Some(&grant.item)
+                && held
+                    .get(&grant.instance)
+                    .is_some_and(|s| s.template == grant.item)
             {
                 remove_stale(record.time, grant.actor, held, continuous, &mut projected);
             }
@@ -121,7 +109,7 @@ fn project_chunk(
 
 // Recorder snapshots include full inventory only for heroes declared in the
 // roster/settings/clock prefix. A hero hidden at the checkpoint has no declaration.
-type OpeningCheckpoint = BTreeMap<usize, (u32, BTreeMap<u32, u32>)>;
+type OpeningCheckpoint = BTreeMap<usize, (u32, ItemStacks)>;
 
 fn opening_checkpoint(records: &[ReplayRecord]) -> io::Result<Option<OpeningCheckpoint>> {
     let roster = records
@@ -177,7 +165,7 @@ fn opening_checkpoint(records: &[ReplayRecord]) -> io::Result<Option<OpeningChec
                 .and_then(|slot| checkpoint.get_mut(slot))
             {
                 require(
-                    items.insert(body.instance, body.item).is_none(),
+                    body.apply_to(items).is_some(),
                     "duplicate checkpoint item instance",
                 )?;
             }
@@ -230,15 +218,17 @@ fn settlement_inventory_range(records: &[ReplayRecord]) -> Option<std::ops::Rang
 fn remove_stale(
     time: f32,
     actor: u32,
-    held: &BTreeMap<u32, u32>,
+    held: &ItemStacks,
     continuous: &mut Inventory,
     projected: &mut Vec<ReplayRecord>,
 ) {
     if let Some(live) = continuous.get_mut(&actor) {
         live.retain(|instance, item| {
-            let keep = held.get(instance) == Some(item);
+            let keep = held
+                .get(instance)
+                .is_some_and(|target| target.template == item.template);
             if !keep {
-                projected.push(remove(time, actor, *instance));
+                projected.extend((0..item.count).map(|_| remove(time, actor, *instance)));
             }
             keep
         });
@@ -262,13 +252,20 @@ fn observe_inventory(record: &ReplayRecord, inventory: &mut Inventory) -> io::Re
         Some(Opcode::ItemGrant) => {
             let (body, _) = ItemGrantBody::read_with_padding(&message.body)?;
             if let Some(items) = inventory.get_mut(&body.actor) {
-                items.insert(body.instance, body.item);
+                body.apply_to(items);
+            }
+        }
+        Some(Opcode::ItemActivated) => {
+            if let Some((actor, handle)) = message.self_targeted_item()
+                && let Some(items) = inventory.get_mut(&actor)
+            {
+                halcyon_protocol::ItemStack::consume_self_targeted(items, handle);
             }
         }
         Some(Opcode::ConsumeItem) => {
             let (body, _) = ConsumeItemBody::read_with_padding(&message.body)?;
             if let Some(items) = inventory.get_mut(&body.actor) {
-                items.remove(&body.instance);
+                body.apply_to(items);
             }
         }
         _ => {}
@@ -299,18 +296,29 @@ fn apply(
         Some(Opcode::ItemGrant) => {
             let (body, _) = ItemGrantBody::read_with_padding(&message.body)?;
             if let Some(items) = continuous.get_mut(&body.actor) {
-                if items.get(&body.instance) == Some(&body.item) {
-                    return Ok(false);
+                if let Some(stack) = items.get(&body.instance) {
+                    if stack.template == body.item {
+                        return Ok(false);
+                    }
+                    projected.extend(
+                        (0..stack.count).map(|_| remove(record.time, body.actor, body.instance)),
+                    );
+                    items.remove(&body.instance);
                 }
-                if items.insert(body.instance, body.item).is_some() {
-                    projected.push(remove(record.time, body.actor, body.instance));
-                }
+                return Ok(body.apply_to(items).is_some());
+            }
+        }
+        Some(Opcode::ItemActivated) => {
+            if let Some((actor, handle)) = message.self_targeted_item()
+                && let Some(items) = continuous.get_mut(&actor)
+            {
+                halcyon_protocol::ItemStack::consume_self_targeted(items, handle);
             }
         }
         Some(Opcode::ConsumeItem) => {
             let (body, _) = ConsumeItemBody::read_with_padding(&message.body)?;
             if let Some(items) = continuous.get_mut(&body.actor) {
-                return Ok(items.remove(&body.instance).is_some());
+                return Ok(body.apply_to(items));
             }
         }
         Some(Opcode::PostMatchStats) => {
@@ -325,24 +333,14 @@ fn apply(
                 let live = continuous
                     .get_mut(&actor.player)
                     .ok_or_else(|| io::Error::other("missing hero inventory in replay"))?;
-                for (&instance, &item) in live.iter() {
-                    if terminal.get(&instance) != Some(&item) {
-                        projected.push(remove(record.time, actor.player, instance));
-                    }
-                }
-                for (&instance, &item) in terminal {
-                    if live.get(&instance) != Some(&item) {
-                        projected.push(ReplayRecord {
+                projected.extend(
+                    halcyon_protocol::reconcile_inventory(actor.player, live, terminal)
+                        .into_iter()
+                        .map(|message| ReplayRecord {
                             time: record.time,
-                            message: ItemGrantBody {
-                                actor: actor.player,
-                                item,
-                                instance,
-                            }
-                            .encode(),
-                        });
-                    }
-                }
+                            message,
+                        }),
+                );
                 live.clone_from(terminal);
             }
         }
@@ -366,7 +364,14 @@ fn remove(time: f32, actor: u32, instance: u32) -> ReplayRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use halcyon_protocol::{Message, ZoneAction};
+    use halcyon_protocol::{ItemStack, Message, ZoneAction};
+
+    fn singles<const N: usize>(items: [(u32, u32); N]) -> ItemStacks {
+        items
+            .into_iter()
+            .map(|(id, template)| (id, ItemStack::single(template)))
+            .collect()
+    }
 
     #[test]
     fn embedded_gear_survives_checkpoint_and_deduplicates_later_grants() {
@@ -397,9 +402,21 @@ mod tests {
                 .encode(),
             ),
         ]);
-        let mut live = Inventory::from([(1515, BTreeMap::from([(2000, 457), (2002, 513)]))]);
+        let mut live = Inventory::from([(
+            1515,
+            BTreeMap::from([
+                (2000, ItemStack::single(457)),
+                (2002, ItemStack::single(513)),
+            ]),
+        )]);
         let projected = project_chunk(records, &mut live, &mut BTreeSet::new()).unwrap();
-        assert_eq!(live[&1515], BTreeMap::from([(2000, 457), (2001, 526)]));
+        assert_eq!(
+            live[&1515],
+            BTreeMap::from([
+                (2000, ItemStack::single(457)),
+                (2001, ItemStack::single(526))
+            ])
+        );
         assert!(!projected.iter().any(|r| r.message.is(Opcode::ItemGrant)));
         let removals: Vec<_> = projected
             .iter()
@@ -517,10 +534,10 @@ mod tests {
         let before = Inventory::from([
             (
                 visible,
-                BTreeMap::from([(40002, 464), (40008, 489), (40014, 505), (40020, 460)]),
+                singles([(40002, 464), (40008, 489), (40014, 505), (40020, 460)]),
             ),
-            (empty, BTreeMap::from([(40029, 489)])),
-            (hidden, BTreeMap::from([(40030, 489)])),
+            (empty, singles([(40029, 489)])),
+            (hidden, singles([(40030, 489)])),
         ]);
         let mut continuous = before.clone();
         let projected = project_chunk(
@@ -537,7 +554,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             continuous[&visible],
-            BTreeMap::from([(40002, 464), (40008, 489), (40028, 507)])
+            singles([(40002, 464), (40008, 489), (40028, 507)])
         );
         assert_eq!(continuous[&empty], before[&empty]);
         assert_eq!(continuous[&hidden], before[&hidden]);
@@ -609,7 +626,10 @@ mod tests {
             .encode()
         };
         // Continuous playback has one extra item omitted from this chunk.
-        continuous.get_mut(&actor).unwrap().insert(7, 465);
+        continuous
+            .get_mut(&actor)
+            .unwrap()
+            .insert(7, ItemStack::single(465));
         for instance in 1..=5 {
             push(grant(instance));
         }
@@ -698,6 +718,6 @@ mod tests {
         assert!(apply(&statistics, &mut local, &mut continuous, &mut projected).unwrap());
         assert_eq!(projected.len(), 1);
         assert_eq!(projected[0].message, remove(2.0, actor, 2).message);
-        assert_eq!(continuous[&actor], BTreeMap::from([(1, 465)]));
+        assert_eq!(continuous[&actor], singles([(1, 465)]));
     }
 }

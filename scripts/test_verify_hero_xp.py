@@ -94,6 +94,45 @@ class HeroXpTests(unittest.TestCase):
                 [*prefix, resource("000005e042b40000080001000000"), *PAYMENT], aral=True
             )
 
+    def test_credited_tower_finish_uses_kill_attribute_and_smaller_shared_pool(self):
+        # 8033dd36 record 35862. Here the levels are remapped to
+        # the join level for the preview reader. 9.6 * 1.1 / 2 = 5.28.
+        prefix = [
+            VARYA,
+            (0x03F3, struct.pack(">I4xI", 273, 1503)),
+            (0x03F3, struct.pack(">I4xI", 249, 1505)),
+            (0x0430, bytes.fromhex("000005e0000007dc000000000000")),
+            (0x041C, bytes.fromhex("000005dfffffffff3f80000029000000000000000000")),
+            resource("000005df3f800000090001000000"),
+        ]
+        payouts = [
+            resource("000005e140a8f5c3080001000000"),
+            resource("000005df40a8f5c3080001000000"),
+        ]
+        totals = check([*prefix, *payouts, *PAYMENT], aral=True)
+        self.assertEqual((totals.groups, totals.awards), (1, 2))
+        with self.assertRaisesRegex(ValueError, "XP order"):
+            check([*prefix, *reversed(payouts), *PAYMENT], aral=True)
+        # Original nonhero finish in ARAL record 45736. The second
+        # recipient inherits the first adjusted share.
+        totals = Totals()
+        first, second = struct.unpack(">ff", bytes.fromhex("418c72b141cba64d"))
+        Kill(
+            1501, 10, True, [(1502, 8, first), (1501, 9, second)], npc_finish=True
+        ).verify(True, totals)
+        self.assertEqual(totals.awards, 2)
+
+    def test_rise_gap_is_independent_for_each_recipient_and_only_caps_loss(self):
+        first, second, third, solo = struct.unpack(
+            ">ffff", bytes.fromhex("409be76c3fec8b443eac083441f1eb85")
+        )
+        totals = Totals()
+        Kill(
+            1500, 3, True, [(1500, 2, first), (1504, 4, second), (1502, 8, third)]
+        ).verify(False, totals)
+        Kill(1500, 5, True, [(1500, 1, solo)]).verify(False, totals)
+        self.assertEqual(totals.awards, 4)
+
     def test_aral_killer_and_both_helpers_keep_distinct_float_words(self):
         # ARAL first match, 0430 at server record 27782. All three are
         # level six, the victim is level seven.

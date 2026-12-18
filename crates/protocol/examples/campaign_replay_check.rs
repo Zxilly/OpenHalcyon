@@ -20,6 +20,9 @@ use uuid::Uuid;
 const TICK_HZ: f32 = 20.0;
 const EMPTY_ITEM: u32 = 0xffff;
 const HERO_COUNT: usize = 6;
+// HeroSpawn includes the reusable flask and vision totem. The equipment
+// row in 048D only reports purchases. Match both handle and template.
+const FREE_TOOLS: [(u32, u32); 2] = [(2000, 457), (2001, 526)];
 const BLUE_SCORE_KEY: u32 = 0x7c9d_df52;
 const RED_SCORE_KEY: u32 = 0xe674_f03d;
 
@@ -138,7 +141,7 @@ fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
     let mut previous_stats: Option<(f32, StatisticsWireBody)> = None;
     let mut team_points = [None, None];
     let mut all_spawned = BTreeMap::new();
-    let mut actors = BTreeMap::<u32, BTreeMap<u32, u32>>::new();
+    let mut actors = BTreeMap::<u32, halcyon_protocol::ItemStacks>::new();
     let mut zones = BTreeSet::new();
     for (index, chunk) in manifest.chunks.iter().enumerate() {
         let filename = format!("{:08}.vgr", chunk.index);
@@ -208,15 +211,22 @@ fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
                     let (item, _) = ItemGrantBody::read_with_padding(&message.body)?;
                     if let Some(known) = actors.get_mut(&item.actor) {
                         require(
-                            known.insert(item.instance, item.item).is_none() || !continuous,
+                            item.apply_to(known).is_some() || !continuous,
                             "duplicate item instance in continuous replay",
                         )?;
+                    }
+                }
+                Some(Opcode::ItemActivated) => {
+                    if let Some((actor, handle)) = message.self_targeted_item()
+                        && let Some(items) = actors.get_mut(&actor)
+                    {
+                        halcyon_protocol::ItemStack::consume_self_targeted(items, handle);
                     }
                 }
                 Some(Opcode::ConsumeItem) => {
                     let (item, _) = ConsumeItemBody::read_with_padding(&message.body)?;
                     if let Some(known) = actors.get_mut(&item.actor) {
-                        known.remove(&item.instance);
+                        item.apply_to(known);
                     }
                 }
                 Some(Opcode::ModifyActorAttribute) => {
@@ -283,7 +293,22 @@ fn inspect(root: &Path, continuous: bool) -> io::Result<ReplaySummary> {
                             .collect::<Vec<_>>();
                         let mut expected = equipment.clone();
                         expected.sort_unstable();
-                        let mut observed = known.values().copied().collect::<Vec<_>>();
+                        let mut observed = known.clone();
+                        // Older replays omit the tools altogether. If either
+                        // handle is present both grants must be intact.
+                        if FREE_TOOLS.iter().any(|(id, _)| observed.contains_key(id)) {
+                            for (id, template) in FREE_TOOLS {
+                                require(
+                                    observed.remove(&id)
+                                        == Some(halcyon_protocol::ItemStack::single(template)),
+                                    "invalid starter equipment in terminal snapshot",
+                                )?;
+                            }
+                        }
+                        let mut observed = observed
+                            .into_values()
+                            .map(|s| s.template)
+                            .collect::<Vec<_>>();
                         observed.sort_unstable();
                         require(
                             expected == observed,

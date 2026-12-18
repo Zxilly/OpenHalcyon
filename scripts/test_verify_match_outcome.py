@@ -15,6 +15,50 @@ def statistics(*amounts):
 
 
 class Outcomes(unittest.TestCase):
+    def test_ambient_column_counts_original_fractional_payouts_once(self):
+        # ARAL 00 #6853 and #6855. A checkpoint repeats the first instance.
+        payout = record(0x043F, bytes.fromhex(
+            "000005e1000005e1340000001305002c00014252000000000000000000000000000000000000"
+        ))
+        stacks = record(0x043F, bytes.fromhex(
+            "000005e1000005e1bc0000001306002d00350000000000000000000000000000000000000000"
+        ))
+        report = bytearray(1614)
+        struct.pack_into(">2I", report, 0, 1500, 1505)
+        struct.pack_into(">f", report, 420, 52.5)
+        packets = [payout, stacks, payout, record(0x048D, report),
+                   record(0x03F1, bytes.fromhex("000000020200"))]
+        verify(packets)
+        for incorrect in (53, 105, 52.5 + 15):
+            struct.pack_into(">f", report, 420, incorrect)
+            with self.assertRaisesRegex(ValueError, "1505 ambient gold"):
+                verify(packets)
+
+    def test_aral_personal_turret_column_omits_crystal_and_tracks_player_order(self):
+        packets = [
+            record(0x03F3, struct.pack(">I4xI", 285, actor))
+            for actor in range(1500, 1506)
+        ]
+        # ARAL 00, raw impacts at #43643 and #98475. Put the turret
+        # attacker in slot one so the audit must read the player column.
+        tower = bytes.fromhex("000007df000005dcc33776d500010100000000000000")
+        crystal = bytes.fromhex("000007d1000005dec34ac5d900050100000000000000")
+        packets.extend([
+            record(0x03F2, struct.pack(">III", 300, 0, 2015)),
+            record(0x03F2, struct.pack(">III", 292, 0, 2001)),
+            record(0x041E, tower),
+            record(0x041E, crystal),
+        ])
+        report = bytearray(1614)
+        struct.pack_into(">6I", report, 0, 1502, 1500, 1501, 1503, 1504, 1505)
+        struct.pack_into(">4I", report, 1596, 0x433776D5, 0, 0x434AC5D9, 0)
+        struct.pack_into(">I", report, 356, 0x433776D5)
+        result = record(0x03F1, bytes.fromhex("000000020200"))
+        verify([*packets, record(0x048D, report), result])
+        struct.pack_into(">I", report, 352, 0x434AC5D9)
+        with self.assertRaisesRegex(ValueError, "player 1502 tower"):
+            verify([*packets, record(0x048D, report), result])
+
     def test_blackclaw_structure_damage_does_not_type_its_spell_hits(self):
         packets = [
             record(0x03F2, struct.pack(">III", 339, 0, 2011)),

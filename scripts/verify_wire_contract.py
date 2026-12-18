@@ -72,7 +72,7 @@ or a single `.vgr` file):
    - `0x0446 TimeoutBuff`: `0` generic buff timeout emissions (excluding official callback defs).
    - `0x041E HealthImpact`: `0` self-regen micro-heals (`src==tgt`, `0 < val < 1.0`) and total
      micro-heal rate `<= 5.0/min`.
-   - `0x0429 ModifyAbilityCharges`: rate `<= 30.0/min`.
+   - `0x0429 ModifyAbilityCharges`: rate `<= 30.0/min` or a complete spend/recharge trace for both Viola notes.
    - `0x041D res[2]` Energy sync: `> 0` hero energy updates whenever mana-using heroes cast.
    - `0x041D res[0]` HP micro-spam: `0 < |val| < 0.2` delta updates `<= 10.0/min`.
    - Turret damage ramping: fresh `>= 3`-hit turret bursts on a hero (`<= 5.0s` gap, reset on
@@ -126,6 +126,7 @@ OP_MOD_ATTR = 0x041C
 OP_MOD_RES = 0x041D
 OP_HEALTH_IMPACT = 0x041E
 OP_CREATE_ZONE = 0x0421
+OP_MOD_COOLDOWN = 0x0428
 OP_MOD_CHARGES = 0x0429
 CHARGE_BODY = struct.Struct(">IIIB")
 CHARGE_SET_MODE = 1
@@ -167,19 +168,27 @@ TURRET_PROJECTILE_PROFILE = 0x1813FA9A
 TURRET_PROJECTILE_OPERANDS = {112, 113}  # Fold and Rise towers, excluding crystals.
 LANE_PROJECTILE_PROFILE = 0x005DD10C
 LANE_PROJECTILE_OPERAND = 79
+RISE_RANGED_MINIONS = {335, 337, 338}
+HERO_SHIELD_OFFSET = 202
+MELEE_MINION_DEFENSE = 33.0
+MELEE_RANGE_LIMIT = 4.0
 HERO_ARMOR_OFFSET = 190
 HERO_LEVEL_OFFSET = 294
+GRACE_TEMPLATE = 406
+GRACE_GUARD_OMNI = 923
+GRACE_PASSIVE_REDUCTION = 0.08
+GRACE_GUARD_REDUCTION = 0.4
 TONY_TEMPLATE = 397
 HERO_BARRIER_OFFSET = 338
 TONY_PERK_BARRIER = 858
 HERO_BARRIER = 347
 MINION_TEMPLATES = {286, 287, 288, 289, 290, 318, 335, 336, 337, 338, 364, 365, 366, 367, 368}
-# All 43 `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
+# All `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
 # that must never spawn with `skin_hash == 0` (Android `0xc567f0` EMPTY_SKIN crash).
 COMBAT_CHILD_AND_PET_TEMPLATES = {
     247, 248, 262, 263, 264, 270, 271, 272, 277, 278, 283, 284,
-    374, 375, 377, 378, 379, 380, 381, 382, 383, 386, 387, 394, 398,
-    402, 405, 407, 410, 411, 414, 415, 416, 417, 431, 433, 437, 438,
+    374, 375, 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387, 394, 398,
+    400, 402, 405, 407, 410, 411, 414, 415, 416, 417, 431, 433, 437, 438,
     448, 918, 920, 921, 923,
 }
 # Child-entity-only controller buffs (e.g. `712` Buff_Lyra_SpiritFlame dereferencing target->owner
@@ -197,14 +206,18 @@ BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 # 5v5 river/lane boost 187, Skye target-lock 606).
 LOCAL_ACTION_SPEED_BUFF_DEFS = {55, 187, 606}
 ARDAN_TEMPLATE = 257
+VANGUARD_BARRIER = 518
 VANGUARD_SPEED = 519
+WEAPON_POWER = 4
+TURRET_WINDUP_TICKS = 4
 SPEED_BUFF_DEFS = {21, 55, 187, 253, 254, 256, 278, 279, 280, 281, 282, 606}
 NON_HERO_HIGH_BUFF_DEFS = {1062}
 # Official server uses 0x0441 for stack-refresh passives (Alpha 689/690, Krul 373/474,
 # SAW 445, Fortress 557, Blackfeather 641, Miho 1240) and 0x0446 strictly for
-# timeout-callback buffs (Withdraw 25, Reflex/Crucible 268, Kestrel Stealth 676).
+# timeout-callback buffs (Withdraw 25, Reflex/Crucible 268, Kestrel Stealth 676,
+# Baptiste Perk Empowered 936).
 OFFICIAL_STACK_REFRESH_BUFF_DEFS = {373, 445, 474, 557, 641, 689, 690, 1240}
-OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS = {25, 268, 676}
+OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS = {25, 268, 676, 936}
 
 
 def hero_template_names() -> dict[int, str]:
@@ -381,16 +394,117 @@ def turret_already_at_cap(first_hit, projectiles, resets, barriers):
     )
 
 
+@cache
+def lane_base_defense(template):
+    catalog = Path(__file__).resolve().parents[1] / "crates/data/assets/extra/units_full.json"
+    if not catalog.is_file():
+        return None
+    for unit in json.loads(catalog.read_text(encoding="utf-8")):
+        if unit["is_hero"] and unit["entity_type_id"] == template:
+            return MELEE_MINION_DEFENSE if unit["range"] < MELEE_RANGE_LIMIT else 0.0
+    return None
+
+
+def release_reset(shots, left, right):
+    """Match two HP impacts to consecutive, distinct launches more than 5s apart."""
+    if right - left <= 4.0:
+        return False
+    releases = [shot for shot in shots if left - 1.0 <= shot[0] < right]
+    if len(releases) != 2:
+        return False
+    (a, pid, src), (b, other, dst) = releases
+    return (src == dst and pid != other and a < left < b and 0 < right - b <= 1
+            and b - a > 5.0)
+
+
 class TurretEvidence:
     """Check consecutive launches independently from the gaps between HP impacts."""
 
     def __init__(self):
         self.armor = defaultdict(list)
+        self.grace = set()
+        self.guards = defaultdict(list)
+        self.guard_instances = {}
+        self.vanguard_barriers = defaultdict(list)
+        self.windups = defaultdict(dict)
+        self.weapon_changes = defaultdict(list)
         self.levels = defaultdict(list)
         self.invalidated = defaultdict(list)
         self.shield_losses = defaultdict(list)
         self.lane_shots = defaultdict(list)
+        self.lane_defenses = defaultdict(list)
         self.lane_hits = defaultdict(list)
+
+    def armor_at(self, hero, t):
+        # A level between checkpoints can change base armor. Only use the
+        # following declaration if its level and item layers confirm the change.
+        rows = self.armor[hero]
+        before = next((r for r in reversed(rows) if r[0] <= t), None)
+        if not before:
+            return None
+        left, level, base, bonus, pct = before
+        levels = [v for v in self.levels[hero] if left < v <= t]
+        if (not 0 <= t - left <= REPLAY_CHUNK_SECONDS or not 1 <= level <= 12
+                or not (base > 0 and bonus >= 0 and pct == 0)
+                or not math.isfinite(base + bonus)
+                or any(left < v <= t for v in self.invalidated[hero])):
+            return None
+        if levels:
+            after = next((r for r in rows if r[0] > t), None)
+            if not after:
+                return None
+            right, new_level, new_base, new_bonus, new_pct = after
+            if (right - left > REPLAY_CHUNK_SECONDS or new_level != level + len(levels)
+                    or new_level > 12 or not base < new_base or new_bonus != bonus or new_pct != pct
+                    or any(t < v <= right for v in self.invalidated[hero] + self.levels[hero])):
+                return None
+            base = new_base
+        return base + bonus
+
+    def started_before_upgrade(self, tower, hero, fired, following, impact, loss):
+        # The shot uses weapon power at 0415, not 040D. A 041C in that
+        # windup can raise the next two shots' common base (Rise, 784s).
+        tick = simulation_tick(fired)
+        next_tick = simulation_tick(following)
+        if tick is None or next_tick is None:
+            return None
+        windups = self.windups[tower]
+        if any(windups.get(t - TURRET_WINDUP_TICKS) != hero for t in (tick, next_tick)):
+            return None
+        changes = [v for t, v in self.weapon_changes[tower]
+                   if tick - TURRET_WINDUP_TICKS < t <= next_tick - TURRET_WINDUP_TICKS]
+        if len(changes) != 1 or changes[0] <= 0:
+            return None
+        armor = self.armor_at(hero, impact)
+        if armor is None or armor != self.armor_at(hero, following):
+            return None
+        return loss + changes[0] * 100 / (100 + armor)
+
+    def switched_opener(self, target, t, loss, hero, burst):
+        # Convert a fully absorbed shot to the *next* victim's defenses.
+        # A first HP hit at stack 1 and two later HP hits at the cap must
+        # independently reproduce the observed shield loss.
+        start = burst[0][0]
+        armor = self.armor_at(target, t)
+        if armor is None or target in self.grace or len(burst) < 3:
+            return None
+        raw = loss * (100 + armor) / 100
+        first = None
+        for (when, damage), scale in zip(burst, (1.625, 2.25, 2.25)):
+            defense = self.armor_at(hero, when)
+            if defense is None:
+                return None
+            reduction = 0.0
+            if hero in self.grace:
+                reduction = GRACE_PASSIVE_REDUCTION
+                if any(left <= when < right for left, right in self.guards[hero]):
+                    reduction += GRACE_GUARD_REDUCTION
+            baseline = raw * (1 - reduction) * 100 / (100 + defense)
+            if not math.isclose(damage, baseline * scale, abs_tol=0.001):
+                return None
+            if when == start:
+                first = baseline
+        return first
 
     def at_start_armor(self, hero, start, end, damage):
         # Only undo witnessed level growth bracketed by full declarations.
@@ -413,15 +527,37 @@ class TurretEvidence:
         return damage * (100 + new_base + bonus) / (100 + base + bonus)
 
     def lane_component(self, hero, start, loss_t, end):
-        # One shield delta can combine multiple impacts. A lane shot must
-        # be in flight and its own damage identical on either side of the loss.
-        sources = {src for t, src in self.lane_shots[hero] if 0 < loss_t - t <= 1.0}
+        # One shield delta can combine multiple impacts. Prefer an identical
+        # measured hit by the same minion on both sides of the shield loss.
+        releases = [(src, raw) for t, src, raw in self.lane_shots[hero] if 0 < loss_t - t <= 1.0]
+        sources = {src for src, _ in releases}
         hits = self.lane_hits[hero]
         before = {(src, value) for t, src, value in hits
                   if start - 1.0 <= t < loss_t and src in sources}
         after = {(src, value) for t, src, value in hits if loss_t < t <= end}
         matches = before & after
-        return next(iter(matches))[1] if len(matches) == 1 else None
+        if matches:
+            return next(iter(matches))[1] if len(matches) == 1 else None
+
+        # Rise 040D carries the unmodified weapon value. Only use a single
+        # release, a subsequent live stat sample and unchanged defenses.
+        # The resulting residual must predict both later tower impacts.
+        if len(releases) != 1 or releases[0][1] is None:
+            return None
+        source, raw = releases[0]
+        if any(src == source and start <= t <= end for t, src, _ in hits):
+            return None
+        for sampled, template, armor, shield in self.lane_defenses[hero]:
+            if sampled < loss_t:
+                continue
+            if (sampled - loss_t > REPLAY_CHUNK_SECONDS or not 0 < raw < math.inf
+                    or any(loss_t <= t <= sampled for t in self.invalidated[hero] + self.levels[hero])):
+                return None
+            defense = lane_base_defense(template)
+            if defense is None or not (0 < armor < math.inf and 0 < shield < math.inf):
+                return None
+            return raw * 100 / (100 + defense + (armor + shield) * 0.5)
+        return None
 
     def bridges(self, hero, previous, current, shots, hits, resets):
         """Require an unbroken sequence of releases with measured shield losses."""
@@ -453,6 +589,7 @@ class AbsorbedTurretShot(NamedTuple):
     target: int
     damage: float
     already_capped: bool
+    equivalent_opener: Optional[float] = None
 
 
 class TonyBarrier(NamedTuple):
@@ -495,7 +632,7 @@ def confirmed_tony_opener(hero, first_hit, shots, hits, resets, pairs) -> Option
 
 
 def confirmed_turret_barrier(
-    hero, burst, shots, hits, resets, barriers, verified_losses, previous_cap, barrage, evidence
+    tower, hero, burst, shots, hits, resets, barriers, verified_losses, previous_cap, barrage, evidence
 ) -> Optional[AbsorbedTurretShot]:
     """Recover one fully absorbed tower shot using releases and measured shield loss.
 
@@ -520,11 +657,34 @@ def confirmed_turret_barrier(
         return None
     values = barriers.get(target, ())
     drops = []
+    adjusted = {}
     for i, ((raised, before), (t, after)) in enumerate(zip(values, values[1:]), 1):
-        if not (0 < t - raised <= 1.0 and start < t < current and t - start <= 1.0 and 0 < after < before):
+        if not (raised < t and start < t < current and t - start <= 1.0 and 0 < after < before):
+            continue
+        if t - raised > 1.0 and not any(
+                granted == raised and t < until for granted, until in evidence.vanguard_barriers[target]):
             continue
         loss = before - after
+        if target != hero:
+            equivalent = evidence.switched_opener(target, t, loss, hero, burst)
+            if equivalent is not None:
+                releases = [shot for shot in shots if first_t < shot[0] <= burst[2][0]]
+                if (len(releases) == 2 and len({pid, current_pid, *(r[1] for r in releases)}) == 4
+                        and all(r[2] == hero and 0 < when - r[0] <= 1.0
+                                for r, (when, _) in zip(releases, burst[1:]))
+                        and first_t < releases[0][0] < second_t < releases[1][0]
+                        and not any(current <= reset <= releases[1][0] for reset in resets)
+                        and sum(math.isclose(a - b, loss, abs_tol=0.001)
+                                for (ra, a), (rb, b) in zip(values, values[1:])
+                                if start < rb < current and 0 < rb - ra <= 1 and 0 < b < a) == 1):
+                    return AbsorbedTurretShot(target, loss, False, equivalent)
         drops.append(loss)
+        if target == hero:
+            base = evidence.started_before_upgrade(tower, hero, start, current, t, loss)
+            if (base and math.isclose(first, base * 1.625, abs_tol=0.001)
+                    and math.isclose(second, base * 2.25, abs_tol=0.001)):
+                drops.append(base)
+                adjusted[base] = loss
         lane = evidence.lane_component(hero, start, t, current) if target == hero else None
         if (lane is not None and math.isclose(first, (loss - lane) * 1.625, abs_tol=0.001)
                 and math.isclose(second, (loss - lane) * 2.25, abs_tol=0.001)):
@@ -532,7 +692,7 @@ def confirmed_turret_barrier(
         # The host sends one final shield balance per tick. A simultaneous
         # barrage hit can mask a tower opener. Both later multipliers must
         # independently agree with the isolated excess, even after a cap.
-        extra = barrage.shield_excess(values, i)
+        extra = barrage.shield_excess(target, values, i)
         if (extra is not None and math.isclose(first, extra * 1.625, abs_tol=0.001)
                 and math.isclose(second, extra * 2.25, abs_tol=0.001)):
             drops.append(extra)
@@ -579,6 +739,8 @@ def confirmed_turret_barrier(
                 and end - current <= 5.0 and 0 < second_t - end <= 1.0
                 and not any(current <= t <= end for t in resets)
                 and math.isclose(first, loss * 1.625, abs_tol=0.001)):
+            if loss in adjusted:
+                return AbsorbedTurretShot(target, adjusted[loss], False, loss)
             return AbsorbedTurretShot(target, loss, already_capped=False)
     return None
 
@@ -788,6 +950,9 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
 SKYE_TEMPLATE = 265
 FORWARD_BARRAGE_PROJECTILE = 110
 FORWARD_BARRAGE_DURATION_S = 3.0
+FORWARD_BARRAGE_HIT = 608
+FORWARD_BARRAGE_HIT_DURATION = 0x3266  # truncated binary16 0.2 s, ARAL 08 #7414
+FORWARD_BARRAGE_MAX_FLIGHT_TICKS = math.ceil(12 / 16 * REPLAY_TICK_HZ)
 FORWARD_BARRAGE_SHOT_TICKS = REPLAY_TICK_HZ // 10
 
 
@@ -800,11 +965,45 @@ class BarrageEvidence:
         self.arrivals = {}
         self.impacts = defaultdict(list)
         self.hits = set()
+        self.launches = {}
+        self.contacts = defaultdict(list)
 
     def fire(self, actor, pid, t):
         start = self.active.get(actor)
-        if start is not None and 0 < t - start <= FORWARD_BARRAGE_DURATION_S:
+        if start is not None and 0 <= t - start <= FORWARD_BARRAGE_DURATION_S:
             self.shots[pid] = (actor, start, t)
+            tick = simulation_tick(t)
+            if tick is not None:
+                self.launches[actor, tick] = (start, pid)
+
+    def contact(self, actor, target, t, instance):
+        tick = simulation_tick(t)
+        if actor in self.active and instance and tick is not None:
+            self.contacts[target, tick].append((actor, self.active[actor], instance))
+
+    def native_run(self, target, times, shooter=None):
+        # Directed shots in ARAL 08 have no 0410. Require distinct short
+        # hit markers on this target and an equally spaced train of earlier
+        # launches from a single cast. A restored keyframe is not a hit.
+        ticks = [simulation_tick(t) for t in times]
+        if None in ticks or any(
+            b - a != FORWARD_BARRAGE_SHOT_TICKS for a, b in zip(ticks, ticks[1:])
+        ):
+            return False
+        rows = [self.contacts.get((target, tick), ()) for tick in ticks]
+        if any(len(row) != 1 for row in rows):
+            return False
+        actor, start, _ = rows[0][0]
+        if shooter is not None and shooter != actor:
+            return False
+        if (any(row[0][:2] != (actor, start) for row in rows)
+                or len({row[0][2] for row in rows}) != len(rows)):
+            return False
+        for lag in range(1, FORWARD_BARRAGE_MAX_FLIGHT_TICKS + 1):
+            fires = [self.launches.get((actor, tick - lag)) for tick in ticks]
+            if all(f and f[0] == start for f in fires) and len(set(fires)) == len(rows):
+                return True
+        return False
 
     def detonate(self, pid, t, contact):
         shot = self.shots.pop(pid, None)
@@ -821,19 +1020,29 @@ class BarrageEvidence:
         if fired < t and before == fired:
             self.arrivals[actor, t] = (pid, start, fired)
 
-    def shield_excess(self, balances, middle):
+    def shield_excess(self, target, balances, middle):
         """Isolate one extra loss inside five matching Forward Barrage hits."""
         if middle < 3 or middle + 2 >= len(balances):
             return None
         samples = balances[middle - 3:middle + 3]
+        native = self.native_run(target, [t for t, _ in samples[1:]])
         drops = []
         shots = []
         for (prev, before), (t, after) in zip(samples, samples[1:]):
             impacts = self.impacts.get(t, ())
-            if len(impacts) != 1 or not (0 < t - prev <= 1 and 0 < after < before):
+            if not (0 < t - prev <= 1 and 0 < after < before):
                 return None
-            shots.append(impacts[0])
+            if not native:
+                if len(impacts) != 1:
+                    return None
+                shots.append(impacts[0])
             drops.append(before - after)
+        if not native and not self.same_stationary_burst(shots, samples):
+            return None
+        return self.middle_drop(drops)
+
+    @staticmethod
+    def same_stationary_burst(shots, samples):
         # Require a single cast, identical impact coordinates and distinct
         # projectiles at 100 ms intervals in both launch and impact order.
         if len({shot[:3] for shot in shots}) != 1 or len({shot[3] for shot in shots}) != 5:
@@ -844,11 +1053,21 @@ class BarrageEvidence:
                     later = tick_start(later)
                 if earlier != later:
                     return None
+        return True
+
+    @staticmethod
+    def middle_drop(drops):
         if not all(math.isclose(drops[i], drops[0], abs_tol=0.001) for i in (1, 3, 4)):
             return None
         return drops[2] - drops[0] if drops[2] > drops[0] else None
 
     def confirms(self, actor, target, t):
+        before = t
+        for _ in range(FORWARD_BARRAGE_SHOT_TICKS):
+            before = tick_start(before)
+        if ((actor, target, before) in self.hits and (actor, target, t) in self.hits
+                and self.native_run(target, [before, t], actor)):
+            return True
         current = self.arrivals.get((actor, t))
         if current is None:
             return False
@@ -877,11 +1096,117 @@ def simulation_tick(t):
     return tick if struct.unpack(">f", struct.pack(">f", tick / REPLAY_TICK_HZ))[0] == t else None
 
 
+# Viola has independent two-charge notes. At overdrive, the 3 s recharge
+# can take 39 ticks with 35% CDR. Both tracks together can exceed 30
+# updates/min without a single redundant set.
+VIOLA_TEMPLATE = 924
+VIOLA_NOTE_HASHES = (0x16FA5609, 0x13FA5150)
+VIOLA_CAPACITY = 2
+VIOLA_RECHARGE_TICKS = round(3 * (1 - 0.35) * REPLAY_TICK_HZ)
+VIOLA_COOLDOWN_TICKS = round(0.3 * REPLAY_TICK_HZ)
+VIOLA_COOLDOWN_BITS = 0x3E99999A
+NOTE_COOLDOWN = struct.Struct(">IIIB")
+
+
+def verified_note_charges(records, heroes):
+    """Prove every set in a high-rate stream, including the first spend."""
+    casts, cooldowns, last_cast, balances, recharging = {}, {}, {}, {}, {}
+    for _, t, op, body in records:
+        if op == OP_PLAY_PT_ABILITY and len(body) >= 17:
+            actor = struct.unpack_from(">I", body)[0]
+            if heroes.get(actor, {}).get("template") == VIOLA_TEMPLATE:
+                casts[actor, body[16]] = t
+        elif op == OP_MOD_COOLDOWN and len(body) >= NOTE_COOLDOWN.size:
+            actor, ability, duration, mode = NOTE_COOLDOWN.unpack_from(body)
+            if duration == VIOLA_COOLDOWN_BITS and mode == CHARGE_SET_MODE:
+                cooldowns[actor, ability] = t
+        elif op == OP_MOD_CHARGES:
+            if len(body) < CHARGE_BODY.size:
+                return False
+            actor, slot, new, mode = CHARGE_BODY.unpack_from(body)
+            tick = simulation_tick(t)
+            if (heroes.get(actor, {}).get("template") != VIOLA_TEMPLATE
+                    or slot >= len(VIOLA_NOTE_HASHES) or tick is None
+                    or mode != CHARGE_SET_MODE or new > VIOLA_CAPACITY):
+                return False
+            key = actor, slot
+            old = balances.get(key, VIOLA_CAPACITY)
+            if new == old - 1:
+                if (casts.get(key) != t or cooldowns.get((actor, VIOLA_NOTE_HASHES[slot])) != t
+                        or key in last_cast and tick - last_cast[key] < VIOLA_COOLDOWN_TICKS):
+                    return False
+                last_cast[key] = tick
+                recharging.setdefault(key, tick)
+            elif new == old + 1 and key in recharging:
+                if tick - recharging[key] < VIOLA_RECHARGE_TICKS:
+                    return False
+                if new == VIOLA_CAPACITY:
+                    del recharging[key]
+                else:
+                    recharging[key] = tick
+            else:
+                return False
+            balances[key] = new
+    return bool(balances) and not recharging
+
+
 def outside_channel_window(previous, now):
     start, end = simulation_tick(previous), simulation_tick(now)
     if start is not None and end is not None:
         return end - start > CHANNEL_VISUAL_TICKS
     return now - previous > 0.45
+
+
+class JouleBeam:
+    """One point cast and one facing PFX sustain the entire Big Red Button."""
+
+    TEMPLATE = 253
+    SELECTOR = 2
+    PROTON_CANNON = 0x3851EF78
+    WINDUP_TICKS = 12
+    # CHANNEL_TIME 1.5, TICKS_PER_SECOND 6. Quantize cumulative offsets,
+    # not each period separately. Each offset can explain at most one hit.
+    PULSES = frozenset((0, 3, 6, 10, 13, 16, 20, 23, 26))
+
+    def __init__(self):
+        self.aim = {}
+        self.started = {}
+        self.confirmed_hits = 0
+
+    def cancel(self, actor):
+        self.aim.pop(actor, None)
+        self.started.pop(actor, None)
+
+    def point(self, actor, t, body):
+        self.cancel(actor)
+        tick = simulation_tick(t)
+        if tick is not None and body[16] == self.SELECTOR:
+            x, _, z = struct.unpack_from(">3f", body, 4)
+            self.aim[actor] = (tick, x, z)
+
+    def play(self, actor, t, body):
+        pending = self.aim.pop(actor, None)
+        tick = simulation_tick(t)
+        if pending is None or tick is None:
+            return
+        cast, x, z = pending
+        ox, _, oz, heading = struct.unpack_from(">4f", body, 8)
+        if (tick - cast in (self.WINDUP_TICKS, self.WINDUP_TICKS + 1)
+                and math.isfinite(x + z + ox + oz + heading)
+                and math.hypot(z - oz, x - ox) > 0.001
+                and math.cos(heading - math.atan2(z - oz, x - ox)) > 0.999):
+            self.started[actor] = (tick, set())
+
+    def hit(self, actor, t):
+        if actor not in self.started:
+            return False
+        start, seen = self.started[actor]
+        tick = simulation_tick(t)
+        if tick is None or tick - start not in self.PULSES or tick in seen:
+            return False
+        seen.add(tick)
+        self.confirmed_hits += 1
+        return True
 
 
 class WarhawkEvidence:
@@ -1334,6 +1659,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     det_prior_proj_ticks: set = set()
     barrage = BarrageEvidence()
     warhawk = WarhawkEvidence()
+    joule = JouleBeam()
     impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
     impact_000a_tgts_by_tick: Dict[Tuple[int, float, int], set] = defaultdict(set)
     impact_000a_all_hits: Dict[Tuple[int, int], List[Tuple[int, float, float]]] = defaultdict(list)
@@ -1369,6 +1695,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     turret_projectiles: Dict[int, List[Tuple[float, int, int]]] = defaultdict(list)
     turret_unverified_shots = defaultdict(list)
     turret_evidence = TurretEvidence()
+    turret_evidence.grace.update(a for a in hero_set if hero_meta[a]["template"] == GRACE_TEMPLATE)
     hero_barriers = defaultdict(list)
     barrier_balance = {}
     tony_stats = {}
@@ -1519,6 +1846,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     for record_index, (ci, t, op, body) in enumerate(records):
         if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
             barrier_balance.pop(struct.unpack_from(">I", body)[0], None)
+            joule.cancel(struct.unpack_from(">I", body)[0])
         if checkpoint_barriers:
             if op == OP_ACTOR_DEATH and len(body) >= 4:
                 checkpoint_barriers.pop(struct.unpack_from(">I", body)[0], None)
@@ -1542,6 +1870,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             turret_evidence.levels[struct.unpack_from(">I", body)[0]].append(t)
         if op in (OP_ACTOR_DEATH, OP_ACTOR_RESPAWN) and len(body) >= 4:
             turret_evidence.invalidated[struct.unpack_from(">I", body)[0]].append(t)
+        if (turret_evidence.guard_instances and len(body) >= 8
+                and op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF)):
+            guard = turret_evidence.guard_instances.pop(struct.unpack_from(">II", body), None)
+            if guard is not None:
+                guard[1] = min(guard[1], t)
         if (pending_tony_grants and op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF)
                 and len(body) >= 8):
             actor, instance = struct.unpack_from(">II", body)
@@ -1559,7 +1892,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     definition == BlitzBoosts.MATCH_START
                     or definition in BlitzBoosts.SPRINT
                 ):
-                    advance_hero_sim(actor, t)
+                    if actor not in forced:
+                        advance_hero_sim(actor, t)
                     boosts[actor].apply(instance, definition, t, duration)
             elif (
                 op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF, OP_MOD_BUFF_DURATION)
@@ -1567,7 +1901,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             ):
                 actor, instance = struct.unpack_from(">II", body)
                 if actor in boosts and instance in boosts[actor].active:
-                    advance_hero_sim(actor, t)
+                    if actor not in forced:
+                        advance_hero_sim(actor, t)
                     if op == OP_MOD_BUFF_DURATION and len(body) >= 12:
                         definition = boosts[actor].active[instance][0]
                         boosts[actor].apply(
@@ -1589,7 +1924,6 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             mb, mf, mp = struct.unpack_from(">3f", body, 74)
             dyn_slot_to_actor[body[745]] = a
             level = struct.unpack_from(">f", body, HERO_LEVEL_OFFSET)[0]
-            turret_evidence.armor[a].append((t, level, *struct.unpack_from(">3f", body, HERO_ARMOR_OFFSET)))
             restored = struct.unpack_from(">f", body, HERO_BARRIER_OFFSET)[0]
             barrier_balance[a] = restored
             if restored > 0:
@@ -1608,6 +1942,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 and t == chunk_start_t[ci] and t > 0 and t % REPLAY_CHUNK_SECONDS == 0
             )
             sample_t = tick_start(t) if checkpoint else t
+            armor = struct.unpack_from(">3f", body, HERO_ARMOR_OFFSET)
+            shield = struct.unpack_from(">3f", body, HERO_SHIELD_OFFSET)
+            turret_evidence.armor[a].append((sample_t, level, *armor))
+            if armor[2] == shield[2] == 0 and min(armor[:2] + shield[:2]) >= 0:
+                turret_evidence.lane_defenses[a].append(
+                    (sample_t, entity_tpl[a], sum(armor[:2]), sum(shield[:2]))
+                )
             if checkpoint:
                 checkpoint_samples.add((a, sample_t))
             if checkpoint and death_state_03f3 == 0:
@@ -1694,6 +2035,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             item_grants_total += 1
         elif op == OP_MOD_ATTR and len(body) >= 15:
             a = struct.unpack_from(">I", body, 0)[0]
+            if entity_tpl.get(a) in TURRET_TEMPLATES and body[12] == WEAPON_POWER:
+                tick = simulation_tick(t)
+                if tick is not None and body[4:8] == bytes.fromhex("ffffffff") and body[13:15] == bytes((1, 0)):
+                    turret_evidence.weapon_changes[a].append((tick, struct.unpack_from(">f", body, 8)[0]))
             if body[12] in (7, 40):
                 turret_evidence.invalidated[a].append(t)
             if a in tony_stats and body[12] in (0, 40) and t > tony_stats[a][0]:
@@ -1703,7 +2048,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 val = struct.unpack_from(">f", body, 8)[0]
                 lyr, sm = body[13], body[14]
                 if a in hero_set:
-                    advance_hero_sim(a, t)
+                    # Do not move the start of a forced segment to an intervening
+                    # stat update. The landing check uses whole ticks from the
+                    # checkpoint. Subtracting rounded f32 timestamps loses them.
+                    if a not in forced:
+                        advance_hero_sim(a, t)
                     hero_ms18_total += 1
                     if sm != 0:
                         hero_ms18_set1 += 1
@@ -1731,6 +2080,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             mark_src_visual(a, t)
             if entity_tpl.get(a) in TURRET_TEMPLATES:
                 turret_0415_by_sel[sel] += 1
+                if sel == 0 and tgt_ab in hero_set and (tick := simulation_tick(t)) is not None:
+                    turret_evidence.windups[a][tick] = tgt_ab
                 if sel == 0 and tgt_ab not in hero_set:
                     turret_nonhero_shots[a].append(t)
             if a in hero_set:
@@ -1765,6 +2116,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             sel = body[16]
             mark_src_visual(a, t)
             if a in hero_set:
+                if hero_meta[a]["template"] == JouleBeam.TEMPLATE:
+                    joule.point(a, t, body)
                 if sel == 0 and hero_meta[a]["template"] == SKYE_TEMPLATE:
                     barrage.active[a] = t
                 ability_casts[a].append(t)
@@ -1970,6 +2323,15 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
             buff_inst_to_def[(tgt, inst)] = df
             is_chunk_kf_buff = ci > 0 and (t - chunk_start_t[ci]) <= 0.25
+            if (not is_chunk_kf_buff and op == OP_APPLY_BUFF_COMPACT
+                    and df == FORWARD_BARRAGE_HIT and dur_b == FORWARD_BARRAGE_HIT_DURATION
+                    and body[16:] in (b"", bytes(6))):
+                barrage.contact(src, tgt, t, inst)
+            if (df == GRACE_GUARD_OMNI and src == tgt and tgt in turret_evidence.grace
+                    and not is_chunk_kf_buff and struct.unpack_from(">e", body, 8)[0] == 3.0):
+                guard = [t, t + 3.0]
+                turret_evidence.guards[tgt].append(guard)
+                turret_evidence.guard_instances[(tgt, inst)] = guard
             if df == TONY_PERK_BARRIER:
                 pending_tony_grants.pop(tgt, None)
             if df == HERO_BARRIER:
@@ -2040,6 +2402,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 dur_s = struct.unpack(">e", struct.pack(">H", dur_b))[0]
                 dur_s = max(dur_s if math.isfinite(dur_s) and dur_s > 0.0 else 2.5, 1.5)
                 local_speed_buff_windows[tgt].append((t, t + dur_s))
+            if (df == VANGUARD_BARRIER and not is_chunk_kf_buff and op == OP_APPLY_BUFF_COMPACT
+                    and tgt in hero_set and src in hero_set and entity_tpl.get(src) == ARDAN_TEMPLATE
+                    and hero_meta[tgt]["team"] == hero_meta[src]["team"]):
+                duration = struct.unpack_from(">e", body, 8)[0]
+                if 0.0 < duration <= 2.0:
+                    barrier = [t, t + duration]
+                    turret_evidence.vanguard_barriers[tgt].append(barrier)
+                    turret_evidence.guard_instances[tgt, inst] = barrier
             if (df == VANGUARD_SPEED and tgt in hero_set and src in hero_set
                     and entity_tpl.get(src) == ARDAN_TEMPLATE
                     and hero_meta[tgt]["team"] == hero_meta[src]["team"]):
@@ -2258,6 +2628,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         elif op == OP_PLAY_PFX and len(body) >= 24:
             pfx_total += 1
             ek, a = struct.unpack_from(">II", body, 0)
+            if ek == JouleBeam.PROTON_CANNON:
+                joule.play(a, t, body)
             pfx_keys[ek] += 1
             pfx_by_actor[a] += 1
             if ek != HEAL_PFX_HASH:
@@ -2288,6 +2660,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             cancel_ab_total += 1
             if len(body) >= 8:
                 a_c, slot_c = struct.unpack_from(">II", body, 0)
+                if slot_c == JouleBeam.SELECTOR and len(body) >= 10 and not body[8]:
+                    joule.cancel(a_c)
                 if a_c in hero_set and slot_c <= 5:
                     lc_t = hero_last_slot_cast_t.get((a_c, slot_c))
                     if lc_t is not None and 0.0 <= (t - lc_t) <= 0.65:
@@ -2319,7 +2693,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             elif (is_unowned_lane_minion(shooter) and proj_target in hero_set
                   and opd == LANE_PROJECTILE_OPERAND and body[14] == body[15]
                   and struct.unpack_from(">I", body, 4)[0] == LANE_PROJECTILE_PROFILE):
-                turret_evidence.lane_shots[proj_target].append((t, shooter))
+                raw = (struct.unpack_from(">f", body, 8)[0]
+                       if entity_tpl.get(shooter) in RISE_RANGED_MINIONS else None)
+                turret_evidence.lane_shots[proj_target].append((t, shooter, raw))
             elif entity_tpl.get(shooter) in TURRET_TEMPLATES:
                 if (proj_target in hero_set and body[14] == body[15]
                         and opd in TURRET_PROJECTILE_OPERANDS
@@ -2435,7 +2811,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     unbacked_channel = (
                         src_hits_since_vis[src] >= 2 and outside_channel_window(last_visual, t) and not has_debuff
                     )
-                    if no_vis_2s or unbacked_channel:
+                    beam_hit = (word == CRYSTAL_IMPACT_WORD and ty == 1 and body[15] == 0
+                                and joule.hit(src, t))
+                    if no_vis_2s or (unbacked_channel and not beam_hit):
                         orphan_player_hits.append({
                             "record": record_index,
                             "t": round(t, 3),
@@ -2710,6 +3088,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     impact_microheal_per_min = impact_microheal_total / duration_min
     impact_self_small_heal_per_min = impact_self_small_heal / duration_min
     charges_0429_per_min = charges_0429_total / duration_min
+    verified_notes = charges_0429_per_min > 30.0 and verified_note_charges(records, hero_meta)
     word_0005_pct = (
         impact_word_hist.get(0x0005, 0) / sum(impact_word_hist.values()) * 100.0
         if impact_word_hist else 0.0
@@ -2853,6 +3232,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         previous_cap = None
 
         def turret_reset_between(t_prev: float, t_next: float) -> bool:
+            if release_reset(shots, t_prev, t_next):
+                return True
             if any(t_prev < t_nh < t_next for t_nh in nonhero_t_list):
                 return True
             # Turret fired at a non-hero (0x0415 sel=0) before the next hero shot's launch
@@ -2877,7 +3258,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 return
             max_d = max(d for _, d in b)
             absorbed = confirmed_turret_barrier(
-                hero_a, b, shots, all_t_hits, resets, hero_barriers, verified_barrier_losses,
+                turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers, verified_barrier_losses,
                 previous_cap, barrage, turret_evidence,
             )
             if absorbed is None:
@@ -2885,7 +3266,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     hero_a, b[0], shots, all_t_hits, resets, tony_barrier_pairs.get(hero_a)
                 )
             if absorbed and not absorbed.already_capped:
-                first_d = absorbed.damage
+                first_d = absorbed.equivalent_opener or absorbed.damage
             ratio_b = max_d / first_d
             entry = {
                 "turret": turret_a,
@@ -3120,7 +3501,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         "buff_0446_never_sent": {
             "pass": buff_0446_generic == 0,
             "value": f"{buff_0446_generic} generic 0x0446 (raw={buff_0446_total})",
-            "threshold": "0 generic 0x0446 TimeoutBuff (excluding official callback defs 25/268/676)",
+            "threshold": "0 generic 0x0446 TimeoutBuff (excluding official callback defs 25/268/676/936)",
         },
         "impact_041e_no_microheal_flood": {
             "pass": (
@@ -3136,9 +3517,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "threshold": "0 self <1.0, <=20.0/min self <10 HP (no passive/fountain 0x041E flood), <=5.0/min micro",
         },
         "charges_0429_no_spam": {
-            "pass": charges_0429_per_min <= 30.0,
+            "pass": charges_0429_per_min <= 30.0 or verified_notes,
             "value": f"{charges_0429_total} total ({charges_0429_per_min:.1f}/min)",
-            "threshold": "<= 30.0 / min 0x0429 ModifyAbilityCharges",
+            "threshold": "<= 30.0/min or all Viola spends and recharges verified",
+            "verified_note_cycles": verified_notes,
         },
         "impact_crystal_ty_official": {
             "pass": impact_000a_total == 0 or impact_000a_ty0_pct <= 5.0,
@@ -3464,6 +3846,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "sample_premature_0ms_ranged_bonus": premature_0ms_ranged_bonus[:6],
                 "player_actor": player_actor,
                 "player_dmg_total": player_dmg_total,
+                "joule_confirmed_player_hits": joule.confirmed_hits,
                 "orphan_player_dmg_count": len(orphan_player_hits),
                 "warhawk_confirmed_player_hits": len(warhawk_backed),
                 "orphan_player_dmg_pct": round(orphan_player_dmg_pct, 2),

@@ -22,6 +22,11 @@ RESOURCE = struct.Struct(">IfBBBB2s")
 KILLS, DEATHS = 41, 42
 KILL_RUN, DEATH_RUN, ASSISTS, ASSIST_RUN, AMBIENT, CREEPS, CREEP_RUN = range(9, 16)
 STREAKS = (KILL_RUN, DEATH_RUN, ASSIST_RUN, CREEP_RUN)
+F32 = struct.Struct(">f")
+
+
+def wire_float(value):
+    return F32.unpack(F32.pack(value))[0]
 
 
 @dataclass
@@ -41,7 +46,7 @@ class Audit:
 
 
 def preceding_bounty(previous, actor):
-    """Gold immediately before a kill or ARAL assist. Ignore timed income."""
+    """Gold immediately before a kill or assist. Ignore timed income."""
     if previous is None or previous[0] != OP_MOD_RES:
         return None
     owner, value, resource, mode, first, second, padding = RESOURCE.unpack(previous[1])
@@ -59,6 +64,9 @@ def check(events, *, aral):
     totals = Counter()
     pending = None
     assists = []
+    max_helpers = 2 if aral else 4
+    mode_label = "ARAL" if aral else "Rise"
+    shares = {wire_float(1 / n) for n in range(1, max_helpers + 1)}
     victim = killer = None
     prior = kill_gold = assist_gold = None
     death_run = kill_run = False
@@ -70,9 +78,25 @@ def check(events, *, aral):
         if (killer, DEATH_RUN) in active:
             result.fail("missing killer reset", index, killer)
         if assists:
-            result.assisted_kills[tuple(assists)] += 1
-            if aral and assists not in ([1.0], [0.5, 0.5]):
-                result.fail("ARAL assist split", index, victim)
+            count = len(assists)
+            weights = tuple(weight for _, weight, _ in assists)
+            result.assisted_kills[weights] += 1
+            if count > max_helpers or weights != (wire_float(1 / count),) * count:
+                result.fail(f"{mode_label} assist split", index, victim)
+            helpers = set()
+            # Divide the pool once. Multiplying by an already rounded
+            # binary32 third can introduce a spurious one-ULP difference.
+            expected = (
+                None if kill_gold is None else wire_float(kill_gold / (2 * count))
+            )
+            for helper, _, gold in assists:
+                if helper in helpers or helper in (killer, victim):
+                    result.fail("incorrect assistant", index, helper)
+                helpers.add(helper)
+                if expected is None or gold != expected:
+                    result.fail(f"wrong {mode_label} assist gold", index, helper)
+                else:
+                    result.assist_payments += 1
             assists.clear()
 
     index = 0
@@ -179,7 +203,7 @@ def check(events, *, aral):
                 last_reset = resource
             continue
         if mode != 0 or not (
-            amount == 1 or (aral and resource == ASSIST_RUN and amount == 0.5)
+            amount == 1 or (resource == ASSIST_RUN and amount in shares)
         ):
             result.fail("invalid increment", index, actor)
             continue
@@ -194,15 +218,10 @@ def check(events, *, aral):
                 result.fail("incorrect killer increment", index, actor)
             kill_run = True
         elif resource == ASSIST_RUN:
-            assists.append(amount)
-            if aral:
-                if kill_gold is None or assist_gold != kill_gold * 0.5 * amount:
-                    result.fail("wrong ARAL assist gold", index, actor)
-                else:
-                    result.assist_payments += 1
-                assist_gold = None
+            assists.append((actor, amount, assist_gold))
+            assist_gold = None
         elif resource in (ASSISTS, CREEPS):
-            if aral and resource == ASSISTS:
+            if resource == ASSISTS:
                 assist_gold = preceding_bounty(previous, actor)
             pending = actor, ASSIST_RUN if resource == ASSISTS else CREEP_RUN
             totals[pending] += 1
@@ -238,7 +257,7 @@ def main():
             )
             print("  (mode, flag1, flag2)", dict(sorted(audit.modes.items())))
             print(
-                f"  {audit.kill_payments} kill payments, {audit.assist_payments} verified ARAL assist payments"
+                f"  {audit.kill_payments} kill payments, {audit.assist_payments} verified assist payments"
             )
             print("  assist increments grouped by death", dict(audit.assisted_kills))
             for reason, count in audit.issues.items():

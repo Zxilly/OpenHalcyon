@@ -54,7 +54,84 @@ def frame(t, op, body):
     return struct.pack(">fIH", t, len(body) + 2, op) + body
 
 
+class TimeoutCallbackTests(unittest.TestCase):
+    def test_baptiste_empowered_expiration_matches_instance(self):
+        # Original ARAL 06 records 6419 and 6929, 3.93 seconds apart.
+        applied = bytes.fromhex("000005dc000005dc44000000142403a8000000000000")
+        expired = bytes.fromhex("000005dc00001424000000000000")
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "timeout.vgr"
+            for body, accepted in ((expired, True), (struct.pack(">II6x", 1500, 0x1425), False)):
+                with self.subTest(accepted=accepted):
+                    path.write_bytes(frame(0, 0x043E, applied) + frame(3.93, 0x0446, body))
+                    check = verify_replay(path)["checks"]["buff_0446_never_sent"]
+                    self.assertEqual(check["pass"], accepted)
+
+
+class JouleBeamTests(unittest.TestCase):
+    @staticmethod
+    def audit(*, actor=253, selector=2, pfx=0x3851EF78, angle=0., stop=None,
+              last=26, word=10, same_tick=False):
+        frames = [
+            frame(29, 0x03F3, hero(440, 1500, 1, 14)),
+            frame(29, 0x03F3, hero(actor, 1501, 2, 17)),
+            frame(30, 0x0416, struct.pack(">I3fB", 1501, 10, 0, 3, selector)),
+            frame(30.6, 0x0419, struct.pack(">II4f", pfx, 1501, 1, 0.5, 3, angle)),
+        ]
+        for tick in (0, 3, 6, 10, 13, 16, 20, 23, last):
+            if tick == last and stop:
+                frames.append(frame(31.8, *stop))
+            damage = frame((612 + tick) / 20, 0x041E,
+                           struct.pack(">IIfHB7x", 1500, 1501, -95.19, word, 1))
+            frames.append(damage)
+            if tick == last and same_tick:
+                frames.append(damage)
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "beam.vgr"
+            path.write_bytes(b"".join(frames))
+            return verify_replay(path)["metrics"]["combat"]
+
+    def test_only_a_matching_live_beam_can_explain_sustained_crystal_hits(self):
+        result = self.audit()
+        self.assertEqual(result["joule_confirmed_player_hits"], 9)
+        self.assertEqual(result["orphan_player_dmg_count"], 0)
+        for change in (
+            dict(actor=255), dict(selector=1), dict(pfx=1), dict(angle=3.14), dict(word=5),
+            dict(last=27), dict(last=30), dict(same_tick=True),
+            dict(stop=(0x043C, struct.pack(">II2B", 1501, 2, 0, 1))),
+            dict(stop=(0x0430, struct.pack(">II6x", 1501, 1500))),
+        ):
+            with self.subTest(change=change):
+                self.assertGreater(self.audit(**change)["orphan_player_dmg_count"], 0)
+
+
 class ChargeTests(unittest.TestCase):
+    def test_high_rate_requires_every_viola_spend_and_a_timed_recharge(self):
+        def check(*, template=924, cast=0, duplicate=False, replenish=3.0,
+                  cooldown=0x16FA5609, initial=1, mode=1):
+            data = frame(0, 0x03F3, hero(template, 1502, 1, 14))
+            for start, slot, marker in ((0.1, 0, cooldown), (0.35, 1, 0x13FA5150)):
+                data += frame(start, 0x0416, struct.pack(
+                    ">I3fB", 1502, 6.0, 0.0, 2.0, slot if slot else cast
+                ))
+                data += frame(start, 0x0428, struct.pack(">IIIBx", 1502, marker, 0x3E99999A, 1))
+                spend = frame(start, 0x0429, struct.pack(">IIIBx", 1502, slot, initial, mode))
+                data += spend * (2 if duplicate else 1)
+            for slot in range(2):
+                data += frame(replenish + slot * 0.25, 0x0429,
+                              struct.pack(">IIIBx", 1502, slot, 2, 1))
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "notes.vgr"
+                path.write_bytes(data)
+                return verify_replay(path)["checks"]["charges_0429_no_spam"]
+
+        self.assertTrue(check()["verified_note_cycles"])
+        for change in (dict(template=265), dict(cast=1), dict(duplicate=True),
+                       dict(replenish=2.0), dict(cooldown=0x13FA5150),
+                       dict(initial=0), dict(mode=0)):
+            with self.subTest(**change):
+                self.assertFalse(check(**change)["pass"])
+
     def test_repeated_sets_are_per_owner_and_slot_and_keep_the_rate_warning(self):
         data = frame(0, 0x03F3, hero(265, 1500, 1, 14))
         for tick, fields in enumerate(
@@ -743,6 +820,28 @@ class ForcedMoveCheckpointTests(unittest.TestCase):
         bad_launch = checkpoint_metrics(start + far_stop + moves, second)
         self.assertEqual(bad_launch["corr_042e_gt5u_jumps"], 1)
 
+    def test_stat_updates_do_not_split_a_checkpoint_dash(self):
+        # At 1680 s the 20 Hz grid cannot be recovered by subtracting
+        # adjacent f32 timestamps. 041C changes walking speed during flight.
+        x, z = -55.73550796508789, 3.5204317569732666
+        px, pz = -60.93238067626953, 3.6201484203338623
+        first = frame(
+            1679.7, 0x03F3, inara_spawn(px + (px - x) / 3, pz + (pz - z) / 3)
+        )
+        first += frame(
+            1679.9, 0x0403, bytes.fromhex("000005de420a9bdbc25ef1293d75be2940614ec10000")
+        )
+        for update in (1680.05, 1680.10):
+            second = frame(1680.0, 0x03F3, inara_spawn(px, pz))
+            second += frame(
+                update, 0x041C, bytes.fromhex("000005deffffffff4010800012010000000000000000")
+            )
+            for t, expected in ((1680.10, 0), (1680.15, 1)):
+                with self.subTest(update=update, t=t):
+                    landing = frame(t, 0x042E, struct.pack(">Iff2x", 1502, x, z))
+                    metrics = checkpoint_metrics(first, second + landing)
+                    self.assertEqual(metrics["corr_042e_gt5u_jumps"], expected)
+
     def test_checkpoint_keeps_the_explicit_dash_velocity_and_destination(self):
         movement = self.movement()
         self.assertEqual(movement["corr_042e_gt5u_jumps"], 0)
@@ -915,16 +1014,17 @@ class TurretBarrierTests(unittest.TestCase):
     def shield(value, target=1506):
         return 0x041D, struct.pack(">IfBB4x", target, value, 4, 1)
 
-    def audit(self, rows, passes):
+    def audit(self, rows, passes, *, template=397, armor=0.0):
         tower = bytearray(120)
         struct.pack_into(">III", tower, 0, 339, 0, 2102)
         tower[116] = 32
-        tony = bytearray(hero(397, 1506, 1, 17))
-        struct.pack_into(">f", tony, 294, 9.0)
-        struct.pack_into(">f", tony, 50, 300.0)
+        victim = bytearray(hero(template, 1506, 1, 17))
+        struct.pack_into(">f", victim, 294, 9.0)
+        struct.pack_into(">f", victim, 50, 300.0)
+        struct.pack_into(">f", victim, 190, armor)
         start = int(min(rows) // 10) * 10
         data = frame(start, 0x03F2, tower)
-        data += frame(start, 0x03F3, tony)
+        data += frame(start, 0x03F3, victim)
         data += frame(start, 0x03F3, hero(925, 1500, 1, 14))
         for t, (opcode, body) in sorted(rows.items()):
             data += frame(t, opcode, body)
@@ -938,6 +1038,55 @@ class TurretBarrierTests(unittest.TestCase):
         )
         self.assertEqual(len(metrics["turret_unramped_bursts"]), 0 if passes else 1)
         return metrics
+
+    def test_vanguard_explains_a_delayed_turret_opener_only_during_its_lifetime(self):
+        # Rise, 366.20 grant. The first launch hits 1.35s later and
+        # leaves 113.3221 shield. The two measured HP hits match 1.625/2.25.
+        def rows(*, duration=2.0, source=1506, definition=518, balance=113.3221):
+            return {
+                366.2: (0x043E, struct.pack(">IIeIH6x", 1506, source, duration, 995, definition)),
+                # Same f32 frame as the 043E.
+                366.200001: self.shield(176.25),
+                367.25: self.shot(5462),
+                367.55: self.shield(balance),
+                368.2: self.shield(0.0),
+                368.25: self.shot(5469),
+                368.45: self.hit(102.257843),
+                369.25: self.shot(5473),
+                369.55: self.hit(141.587784),
+                370.25: self.shot(5482),
+                370.75: self.hit(137.496933),
+            }
+        self.audit(rows(), True, template=257)
+        for change in (dict(source=1500), dict(definition=519), dict(balance=113.5),
+                       dict(duration=1.0)):
+            self.audit(rows(**change), False, template=257)
+        self.audit({**rows(), 366.5: (0x0445, struct.pack(">II6x", 1506, 995))},
+                   False, template=257)
+
+    def test_tower_weapon_gain_during_windup_changes_only_subsequent_shots(self):
+        # Rise turret gains ten weapon power while preparing its first launch.
+        def rows(*, gain=10, when=784, shooter=2102, victim=1506):
+            swing = 0x0415, struct.pack(">IIB5x", shooter, victim, 0)
+            upgrade = 0x041C, struct.pack(">IIfBBB7x", 2102, 0xFFFFFFFF, gain, 4, 1, 0)
+            return {
+                783.85: swing,
+                when: upgrade,
+                784.05: self.shot(9268),
+                784.1: self.shield(537.265686),
+                784.55: self.shield(314.867157),
+                784.85: swing,
+                785.05: self.shot(9282),
+                785.25: self.hit(371.1651),
+                786.05: self.shot(9296),
+                786.35: self.hit(513.920898),
+                787.05: self.shot(9311),
+                787.35: self.hit(513.920898),
+            }
+        self.audit(rows(), True, armor=66.368011)
+        for change in (dict(gain=9), dict(when=783.8), dict(shooter=2103), dict(victim=1500)):
+            self.audit(rows(**change), False, armor=66.368011)
+        self.audit(rows(), False, armor=60.0)
 
     def test_long_barrier_requires_a_live_checkpoint_and_the_next_balance(self):
         # Baron versus the Rise tower at 692.15 s. A 90-second barrier
@@ -1029,6 +1178,109 @@ class TurretBarrierTests(unittest.TestCase):
                 if ok:
                     burst = result["metrics"]["combat"]["turret_fresh_bursts"][0]
                     self.assertEqual(burst["shielded_damage"], 188.565)
+
+    def test_cross_hero_absorption_needs_armor_and_all_three_ramped_hits(self):
+        # One turret switches from a shielded hero (85 armor) to Grace
+        # (140.01 armor, 8% passive and an additional 40% during her guard).
+        tower = bytearray(120)
+        struct.pack_into(">III", tower, 0, 300, 0, 2102)
+        tower[116] = 32
+
+        def spawn(template, actor, slot, level, base, bonus):
+            body = bytearray(hero(template, actor, 1, slot))
+            struct.pack_into(">f", body, 294, level)
+            struct.pack_into(">3f", body, 190, base, bonus, 0)
+            return 0x03F3, body
+
+        def level(a):
+            return 0x0434, struct.pack(">II6x", a, 1)
+
+        guard = (0x043E, struct.pack(">IIeIH6x", 1506, 1506, 3, 455, 923))
+        rows = {
+            110: (0x03F2, tower),
+            110.01: spawn(406, 1506, 17, 11, 94.1, 40),
+            110.02: spawn(266, 1500, 14, 11, 80, 0),
+            115: level(1500),
+            115.01: level(1506),
+            115.90: self.shield(222.18213, 1500),
+            115.95: self.shot(1, 14),
+            116.25: self.shield(60.01997, 1500),
+            116.95: self.shot(2),
+            117.45: self.hit(186.86722),
+            118.65: guard,
+            119.10: self.shot(3),
+            119.40: self.hit(146.24390),
+            120: spawn(406, 1506, 17, 12, 100.01, 40),
+            120.01: spawn(266, 1500, 14, 12, 85, 0),
+            120.10: self.shot(4),
+            120.60: self.hit(146.24390),
+        }
+        for label, changes in [
+            ("full", {}),
+            ("expired", {119.3: (0x0446, struct.pack(">II6x", 1506, 455))}),
+            ("altered shield", {116.25: self.shield(60.03, 1500)}),
+            ("wrong armor", {120.01: spawn(266, 1500, 14, 12, 84, 0)}),
+            ("duplicate projectile", {120.10: self.shot(3)}),
+            ("short last hit", {120.60: self.hit(146.21)}),
+        ]:
+            with self.subTest(label=label), TemporaryDirectory() as temp:
+                path = Path(temp) / "fight.vgr"
+                path.write_bytes(b"".join(frame(t, *msg) for t, msg in sorted((rows | changes).items())))
+                result = verify_replay(path)
+                self.assertEqual(result["checks"]["turret_damage_ramps_on_heroes"]["pass"], not changes)
+
+    def test_tick_gap_resets_at_launch_not_impact(self):
+        # 4.70 seconds between hits, 5.10 seconds between launches.
+        rows = {
+            327.3: self.shot(4959),
+            328.0: self.hit(260),
+            332.4: self.shot(5002),
+            332.7: self.hit(127.56825),
+            333.4: self.shot(5013),
+            334.1: self.hit(260),
+        }
+        self.audit(rows, True)
+        self.audit(rows | {332.4: self.shot(4959)}, False)
+        self.audit(rows | {332.4: self.shot(5002, 14)}, False)
+        rows[332.3] = rows.pop(332.4)
+        self.audit(rows, False)
+
+    def test_combined_tower_and_minion_hit_requires_the_observed_raw_damage_and_defenses(self):
+        # Rise: a 45 WP shot and the first turret shot both arrive at 1098.10.
+        minion = bytearray(120)
+        struct.pack_into(">III", minion, 0, 335, 0, 10001)
+        minion[116] = 121
+
+        def release(raw):
+            return 0x040D, struct.pack(">IIfH3B5x", 10860, 0x005DD10C, raw, 79, 121, 121, 17)
+
+        def checkpoint(armor):
+            body = bytearray(hero(397, 1506, 1, 17))
+            struct.pack_into(">6f", body, 190, armor, 20, 0, 60.007, 20, 0)
+            struct.pack_into(">f", body, 294, 12)
+            return 0x03F3, body
+
+        rows = {
+            1097: (0x03F2, minion),
+            1097.60: release(45),
+            1097.80: self.shot(10861),
+            1098.05: self.shield(204.50075),
+            1098.10: self.shield(18.69176),
+            1098.80: self.shot(10865),
+            1099: self.hit(269.51221),
+            1099.8: self.shot(10870),
+            1100: checkpoint(85),
+            1100.30: self.hit(373.17075),
+            1101.3: self.shot(10879),
+            1102: self.hit(373.17075),
+        }
+        self.audit(rows, True)
+        self.audit({t: row for t, row in rows.items() if t != 1097.60}, False)
+        self.audit(rows | {1097.60: release(44.9)}, False)
+        self.audit(rows | {1100: checkpoint(86)}, False)
+        self.audit(rows | {1098.10: self.shield(18.7)}, False)
+        self.audit(rows | {1100.30: self.hit(373.15)}, False)
+        self.audit(rows | {1099.95: (0x0434, struct.pack(">II6x", 1506, 1))}, False)
 
     def test_cap_survives_a_shielded_launch_at_exactly_five_seconds(self):
         # 213402, chunks 71-72. The visible HP impacts are 6.30s apart.
@@ -1208,7 +1460,16 @@ class RangedBonusTests(unittest.TestCase):
     def test_forward_barrage_requires_a_matching_earlier_shot_and_impact(self):
         # Same-roster Solo Rise, 444.10s. The barrage crosses the launch
         # tick of a basic attack, which reaches the same hero 150ms later.
-        def replay(*, detonation=0xB4D, slot=19, target=1506, ability=0, gap=0.1):
+        def replay(*, detonation=0xB4D, slot=19, target=1506, ability=0, gap=0.1,
+                   native=False, marker_target=1506, duration=0x3266, instance=5170):
+            def contact(t, pid, first):
+                if native:
+                    return frame(t, 0x043E, struct.pack(
+                        ">IIHIH6x", 1506 if first else marker_target, 1501,
+                        duration, 5169 if first else instance, 608
+                    ))
+                return frame(t, 0x0410, struct.pack(">I3fB", pid, -7, 0.5, 1.36, 1))
+
             def shot(t, pid):
                 return frame(t, 0x040F, struct.pack(">I36xHBB2x", pid, 110, slot, slot))
 
@@ -1228,14 +1489,12 @@ class RangedBonusTests(unittest.TestCase):
                 + shot(443.9, 0xB4C)
                 + shot(444.1 - gap, 0xB4D)
                 + hit(444.0, target, -38.57, 10)
-                + frame(444.0, 0x0410, struct.pack(">I3fB", 0xB4C, -7, 0.5, 1.36, 1))
+                + contact(444.0, 0xB4C, True)
                 + frame(444.1, 0x0415, struct.pack(">IIB", 1501, 1506, 13))
                 + frame(444.1, 0x040D, struct.pack(">I8xH3B5x", 30370, 108, 19, 19, 17))
                 + shot(444.1, 0xB4E)
                 + hit(444.1, 1506, -51.42, 10)
-                + frame(
-                    444.1, 0x0410, struct.pack(">I3fB", detonation, -7, 0.5, 1.36, 1)
-                )
+                + contact(444.1, detonation, False)
                 + hit(444.25, 1506, -69.87, 5)
             )
 
@@ -1245,6 +1504,12 @@ class RangedBonusTests(unittest.TestCase):
         self.check_bonus(replay(target=1500), 1)
         self.check_bonus(replay(ability=1), 1)
         self.check_bonus(replay(gap=0.099), 1)
+        self.check_bonus(replay(native=True), 0)
+        for change in (dict(marker_target=1505), dict(duration=0x38cc),
+                       dict(instance=5169), dict(instance=0), dict(slot=17),
+                       dict(ability=1), dict(gap=0.099), dict(target=1500)):
+            with self.subTest(change=change):
+                self.check_bonus(replay(native=True, **change), 1)
 
 
 if __name__ == "__main__":

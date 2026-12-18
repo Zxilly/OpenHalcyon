@@ -12,6 +12,7 @@ from verify_passive_income import ARAL, RISE, VARYA_TEMPLATE
 from verify_wire_contract import (
     OP_ACTOR_DEATH,
     OP_HERO_SPAWN,
+    OP_MOD_ATTR,
     OP_MOD_RES,
     RISE_SOLO_MODE,
 )
@@ -21,6 +22,7 @@ LEVEL_XP = struct.Struct(">294xf20xf")
 DEATH = struct.Struct(">II")
 RESOURCE = struct.Struct(">IfBBBB2s")
 ENERGY, GOLD, XP, KILL_RUN = 2, 6, 8, 9
+KILL_ATTRIBUTE = 41
 
 
 def f32(value):
@@ -55,33 +57,43 @@ class Kill:
     victim_level: int
     credited: bool = False
     payouts: list = field(default_factory=list)
+    npc_finish: bool = False
 
     def verify(self, aral, result):
         # Do not infer XP eligibility from assists. A dead killer or a
         # declaration can also leave no observable killer XP for this death.
         recipients = [actor for actor, _, _ in self.payouts]
-        if not self.credited or self.killer not in recipients:
+        if (
+            not self.credited
+            or not recipients
+            or (not self.npc_finish and self.killer not in recipients)
+        ):
             result.unmatched += 1
             return
+        shared_seats = recipients if self.npc_finish else recipients[1:]
         if (
-            recipients[0] != self.killer
+            (not self.npc_finish and recipients[0] != self.killer)
             or len(set(recipients)) != len(recipients)
-            or recipients[1:] != sorted(recipients[1:], reverse=True)
+            or shared_seats != sorted(shared_seats, reverse=True)
         ):
             raise ValueError(f"incorrect XP order for killer {self.killer}")
         count = len(recipients)
         base = f32(6 + f32(1.2) * (self.victim_level - 1))
-        pool = base if count == 1 else base * f32(1.2) / count
+        bonus = f32(1.1 if self.npc_finish else 1.2)
+        pool = base if count == 1 else base * bonus / count
         shared = f32(pool)
         for i, (actor, level, actual) in enumerate(self.payouts):
-            gap = self.victim_level - level if aral else 0
-            factor = 1 + f32(0.45) * max(-2, min(2, gap))
-            expected = f32((shared if i else pool) * factor)
+            gap = max(-2, self.victim_level - level)
+            factor = 1 + f32(f32(0.45) * gap)
+            # In the captured ARAL triples the previous helper's adjusted
+            # share is rounded before the next award. Rise pays independently.
+            use_share = aral and (i != 0 or self.npc_finish)
+            expected = f32((shared if use_share else pool) * factor)
             if actual != expected:
                 raise ValueError(
                     f"kill XP for actor {actor}: {actual} expected {expected}"
                 )
-            if i:
+            if use_share:
                 shared = expected
         result.groups += 1
         result.awards += count
@@ -93,6 +105,7 @@ def check(events, *, aral):
     scene = aral
     payments = ARAL if aral else RISE
     pending = due = prior = None
+    npc_victim = None
     energy = False
     for op, body in events:
         previous, prior = prior, (op, body)
@@ -124,6 +137,8 @@ def check(events, *, aral):
             result.levels += 1
             due = None
             continue
+        if op in (SCENE_SETTINGS, OP_HERO_SPAWN, OP_ACTOR_DEATH):
+            npc_victim = None
         if op == SCENE_SETTINGS:
             if body[:64].rstrip(b"\0") != RISE_SOLO_MODE:
                 raise ValueError("expected Solo Rise scene")
@@ -149,6 +164,20 @@ def check(events, *, aral):
             victim, killer = DEATH.unpack_from(body)
             if victim in heroes and killer in heroes and victim != killer:
                 pending = Kill(killer, heroes[victim].level)
+            elif victim in heroes and killer not in heroes:
+                npc_victim = victim
+        elif op == OP_MOD_ATTR and npc_victim is not None:
+            # A tower can land the last hit. Only the explicit kill
+            # attribute identifies the hero paid for the elimination.
+            actor = ACTOR.unpack_from(body)[0]
+            if (
+                actor in heroes
+                and actor != npc_victim
+                and body[4:8] == b"\xff" * 4
+                and body[12] == KILL_ATTRIBUTE
+            ):
+                pending = Kill(actor, heroes[npc_victim].level, npc_finish=True)
+                npc_victim = None
         elif op == OP_LEVEL_UP and actor in heroes:
             raise ValueError(
                 f"level without eligible passive payment for actor {actor}"
@@ -214,7 +243,7 @@ def main():
             except (ValueError, struct.error) as error:
                 parser.exit(1, f"{kind} {i} failed: {error}\n")
             print(
-                f"{kind} {i}, {result.awards} XP awards in {result.groups} direct kills, "
+                f"{kind} {i}, {result.awards} XP awards in {result.groups} credited kills, "
                 f"{result.unmatched} unmatched deaths, {result.levels} levels in {result.payments} payments"
             )
 

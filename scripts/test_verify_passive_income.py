@@ -56,6 +56,28 @@ class PassiveIncomeTests(unittest.TestCase):
                 [SCENE, AMAEL, delta(1500, 3, 6, 0), delta(1500, 0.6, 8, 0)], aral=False
             )
 
+    def test_aral_fifteen_coin_reward_needs_adjacent_credit_for_the_same_hero(self):
+        owner = hero(1504, 925)
+        events = [owner, delta(1504, 15, 6, 0), delta(1504, 1.8, 8, 1)]
+        # At 276.70 in a local 8033dd36 replay the assist paid exactly 15.
+        gold = (0x041D, bytes.fromhex("000005e041700000060001000000"))
+        assist = (0x041D, bytes.fromhex("000005e03f8000000b0001000000"))
+        kill = (0x041C, bytes.fromhex("000005e0ffffffff3f80000029000000000000000000"))
+        for credit in [assist, kill]:
+            self.assertEqual(check([*events, gold, credit], aral=True), (1, 0, 1))
+        for tail in [
+            [],
+            [delta(1504, 1.8, 8, 1)],
+            [delta(1500, 1, 11, 1)],
+            [delta(1504, 1, 11, 0)],
+            [owner, assist],
+        ]:
+            with (
+                self.subTest(tail=tail),
+                self.assertRaisesRegex(ValueError, "incorrect gold"),
+            ):
+                check([*events, gold, *tail], aral=True)
+
     def test_aral_with_and_without_varya(self):
         events = [AMAEL, delta(1500, 15.0, 6, 0), delta(1500, 1.8, 8, 1)]
         self.assertEqual(check(events, aral=True), (1, 0, 1))

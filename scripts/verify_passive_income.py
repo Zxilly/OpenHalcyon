@@ -7,12 +7,15 @@ from pathlib import Path
 import struct
 
 from hero_event_report import SCENE_SETTINGS, aral_events, vgr_events
-from verify_wire_contract import OP_HERO_SPAWN, OP_MOD_RES, RISE_SOLO_MODE
+from verify_wire_contract import OP_HERO_SPAWN, OP_MOD_ATTR, OP_MOD_RES, RISE_SOLO_MODE
 
 VARYA_TEMPLATE = 413
 HERO_IDENTITY = struct.Struct(">I4xI")
 ACTOR = struct.Struct(">I")
 RESOURCE_SIZE = 14
+BOUNTY_FLAGS = bytes.fromhex("0001000000")
+ASSIST_INCREMENT = bytes.fromhex("3f8000000b0001000000")
+KILL_INCREMENT = bytes.fromhex("ffffffff3f80000029000000000000000000")
 
 
 @dataclass(frozen=True)
@@ -51,8 +54,20 @@ def check(events, *, aral):
     heroes = {}
     pairs = Counter()
     pending = None
+    possible_bounty = None
     scene = aral  # aral_events validates the preview scene before yielding.
     for op, body in events:
+        if possible_bounty is not None:
+            # A split bounty can equal a passive gold pulse (e.g. 15 in
+            # ARAL). Require the adjacent credit for that exact hero.
+            owner = ACTOR.pack(possible_bounty)
+            if (op, body) not in (
+                (OP_MOD_RES, owner + ASSIST_INCREMENT),
+                (OP_MOD_ATTR, owner + KILL_INCREMENT),
+            ):
+                raise ValueError(f"incorrect gold for actor {possible_bounty}")
+            possible_bounty = None
+            continue
         if op == SCENE_SETTINGS:
             if body[:64].rstrip(b"\0") != RISE_SOLO_MODE or pending:
                 raise ValueError("unexpected scene or incomplete payment at checkpoint")
@@ -73,12 +88,17 @@ def check(events, *, aral):
                 pairs[actor] += 1
                 pending = None
             elif actor in heroes and value[:5] in gold_keys:
+                if value[5:] == BOUNTY_FLAGS:
+                    possible_bounty = actor
+                    continue
                 expected = fractional if heroes[actor] == VARYA_TEMPLATE else ordinary
                 if value != expected.gold:
                     raise ValueError(f"incorrect gold for actor {actor}")
                 pending = actor, expected.xp
             elif actor in heroes and value[:5] in xp_keys:
                 raise ValueError(f"unpaired XP for actor {actor}")
+    if possible_bounty is not None:
+        raise ValueError(f"incorrect gold for actor {possible_bounty}")
     if pending:
         raise ValueError(f"missing XP for actor {pending[0]}")
     if not heroes or heroes.keys() != pairs.keys():

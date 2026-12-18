@@ -363,7 +363,7 @@ def inspect_seat(seat, frames, inputs, expected_roster, winning_wire_team, *, fi
             board_actors = frame.unpack(">f16I", (151, 155, 158))[1:4]
             votes = list(frame.body[68:71])
             team, phase, count = frame.body[148:151]
-            if stock and phase != 2:
+            if phase != 2:
                 actors_match = all((who in voters if vote else who == UNUSED_STATS_ACTOR)
                                    for who, vote in zip(board_actors, votes))
                 voted = [who for who, vote in zip(board_actors, votes) if vote]
