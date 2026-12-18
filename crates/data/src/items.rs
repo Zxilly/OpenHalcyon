@@ -74,9 +74,10 @@ impl StoreSettings {
         }
     }
     pub const fn for_queue(queue: KnownQueue) -> Option<Self> {
-        match queue {
-            KnownQueue::BlitzBotsSolo | KnownQueue::BlitzPvpPure => Some(Self::BlitzStandard),
-            _ => Self::for_mode(queue.mode()),
+        if queue.uses_standard_blitz() {
+            Some(Self::BlitzStandard)
+        } else {
+            Self::for_mode(queue.mode())
         }
     }
     pub const fn for_mode(mode: NativeMode) -> Option<Self> {

@@ -49,6 +49,39 @@ impl BasicProjectileProfile {
     }
 }
 
+/// ARAL 06. The first four hits play 10/11. Empowered swings play 7/8
+/// directly and return to 10/11 without an ability override.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum BaptisteBasicAttack {
+    Empowered = 7,
+    EmpoweredAlternate = 8,
+    EmpoweredCritical = 9,
+    Normal = 10,
+    Alternate = 11,
+    Critical = 12,
+}
+
+impl BaptisteBasicAttack {
+    pub const fn empowered(alternate: bool) -> Self {
+        if alternate {
+            Self::EmpoweredAlternate
+        } else {
+            Self::Empowered
+        }
+    }
+}
+
+/// Peacemaker uses NoAmmo for all three attacks on an empty clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CaineBasicAttack {
+    NoAmmo = 3,
+    Normal = 8,
+    Alternate = 9,
+    Critical = 10,
+}
+
 /// ARAL 01 (ff8a37e1), Idris 1500. These are direct 0415 plays, not
 /// replacements of his melee selectors. Both normal hands use CenterBody.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,13 +299,18 @@ pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
     melee(EntityTemplate::Alpha, 9, 10, 11),
     melee(EntityTemplate::Amael, 8, 9, 10),
     melee(EntityTemplate::Ardan, 7, 8, 9),
-    melee(EntityTemplate::Baptiste, 10, 11, 12),
+    melee(
+        EntityTemplate::Baptiste,
+        BaptisteBasicAttack::Normal as u8,
+        BaptisteBasicAttack::Alternate as u8,
+        BaptisteBasicAttack::Critical as u8,
+    ),
     melee(EntityTemplate::Blackfeather, 7, 8, 9),
     ranged(
         EntityTemplate::Caine,
-        8,
-        9,
-        10,
+        CaineBasicAttack::Normal as u8,
+        CaineBasicAttack::Alternate as u8,
+        CaineBasicAttack::Critical as u8,
         "AutoAttack",
         "AutoAttack",
         193,

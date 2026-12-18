@@ -10,6 +10,25 @@ use crate::{AbilityForm, AbilitySlot, EntityTemplate, GameData};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Time from the point play to the 040E for Splashdown and Imperial Sigil.
+pub const FIELD_LAUNCH_DELAY_SECONDS: f32 = 0.1;
+/// Imperial Sigil travels to the point before granting vision or a recast.
+pub const LYRA_SIGIL_TRAVEL_SPEED: f32 = 20.0;
+
+/// Once More takes 0.3 seconds even when terrain shortens the dash.
+pub const CAINE_DASH_RANGE: f32 = 3.9;
+pub const CAINE_DASH_SECONDS: f32 = 0.3;
+
+/// All 34 archived Impale casts aimed 4.5 units ahead. The assets
+/// specify 0.7 seconds of travel even when terrain clips that segment.
+pub const LANCE_IMPALE_RANGE: f32 = 4.5;
+pub const LANCE_IMPALE_SECONDS: f32 = 0.7;
+pub const LANCE_ROLL_DISTANCE: f32 = 5.;
+pub const LANCE_ROLL_SECONDS: f32 = 0.6;
+/// 043E/752 in ff8a37e1 and b98d3255. Measured from release, including travel.
+pub const LANCE_IMPALE_STAMINA_PAUSE: f32 = 2.1;
+pub const LANCE_ROLL_STAMINA_PAUSE: f32 = 1.9;
+
 /// Default skeleton muzzle locator FNV-1a hash (`FNV1a_32("CenterBody") = 0x3e32_70a0`).
 /// Present across CE 4.13.4 hero rigs when a slot has no specialized muzzle bone.
 pub const DEFAULT_MUZZLE_LOCATOR_HASH: u32 = fnv1a_32_const("CenterBody");
@@ -17,10 +36,18 @@ pub const DEFAULT_MUZZLE_LOCATOR_HASH: u32 = fnv1a_32_const("CenterBody");
 /// CE Solo c65272bb gives every Jawbreaker punch an additive 1.8 range.
 /// Tony's 1.7 base attack then reaches the ability's 3.5 dash distance.
 pub const TONY_JAWBREAKER_RANGE_BONUS: f32 = 1.8;
+/// 041C layer 1, selector 16 while Afterburn's next attack is armed.
+pub const GLAIVE_AFTERBURN_RANGE_BONUS: f32 = 1.0;
 
 /// ARAL 01: every Crystal Path (823) grant and removal carries a
 /// matching additive range change (041C index 16, layer 1).
 pub const IDRIS_CRYSTAL_RANGE_BONUS: f32 = 3.8;
+/// 041C/43 follows 041C/2 at ARAL 00 #57725.
+pub const IDRIS_ENERGY_TO_STAMINA: f32 = 0.1;
+/// Buff_Idris_PostAbilityBonuses, ARAL 00 #5266..67 and ARAL 08 #7619..20.
+pub const IDRIS_POST_ABILITY_RANGE: f32 = 0.6;
+pub const IDRIS_POST_ABILITY_SECONDS: f32 = 1.2;
+pub const IDRIS_CHAKRAM_AIM: f32 = 9.5;
 
 /// ARAL 01 (ff8a37e1), nine Shroudstep dashes, excluding the weapon-path blink.
 /// The distance between 042E and 0403 is 4.5 even for a closer 0416 aim.
@@ -36,6 +63,12 @@ pub const IDRIS_DASH_SPEED: f32 = IDRIS_DASH_DISTANCE / IDRIS_DASH_SECONDS;
 pub fn tony_barrier_cooldown(level: u8) -> f32 {
     10.0 - 4.0 * f32::from(level.clamp(1, 12) - 1) / 11.0
 }
+
+/// Aim from the transmitted anchor exceeds nominal range in ARAL 01
+/// #9482 and #34159 (Winter Spire), and 04 #37075 and #72450 (Into
+/// the Fray). The largest excess across the four is 0.0071.
+pub const POINT_AIM_TOLERANCE: f32 = 0.01;
+pub const WINTER_SPIRE_STARTUP: f32 = 0.1;
 
 /// Closed combat child-entity template vocabulary spawned via `0x03F2 EntitySpawn`
 /// for ability warning markers, traps, and ground fields (`libGameKindred.so` `0xbfb1c4`
@@ -83,6 +116,10 @@ pub enum CombatChildTemplate {
     ReimA = 382,
     /// `*Reim_C*` (paired with `Buff_ReimSpawn_C = 655`).
     ReimC = 383,
+    /// `Skye_MissileVolley` (cluster).
+    SkyeMissileVolley = 384,
+    /// `Skye_LineMissileVolley`.
+    SkyeLineMissileVolley = 385,
     /// `*Kestrel_Trap*` (paired with `Buff_Kestrel_TrapPerk_Stealth = 670` + `Arming = 671`).
     KestrelTrap = 386,
     /// `*Lance_A_LandingIndicator*` (paired with `Buff_Lance_A_LandingIndicator = 753`).
@@ -91,6 +128,8 @@ pub enum CombatChildTemplate {
     FlickerFairyTrap = 394,
     /// `*Tony_C_WarningIndicator*` (paired with `Buff_Tony_C_Warning = 867`).
     TonyCWarningIndicator = 398,
+    /// `*Baptiste_Zombie*`.
+    BaptisteZombie = 400,
     /// `*Baptiste_SoulWellCorruptedGround*`.
     BaptisteSoulWellCorruptedGround = 402,
     /// `*Reza_C_WarningIndicator*`.
@@ -125,8 +164,56 @@ pub enum CombatChildTemplate {
 }
 
 impl CombatChildTemplate {
+    /// Only the owning team sees a pristine 03F2. The following 042B
+    /// messages assign each viewer's mask independently.
+    pub const fn starts_with_team_visibility(self) -> bool {
+        matches!(
+            self,
+            Self::BaptisteZombie
+                | Self::SkyeMissileVolley
+                | Self::SkyeLineMissileVolley
+                | Self::LyraSigil
+                | Self::LyraBulwark
+                | Self::CelesteStar
+                | Self::CelesteCore
+                | Self::SkaarfGoop
+                | Self::ArdanArena
+                | Self::ArdanArenaWarningIndicator
+                | Self::YlvaTrap
+                | Self::YlvaShatteredFangTrap
+                | Self::RonaRupturedGround
+                | Self::ReimA
+                | Self::ReimC
+                | Self::VaryaStrikeA
+                | Self::VaryaStrikeB
+                | Self::VaryaStrikeC
+                | Self::VaryaStrikeTalent
+                | Self::LorelaiFishFood
+                | Self::LorelaiSplashdown
+        )
+    }
+
+    /// Y of a planar spawn direction. ARAL 06 #19716, ARAL 04
+    /// #22708 and #83773 preserve the sign of zero on the wire.
+    pub fn forward_y(self, x: f32, z: f32) -> f32 {
+        match self {
+            Self::BaptisteZombie => -0.,
+            // Signed zero on #72687 (00), #22708 (04) and the two
+            // first-quadrant Lorelai children. The Sigil keeps +0.
+            Self::ArdanArena
+            | Self::LyraBulwark
+            | Self::LorelaiFishFood
+            | Self::LorelaiSplashdown
+                if x > 0. && z > 0. =>
+            {
+                -0.
+            }
+            _ => 0.,
+        }
+    }
+
     /// Exhaustive list of all known [`CombatChildTemplate`] variants.
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 46] = [
         Self::PetalMinion,
         Self::PetalSeed,
         Self::BaronAWarning,
@@ -148,10 +235,13 @@ impl CombatChildTemplate {
         Self::RonaRupturedGround,
         Self::ReimA,
         Self::ReimC,
+        Self::SkyeMissileVolley,
+        Self::SkyeLineMissileVolley,
         Self::KestrelTrap,
         Self::LanceALandingIndicator,
         Self::FlickerFairyTrap,
         Self::TonyCWarningIndicator,
+        Self::BaptisteZombie,
         Self::BaptisteSoulWellCorruptedGround,
         Self::RezaCWarningIndicator,
         Self::GraceAGuard,
@@ -201,11 +291,12 @@ impl CombatChildTemplate {
             Self::CelesteStar | Self::CelesteCore => "Celeste_DefaultSkin",
             Self::RonaRupturedGround => "Rona_DefaultSkin",
             Self::ReimA | Self::ReimC => "Reim_DefaultSkin",
+            Self::SkyeMissileVolley | Self::SkyeLineMissileVolley => "Skye_DefaultSkin",
             Self::KestrelTrap => "Kestrel_DefaultSkin",
             Self::LanceALandingIndicator => "Lance_DefaultSkin",
             Self::FlickerFairyTrap => "Flicker_DefaultSkin",
             Self::TonyCWarningIndicator => "Tony_DefaultSkin",
-            Self::BaptisteSoulWellCorruptedGround => "Baptiste_DefaultSkin",
+            Self::BaptisteZombie | Self::BaptisteSoulWellCorruptedGround => "Baptiste_DefaultSkin",
             Self::RezaCWarningIndicator => "Reza_DefaultSkin",
             Self::GraceAGuard => "Grace_DefaultSkin",
             Self::VaryaStrikeA
@@ -227,6 +318,30 @@ impl CombatChildTemplate {
     #[must_use]
     pub fn default_skin_hash(self) -> u32 {
         halcyon_types::skin_hash(self.default_skin_name())
+    }
+
+    /// ARAL 00..08, compare each owner's 03f3 to its 03f2 children.
+    /// A skinned star still spawns a default core, and Ardan's warning
+    /// still uses the default even when the arena inherits his skin.
+    /// An absent or mismatched selection always falls back to the child
+    /// template's own valid skin. Both clients require a valid skin here.
+    #[must_use]
+    pub fn skin_for_owner(self, selection: Option<u32>) -> u32 {
+        let Some(chosen) = selection else {
+            return self.default_skin_hash();
+        };
+        let hero = match self {
+            Self::SkaarfGoop => EntityTemplate::Skaarf,
+            Self::ArdanArena => EntityTemplate::Ardan,
+            Self::CelesteStar => EntityTemplate::Celeste,
+            Self::BaptisteZombie => EntityTemplate::Baptiste,
+            Self::VaryaStrikeA | Self::VaryaStrikeB | Self::VaryaStrikeC => EntityTemplate::Varya,
+            _ => return self.default_skin_hash(),
+        };
+        hero.hero_id()
+            .and_then(|key| GameData::builtin().indexed_skin(key, Some(chosen)))
+            .filter(|&skin| skin == chosen)
+            .unwrap_or_else(|| self.default_skin_hash())
     }
 
     /// Resolves a numeric template ID into a known [`CombatChildTemplate`].
@@ -254,10 +369,13 @@ impl CombatChildTemplate {
             381 => Some(Self::RonaRupturedGround),
             382 => Some(Self::ReimA),
             383 => Some(Self::ReimC),
+            384 => Some(Self::SkyeMissileVolley),
+            385 => Some(Self::SkyeLineMissileVolley),
             386 => Some(Self::KestrelTrap),
             387 => Some(Self::LanceALandingIndicator),
             394 => Some(Self::FlickerFairyTrap),
             398 => Some(Self::TonyCWarningIndicator),
+            400 => Some(Self::BaptisteZombie),
             402 => Some(Self::BaptisteSoulWellCorruptedGround),
             405 => Some(Self::RezaCWarningIndicator),
             407 => Some(Self::GraceAGuard),
@@ -334,7 +452,6 @@ pub struct ZoneWireSpec {
     pub radius: f32,
     pub seconds: f32,
     pub self_anchored: bool,
-    pub ring_segments: u8,
 }
 
 /// Forced movement / blink motion category.
@@ -501,7 +618,6 @@ impl RecastWireSpec {
             radius,
             seconds,
             self_anchored,
-            ring_segments: 0,
         });
         self
     }
@@ -616,18 +732,6 @@ impl SlotWireSpec {
             radius,
             seconds,
             self_anchored,
-            ring_segments: 0,
-        });
-        self
-    }
-
-    const fn ring_arena(mut self, radius: f32, seconds: f32, segments: u8) -> Self {
-        self.zone = Some(ZoneWireSpec {
-            kind: ZoneKind::RingArena,
-            radius,
-            seconds,
-            self_anchored: false,
-            ring_segments: segments,
         });
         self
     }
@@ -1170,20 +1274,16 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         [Some(194), None, Some(195)],
         SlotWireSpec::new("Ability__Caine__A", [14.0, 13.0, 12.0, 11.0, 10.0])
             .proj(POINT_PROJ, 25.0, 8.0, 0.3)
-            .muzzle("HipAttack")
-            .zone(ZoneKind::ChannelZone, 3.5, 0.5, false)
-            .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed)))
-            .charges(),
+            .muzzle("HipAttack"),
         SlotWireSpec::new("Ability__Caine__B", [18.0, 17.0, 16.0, 15.0, 12.0]).motion(
             MotionKind::Dash,
-            3.9,
-            18.0,
+            CAINE_DASH_RANGE,
+            CAINE_DASH_RANGE / CAINE_DASH_SECONDS,
             0.0,
         ),
         SlotWireSpec::new("Ability__Caine__C", cd3(20.0, 18.0, 16.0))
             .proj(POINT_PROJ, 50.0, 10.0, 0.3)
-            .muzzle("AutoAttack")
-            .hit(hit_cc(CcKind::MortalWound, 2.0, Some(FlyoutKind::Executed))),
+            .muzzle("AutoAttack"),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Gwen,
@@ -1569,16 +1669,15 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .motion(MotionKind::Dash, 7.0, 26.0, 0.0)
             .hit(hit_kb(None, 2.0, None)),
         SlotWireSpec::new("Ability__Ardan__C", cd3(120.0, 105.0, 90.0))
-            .motion(MotionKind::Dash, 8.0, 22.0, 2.0)
+            .motion(MotionKind::Dash, 8., 8., 0.)
             .child_entity(ChildEntityWireSpec {
-                template: CombatChildTemplate::ArdanArena,
-                primary_buff: Some(514),
+                template: CombatChildTemplate::ArdanArenaWarningIndicator,
+                primary_buff: Some(522),
                 secondary_buff: None,
-                duration_seconds: 3.5,
+                duration_seconds: 1.1,
                 self_anchored: false,
             })
-            .ring_arena(4.6, 3.5, 8)
-            .hit(hit_cc(CcKind::Stun, 1.4, None)),
+            .zone(ZoneKind::RingArena, 7., 6., false),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Catherine,
@@ -1690,42 +1789,47 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Lance",
         [None, None, None],
         SlotWireSpec::new("Ability__Lance__A", [11.0, 10.0, 9.0, 8.0, 6.0])
-            .motion(MotionKind::Dash, 7.5, 24.0, 0.0)
+            .motion(
+                MotionKind::Dash,
+                LANCE_IMPALE_RANGE,
+                LANCE_IMPALE_RANGE / LANCE_IMPALE_SECONDS,
+                0.0,
+            )
             .child_entity(ChildEntityWireSpec {
                 template: CombatChildTemplate::LanceALandingIndicator,
                 primary_buff: Some(753),
                 secondary_buff: None,
-                duration_seconds: 1.0,
+                duration_seconds: LANCE_IMPALE_SECONDS,
                 self_anchored: false,
             })
             .hit(hit_cc(CcKind::Root, 1.2, Some(FlyoutKind::Rooted))),
         SlotWireSpec::new("Ability__Lance__B", [9.0, 8.5, 8.0, 7.5, 7.0])
-            .buffs(&[buff_fly(
-                BuffTarget::SelfCaster,
-                BuffKind::DamageReduction,
-                1.5,
-                FlyoutKind::Blocked,
-            )])
-            .hit(hit_kb(Some((CcKind::Stun, 1.1)), 5.0, None)),
+            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::DamageReduction, 2.)])
+            .hit(hit_kb(Some((CcKind::Stun, 1.1)), 4.2, None)),
         SlotWireSpec::new("Ability__Lance__C", cd3(5.0, 4.0, 3.0))
-            .motion(MotionKind::Dash, 5.0, 24.0, 0.0)
-            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 2.5)]),
+            .motion(
+                MotionKind::Dash,
+                LANCE_ROLL_DISTANCE,
+                LANCE_ROLL_DISTANCE / LANCE_ROLL_SECONDS,
+                0.0,
+            )
+            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 2.0)]),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Lorelai,
         "Lorelai",
-        [Some(127), Some(130), None],
+        [None, Some(130), None],
+        // ARAL 04. Fish Food places the warning at once. Splashdown
+        // alone fires a point projectile with the selected aim height.
         SlotWireSpec::new("Ability__Lorelai__A", [12.0, 11.5, 11.0, 10.5, 10.0])
-            .proj(POINT_PROJ, 20.0, 9.5, 2.4)
-            .muzzle("CenterBody")
             .child_entity(ChildEntityWireSpec {
                 template: CombatChildTemplate::LorelaiFishFood,
                 primary_buff: Some(949),
                 secondary_buff: None,
-                duration_seconds: 1.0,
+                duration_seconds: 0.8,
                 self_anchored: false,
             })
-            .zone(ZoneKind::DelayedBlast, 2.4, 0.85, false)
+            .zone(ZoneKind::DelayedBlast, 2.4, 0.8, false)
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
         SlotWireSpec::new("Ability__Lorelai__B", [10.0, 9.0, 8.0, 7.0, 5.0])
             .proj(POINT_PROJ, 22.0, 9.0, 3.2)
@@ -1748,7 +1852,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Lyra",
         [Some(67), None, None],
         SlotWireSpec::new("Ability__Lyra__A", [14.0, 13.0, 12.0, 11.0, 10.0])
-            .proj(POINT_PROJ, 20.0, 12.0, 3.5)
+            .proj(POINT_PROJ, LYRA_SIGIL_TRAVEL_SPEED, 12.0, 3.5)
             .muzzle("CenterBody")
             .zone(ZoneKind::GroundAoE, 3.5, 4.0, false)
             .buffs(&[buff(BuffTarget::AllyOrSelf, BuffKind::HealOverTime, 4.0)])
@@ -1773,7 +1877,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 duration_seconds: 2.5,
                 self_anchored: true,
             })
-            .zone(ZoneKind::RingArena, 5.5, 2.5, true)
+            .zone(ZoneKind::RingArena, 5.5, 3., true)
             .hit(hit_cc(CcKind::Silence, 1.5, Some(FlyoutKind::Blocked))),
         SlotWireSpec::new("Ability__Lyra__C", cd3(90.0, 80.0, 70.0))
             .motion(MotionKind::Blink, 20.0, 40.0, 0.0)
@@ -2157,15 +2261,14 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Skaarf,
         "Hero010",
-        [Some(104), Some(107), None],
+        // 107 belongs to the Flaming Sludge A override (ARAL 07).
+        [Some(104), None, None],
         SlotWireSpec::new("Ability__Skaarf__A", [6.0, 5.5, 5.0, 4.5, 4.0])
-            .proj(PIERCE, 20.0, 11.5, 1.0)
-            .muzzle("Mouth"),
+            .proj(PIERCE, 14.5, 11.5, 1.0)
+            .muzzle("CenterBody"),
         SlotWireSpec::new("Ability__Skaarf__B", [9.0, 8.5, 8.0, 7.5, 6.0])
-            .proj(POINT_PROJ, 20.0, 9.0, 3.2)
-            .muzzle("Mouth")
-            .zone(ZoneKind::GroundAoE, 3.2, 4.5, false)
-            .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
+            .zone(ZoneKind::GroundAoE, 3.2, 8.0, false)
+            .hit(hit_cc(CcKind::Slow, 0.4, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Skaarf__C", cd3(90.0, 75.0, 60.0))
             .zone(ZoneKind::ChannelZone, 7.5, 3.0, true)
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::Barrier, 3.0)])
@@ -2174,18 +2277,17 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Skye,
         "Skye",
-        [Some(110), Some(111), Some(217)],
+        [Some(110), Some(111), None],
         SlotWireSpec::new("Ability__Skye__A", [6.0, 6.0, 6.0, 6.0, 5.0])
-            .proj(DIR, 26.0, 9.0, 1.3)
-            .zone(ZoneKind::ChannelZone, 5.5, 2.2, true)
+            .proj(DIR, 16.0, 9.0, 1.3)
+            .muzzle("Barrage_Projectile")
             .channel(),
         SlotWireSpec::new("Ability__Skye__B", [16.0, 14.0, 12.0, 10.0, 6.0])
-            .motion(MotionKind::Dash, 10.0, 26.0, 1.0)
-            .proj(POINT_PROJ, 24.0, 8.0, 2.0),
+            .motion(MotionKind::Dash, 10.0, 18.0, 0.0)
+            .proj(POINT_PROJ, 0.0, 10.0, 2.2)
+            .muzzle("RocketPod_L"),
         SlotWireSpec::new("Ability__Skye__C", cd3(30.0, 24.0, 18.0))
-            .proj(POINT_PROJ, 22.0, 12.0, 3.5)
-            .zone(ZoneKind::DelayedBlast, 3.5, 0.9, false)
-            .hit(hit_cc(CcKind::Stun, 1.2, None))
+            .hit(hit_cc(CcKind::Stun, 0.5, None))
             .charges(),
     ),
     HeroAbilityProfile::new(
@@ -2193,7 +2295,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Varya",
         [Some(132), None, None],
         SlotWireSpec::new("Ability__Varya__A", [7.0, 6.5, 6.0, 5.5, 4.5])
-            .proj(PIERCE, 26.0, 12.0, 1.1)
+            .proj(POINT_PROJ, 30.0, 12.0, 1.1)
             .muzzle("SpearThrow"),
         SlotWireSpec::new("Ability__Varya__B", [24.0, 23.0, 22.0, 21.0, 20.0])
             .motion(MotionKind::Blink, 6.5, 26.0, 0.0)
@@ -2297,18 +2399,22 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Baptiste,
         "Baptiste",
-        [Some(6), None, Some(232)],
+        [Some(6), None, Some(8)],
         SlotWireSpec::new("Ability__Baptiste__A", [4.0, 3.8, 3.6, 3.4, 3.0])
-            .proj(DIR, 20.0, 7.5, 1.0)
+            .proj(POINT_PROJ, 17.0, 7.0, 1.0)
             .muzzle("CenterBody")
-            .hit(hit_cc(CcKind::Slow, 1.2, Some(FlyoutKind::Slowed))),
-        SlotWireSpec::new("Ability__Baptiste__B", [17.0, 16.0, 15.0, 14.0, 13.0])
-            .zone(ZoneKind::Tether, 4.5, 3.0, false)
-            .buffs(&[buff(BuffTarget::EnemyTarget, BuffKind::Stasis, 3.0)])
-            .hit(hit_cc(CcKind::Stun, 1.2, None)),
+            .hit(hit_cc(CcKind::Slow, 0.8, Some(FlyoutKind::Slowed))),
+        // Ordained's timed 939, centered on the victim at impact, is
+        // emitted by the tether event. It doesn't use a 0421 zone.
+        SlotWireSpec::new("Ability__Baptiste__B", [17.0, 16.0, 15.0, 14.0, 13.0]),
         SlotWireSpec::new("Ability__Baptiste__C", cd3(80.0, 65.0, 50.0))
-            .proj(PIERCE, 18.0, 22.0, 3.0)
-            .muzzle("ZombieForwardLeft")
+            .proj(
+                PIERCE,
+                crate::baptiste::SHADE_SPEED,
+                crate::baptiste::SHADE_RANGE,
+                1.75,
+            )
+            .muzzle(crate::baptiste::SHADE_MUZZLES[0])
             .hit(hit_kb(
                 Some((CcKind::Fear, 1.5)),
                 4.0,
@@ -2332,13 +2438,7 @@ static PROFILES: [HeroAbilityProfile; 61] = [
             .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::Barrier, 2.5)])
             .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
         SlotWireSpec::new("Ability__Blackfeather__C", cd3(40.0, 30.0, 20.0))
-            .motion(MotionKind::Dash, 6.5, 28.0, 0.0)
-            .buffs(&[buff_fly(
-                BuffTarget::SelfCaster,
-                BuffKind::CleanseImmune,
-                0.7,
-                FlyoutKind::Cleansed,
-            )])
+            .motion(MotionKind::Dash, 6., 6. / 0.7, 0.0)
             .charges(),
     ),
     HeroAbilityProfile::new(
@@ -2346,23 +2446,15 @@ static PROFILES: [HeroAbilityProfile; 61] = [
         "Glaive",
         [Some(21), None, None],
         SlotWireSpec::new("Ability__Glaive__A", [24.0, 22.0, 20.0, 18.0, 14.0])
-            .proj(TRACKED, 20.0, 8.0, 1.1)
+            .proj(TRACKED, 30.0, 8.0, 1.1)
             .muzzle("CenterBody")
             .motion(MotionKind::Dash, 8.0, 30.0, 0.0)
-            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 4.0)])
-            .hit(hit_kb(Some((CcKind::Stun, 1.1)), 7.0, None)),
-        SlotWireSpec::new("Ability__Glaive__B", [10.0, 9.0, 8.0, 7.0, 6.0]).buffs(&[buff_stat(
-            BuffTarget::SelfCaster,
-            BuffKind::EmpowerAttacks,
-            2.0,
-            StatModKind::CritChance,
-            0.35,
-        )]),
-        SlotWireSpec::new("Ability__Glaive__C", cd3(16.0, 16.0, 16.0)).buffs(&[buff(
-            BuffTarget::SelfCaster,
-            BuffKind::HealOverTime,
-            1.5,
-        )]),
+            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::EmpowerAttacks, 5.0)])
+            .hit(hit_kb(Some((CcKind::Stun, 0.8)), 5.5, None)),
+        // Twisted Stroke crits on impact. Bloodsong spends existing
+        // stacks. Neither cast grants a temporary stat or heal effect.
+        SlotWireSpec::new("Ability__Glaive__B", [10.0, 9.0, 8.0, 7.0, 6.0]),
+        SlotWireSpec::new("Ability__Glaive__C", cd3(16.0, 16.0, 16.0)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Grumpjaw,
@@ -2511,29 +2603,21 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 template: CombatChildTemplate::ReimC,
                 primary_buff: Some(655),
                 secondary_buff: None,
-                duration_seconds: 1.5,
+                duration_seconds: 0.7,
                 self_anchored: false,
             })
-            .zone(ZoneKind::DelayedBlast, 3.8, 1.0, false)
-            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::FortifiedHealth, 3.0)])
+            .zone(ZoneKind::DelayedBlast, 3.5, 0.7, false)
             .hit(hit_cc(CcKind::Stun, 1.2, None)),
     ),
     HeroAbilityProfile::new(
         EntityTemplate::Rona,
         "Hero016",
         [None, None, None],
+        // The simulation emits the actual landing, both impacts and
+        // the contact-dependent fortification (ARAL 04 #3181..3358).
         SlotWireSpec::new("Ability__Rona__A", [12.0, 11.5, 11.0, 10.5, 10.0])
-            .motion(MotionKind::Dash, 8.0, 22.0, 1.8)
-            .child_entity(ChildEntityWireSpec {
-                template: CombatChildTemplate::RonaRupturedGround,
-                primary_buff: Some(575),
-                secondary_buff: None,
-                duration_seconds: 3.0,
-                self_anchored: false,
-            })
-            .zone(ZoneKind::GroundAoE, 3.5, 3.0, false)
-            .buffs(&[buff(BuffTarget::SelfCaster, BuffKind::FortifiedHealth, 2.5)])
-            .hit(hit_cc(CcKind::Slow, 1.5, Some(FlyoutKind::Slowed))),
+            .motion(MotionKind::Dash, 8.0, 16.0, 1.8)
+            .zone(ZoneKind::GroundAoE, 2.5, 3.0, false),
         SlotWireSpec::new("Ability__Rona__B", [14.0, 14.0, 14.0, 14.0, 12.0])
             .motion(MotionKind::Dash, 5.0, 22.0, 0.0)
             .recast(
@@ -2977,7 +3061,7 @@ mod tests {
                 .slot(AbilitySlot::C, 0)
                 .child_entity
                 .map(|c| c.template),
-            Some(CombatChildTemplate::ArdanArena)
+            Some(CombatChildTemplate::ArdanArenaWarningIndicator)
         );
         assert_eq!(
             hero_ability_profile_by_template(EntityTemplate::Lyra)

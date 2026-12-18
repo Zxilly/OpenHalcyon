@@ -114,6 +114,8 @@ entity_templates! {
     HfMiddleTurret = 370,
     HfOuterTurret = 371,
     HfVainTurret = 372,
+    ScoutTrap = 388,
+    VisionTotem = 392,
     Flicker = 393,
     Gwen = 395,
     Grumpjaw = 396,
@@ -436,6 +438,7 @@ impl EntityTemplate {
             | Self::HfGoldMiner
             | Self::HfKrakenJungle
             | Self::HfKrakenCaptured => TemplateRole::CombatNeutral,
+            Self::VisionTotem | Self::ScoutTrap => TemplateRole::VisionDevice,
             Self::VainNode
             | Self::VisionBeacon
             | Self::NeutralJungleMinionStore
@@ -469,6 +472,7 @@ pub enum TemplateRole {
     MinionSiege5v5,
     MinionCaptain5v5,
     CombatNeutral,
+    VisionDevice,
     SceneryOrShop,
 }
 
