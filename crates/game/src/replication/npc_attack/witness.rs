@@ -41,20 +41,6 @@ fn grant(batch: &Batch) -> Vec<u16> {
         .collect()
 }
 
-fn tracked_from(batch: &[Message], origin: u8) -> Vec<(u32, u8)> {
-    batch
-        .iter()
-        .filter_map(|m| match m.fields().ok()? {
-            Fields::Projectile(halcyon_protocol::ProjectileAction::FireTracked(f))
-                if f.slots[..2] == [origin, origin] =>
-            {
-                Some((f.projectile, f.slots[2]))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
 #[tokio::test]
 async fn repeated_target_pairs_keep_their_own_shot_and_grants() {
     let shared = aral_tests::room_with_six_seats();
