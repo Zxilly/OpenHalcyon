@@ -54,6 +54,213 @@ fn assert_one_confirmation(messages: &[Message], selector: u8, explicit: bool, r
 }
 
 #[tokio::test]
+async fn ordinary_cancel_is_scoped_to_the_pending_windup_before_and_after_first_play() {
+    for (mode, victim) in [(KnownQueue::CasualFive, 5), (KnownQueue::BlitzBotsSolo, 3)] {
+        for delay in [0, 4] {
+            let (shared, mut owner, mut ally, _enemy) =
+                setup_room_with_two_peers(mode, EntityTemplate::Ringo.as_raw(), 244, 243);
+            let mut room = shared.lock().unwrap();
+            room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+            let actor = room.world.entities[0].id;
+            let target = u32::from(wire_id(room.world.entities[victim].id));
+            let cast = RequestTargetAbilityBody {
+                target,
+                selector: 2,
+            }
+            .encode_padded();
+            assert!(
+                room.receive(0, 1, cancel(2)).unwrap().is_empty(),
+                "idle {mode:?}"
+            );
+            let initial_cd = room.world.actor_cooldowns(actor);
+            room.receive(0, 1, cast.clone()).unwrap();
+            let before = tick_peers(&mut room, &mut owner, &mut ally, delay);
+            let is_play = |m: &&Message| {
+                m.is(Opcode::PlayTargetAbility)
+                    && PlayTargetAbilityBody::read_body(&m.body)
+                        .is_ok_and(|body| body.actor == 1500 && body.selector == 2)
+            };
+            for batch in before {
+                assert_eq!(batch.iter().filter(is_play).count(), usize::from(delay > 0));
+            }
+            let digest = room.world.state_digest();
+            let mut padded = cancel(2);
+            *padded.body.last_mut().unwrap() = 1;
+            for invalid in [
+                cancel(0),
+                cancel(255),
+                padded,
+                RequestCancelAbilityBody {
+                    ability_slot: 2,
+                    cancel_flag: 1,
+                }
+                .encode_padded(),
+                RequestCancelAbilityBody {
+                    ability_slot: 2,
+                    cancel_flag: 255,
+                }
+                .encode_padded(),
+            ] {
+                assert!(room.receive(0, 1, invalid).unwrap().is_empty());
+                assert_eq!(room.world.state_digest(), digest);
+            }
+            let replies = room.receive(0, 1, cancel(2)).unwrap();
+            assert_eq!(replies.len(), 2);
+            assert_eq!(replies[0], cancel(2));
+            assert!(room.receive(0, 1, cancel(2)).unwrap().is_empty());
+            let [mut caster, witness] = tick_peers(&mut room, &mut owner, &mut ally, 48);
+            caster.extend(replies);
+            for batch in [caster, witness] {
+                assert_eq!(batch.iter().filter(is_play).count(), 0);
+                assert_one_confirmation(&batch, 2, true, false);
+            }
+            assert_eq!(room.world.entities.hp(victim), 3000.);
+            assert_eq!(room.world.actor_cooldowns(actor), initial_cd);
+
+            // A late cancellation cannot retract the release or its timer.
+            room.receive(0, 1, cast).unwrap();
+            tick_peers(&mut room, &mut owner, &mut ally, 40);
+            assert!(room.world.actor_cooldowns(actor).unwrap()[2] > room.world.tick);
+            let committed = room.world.state_digest();
+            assert!(room.receive(0, 1, cancel(2)).unwrap().is_empty());
+            assert_eq!(room.world.state_digest(), committed);
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancel_prepaid_storm_keeps_one_debit_and_retracts_only_live_warnings() {
+    use halcyon_protocol::{BuffChange, ResourceChange};
+    for delay in [0, 4] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let source = room.world.entities[0].id;
+        let selector =
+            catalog::primary_selector(EntityTemplate::Varya.as_raw(), AbilitySlot::C).unwrap();
+        let cost = room
+            .world
+            .preview_cast(source, AbilitySlot::C, CastTarget::SelfCast)
+            .unwrap()
+            .cost;
+        let before = room.world.entities.energy(0);
+        room.receive(0, 1, button(selector)).unwrap();
+        assert_eq!(room.world.entities.energy(0), before - cost);
+        let mut streams = tick_peers(&mut room, &mut owner, &mut ally, delay);
+        let energy_after_regen = room.world.entities.energy(0);
+        let response = room.receive(0, 1, cancel(selector)).unwrap();
+        assert!(response.contains(&cancel(selector)));
+        streams[0].extend(response);
+        assert_eq!(room.world.entities.energy(0), energy_after_regen);
+        assert!(room.ability_wire.varya_pulses.is_empty());
+        for (mut messages, tail) in streams
+            .into_iter()
+            .zip(tick_peers(&mut room, &mut owner, &mut ally, 80))
+        {
+            messages.extend(tail);
+            let debits = messages
+                .iter()
+                .filter_map(ResourceChange::read)
+                .filter(|row| row.actor == 1500 && row.value < 0.)
+                .map(|row| row.value)
+                .collect::<Vec<_>>();
+            assert_eq!(debits, [-cost]);
+            let plays = messages
+                .iter()
+                .filter(|m| **m == Message::ability_target_used(1500, u32::MAX, selector))
+                .count();
+            assert_eq!(plays, usize::from(delay > 0));
+            let warnings = messages
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b))
+                        if b.prefix.definition == BuffDefinition::VaryaStormWarning.as_raw()
+                            && b.prefix.source == 1500 =>
+                    {
+                        Some(b.prefix)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(warnings.is_empty(), delay == 0);
+            for warning in warnings {
+                assert_eq!(
+                    messages
+                        .iter()
+                        .filter_map(Message::buff_mutation)
+                        .filter(|change| change.target == warning.target
+                            && change.instance == warning.instance
+                            && change.change == BuffChange::Cancel)
+                        .count(),
+                    1
+                );
+            }
+        }
+        assert_eq!(room.world.entities.hp(5), 3000.);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_second_press_retains_the_live_window_and_accepts_a_same_tick_retry() {
+    let (shared, mut owner, mut ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Ozo.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let actor = room.world.entities[0].id;
+    let press = |selector| {
+        RequestTargetAbilityBody {
+            target: 1505,
+            selector,
+        }
+        .encode_padded()
+    };
+    room.receive(0, 1, press(0)).unwrap();
+    tick_peers(&mut room, &mut owner, &mut ally, 8);
+    let stage = |room: &Room| {
+        room.world
+            .actor_ability_recast_stage(actor, AbilitySlot::A)
+            .map(|(stage, _)| stage)
+    };
+    assert_eq!(stage(&room), Some(1));
+    room.receive(0, 1, press(1)).unwrap();
+    assert_eq!(room.receive(0, 1, cancel(1)).unwrap().len(), 2);
+    assert_eq!(stage(&room), Some(1));
+    assert!(
+        room.ability_wire
+            .recasts
+            .iter()
+            .any(|r| r.caster_id == actor && r.slot == AbilitySlot::A && r.override_selector == 1)
+    );
+    room.receive(0, 1, press(1)).unwrap();
+    for messages in tick_peers(&mut room, &mut owner, &mut ally, 8) {
+        assert!(!messages.iter().any(|m| m.is(Opcode::ClearAbilityOverride)));
+        let play = Message::ability_target_used(1500, 1505, 1);
+        assert_eq!(messages.iter().filter(|m| **m == play).count(), 1);
+    }
+    assert_eq!(stage(&room), Some(2));
+}
+
+#[tokio::test]
+async fn a_shared_group_does_not_cancel_a_dedicated_windup() {
+    let (shared, _owner, _ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Karas.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    room.receive(0, 1, aim(0)).unwrap();
+    let digest = room.world.state_digest();
+    let group = RequestCancelAbilityBody {
+        ability_slot: 0,
+        cancel_flag: 1,
+    }
+    .encode_padded();
+    assert!(room.receive(0, 1, group).unwrap().is_empty());
+    assert_eq!(room.world.state_digest(), digest);
+    assert!(room.seats[0].native_abilities.catalog_cast.is_some());
+    assert_eq!(room.receive(0, 1, cancel(0)).unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn cancel_before_release_suppresses_pending_play_and_damage() {
     for (hero, primary, stop) in [
         (EntityTemplate::Karas, 0, 3),

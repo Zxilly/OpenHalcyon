@@ -92,7 +92,7 @@ pub(super) fn warning(batch: &mut [Message], caster: u32, dash: usize) -> bool {
     true
 }
 
-use halcyon_protocol::{BuffDefinition as Def, EntitySpawnBody, Fields, ImpactBody, Opcode};
+use halcyon_protocol::{BuffDefinition as Def, EntitySpawnBody, Fields, Opcode};
 
 pub(crate) fn formation(batch: &[Message]) -> bool {
     if let Some(first) = batch.first().filter(|m| m.is(Opcode::EntitySpawn)) {
@@ -102,67 +102,6 @@ pub(crate) fn formation(batch: &[Message]) -> bool {
     matches!(batch,[reset,spawn,..] if reset.is(Opcode::ModifyCooldown)
         && spawn.is(Opcode::EntitySpawn)
         && EntitySpawnBody::read_body(&spawn.body).is_ok_and(|s|s.template==u32::from(Child::ArdanArena.as_raw())))
-}
-
-/// Resolve after ARAL has added both the impact and the control records.
-/// Opening contacts in #43685..43708 and #97739..97759 put the whole
-/// interruption before damage and creation. Later crossings are damage-first.
-pub(crate) fn order_opening(batch: &mut [Message]) {
-    if !batch.iter().any(|m| m.is(Opcode::CreateZoneOfControl)) {
-        return;
-    }
-    for last in 0..batch.len() {
-        if !batch[last].is(Opcode::ApplyBuffCompact) {
-            continue;
-        }
-        let Ok(Fields::BuffApplication(mark)) = batch[last].fields() else {
-            continue;
-        };
-        if mark.prefix.definition != Def::ArdanArenaImmunity.as_raw() {
-            continue;
-        }
-        let source = mark.prefix.source;
-        let target = mark.prefix.target;
-        let belongs = |m: &Message, def: Def| {
-            m.is(Opcode::ApplyBuffCompact)
-                && matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.source==source && b.prefix.target==target && b.prefix.definition==def.as_raw())
-        };
-        let Some(start) = batch[..last].iter().rposition(|m| belongs(m, Def::Stunned)) else {
-            continue;
-        };
-        let Some(hit) = batch[..start].iter().rposition(|m| {
-            m.is(Opcode::HealthImpact)
-                && ImpactBody::read_body(&m.body)
-                    .is_ok_and(|h| h.source == source && h.target == target && h.operand < 0.)
-        }) else {
-            continue;
-        };
-        if !batch[..last].iter().any(|m| {
-            m.is(Opcode::EntitySpawn)
-                && EntitySpawnBody::read_body(&m.body).is_ok_and(|s| {
-                    s.template == u32::from(Child::ArdanArena.as_raw())
-                        && s.owner_actor() == Some(source)
-                })
-        }) {
-            continue;
-        }
-        // Move only this victim's stun, cancels and Gauntlet markers.
-        let mut at = hit;
-        for j in start..=last {
-            let m = &batch[j];
-            if j == start
-                || j == last
-                || belongs(m, Def::ArdanArenaStunned)
-                || (matches!(
-                    m.known_opcode(),
-                    Some(Opcode::MoveToCorrection | Opcode::CancelAbility)
-                ) && m.body.starts_with(&target.to_be_bytes()))
-            {
-                batch[at..=j].rotate_right(1);
-                at += 1;
-            }
-        }
-    }
 }
 
 /// Knowing either victim during a movement visibility hold is not sight.
@@ -175,12 +114,7 @@ pub(crate) fn wall_marker(batch: &[Message]) -> bool {
         return false;
     };
     match Def::from_raw(b.prefix.definition) {
-        Some(
-            Def::ArdanArenaStunned
-            | Def::ArdanArenaImmunity
-            | Def::LyraBulwarkSlow
-            | Def::LyraBulwarkImmunity,
-        ) => true,
+        Some(Def::LyraBulwarkSlow | Def::LyraBulwarkImmunity) => true,
         Some(Def::LyraPortalRecentlyUsed) => b.prefix.duration() <= super::bulwark::CONTACT_SECONDS,
         _ => false,
     }

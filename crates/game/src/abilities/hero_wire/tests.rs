@@ -443,6 +443,7 @@ async fn all_57_bot_cast_selectors_follow_live_overrides_excluding_cancel_button
                 target,
                 selector_override: None,
                 windup_ticks: 1,
+                energy_spent: None,
             });
             let emit = |state: &mut AbilityWireState, events: &[Event]| {
                 collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events)
@@ -466,17 +467,28 @@ async fn all_57_bot_cast_selectors_follow_live_overrides_excluding_cancel_button
                     (EntityTemplate::from_raw(hero), slot),
                     (Some(EntityTemplate::Lyra), AbilitySlot::A | AbilitySlot::C)
                         | (Some(EntityTemplate::Idris), AbilitySlot::C)
-                        | (Some(EntityTemplate::Lorelai), _)
+                        | (Some(EntityTemplate::Lorelai | EntityTemplate::Celeste), _)
                 ) {
                     // These casts play on release along with their fields
                     // or projectile. An interrupted windup emits no play.
-                    assert!(
-                        frames
-                            .cast_and_launch
-                            .iter()
-                            .flat_map(|(_, batch)| batch)
-                            .all(|m| catalog::reply_selector(m).is_none())
+                    let interrupted = emit(
+                        &mut AbilityWireState::default(),
+                        &[
+                            start.clone(),
+                            Event::Combat(CombatEvent::CastCancelled { source, slot }),
+                        ],
                     );
+                    for before_release in [&frames, &interrupted] {
+                        assert!(
+                            before_release
+                                .cast_and_launch
+                                .iter()
+                                .chain(&before_release.impact_and_cleanup)
+                                .flat_map(|(_, batch)| batch)
+                                .all(|m| catalog::reply_selector(m).is_none()),
+                            "{hero} {slot:?} played before release"
+                        );
+                    }
                     frames = emit(
                         state,
                         &[Event::Combat(CombatEvent::CastReleased {
@@ -636,6 +648,7 @@ async fn aral_01_point_sub_abilities_copy_all_three_coordinates_and_respect_quic
             target: CastTarget::Point(room.world.entities.position(5)),
             selector_override: None,
             windup_ticks: 1,
+            energy_spent: None,
         })],
     );
     let plays: Vec<_> = frames
@@ -788,6 +801,7 @@ async fn malene_shadow_bot_plays_and_cancels_the_selected_ability_and_clears_on_
                     target,
                     selector_override: None,
                     windup_ticks: 1,
+                    energy_spent: None,
                 }),
                 Event::Combat(CombatEvent::CastCancelled { source, slot }),
             ],
@@ -1322,13 +1336,23 @@ async fn c65272bb_baron_warning_is_untimed_only_at_birth() {
             && b.prefix.target == child.actor_id && (b.prefix.duration() - 0.3).abs() < 0.001
     )));
     room.world.tick += 6;
+    // c65272bb #9431 closes actor 8911 directly. None of the twelve
+    // 262 children cancel their untimed 587 separately.
+    let actor = child.actor_id;
+    let slot = child.slot;
     let mut end = AbilityTickFrames::default();
     collect_housekeeping(&room.world, &mut state, &room.seats, &mut end);
     assert!(state.active_children.is_empty());
-    assert!(end.impact_and_cleanup.iter().any(|(_, batch)| matches!(
-        batch.as_slice(),
-        [cancel, destroy] if cancel.is(Opcode::CancelBuff) && destroy.is(Opcode::DestroyEntity)
-    )));
+    let delivery = TargetedDelivery::DeclaredChild { slot, actor };
+    let teardown: Vec<_> = end
+        .impact_and_cleanup
+        .iter()
+        .filter(|(to, _)| *to == delivery)
+        .flat_map(|(_, batch)| batch.iter().cloned())
+        .collect();
+    let mut reference = [0, 0, 0x22, 0xcf, 0, 0];
+    reference[..4].copy_from_slice(&actor.to_be_bytes());
+    assert_eq!(teardown, [Message::known(Opcode::DestroyEntity, reference)]);
 }
 
 #[tokio::test]
@@ -1700,6 +1724,7 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         // `MoveSpeedBoost` suppressed so no duplicate FlatSpeedBoost 21 is emitted).
         let buff_events = [
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     instance: 8801,
                     kind: SimBuffKind::AttackSpeedBoost,
@@ -1710,6 +1735,7 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
                 },
             }),
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     instance: 8802,
                     kind: SimBuffKind::MoveSpeedBoost,
@@ -2215,6 +2241,7 @@ async fn alpha_repeat_charge_refreshes_original_pair_then_stacks_before_splash_a
         &mut state,
         &pair.map(|(instance, kind)| {
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     instance,
                     source: 1,
@@ -2614,6 +2641,7 @@ async fn adagio_cast_weapon_attribute_expires_without_item_infusion_or_buff_time
 }
 
 mod ardan_vanguard;
+mod buff_clock;
 mod skye_perk;
 
 #[tokio::test]
@@ -2879,6 +2907,7 @@ async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculatio
             selector_override: None,
             target: CastTarget::Point(Position { x: 20.0, y: 0.0 }),
             windup_ticks: 6,
+            energy_spent: None,
         }),
         Event::Combat(CombatEvent::ProjectileSpawned {
             projectile: proj_id,
@@ -2894,6 +2923,7 @@ async fn collect_tick_frames_projects_authoritative_lifecycle_without_speculatio
             },
         }),
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 instance: 901,
                 target: kestrel,
@@ -3040,6 +3070,7 @@ async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero()
     //    + Ringo DoubleDown ([8,9,10]->3) + Ringo C tracked projectile (speed must be 0.0).
     let t1_events = vec![
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 instance: 1001,
                 source: glaive,
@@ -3050,6 +3081,7 @@ async fn sprint2_buff_anti_flood_zero_timeout_overrides_and_tracked_speed_zero()
             },
         }),
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 instance: 1002,
                 source: baron,
@@ -3425,6 +3457,7 @@ async fn baron_mortar_uses_extended_fraction_and_retains_the_latest_hit_on_recon
         });
         let generic = if first.is_none() {
             CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: 6,
                     source: 6,
@@ -3997,6 +4030,7 @@ async fn sprint6_reconnect_frames_rebuilds_children_zones_buffs_and_overrides() 
             energy_spent: None,
         }),
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 target: ardan,
                 source: ardan,
@@ -4007,6 +4041,7 @@ async fn sprint6_reconnect_frames_rebuilds_children_zones_buffs_and_overrides() 
             },
         }),
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 target: baron,
                 source: baron,
@@ -4175,6 +4210,7 @@ async fn sprint6_official_0419_whitelist_emits_grace_silvernail_b_and_shin_c2() 
         &room.scene_views,
         &[
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: shin,
                     source: grace,
@@ -4185,6 +4221,7 @@ async fn sprint6_official_0419_whitelist_emits_grace_silvernail_b_and_shin_c2() 
                 },
             }),
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: enemy2,
                     source: grace,
@@ -4450,7 +4487,7 @@ async fn sprint6_churnwalker_chains_apply_775_pull_777_cancel_on_c_and_reconnect
 #[tokio::test]
 async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
     // 1. Reim A emits *Reim_A* (382) child entity with Reim_DefaultSkin (0x689f_add8) + Buff_ReimSpawn_A (653),
-    //    and same-tick Slow (source == target from sim) attributes to Reim as Buff_Reim_FrostSlow (656).
+    //    and the caster on a Slow determines Buff_Reim_FrostSlow (656).
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(
         EntityTemplate::Reim.as_raw(),
         EntityTemplate::Glaive.as_raw(),
@@ -4505,7 +4542,8 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
         "Reim A child entity must receive Buff_ReimSpawn_A (653)"
     );
 
-    // Same-tick Reim damage + self-sourced Slow attributes to Reim and upgrades to ReimFrostSlow (656).
+    // Glaive lands an unrelated hit in the same tick. Only Reim owns
+    // the slow, irrespective of the last damage source.
     room.world.tick += 10;
     let slow_frames = collect_tick_frames(
         &room.world,
@@ -4527,15 +4565,16 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
                     shield_before: Default::default(),
                     shield_after: Default::default(),
                 }),
-                source: reim,
+                source: glaive,
                 target: taka,
                 amount: 150.0,
                 hp: 2850.0,
             }),
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: taka,
-                    source: taka,
+                    source: reim,
                     instance: 7001,
                     kind: SimBuffKind::Slow,
                     remaining_seconds: 1.5,
@@ -4556,8 +4595,56 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
                         && b.prefix.source == reim_wire
                         && b.prefix.definition == BuffDefinition::ReimFrostSlow.as_raw()
             )),
-        "Reim same-tick Slow must attribute source=Reim and emit Buff_Reim_FrostSlow (656)"
+        "the explicit slow owner must select Buff_Reim_FrostSlow (656)"
     );
+    // Fall back to a self-sourced slow after the stronger effect ends.
+    // A late phase-4 cancellation would retire the replacement as well.
+    room.world.tick += 1;
+    let handoff = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[
+            Event::Combat(CombatEvent::BuffRemoved {
+                target: taka,
+                instance: 7001,
+                timed_out: false,
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
+                buff: ActiveSimBuff {
+                    target: taka,
+                    source: taka,
+                    instance: 7001,
+                    kind: SimBuffKind::Slow,
+                    remaining_seconds: 1.,
+                    stacks: 1,
+                },
+            }),
+        ],
+    );
+    let lifecycle = handoff
+        .cast_and_launch
+        .iter()
+        .chain(&handoff.impact_and_cleanup)
+        .flat_map(|(_, messages)| messages)
+        .filter_map(|msg| match msg.fields() {
+            Ok(Fields::BuffApplication(b)) if b.prefix.instance == 7001 => {
+                assert_eq!((b.prefix.target, b.prefix.source), (taka_wire, taka_wire));
+                assert_eq!(b.prefix.definition, BuffDefinition::Slow.as_raw());
+                msg.known_opcode()
+            }
+            _ if msg
+                .buff_mutation()
+                .is_some_and(|change| change.target == taka_wire && change.instance == 7001) =>
+            {
+                msg.known_opcode()
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(lifecycle, [Opcode::CancelBuff, Opcode::ApplyBuffCompact]);
 
     // 2. Redundant passive generic mirrors on Glaive (StatBoost=5) & Taka (StatBoost=5 / MoveSpeedBoost=21)
     //    are suppressed, while authentic Bloodsong (411) & Ki (502) emit cleanly.
@@ -4569,6 +4656,7 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
         &room.scene_views,
         &[
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: glaive,
                     source: glaive,
@@ -4579,6 +4667,7 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
                 },
             }),
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: glaive,
                     source: glaive,
@@ -4589,6 +4678,7 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
                 },
             }),
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: taka,
                     source: taka,
@@ -4599,6 +4689,7 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
                 },
             }),
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: taka,
                     source: taka,
@@ -4609,6 +4700,7 @@ async fn sprint6_1_reim_a_spire_debuff_attribution_and_0441_anti_flood() {
                 },
             }),
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: taka,
                     source: taka,
@@ -4834,8 +4926,24 @@ async fn sprint7_baron_b_two_shot_and_turbojets_three_shot_override_lifecycle() 
 
         let mut saw_buff_591 = false;
         let mut saw_override_8910 = Vec::new();
-        for _ in 0..8 {
+        let mut landing = None;
+        for _ in 0..2 * halcyon_sim::TICK_HZ {
             let events = room.world.step();
+            for event in &events {
+                if let halcyon_sim::Event::Combat(halcyon_sim::CombatEvent::ForcedMove {
+                    actor,
+                    kind: halcyon_sim::ForcedMoveKind::Bounce,
+                    speed,
+                    duration_seconds,
+                    ..
+                }) = event
+                    && *actor == baron
+                {
+                    assert_eq!(*speed, 13.);
+                    let span = (*duration_seconds * halcyon_sim::TICK_HZ as f32).ceil() as u64;
+                    assert!(landing.replace(room.world.tick + span).is_none());
+                }
+            }
             let frames = collect_tick_frames(
                 &room.world,
                 &mut state,
@@ -4862,8 +4970,11 @@ async fn sprint7_baron_b_two_shot_and_turbojets_three_shot_override_lifecycle() 
                 }
             }
             if saw_buff_591 {
+                assert_eq!(landing, Some(room.world.tick));
                 break;
             }
+            assert!(saw_override_8910.is_empty(), "quick attack armed in flight");
+            assert_eq!(state.active_aa_override_selector(baron), None);
         }
         assert!(
             saw_buff_591,
@@ -5166,6 +5277,7 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
     // Arm Catherine A (`EmpowerAttacks` -> 371), Ringo Double Down (`sel=3`), Baptiste (`936`).
     let arm_events = vec![
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 instance: 701,
                 kind: SimBuffKind::EmpowerAttacks,
@@ -5176,6 +5288,7 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
             },
         }),
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 instance: 702,
                 kind: SimBuffKind::MoveSpeedBoost,
@@ -5191,6 +5304,7 @@ async fn sprint8_empowered_aa_overrides_match_cff0_and_exclude_non_override_hero
             attack_target: None,
         }),
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 instance: 703,
                 kind: SimBuffKind::EmpowerAttacks,
@@ -5604,12 +5718,14 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
 mod alpha_detonation;
 mod arc_recursion;
 mod cancel_buttons;
+mod cast_assist;
 mod conditional_casts;
 mod dash_recasts;
 mod idris_attacks;
 mod idris_lockout;
 mod leo;
 mod lyra;
+mod recast_admission;
 mod shin_recasts;
 mod ylva_attacks;
 
@@ -5714,6 +5830,7 @@ async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_sn
         &room.seats,
         &room.scene_views,
         &[Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 instance: 901,
                 kind: SimBuffKind::EmpowerAttacks,
@@ -6077,6 +6194,7 @@ async fn marksman_buff_packets_apply_stack_and_cancel_in_authoritative_order() {
         for timed_out in [true, false] {
             let instance = 20001;
             let mut events = vec![Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     instance,
                     target,
@@ -6178,6 +6296,7 @@ async fn stacking_kit_marks_emit_0443_without_per_hit_0441_flood() {
             &room.seats,
             &room.scene_views,
             &[Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     instance,
                     target,
@@ -6488,22 +6607,28 @@ fn mage_tick(room: &mut Room, state: &mut AbilityWireState) -> (Vec<Event>, Abil
 }
 
 fn skin_checked_child(frames: &AbilityTickFrames, template: CombatChildTemplate) -> Option<u32> {
-    frames
-        .cast_and_launch
-        .iter()
-        .flat_map(|(_, batch)| batch)
-        .find_map(|msg| {
-            if !msg.is(Opcode::EntitySpawn) {
-                return None;
-            }
-            let spawn = EntitySpawnBody::read_body(&msg.body).ok()?;
-            if spawn.template != u32::from(template.as_raw()) {
-                return None;
-            }
-            assert_ne!(spawn.skin, EntitySpawnBody::EMPTY_SKIN);
-            assert_eq!(spawn.skin, template.default_skin_hash());
-            Some(spawn.actor)
-        })
+    declared_child(
+        frames.cast_and_launch.iter().flat_map(|(_, batch)| batch),
+        template,
+    )
+}
+
+fn declared_child<'a>(
+    messages: impl IntoIterator<Item = &'a Message>,
+    template: CombatChildTemplate,
+) -> Option<u32> {
+    messages.into_iter().find_map(|msg| {
+        if !msg.is(Opcode::EntitySpawn) {
+            return None;
+        }
+        let spawn = EntitySpawnBody::read_body(&msg.body).ok()?;
+        if spawn.template != u32::from(template.as_raw()) {
+            return None;
+        }
+        assert_ne!(spawn.skin, EntitySpawnBody::EMPTY_SKIN);
+        assert_eq!(spawn.skin, template.default_skin_hash());
+        Some(spawn.actor)
+    })
 }
 
 #[tokio::test]
@@ -6977,6 +7102,7 @@ async fn mage_wire_varya_projects_live_beam_hops_and_only_unexpired_visible_inst
     }
     let mark = |target, instance, kind| {
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 target,
                 source,
@@ -7138,19 +7264,30 @@ async fn mage_wire_varya_default_spear_watches_before_actual_impact() {
 }
 
 fn wire_applied(frames: &AbilityTickFrames, target: u32, definition: u16) -> Option<u32> {
-    frames
-        .cast_and_launch
-        .iter()
-        .chain(&frames.impact_and_cleanup)
-        .flat_map(|(_, batch)| batch)
-        .find_map(|msg| match msg.fields() {
-            Ok(Fields::BuffApplication(buff))
-                if buff.prefix.target == target && buff.prefix.definition == definition =>
-            {
-                Some(buff.prefix.instance)
-            }
-            _ => None,
-        })
+    received_grant(
+        frames
+            .cast_and_launch
+            .iter()
+            .chain(&frames.impact_and_cleanup)
+            .flat_map(|(_, batch)| batch),
+        target,
+        definition,
+    )
+}
+
+fn received_grant<'a>(
+    messages: impl IntoIterator<Item = &'a Message>,
+    target: u32,
+    definition: u16,
+) -> Option<u32> {
+    messages.into_iter().find_map(|msg| match msg.fields() {
+        Ok(Fields::BuffApplication(buff))
+            if buff.prefix.target == target && buff.prefix.definition == definition =>
+        {
+            Some(buff.prefix.instance)
+        }
+        _ => None,
+    })
 }
 
 #[test]
@@ -7243,6 +7380,7 @@ async fn tony_jawbreaker_replaces_punches_and_restores_only_the_live_stage() {
     let actor = room.world.entities[0].id;
     let apply = |kind, instance, remaining_seconds| {
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 target: actor,
                 source: actor,
@@ -7408,6 +7546,7 @@ async fn rona_second_hit_replaces_attacks_until_consumption_or_timeout() {
     let wire = u32::from(wire_id(actor));
     let apply = |kind, instance, remaining_seconds| {
         Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 target: actor,
                 source: actor,
@@ -7542,10 +7681,29 @@ async fn mage_wire_lyra_portal_and_sigil_keep_their_own_speed_buffs_on_allies() 
     room.world.entities.set_position(1, outside);
     room.world.entities.set_ability_ranks(0, [1, 0, 1]);
     let mut state = AbilityWireState::default();
-    let speed_buffs = |room: &mut Room, state: &mut AbilityWireState, ticks| {
+    let mut mirror = crate::replication::mirror::ClientActorMirror::default();
+    for i in 0..=1 {
+        let hero = room.world.entities.view(i);
+        let mut body = messages::hero_spawn_body(Some(&room.world), hero, &room.picks, None);
+        body.slot = room.hero_slot(&hero).unwrap();
+        mirror.observe_declaration(&body.encode(), room.world.tick, true);
+        mirror.reconcile_move_speed(&room.world, i, true, &mut Vec::new());
+    }
+    let mut speed_buffs = |room: &mut Room, state: &mut AbilityWireState, ticks| {
         let mut buffs = Vec::new();
         for _ in 0..ticks {
             let (_, frames) = mage_tick(room, state);
+            // ff8a37e1: all 25 sigils and 4 portals leave 041C[18] to
+            // out-of-combat travel. This stationary pair has no travel changes.
+            for i in 0..=1 {
+                let mut deltas = Vec::new();
+                mirror.reconcile_move_speed(&room.world, i, false, &mut deltas);
+                assert!(
+                    deltas.is_empty(),
+                    "actor {i} tick {}: {deltas:?}",
+                    room.world.tick
+                );
+            }
             for msg in frames
                 .cast_and_launch
                 .iter()
@@ -7573,6 +7731,14 @@ async fn mage_wire_lyra_portal_and_sigil_keep_their_own_speed_buffs_on_allies() 
         speed_buffs(&mut room, &mut state, 1),
         [(1501, 1500, 706, 1.0)]
     );
+    // ff8a37e1 #38368 (portal) and #6309 (sigil). Neither effect
+    // adds a flat stat[18] delta. Travel, if active, stays in the stat.
+    let bonus = |room: &Room| {
+        let speed = room.world.actor_move_speed_snapshot(1);
+        assert!(speed.flat_decay.is_none(), "{speed:?}");
+        speed.effective - (speed.base + speed.flat_bonus) * (1. + speed.pct_amp)
+    };
+    assert!((bonus(&room) - 2.4).abs() < 0.001);
     let landing = room.world.entities.position(0);
     assert!(((landing.x - exit.x).hypot(landing.y - exit.y) - 1.0).abs() < 0.001);
     assert_eq!(room.world.entities.position(1), exit);
@@ -7581,13 +7747,19 @@ async fn mage_wire_lyra_portal_and_sigil_keep_their_own_speed_buffs_on_allies() 
     assert!(speed_buffs(&mut room, &mut state, 8).is_empty());
     mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
     assert_eq!(
-        speed_buffs(&mut room, &mut state, 5),
+        speed_buffs(&mut room, &mut state, 1),
         [(1500, 1500, 713, 2.0), (1501, 1500, 713, 2.0)]
     );
 
     // Both effects must survive a reconnect and expire independently.
-    for (ticks, expected) in [(0, vec![706, 713]), (20, vec![713]), (20, vec![])] {
+    for (ticks, expected, extra) in [
+        (0, vec![706, 713], 1.5),
+        (4, vec![706, 713], 1.35),
+        (16, vec![713], 0.75),
+        (20, vec![], 0.),
+    ] {
         assert!(speed_buffs(&mut room, &mut state, ticks).is_empty());
+        assert!((bonus(&room) - extra).abs() < 0.001, "{}", bonus(&room));
         let mut definitions = state
             .reconnect_frames(&room.world, &room.scene_views[0], 0)
             .iter()
@@ -7609,7 +7781,7 @@ async fn mage_wire_lyra_portal_and_sigil_keep_their_own_speed_buffs_on_allies() 
 
 #[tokio::test]
 async fn mage_wire_lyra_bulwark_blocks_enemy_leap_and_only_sigil_child_uses_712() {
-    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+    let (shared, mut owner, _ally, _enemy) = setup_5v5_room_with_two_peers(
         EntityTemplate::Lyra.as_raw(),
         EntityTemplate::Catherine.as_raw(),
         EntityTemplate::Petal.as_raw(),
@@ -7622,13 +7794,13 @@ async fn mage_wire_lyra_bulwark_blocks_enemy_leap_and_only_sigil_child_uses_712(
     room.world.entities.set_position(5, outside);
     room.world.entities.set_ability_ranks(0, [1, 1, 0]);
     room.world.entities.set_ability_ranks(5, [0, 1, 0]);
-    let mut state = AbilityWireState::default();
     mage_cast(&mut room, AbilitySlot::B, CastTarget::SelfCast);
     let mut wall = None;
     for _ in 0..12 {
-        let (_, frames) = mage_tick(&mut room, &mut state);
-        if let Some(id) = skin_checked_child(&frames, CombatChildTemplate::LyraBulwark) {
-            assert!(wire_applied(&frames, id, 709).is_some());
+        room.tick();
+        let messages = drain_deliveries(&mut owner);
+        if let Some(id) = declared_child(&messages, CombatChildTemplate::LyraBulwark) {
+            assert!(received_grant(&messages, id, 709).is_some());
             wall = Some(id);
         }
     }
@@ -7643,7 +7815,8 @@ async fn mage_wire_lyra_bulwark_blocks_enemy_leap_and_only_sigil_child_uses_712(
         )
         .unwrap();
     for _ in 0..16 {
-        let (events, _) = mage_tick(&mut room, &mut state);
+        let events = room.tick_capturing_events();
+        drain_deliveries(&mut owner);
         assert!(!events.iter().any(|ev| matches!(ev,
             Event::Combat(CombatEvent::ForcedMove { actor, .. }) if *actor == enemy
         )));
@@ -7654,13 +7827,14 @@ async fn mage_wire_lyra_bulwark_blocks_enemy_leap_and_only_sigil_child_uses_712(
     let mut sigil = None;
     let mut heal = false;
     for _ in 0..23 {
-        let (_, frames) = mage_tick(&mut room, &mut state);
-        if let Some(id) = skin_checked_child(&frames, CombatChildTemplate::LyraSigil) {
-            assert!(wire_applied(&frames, id, 712).is_some());
+        room.tick();
+        let messages = drain_deliveries(&mut owner);
+        if let Some(id) = declared_child(&messages, CombatChildTemplate::LyraSigil) {
+            assert!(received_grant(&messages, id, 712).is_some());
             sigil = Some(id);
         }
-        assert!(wire_applied(&frames, u32::from(wire_id(ally)), 712).is_none());
-        heal |= wire_applied(&frames, u32::from(wire_id(ally)), 715).is_some();
+        assert!(received_grant(&messages, u32::from(wire_id(ally)), 712).is_none());
+        heal |= received_grant(&messages, u32::from(wire_id(ally)), 715).is_some();
     }
     assert!(sigil.is_some() && heal);
 }

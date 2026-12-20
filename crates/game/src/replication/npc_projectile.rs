@@ -14,10 +14,14 @@ use halcyon_sim::{
 };
 
 use super::{Batch, slots::tower_aggro::View};
+use crate::abilities::legacy::ringo;
+#[cfg(test)]
 use crate::transport::Delivery;
 use crate::{Message, Room};
 
 mod treant;
+mod weapon;
+pub(crate) use weapon::Reservations;
 
 const TOWER_PROFILE: u32 = 403_962_522;
 const MINION_PROFILE: u32 = 6_148_364;
@@ -49,14 +53,25 @@ impl Default for ProjectileIds {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Sight {
+    Visible,
+    /// A witness of the target's death can still use its old slot.
+    Committed {
+        double_down: Option<u32>,
+    },
+    /// A split also needs a distinct, witnessed primary slot.
+    Split {
+        primary: u32,
+    },
+}
+
 #[derive(Clone)]
 pub(crate) struct Shot {
-    /// A secondary cannot be presented without its visible primary.
-    ringo_primary: Option<u32>,
+    sight: Sight,
     lyra_heavy: Option<halcyon_sim::LyraHeavyRelease>,
     perk_timer: Option<BuffPrefix>,
     unlearned_jump_jets: bool,
-    committed_lane: bool,
     wire_id: u32,
     source: u32,
     target: u32,
@@ -176,35 +191,24 @@ impl Shot {
     fn ringo_split(
         &mut self,
         world: &World,
-        events: &[Event],
+        shot: halcyon_sim::CastProjectile,
         next: &mut ProjectileIds,
     ) -> Option<Self> {
         use halcyon_data::RingoAttack;
-        use halcyon_sim::{CastProjectile, CastTarget, HeroAbilityEvent};
-        if self.operand != RingoAttack::Default.projectile(true).operand
-            && self.operand != RingoAttack::Critical.projectile(true).operand
+        use halcyon_sim::{CastProjectile, CastTarget};
+        let CastProjectile {
+            id: projectile,
+            target: CastTarget::Entity(target),
+        } = shot
+        else {
+            return None;
+        };
+        if self.projectile == Some(projectile)
+            || (self.operand != RingoAttack::Default.projectile(true).operand
+                && self.operand != RingoAttack::Critical.projectile(true).operand)
         {
             return None;
         }
-        let (projectile, target) = events.iter().find_map(|event| match *event {
-            Event::HeroAbility(HeroAbilityEvent::RingoBasicShot {
-                source,
-                projectile,
-                twirling: true,
-                split:
-                    Some(CastProjectile {
-                        id,
-                        target: CastTarget::Entity(target),
-                    }),
-                ..
-            }) if source == self.source
-                && Some(projectile) == self.projectile
-                && id != projectile =>
-            {
-                Some((id, target))
-            }
-            _ => None,
-        })?;
         let (_, owner) = entity_by_id(world, self.source)?;
         let (_, secondary) = entity_by_id(world, target)?;
         if owner.type_id != EntityTemplate::Ringo.as_raw()
@@ -228,7 +232,9 @@ impl Shot {
             projectile: Some(projectile),
             profile: RingoAttack::SPLIT.muzzle_primary,
             operand: RingoAttack::SPLIT.operand,
-            ringo_primary: Some(self.target),
+            sight: Sight::Split {
+                primary: self.target,
+            },
             ..self.clone()
         })
     }
@@ -246,11 +252,10 @@ impl Shot {
         let (_, a) = entity_by_id(world, source)?;
         if let Some(scalar) = committed_lane_weapon {
             return Some(Self {
-                ringo_primary: None,
+                sight: Sight::Committed { double_down: None },
                 lyra_heavy: None,
                 perk_timer: None,
                 unlearned_jump_jets: false,
-                committed_lane: true,
                 wire_id: ids.allocate(),
                 source,
                 target,
@@ -284,11 +289,10 @@ impl Shot {
             }
         }
         Some(Self {
-            ringo_primary: None,
+            sight: Sight::Visible,
             lyra_heavy: None,
             perk_timer: None,
             unlearned_jump_jets: false,
-            committed_lane: false,
             wire_id: ids.allocate(),
             source,
             target,
@@ -299,6 +303,7 @@ impl Shot {
         })
     }
 
+    #[cfg(test)]
     fn from_hero_attack(
         world: &World,
         event: &Event,
@@ -306,111 +311,10 @@ impl Shot {
         frame_events: &[Event],
         next_wire_id: &mut ProjectileIds,
     ) -> Option<Self> {
-        let mut lyra_heavy = None;
-        let (source, target, deferred_charge, projectile) = match *event {
-            Event::Combat(CombatEvent::Attack {
-                source,
-                target,
-                projectile,
-            }) => (source, target, None, projectile),
-            Event::Combat(CombatEvent::GwenProjectile {
-                source,
-                target,
-                charged,
-                projectile,
-                ..
-            }) => (source, target, Some(charged), projectile),
-            Event::Combat(CombatEvent::LyraProjectile {
-                source,
-                target,
-                projectile,
-                heavy,
-            }) => {
-                lyra_heavy = heavy;
-                (source, target, Some(false), Some(projectile))
-            }
-            Event::Combat(
-                CombatEvent::BaronProjectile {
-                    source,
-                    target,
-                    projectile,
-                    ..
-                }
-                | CombatEvent::KestrelProjectile {
-                    source,
-                    target,
-                    projectile,
-                    ..
-                }
-                | CombatEvent::RingoProjectile {
-                    source,
-                    target,
-                    projectile,
-                    ..
-                },
-            ) => (source, target, Some(false), projectile),
-            _ => return None,
-        };
-        let (_, a) = entity_by_id(world, source)?;
-        let (_, b) = entity_by_id(world, target)?;
-        if a.kind != Kind::Hero
-            || a.team == b.team
-            || deferred_charge.is_none() && (a.hp() <= 0. || b.hp() <= 0.)
-        {
-            return None;
-        }
-        let template = EntityTemplate::from_raw(a.type_id)?;
-        if template == EntityTemplate::Saw && world.saw_roadie_ready(source) {
-            return None;
-        }
-        if deferred_charge.is_none()
-            && (template == EntityTemplate::Gwen && world.uses_deferred_gwen_projectile()
-                || template == EntityTemplate::Lyra
-                || template == EntityTemplate::Baron && world.uses_baron_rocket_impact()
-                || matches!(template, EntityTemplate::Ringo | EntityTemplate::Kestrel)
-                    && world.uses_standard_blitz_basic_attack_phases())
-        {
-            return None;
-        }
-        let proj = if template == EntityTemplate::Lyra && lyra_heavy.is_some() {
-            halcyon_data::LYRA_HEAVY_PROJECTILE
-        } else if template == EntityTemplate::Idris {
-            // Crystal Path also allows melee swings. Only authoritative
-            // ranged attacks launch a chakram (ARAL 01, selectors 10..=12).
-            projectile?;
-            IDRIS_RANGED_PROJECTILE
-        } else if template == EntityTemplate::Gwen
-            && deferred_charge
-                .unwrap_or_else(|| super::npc_attack::gwen_boomstick(source, target, frame_events))
-        {
-            GWEN_BOOMSTICK_PROJECTILE
-        } else if template == EntityTemplate::Ringo
-            && let Some((attack, twirling)) =
-                super::npc_attack::ringo_attack(source, target, projectile, alt_swing, frame_events)
-        {
-            attack.projectile(twirling)
-        } else if template == EntityTemplate::Ylva {
-            super::npc_attack::ylva_attack(projectile, alt_swing, frame_events).projectile()
-        } else {
-            hero_basic_attack_profile(template)?.projectile?
-        };
-        let wire_id = next_wire_id.allocate();
-        Some(Self {
-            ringo_primary: None,
-            lyra_heavy,
-            perk_timer: None,
-            unlearned_jump_jets: template == EntityTemplate::Baron
-                && world.is_5v5_enabled()
-                && a.ability_ranks()[halcyon_data::AbilitySlot::B.ordinal()] == 0,
-            committed_lane: false,
-            wire_id,
-            source,
-            target,
-            profile: proj.muzzle_for_swing(alt_swing),
-            scalar: 0.0,
-            operand: proj.operand,
-            projectile,
-        })
+        let profile = super::npc_attack::Profile::read(world, event, alt_swing, frame_events);
+        let direct = weapon::Direct::read(world, event, profile, alt_swing, frame_events)?;
+        let muzzle = direct.muzzle;
+        Some(direct.fire(muzzle, next_wire_id))
     }
 
     fn project(&self, view: &View, visible: &impl Fn(u32) -> bool) -> Option<Message> {
@@ -419,7 +323,7 @@ impl Shot {
         }
         let a = view.slot(self.source)?;
         let b = view.slot(self.target)?;
-        if let Some(primary) = self.ringo_primary
+        if let Sight::Split { primary } = self.sight
             && (!visible(primary) || view.slot(primary)? == b)
         {
             return None;
@@ -514,10 +418,23 @@ pub(crate) fn batch(shots: &[Shot], view: &View, visible: impl Fn(u32) -> bool) 
     out
 }
 
+#[cfg(test)]
 pub(crate) fn collect_into_frames(
     room: &mut Room,
     events: &[Event],
     parities: &[bool],
+    frames: &mut [super::SeatTickFrame],
+) {
+    let plan = crate::abilities::hero_wire::contacts::Plan::prepare(room, events);
+    let releases = super::npc_attack::Releases::prepare(room, &plan, parities, &[]);
+    collect_prepared(room, events, parities, &releases, frames);
+}
+
+pub(crate) fn collect_prepared(
+    room: &mut Room,
+    events: &[Event],
+    parities: &[bool],
+    releases: &super::npc_attack::Releases,
     frames: &mut [super::SeatTickFrame],
 ) {
     let mut shots = Vec::new();
@@ -525,12 +442,14 @@ pub(crate) fn collect_into_frames(
         if let Some(shot) = Shot::from_event(&room.world, e, &mut room.ability_wire.projectile_ids)
         {
             shots.push(shot);
-        } else if let Some(mut shot) = Shot::from_hero_attack(
+        } else if let Some((mut shot, secondary)) = weapon::project(
             &room.world,
+            &mut room.ability_wire,
+            &room.picks,
             e,
+            releases.get(idx).map(|release| release.profile),
             parities.get(idx).copied().unwrap_or(false),
             events,
-            &mut room.ability_wire.projectile_ids,
         ) {
             if let Event::Combat(CombatEvent::GwenProjectile {
                 source,
@@ -550,22 +469,10 @@ pub(crate) fn collect_into_frames(
             {
                 // All 92 Skye projectiles in c65272bb immediately precede 605.
                 shot.perk_timer = Some(room.ability_wire.skye_launch(shot.source, room.world.tick));
-            } else if shot.operand == IDRIS_RANGED_PROJECTILE.operand
-                && room.ability_wire.idris_empowered_projectile(shot.source)
-            {
-                shot.operand = halcyon_data::IDRIS_EMPOWERED_PROJECTILE.operand;
-            } else if shot.operand == halcyon_data::CELESTE_QUEEN_T3_PROJECTILE.operand
-                && let Some(index) = room.world.entities.gameplay_index(shot.source)
-                && room.world.entities[index].type_id == EntityTemplate::Celeste.as_raw()
-                && room
-                    .picks
-                    .get(index)
-                    .is_some_and(|p| p.skin == halcyon_types::skin_hash("Celeste_Skin_Queen_T3"))
-            {
-                shot.profile = halcyon_data::CELESTE_QUEEN_T3_PROJECTILE.muzzle_primary;
             }
-            if let Some(split) =
-                shot.ringo_split(&room.world, events, &mut room.ability_wire.projectile_ids)
+            if let Some(extra) = secondary
+                && let Some(split) =
+                    shot.ringo_split(&room.world, extra, &mut room.ability_wire.projectile_ids)
             {
                 shots.push(split);
             }
@@ -573,9 +480,26 @@ pub(crate) fn collect_into_frames(
         }
     }
     treant::collect(room, events, frames);
-    if shots.is_empty() {
-        return;
+    if !shots.is_empty() {
+        project_shots(room, &shots, frames);
     }
+    retire(room, events);
+}
+
+/// A weapon can fire and lose its target in one step. Resolve both
+/// impacts and launches before retiring witnesses, including on steps
+/// without any visible shots.
+pub(super) fn retire(room: &mut Room, events: &[Event]) {
+    for event in events {
+        if let Event::Combat(CombatEvent::ProjectileEnded { projectile, .. }) = event {
+            for view in &mut room.scene_views {
+                view.forget_projectile(*projectile);
+            }
+        }
+    }
+}
+
+fn project_shots(room: &mut Room, shots: &[Shot], frames: &mut [super::SeatTickFrame]) {
     let full_broadcast = !room.legacy_aral();
     for (i, seat) in room.seats.iter().enumerate() {
         let ready = seat.scene_events_ready();
@@ -590,36 +514,54 @@ pub(crate) fn collect_into_frames(
         };
         let visible = &room.visible[usize::from(room.world.entities[i].team)];
         let view = &mut room.scene_views[i];
-        let mut observed = Vec::new();
-        for shot in &shots {
-            if shot.append_messages(
-                view,
-                &|id| {
-                    full_broadcast
-                        || visible.contains(&id)
-                        || (shot.committed_lane
-                            && id == shot.target
-                            && room
-                                .dead_actors
-                                .iter()
-                                .any(|d| d.witnessed_by(id, i, peer.generation)))
-                },
-                &mut frame.phase3_cast_launch,
-            ) && let Some(id) = shot.projectile
-            {
-                observed.push(id);
-            }
-        }
-        if !peer.unavailable() {
-            for id in observed {
-                view.remember_projectile(id, peer.generation);
+        let available = !peer.unavailable();
+        // A secondary fire immediately precedes its primary and inherits
+        // the primary release's place in this viewer's frame.
+        for group in shots.split_inclusive(|s| !matches!(s.sight, Sight::Split { .. })) {
+            let primary = group.last().expect("nonempty fire group");
+            let follows_hit = primary
+                .projectile
+                .is_some_and(|id| frame.displaced_shots.contains(&id));
+            let first_shot = frame.phase3_cast_launch.len();
+            for shot in group {
+                if shot.append_messages(
+                    view,
+                    &|id| {
+                        full_broadcast
+                            || visible.contains(&id)
+                            || (matches!(primary.sight, Sight::Committed { .. })
+                                && id == primary.target
+                                && room
+                                    .dead_actors
+                                    .iter()
+                                    .any(|d| d.witnessed_by(id, i, peer.generation)))
+                    },
+                    if follows_hit {
+                        &mut frame.phase4_impacts_health
+                    } else {
+                        &mut frame.phase3_cast_launch
+                    },
+                ) && let Some(id) = shot.projectile
+                {
+                    if available {
+                        view.remember_projectile(id, peer.generation);
+                    }
+                    if !follows_hit
+                        && !full_broadcast
+                        && let Sight::Committed {
+                            double_down: Some(instance),
+                        } = shot.sight
+                    {
+                        ringo::before_shot(frame, first_shot, shot.source, instance);
+                    }
+                }
             }
         }
     }
-    room.publish_observer_projectiles(&shots);
+    room.publish_observer_projectiles(shots);
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn publish(room: &mut Room, events: &[Event], parities: &[bool]) {
     let mut frames = vec![super::SeatTickFrame::default(); room.seats.len()];
     collect_into_frames(room, events, parities, &mut frames);
@@ -1450,30 +1392,29 @@ mod tests {
 
         // Skye: alternating LeftGun (0x77b4_b72a) / RightGun (0xb1ab_2985) operand 108
         world.entities[0].type_id = EntityTemplate::Skye.as_raw();
-        let skye_p = Shot::from_hero_attack(
-            &world,
-            &Event::Combat(CombatEvent::Attack {
+        let [skye_p, skye_a] = [false, true].map(|alt| {
+            let mut state = crate::abilities::AbilityWireState::default();
+            let projectile = halcyon_sim::ProjectileId::Hero(9);
+            let play = CombatEvent::Attack {
                 source: 1,
                 target: 2,
-                projectile: None,
-            }),
-            false,
-            &[],
-            &mut next_wire,
-        )
-        .unwrap();
-        let skye_a = Shot::from_hero_attack(
-            &world,
-            &Event::Combat(CombatEvent::Attack {
+                projectile: Some(projectile),
+            }
+            .into();
+            assert!(weapon::collect(&world, &mut state, &[], &play, alt, &[]).is_none());
+            let fire = CombatEvent::BasicProjectile {
                 source: 1,
                 target: 2,
-                projectile: None,
-            }),
-            true,
-            &[],
-            &mut next_wire,
-        )
-        .unwrap();
+                projectile,
+                release_tick: world.tick,
+                secondary: None,
+            }
+            .into();
+            world.tick += 4;
+            weapon::collect(&world, &mut state, &[], &fire, !alt, &[])
+                .unwrap()
+                .0
+        });
         assert_eq!((skye_p.profile, skye_p.operand), (0x77b4_b72a, 108));
         assert_eq!((skye_a.profile, skye_a.operand), (0xb1ab_2985, 108));
         assert!(recordable(&skye_p.project(&view, &|_| true).unwrap()));
@@ -1501,18 +1442,26 @@ mod tests {
             )
             .is_none()
         );
-        let idris_cp = Shot::from_hero_attack(
-            &idris_world,
-            &Event::Combat(CombatEvent::Attack {
-                source: 1,
-                target: 2,
-                projectile: Some(halcyon_sim::ProjectileId::Hero(7)),
-            }),
-            false,
-            &[],
-            &mut next_wire,
-        )
-        .unwrap();
+        let projectile = halcyon_sim::ProjectileId::Hero(7);
+        let mut state = crate::abilities::AbilityWireState::default();
+        let play = CombatEvent::Attack {
+            source: 1,
+            target: 2,
+            projectile: Some(projectile),
+        }
+        .into();
+        assert!(weapon::collect(&idris_world, &mut state, &[], &play, false, &[]).is_none());
+        let fire = CombatEvent::BasicProjectile {
+            source: 1,
+            target: 2,
+            projectile,
+            release_tick: idris_world.tick,
+            secondary: None,
+        }
+        .into();
+        idris_world.tick += 4;
+        let (idris_cp, _) =
+            weapon::collect(&idris_world, &mut state, &[], &fire, false, &[]).unwrap();
         assert_eq!((idris_cp.profile, idris_cp.operand), (0x3e32_70a0, 122));
         assert!(recordable(&idris_cp.project(&view, &|_| true).unwrap()));
     }
@@ -1547,11 +1496,10 @@ mod tests {
             let got = profile(&neutral, target, 1).expect("ranged neutral projectile profile");
             assert_eq!(got, (expected_profile, 0.0, expected_opd), "{template:?}");
             let shot = Shot {
-                ringo_primary: None,
+                sight: Sight::Visible,
                 lyra_heavy: None,
                 perk_timer: None,
                 unlearned_jump_jets: false,
-                committed_lane: false,
                 wire_id: 31_000,
                 source: neutral.id,
                 target: target.id,

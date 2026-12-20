@@ -177,7 +177,7 @@ async fn casual_5v5_ten_human_lifecycle_and_live_042c_camp_visibility() {
     let mut team0_spawn_msgs = Vec::new();
     let mut team1_spawn_msgs = Vec::new();
     let mut obs_spawn_msgs = Vec::new();
-    for _ in 0..map_5v5::CAMP_SPAWN_TICK + 2 {
+    for _ in 0..map_5v5::CAMP_MARKER_ACTIVE_TICK + 2 {
         shared.lock().unwrap().tick();
         team0_spawn_msgs.extend(drain_delivery(&mut game_rxs[0]));
         team1_spawn_msgs.extend(drain_delivery(&mut game_rxs[5]));

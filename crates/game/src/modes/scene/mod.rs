@@ -356,7 +356,8 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
             &mut out,
             rise_shop::KeeperPhase::Snapshot,
         );
-        structure_effects::append_turret_reductions(&mut out, room.world.tick);
+        crate::replication::rise_map::restore_hero_effects(&room.world, &mut out);
+        structure_effects::append_turret_effects(&mut out, &room.world);
         room.camp_markers
             .append_opening(&mut out, &room.world, team + 1);
         if room.known_queue == Some(KnownQueue::SoloBots) && room.world.is_5v5_enabled() {
@@ -404,7 +405,10 @@ fn append_initial_structures(room: &mut Room, seat: usize, out: &mut Batch) {
     if !batch.is_empty() {
         structure_effects::append_solo(&mut batch, &mut effects);
         structure_effects::append_crystal_start(&mut batch, &effects);
-        structure_effects::append_turret_reductions(&mut batch, room.world.tick);
+        crate::replication::rise_map::append_checkers(&room.world, &mut batch, |id| {
+            room.scene_views[seat].knows(id)
+        });
+        structure_effects::append_turret_effects(&mut batch, &room.world);
         if room.known_queue == Some(KnownQueue::SoloBots) && room.world.is_5v5_enabled() {
             rise_shop::declare(
                 room.known_queue,

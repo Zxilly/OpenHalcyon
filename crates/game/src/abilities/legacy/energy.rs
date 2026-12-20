@@ -1,11 +1,12 @@
 //! In the three Casual ARAL streams a paid cast starts with a negative
 //! 041D on resource 2, before the point/target play and any launch effects.
-//! The debit comes from the validated release, not the post-tick balance.
-use super::super::{NativeCast, catalog, publish_visible};
+//! Debit at the validated start or release, independent of the post-tick balance.
+use super::super::{NativeCast, catalog};
+use super::presentation::{Cast, FreeTiming};
 use crate::replication::messages::wire_id;
-use crate::{Message, Opcode, Room};
+use crate::{Message, Room};
 use halcyon_data::{AbilityParameter, AbilitySlot as DataSlot, EntityTemplate, GameData};
-use halcyon_protocol::{ActorResource, PlayTargetAbilityBody, ResourceChange};
+use halcyon_protocol::{ActorResource, ResourceChange};
 use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event};
 
 pub(in crate::abilities) fn payment(source: u32, cost: f32) -> Message {
@@ -57,19 +58,60 @@ pub(in crate::abilities) fn before_play(
 }
 
 pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
-    let Event::Combat(CombatEvent::CastReleased {
-        source,
-        slot,
-        target,
-        energy_spent,
-    }) = *event
-    else {
-        return;
+    let (source, slot, target, energy_spent) = match *event {
+        Event::Combat(
+            CombatEvent::CastStarted {
+                source,
+                slot,
+                target,
+                energy_spent,
+                ..
+            }
+            | CombatEvent::CastReleased {
+                source,
+                slot,
+                target,
+                energy_spent,
+            },
+        ) => (source, slot, target, energy_spent),
+        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::HellfireStarted {
+            source,
+            target,
+            cost,
+        }) => (source, AbilitySlot::C, target, Some(cost)),
+        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaSpearStarted {
+            source,
+            target,
+            cost,
+        }) => (source, AbilitySlot::A, target, Some(cost)),
+        _ => return,
     };
     let Some(i) = room.world.entities.gameplay_index(source) else {
         return;
     };
     let hero = room.world.entities[i].type_id;
+    let cast = Cast {
+        index: i,
+        slot,
+        target,
+        cost: energy_spent,
+    };
+    let free = cast.free_timing(room);
+    if energy_spent.is_none() {
+        let timing = if matches!(event, Event::Combat(CombatEvent::CastStarted { .. })) {
+            FreeTiming::Start
+        } else {
+            FreeTiming::Release
+        };
+        // Leave pending input intact until its play is actually due.
+        if timing != free.unwrap_or(FreeTiming::Release) {
+            return;
+        }
+    }
+    // A stamina spend carries its own 0416 after the resource-3 debit.
+    if super::stamina::plays_after_debit(hero, slot) {
+        return;
+    }
     // Red Mist and Shimmer Strike consume their own stored play. The
     // latter must retain the original leap height through frame routing.
     if matches!(
@@ -82,35 +124,20 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
     let pending = room.seats.get_mut(i).and_then(|seat| {
         seat.native_abilities
             .catalog_cast
-            .take_if(|p| (p.source, p.slot) == (source, slot))
+            .take_if(|p| p.matches(source, slot, target))
     });
-    // The channel already consumed its 0415 and up-front energy.
-    if hero == EntityTemplate::Varya.as_raw() && slot == AbilitySlot::C && energy_spent.is_none() {
+    // The channel already consumed its play and up-front energy.
+    if hero == EntityTemplate::Varya.as_raw()
+        && matches!(slot, AbilitySlot::A | AbilitySlot::C)
+        && energy_spent.is_none()
+    {
         return;
     }
     // Only known free primary forms or non-energy meters can play here.
     if pending.is_none()
         && energy_spent.is_none()
+        && free.is_none()
         && !free_overdrive(room, i, slot, target)
-        && !matches!(
-            (EntityTemplate::from_raw(hero), slot, target),
-            (Some(EntityTemplate::Caine), _, CastTarget::Point(_))
-                | (
-                    Some(EntityTemplate::Alpha),
-                    AbilitySlot::A,
-                    CastTarget::Point(_)
-                )
-                | (
-                    Some(EntityTemplate::Alpha),
-                    AbilitySlot::B,
-                    CastTarget::Entity(_)
-                )
-                | (
-                    Some(EntityTemplate::Alpha),
-                    AbilitySlot::C,
-                    CastTarget::SelfCast
-                )
-        )
     {
         return;
     }
@@ -136,108 +163,7 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
     {
         return;
     }
-    if hero == EntityTemplate::Glaive.as_raw()
-        || (hero == EntityTemplate::Rona.as_raw() && slot == AbilitySlot::A)
-        || (hero == EntityTemplate::Skaarf.as_raw()
-            && matches!(slot, AbilitySlot::A | AbilitySlot::B))
-        || (hero == EntityTemplate::Celeste.as_raw()
-            && matches!(slot, AbilitySlot::A | AbilitySlot::B))
-        || (hero == EntityTemplate::Reim.as_raw()
-            && matches!(slot, AbilitySlot::A | AbilitySlot::C))
-    {
-        if hero == EntityTemplate::Reim.as_raw()
-            && slot == AbilitySlot::A
-            && play.is(Opcode::PlayPointAbility)
-            && let Ok(aim) = halcyon_protocol::PlayPointAbilityBody::read_body(&play.body)
-        {
-            room.ability_wire
-                .primary_aim
-                .insert(source, aim.coordinates);
-        }
-        let mut out: Vec<_> = energy_spent
-            .map(|cost| payment(source, cost))
-            .into_iter()
-            .collect();
-        out.push(play);
-        if hero == EntityTemplate::Glaive.as_raw() && slot == AbilitySlot::A {
-            super::super::hero_wire::afterburn::arm(
-                source,
-                room.world.entities.position(i),
-                &mut room.ability_wire,
-                &mut out,
-            );
-        } else if hero == EntityTemplate::Glaive.as_raw()
-            || (hero == EntityTemplate::Skaarf.as_raw() && slot == AbilitySlot::A)
-        {
-            super::super::hero_wire::field::reveal(source, &mut room.ability_wire, &mut out);
-        } else {
-            super::super::hero_wire::field::reveal_cast(
-                source,
-                room.world.entities.position(i),
-                &mut room.ability_wire,
-                &mut out,
-            );
-        }
-        if let CastTarget::Entity(id) = target {
-            publish_visible(room, &[source, id], &out);
-        } else {
-            publish_visible(room, &[source], &out);
-        }
-        return;
-    }
-    if matches!(
-        EntityTemplate::from_raw(hero),
-        Some(EntityTemplate::Lyra | EntityTemplate::Baptiste)
-    ) && slot == AbilitySlot::A
-        && play.is(Opcode::PlayPointAbility)
-        && let Ok(point) = halcyon_protocol::PlayPointAbilityBody::read_body(&play.body)
-    {
-        room.ability_wire
-            .primary_aim
-            .insert(source, point.coordinates);
-        let mut batch = Vec::with_capacity(4);
-        if let Some(cost) = energy_spent {
-            batch.push(payment(source, cost));
-        }
-        batch.push(play);
-        let position = room.world.entities.position(i);
-        if hero == EntityTemplate::Lyra.as_raw() {
-            batch.push(Message::position(wire_id(source), position.x, position.y));
-        } else {
-            super::super::hero_wire::baptiste::cast(
-                source,
-                position,
-                &mut room.ability_wire,
-                &mut batch,
-            );
-        }
-        publish_visible(room, &[source], &batch);
-        return;
-    }
-    let actors;
-    let mut visible: &[u32] = &[source];
-    if play.is(Opcode::PlayTargetAbility) {
-        let Ok(body) = PlayTargetAbilityBody::read_body(&play.body) else {
-            return;
-        };
-        if body.target != u32::MAX {
-            let Some(id) = body.target.checked_sub(u32::from(wire_id(0))) else {
-                return;
-            };
-            actors = [source, id];
-            visible = &actors;
-        }
-    }
-    match energy_spent {
-        Some(cost)
-            if hero == EntityTemplate::Varya.as_raw()
-                && matches!(slot, AbilitySlot::A | AbilitySlot::B) =>
-        {
-            super::followups::varya_cast(room, source, slot, payment(source, cost), play);
-        }
-        Some(cost) => publish_visible(room, visible, &[payment(source, cost), play]),
-        None => publish_visible(room, visible, &[play]),
-    }
+    cast.publish(room, play);
 }
 
 #[cfg(test)]
@@ -245,7 +171,7 @@ mod tests {
     use super::*;
     use crate::abilities::{publish as after_impacts, publish_before_impacts};
     use crate::transport::Delivery;
-    use crate::{Peer, Rooms};
+    use crate::{Opcode, Peer, Rooms};
     use halcyon_protocol::{HeroSpawnBody, ce::KnownQueue};
     use halcyon_sim::{Command, Position, TICK_HZ};
     use halcyon_types::{MatchHost, Reservation};
@@ -343,6 +269,12 @@ mod tests {
                     if !released.is_empty() {
                         break;
                     }
+                    // A free overdrive still waits for its normal release.
+                    assert!(
+                        !std::iter::from_fn(|| rx.try_recv().ok())
+                            .flat_map(Delivery::into_records)
+                            .any(|m| m.is(opcode) || m.is(Opcode::ModifyActorResource))
+                    );
                 }
                 assert_eq!(released, [(rank == 4).then_some(paid_cost)]);
                 let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())

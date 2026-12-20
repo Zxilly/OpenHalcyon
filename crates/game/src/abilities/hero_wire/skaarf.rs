@@ -103,9 +103,7 @@ pub(super) fn refresh(
         .source_wire
         .checked_sub(u32::from(super::wire_id(0)))?;
     active.wire_instance = state.alloc_buff();
-    active.expires_tick = super::sim_buff_expiry_tick(tick, seconds);
-    active.last_sent_remaining = seconds;
-    active.last_sent_tick = tick;
+    active.timer = super::buff_clock::Timer::new(tick, seconds, seconds);
     active.last_sent_stacks = 0;
     let message = burn_snapshot(&active, seconds);
     state.sim_buffs.insert(key, active);

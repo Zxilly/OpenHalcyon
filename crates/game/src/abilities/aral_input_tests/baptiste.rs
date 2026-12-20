@@ -363,6 +363,9 @@ async fn aral_ordained_uses_the_impact_position_and_expires_without_a_second_hit
             assert_eq!(hits.len(), 1);
             let (start, (when, _)) = hits[0];
             assert_eq!(*when, 10);
+            // The three recorded targets lost travel before Ordained.
+            // Each fresh room here still has the opening stacks.
+            check_opening_travel(std::slice::from_ref(&seen[start - 1].1), &[cast.target]);
             for i in 0..3 {
                 verify(&seen[start + i].1, &rows[&(hit + i)], &mut ids);
             }

@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use halcyon_protocol::{CampVisibilityState, Message, MinimapSpawnPhase};
 use halcyon_sim::{MinimapCamp, TICK_HZ, World};
 
-use super::{Batch, messages::camp_marker_spawn};
+use super::{Batch, messages::camp_marker_body};
+
+mod rise;
 
 const FIRST_SPAWN_COUNTDOWN: u64 = 20 * TICK_HZ;
 
@@ -110,13 +112,19 @@ impl CampMarkers {
         if world.uses_standard_blitz_basic_attack_phases() {
             return;
         }
+        if world.is_5v5_enabled() {
+            let mode = if world.tick == 0 {
+                rise::Declaration::Opening
+            } else {
+                rise::Declaration::Rejoin
+            };
+            return self.append_rise(out, world, viewer, mode);
+        }
         for camp in world.minimap_camps() {
-            out.push(camp_marker_spawn(
-                camp.actor,
-                camp.template.as_raw(),
-                camp.slot,
-                camp.position,
-            ));
+            out.push(
+                camp_marker_body(camp.actor, camp.template.as_raw(), camp.slot, camp.position)
+                    .encode(),
+            );
             let previous = self
                 .0
                 .get(&camp.actor)
@@ -132,20 +140,19 @@ impl CampMarkers {
         }
     }
 
-    /// Appends camp marker declarations and visibility for a 10s replay keyframe without
-    /// re-emitting `0x0478 SetMinimapSpawnPhase` frames (matching official `OFF_SOLO_5V5`,
-    /// where `ci > 0` keyframe chunks emit zero `0x0478` and only `update()` emits transitions).
+    /// Rise stores visibility inline at checkpoints. No mode repeats a spawn phase here.
     pub(crate) fn append_keyframe(&self, out: &mut Batch, world: &World, viewer: u8) {
         if world.uses_standard_blitz_basic_attack_phases() {
             return;
         }
+        if world.is_5v5_enabled() {
+            return self.append_rise(out, world, viewer, rise::Declaration::Keyframe);
+        }
         for camp in world.minimap_camps() {
-            out.push(camp_marker_spawn(
-                camp.actor,
-                camp.template.as_raw(),
-                camp.slot,
-                camp.position,
-            ));
+            out.push(
+                camp_marker_body(camp.actor, camp.template.as_raw(), camp.slot, camp.position)
+                    .encode(),
+            );
             let previous = self
                 .0
                 .get(&camp.actor)
@@ -173,6 +180,13 @@ impl CampMarkers {
         for camp in world.minimap_camps() {
             let states = self.0.entry(camp.actor).or_default();
             for (viewer, (previous, messages)) in (0..).zip(states.iter_mut().zip(&mut out)) {
+                if world.is_5v5_enabled() {
+                    if let Some(next) = Projection::rise(world, camp, viewer, *previous) {
+                        next.append_rise(messages, camp.actor, viewer, world.tick, *previous);
+                        *previous = Some(next);
+                    }
+                    continue;
+                }
                 let next = Projection::next(
                     camp,
                     world.tick,
@@ -249,30 +263,5 @@ mod tests {
         let countdown = SetMinimapSpawnPhaseBody::read_exact_or_padded(&messages[1].body).unwrap();
         assert_eq!(countdown.phase, MinimapSpawnPhase::Countdown);
         assert_eq!(countdown.duration_seconds, 47.0);
-    }
-
-    #[test]
-    fn keyframe_suppresses_redundant_0478_for_static_camps() {
-        let mut world = World::new(7, 10);
-        world.use_sovereigns_rise_5v5(None).unwrap();
-        let markers = CampMarkers::default();
-        let mut opening = Vec::new();
-        markers.append_opening(&mut opening, &world, 1);
-        let opening_0478 = opening
-            .iter()
-            .filter(|m| m.is(Opcode::SetMinimapSpawnPhase))
-            .count();
-        assert!(opening_0478 > 0);
-
-        let mut keyframe = Vec::new();
-        markers.append_keyframe(&mut keyframe, &world, 1);
-        let keyframe_0478 = keyframe
-            .iter()
-            .filter(|m| m.is(Opcode::SetMinimapSpawnPhase))
-            .count();
-        assert!(
-            keyframe_0478 < opening_0478,
-            "keyframe must not re-emit 0x0478 for static Dormant/Active camps (opening={opening_0478}, keyframe={keyframe_0478})"
-        );
     }
 }

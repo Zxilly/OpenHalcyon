@@ -2,6 +2,8 @@
 //! reconstructed point requests in a six-seat ARAL control session.
 use super::*;
 
+mod frost;
+
 #[tokio::test]
 async fn winter_spire_replays_all_38_heights_and_spawns_only_on_first_hit() {
     let orig: BTreeMap<_, _> =
@@ -188,6 +190,7 @@ async fn valkyrie_delays_hit_until_warning_ends_and_checks_current_distance() {
     {
         aral(EntityTemplate::Reim, |r, rx| {
             r.world.entities.set_ability_ranks(0, [1, 0, 1]);
+            frost::long_winter(r);
             r.world
                 .entities
                 .set_position(0, Position { x: pos.x, y: pos.y });
@@ -289,6 +292,7 @@ async fn valkyrie_delays_hit_until_warning_ends_and_checks_current_distance() {
                 damage.push(-impacts[0].operand);
             }
             if test == 0 {
+                frost::expect_spell(&frame, &orig, 33527);
                 assert_eq!(
                     slow[0].duration_bits,
                     grant(&orig[&33528]).unwrap().prefix.duration_bits

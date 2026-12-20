@@ -1,4 +1,4 @@
-//! Independent server-to-client bodies. All match, player and session
+//! Independent client requests and server records. All match, player and session
 //! identifiers are excluded. Actor and instance numbers are local scene IDs.
 pub(crate) fn bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())

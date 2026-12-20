@@ -2,11 +2,13 @@
 
 use crate::Message;
 use crate::modes::aral;
-use crate::replication::{Batch, messages::wire_id, slots::tower_aggro::View};
+use crate::replication::{Batch, SeatTickFrame, messages::wire_id, slots::tower_aggro::View};
+use halcyon_data::RingoAttack;
+use halcyon_protocol::{BuffApplication, BuffDefinition};
 use halcyon_sim::Event;
 use halcyon_sim::{CombatEvent, HeroAbilityEvent, LifecycleEvent};
 
-/// Last released attack per ARAL seat. Interrupted windups emit no attack event.
+/// Last played attack per ARAL seat. A later interruption can cancel its launch.
 #[derive(Default)]
 pub(crate) struct AttackHistory([Option<(u32, halcyon_sim::Position)>; aral::SEATS]);
 
@@ -43,9 +45,57 @@ impl AttackHistory {
 }
 
 const LANE_HEIGHT: f32 = f32::from_bits(0x3d19_2e1f);
+const CLEAR_KEYS: [u32; 4] = [RingoAttack::DoubleDown as u32, 8, 9, 10];
 
 fn observed_ground(x: f32, z: f32) -> bool {
     (-69.44..=52.15).contains(&x) && (-2.13..=14.30).contains(&z)
+}
+
+fn cancellation(messages: &[Message], source: u32, instance: u32) -> Option<usize> {
+    let actor = u32::from(wire_id(source));
+    messages.iter().position(|m| {
+        m.is(crate::Opcode::CancelBuff)
+            && m.buff_mutation()
+                .is_some_and(|b| (b.target, b.instance) == (actor, instance))
+    })
+}
+
+/// All 58 recorded spends clear the four overrides immediately before
+/// 040D. Twirling Silver may put its secondary projectile first. Transfer
+/// only an already witnessed cancellation for this exact launch.
+pub(crate) fn before_shot(
+    frame: &mut SeatTickFrame,
+    first_shot: usize,
+    source: u32,
+    instance: u32,
+) {
+    let impacts = &mut frame.phase4_impacts_health;
+    let Some(start) = cancellation(impacts, source, instance) else {
+        return;
+    };
+    let end = start + 1 + CLEAR_KEYS.len();
+    let actor = u32::from(wire_id(source));
+    let Some(clears) = impacts.get(start + 1..end) else {
+        return;
+    };
+    if !clears.iter().zip(CLEAR_KEYS).all(|(m, key)| {
+        m.is(crate::Opcode::ClearAbilityOverride)
+            && halcyon_protocol::ClearAbilityOverrideBody::read_padded_zero(&m.body)
+                .is_ok_and(|clear| (clear.actor, clear.key) == (actor, key))
+    }) {
+        return;
+    }
+    let launch = &mut frame.phase3_cast_launch;
+    if impacts[..start].iter().any(|m| {
+        m.is(crate::Opcode::ApplyBuffCompact)
+            && grant(m).is_some_and(|b| (b.prefix.target, b.prefix.instance) == (actor, instance))
+    }) {
+        // A kill already projected this tick armed this very shot. Its
+        // payment and grant must stay before the spend and the projectile.
+        impacts.splice(end..end, launch.drain(first_shot..));
+    } else {
+        launch.splice(first_shot..first_shot, impacts.drain(start..end));
+    }
 }
 
 /// Called on the already filtered stream immediately before an empowered release.
@@ -54,6 +104,8 @@ pub(crate) fn face_attack_target(
     release: &Message,
     world: &halcyon_sim::World,
     changed: &[Option<u32>; aral::SEATS],
+    impacts: &[Message],
+    instance: u32,
     view: &View,
 ) {
     if !release.is(crate::Opcode::PlayTargetAbility) {
@@ -63,11 +115,14 @@ pub(crate) fn face_attack_target(
         return;
     };
     let seat = (source - 1) as usize;
+    if changed.get(seat).copied().flatten() != Some(target) {
+        return;
+    }
     let actor = world.entities.view(seat);
-    if changed.get(seat).copied().flatten() != Some(target)
-        || view.ringo_effects.get(seat).copied().flatten().is_none()
-        || actor.type_id != halcyon_data::EntityTemplate::Ringo.as_raw()
+    if actor.type_id != halcyon_data::EntityTemplate::Ringo.as_raw()
         || !observed_ground(actor.position().x, actor.position().y)
+        || (view.ringo_effects.get(seat) != Some(&Some(instance))
+            && cancellation(impacts, source, instance).is_none())
     {
         return;
     }
@@ -84,6 +139,31 @@ pub(crate) fn face_attack_target(
         .expect("fixed move-and-face shape"),
     );
     batch.push(Message::position(caster, position.x, position.y));
+}
+
+/// The empowered release itself stays with the projectile and attack
+/// reveals. A grant or its four clear operations belong to the exact
+/// impact that armed or consumed this instance.
+pub(crate) struct Transition {
+    source: u32,
+    batch: Batch,
+}
+
+impl Transition {
+    pub(crate) fn new(source: u32, event: &Event) -> Self {
+        let mut batch = Batch::new();
+        append(&mut batch, event, |id| id == source);
+        Self { source, batch }
+    }
+
+    pub(crate) fn apply(&self, view: &mut View, visible: impl Fn(u32) -> bool, out: &mut Batch) {
+        if visible(self.source)
+            && view.knows(self.source)
+            && self.batch.first().is_some_and(|m| track(view, m))
+        {
+            out.extend_from_slice(&self.batch);
+        }
+    }
 }
 
 pub(crate) fn recordable_face(m: &Message) -> bool {
@@ -106,7 +186,7 @@ pub(crate) fn append(out: &mut Batch, event: &Event, visible: impl Fn(u32) -> bo
         return true;
     }
     let actor = u32::from(wire_id(source));
-    let Some(instance) = instance.checked_add(1499) else {
+    let Some(instance) = instance.checked_add(u32::from(wire_id(0))) else {
         return true;
     };
     if let Some(target) = attack_target {
@@ -114,7 +194,7 @@ pub(crate) fn append(out: &mut Batch, event: &Event, visible: impl Fn(u32) -> bo
             out.push(Message::ability_target_used(
                 actor,
                 u32::from(wire_id(target)),
-                3,
+                RingoAttack::DoubleDown as u8,
             ));
         }
         out.push(
@@ -127,7 +207,7 @@ pub(crate) fn append(out: &mut Batch, event: &Event, visible: impl Fn(u32) -> bo
             .to_message()
             .expect("fixed Double Down cancel"),
         );
-        for key in [3u32, 8, 9, 10] {
+        for key in CLEAR_KEYS {
             out.push(halcyon_protocol::ClearAbilityOverrideBody { actor, key }.encode_padded());
         }
     } else {
@@ -137,8 +217,8 @@ pub(crate) fn append(out: &mut Batch, event: &Event, visible: impl Fn(u32) -> bo
                     target: actor,
                     source: actor,
                     instance,
-                    definition: 379,
-                    duration_bits: 0xbc00,
+                    definition: BuffDefinition::RingoDoubleDownCritNext.as_raw(),
+                    duration_bits: BuffApplication::INFINITE_DURATION_BITS,
                 },
                 extras: None,
                 suffix: &[0; 6],
@@ -151,7 +231,7 @@ pub(crate) fn append(out: &mut Batch, event: &Event, visible: impl Fn(u32) -> bo
                 halcyon_protocol::OverrideAbilityBody {
                     actor,
                     key,
-                    replacement: 3,
+                    replacement: RingoAttack::DoubleDown as u32,
                     flag: 0,
                 }
                 .encode_padded(),
@@ -161,19 +241,38 @@ pub(crate) fn append(out: &mut Batch, event: &Event, visible: impl Fn(u32) -> bo
     true
 }
 
+fn grant(m: &Message) -> Option<BuffApplication<'_>> {
+    let halcyon_protocol::Fields::BuffApplication(v) = m.fields().ok()? else {
+        return None;
+    };
+    (v.prefix.target == v.prefix.source
+        && v.prefix.definition == BuffDefinition::RingoDoubleDownCritNext.as_raw()
+        && v.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+        && v.prefix.instance > 1505
+        && v.extras.is_none())
+    .then_some(v)
+}
+
+/// Opening records are still unpadded before transport. Only accept a
+/// real grant for a declared actor, and keep recording validation strict.
+pub(crate) fn restore(view: &mut View, m: &Message) {
+    if let Some(v) = grant(m)
+        && (v.suffix.is_empty() || v.suffix == [0; 6])
+        && let Some(actor) = v.prefix.target.checked_sub(u32::from(wire_id(0)))
+        && view.knows(actor)
+        && let Some(seat) = actor.checked_sub(1)
+        && let Some(active) = view.ringo_effects.get_mut(seat as usize)
+    {
+        *active = Some(v.prefix.instance);
+    }
+}
+
 pub(crate) fn references(m: &Message) -> Option<(u32, Option<u32>)> {
     let body = &m.body;
     let (wire, target) = match m.known_opcode() {
         Some(crate::Opcode::ApplyBuffCompact) => {
-            let Ok(halcyon_protocol::Fields::BuffApplication(v)) = m.fields() else {
-                return None;
-            };
-            if v.prefix.source != v.prefix.target
-                || v.prefix.definition != 379
-                || v.prefix.duration_bits != 0xbc00
-                || v.prefix.instance <= 1505
-                || v.suffix != [0; 6]
-            {
+            let v = grant(m)?;
+            if v.suffix != [0; 6] {
                 return None;
             }
             (v.prefix.target, None)
@@ -190,14 +289,17 @@ pub(crate) fn references(m: &Message) -> Option<(u32, Option<u32>)> {
         }
         Some(crate::Opcode::PlayTargetAbility) => {
             let pt = halcyon_protocol::PlayTargetAbilityBody::read_exact(body).ok()?;
-            if pt.selector != 3 || !(1500..65535).contains(&pt.target) {
+            if pt.selector != RingoAttack::DoubleDown as u8 || !(1500..65535).contains(&pt.target) {
                 return None;
             }
             (pt.actor, Some(pt.target - 1499))
         }
         Some(crate::Opcode::OverrideAbility) => {
             let ov = halcyon_protocol::OverrideAbilityBody::read_padded_zero(body).ok()?;
-            if !matches!(ov.key, 8..=10) || ov.replacement != 3 || ov.flag != 0 {
+            if !matches!(ov.key, 8..=10)
+                || ov.replacement != RingoAttack::DoubleDown as u32
+                || ov.flag != 0
+            {
                 return None;
             }
             (ov.actor, None)
@@ -215,25 +317,18 @@ pub(crate) fn references(m: &Message) -> Option<(u32, Option<u32>)> {
 }
 
 /// A cancellation references the application delivered to this scene generation.
-pub(crate) fn track(view: &mut View, message: &Message) -> bool {
-    if !matches!(
-        message.opcode,
-        crate::wire_opcode::ApplyBuffCompact | crate::wire_opcode::CancelBuff
-    ) {
-        return true;
-    }
+fn track(view: &mut View, message: &Message) -> bool {
     let Some((actor, _)) = references(message) else {
-        return true;
+        return false;
     };
     let Some(active) = view.ringo_effects.get_mut((actor - 1) as usize) else {
-        return true;
+        return false;
     };
     if message.is(crate::Opcode::ApplyBuffCompact) {
         let Ok(halcyon_protocol::Fields::BuffApplication(v)) = message.fields() else {
             return false;
         };
-        *active = Some(v.prefix.instance);
-        true
+        active.replace(v.prefix.instance) != Some(v.prefix.instance)
     } else {
         let Some(bm) = message.buff_mutation() else {
             return false;

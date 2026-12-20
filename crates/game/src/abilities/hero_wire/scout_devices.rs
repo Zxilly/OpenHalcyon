@@ -1,4 +1,4 @@
-//! A deployed trap or camera owns its visibility, stealth and removal. The
+//! A deployed trap, camera or flare owns its visibility and removal. The
 //! deploying hero still owns the item instance and gets credit for damage.
 
 use super::{
@@ -9,12 +9,15 @@ use crate::replication::messages::movement_point;
 use halcyon_protocol::{
     ActorResource, DestroyEntityBody, EntitySpawnBody, EntityStatMask, HealthImpactType,
     MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT, MoveAndFaceBody,
-    PlayPointAbilityBody, PlayTargetAbilityBody, ResourceChange, VISIBILITY_BIT_STEALTH,
+    PlayPointAbilityBody, PlayTargetAbilityBody, ResourceChange, VISIBILITY_BIT_BRUSH,
+    VISIBILITY_BIT_STEALTH,
 };
 use halcyon_sim::{ItemEvent, VisionDevice, VisionDeviceKind};
 
 const VISION_TOTEM: u32 = halcyon_data::EntityTemplate::VisionTotem.as_raw() as u32;
 const SCOUT_TRAP: u32 = halcyon_data::EntityTemplate::ScoutTrap.as_raw() as u32;
+const FLARE_GUN: u32 = halcyon_data::EntityTemplate::FlareGun.as_raw() as u32;
+const FLARE_HEIGHT: f32 = 0.04;
 const TRAP_EXPLODE_SELECTOR: u8 = 0;
 const TRAP_EXPLOSION_TAIL: u64 = TICK_HZ / 2;
 const TRAP_WINDUP: u64 = TICK_HZ * 6 / 5;
@@ -27,11 +30,38 @@ struct Sight {
     required: u8,
     auxiliary: u8,
     exposed: bool,
+    flare_opponent: Option<[u8; 2]>,
 }
 
 impl Sight {
     fn current(world: &World, device: &VisionDevice, concealed_since: Option<u64>) -> Self {
         let settled = device.age(world.tick) >= VISIBILITY_DELAY;
+        let exposed = world.sees_scout_device(1 - device.team, device);
+        if device.kind == VisionDeviceKind::Flare {
+            // First update ~100 ms after landing. Brush is resolved on the
+            // next update (01 #8656..8663, #8672..8679).
+            let brush =
+                device.age(world.tick) >= 2 * VISIBILITY_DELAY && world.in_brush(device.point);
+            let opponent = if world.has_scout_cam_sight(1 - device.team, device.point) {
+                [VISIBILITY_BIT_BRUSH, MASK_NORMAL]
+            } else if exposed && (brush || !world.in_brush(device.point)) {
+                [MASK_BRUSH, MASK_HIDDEN]
+            } else {
+                [VISIBILITY_BIT_BRUSH, MASK_HIDDEN]
+            };
+            return Self {
+                required: if !settled {
+                    MASK_HIDDEN
+                } else if brush {
+                    MASK_BRUSH
+                } else {
+                    MASK_NORMAL
+                },
+                auxiliary: if brush { MASK_TRUE_SIGHT } else { MASK_HIDDEN },
+                exposed,
+                flare_opponent: Some(opponent),
+            };
+        }
         let brush = settled && world.in_brush(device.point);
         let mut required = if brush { MASK_BRUSH } else { MASK_NORMAL };
         if concealed_since.is_some_and(|start| world.tick >= start + VISIBILITY_DELAY) {
@@ -46,14 +76,22 @@ impl Sight {
             } else {
                 MASK_NORMAL
             },
-            exposed: world.sees_scout_device(1 - device.team, device),
+            exposed,
+            flare_opponent: None,
         }
     }
 
     fn rows(self, actor: u32, team: u8) -> impl Iterator<Item = Message> {
-        (0..8).map(move |index| {
+        let count = if self.required == MASK_HIDDEN { 0 } else { 8 };
+        (0..count).map(move |index| {
             let masks = if index == team + 1 {
                 [MASK_FULL, self.auxiliary]
+            } else if let Some(opponent) = self.flare_opponent {
+                if index == 2 - team {
+                    opponent
+                } else {
+                    [VISIBILITY_BIT_BRUSH, MASK_HIDDEN]
+                }
             } else if self.exposed && index == 2 - team {
                 [self.required, self.auxiliary]
             } else {
@@ -70,11 +108,33 @@ pub(super) struct ScoutDevice {
     device: VisionDevice,
     facing: (f32, f32),
     aura: u32,
+    flare_reveal: Option<u32>,
+    exposure: Option<Exposure>,
     stealth: Option<(u32, u64)>,
     trap_reveal: Option<(u32, u64)>,
     sight: Sight,
     last_second: u64,
     destroy_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Exposure {
+    flare: u32,
+    source: u32,
+    instance: u32,
+}
+
+impl Exposure {
+    fn message(self, actor: u32) -> Message {
+        packets::apply_buff(
+            actor,
+            u32::from(wire_id(self.source)),
+            self.instance,
+            BuffDefinition::GloballyVisible,
+            -1.,
+        )
+        .expect("known flare exposure")
+    }
 }
 
 impl ScoutDevice {
@@ -87,10 +147,10 @@ impl ScoutDevice {
     }
 
     fn declaration(&self, position: [f32; 3]) -> EntitySpawnBody {
-        let (template, skin) = if self.is_trap() {
-            (SCOUT_TRAP, EntitySpawnBody::SCOUT_TRAP_SKIN)
-        } else {
-            (VISION_TOTEM, EntitySpawnBody::STRUCTURE_SKIN)
+        let (template, skin) = match self.device.kind {
+            VisionDeviceKind::ScoutTrap => (SCOUT_TRAP, EntitySpawnBody::SCOUT_TRAP_SKIN),
+            VisionDeviceKind::ScoutCam => (VISION_TOTEM, EntitySpawnBody::STRUCTURE_SKIN),
+            VisionDeviceKind::Flare => (FLARE_GUN, EntitySpawnBody::FLARE_GUN_SKIN),
         };
         let mut spawn = EntitySpawnBody::new(
             template,
@@ -102,6 +162,9 @@ impl ScoutDevice {
         spawn.set_stat_mask(EntityStatMask::Pristine);
         spawn.set_owner_actor(Some(self.owner()));
         spawn.position = position;
+        if self.device.kind == VisionDeviceKind::Flare {
+            spawn.position[1] = FLARE_HEIGHT;
+        }
         spawn.forward = [self.facing.0, 0., self.facing.1];
         // The two words at +88/+92 vary by session. The immediately following
         // ModifyVisibility packets have deterministic requirements.
@@ -129,12 +192,36 @@ impl ScoutDevice {
         self.declare(world, None, out);
     }
 
+    fn snapshot_for(&self, world: &World, knows: impl Fn(u32) -> bool, out: &mut Vec<Message>) {
+        if self.exposure.is_some_and(|e| !knows(e.source)) {
+            let mut visible = self.clone();
+            visible.exposure = None;
+            visible.snapshot(world, out);
+        } else {
+            self.snapshot(world, out);
+        }
+    }
+
+    fn for_view(&self, view: &View, batch: &[Message]) -> Vec<Message> {
+        let mut out = batch.to_vec();
+        if let Some(exposure) = self.exposure
+            && !view.knows(exposure.source)
+        {
+            let hidden = exposure.message(self.actor());
+            out.retain(|message| *message != hidden);
+        }
+        out
+    }
+
     fn declare(&self, world: &World, consumed: Option<u32>, out: &mut Vec<Message>) {
         out.push(
             self.declaration(movement_point(world, self.device.point))
                 .encode(),
         );
-        if let Some((instance, start)) = self.trap_reveal {
+        if let Some(reveal) = self.flare_reveal {
+            out.push(self.buff(self.aura, BuffDefinition::ItemFlareAura));
+            out.push(self.buff(reveal, BuffDefinition::Revealed));
+        } else if let Some((instance, start)) = self.trap_reveal {
             let remaining =
                 REVEAL_SECONDS - world.tick.saturating_sub(start) as f32 / TICK_HZ as f32;
             if remaining > 0. {
@@ -163,7 +250,10 @@ impl ScoutDevice {
         if let Some((instance, _)) = self.stealth {
             out.push(self.buff(instance, BuffDefinition::Stealth));
         }
-        if !self.is_trap() {
+        if let Some(exposure) = self.exposure {
+            out.push(exposure.message(self.actor()));
+        }
+        if self.device.kind == VisionDeviceKind::ScoutCam {
             let health = self
                 .device
                 .cam_health(world.tick - self.device.age(world.tick) % TICK_HZ);
@@ -252,13 +342,24 @@ impl ScoutDevice {
             }
             _ => {}
         }
+        if let Some((flare, source)) = self.device.flare_exposure()
+            && self.exposure.is_none_or(|e| e.flare != flare)
+        {
+            let exposure = Exposure {
+                flare,
+                source,
+                instance: state.alloc_buff(),
+            };
+            self.exposure = Some(exposure);
+            out.push(exposure.message(actor));
+        }
         let sight = Sight::current(world, &self.device, self.stealth.map(|(_, tick)| tick));
         if self.sight != sight {
             self.sight = sight;
             out.extend(sight.rows(actor, self.device.team));
         }
         let seconds = self.device.age(world.tick) / TICK_HZ;
-        if !self.is_trap() && seconds > self.last_second {
+        if self.device.kind == VisionDeviceKind::ScoutCam && seconds > self.last_second {
             out.push(self.drain((seconds - self.last_second) as f32));
             self.last_second = seconds;
         }
@@ -362,6 +463,15 @@ impl ScoutDevice {
 }
 
 impl AbilityWireState {
+    pub(super) fn knows_scout_device(&self, id: u32, view: &View, team: Option<u8>) -> bool {
+        self.scouts.get(&id).is_some_and(|cam| {
+            cam.destroy_at.is_none()
+                && view.knows(cam.device.owner)
+                && view.mirror.knows_child(cam.slot, cam.actor())
+                && team.is_none_or(|t| cam.visible(t))
+        })
+    }
+
     pub(crate) fn append_scout_devices(
         &self,
         world: &World,
@@ -374,7 +484,7 @@ impl AbilityWireState {
                 && view.knows(camera.device.owner)
                 && team.is_none_or(|t| camera.visible(t))
             {
-                camera.snapshot(world, out);
+                camera.snapshot_for(world, |id| view.knows(id), out);
             }
         }
     }
@@ -391,7 +501,11 @@ impl AbilityWireState {
                 && camera.visible(team)
                 && visible.contains(&camera.owner())
             {
-                camera.snapshot(world, actors);
+                camera.snapshot_for(
+                    world,
+                    |id| visible.contains(&u32::from(wire_id(id))),
+                    actors,
+                );
                 visible.insert(camera.actor());
             }
         }
@@ -409,11 +523,10 @@ pub(super) fn collect(
         return;
     }
     let mut added = BTreeSet::new();
+    let mut landings = Vec::new();
     for device in world.vision_devices().filter(|d| {
-        matches!(
-            d.kind,
-            VisionDeviceKind::ScoutCam | VisionDeviceKind::ScoutTrap
-        )
+        d.kind != VisionDeviceKind::Flare
+            || d.flare_launch().is_some() && d.flare_active(world.tick)
     }) {
         if state.scouts.contains_key(&device.id) {
             continue;
@@ -425,7 +538,9 @@ pub(super) fn collect(
             continue;
         };
         let facing = unit_dir_or_default(
-            world.entities.position(owner),
+            device
+                .flare_launch()
+                .map_or_else(|| world.entities.position(owner), |(_, p)| p),
             device.point,
             device.team,
             state,
@@ -436,6 +551,8 @@ pub(super) fn collect(
             device: *device,
             facing,
             aura: state.alloc_buff(),
+            flare_reveal: device.flare_launch().map(|_| state.alloc_buff()),
+            exposure: None,
             stealth: None,
             trap_reveal: None,
             sight: Sight::current(world, device, None),
@@ -443,12 +560,21 @@ pub(super) fn collect(
             destroy_at: None,
         };
         state.scouts.insert(device.id, camera);
+        if device.kind == VisionDeviceKind::Flare {
+            landings.push(device.id);
+        }
         added.insert(device.id);
     }
     let mut scouts = std::mem::take(&mut state.scouts);
-    scouts.retain(|id, cam| {
+    // A camera may have a much lower actor ID. The landing declaration and
+    // both controllers must precede cancellation of that camera's stealth.
+    let first = landings
+        .into_iter()
+        .filter_map(|id| scouts.remove_entry(&id))
+        .collect::<Vec<_>>();
+    for (id, mut cam) in first.into_iter().chain(scouts) {
         let mut batch = Vec::new();
-        let active = world.vision_devices().find(|device| device.id == *id);
+        let active = world.vision_devices().find(|device| device.id == id);
         if let Some(device) = active {
             cam.device = *device;
             cam.update(world, state, &mut batch);
@@ -467,7 +593,7 @@ pub(super) fn collect(
         if destroyed {
             // Natural expiry has no ActorDeath or dead-state timer. A kill
             // gets ActorDeath followed by a short final reveal, never 0431.
-            if !cam.is_trap() && cam.destroy_at.is_none() {
+            if cam.device.kind == VisionDeviceKind::ScoutCam && cam.destroy_at.is_none() {
                 let elapsed = cam
                     .device
                     .age(world.tick)
@@ -479,20 +605,22 @@ pub(super) fn collect(
             batch.push(cam.destroy());
         }
         let mut snapshot = Vec::new();
-        let birth = added.contains(id);
+        let birth = added.contains(&id);
         if birth {
             let consumed = events.iter().find_map(|event| match *event {
                 Event::Item(ItemEvent::VisionDeployed {
                     device,
                     instance,
                     consumed: true,
-                }) if device.id == *id => Some(instance),
+                }) if device.id == id => Some(instance),
                 _ => None,
             });
             cam.declare(world, consumed, &mut snapshot);
         }
         // Keep the order within one child transaction. In particular, a
         // lethal impact precedes ActorDeath, the final drain, then reveal.
+        let has_updates = !batch.is_empty() || events.iter().any(|e|
+            matches!(e, Event::Item(ItemEvent::WarTreadsCamera{device,..}) if *device == cam.device.id));
         for (i, view) in views.iter().enumerate() {
             let known = view.mirror.knows_child(cam.slot, cam.actor());
             let allowed = view.knows(cam.device.owner)
@@ -500,25 +628,48 @@ pub(super) fn collect(
             let delivery = TargetedDelivery::PrivateSeat(i);
             if known && !allowed {
                 frames.cast_and_launch.push((delivery, vec![cam.destroy()]));
-            } else if known && !batch.is_empty() {
-                frames.cast_and_launch.push((delivery, batch.clone()));
+            } else if known && has_updates {
+                let mut delivery_batch = cam.for_view(view, &batch);
+                crate::modes::aral::attack_items::camera_effects(
+                    cam.device.id,
+                    events,
+                    |source| {
+                        view.knows(source)
+                            && world.entities.gameplay_index(source).is_some_and(|idx| {
+                                world.visible(world.entities[i].team, &world.entities.view(idx))
+                            })
+                    },
+                    &mut delivery_batch,
+                );
+                if !delivery_batch.is_empty() {
+                    frames.cast_and_launch.push((delivery, delivery_batch));
+                }
             } else if allowed && !known && active.is_some() {
                 // Only send the current state on reveal or rejoin. Sending
                 // this tick's incremental drain again would double-charge HP.
                 if snapshot.is_empty() {
                     cam.snapshot(world, &mut snapshot);
                 }
-                frames.cast_and_launch.push((delivery, snapshot.clone()));
+                frames
+                    .cast_and_launch
+                    .push((delivery, cam.for_view(view, &snapshot)));
             }
         }
         if birth {
             frames.cast_and_launch.push((cam.observers(), snapshot));
-        } else if !batch.is_empty() {
+        } else if has_updates {
+            crate::modes::aral::attack_items::camera_effects(
+                cam.device.id,
+                events,
+                |_| true,
+                &mut batch,
+            );
             frames.cast_and_launch.push((cam.observers(), batch));
         }
-        !destroyed
-    });
-    state.scouts = scouts;
+        if !destroyed {
+            state.scouts.insert(id, cam);
+        }
+    }
 }
 
 pub(crate) fn recordable(spawn: &EntitySpawnBody) -> bool {
@@ -526,6 +677,7 @@ pub(crate) fn recordable(spawn: &EntitySpawnBody) -> bool {
         (spawn.template, spawn.skin),
         (VISION_TOTEM, EntitySpawnBody::STRUCTURE_SKIN)
             | (SCOUT_TRAP, EntitySpawnBody::SCOUT_TRAP_SKIN)
+            | (FLARE_GUN, EntitySpawnBody::FLARE_GUN_SKIN)
     ) && spawn
         .owner_actor()
         .is_some_and(|owner| owner != spawn.actor && owner > 0)
@@ -542,6 +694,8 @@ pub(crate) fn recordable(spawn: &EntitySpawnBody) -> bool {
 
 #[cfg(test)]
 mod tests {
+    mod flare;
+
     use super::*;
     use crate::modes::aral::fixtures;
     use crate::transport::recording::is_recordable_message;
@@ -644,6 +798,7 @@ mod tests {
                 required,
                 auxiliary,
                 exposed: false,
+                flare_opponent: None,
             };
             check(sight.rows(camera.actor(), 1).nth(2).unwrap(), index);
         }

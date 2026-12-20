@@ -381,10 +381,11 @@ async fn authenticated_amael_learns_and_confirms_the_registered_enemy_kick() {
     }
     assert_eq!(hits, 1);
     let release = rx.try_recv().unwrap().into_records();
-    assert_eq!(release.len(), 3);
+    assert_eq!(release.len(), 7);
     assert_amael_payment(&release[0]);
     assert_eq!(release[1], Message::ability_target_used(1500, 1501, 2));
-    let motion = release[2].forced_move().unwrap();
+    assert_eq!(release[2], release[6]);
+    let motion = release[5].forced_move().unwrap();
     assert_eq!(motion.actor, 1500);
     assert_eq!(motion.mode, halcyon_protocol::ForcedMoveMode::Dash);
     assert!((motion.speed - 3.2 / 0.30).abs() < 0.001);
@@ -923,7 +924,7 @@ async fn witnessed_releases_require_visible_source_and_target_and_skip_replaced_
 }
 
 #[tokio::test]
-async fn aral_no_energy_plays_require_a_visible_primary_release() {
+async fn aral_no_energy_plays_require_visible_actors_at_their_primary_cast_phase() {
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();
     rooms
@@ -983,16 +984,51 @@ async fn aral_no_energy_plays_require_a_visible_primary_release() {
             0, 0, 5, 0xdc, 0xc0, 0x2f, 0x9f, 0x1c, 0, 0, 0, 0, 0x41, 0x2b, 0xcb, 0x36, 0
         ]
     );
-    // ff8a37e1 i=5644: Alpha can only refer to a declared, visible victim.
-    let charge = release(2, AbilitySlot::B, CastTarget::Entity(6));
+    // ARAL 00 #5644..47. Core Charge starts before the HP cost and
+    // the dash. The stationary caster has no walk to stop at #5643.
+    let reference = crate::modes::aral::fixtures::indexed(include_str!(
+        "../modes/aral/fixtures/alpha_charge.tsv"
+    ))
+    .filter(|(_, i, _)| (5644..=5647).contains(i))
+    .map(|(_, _, m)| m)
+    .collect::<Vec<_>>();
+    let at = halcyon_protocol::PositionBody::read_body(&reference[1].body).unwrap();
+    room.world
+        .entities
+        .set_position(1, Position { x: at.x, y: at.y });
+    let charge = Event::Combat(CombatEvent::CastStarted {
+        source: 2,
+        slot: AbilitySlot::B,
+        target: CastTarget::Entity(6),
+        selector_override: None,
+        windup_ticks: 0,
+        energy_spent: None,
+    });
     publish_before_impacts(&mut room, std::slice::from_ref(&charge));
     assert!(rx.try_recv().is_err());
     room.visible[0].insert(6);
     publish_before_impacts(&mut room, &[charge]);
     let packet = rx.try_recv().unwrap().into_records();
-    assert_eq!(packet.len(), 1);
-    assert!(packet[0].is(crate::Opcode::PlayTargetAbility));
-    assert_eq!(&packet[0].body[..9], &[0, 0, 5, 0xdd, 0, 0, 5, 0xe1, 1]);
+    assert_eq!(packet.len(), 4);
+    for (mut item, recorded) in packet.into_iter().zip(&reference) {
+        item.pad_transport_body();
+        if let Ok(halcyon_protocol::Fields::BuffApplication(actual)) = item.fields() {
+            let Ok(halcyon_protocol::Fields::BuffApplication(mut expected)) = recorded.fields()
+            else {
+                panic!("unexpected sight {item:?}")
+            };
+            expected.prefix.instance = actual.prefix.instance;
+            assert_eq!(item.opcode, recorded.opcode);
+            assert_eq!(actual, expected);
+        } else {
+            assert_eq!(&item, recorded);
+        }
+    }
+    publish_before_impacts(
+        &mut room,
+        &[release(2, AbilitySlot::B, CastTarget::Entity(6))],
+    );
+    assert!(rx.try_recv().is_err(), "release repeated Core Charge");
     room.world.entities[0].type_id = EntityTemplate::Varya.as_raw();
     publish_before_impacts(
         &mut room,
@@ -1123,20 +1159,38 @@ async fn chill_winds_sends_the_witnessed_pair_and_a_registered_one_second_root()
         source: 1,
         target: 3,
         instance: 700,
+        duration: 1.,
+        movement_instance: 701,
     });
     publish_before_impacts(&mut room, &[start]);
-    publish(&mut room, std::slice::from_ref(&root));
-    let batch = streams[1].try_recv().unwrap().into_records();
-    assert_eq!(batch[0], Message::ability_target_used(1500, u32::MAX, 1));
-    let pfx = batch[1].play_pfx_at_location().unwrap();
-    assert_eq!(pfx.position, [4., f32::from_bits(0x3d192e1f), 2.]);
-    assert_eq!(pfx.unknown_word, (-2.4f32).to_bits());
-    assert!(recordable_chill_winds(&batch[1]));
+    let project_root = |room: &mut Room| {
+        let mut frames = vec![crate::replication::SeatTickFrame::default(); room.seats.len()];
+        hero_wire::collect_aral(room, std::slice::from_ref(&root), &mut frames);
+        room.flush_seat_frames(frames);
+    };
+    project_root(&mut room);
     for rx in &mut streams {
+        let batch = rx.try_recv().unwrap().into_records();
+        assert_eq!(batch[0], Message::ability_target_used(1500, u32::MAX, 1));
+        let Ok(halcyon_protocol::Fields::BuffApplication(reveal)) = batch[1].fields() else {
+            panic!("missing cast reveal")
+        };
+        assert_eq!(
+            (
+                reveal.prefix.target,
+                reveal.prefix.source,
+                reveal.prefix.definition
+            ),
+            (1500, 1500, 61)
+        );
+        let pfx = batch[2].play_pfx_at_location().unwrap();
+        assert_eq!(pfx.position, [4., f32::from_bits(0x3d192e1f), 2.]);
+        assert_eq!(pfx.unknown_word, (-2.4f32).to_bits());
+        assert!(recordable_chill_winds(&batch[2]));
         assert!(rx.try_recv().is_err());
     }
     room.scene_views[1].declarations(&[target]);
-    publish(&mut room, &[root]);
+    project_root(&mut room);
     let buff = streams[1].try_recv().unwrap().into_records();
     let halcyon_protocol::Fields::BuffApplication(application) = buff[0].fields().unwrap() else {
         panic!("expected root")
@@ -1158,10 +1212,13 @@ async fn chill_winds_sends_the_witnessed_pair_and_a_registered_one_second_root()
             heading: None,
         })],
     );
+    let without_heading = streams[1].try_recv().unwrap().into_records();
+    assert_eq!(without_heading.len(), 2);
     assert_eq!(
-        streams[1].try_recv().unwrap().into_records(),
-        [Message::ability_target_used(1500, u32::MAX, 1)]
+        without_heading[0],
+        Message::ability_target_used(1500, u32::MAX, 1)
     );
+    assert!(without_heading[1].is(halcyon_protocol::Opcode::ApplyBuffCompact));
 }
 
 #[tokio::test]
@@ -1220,7 +1277,7 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
     let shared = rooms.room(match_id).unwrap();
     let mut room = shared.lock().unwrap();
     let mut witnesses = Vec::new();
-    for (index, seat) in room.seats.iter_mut().enumerate().take(2) {
+    for (index, seat) in room.seats.iter_mut().enumerate().take(3) {
         let (tx, rx) = mpsc::channel(16);
         seat.peers[0] = Some(Peer {
             generation: (index + 1) as u64,
@@ -1246,6 +1303,8 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
     let hero =
         halcyon_protocol::HeroSpawnBody::new(room.world.entities[0].type_id.into(), 0, 1500, 0, 16);
     room.scene_views[0].declarations(&[hero.encode()]);
+    room.scene_views[1].declarations(&[hero.encode()]);
+    // Seat 2 is connected but has not registered this hero.
     room.world.entities.set_level(0, 5);
     room.world.entities.set_skill_points(0, 2);
 
@@ -1266,9 +1325,10 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
     assert!(witnesses[0].try_recv().is_err());
     assert_eq!(
         witnesses[1].try_recv().unwrap().into_records(),
-        [Message::ability_learned(1500, 4)]
+        [learn(2), Message::ability_learned(1500, 4)]
     );
     assert!(witnesses[1].try_recv().is_err());
+    assert!(witnesses[2].try_recv().is_err());
 
     let mut unsupported_cast = [0; 14];
     unsupported_cast[12] = 4;
@@ -1287,7 +1347,11 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
         room.receive(0, 0, learn(0)).unwrap(),
         [learn(0), Message::ability_learned(1500, 0)]
     );
-    assert!(witnesses[1].try_recv().is_err());
+    assert_eq!(
+        witnesses[1].try_recv().unwrap().into_records(),
+        [learn(0), Message::ability_learned(1500, 0)]
+    );
+    assert!(witnesses.iter_mut().all(|rx| rx.try_recv().is_err()));
     assert_eq!(room.world.entities.skill_points(0), 0);
     assert_eq!(room.world.entities.ability_ranks(0), [1, 0, 1]);
 }

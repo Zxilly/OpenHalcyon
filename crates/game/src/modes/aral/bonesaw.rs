@@ -1,9 +1,10 @@
 //! Casual ARAL ff8a37e1, effect 265. Each hit gets a new application,
 //! but all attribute changes reference the first witnessed instance.
+use super::item_debuffs::death_reveal;
 use crate::Message;
 use crate::replication::{Batch, messages::wire_id, slots::tower_aggro::View};
 use halcyon_protocol::{AttributeChange, BuffApplication, BuffDefinition, BuffPrefix};
-use halcyon_sim::{Event, ItemEvent, NativeItemStat, TICK_HZ};
+use halcyon_sim::{ItemEvent, NativeItemStat, TICK_HZ};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -21,15 +22,6 @@ impl State {
     pub(crate) fn forget(&mut self, target: u32) {
         self.active.remove(&target);
         self.deferred.remove(&target);
-    }
-}
-
-pub(crate) fn event(event: &Event) -> Option<&ItemEvent> {
-    match event {
-        Event::Item(
-            item @ (ItemEvent::BonesawApplied { .. } | ItemEvent::BonesawExpired { .. }),
-        ) => Some(item),
-        _ => None,
     }
 }
 
@@ -148,6 +140,9 @@ pub(crate) fn append(
             }
             if !view.knows(target) {
                 view.bonesaw.forget(target);
+            } else if let Some(at) = death_reveal(out, target) {
+                // A witnessed death remains public even as vision is lost.
+                out.insert(at, change);
             } else if visible(target) {
                 out.push(change);
             } else {
@@ -162,27 +157,9 @@ pub(crate) fn append(
     }
 }
 
-pub(crate) fn observer_batch(
-    view: &mut View,
-    common: &[Message],
-    effects: &[(usize, &ItemEvent)],
-) -> Batch {
-    if effects.is_empty() {
-        return common.to_vec();
-    }
-    let mut out = Vec::with_capacity(common.len() + effects.len() * 2);
-    let mut from = 0;
-    for &(offset, event) in effects {
-        out.extend_from_slice(&common[from..offset]);
-        append(view, |_| true, event, &mut out);
-        from = offset;
-    }
-    out.extend_from_slice(&common[from..]);
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::item_debuffs::observer_batch;
     use super::*;
     use crate::Opcode;
     use halcyon_protocol::HeroSpawnBody;
@@ -275,6 +252,51 @@ mod tests {
         assert_eq!(observed, delivered);
         let restored = AttributeChange::read(observed.last().unwrap()).unwrap();
         assert_eq!((restored.source, restored.value), (2000, 0.5));
+    }
+
+    #[test]
+    fn restoration_precedes_the_victims_reveal_even_when_a_second_hero_dies() {
+        let mut observer = view();
+        let mut player = view();
+        // ARAL 04 #99381. The recipient loses sight of actor 1504.
+        // Add a second death with 1504 as the *source* in the same batch.
+        let mut common = Vec::new();
+        for (victim, source, id, instance) in [(1504, 1501, 5, 0x3789), (1501, 1504, 2, 0x378a)] {
+            common.push(Message::actor_death(victim, source));
+            common.push(
+                crate::replication::attack_reveal_buff_message(
+                    id,
+                    instance,
+                    BuffDefinition::Revealed,
+                )
+                .unwrap(),
+            );
+            common.push(Message::actor_respawn_timer(victim, 50.));
+        }
+        let effects = [0x375f, 0x376a, 0x3777, 0x3785];
+        let mut seat_out = Vec::new();
+        for id in effects {
+            append(&mut player, |_| true, &apply(id, None), &mut seat_out);
+            append(&mut observer, |_| true, &apply(id, None), &mut Vec::new());
+        }
+        let cleanup = expire(&effects);
+        let observed = observer_batch(&mut observer, &common, &[(common.len(), &cleanup)]);
+        seat_out.clone_from(&common);
+        append(&mut player, |_| false, &cleanup, &mut seat_out);
+        assert_eq!(seat_out, observed);
+        assert_eq!(seat_out[0], common[0]);
+        assert_eq!(seat_out[2..], common[1..]);
+        assert!(seat_out[1].is(Opcode::ModifyActorAttribute));
+        assert_eq!(
+            seat_out[1].body,
+            [
+                0, 0, 5, 0xe0, 0, 0, 0x37, 0x5f, 0x3e, 0xcc, 0xcc, 0xcd, 7, 2, 0, 0, 0, 0, 0, 0, 0,
+                0
+            ]
+        );
+        let mut later = Vec::new();
+        resume(&mut player, |_| true, &mut later);
+        assert!(later.is_empty());
     }
 
     #[test]

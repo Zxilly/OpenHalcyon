@@ -44,6 +44,44 @@ pub(super) fn visible(world: &World, child: &ActiveReconnectChild, team: u8) -> 
             .is_some_and(|index| world.visible_index(team, index))
 }
 
+pub(super) fn active(
+    state: &super::AbilityWireState,
+    source: u32,
+) -> Option<&ActiveReconnectChild> {
+    state.active_children.iter().find(|child| {
+        child.owner_id == source && child.orbiting() && child.expires_tick > state.last_tick
+    })
+}
+
+/// ARAL 00 #6555..60, #92240..45. Use the same owner skin, actor,
+/// slot, masks and zone on initial contact and on subsequent joins.
+pub(super) fn form(
+    world: &World,
+    state: &mut super::AbilityWireState,
+    views: &[View],
+    source: u32,
+    field: u64,
+) -> Option<([bool; 2], Vec<Message>)> {
+    if state
+        .active_children
+        .iter()
+        .any(|child| child.simulation_id == Some(field))
+    {
+        return None;
+    }
+    let child = world.active_combat_children().find(|c| {
+        c.id == field
+            && c.owner == source
+            && c.active_phase
+            && c.template == halcyon_data::CombatChildTemplate::LyraBulwark
+    })?;
+    let caster = world.entities.gameplay_index(source)?;
+    let spec = super::ChildPresentation::from_world(child, world.tick)?;
+    let birth = super::ChildBirth::from_world(caster, child, spec, world.tick);
+    let (active, batch) = super::prepare_child(world, views, state, birth)?;
+    Some(([0, 1].map(|team| visible(world, active, team)), batch))
+}
+
 /// Repeat the check while the field exists. A witness entering vision late
 /// needs the complete six-record opening, with the original handles.
 pub(super) fn project(
@@ -148,8 +186,9 @@ pub(crate) fn recordable(m: &Message) -> bool {
     }
 }
 
-// #6536..6555. The opening pulse precedes every immunity and hit.
-// Later contacts have no pulse and still put 711 just before 041e.
+// Other modes still deliver field grants after the combat pass. ARAL
+// schedules its long 710 and 711 at the originating simulation event,
+// including cases with a shroud and no 041E (#53397..53402).
 pub(crate) fn place_contact(impacts: &mut Vec<Message>, m: &Message) -> bool {
     use halcyon_protocol::{BuffDefinition as Def, Fields, ImpactBody, Opcode};
     if !m.is(Opcode::ApplyBuffCompact) {

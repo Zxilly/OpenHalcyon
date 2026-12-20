@@ -337,6 +337,7 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         let mut full_structures = Vec::new();
         let mut compact_structures = Vec::new();
         let mut compact_slots = Vec::new();
+        let mut map_effects = std::collections::BTreeSet::new();
         loop {
             let m = next(&mut socket, &cipher).await;
             if m.is(crate::Opcode::ApplyBuffCompact) {
@@ -348,6 +349,9 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 {
                     assert!(effect.prefix.duration() > 0.0 && effect.prefix.duration() <= 20.0);
                     assert_eq!(effect.prefix.target, effect.prefix.source);
+                } else if matches!(effect.prefix.definition, 186 | 202) {
+                    assert!(crate::replication::rise_map::recordable(effect));
+                    assert!(map_effects.insert((effect.prefix.definition, effect.prefix.target)));
                 } else {
                     assert_eq!(
                         effect.prefix.definition,
@@ -463,6 +467,13 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
             assert_eq!(
                 restored_shops,
                 [(6531, 177), (6531, 27), (6530, 177), (6530, 27)]
+            );
+            assert_eq!(
+                map_effects,
+                (1500..1510)
+                    .map(|hero| (186, hero))
+                    .chain((2008..2011).map(|tower| (202, tower)))
+                    .collect()
             );
             assert_eq!(restored.len(), 49);
             assert_eq!(
@@ -608,6 +619,21 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 assert_eq!(effect.prefix.instance, instance);
                 assert_eq!(effect.prefix.definition, [205, 180][i % 2]);
             }
+            for (actor, instance) in (1500..1510).rev().zip(6532..6542) {
+                let m = next(&mut socket, &cipher).await;
+                let Fields::BuffApplication(effect) = m.fields().unwrap() else {
+                    panic!("expected river checker");
+                };
+                assert!(crate::replication::rise_map::recordable(effect));
+                assert_eq!(
+                    (
+                        effect.prefix.target,
+                        effect.prefix.definition,
+                        effect.prefix.instance
+                    ),
+                    (actor, 186, instance)
+                );
+            }
             let mut reduction_targets = std::collections::BTreeSet::new();
             for _ in 0..9 {
                 let m = next(&mut socket, &cipher).await;
@@ -621,6 +647,21 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 );
                 assert!(declared.contains(&effect.prefix.target));
                 assert!(reduction_targets.insert(effect.prefix.target));
+                if (2008..2011).contains(&effect.prefix.target) {
+                    let m = next(&mut socket, &cipher).await;
+                    let Fields::BuffApplication(power) = m.fields().unwrap() else {
+                        panic!("expected outer tower power clock");
+                    };
+                    assert!(crate::replication::rise_map::recordable(power));
+                    assert_eq!(
+                        (
+                            power.prefix.target,
+                            power.prefix.definition,
+                            power.prefix.duration()
+                        ),
+                        (effect.prefix.target, 202, 480.)
+                    );
+                }
             }
             // c65272bb at 5.116 s. Map the captured recipients to their
             // corresponding local team slots, preserving the grant order.

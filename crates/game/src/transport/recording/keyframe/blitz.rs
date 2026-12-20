@@ -1,0 +1,337 @@
+//! Standard Blitz declares the six heroes once and continues to address
+//! their counters while they are in fog. A seeker needs the same handles.
+use super::{ActiveBuff, Batch, BlitzInventory, Room, messages};
+use halcyon_protocol::{
+    BuffApplication, BuffDefinition, DestroyEntityBody, HeroDeathState, HeroSpawnBody, ItemStacks,
+    Message, Opcode,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Keep full declarations only for this recorder. Unlike the per-chunk
+/// inventory, these originate in a real scene, never in a seek prefix.
+#[derive(Default)]
+pub(crate) struct Recording {
+    pub(crate) inventory: BlitzInventory,
+    declarations: BTreeMap<u32, HeroSpawnBody>,
+}
+
+impl Recording {
+    pub(crate) fn begin_scene(&mut self, batch: &[Message]) {
+        self.declarations.clear();
+        self.observe(batch);
+    }
+
+    pub(crate) fn observe(&mut self, batch: &[Message]) {
+        for row in batch {
+            match row.known_opcode() {
+                Some(Opcode::HeroSpawn) => {
+                    if let Ok(body) = HeroSpawnBody::read_unpadded_or_padded(&row.body) {
+                        self.declarations.retain(|_, old| old.slot != body.slot);
+                        self.declarations.insert(body.actor, body);
+                    }
+                }
+                Some(Opcode::DestroyEntity) => {
+                    if let Ok(body) = DestroyEntityBody::read_exact_or_padded(&row.body) {
+                        self.declarations.remove(&body.actor);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub(super) fn append(
+        &self,
+        masked: &[Masked],
+        deltas: &[Message],
+        out: &mut Batch,
+    ) -> BTreeSet<u32> {
+        let mut declared = BTreeSet::new();
+        for last in masked {
+            let Some(spawn) = self.declarations.get(&last.actor) else {
+                continue;
+            };
+            if (spawn.slot, spawn.team, spawn.template, spawn.skin)
+                != (last.slot, last.team, last.template, last.skin)
+                || deltas.iter().any(|m| {
+                    m.is(Opcode::HeroSpawn)
+                        && HeroSpawnBody::read_unpadded_or_padded(&m.body)
+                            .is_ok_and(|new| new.actor == last.actor || new.slot == last.slot)
+                })
+            {
+                continue;
+            }
+            out.push(last.restore(spawn).encode());
+            declared.insert(last.actor);
+        }
+        declared
+    }
+}
+
+/// A boundary is captured before the next tick and may be rendered much
+/// later. Retain only fields witnessed by the same seat at that boundary.
+pub(super) struct Masked {
+    actor: u32,
+    slot: u8,
+    team: u32,
+    template: u32,
+    skin: u32,
+    position: [f32; 3],
+    hp: f32,
+    death: HeroDeathState,
+    barrier: f32,
+    fortified_health: f32,
+    speed: [f32; 3],
+    inventory: ItemStacks,
+}
+
+impl Masked {
+    pub(super) fn capture(room: &Room, seat: usize, index: usize, slot: u8) -> Option<Self> {
+        let entity = room.world.entities.view(index);
+        let view = &room.scene_views[seat];
+        let sent = view.mirror.get(entity.id)?;
+        let hero = sent.hero.as_ref()?;
+        if !view.registered(entity.id, slot)
+            || sent.slot != slot
+            || room.hero_slot(&entity) != Some(slot)
+            || hero.template != u32::from(entity.type_id)
+            || hero.team != u32::from(entity.team) + 1
+        {
+            return None;
+        }
+        Some(Self {
+            actor: u32::from(messages::wire_id(entity.id)),
+            slot,
+            team: hero.team,
+            template: hero.template,
+            skin: hero.skin,
+            position: hero.position,
+            hp: sent.last_known_hp,
+            death: hero.death,
+            barrier: sent.shields.barrier,
+            fortified_health: sent.shields.fortified_health,
+            speed: [
+                sent.move_speed_base,
+                sent.move_speed_flat,
+                sent.move_speed_pct,
+            ],
+            inventory: sent.inventory_instances.clone(),
+        })
+    }
+
+    fn restore(&self, declaration: &HeroSpawnBody) -> HeroSpawnBody {
+        let mut body = declaration.clone();
+        body.set_team_visibility();
+        body.position = self.position;
+        body.death_state = self.death;
+        if self.death != HeroDeathState::Alive {
+            body.hp = 0.;
+        } else if self.hp > 0. {
+            body.hp = self.hp;
+        }
+        body.barrier = self.barrier;
+        body.fortified_health = self.fortified_health;
+        [body.move_speed, body.move_speed_bonus, body.move_speed_pct] = self.speed;
+        body.item_ids.fill(0);
+        body.item_handles.fill(0);
+        body.item_stacks.fill(0);
+        body.item_charges.fill(0);
+        body.item_cooldowns.fill(0.);
+        let count = self.inventory.len().min(body.item_ids.len());
+        body.item_count = count as u32;
+        for (i, (&handle, item)) in self.inventory.iter().take(count).enumerate() {
+            body.item_ids[i] = item.template;
+            body.item_handles[i] = handle;
+            body.item_stacks[i] = item.count;
+        }
+        body
+    }
+}
+
+/// The declaration permits restoring self counters, never visibility,
+/// live cooldowns, paths, or effects from another actor.
+pub(super) fn observed_controller(buff: &ActiveBuff) -> bool {
+    buff.prefix.target == buff.prefix.source
+        && buff.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+        && buff.end.is_none()
+        && matches!(
+            BuffDefinition::from_raw(buff.prefix.definition),
+            Some(
+                BuffDefinition::FlatSpeedBoost
+                    | BuffDefinition::BaptistePerkSoulStacks
+                    | BuffDefinition::AmaelEmpowerMeter
+                    | BuffDefinition::GlaiveAbilityPerkBloodsong
+            )
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modes::aral::fixtures::bytes;
+    use crate::protocol_invariants_tests::confirm_seeded_solo_room;
+    use crate::transport::recording::keyframe::{Effects, Snapshot};
+    use halcyon_protocol::{Fields, ItemStack};
+    use halcyon_sim::TICK_HZ;
+
+    fn hero(batch: &[Message], actor: u32) -> Option<HeroSpawnBody> {
+        batch.iter().find_map(|m| {
+            m.is(Opcode::HeroSpawn)
+                .then(|| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+                .filter(|body| body.actor == actor)
+        })
+    }
+
+    #[tokio::test]
+    async fn hidden_blitz_walks_advance_on_sent_corners_but_ignore_an_unpublished_teleport() {
+        use halcyon_protocol::MoveToBody;
+        use halcyon_sim::Position;
+        let (_rooms, _, shared, mut rx, opening) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            Some(["Lyra", "Sayoc", "Silvernail", "Magnus", "Kinetic", "Lance"]),
+            None,
+            Some(20261124),
+        );
+        let mut room = shared.lock().unwrap();
+        room.world.entities[0].bot = true;
+        let mut recording = Recording::default();
+        recording.begin_scene(&opening);
+        let mut sent = BTreeMap::new();
+        // The first march starts at 15 seconds. At the 20s boundary
+        // these heroes have left their pads and remain under fog.
+        for _ in 1..20 * TICK_HZ {
+            room.tick();
+            while let Ok(delivery) = rx.try_recv() {
+                let batch = delivery.into_records();
+                recording.observe(&batch);
+                for row in batch.iter().filter(|m| m.is(Opcode::MoveTo)) {
+                    let route = MoveToBody::read_body(&row.body).unwrap();
+                    sent.insert(route.selector, (route.x, route.y));
+                }
+            }
+        }
+        let (index, actor, walked) = (0..6)
+            .find_map(|index| {
+                let wire = u32::from(messages::wire_id(room.world.entities[index].id));
+                let slot = recording.declarations[&wire].slot;
+                let (point, _) = room.world.entities.movement_step(index, room.world.tick)?;
+                let walked = room
+                    .world
+                    .entities
+                    .walked_position(index, room.world.tick)?;
+                (!room.world.visible_index(0, index)
+                    && sent.get(&slot) == Some(&(point.x, point.y)))
+                .then_some((index, wire, walked))
+            })
+            .expect("published hidden movement");
+        let restore = |room: &Room| {
+            let snapshot = Snapshot::capture(room, 0, 20 * TICK_HZ);
+            let out = snapshot.render_recorded(&Effects::default(), &[], Some(&recording));
+            hero(&out, actor).unwrap()
+        };
+        let hidden = restore(&room);
+        assert_eq!(hidden.visibility_mask[1], 0);
+        assert_ne!(hidden.position, recording.declarations[&actor].position);
+        assert_eq!(
+            [hidden.position[0], hidden.position[2]],
+            [walked.x, walked.y]
+        );
+        room.world
+            .entities
+            .set_position(index, Position { x: 90., y: 1. });
+        assert_eq!(restore(&room).position, hidden.position);
+    }
+
+    #[tokio::test]
+    async fn seek_restores_only_the_registered_seats_last_declaration_and_observed_counters() {
+        let (_rooms, _, shared, _rx, opening) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            Some(["Adagio", "Leo", "Caine", "Baptiste", "Shin", "Ardan"]),
+            None,
+            Some(20261131),
+        );
+        let mut room = shared.lock().unwrap();
+        let mut recording = Recording::default();
+        recording.begin_scene(&opening);
+        let enemy = hero(&opening, 1505).unwrap();
+        assert!(!room.world.visible_index(0, 5));
+        let mut private = room.world.entities.position(5);
+        private.x -= 2.;
+        room.world.entities.set_position(5, private);
+        room.world.entities.set_hp(5, 23.);
+        room.world.entities.set_energy(5, 12.);
+        let sent = room.scene_views[0].mirror.get_mut(6).unwrap();
+        sent.inventory_instances
+            .insert(3210, ItemStack::single(493));
+        sent.last_known_hp = 111.;
+        let snapshot = Snapshot::capture(&room, 0, 80 * TICK_HZ);
+        room.scene_views[0].mirror.get_mut(6).unwrap().last_known_hp = 42.;
+        assert!(!snapshot.visible.contains(&1505));
+        assert!(!snapshot.visible.contains(&1503));
+        // 54fefffe 79.5 -> 80.5 and f6feeff5 opening -> 159.65.
+        let travel = Message::known(
+            Opcode::ApplyBuffCompact,
+            bytes("000005e1000005e1bc00004006020015"),
+        );
+        let meter = Message::known(
+            Opcode::ApplyBuffExtended,
+            bytes("000005df000005dfbc00003043a703a7000100000000000000000000000000000000"),
+        );
+        let mut effects = Effects::default();
+        effects.observe(
+            snapshot.tick - 10,
+            &[
+                travel.clone(),
+                meter.clone(),
+                Message::known(
+                    Opcode::ApplyBuffCompact,
+                    bytes("000005e1000005e14000004006030015"),
+                ),
+                Message::known(
+                    Opcode::ApplyBuffCompact,
+                    bytes("000005e1000005dcbc00004006040015"),
+                ),
+            ],
+        );
+        let seek = |recording: &Recording, deltas: &[Message]| {
+            snapshot.render_recorded(&effects, deltas, Some(recording))
+        };
+        let restored = seek(&recording, &[]);
+        let masked = hero(&restored, 1505).unwrap();
+        assert_eq!(masked.position, enemy.position);
+        assert_eq!((masked.hp, masked.energy), (111., enemy.energy));
+        assert_eq!(masked.visibility_mask[1], 0);
+        assert_eq!(
+            masked.inventory_stacks().unwrap()[&3210],
+            ItemStack::single(493)
+        );
+        let counters = restored
+            .iter()
+            .filter(|m| {
+                matches!(m.fields(), Ok(Fields::BuffApplication(app))
+                if matches!(app.prefix.target, 1503 | 1505))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(counters, [&meter, &travel]);
+        let absent = |batch: Batch| {
+            assert!(hero(&batch, 1505).is_none());
+            assert!(!batch.contains(&travel));
+        };
+        absent(seek(&Recording::default(), &[]));
+        absent(seek(&recording, &[enemy.encode()]));
+        let mut replacement = enemy.clone();
+        replacement.template += 1;
+        recording.observe(&[replacement.encode()]);
+        absent(seek(&recording, &[]));
+        replacement.actor += 1;
+        recording.begin_scene(&opening);
+        recording.observe(&[replacement.encode()]);
+        absent(seek(&recording, &[]));
+        recording.begin_scene(&opening);
+        recording.observe(&[DestroyEntityBody { actor: 1505 }.encode()]);
+        absent(seek(&recording, &[]));
+        recording.begin_scene(&opening);
+        recording.begin_scene(&[]);
+        absent(seek(&recording, &[]));
+    }
+}

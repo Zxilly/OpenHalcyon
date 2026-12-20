@@ -1,12 +1,131 @@
 //! Heliogenesis places a star even on a detonating cast. The newly
 //! placed actor disappears this frame. The existing one plays the nova.
 use super::{
-    AbilityTickFrames, AbilityWireState, Position, TargetedDelivery, View, World, child_position,
-    field, packets, seconds_to_ticks,
+    AbilityTickFrames, AbilityWireState, Message, Position, TargetedDelivery, View, World,
+    child_position, field, packets, seconds_to_ticks, wire_id,
 };
 use halcyon_data::CombatChildTemplate as Child;
 use halcyon_protocol::BuffDefinition as Def;
 use halcyon_sim::TICK_HZ;
+
+const CAST_SIGHT: f32 = 1.5;
+const STORM_SIGHT: f32 = 1.;
+
+// #3487..3491: interrupt the active walk between the debit and the play.
+// The stationary cast at #3681..3684 has no stop. Consume the path here
+// so the ordinary movement pass cannot stop the same cast a second time.
+pub(in crate::abilities) fn aral_cast(
+    room: &mut crate::Room,
+    index: usize,
+    slot: halcyon_sim::AbilitySlot,
+    play: Message,
+    out: &mut Vec<Message>,
+) {
+    let source = room.world.entities[index].id;
+    let origin = field::stop_for_cast(room, index, out);
+    out.push(play);
+    if slot == halcyon_sim::AbilitySlot::C {
+        storm_cast(&mut room.ability_wire, source, origin, out);
+    } else {
+        field::reveal_cast(source, origin, &mut room.ability_wire, out);
+    }
+}
+
+// ARAL 01 #17323..17327, #35386..35390. The 1.5 s global reveal
+// includes the windup.
+pub(super) fn storm_cast(
+    state: &mut AbilityWireState,
+    source: u32,
+    origin: Position,
+    out: &mut Vec<Message>,
+) {
+    let actor = wire_id(source);
+    out.push(Message::position(actor, origin.x, origin.y));
+    out.push(packets::grant_effect(
+        actor.into(),
+        actor.into(),
+        state.alloc_buff(),
+        Def::GloballyVisible,
+        CAST_SIGHT,
+        None,
+    ));
+}
+
+pub(crate) fn storm_marker(source: u32, target: u32, reveal: u32) -> Message {
+    packets::grant_effect(
+        wire_id(target).into(),
+        wire_id(source).into(),
+        storm_instance(reveal),
+        Def::GloballyVisibleTrueSight,
+        STORM_SIGHT,
+        None,
+    )
+}
+
+fn storm_instance(reveal: u32) -> u32 {
+    u32::from(wire_id(0)) + reveal + 2
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Stop {
+    projectile: u32,
+    marker: u32,
+}
+
+pub(super) fn track_stop(
+    frames: &mut AbilityTickFrames,
+    events: &[halcyon_sim::Event],
+    projectile: halcyon_sim::ProjectileId,
+    wire: u32,
+) {
+    use halcyon_sim::{CombatEvent, Event, ImpactEffect};
+    if let Some(marker) = events.iter().rev().find_map(|event| match *event {
+        Event::Combat(CombatEvent::Damage {
+            projectile: Some(id),
+            effect: ImpactEffect::CelesteSolarStorm { reveal },
+            ..
+        }) if id == projectile => Some(storm_instance(reveal)),
+        _ => None,
+    }) {
+        frames.solar_stops.push(Stop {
+            projectile: wire,
+            marker,
+        });
+    }
+}
+
+impl AbilityTickFrames {
+    // #17516..17523: each comet ends immediately after its last impact.
+    // Move only stops delivered to this exact connection by ProjectileAudience.
+    pub(crate) fn place_solar_stops(&self, seats: &mut [crate::replication::SeatTickFrame]) {
+        use halcyon_protocol::{Fields, Opcode, ProjectileAction};
+        for stop in &self.solar_stops {
+            for frame in &mut *seats {
+                let out = &mut frame.phase4_impacts_health;
+                let Some(end) = out.iter().position(|m| {
+                    m.is(Opcode::DetonateProjectile)
+                        && matches!(m.fields(), Ok(Fields::Projectile(ProjectileAction::Detonate { projectile, .. })) if projectile == stop.projectile)
+                }) else { continue };
+                if let Some(at) = out[..end].iter().rposition(|m| {
+                    m.is(Opcode::ApplyBuffCompact)
+                        && matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == Def::GloballyVisibleTrueSight.as_raw() && b.prefix.instance == stop.marker)
+                }) {
+                    out[at + 1..=end].rotate_right(1);
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn muzzle(lane: i8) -> u32 {
+    const MUZZLES: [&str; 7] = ["C_R3", "C_R2", "C_R1", "C_Lead", "C_L1", "C_L2", "C_L3"];
+    super::fnv1a_32_const(MUZZLES[(lane.clamp(-3, 3) + 3) as usize])
+}
+
+pub(super) fn flight_height(world: &World, origin: Position) -> f32 {
+    const CENTER_BODY: f32 = 1.0125;
+    crate::replication::messages::movement_point(world, origin)[1] + CENTER_BODY
+}
 
 const FORMING: f32 = 0.6;
 const NOVA: f32 = 0.4;

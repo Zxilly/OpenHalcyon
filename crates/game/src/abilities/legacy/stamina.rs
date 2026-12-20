@@ -5,11 +5,19 @@ use crate::Message;
 use halcyon_data::EntityTemplate;
 use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event, ProgressionEvent, World};
 
+pub(in crate::abilities) fn plays_after_debit(hero: u16, slot: AbilitySlot) -> bool {
+    matches!(
+        (EntityTemplate::from_raw(hero), slot),
+        (Some(EntityTemplate::Lance), _) | (Some(EntityTemplate::Idris), AbilitySlot::A)
+    )
+}
+
 /// The kit commits stamina directly after the validated release and cast.
 /// Keep that debit, including rank and talent adjustments, as the only charge.
 /// A regen, a replayed balance or a different actor's cast cannot start a play.
 pub(crate) fn after_debit(
     world: &World,
+    seats: &[crate::Seat],
     through_debit: &[Event],
 ) -> Option<impl Iterator<Item = Message>> {
     let [
@@ -39,14 +47,17 @@ pub(crate) fn after_debit(
     {
         return None;
     }
-    let hero = world.entities[world.entities.gameplay_index(*id)?].type_id;
-    if !matches!(
-        (EntityTemplate::from_raw(hero), slot),
-        (Some(EntityTemplate::Lance), _) | (Some(EntityTemplate::Idris), AbilitySlot::A)
-    ) {
+    let index = world.entities.gameplay_index(*id)?;
+    let hero = world.entities[index].type_id;
+    if !plays_after_debit(hero, *slot) {
         return None;
     }
-    let play = catalog::default_cast_message(world, *id, hero, *slot, *target)?;
+    let play = seats
+        .get(index)
+        .and_then(|seat| seat.native_abilities.catalog_cast.as_ref())
+        .filter(|p| p.matches(*id, *slot, *target))
+        .map(|p| p.reply.clone())
+        .or_else(|| catalog::default_cast_message(world, *id, hero, *slot, *target))?;
     // ff8a37e1 #9264 and #9270 reuse the identical aim. A weapon-path
     // blink already has its own selector and must not launch a dash too.
     let dash = hero_wire::point_sub_ability(world, *id, hero, *slot, &play);
@@ -341,16 +352,17 @@ mod tests {
                 ProgressionEvent::SecondaryResource { id: 1, delta, .. }) if *delta < 0.)
                 })
                 .unwrap();
-            assert!(after_debit(&room.world, &events[..=i]).is_some());
+            assert!(after_debit(&room.world, &room.seats, &events[..=i]).is_some());
             for (id, delta) in [(2, -70.), (1, 0.5)] {
                 events[i] = ProgressionEvent::SecondaryResource {
+                    origin: halcyon_sim::SecondaryOrigin::Effect,
                     id,
                     current: 30.,
                     max: 100.,
                     delta,
                 }
                 .into();
-                assert!(after_debit(&room.world, &events[..=i]).is_none());
+                assert!(after_debit(&room.world, &room.seats, &events[..=i]).is_none());
             }
         });
     }

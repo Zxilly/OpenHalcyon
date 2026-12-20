@@ -183,14 +183,16 @@ pub(crate) fn recordable_camp_unit(body: &[u8]) -> bool {
 }
 
 pub(crate) fn recordable_minion_birth(b: &[u8]) -> bool {
-    let Ok(spawn) = EntitySpawnBody::read_body(b) else {
-        return false;
-    };
+    pristine_lane_birth(b).is_some()
+}
+
+pub(super) fn pristine_lane_birth(b: &[u8]) -> Option<EntitySpawnBody> {
+    let spawn = EntitySpawnBody::read_body(b).ok()?;
     if !(52..200).contains(&spawn.slot) || !(1..=2).contains(&spawn.team_index) {
-        return false;
+        return None;
     }
     let side = i16::from(spawn.lane_index) - 3 * i16::from(spawn.team_index - 1) - 1;
-    (-1..=1).contains(&side)
+    ((-1..=1).contains(&side)
         && u16::try_from(spawn.template)
             .ok()
             .and_then(EntityTemplate::from_raw)
@@ -202,7 +204,20 @@ pub(crate) fn recordable_minion_birth(b: &[u8]) -> bool {
             spawn.slot,
             spawn.team_index - 1,
             side as i8,
-        ))
+        )))
+    .then_some(spawn)
+}
+
+/// The first Solo wave uses the same template defaults in a pristine
+/// declaration and in a full checkpoint before the first damage event.
+pub(super) fn pristine_lane_hp(template: EntityTemplate) -> Option<f32> {
+    Some(match template {
+        EntityTemplate::MinionRange5v5 => 475.,
+        EntityTemplate::MinionMelee5v5 => 575.,
+        EntityTemplate::MinionSiege5v5 => 880.,
+        EntityTemplate::MinionCaptain5v5 => 950.,
+        _ => return None,
+    })
 }
 
 /// Subsequent visibility entries and reconnects carry current numeric state.
@@ -220,13 +235,7 @@ pub(super) fn minion(entity: ActorView<'_>, slot: u8, fresh: bool) -> Option<Mes
     {
         return None;
     }
-    let default_hp = match EntityTemplate::from_raw(entity.type_id)? {
-        EntityTemplate::MinionRange5v5 => 475.,
-        EntityTemplate::MinionMelee5v5 => 575.,
-        EntityTemplate::MinionSiege5v5 => 880.,
-        EntityTemplate::MinionCaptain5v5 => 950.,
-        _ => return None,
-    };
+    let default_hp = pristine_lane_hp(EntityTemplate::from_raw(entity.type_id)?)?;
     if fresh && entity.level() == 1 && entity.hp() == default_hp && entity.max_hp() == default_hp {
         return Some(
             pristine_minion_body(

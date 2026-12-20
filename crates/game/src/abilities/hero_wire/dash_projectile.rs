@@ -4,8 +4,7 @@
 use super::{
     AbilityTickFrames, AbilityWireState, BuffDefinition, Event, HeroAbilityEvent, Message,
     PendingProjectileFire, PendingProjectilePayload, Position, ProjectileAudience, ProjectileScope,
-    Seat, TargetedDelivery, View, World, emit_projected_projectile, packets, seconds_to_ticks,
-    wire_id,
+    Seat, View, World, emit_projected_projectile, packets, seconds_to_ticks, wire_id,
 };
 use crate::replication::messages::movement_point;
 use halcyon_protocol::{
@@ -132,13 +131,6 @@ pub(super) fn collect(
             kind,
             marker: marker(kind, wire_id(source).into(), state.alloc_buff(), duration),
         };
-        frames.cast_and_launch.push((
-            TargetedDelivery::Observers {
-                source,
-                target: None,
-            },
-            vec![start.marker.clone()],
-        ));
         let audience = emit_projected_projectile(
             frames,
             views,
@@ -170,13 +162,16 @@ pub(super) fn collect(
     }
 }
 
-fn rose_grants(frame: &mut crate::replication::SeatTickFrame, start: &Start) {
+impl Start {
+    fn matches(&self, message: &Message) -> bool {
+        message.is(Opcode::FireProjectile)
+            && matches!(message.fields(), Ok(Fields::Projectile(ProjectileAction::FireTracked(p))) if p.projectile==self.projectile)
+    }
+}
+
+fn launch_grants(frame: &mut crate::replication::SeatTickFrame, start: &Start) -> Vec<Message> {
     let actor = wire_id(start.source);
     let target = u32::from(actor);
-    let launched = |m: &Message| {
-        m.is(Opcode::FireProjectile)
-            && matches!(m.fields(), Ok(Fields::Projectile(ProjectileAction::FireTracked(p))) if p.projectile==start.projectile)
-    };
     let grants = |m: &Message, kind: BuffDefinition| {
         matches!(m.fields(), Ok(Fields::BuffApplication(g))
         if g.prefix.target==target && g.prefix.source==target && g.prefix.definition==kind.as_raw())
@@ -193,13 +188,28 @@ fn rose_grants(frame: &mut crate::replication::SeatTickFrame, start: &Start) {
         }
         None
     };
-    let anchor = Message::position(actor, start.origin.x, start.origin.y);
-    let mut buffs = vec![take(frame, &|m| m == &anchor).unwrap_or(anchor)];
-    for def in [
-        BuffDefinition::Revealed,
-        BuffDefinition::BlackfeatherUltBonusDefense,
-        BuffDefinition::BlockDebuffs,
-    ] {
+    let mut buffs = Vec::new();
+    let definitions: &[BuffDefinition] = match start.kind {
+        Kind::RoseOffensive => {
+            let anchor = Message::position(actor, start.origin.x, start.origin.y);
+            buffs.push(take(frame, &|m| m == &anchor).unwrap_or(anchor));
+            &[
+                BuffDefinition::Revealed,
+                BuffDefinition::BlackfeatherUltBonusDefense,
+                BuffDefinition::BlockDebuffs,
+            ]
+        }
+        // b98d3255 #18320..23: 752 immediately precedes 759 even
+        // when this tick also contains grants for another caster.
+        Kind::Rollout => &[BuffDefinition::LanceStaminaPause],
+        Kind::AmaelClothesline | Kind::AmaelForward => &[
+            BuffDefinition::AmaelEmpowerMeter,
+            BuffDefinition::AmaelPowerPoseDamage,
+            BuffDefinition::AmaelPowerReady,
+        ],
+        _ => return buffs,
+    };
+    for &def in definitions {
         if def == BuffDefinition::BlockDebuffs {
             buffs.extend(take(frame, &|m| {
                 ResourceChange::read(m).is_some_and(|d| {
@@ -210,48 +220,58 @@ fn rose_grants(frame: &mut crate::replication::SeatTickFrame, start: &Start) {
                 })
             }));
         }
-        buffs.extend(take(frame, &|m| grants(m, def)));
+        if let Some(grant) = take(frame, &|m| grants(m, def)) {
+            buffs.push(grant);
+            if def == BuffDefinition::AmaelPowerPoseDamage {
+                let bonus = super::amael::power_delta(target, true);
+                buffs.extend(take(frame, &|m| m == &bonus));
+            }
+        }
     }
-    let actions = &mut frame.phase3_cast_launch;
-    if let Some(index) = actions.iter().position(launched) {
-        actions.splice(index..index, buffs);
-    }
+    buffs
 }
 
 impl AbilityTickFrames {
+    pub(super) fn dash_marker(&self, launch: &Message) -> Option<Message> {
+        self.dash_starts
+            .iter()
+            .find(|s| s.matches(launch))
+            .map(|s| s.marker.clone())
+    }
+
     pub(crate) fn place_dash_projectiles(&self, frames: &mut [crate::replication::SeatTickFrame]) {
         for start in &self.dash_starts {
             let actor = wire_id(start.source);
             for frame in &mut *frames {
-                let actions = &mut frame.phase3_cast_launch;
-                let Some(at) = actions.iter().position(|m|m.is(Opcode::FireProjectile) &&
-                    matches!(m.fields(), Ok(Fields::Projectile(ProjectileAction::FireTracked(p)))
-                        if p.projectile == start.projectile))
-                else { continue };
-                if start.kind == Kind::RoseOffensive {
-                    rose_grants(frame, start);
+                if !frame.phase3_cast_launch.iter().any(|m| start.matches(m)) {
+                    continue;
                 }
+                let buffs = launch_grants(frame, start);
                 let actions = &mut frame.phase3_cast_launch;
-                let at = if start.kind == Kind::RoseOffensive {
-                    actions.iter().position(|m|m.is(Opcode::FireProjectile) &&
-                    matches!(m.fields(), Ok(Fields::Projectile(ProjectileAction::FireTracked(p)))
-                        if p.projectile == start.projectile)).expect("kept Rose Offensive")
-                } else {
-                    at
-                };
-                actions.insert(at, start.marker.clone());
+                let at = actions
+                    .iter()
+                    .position(|m| start.matches(m))
+                    .expect("kept tracked projectile");
+                let mut batch = Vec::with_capacity(4 + buffs.len());
+                let amael = matches!(start.kind, Kind::AmaelClothesline | Kind::AmaelForward);
+                if !amael {
+                    batch.extend(buffs.iter().cloned());
+                }
+                batch.push(start.marker.clone());
+                batch.push(actions.remove(at));
                 let moves = &mut frame.phase2_movement;
                 if let Some(index) = moves.iter().position(|m| {
                     m.forced_move().is_some_and(|dash| {
                         dash.actor == u32::from(actor) && dash.mode == ForcedMoveMode::Dash
                     })
                 }) {
-                    actions.insert(at + 2, moves.remove(index));
-                    actions.insert(
-                        at + 3,
-                        Message::position(actor, start.origin.x, start.origin.y),
-                    );
+                    batch.push(moves.remove(index));
+                    batch.push(Message::position(actor, start.origin.x, start.origin.y));
                 }
+                if amael {
+                    batch.extend(buffs);
+                }
+                actions.splice(at..at, batch);
             }
         }
     }

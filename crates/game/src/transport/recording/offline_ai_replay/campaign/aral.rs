@@ -19,6 +19,11 @@ const FIRST_ACTOR: u32 = 1500;
 
 struct Reference {
     sample: u32,
+    // Elapsed microseconds from the last 045A timestamp plus its remaining
+    // draft duration to 03EF in the complete recording.
+    loading_us: u64,
+    // First +15 gold 041D / 6 for actor 1505, measured from 03EF.
+    first_ordinary_seconds: f32,
     // 03F3 in wire actor order. Teams below are zero-based simulation teams.
     heroes: [EntityTemplate; SEATS],
     // 03F3 bytes 4..8. Tracked projectiles can depend on the equipped skin.
@@ -32,6 +37,8 @@ struct Reference {
 const REFERENCES: [Reference; 3] = [
     Reference {
         sample: 0xff8a_37e1,
+        loading_us: 34_102_934,
+        first_ordinary_seconds: 30.9438,
         heroes: [Idris, Alpha, Lyra, Lorelai, Varya, Lance],
         talents: &[
             (0, Slot0, 5),
@@ -54,6 +61,8 @@ const REFERENCES: [Reference; 3] = [
     },
     Reference {
         sample: 0x8033_dd36,
+        loading_us: 27_395_292,
+        first_ordinary_seconds: 30.6343,
         heroes: [Caine, Kinetic, Celeste, Ylva, Amael, Reim],
         talents: &[
             (2, Slot0, 20),
@@ -75,6 +84,8 @@ const REFERENCES: [Reference; 3] = [
     },
     Reference {
         sample: 0xb98d_3255,
+        loading_us: 23_049_958,
+        first_ordinary_seconds: 30.9771,
         heroes: [Amael, Lance, Rona, Inara, Glaive, Ringo],
         talents: &[
             (5, Slot1, 10),
@@ -97,28 +108,26 @@ const REFERENCES: [Reference; 3] = [
     },
 ];
 
-// All six control connections stay live, but only one seat's deliveries
-// belong to the comparison. Never combine the two teams' visibility.
-fn drain(streams: &mut [mpsc::Receiver<Delivery>], viewer: usize) -> Batch {
-    let mut batch = Vec::new();
-    for (seat, stream) in streams.iter_mut().enumerate() {
+// A comparison still uses exactly one receiver. Keep the other five
+// deliveries separate so an outcome audit can check victim and owner views.
+type Deliveries = [Batch; SEATS];
+
+fn drain(streams: &mut [mpsc::Receiver<Delivery>], out: &mut Deliveries) {
+    for (batch, stream) in out.iter_mut().zip(streams) {
         while let Ok(delivery) = stream.try_recv() {
-            if seat == viewer {
-                batch.extend(delivery.into_records());
-            }
+            batch.extend(delivery.into_records());
         }
     }
-    batch
 }
 
 fn enter_scene(
     room: &mut Room,
     reference: &Reference,
-) -> (Vec<mpsc::Receiver<Delivery>>, Message, Batch) {
+) -> (Vec<mpsc::Receiver<Delivery>>, Deliveries) {
     room.admitted = true;
     let data = room.data.clone().unwrap();
     let mut streams = Vec::new();
-    let mut settings = None;
+    let mut opening: Deliveries = Default::default();
     for (seat, template) in reference.heroes.into_iter().enumerate() {
         let hero = template.hero_id().unwrap();
         room.world.select_hero(seat, hero, &data).unwrap();
@@ -130,17 +139,23 @@ fn enter_scene(
         let (_, _, _, draft) = room
             .attach(room.players[seat], tx, watch::channel(false).0)
             .unwrap();
-        if seat == reference.viewer {
-            settings = draft.into_iter().find(|m| m.is(Opcode::MatchSettings));
-        }
+        opening[seat].push(
+            draft
+                .into_iter()
+                .find(|m| m.is(Opcode::MatchSettings))
+                .unwrap(),
+        );
         streams.push(rx);
     }
     room.phase_start = Instant::now() - Duration::from_secs_f32(DRAFT_SECONDS);
     room.tick();
     assert_eq!(room.phase, RoomPhase::Loading);
+    // Keep the recorded loading phase independent of host speed. No
+    // simulation time elapses while the six offline peers confirm.
+    room.world
+        .set_aral_income_phase(reference.loading_us * TICK_HZ / 1_000_000);
     let viewer = reference.viewer;
-    let _ = drain(&mut streams, viewer);
-    let mut opening = Vec::new();
+    drain(&mut streams, &mut Default::default());
     for seat in 0..SEATS {
         let actor = u32::from(wire_id(room.world.entities[seat].id));
         for request in [
@@ -148,10 +163,8 @@ fn enter_scene(
             ConfirmSceneOwnerBody { actor, flag: 1 }.encode_padded(),
         ] {
             let response = room.receive(seat, 0, request).unwrap();
-            if seat == viewer {
-                opening.extend(response);
-            }
-            opening.extend(drain(&mut streams, viewer));
+            opening[seat].extend(response);
+            drain(&mut streams, &mut opening);
         }
         room.seats[seat].world_actor_written = true;
     }
@@ -159,33 +172,33 @@ fn enter_scene(
         let response = room
             .receive(seat, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
             .unwrap();
-        if seat == viewer {
-            opening.extend(response);
-        }
-        opening.extend(drain(&mut streams, viewer));
+        opening[seat].extend(response);
+        drain(&mut streams, &mut opening);
     }
     if room.phase == RoomPhase::Loading {
         room.tick();
-        opening.extend(drain(&mut streams, viewer));
+        drain(&mut streams, &mut opening);
     }
     assert_eq!(room.phase, RoomPhase::Running);
     assert_eq!(room.world.tick, 0);
-    assert!(opening.iter().any(|m| m.is(Opcode::StartMatch)));
+    assert!(
+        opening
+            .iter()
+            .all(|batch| batch.iter().any(|m| m.is(Opcode::StartMatch)))
+    );
     // Preview records preserve order, not timestamps. Submit the recorded
     // choices after StartMatch and before the first bot decision. Never copy
     // output packets into the comparison stream.
     for &(seat, selection, level) in reference.talents {
         let response = room.receive(seat, 0, selection.request()).unwrap();
-        if seat == viewer {
-            opening.extend(response);
-        }
-        opening.extend(drain(&mut streams, viewer));
+        opening[seat].extend(response);
+        drain(&mut streams, &mut opening);
         let equipped = room.seats[seat]
             .equipped_talent
             .expect("accepted talent choice");
         assert_eq!((equipped.selection, equipped.level), (selection, level));
     }
-    let seen: Vec<_> = opening
+    let seen: Vec<_> = opening[viewer]
         .iter()
         .filter(|m| m.is(Opcode::EquipTalent))
         .map(|m| {
@@ -201,31 +214,81 @@ fn enter_scene(
     for seat in 0..SEATS {
         room.world.entities[seat].bot = true;
     }
-    (streams, settings.unwrap(), opening)
+    (streams, opening)
 }
 
-// The reference is one receiver's stream. Include its actual draft settings,
-// never synthetic seek snapshots, and keep events even if the native replay
-// writer has no projection for them yet. All participants here are synthetic.
-fn live_stream(mut settings: Message, batches: &[TickBatch]) -> Vec<u8> {
-    let mut writer = ReplayWriter::new(Vec::new());
-    settings.pad_transport_body();
-    writer.write_record(0., &settings).unwrap();
-    for (tick, messages, _) in batches {
-        let time = *tick as f32 / TICK_HZ as f32;
-        for mut message in messages.iter().cloned() {
-            if message.is(Opcode::PlayerInfo) {
-                assert!(sanitize(&mut message));
-            }
-            message.pad_transport_body();
-            writer.write_record(time, &message).unwrap();
+struct LiveStreams {
+    viewer: usize,
+    writers: [ReplayWriter<Vec<u8>>; SEATS],
+}
+
+impl LiveStreams {
+    fn new(viewer: usize) -> Self {
+        Self {
+            viewer,
+            writers: std::array::from_fn(|_| ReplayWriter::new(Vec::new())),
         }
     }
-    writer.into_inner()
+
+    // Only the primary seat enters the native replay machinery. No
+    // synthetic seek snapshots or simulation scores enter a witness VGR.
+    fn record(&mut self, tick: u64, mut deliveries: Deliveries) -> Batch {
+        let time = tick as f32 / TICK_HZ as f32;
+        for (writer, batch) in self.writers.iter_mut().zip(&deliveries) {
+            for mut message in batch.iter().cloned() {
+                if message.is(Opcode::PlayerInfo) {
+                    assert!(sanitize(&mut message));
+                }
+                message.pad_transport_body();
+                writer.write_record(time, &message).unwrap();
+            }
+        }
+        let mut primary = std::mem::take(&mut deliveries[self.viewer]);
+        if tick == 0 {
+            assert!(primary.remove(0).is(Opcode::MatchSettings));
+        }
+        primary
+    }
+
+    fn tick(&mut self, streams: &mut [mpsc::Receiver<Delivery>], tick: u64) -> Batch {
+        let mut deliveries = Default::default();
+        drain(streams, &mut deliveries);
+        self.record(tick, deliveries)
+    }
+
+    fn write(self, path: &Path) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+
+        #[derive(serde::Serialize)]
+        struct OutcomeStreams {
+            viewer: u32,
+            seat_sha256: [String; SEATS],
+        }
+
+        let directory = path.with_file_name("outcome-seats");
+        std::fs::create_dir(&directory).unwrap();
+        let mut streams = self.writers.map(ReplayWriter::into_inner);
+        let index = OutcomeStreams {
+            viewer: FIRST_ACTOR + self.viewer as u32,
+            seat_sha256: std::array::from_fn(|i| format!("{:x}", Sha256::digest(&streams[i]))),
+        };
+        for (seat, bytes) in streams.iter().enumerate() {
+            if seat != self.viewer {
+                let actor = FIRST_ACTOR + seat as u32;
+                std::fs::write(directory.join(format!("{actor}.vgr")), bytes).unwrap();
+            }
+        }
+        let file = std::fs::File::create(directory.join("index.json")).unwrap();
+        serde_json::to_writer(file, &index).unwrap();
+        std::mem::take(&mut streams[self.viewer])
+    }
 }
 
-fn check_live_stream(path: &Path, viewer: u32, count: usize, teams: &[u8; SEATS]) {
-    use halcyon_protocol::{AnnouncementBody, AnnouncementKey, EndMatchBody, EndMatchReason};
+fn check_live_stream(path: &Path, viewer: u32, count: usize, reference: &Reference) {
+    use halcyon_protocol::{
+        ActorResource, AnnouncementBody, AnnouncementKey, EndMatchBody, EndMatchReason,
+        ResourceChange, WorldClockBody,
+    };
     let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
     let mut reader = ReplayReader::new(file);
     let first = reader.next_record().unwrap().unwrap();
@@ -238,9 +301,29 @@ fn check_live_stream(path: &Path, viewer: u32, count: usize, teams: &[u8; SEATS]
     let mut records = 1;
     let mut scenes = 0;
     let mut last = first;
+    let mut first_income = None;
+    let mut next_clock = 10.;
     while let Some(record) = reader.next_record().unwrap() {
         assert!(record.time >= last.time);
         assert!(!record.message.is(Opcode::MatchSettings));
+        if record.message.is(Opcode::SyncWorldClock) {
+            let clock = WorldClockBody::read_exact_or_padded(&record.message.body).unwrap();
+            assert_eq!(clock.seconds, record.time);
+            if clock.seconds > 0. {
+                assert_eq!(clock.seconds, next_clock);
+                next_clock += 10.;
+            }
+        }
+        if first_income.is_none()
+            && let Some(delta) = ResourceChange::read(&record.message)
+            && delta.actor == FIRST_ACTOR + SEATS as u32 - 1
+            && delta.resource() == ActorResource::SpendableGold
+            && delta.set_mode == 0
+            && delta.flags == [0, 0]
+            && delta.value == 15.
+        {
+            first_income = Some(record.time);
+        }
         scenes += usize::from(record.message.is(Opcode::SceneSettings));
         records += 1;
         last = record;
@@ -249,10 +332,13 @@ fn check_live_stream(path: &Path, viewer: u32, count: usize, teams: &[u8; SEATS]
         }
     }
     assert_eq!(scenes, 1);
+    assert!(last.time <= next_clock);
+    assert!((first_income.unwrap() - reference.first_ordinary_seconds).abs() < 0.07);
     assert!(last.message.is(Opcode::EndMatch));
     let end = EndMatchBody::read_exact_or_padded(&last.message.body).unwrap();
     assert_eq!(end.reason, EndMatchReason::CrystalShattered);
-    let winner = teams
+    let winner = reference
+        .teams
         .iter()
         .rposition(|team| u32::from(*team) + 1 == end.team_word)
         .unwrap();
@@ -320,9 +406,11 @@ async fn play(root: &Path, reference: &Reference) {
     let shared = rooms.room(id).unwrap();
     let viewer = reference.viewer;
     let mut energy = lyra::Evidence::default();
-    let (tick, metadata, settings, batches) = {
+    let mut live_streams = LiveStreams::new(viewer);
+    let (tick, metadata, batches) = {
         let mut room = shared.lock().unwrap();
-        let (mut streams, settings, opening) = enter_scene(&mut room, reference);
+        let (mut streams, opening) = enter_scene(&mut room, reference);
+        let opening = live_streams.record(0, opening);
         let mut live_records = 1 + opening.len(); // MatchSettings precedes the opening.
         let mut batches = vec![(
             0,
@@ -336,7 +424,7 @@ async fn play(root: &Path, reference: &Reference) {
                 .then(|| keyframe::Snapshot::capture(&room, viewer, next));
             let events = room.tick_capturing_events();
             assert_eq!(room.world.tick, next);
-            let messages = drain(&mut streams, viewer);
+            let messages = live_streams.tick(&mut streams, next);
             energy.observe(&room.scene_views[viewer], &events, &messages, live_records);
             live_records += messages.len();
             if checkpoint.is_some() || !messages.is_empty() {
@@ -346,7 +434,11 @@ async fn play(root: &Path, reference: &Reference) {
         assert!(room.world.winner.is_some(), "ARAL {id} must end naturally");
         assert_eq!(room.phase, RoomPhase::Ending);
         room.finish_world();
-        batches.push((room.world.tick, drain(&mut streams, viewer), None));
+        batches.push((
+            room.world.tick,
+            live_streams.tick(&mut streams, room.world.tick),
+            None,
+        ));
         let metadata = RecordingMetadata {
             queue: room.queue.clone(),
             started_at: room.created.to_rfc3339(),
@@ -366,15 +458,15 @@ async fn play(root: &Path, reference: &Reference) {
                 })
                 .collect(),
         };
-        (room.world.tick, metadata, settings, batches)
+        (room.world.tick, metadata, batches)
     };
     let live_count = 1 + batches
         .iter()
         .map(|(_, batch, _)| batch.len())
         .sum::<usize>();
-    let live = live_stream(settings, &batches);
     let (manifest, records) = record_replay(&rooms, root, id, tick, metadata, batches, None).await;
     let path = root.join(id.to_string()).join("live.vgr");
+    let live = live_streams.write(&path);
     energy.write(&path, &live);
     std::fs::write(&path, live).unwrap();
     let opening = || {
@@ -391,7 +483,7 @@ async fn play(root: &Path, reference: &Reference) {
     let settings = opening().find(|m| m.is(Opcode::MatchSettings)).unwrap();
     let settings = MatchSettingsBody::read_padded(&settings.body).unwrap().0;
     assert_eq!(settings.local_actor, FIRST_ACTOR + viewer as u32);
-    check_live_stream(&path, settings.local_actor, live_count, &reference.teams);
+    check_live_stream(&path, settings.local_actor, live_count, reference);
     for (seat, hero) in reference.heroes.into_iter().enumerate() {
         let actor = FIRST_ACTOR + seat as u32;
         let spawn = opening()

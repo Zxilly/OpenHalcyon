@@ -142,13 +142,11 @@ impl Room {
     fn broadcast_purchase(&mut self, i: usize, actor_id: u32, ack: &Batch) {
         let mut shared = None;
         let tick = self.world.tick;
-        let legacy_aral = self.legacy_aral();
         for (j, seat) in self.seats.iter().enumerate() {
             let team = self.world.entities[j].team;
-            // Penetrate fog for all declared heroes in modern modes (official real-time TCP #13);
-            // preserve legacy ARAL's visibility-gated six-seat opening behavior.
-            let declared =
-                !legacy_aral && self.scene_views.get(j).is_some_and(|v| v.knows(actor_id));
+            // Both teams see shop transactions for declared scoreboard heroes.
+            // The seven ARAL streams include enemy grants at the starting pads.
+            let declared = self.scene_views.get(j).is_some_and(|v| v.knows(actor_id));
             let visible = self.visible[team as usize].contains(&actor_id)
                 && self.world.visible_index(team, i);
             if j != i

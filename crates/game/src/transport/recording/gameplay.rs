@@ -18,12 +18,28 @@ fn projectile<const N: usize, const S: usize>(body: ProjectileFire<'_, N, S>) ->
         && zero(body.padding)
 }
 
+const FIRST_ARAL_DYNAMIC_ACTOR: u32 = 2084;
+const FIRST_COMBAT_CHILD: u32 = 40_000;
+
+/// Attackable ARAL mines allocate a world actor instead of a visual child.
+/// Keep the regular child slot, skin, orientation and stat checks below.
+pub(super) fn aral_mine(spawn: &EntitySpawnBody) -> bool {
+    (FIRST_ARAL_DYNAMIC_ACTOR..FIRST_COMBAT_CHILD).contains(&spawn.actor)
+        && matches!(spawn.owner_actor(), Some(1500..=1505))
+        && matches!(
+            u16::try_from(spawn.template)
+                .ok()
+                .and_then(CombatChildTemplate::from_raw),
+            Some(CombatChildTemplate::YlvaTrap | CombatChildTemplate::YlvaShatteredFangTrap)
+        )
+}
+
 /// Hero effects use their own template table and the slot pool shared with
 /// Inara observers. Accept only the pristine birth emitted by hero_wire.
 fn combat_child_spawn(spawn: &EntitySpawnBody, template: CombatChildTemplate) -> bool {
     let [x, height, z] = spawn.position;
     let [dx, _, dz] = spawn.forward;
-    if !(40_000..u32::from(u16::MAX)).contains(&spawn.actor)
+    if !((FIRST_COMBAT_CHILD..u32::from(u16::MAX)).contains(&spawn.actor) || aral_mine(spawn))
         || !(200..=250).contains(&spawn.slot)
         || !matches!(spawn.owner_actor(), Some(1500..=1509))
         || !matches!(spawn.team_index, 1 | 2)
@@ -40,45 +56,33 @@ fn combat_child_spawn(spawn: &EntitySpawnBody, template: CombatChildTemplate) ->
         spawn.team_index,
     );
     expected.set_owner_actor(spawn.owner_actor());
-    let ground = match template {
-        CombatChildTemplate::SkyeMissileVolley | CombatChildTemplate::SkyeLineMissileVolley
-            if height.to_bits() == EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS =>
-        {
-            height
-        }
-        CombatChildTemplate::BaptisteZombie
-        | CombatChildTemplate::LyraPortal
-        | CombatChildTemplate::LyraSigil
-        | CombatChildTemplate::LorelaiFishFood
-        | CombatChildTemplate::LorelaiSplashdown
-        | CombatChildTemplate::LyraBulwark
-        | CombatChildTemplate::CelesteStar
-        | CombatChildTemplate::CelesteCore
-        | CombatChildTemplate::ReimA
-        | CombatChildTemplate::ReimC
-        | CombatChildTemplate::ArdanArena
-        | CombatChildTemplate::ArdanArenaWarningIndicator
-        | CombatChildTemplate::YlvaTrap
-        | CombatChildTemplate::YlvaShatteredFangTrap
-        | CombatChildTemplate::SkaarfGoop
-        | CombatChildTemplate::RonaRupturedGround
-        | CombatChildTemplate::VaryaStrikeA
-        | CombatChildTemplate::VaryaStrikeB
-        | CombatChildTemplate::VaryaStrikeC
-        | CombatChildTemplate::VaryaStrikeTalent => height,
-        _ => f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
-    };
-    expected.position = [x, ground, z];
+    if !crate::abilities::hero_wire::child::ChildPresentation::for_template(template)
+        .allows_height(height)
+    {
+        return false;
+    }
+    expected.position = [x, height, z];
     expected.visibility_required = if template == CombatChildTemplate::LyraBulwark
         && height.to_bits() == EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS
         && spawn.visibility_required == EntitySpawnBody::BULWARK_VISIBILITY_REQUIRED
     {
         EntitySpawnBody::BULWARK_VISIBILITY_REQUIRED
+    } else if template == CombatChildTemplate::GenericLocator {
+        match spawn.visibility_required {
+            EntitySpawnBody::VOX_PULSE_VISIBILITY_REQUIRED
+            | EntitySpawnBody::VOX_WAIT_VISIBILITY_REQUIRED => spawn.visibility_required,
+            _ => return false,
+        }
     } else {
         EntitySpawnBody::VISIBILITY_ALL_REQUIRED
     };
     if template.starts_with_team_visibility() {
-        expected.forward = [dx, template.forward_y(dx, dz), dz];
+        let dy = if expected.visibility_required == EntitySpawnBody::VOX_WAIT_VISIBILITY_REQUIRED {
+            0.
+        } else {
+            template.forward_y(dx, dz)
+        };
+        expected.forward = [dx, dy, dz];
         expected.visibility_mask[usize::from(spawn.team_index)] =
             halcyon_protocol::VISIBILITY_BIT_NORMAL;
     } else {
@@ -107,6 +111,9 @@ fn entity_spawn(bytes: &[u8]) -> bool {
     if crate::abilities::hero_wire::scout_devices::recordable(&spawn) {
         return true;
     }
+    if raw == EntityTemplate::JungleMinionTreeEntRootField.as_raw() {
+        return crate::abilities::hero_wire::treant::recordable(&spawn);
+    }
     if let Some(child) = CombatChildTemplate::from_raw(raw) {
         return combat_child_spawn(&spawn, child);
     }
@@ -130,6 +137,16 @@ fn entity_spawn(bytes: &[u8]) -> bool {
                 spawn.word84,
             ])
             .all(f32::is_finite)
+    {
+        return false;
+    }
+    // A destroyed tower in a running checkpoint has zero current HP.
+    // Do not let an inconsistent declaration fall through as generic scenery.
+    if matches!(
+        template,
+        EntityTemplate::Turret | EntityTemplate::VainTurret
+    ) && spawn.life_state() == halcyon_protocol::EntityLifeState::Dead
+        && (spawn.hp != 0.0 || spawn.max_hp <= 0.0)
     {
         return false;
     }
@@ -293,6 +310,13 @@ pub(super) fn recordable(m: &Message) -> bool {
                     crate::replication::ace::recordable(b, halcyon_sim::AceBuff::Minion),
                 id if id == halcyon_protocol::BuffDefinition::TurretDamageReduction5v5.as_raw() =>
                     crate::replication::structure_effects::recordable(m),
+                id if matches!(halcyon_protocol::BuffDefinition::from_raw(id),
+                    Some(halcyon_protocol::BuffDefinition::RiverAuraChecker
+                        | halcyon_protocol::BuffDefinition::RiverCombatLockout
+                        | halcyon_protocol::BuffDefinition::RiverBonus
+                        | halcyon_protocol::BuffDefinition::TurretGainPowerOverTime5v5
+                        | halcyon_protocol::BuffDefinition::TurretGainPowerPayload5v5)) =>
+                    crate::replication::rise_map::recordable(b),
                 id if id == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw() =>
                     crate::modes::scene::spawn_stage::recordable_shopping_delay(b),
                 _ => true,

@@ -1,15 +1,16 @@
 //! Peacemaker, ARAL captures 01 and 07. 0443 mutates the first live
 //! 043F grant. At zero the client removes that grant and redirects all
 //! three basic attacks to NoAmmo until the next grant.
-use super::messages::wire_id;
+use super::messages::{HeroSnapshot, wire_id};
+use super::slots::tower_aggro::{HeroWitnesses, View, hero_index};
 use halcyon_data::{CaineBasicAttack, fnv1a_32_const};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition as Def, BuffExtras, BuffMutation, BuffPrefix,
-    BuffStack, ClearAbilityOverrideBody, CooldownMode, Message, ModifyCooldownBody,
+    BuffStack, ClearAbilityOverrideBody, CooldownMode, Fields, Message, ModifyCooldownBody,
     OverrideAbilityBody,
 };
 use halcyon_sim::{
-    CAINE_FAST_CAST_TICKS, CAINE_RELOAD_TICKS, CaineAmmo, CainePerk, TICK_HZ, World,
+    CAINE_FAST_CAST_TICKS, CAINE_RELOAD_TICKS, CaineAmmo, CaineMagazine, CainePerk, TICK_HZ, World,
 };
 
 const BASIC_ATTACK_KEYS: [CaineBasicAttack; 3] = [
@@ -43,6 +44,266 @@ fn grant(actor: u32, id: u32, perk: CainePerk, rounds: u8, increment: bool) -> M
     }
     .to_message()
     .expect("Peacemaker ammunition grant")
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Ammo {
+    balance: Option<Balance>,
+    empty: Option<u32>,
+}
+
+#[derive(Clone, Copy)]
+struct Balance {
+    instance: u32,
+    perk: CainePerk,
+    rounds: u8,
+}
+
+// 01: the opening 1208 precedes three NoAmmo overrides. They persist
+// beyond its two-second timer until the receiver actually sees 041B.
+pub(crate) fn observe_empty(view: &mut View, message: &Message) {
+    let Ok(Fields::BuffApplication(app)) = message.fields() else {
+        return;
+    };
+    let p = app.prefix;
+    let offset = u32::from(wire_id(0));
+    if p.definition == Def::CaineOutOfAmmo.as_raw()
+        && p.target == p.source
+        && let Some(id) = p.target.checked_sub(offset)
+        && view.knows(id)
+        && let Some(index) = hero_index(id)
+        && let Some(empty) = p.instance.checked_sub(offset)
+    {
+        view.caine_ammo[index].empty = Some(empty);
+    }
+}
+
+impl Ammo {
+    fn unlock(&mut self, actor: u32, out: &mut Vec<Message>) {
+        if self.empty.take().is_some() {
+            attacks(out, actor, false);
+        }
+    }
+}
+
+/// Only an absolute balance in this actor's own declaration seeds a new
+/// scene. A subsequent reload on a nonempty clip has a fresh id but does
+/// not change the handle used for the next 0443.
+pub(super) fn restore(view: &mut View, declared: &HeroWitnesses<bool>, message: &Message) {
+    let Ok(Fields::BuffApplication(app)) = message.fields() else {
+        return;
+    };
+    let p = app.prefix;
+    let perk = match Def::from_raw(p.definition) {
+        Some(Def::CaineAmmoPerk) => CainePerk::Standard,
+        Some(Def::CaineAmmoPerkTalent) => CainePerk::DoubleBullets,
+        _ => return,
+    };
+    let offset = u32::from(wire_id(0));
+    if p.target == p.source
+        && p.duration() == -1.
+        && let Some(index) = p.target.checked_sub(offset).and_then(hero_index)
+        && declared[index]
+        && let Some(instance) = p.instance.checked_sub(offset).filter(|&id| id > 0)
+        && let Some(extras) = app.extras
+        && extras.words == [0; 4]
+        && (1..=u16::from(perk.capacity())).contains(&extras.stacks)
+    {
+        view.caine_ammo[index].balance = Some(Balance {
+            instance,
+            perk,
+            rounds: extras.stacks as u8,
+        });
+    }
+}
+
+fn stack(actor: u32, instance: u32, rounds: u8) -> Message {
+    BuffStack {
+        target: actor,
+        instance: handle(instance),
+        count: u32::from(rounds),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("Peacemaker rounds left")
+}
+
+/// A clip can be loaded, spent or replaced entirely outside team sight.
+/// Repair the balance once on reveal, without replaying ability effects.
+pub(super) fn reveal(
+    view: &mut View,
+    id: u32,
+    clip: CaineMagazine,
+    tick: u64,
+    out: &mut Vec<Message>,
+) {
+    let Some(index) = hero_index(id).filter(|_| view.knows(id)) else {
+        return;
+    };
+    let ammo = &mut view.caine_ammo[index];
+    let actor = u32::from(wire_id(id));
+    if clip.remaining > 0 {
+        ammo.unlock(actor, out);
+    } else if let Some(empty) = clip
+        .empty
+        .filter(|e| e.until > tick && ammo.empty != Some(e.instance))
+    {
+        out.push(effect(
+            actor,
+            empty.instance,
+            Def::CaineOutOfAmmo,
+            empty.until - tick,
+        ));
+        attacks(out, actor, true);
+        ammo.empty = Some(empty.instance);
+    }
+    let seen = &mut ammo.balance;
+    if let Some(old) = seen.take() {
+        if old.instance == clip.instance {
+            if old.rounds != clip.remaining {
+                out.push(stack(actor, old.instance, clip.remaining));
+            }
+            *seen = (clip.remaining > 0).then_some(Balance {
+                instance: clip.instance,
+                perk: clip.perk,
+                rounds: clip.remaining,
+            });
+            return;
+        }
+        out.push(cancel(actor, old.instance));
+    }
+    if clip.remaining > 0 {
+        out.push(grant(
+            actor,
+            clip.instance,
+            clip.perk,
+            clip.remaining,
+            false,
+        ));
+        *seen = Some(Balance {
+            instance: clip.instance,
+            perk: clip.perk,
+            rounds: clip.remaining,
+        });
+    }
+}
+
+/// A shot can itself be the first sight of Caine. Its absolute remaining
+/// count gives the pre-shot balance even if several shots share a tick.
+pub(crate) fn deliver(
+    view: &mut View,
+    world: &World,
+    id: u32,
+    mut change: CaineAmmo,
+    out: &mut Vec<Message>,
+) {
+    let Some(index) = hero_index(id).filter(|_| view.knows(id)) else {
+        return;
+    };
+    let actor = u32::from(wire_id(id));
+    let ammo = &mut view.caine_ammo[index];
+    if matches!(change, CaineAmmo::Fire { .. }) {
+        ammo.unlock(actor, out);
+    }
+    let seen = &mut ammo.balance;
+    let clip = world.caine_magazine(id);
+    match &mut change {
+        CaineAmmo::Controller { .. } if world.is_aral_lane() => return,
+        CaineAmmo::Controller { .. } => {}
+        CaineAmmo::BeginReload {
+            replaced, empty, ..
+        } => {
+            *replaced = seen.take().map(|old| old.instance);
+            ammo.empty = Some(*empty);
+        }
+        CaineAmmo::Fire {
+            instance,
+            remaining,
+            empty,
+            ..
+        } => {
+            let perk = if let Some(old) = seen.filter(|old| old.instance == *instance) {
+                old.perk
+            } else {
+                let Some(clip) =
+                    clip.filter(|c| c.instance == *instance && *remaining < c.perk.capacity())
+                else {
+                    return;
+                };
+                if let Some(old) = seen.take() {
+                    out.push(cancel(actor, old.instance));
+                }
+                out.push(grant(actor, *instance, clip.perk, *remaining + 1, false));
+                clip.perk
+            };
+            *seen = (*remaining > 0).then_some(Balance {
+                instance: *instance,
+                perk,
+                rounds: *remaining,
+            });
+            ammo.empty = empty.map(|(empty, _)| empty);
+        }
+        CaineAmmo::Load {
+            instance,
+            perk,
+            opening,
+            clear_empty,
+        } => {
+            *clear_empty = ammo.empty.take().is_some();
+            *opening &= *clear_empty;
+            let anchor = clip.map_or(*instance, |c| c.instance);
+            if seen.is_none_or(|old| old.instance != anchor) {
+                if let Some(old) = seen.take() {
+                    out.push(cancel(actor, old.instance));
+                }
+                *instance = anchor;
+            }
+            *seen = Some(Balance {
+                instance: anchor,
+                perk: *perk,
+                rounds: perk.capacity(),
+            });
+        }
+        CaineAmmo::OnceMore {
+            instance,
+            perk,
+            rounds,
+            clear_empty,
+            ..
+        } => {
+            if ammo.empty != *clear_empty {
+                if ammo.empty.is_some() {
+                    attacks(out, actor, false);
+                }
+                *clear_empty = None;
+            }
+            ammo.empty = None;
+            let anchor = clip.map_or(*instance, |c| c.instance);
+            if let Some(old) = seen.as_mut().filter(|old| old.instance == anchor) {
+                old.rounds = (old.rounds + *rounds).min(perk.capacity());
+            } else {
+                if let Some(old) = seen.take() {
+                    out.push(cancel(actor, old.instance));
+                }
+                let balance = clip.map_or(*rounds, |c| c.remaining);
+                *seen = Some(Balance {
+                    instance: anchor,
+                    perk: *perk,
+                    rounds: balance,
+                });
+                if anchor != *instance {
+                    // The increment would create the wrong handle without
+                    // the hidden first grant. Restore the absolute balance.
+                    let restored = grant(actor, anchor, *perk, balance, false);
+                    let first = out.len();
+                    append(out, id, change);
+                    out[first] = restored;
+                    return;
+                }
+            }
+        }
+    }
+    append(out, id, change);
 }
 
 /// Once More is the only observed ammunition grant whose duration is +inf.
@@ -212,16 +473,7 @@ pub(crate) fn append(out: &mut Vec<Message>, id: u32, change: CaineAmmo) {
             control,
             empty,
         } => {
-            out.push(
-                BuffStack {
-                    target: actor,
-                    instance: handle(instance),
-                    count: u32::from(remaining),
-                    suffix: &[],
-                }
-                .to_message()
-                .expect("Peacemaker rounds left"),
-            );
+            out.push(stack(actor, instance, remaining));
             start_reload(out, actor, control, empty, false);
         }
         CaineAmmo::OnceMore {
@@ -254,7 +506,12 @@ pub(crate) fn append(out: &mut Vec<Message>, id: u32, change: CaineAmmo) {
     }
 }
 
-pub(super) fn append_snapshot(out: &mut Vec<Message>, world: &World, id: u32) {
+pub(super) fn append_snapshot(
+    out: &mut Vec<Message>,
+    world: &World,
+    id: u32,
+    target: &HeroSnapshot,
+) {
     let Some(clip) = world.caine_magazine(id) else {
         return;
     };
@@ -266,6 +523,27 @@ pub(super) fn append_snapshot(out: &mut Vec<Message>, world: &World, id: u32) {
         handle(clip.controller)
     };
     out.push(controller(actor, instance));
+    // A fresh connection has no ammunition history in fog. A seek must
+    // retain the last delivered handle even if the clip changed offscreen.
+    match target {
+        HeroSnapshot::MaskedAralClient => return,
+        HeroSnapshot::MaskedAralRecording(previous) => {
+            if let Some(balance) = previous.balance {
+                out.push(grant(
+                    actor,
+                    balance.instance,
+                    balance.perk,
+                    balance.rounds,
+                    false,
+                ));
+            }
+            if previous.empty.is_some() {
+                attacks(out, actor, true);
+            }
+            return;
+        }
+        HeroSnapshot::Client(_) | HeroSnapshot::Recording => {}
+    }
     if clip.remaining > 0 {
         out.push(grant(
             actor,

@@ -3090,24 +3090,32 @@ async fn rona_bloodrage_is_replicated_once_and_restored_by_reconnect() {
     };
     assert_active(&reconnect);
     assert_active(&room.spawn_view(None));
-    let visibility = room.world.entities.visibility_state(0);
     let team = room.world.entities[0].team;
-    room.world.entities.set_visibility_state(
-        0,
-        halcyon_sim::ActorVisibilityState {
-            stealthed: true,
-            attack_revealed_mask: 0,
-            ..visibility
-        },
-    );
-    assert!(
-        !room.world.visible_index(1 - team, 0),
-        "opponent still sees Rona in fixture {id}, opposing target template {}",
-        room.world.entities[1].type_id
-    );
-    assert!(restored(&room.spawn_view(Some(1 - team))).is_empty());
+    let opponent = 1 - team;
+    let visibility = room.world.entities.visibility_state(0);
+    // The attacks that charged Bloodrage still reveal Rona. A stale view
+    // mask must not hide her or omit her active buffs while that timer runs.
+    assert_ne!(visibility.attack_revealed_mask & (1 << opponent), 0);
+    assert_eq!(visibility.true_sight_mask & (1 << opponent), 0);
+    let hidden = halcyon_sim::ActorVisibilityState {
+        stealthed: true,
+        attack_revealed_mask: 0,
+        ..visibility
+    };
+    room.world.entities.set_visibility_state(0, hidden);
+    assert!(room.world.visible_index(opponent, 0));
+    assert_active(&room.spawn_view(Some(opponent)));
+
+    // Real stealth entry clears the authoritative attack reveal and
+    // synchronizes the view flags. Check both teams with the timer gone.
+    room.world.clear_attack_reveal(source);
+    let ordinary = room.world.entities.visibility_state(0);
+    assert_eq!(ordinary.attack_revealed_mask, 0);
+    room.world.entities.set_visibility_state(0, hidden);
+    assert!(!room.world.visible_index(opponent, 0));
+    assert!(restored(&room.spawn_view(Some(opponent))).is_empty());
     assert_active(&room.spawn_view(Some(team)));
-    room.world.entities.set_visibility_state(0, visibility);
+    room.world.entities.set_visibility_state(0, ordinary);
     let repeated = room
         .receive(
             0,

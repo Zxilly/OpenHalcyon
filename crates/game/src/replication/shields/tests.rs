@@ -179,6 +179,77 @@ async fn rise_impact_cannot_credit_a_new_barrier_from_a_damage_callback() {
 }
 
 #[tokio::test]
+async fn aral_julias_gift_follows_the_same_private_impact_for_each_connection() {
+    use halcyon_sim::{HeroAbilityEvent, ProjectileId, TICK_HZ};
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.world.tick = 35 * TICK_HZ;
+    room.world.entities[0].type_id = halcyon_data::EntityTemplate::Ardan.as_raw();
+    let mut owner = connect(&mut room, 0);
+    let mut teammate = connect(&mut room, 1);
+    let mut opponent = connect(&mut room, 3);
+    for index in [0, 3] {
+        let actor = room.world.entities.view(index);
+        let mut spawn = messages::hero_spawn_body(Some(&room.world), actor, &room.picks, None);
+        spawn.slot = room.hero_slot(&actor).unwrap();
+        room.scene_views[0].declarations(&[spawn.encode()]);
+        if index == 0 {
+            room.scene_views[1].declarations(&[spawn.encode()]);
+        }
+    }
+    room.visible[0].insert(1);
+    assert!(!room.world.visible_index(0, 3));
+    let pair = |rx: &mut mpsc::Receiver<Delivery>| {
+        collect(rx)
+            .iter()
+            .filter(|m| m.is(Opcode::HealthImpact))
+            .map(|m| {
+                let hit = ImpactBody::read_body(&m.body).unwrap();
+                (hit.target, hit.source, hit.operand)
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = state(100., 0.);
+    let second = state(60., 0.);
+    let gift = || {
+        Event::HeroAbility(HeroAbilityEvent::JuliasGift {
+            source: 1,
+            attacker: 4,
+            amount: 3.,
+        })
+    };
+    replicate(&mut room, second, &[damage(4, first, second, 0.), gift()]);
+    assert_eq!(pair(&mut owner), [(1500, 1503, -40.), (1500, 1503, 3.)]);
+    assert_eq!(
+        pair(&mut teammate),
+        [(1500, u32::MAX, -40.), (1500, u32::MAX, 3.)]
+    );
+    assert!(pair(&mut opponent).is_empty());
+
+    // A stale launch on a replaced socket must not authorize either half.
+    let projectile = ProjectileId::Hero(90);
+    room.scene_views[0].remember_projectile(projectile, 1);
+    room.scene_views[1].remember_projectile(projectile, 0);
+    room.world.entities.set_hp(3, 0.);
+    let third = state(0., 0.);
+    let mut hit = damage(4, second, third, 25.);
+    let Event::Combat(CombatEvent::Damage {
+        projectile: id,
+        presentation: Some(p),
+        ..
+    }) = &mut hit
+    else {
+        unreachable!()
+    };
+    *id = Some(projectile);
+    p.basic_projectile_release_tick = Some(room.world.tick - 5);
+    replicate(&mut room, third, &[hit, gift()]);
+    assert_eq!(pair(&mut owner), [(1500, 1503, -85.), (1500, 1503, 3.)]);
+    assert!(pair(&mut teammate).is_empty());
+    assert!(pair(&mut opponent).is_empty());
+}
+
+#[tokio::test]
 async fn casual_aral_accounts_for_reflex_per_recipient_before_a_private_impact() {
     let shared = room_with_six_seats();
     let mut room = shared.lock().unwrap();

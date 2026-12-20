@@ -369,10 +369,15 @@ impl Room {
             self.seats[i].rejoin =
                 (self.phase == RoomPhase::Running).then_some(super::state::RejoinSnapshot {
                     tick: self.world.tick,
-                    stream_updates: shared_control,
+                    stream_updates: shared_control || legacy,
                 });
-            self.scene_views[i].declarations(&out);
+            self.scene_views[i].restore_scene(&self.world, &out);
             if self.legacy_aral() {
+                if self.phase == RoomPhase::Running {
+                    self.scene_views[i]
+                        .mirror
+                        .mask_aral_roster(self.world.entities[i].team);
+                }
                 self.scene_views[i].accept_guard_links(&out);
             }
         }
@@ -617,7 +622,7 @@ impl Room {
         let [x, height, y] = vector_bits.map(f32::from_bits);
         if x.is_finite() && y.is_finite() && height.is_finite() {
             let before = self.world.vision_devices().len();
-            let point = Position { x, y };
+            let point = self.world.native_item_point(i, instance, Position { x, y });
             let cmd = if instance == halcyon_sim::AralStarter::VisionTotem.grant().instance {
                 Command::DeployVisionTotem { instance, point }
             } else {
@@ -632,7 +637,9 @@ impl Room {
                 && device.owner == self.world.entities[i].id
                 && device.point == point
             {
-                self.seats[i].placement_heights.push((device.id, height));
+                self.seats[i]
+                    .placement_requests
+                    .push((device.id, vector_bits));
             }
         }
     }
@@ -643,6 +650,12 @@ impl Room {
         message: &Message,
         require_padded: bool,
     ) -> (bool, Option<Message>) {
+        // In ARAL 08 no hero route or stop follows the early inputs before
+        // the shopping delay (255) is cancelled. Discard them before either
+        // the simulator or joystick deduplication can remember the request.
+        if self.legacy_aral() && self.world.tick < halcyon_sim::ARAL_PREP_TICKS {
+            return (false, None);
+        }
         let body = match halcyon_protocol::MovePointRequestBody::read_with_padding(&message.body) {
             Ok((body, tail))
                 if body.x.is_finite()
@@ -887,9 +900,9 @@ impl Room {
             self.phase(RoomPhase::Running);
         }
         out.push(messages::world_clock(self.world.tick));
-        // 03EF schedules a new preparation countdown on a Blitz client.
-        // A running Blitz snapshot already carries the match clock.
-        if snapshot_tick.is_none() || !self.is_standard_blitz() {
+        // 03EF starts a new preparation countdown even on an ARAL client
+        // several minutes into a match. Running snapshots carry the clock.
+        if snapshot_tick.is_none() || !(self.is_standard_blitz() || self.legacy_aral()) {
             out.push(halcyon_protocol::StartMatchBody.encode());
             if solo {
                 scene::hero_passives::match_started(&self.world, out);
@@ -957,12 +970,8 @@ impl Room {
             };
             if self.world.tick > 0 {
                 let viewer_team = self.world.entities[i].team;
-                let mut temp_view = crate::replication::slots::tower_aggro::View::default();
-                temp_view.declarations(&out);
-                let ability_reconnect =
-                    self.ability_wire
-                        .reconnect_frames(&self.world, &temp_view, viewer_team);
-                out.extend(ability_reconnect);
+                self.ability_wire
+                    .append_reconnect_frames(&self.world, viewer_team, &mut out);
             }
             out.push(Message::known(Opcode::RequestSceneSnapshot, [0; 6]));
             if shared_control && self.phase == RoomPhase::Loading {

@@ -46,7 +46,11 @@ fn sane_three_lane_entity(entity: ActorView<'_>, check_team_and_cap: bool) -> bo
         && entity.position().y.is_finite()
         && entity.hp().is_finite()
         && entity.max_hp().is_finite()
-        && entity.hp() > 0.0
+        && (entity.hp() > 0.0
+            || (check_team_and_cap
+                && entity.kind == Kind::Tower
+                && entity.hp() == 0.0
+                && entity.max_hp() > 0.0))
 }
 
 fn structure_orientation(
@@ -276,7 +280,7 @@ pub(crate) fn extra_non_hero_skin(type_id: u16) -> Option<u32> {
     }
 }
 
-/// Builds a compact `0x03F2` spawn frame for dynamic lane minions, jungle camps, or neutrals.
+/// Builds a compact `0x03F2` declaration for dynamic lane minions, jungle camps or neutrals.
 pub(crate) fn dynamic_entity_spawn(
     slot: u8,
     entity: ActorView<'_>,
@@ -285,7 +289,7 @@ pub(crate) fn dynamic_entity_spawn(
     actor_slot_limit: u8,
     rotation: Option<f32>,
     lane: Option<u8>,
-) -> Option<Message> {
+) -> Option<EntitySpawnBody> {
     if entity.kind == Kind::Hero
         || !(first_dynamic_slot..actor_slot_limit).contains(&slot)
         || !(1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
@@ -350,7 +354,7 @@ pub(crate) fn dynamic_entity_spawn(
         }
     });
     body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
-    Some(body.encode())
+    Some(body)
 }
 
 /// Records `entity` as visible to `team` and emits `ModifyVisibility` if required.

@@ -22,18 +22,53 @@ fn buff(message: &Message) -> BuffApplication<'_> {
     b
 }
 
+use crate::replication::impact::Delivered;
+
+fn attack(source: u32, target: u32, offset: usize) -> Delivered {
+    Delivered {
+        source,
+        target,
+        offset,
+        first: offset,
+        sight: offset,
+        effect: ImpactEffect::Standard,
+        component: halcyon_sim::DamageOrigin::BasicAttack,
+    }
+}
+
+fn spell(source: u32, target: u32, effect: ImpactEffect, offset: usize) -> Delivered {
+    Delivered {
+        source,
+        target,
+        offset,
+        first: offset,
+        sight: offset,
+        effect,
+        component: halcyon_sim::DamageOrigin::Ability,
+    }
+}
+
 fn project(
     room: &mut Room,
     state: &mut AbilityWireState,
     events: &[Event],
     impacts: &[Message],
+    delivered: &[Delivered],
 ) -> Vec<SeatTickFrame> {
     assert!(room.world.is_5v5_enabled());
     let mut frames = vec![SeatTickFrame::default(); room.seats.len()];
     for frame in &mut frames {
         frame.phase4_impacts_health.extend_from_slice(impacts);
+        frame.delivered.extend_from_slice(delivered);
     }
-    let ability = collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events);
+    let ability = collect_tick_frames_for_seats(
+        &room.world,
+        state,
+        &room.seats,
+        &room.scene_views,
+        events,
+        &frames,
+    );
     room.route_ability_tick_frames(ability, &mut frames);
     frames
 }
@@ -49,6 +84,7 @@ async fn rise_spear_reveals_both_heroes_before_damage_then_only_the_victim() {
     let hit: Event = HeroAbilityEvent::VaryaSpearHit {
         source: 1,
         target: 6,
+        projectile: None,
     }
     .into();
     let impact = Message::health_impact(1505, 1500, -138.8, 10, 1, 0);
@@ -57,6 +93,7 @@ async fn rise_spear_reveals_both_heroes_before_damage_then_only_the_victim() {
         &mut state,
         std::slice::from_ref(&hit),
         std::slice::from_ref(&impact),
+        &[spell(1, 6, ImpactEffect::VaryaSpear, 0)],
     );
     for seat in [0, 5] {
         let messages = &frames[seat].phase4_impacts_health;
@@ -115,7 +152,13 @@ async fn rise_spear_reveals_both_heroes_before_damage_then_only_the_victim() {
             .reconnect_frames(&room.world, &room.scene_views[0], 0)
             .is_empty()
     );
-    let frames = project(&mut room, &mut state, &[hit], &[impact]);
+    let frames = project(
+        &mut room,
+        &mut state,
+        &[hit],
+        &[impact],
+        &[spell(1, 6, ImpactEffect::VaryaSpear, 0)],
+    );
     assert_eq!(frames[0].phase4_impacts_health.len(), 1);
 }
 
@@ -218,6 +261,7 @@ async fn rise_sight_never_declares_a_stealthed_target_even_for_the_targets_team(
     let hit = HeroAbilityEvent::VaryaSpearHit {
         source: 6,
         target: 1,
+        projectile: None,
     }
     .into();
     let frames = project(
@@ -225,6 +269,7 @@ async fn rise_sight_never_declares_a_stealthed_target_even_for_the_targets_team(
         &mut state,
         &[hit],
         &[Message::health_impact(1500, 1505, -78., 10, 1, 0)],
+        &[spell(6, 1, ImpactEffect::VaryaSpear, 0)],
     );
     for seat in [0, 5] {
         assert_eq!(frames[seat].phase4_impacts_health.len(), 1);
@@ -241,6 +286,7 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
     let mut state = AbilityWireState::default();
     let mark = |target, kind| {
         CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 target,
                 source: 1,
@@ -262,6 +308,11 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
             Message::health_impact(1505, 1500, -78., 1, 1, 0),
             Message::health_impact(1505, 1500, -1., 5, 0, 0),
             Message::health_impact(1501, 1500, -78., 0, 1, 0),
+        ],
+        &[
+            spell(1, 6, ImpactEffect::VaryaChainPrimary, 0),
+            spell(1, 6, ImpactEffect::Standard, 1),
+            spell(1, 2, ImpactEffect::VaryaChainSecondary, 2),
         ],
     );
     let messages = &frames[0].phase4_impacts_health;
@@ -286,7 +337,17 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
         Message::health_impact(1505, 1500, -90., 1, 1, 0),
         Message::health_impact(1505, 1500, -1., 5, 0, 0),
     ];
-    let frames = project(&mut room, &mut state, &[basic, primary.clone()], &hits);
+    let frames = project(
+        &mut room,
+        &mut state,
+        &[basic, primary.clone()],
+        &hits,
+        &[
+            attack(1, 6, 0),
+            spell(1, 6, ImpactEffect::VaryaChainPrimary, 1),
+            spell(1, 6, ImpactEffect::Standard, 2),
+        ],
+    );
     let messages = &frames[0].phase4_impacts_health;
     assert_eq!(buff(&messages[0]).prefix.definition, 961);
     assert_eq!(messages[1].body, hits[0].body);
@@ -297,7 +358,7 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
     assert_eq!(tail[2].body, hits[2].body);
     assert_eq!(buff(&tail[3]).prefix.definition, 63);
     room.world.tick += TICK_HZ;
-    let frames = project(&mut room, &mut state, &[primary], &[]);
+    let frames = project(&mut room, &mut state, &[primary], &[], &[]);
     let launch = &frames[0].phase3_cast_launch;
     assert_eq!(
         launch
@@ -307,6 +368,65 @@ async fn rise_chain_hops_interleave_true_sight_and_accept_a_primary_with_no_hp_c
         [963, 63]
     );
     assert!(frames[0].phase4_impacts_health.is_empty());
+}
+
+#[tokio::test]
+async fn rise_varya_repeated_primary_contacts_keep_distinct_reveals_and_companions() {
+    let (shared, _a, _b, _c) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    // Deliberately repeat the same source, victim and presentation in one
+    // frame. Each primary owns just its own optional weapon companion.
+    let primary = |instance| {
+        CombatEvent::BuffApplied {
+            projectile: None,
+            buff: ActiveSimBuff {
+                target: 6,
+                source: 1,
+                instance,
+                kind: SimBuffKind::VaryaChainBeamPrimary,
+                remaining_seconds: 0.4,
+                stacks: 1,
+            },
+        }
+        .into()
+    };
+    let events = [primary(910), primary(911)];
+    let impacts = [
+        Message::health_impact(1505, 1500, -78., 1, 1, 0),
+        Message::health_impact(1505, 1500, -1., 5, 0, 0),
+        Message::health_impact(1505, 1500, -26., 1, 1, 0),
+    ];
+    let frames = project(
+        &mut room,
+        &mut state,
+        &events,
+        &impacts,
+        &[
+            spell(1, 6, ImpactEffect::VaryaChainPrimary, 0),
+            spell(1, 6, ImpactEffect::Standard, 1),
+            spell(1, 6, ImpactEffect::VaryaChainPrimary, 2),
+        ],
+    );
+    for seat in [0, 5] {
+        let stream = &frames[seat].phase4_impacts_health;
+        assert_eq!(stream.len(), 7);
+        assert_eq!(stream[1..=2], impacts[..2]);
+        assert_eq!(stream[5], impacts[2]);
+        assert_eq!(
+            [0, 3, 4, 6].map(|i| buff(&stream[i]).prefix.definition),
+            [963, 63, 963, 63]
+        );
+        assert_ne!(
+            buff(&stream[0]).prefix.instance,
+            buff(&stream[4]).prefix.instance
+        );
+        assert_ne!(
+            buff(&stream[3]).prefix.instance,
+            buff(&stream[6]).prefix.instance
+        );
+    }
 }
 
 #[tokio::test]
@@ -388,7 +508,9 @@ async fn rise_varya_hop_uses_the_fallen_actor_only_for_views_that_still_know_it(
     let impact = Message::health_impact(1505, 1500, -116.25, 5, 1, 0);
     deliveries[0].visible_deaths.push(6);
     deliveries[0].phase4_impacts_health.push(impact.clone());
+    deliveries[0].delivered.push(attack(1, 6, 0));
     deliveries[1].visible_deaths.push(6); // Missing the hit.
+    deliveries[5].delivered.push(attack(1, 6, 0));
     deliveries[5].phase4_impacts_health.push(impact); // Missing the death.
     let first = collect_tick_frames_for_seats(
         &room.world,
@@ -425,6 +547,7 @@ async fn rise_varya_hop_uses_the_fallen_actor_only_for_views_that_still_know_it(
         }
         .into(),
         CombatEvent::BuffApplied {
+            projectile: None,
             buff: ActiveSimBuff {
                 target: 2,
                 source: 1,
@@ -458,7 +581,7 @@ async fn rise_varya_hop_uses_the_fallen_actor_only_for_views_that_still_know_it(
             .map(|message| buff(message).prefix.definition)
             .collect::<Vec<_>>()
     };
-    assert_eq!(received(0), [963, 964]);
+    assert_eq!(received(0), [963, 63, 964]);
     assert!(received(1).is_empty()); // Slot already released.
     assert!(received(5).is_empty()); // Slot known but no witnessed death.
     assert!(
@@ -477,6 +600,64 @@ async fn rise_varya_hop_uses_the_fallen_actor_only_for_views_that_still_know_it(
     assert!(state.rise_reveals.is_empty());
 }
 
+fn project_damage(
+    room: &mut Room,
+    state: &mut AbilityWireState,
+    events: &[Event],
+) -> Vec<SeatTickFrame> {
+    let plan = contacts::Plan::for_events(&room.world, state, events, false, &room.seats);
+    let mut frames = vec![SeatTickFrame::default(); room.seats.len()];
+    for step in plan.iter() {
+        for (seat, frame) in frames.iter_mut().enumerate() {
+            let out = &mut frame.phase4_impacts_health;
+            match step {
+                contacts::Step::Project(action) => action.seat(
+                    &room.world,
+                    &mut room.scene_views[seat],
+                    seat,
+                    Some(1),
+                    |_| true,
+                    out,
+                ),
+                contacts::Step::Event(_, hit @ Event::Combat(CombatEvent::Damage { .. })) => {
+                    messages::append_combat(out, &room.world, hit, |_| true)
+                }
+                _ => {}
+            }
+        }
+    }
+    let ability = collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events);
+    room.route_ability_tick_frames(ability, &mut frames);
+    frames
+}
+
+#[tokio::test]
+async fn rise_mortar_sight_stays_with_each_spell_between_identical_attacks() {
+    let (shared, _a, _b, _c) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Baron.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let basic = damage(1, 6, ImpactEffect::Standard);
+    let spell = damage(1, 6, ImpactEffect::BaronMortar);
+    let events = [basic.clone(), spell.clone(), basic, spell];
+    let frames = project_damage(&mut room, &mut AbilityWireState::default(), &events);
+    for seat in [0, 5] {
+        let out = &frames[seat].phase4_impacts_health;
+        assert_eq!(out.len(), 8);
+        for group in out.as_chunks::<4>().0 {
+            let word = |m: &Message| {
+                halcyon_protocol::ImpactBody::read_body(&m.body)
+                    .unwrap()
+                    .word
+            };
+            assert_eq!(word(&group[0]), 5);
+            assert_eq!(buff(&group[1]).prefix.target, 1500);
+            assert_eq!(buff(&group[2]).prefix.target, 1505);
+            assert_eq!(word(&group[3]), 74);
+        }
+        assert_ne!(buff(&out[1]).prefix.instance, buff(&out[5]).prefix.instance);
+    }
+}
+
 #[tokio::test]
 async fn rise_camp_both_attack_directions_refresh_only_the_neutral() {
     let (shared, _rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(245, 244, 243);
@@ -486,19 +667,10 @@ async fn rise_camp_both_attack_directions_refresh_only_the_neutral() {
     let mut state = AbilityWireState::default();
     let mut ids = vec![];
     for (source, target) in [(1, 6), (6, 1)] {
-        let impact = Message::health_impact(
-            u32::from(wire_id(target)),
-            u32::from(wire_id(source)),
-            -78.,
-            5,
-            3,
-            0,
-        );
-        let frames = project(
+        let frames = project_damage(
             &mut room,
             &mut state,
             &[damage(source, target, ImpactEffect::Standard)],
-            &[impact],
         );
         let messages = &frames[0].phase4_impacts_health;
         assert_eq!(messages.len(), 2);
@@ -583,12 +755,7 @@ async fn rise_dance_and_mortar_emit_the_recorded_area_impact_class_on_release() 
         } else {
             assert_eq!(impacts.len(), 1);
         }
-        let frames = project(
-            &mut room,
-            &mut AbilityWireState::default(),
-            &events,
-            &impacts,
-        );
+        let frames = project_damage(&mut room, &mut AbilityWireState::default(), &events);
         let messages = &frames[0].phase4_impacts_health;
         assert_eq!(messages.len(), 2 + impacts.len());
         assert_eq!(buff(&messages[0]).prefix.target, 1500);
@@ -683,12 +850,7 @@ async fn rise_only_observed_area_impacts_reveal_heroes_and_towers() {
         ] {
             room.world.entities[5].kind = kind;
             let mut state = AbilityWireState::default();
-            let frames = project(
-                &mut room,
-                &mut state,
-                &[damage(1, 6, tag)],
-                &[Message::health_impact(1505, 1500, -78., 74, 1, 0)],
-            );
+            let frames = project_damage(&mut room, &mut state, &[damage(1, 6, tag)]);
             let messages = &frames[0].phase4_impacts_health;
             assert_eq!(messages.len(), count + 1);
             if count > 0 {

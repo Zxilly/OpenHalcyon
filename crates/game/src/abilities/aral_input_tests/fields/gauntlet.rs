@@ -176,6 +176,19 @@ async fn gauntlet_anchors_one_circle_after_travel_and_replays_only_live_state() 
                 if child(&now, Child::ArdanArena).is_some() {
                     assert!(formed.replace(tick).is_none());
                 }
+                if let Some(start) = cast
+                    && (21..=23).contains(&(tick - start))
+                {
+                    let restored = r
+                        .ability_wire
+                        .reconnect_frames(&r.world, &r.scene_views[0], 0);
+                    assert_eq!(
+                        child(&restored, Child::ArdanArenaWarningIndicator).is_some(),
+                        tick - start < 22,
+                        "#{n} reconnect after {} ticks",
+                        tick - start
+                    );
+                }
                 sent.extend(now);
             }
             let play = sent
@@ -184,6 +197,12 @@ async fn gauntlet_anchors_one_circle_after_travel_and_replays_only_live_state() 
                 .unwrap_or_else(|| panic!("#{n} no play"));
             assert_eq!(formed.unwrap() - cast.unwrap(), 22, "#{n}");
             let (warn, warning) = check_spawn(&sent, &orig, n + 3, 1);
+            assert!(!sent.iter().any(|msg| {
+                (msg.is(Opcode::CancelBuff)
+                    || msg.is(Opcode::DestroyEntity)
+                    || msg.is(Opcode::ActorDeath))
+                    && msg.body.starts_with(&warning.to_be_bytes())
+            }));
             let (at, arena) = check_spawn(&sent, &orig, m, 3);
             let cipher = halcyon_protocol::MatchCipher::new(&Uuid::nil().to_string());
             assert_eq!(

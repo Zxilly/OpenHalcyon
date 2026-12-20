@@ -1,5 +1,6 @@
 //! ARAL interruptions. An activation clears every controller entry,
 //! including unlearned abilities and the system and basic-attack selectors.
+use crate::abilities::hero_wire::contacts;
 use crate::replication::{Batch, SeatTickFrame, messages::wire_id, slots::tower_aggro::View};
 use crate::{Message, Room};
 use halcyon_data::{EntityTemplate, hero_basic_attack_profile_by_raw};
@@ -8,76 +9,233 @@ use halcyon_protocol::{
     ForcedMoveMode, PositionBody,
 };
 use halcyon_sim::{
-    ActiveSimBuff, AralItem, AralStarter, BasicItem, CombatEvent, Event, ForcedMoveKind, Kind,
-    SimBuffKind, World,
+    ActiveSimBuff, AralItem, CombatEvent, Event, ForcedMoveKind, Kind, Position, SimBuffKind, World,
 };
 
-fn cancellable_item(item: &AralItem) -> bool {
-    // The three previews cover both starters, Sprint/Travel boots,
-    // Chargers, Crystal Infusion and Flare. Apply the same rule to other
-    // confirmed activations of these AI builds, even while on cooldown.
-    item.instance != u32::MAX
-        && (item.template == AralStarter::HealingFlask.grant().template
-            || item.template == AralStarter::VisionTotem.grant().template
-            || matches!(
-                BasicItem::from_template(item.template),
-                Some(
-                    BasicItem::SprintBoots
-                        | BasicItem::TravelBoots
-                        | BasicItem::JourneyBoots
-                        | BasicItem::HalcyonChargers
-                        | BasicItem::WarTreads
-                        | BasicItem::FountainOfRenewal
-                        | BasicItem::ReflexBlock
-                        | BasicItem::Crucible
-                        | BasicItem::WeaponInfusion
-                        | BasicItem::CrystalInfusion
-                        | BasicItem::Flare
-                )
-            ))
+fn marker(buff: ActiveSimBuff) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix {
+            target: u32::from(wire_id(buff.target)),
+            source: u32::from(wire_id(buff.source)),
+            // ARAL 04 #22822, #83909 and #97739 truncate 0.6 and 1.2.
+            duration_bits: BuffPrefix::truncated_duration_bits(buff.remaining_seconds),
+            instance: buff.instance,
+            definition: BuffDefinition::Stunned.as_raw(),
+        },
+        extras: None,
+        suffix: &[],
+    }
+    .to_message()
+    .expect("compact stun")
+}
+
+#[derive(Default)]
+pub(crate) struct Witnesses(std::collections::BTreeSet<(u32, u32)>);
+
+impl Witnesses {
+    fn remember(&mut self, target: u32, instance: u32) {
+        self.0.insert((target, instance));
+    }
+
+    pub(crate) fn contains(&self, target: u32, instance: u32) -> bool {
+        self.0.contains(&(target, instance))
+    }
+
+    pub(crate) fn forget(&mut self, target: u32) {
+        self.0.retain(|&(actor, _)| actor != target);
+    }
+
+    fn witnessed(&mut self, target: u32, instance: u32, change: BuffChange) -> bool {
+        if matches!(change, BuffChange::Duration(_)) {
+            self.contains(target, instance)
+        } else {
+            self.0.remove(&(target, instance))
+        }
+    }
+}
+
+fn tracks(world: &World, target: u32) -> bool {
+    world
+        .entities
+        .gameplay_index(target)
+        .is_some_and(|i| matches!(world.entities[i].kind, Kind::Hero | Kind::Minion))
+}
+
+/// Live grants are recorded by the projection that actually sent them.
+/// Only restore a previous grant once the new scene has its final slots.
+pub(crate) fn restore(world: &World, view: &mut View, batch: &[Message]) {
+    if !world.is_aral_lane() {
+        return;
+    }
+    for message in batch {
+        if matches!(
+            message.known_opcode(),
+            Some(crate::Opcode::ApplyBuffCompact | crate::Opcode::ApplyBuffExtended)
+        ) && let Ok(halcyon_protocol::Fields::BuffApplication(application)) = message.fields()
+            && application.prefix.definition == BuffDefinition::Stunned.as_raw()
+            && let Some(target) = application.prefix.target.checked_sub(wire_id(0).into())
+            && let Some(source) = application.prefix.source.checked_sub(wire_id(0).into())
+            && view.knows(source)
+            && view.knows(target)
+            && tracks(world, target)
+        {
+            view.aral_stuns
+                .remember(target, application.prefix.instance);
+        }
+    }
+}
+
+/// Charge cancellations belong to one effective stun within this frame.
+/// A later stun on the same actor cannot borrow the earlier cancellation.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Interruptions(Vec<(ActiveSimBuff, Batch)>);
+
+impl Interruptions {
+    pub(crate) fn open(&mut self, buff: ActiveSimBuff) {
+        self.0.push((buff, Vec::new()));
+    }
+
+    pub(crate) fn active(&mut self, target: u32) -> Option<&mut Batch> {
+        self.0
+            .iter_mut()
+            .rev()
+            .find(|(buff, _)| buff.target == target)
+            .map(|(_, batch)| batch)
+    }
+
+    fn for_contact(&self, contact: &Contact) -> &[Message] {
+        self.0
+            .iter()
+            .find(|(buff, _)| contact.matches(buff.source, buff.target, buff.instance))
+            .map_or(&[], |(_, batch)| batch.as_slice())
+    }
+}
+
+/// The opening and charge cleanup are shared. Each connection retains
+/// its own declarations, movement witness and control instances.
+pub(crate) struct Contact {
+    buff: ActiveSimBuff,
+    packets: Batch,
+    tracked: bool,
+}
+
+impl Contact {
+    pub(crate) fn mark(world: &World, buff: ActiveSimBuff) -> Self {
+        // Tower and crystal flashes have no controller or subsequent
+        // mutation. A second lock on a unit owns an independent clock.
+        let tracked = tracks(world, buff.target);
+        Self {
+            buff,
+            packets: vec![marker(buff)],
+            tracked,
+        }
+    }
+
+    pub(crate) fn new(world: &World, buff: ActiveSimBuff) -> Option<Self> {
+        Some(Self {
+            buff,
+            packets: opening(world, buff)?,
+            tracked: true,
+        })
+    }
+
+    pub(crate) fn actors(&self) -> (u32, u32) {
+        (self.buff.source, self.buff.target)
+    }
+
+    pub(crate) fn matches(&self, source: u32, target: u32, instance: u32) -> bool {
+        self.actors() == (source, target) && self.buff.instance == instance
+    }
+
+    pub(crate) fn follow(&mut self, message: Message) {
+        self.packets.push(message);
+    }
+
+    pub(crate) fn seat(&self, view: &mut View, out: &mut Batch) {
+        if self.tracked {
+            view.aral_stuns
+                .remember(self.buff.target, self.buff.instance);
+        }
+        out.push(self.packets[0].clone());
+    }
+
+    pub(crate) fn observer(
+        &self,
+        view: &mut View,
+        witnessed: bool,
+        interruptions: &Interruptions,
+        out: &mut Batch,
+    ) {
+        if witnessed {
+            self.seat(view, out);
+        } else if view.knows(self.buff.target) {
+            out.extend_from_slice(interruptions.for_contact(self));
+        }
+    }
+
+    fn with_cleanup(&self, cleanup: &[Message]) -> Batch {
+        let mut batch = self.packets.clone();
+        if !cleanup.is_empty() {
+            let before = batch
+                .iter()
+                .position(|m| m.is(crate::Opcode::CancelAbility))
+                .unwrap_or(batch.len());
+            batch.splice(before..before, cleanup.iter().cloned());
+        }
+        batch
+    }
 }
 
 fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
     let victim = world
         .entities
         .view(world.entities.gameplay_index(buff.target)?);
-    let last = match victim.kind {
+    if victim.kind == Kind::Minion && (victim.hp() <= 0. || buff.source == buff.target) {
+        return None;
+    }
+    controller(
+        buff,
+        victim.kind,
+        victim.type_id,
+        victim.position(),
+        victim
+            .aral_inventory
+            .iter()
+            .flat_map(|bag| bag.slots())
+            .flatten()
+            .copied(),
+    )
+}
+
+/// The controller owns every selector through the last basic swing, then
+/// exactly one reference per held active item, independent of slot order.
+fn controller(
+    buff: ActiveSimBuff,
+    kind: Kind,
+    template: u16,
+    pos: Position,
+    items: impl Iterator<Item = AralItem>,
+) -> Option<Batch> {
+    let last = match kind {
         Kind::Hero => {
-            let profile = hero_basic_attack_profile_by_raw(victim.type_id)?;
+            let profile = hero_basic_attack_profile_by_raw(template)?;
             profile
                 .crit_selector
                 .max(profile.default_selector)
                 .max(profile.alt_selector)
         }
-        // All 30 lane interruptions include two more slots than the
+        // All 41 lane interruptions include two more slots than the
         // basic swings alone. 8033dd36 #6966 and ff8a37e1 #46633.
-        Kind::Minion if victim.hp() > 0. && buff.source != buff.target => {
-            match EntityTemplate::from_raw(victim.type_id)? {
-                EntityTemplate::RangedMinion | EntityTemplate::LeadMinion => 3,
-                EntityTemplate::TankMinion => 4,
-                _ => return None,
-            }
-        }
+        Kind::Minion => match EntityTemplate::from_raw(template)? {
+            EntityTemplate::RangedMinion | EntityTemplate::LeadMinion => 3,
+            EntityTemplate::TankMinion => 4,
+            _ => return None,
+        },
         _ => return None,
     };
     let actor = u32::from(wire_id(buff.target));
-    let prefix = BuffPrefix {
-        target: actor,
-        source: u32::from(wire_id(buff.source)),
-        // ARAL 04 #22822, #83909 and #97739 truncate 0.6 and 1.2.
-        duration_bits: BuffPrefix::truncated_duration_bits(buff.remaining_seconds),
-        instance: buff.instance,
-        definition: BuffDefinition::Stunned.as_raw(),
-    };
-    let pos = victim.position();
     let mut out = vec![
-        BuffApplication {
-            prefix,
-            extras: None,
-            suffix: &[],
-        }
-        .to_message()
-        .ok()?,
+        marker(buff),
         Message::position(wire_id(buff.target), pos.x, pos.y),
     ];
     out.extend((0..=last).map(|selector| {
@@ -89,16 +247,10 @@ fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
         }
         .encode()
     }));
-    if victim.kind == Kind::Hero
-        && let Some(inventory) = victim.aral_inventory.as_deref()
-    {
-        // All 143 observed references have trailing bytes 00 01 and
-        // increasing instance IDs, independent of the displayed shop slots.
-        let mut handles = inventory
-            .slots()
-            .iter()
-            .flatten()
-            .filter(|item| cancellable_item(item))
+    if kind == Kind::Hero {
+        // All 202 observed item references have trailing bytes 00 01.
+        let mut handles = items
+            .filter(|item| item.has_activation())
             .map(|item| item.instance)
             .collect::<Vec<_>>();
         handles.sort_unstable();
@@ -117,8 +269,14 @@ fn opening(world: &World, buff: ActiveSimBuff) -> Option<Batch> {
 
 struct Launch {
     movement_index: usize,
-    origin: Message,
+    origin: Position,
     stun_first: bool,
+}
+
+impl Launch {
+    fn anchor(&self, target: u32) -> Message {
+        Message::position(wire_id(target), self.origin.x, self.origin.y)
+    }
 }
 
 /// Match a single knockback from this stun source to the actual 0403 on
@@ -156,7 +314,7 @@ fn launch(
         })?;
         Some(Launch {
             movement_index: slot,
-            origin: Message::position(wire, origin.x, origin.y),
+            origin,
             stun_first: stun_index < index,
         })
     });
@@ -164,55 +322,76 @@ fn launch(
     matching.next().is_none().then_some(first)
 }
 
+fn covers(group: &[Message], cancel: CancelAbilityBody) -> bool {
+    group.iter().any(|m| {
+        m.is(crate::Opcode::CancelAbility)
+            && CancelAbilityBody::read_exact_or_padded(&m.body).ok() == Some(cancel)
+    })
+}
+
+/// Windup cancellation is projected with the attack. Cast cancellation
+/// follows in the ability pass. Both yield only to a sweep this observer
+/// received, including the exact ability or item selector.
+pub(crate) fn retain_cancellations(plan: &contacts::Plan<'_>, view: &View, out: &mut Batch) {
+    out.retain(|m| {
+        if !m.is(crate::Opcode::CancelAbility) {
+            return true;
+        }
+        let Ok(cancel) = CancelAbilityBody::read_exact_or_padded(&m.body) else {
+            return true;
+        };
+        let Some(target) = cancel.actor.checked_sub(wire_id(0).into()) else {
+            return false;
+        };
+        view.knows(target)
+            && !plan.interruptions().any(|(_, contact)| {
+                contact.buff.target == target
+                    && view.aral_stuns.contains(target, contact.buff.instance)
+                    && covers(&contact.packets, cancel)
+            })
+    });
+}
+
 fn interrupt(
     frame: &mut SeatTickFrame,
     mut messages: Batch,
-    events: &[Event],
-    stun_index: usize,
-    buff: ActiveSimBuff,
+    flight: Option<Launch>,
+    target: u32,
     view: &View,
-    world: &World,
+    tick: u64,
+    marker: usize,
 ) {
-    let tick = world.tick;
     // A stun interrupts the current windup and cast in the same simulation
     // step. Their individual cancellations can already be queued. The stun
     // group owns the matching selectors, but only on peers that see it.
     let redundant = |message: &Message| {
         message.is(crate::Opcode::CancelAbility)
-            && CancelAbilityBody::read_exact_or_padded(&message.body).is_ok_and(|cancel| {
-                messages.iter().any(|m| {
-                    m.is(crate::Opcode::CancelAbility)
-                        && CancelAbilityBody::read_exact_or_padded(&m.body).ok() == Some(cancel)
-                })
-            })
+            && CancelAbilityBody::read_exact_or_padded(&message.body)
+                .is_ok_and(|cancel| covers(&messages, cancel))
     };
     frame.phase3_cast_launch.retain(|m| !redundant(m));
     frame.phase5_cleanup_clock.retain(|m| !redundant(m));
     let movement = &mut frame.phase2_movement;
     let correction = |m: &Message| {
         m.is(crate::Opcode::MoveToCorrection)
-            && PositionBody::read_body(&m.body)
-                .is_ok_and(|p| p.actor == u32::from(wire_id(buff.target)))
+            && PositionBody::read_body(&m.body).is_ok_and(|p| p.actor == u32::from(wire_id(target)))
     };
     let prior = movement.iter().position(correction);
     let anchor = messages
         .iter_mut()
         .find(|m| correction(m))
         .expect("stun opening correction");
-    if let Some(Launch {
-        movement_index,
-        origin,
-        stun_first,
-    }) = launch(events, stun_index, buff, movement)
-    {
+    if let Some(flight) = flight {
         // In ff8a37e1 at 46617/75887 Lance's 0403 and Stunned each
         // have a 042E at the same origin. In b98d3255 at 15369/28023
         // Glaive's full stun group precedes the 0403 + origin instead.
-        *anchor = origin.clone();
+        *anchor = flight.anchor(target);
+        let movement_index = flight.movement_index;
         if prior.is_none() {
-            movement.insert(movement_index + 1, origin);
+            movement.insert(movement_index + 1, anchor.clone());
         }
-        if stun_first {
+        if flight.stun_first {
+            frame.phase4_impacts_health.remove(marker);
             movement.splice(movement_index..movement_index, messages);
             return;
         }
@@ -221,44 +400,13 @@ fn interrupt(
         // that exact record into the stun group instead of repeating it.
         *anchor = movement.remove(index);
     } else {
-        anchor_slide(view, tick, buff.target, &mut messages);
+        anchor_slide(view, tick, target, &mut messages);
     }
-    // ARAL 02 #14597..14651. Stunning Bloodsong cancels every
-    // affected actor before the first victim takes damage.
-    let impacts = &mut frame.phase4_impacts_health;
-    let glaive = world
-        .entities
-        .gameplay_index(buff.source)
-        .is_some_and(|idx| world.entities[idx].type_id == EntityTemplate::Glaive.as_raw());
-    let bloodsong = |event: &Event| {
-        matches!(event, Event::Combat(CombatEvent::CastReleased {
-            source,slot:halcyon_sim::AbilitySlot::C,..
-        }) if *source==buff.source)
-    };
-    if glaive && events.iter().any(bloodsong) {
-        let source = u32::from(wire_id(buff.source));
-        if let Some(index) = impacts.iter().position(|m| {
-            m.is(crate::Opcode::HealthImpact)
-                && halcyon_protocol::ImpactBody::read_body(&m.body)
-                    .is_ok_and(|h| h.source == source && h.operand < 0.)
-        }) {
-            // Include the two directed reveals when the first hit is on a hero.
-            let first = impacts[..index]
-                .iter()
-                .rev()
-                .take(2)
-                .take_while(|m| {
-                    matches!(m.fields(),Ok(halcyon_protocol::Fields::BuffApplication(b))
-                    if b.prefix.definition==BuffDefinition::RevealToBestowersTeam.as_raw()
-                    && (b.prefix.target==source || b.prefix.source==source))
-                })
-                .count();
-            let start = index - first;
-            impacts.splice(start..start, messages);
-            return;
-        }
-    }
-    impacts.extend(messages);
+    // The plan reserved this exact instance in event order. The other
+    // contacts, including those with the same source, stay in place.
+    frame
+        .phase4_impacts_health
+        .splice(marker..=marker, messages);
 }
 
 // b98d3255 #27716..27784 and ff8a37e1 #57777..57825: a new
@@ -280,208 +428,180 @@ fn anchor_slide(view: &View, tick: u64, target: u32, messages: &mut Batch) {
     }
 }
 
-pub(crate) struct Landing {
-    target: u32,
-    source: u32,
-    instance: u32,
-    tick: u64,
-}
-
-// An Inara wall impact is visible at the landing point in b98d3255
-// #27464..27521. Only complete the witnessed knockback, and use the
-// remaining simulation time so delaying the presentation adds no stun.
-fn landings(room: &mut Room, frames: &mut [SeatTickFrame]) {
-    let world = &room.world;
-    for (seat, frame) in frames.iter_mut().enumerate() {
-        let view = &mut room.scene_views[seat];
-        if view.landing_stuns.is_empty() {
+/// The observer's one event stream already contains movement in simulation
+/// order. Resolve only grants actually seen by this connection, after all
+/// its movement has been selected, including a knockback after the stun.
+pub(crate) fn finish_observer(
+    world: &World,
+    plan: &contacts::Plan<'_>,
+    view: &mut View,
+    interruptions: &Interruptions,
+    out: &mut Batch,
+) {
+    retain_cancellations(plan, view, out);
+    for (index, contact) in plan.interruptions() {
+        let Some(marker) = out.iter().position(|m| m == &contact.packets[0]) else {
             continue;
+        };
+        let mut group = contact.with_cleanup(interruptions.for_contact(contact));
+        if let Some(flight) = launch(plan.events(), index, contact.buff, out) {
+            let origin = flight.anchor(contact.buff.target);
+            group[1] = origin.clone();
+            // Insert the later edit first to keep both original offsets.
+            if flight.movement_index < marker {
+                out.splice(marker..=marker, group);
+                out.insert(flight.movement_index + 1, origin);
+            } else {
+                out.insert(flight.movement_index + 1, origin);
+                out.splice(marker..=marker, group);
+            }
+        } else {
+            anchor_slide(view, world.tick, contact.buff.target, &mut group);
+            out.splice(marker..=marker, group);
         }
-        let team = world.entities[seat].team;
-        let mut pending = std::mem::take(&mut view.landing_stuns);
-        pending.retain(|hit| {
-            if room.seats[seat].gameplay_peer().is_none()
-                || !view.knows(hit.target)
-                || !view.knows(hit.source)
-                || !room.visible[usize::from(team)].contains(&hit.target)
-                || view
-                    .mirror
-                    .get(hit.target)
-                    .and_then(|a| a.forced_move_until_tick)
-                    != Some(hit.tick)
-            {
-                return false;
-            }
-            if world.tick < hit.tick {
-                return true;
-            }
-            if let Some(index) = world.entities.gameplay_index(hit.target)
-                && world.visible_index(team, index)
-                && let Some(buff) = world.active_actor_buffs(hit.target).into_iter().find(|b| {
-                    b.kind == SimBuffKind::Stun
-                        && b.instance == hit.instance
-                        && b.source == hit.source
-                })
-                && let Some(group) = opening(world, buff)
-            {
-                frame.phase4_impacts_health.extend(group);
-            }
-            false
-        });
-        view.landing_stuns = pending;
     }
 }
 
-pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickFrame]) {
+fn collect_change(
+    room: &mut Room,
+    frames: &mut [SeatTickFrame],
+    target: u32,
+    instance: u32,
+    change: BuffChange,
+) {
+    // A lane actor may have despawned. Retire its witnesses regardless
+    // of the slot table. Only heroes carry explicit live updates.
+    let hero = room
+        .world
+        .entities
+        .gameplay_index(target)
+        .is_some_and(|i| room.world.entities[i].kind == Kind::Hero);
+    let update = |view: &mut View| {
+        if !view.aral_stuns.witnessed(target, instance, change)
+            || matches!(change, BuffChange::Timeout)
+            || !hero
+            || !view.knows(target)
+        {
+            return None;
+        }
+        BuffMutation {
+            target: wire_id(target).into(),
+            instance,
+            change,
+            padding: &[],
+        }
+        .to_message()
+        .ok()
+    };
+    for ((view, frame), seat) in room.scene_views.iter_mut().zip(frames).zip(&room.seats) {
+        if let Some(message) = update(view)
+            && seat.gameplay_peer().is_some()
+            && seat.scene_events_ready()
+        {
+            frame.phase4_impacts_health.push(message);
+        }
+    }
+    room.project_observer_scenes(|view| update(view).map(|message| vec![message]));
+}
+
+fn collect_opening(
+    room: &mut Room,
+    frames: &mut [SeatTickFrame],
+    events: &[Event],
+    index: usize,
+    contact: &Contact,
+    cleanup: &[Message],
+) {
+    let buff = contact.buff;
+    let target = buff.target;
+    let tick = room.world.tick;
+    for (i, (frame, view)) in frames.iter_mut().zip(&mut room.scene_views).enumerate() {
+        let seat = &room.seats[i];
+        if seat.gameplay_peer().is_none() || !seat.scene_events_ready() || !view.knows(target) {
+            continue;
+        }
+        let marker = frame
+            .phase4_impacts_health
+            .iter()
+            .position(|m| *m == contact.packets[0]);
+        let Some(marker) = marker else {
+            // The stance belongs to the victim. Even a viewer that did
+            // not see the attacker must be able to leave a visible stance.
+            let viewer = &room.world.entities[i];
+            if !cleanup.is_empty()
+                && (viewer.id == target
+                    || room.visible[usize::from(viewer.team)].contains(&target)
+                        && room
+                            .world
+                            .entities
+                            .gameplay_index(target)
+                            .is_some_and(|t| room.world.visible_index(viewer.team, t)))
+            {
+                frame.phase4_impacts_health.extend_from_slice(cleanup);
+            }
+            continue;
+        };
+        let flight = launch(events, index, buff, &frame.phase2_movement);
+        interrupt(
+            frame,
+            contact.with_cleanup(cleanup),
+            flight,
+            target,
+            view,
+            tick,
+            marker,
+        );
+    }
+}
+
+pub(crate) fn collect_plan(
+    room: &mut Room,
+    plan: &contacts::Plan<'_>,
+    frames: &mut [SeatTickFrame],
+    interruptions: &Interruptions,
+) {
     if !room.legacy_aral() {
         return;
     }
-    landings(room, frames);
-    for (event_index, event) in events.iter().enumerate() {
-        let (target, instance, change) = match *event {
-            Event::Combat(CombatEvent::BuffApplied { buff }) if buff.kind == SimBuffKind::Stun => {
-                (buff.target, buff.instance, None)
+    for (index, event) in plan.events().iter().enumerate() {
+        match *event {
+            Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                if buff.kind == SimBuffKind::Stun =>
+            {
+                if let Some(contact) = plan.interrupt(index) {
+                    collect_opening(
+                        room,
+                        frames,
+                        plan.events(),
+                        index,
+                        contact,
+                        interruptions.for_contact(contact),
+                    );
+                }
             }
             Event::Combat(CombatEvent::BuffUpdated {
                 target,
                 instance,
                 remaining_seconds: Some(t),
                 ..
-            }) => (target, instance, Some(BuffChange::Duration(t))),
+            }) => collect_change(room, frames, target, instance, BuffChange::Duration(t)),
             Event::Combat(CombatEvent::BuffRemoved {
                 target,
                 instance,
                 timed_out,
-            }) => (
+            }) => collect_change(
+                room,
+                frames,
                 target,
                 instance,
-                Some(if timed_out {
+                if timed_out {
                     BuffChange::Timeout
                 } else {
                     BuffChange::Cancel
-                }),
+                },
             ),
-            _ => continue,
-        };
-        let index = target
-            .checked_sub(1)
-            .map(|n| n as usize)
-            .filter(|&n| n < super::SEATS);
-        // No lane minion in the references mutates its stun instance.
-        if index.is_none() && change.is_some() {
-            continue;
+            _ => {}
         }
-        let Some(hero) = room.world.entities.iter_views().find(|e| e.id == target) else {
-            continue;
-        };
-        let (source, batch) = if let Event::Combat(CombatEvent::BuffApplied { buff }) = *event {
-            let Some(batch) = opening(&room.world, buff) else {
-                continue;
-            };
-            (Some(buff.source), batch)
-        } else {
-            (None, Vec::new())
-        };
-        let tick = room.world.tick;
-        let wait_for_wall = hero.kind == Kind::Minion
-            && source
-                .and_then(|s| room.world.entities.gameplay_index(s))
-                .is_some_and(|s| room.world.entities[s].type_id == EntityTemplate::Inara.as_raw());
-        let project = |view: &mut View, visible: bool| {
-            if let Some(change) = change {
-                let seen = &mut view.aral_stuns[index?];
-                if *seen != Some(instance) {
-                    return None;
-                }
-                if !matches!(change, BuffChange::Duration(_)) {
-                    *seen = None;
-                }
-                if matches!(change, BuffChange::Timeout) {
-                    return None;
-                }
-                let update = BuffMutation {
-                    target: wire_id(target).into(),
-                    instance,
-                    change,
-                    padding: &[],
-                }
-                .to_message()
-                .ok()?;
-                return Some(vec![update]);
-            }
-            if !visible
-                || !view.knows(target)
-                || source.is_some_and(|id| id != target && !view.knows(id))
-            {
-                return None;
-            }
-            if let Some(i) = index {
-                view.aral_stuns[i] = Some(instance);
-            }
-            Some(batch.clone())
-        };
-        for (i, (viewer, frame)) in room
-            .world
-            .entities
-            .iter()
-            .zip(frames.iter_mut())
-            .enumerate()
-        {
-            let seat = &room.seats[i];
-            let view = &mut room.scene_views[i];
-            if seat.gameplay_peer().is_none()
-                || !(seat.peers[1].is_some() || (seat.control_events_ready() && view.knows(target)))
-            {
-                continue;
-            }
-            let visible = viewer.id == target
-                || (room.visible[usize::from(viewer.team)].contains(&target)
-                    && room.world.visible(viewer.team, &hero));
-            if let Some(messages) = project(view, visible) {
-                if let Event::Combat(CombatEvent::BuffApplied { buff }) = *event {
-                    if wait_for_wall
-                        && let Some(until) = view
-                            .mirror
-                            .get(target)
-                            .and_then(|a| a.forced_move_until_tick)
-                        && until > tick
-                        && let Some(launch) =
-                            launch(events, event_index, buff, &frame.phase2_movement)
-                        && !launch.stun_first
-                    {
-                        frame
-                            .phase2_movement
-                            .insert(launch.movement_index + 1, launch.origin);
-                        view.landing_stuns.push(Landing {
-                            target,
-                            source: buff.source,
-                            instance,
-                            tick: until,
-                        });
-                        continue;
-                    }
-                    interrupt(
-                        frame,
-                        messages,
-                        events,
-                        event_index,
-                        buff,
-                        view,
-                        &room.world,
-                    );
-                } else {
-                    frame.phase4_impacts_health.extend(messages);
-                }
-            }
-        }
-        room.project_observer_scenes(|view| {
-            if !view.knows(target) {
-                return None;
-            }
-            let mut messages = project(view, true)?;
-            anchor_slide(view, tick, target, &mut messages);
-            Some(messages)
-        });
     }
 }
 

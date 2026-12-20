@@ -74,8 +74,8 @@ pub(crate) struct Seat {
     pub(crate) rejoin: Option<RejoinSnapshot>,
     pub(crate) world_actor_written: bool,
     pub(crate) native_abilities: abilities::NativeAbilities,
-    /// Client point height for an accepted placement, until the next tick flush.
-    pub(crate) placement_heights: Vec<(u32, f32)>,
+    /// Original 044A aim for an accepted device, until the next tick flush.
+    pub(crate) placement_requests: Vec<(u32, [u32; 3])>,
     pub(crate) peers: [Option<Peer>; 2],
     pub(crate) last: Option<DateTime<Utc>>,
     pub(crate) seen: [HashSet<u16>; 2],
@@ -87,7 +87,7 @@ impl Seat {
     }
 
     // The snapshot enters the same FIFO under the room lock. A fresh
-    // join waits for 046D, but a shared reconnect must not lose the
+    // join waits for 046D, but a running ARAL or shared scene needs all
     // events between 0471 and 046D, even on a slow socket.
     fn streaming_rejoin(&self) -> bool {
         self.rejoin.is_some_and(|snapshot| snapshot.stream_updates)
@@ -236,7 +236,14 @@ pub(crate) fn populate_hero_spawn_body(
             .map_or(0.0, |score| score.combat_counters.assists as f32);
     }
     populate_hero_talents(room, entity, body);
-    if room.legacy_aral() && room.world.tick == 0 {
+    if !room.legacy_aral() {
+        return;
+    }
+    // The 42 original ARAL declarations all use a human controller and
+    // team-only sight, including the opponents registered at their pads.
+    body.selector = halcyon_protocol::HeroSpawnBody::HUMAN_SELECTOR;
+    body.set_team_visibility();
+    if room.world.tick == 0 {
         let team_slot = room
             .world
             .entities

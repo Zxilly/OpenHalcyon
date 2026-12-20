@@ -9,11 +9,18 @@ fn fixture(game: u8) -> Original {
     fixtures::indexed(include_str!(
         "../../../modes/aral/fixtures/dash_projectiles.tsv"
     ))
+    .chain(fixtures::indexed(include_str!(
+        "../../../modes/aral/fixtures/amael.tsv"
+    )))
     .filter_map(|(g, n, m)| (g == game).then_some((n, m)))
     .collect()
 }
 
 fn launch(r: &mut Room, f: &Original, n: usize, ranks: [u8; 3]) {
+    launch_from(r, f, n, n + 2, ranks);
+}
+
+fn launch_from(r: &mut Room, f: &Original, n: usize, from: usize, ranks: [u8; 3]) {
     let play = f
         .range(..n)
         .rev()
@@ -22,7 +29,7 @@ fn launch(r: &mut Room, f: &Original, n: usize, ranks: [u8; 3]) {
                 .then(|| PlayPointAbilityBody::read_exact_or_padded(&m.body).unwrap())
         })
         .unwrap();
-    let origin = PositionBody::read_body(&f[&(n + 2)].body).unwrap();
+    let origin = PositionBody::read_body(&f[&from].body).unwrap();
     assert_eq!(origin.actor, play.actor);
     r.world.entities.set_position(
         0,
@@ -62,6 +69,10 @@ fn trace(sent: &[Message]) -> Vec<(Option<Opcode>, Option<u16>)> {
             m.forced_move().is_some()
                 || tracked(m).is_some()
                 || m.is(Opcode::PlayPointAbility)
+                || m.is(Opcode::ModifyCooldown)
+                || m.is(Opcode::CancelBuff)
+                || m.is(Opcode::AutoActorBounce)
+                || m.is(Opcode::HealthImpact)
                 || grant(m).is_some_and(|g| g.prefix.target == 1500)
                 || ResourceChange::read(m).is_some_and(|d| {
                     d.actor == 1500 && d.index == ActorResource::FortifiedHealth.raw()
@@ -93,7 +104,14 @@ fn verify(sent: &[Message], f: &Original, n: usize) -> usize {
     let sample = f[&(n + 1)].forced_move().unwrap();
     assert_eq!((dash.actor, dash.mode), (1500, sample.mode));
     let anchor = PositionBody::read_body(&f[&(n + 2)].body).unwrap();
-    assert_eq!(sent[k + 2], Message::position(1500, anchor.x, anchor.y));
+    if orig.operand == Kind::AmaelForward as u16 {
+        // The backstep and forward dash share a computed origin.
+        let actual = PositionBody::read_body(&sent[k + 2].body).unwrap();
+        assert_eq!(actual.actor, 1500);
+        assert!((actual.x - anchor.x).hypot(actual.y - anchor.y) < 0.00001);
+    } else {
+        assert_eq!(sent[k + 2], Message::position(1500, anchor.x, anchor.y));
+    }
     let sample_end = f.values().find_map(|m| end(m, orig.projectile)).unwrap();
     let ends: Vec<_> = sent[k + 3..]
         .iter()
@@ -112,6 +130,10 @@ fn verify(sent: &[Message], f: &Original, n: usize) -> usize {
         for (a, b) in ends[0].0.into_iter().zip(sample_end.0) {
             assert!((a - b).abs() < 0.28, "#{n} {:?} vs {sample_end:?}", ends[0]);
         }
+    } else if orig.operand == Kind::AmaelClothesline as u16 {
+        // No later walk was submitted in this test. The original
+        // 4098 has two movement requests at +0.2, covered separately.
+        near(ends[0].0, sample.destination);
     } else {
         near(ends[0].0, sample_end.0);
     }
@@ -237,3 +259,6 @@ async fn inara_rally_rush_consumes_the_second_button() {
         verify(&sent, &f, 17614);
     });
 }
+
+mod amael;
+mod lance;

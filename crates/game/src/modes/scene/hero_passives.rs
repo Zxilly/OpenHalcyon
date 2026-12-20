@@ -190,9 +190,11 @@ pub(crate) fn persists_through_death(prefix: BuffPrefix) -> bool {
             Buff::AralHeroStats
                 | Buff::AralHeroRegen
                 | Buff::ItemTravel
+                | Buff::GwenTravel
                 | Buff::BlitzRegeneration
                 | Buff::Standard5v5HeroTuning
-        ) || PASSIVES.iter().any(|(_, buffs)| buffs.contains(&buff)))
+        ) || crate::modes::aral::inventory::equipment::is_controller(buff)
+            || PASSIVES.iter().any(|(_, buffs)| buffs.contains(&buff)))
 }
 
 /// Only the controller survives a seek. Neither variant of the per-shot
@@ -255,6 +257,37 @@ pub(crate) fn aral(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
     controllers(world, hero, Mode::Aral, out);
 }
 
+/// ARAL 08 #4687..89. The compact effect replaces the opening
+/// controller. Subsequent ranks and reconnects grant no extra speed.
+pub(crate) fn learn_skedaddle(hero: u32, out: &mut Vec<Message>) {
+    use halcyon_protocol::{AttributeChange, BuffChange, BuffMutation};
+    let target = u32::from(wire_id(hero));
+    out.push(
+        BuffMutation {
+            target,
+            instance: super::spawn_stage::periodic_instance(Buff::GwenBTravel, hero),
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .expect("cancel Gwen's opening controller"),
+    );
+    out.push(skedaddle_travel(hero));
+    out.push(AttributeChange::flat_move_speed(target, halcyon_sim::GWEN_TRAVEL_STEP).message());
+}
+
+fn skedaddle_travel(hero: u32) -> Message {
+    let actor = u32::from(wire_id(hero));
+    crate::abilities::hero_wire::packets::apply_buff(
+        actor,
+        actor,
+        super::spawn_stage::periodic_instance(Buff::GwenTravel, hero),
+        Buff::GwenTravel,
+        -1.,
+    )
+    .expect("permanent Skedaddle Travel")
+}
+
 /// 20bfc7d1, #463–491. Each controller chain precedes ItemTravel
 /// and BlitzRegeneration. No 5v5 tuning is present.
 pub(crate) fn standard_blitz(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
@@ -280,6 +313,12 @@ fn controllers(world: &World, hero: ActorView<'_>, mode: Mode, out: &mut Vec<Mes
 }
 
 fn declaration(world: &World, hero: ActorView<'_>, mode: Mode, definition: Buff) -> Message {
+    if definition == Buff::GwenBTravel
+        && mode == Mode::Aral
+        && world.aral_gwen_travel_speed(hero.id).is_some()
+    {
+        return skedaddle_travel(hero.id);
+    }
     let actor = u32::from(wire_id(hero.id));
     let prefix = BuffPrefix {
         target: actor,

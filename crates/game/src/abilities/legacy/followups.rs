@@ -5,7 +5,8 @@ use crate::{Message, Room};
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{BuffDefinition, PlayPointAbilityBody};
 use halcyon_sim::{
-    AbilitySlot, ArcRecursionPhase, CombatEvent, Event, HeroAbilityEvent, LifecycleEvent,
+    AbilitySlot, ArcRecursionPhase, CastTarget, CombatEvent, Event, HeroAbilityEvent,
+    LifecycleEvent,
 };
 use std::collections::BTreeMap;
 
@@ -33,13 +34,19 @@ pub(super) fn varya_cast(
     charge: Message,
     play: Message,
 ) {
-    let mut batch = vec![charge, play];
-    batch.extend(reveal(room, source, BuffDefinition::Revealed));
+    let Some(idx) = hero(room, source, EntityTemplate::Varya) else {
+        return;
+    };
+    let mut batch = vec![charge];
+    let origin = hero_wire::field::stop_for_cast(room, idx, &mut batch);
+    let primary = batch.len();
+    batch.push(play);
+    hero_wire::field::reveal_cast(source, origin, &mut room.ability_wire, &mut batch);
     if slot == AbilitySlot::B {
         publish_visible(room, &[source], &batch);
         return;
     }
-    let play = &batch[1];
+    let play = &batch[primary];
     let pending = room
         .world
         .entities
@@ -55,7 +62,7 @@ pub(super) fn varya_cast(
         .or_else(|| spear_form(room, source, play));
     if let Some(child) = child {
         batch.push(child.encode());
-        batch.extend(reveal(room, source, BuffDefinition::Revealed));
+        hero_wire::field::reveal_cast(source, origin, &mut room.ability_wire, &mut batch);
         hero_wire::varya::begin_spear(
             &mut room.ability_wire,
             source,
@@ -121,28 +128,24 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
                 publish_visible(room, &[source], &batch);
             }
         }
-        // ff8a37e1 has 38 impacts but only 33 stuns. The latter must
-        // come from the simulation after talent and debuff checks.
-        Event::HeroAbility(HeroAbilityEvent::VaryaSpearHit { source, target })
-            if hero(room, source, EntityTemplate::Varya).is_some() =>
-        {
-            let impact = hero_wire::varya::spear_impact(
-                &mut room.ability_wire,
-                source,
-                target,
-                room.world.tick,
-            );
-            publish_visible(room, &[source, target], &[impact]);
-        }
         Event::HeroAbility(HeroAbilityEvent::VaryaDash {
             source,
             point,
+            origin,
             phase,
-        }) if hero(room, source, EntityTemplate::Varya).is_some() => {
+        }) => {
+            let Some(index) = hero(room, source, EntityTemplate::Varya) else {
+                return;
+            };
+            let pending = room.seats.get_mut(index).and_then(|seat| {
+                seat.native_abilities
+                    .catalog_cast
+                    .take_if(|p| p.matches(source, AbilitySlot::B, CastTarget::Point(point)))
+            });
             let mut batch = Vec::new();
-            for play in hero_wire::varya_dash_messages(source, point, phase) {
+            for play in hero_wire::varya_dash_messages(source, point, phase, pending.as_ref()) {
                 batch.push(play);
-                batch.extend(reveal(room, source, BuffDefinition::Revealed));
+                hero_wire::field::reveal_cast(source, origin, &mut room.ability_wire, &mut batch);
             }
             hero_wire::arc_recursion::dash(
                 &room.world,
@@ -151,7 +154,7 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
                 phase,
                 &mut batch,
             );
-            if phase == ArcRecursionPhase::Redash {
+            if phase == ArcRecursionPhase::Redash && !room.world.is_aral_lane() {
                 hero_wire::arc_recursion::finish_redash(
                     &room.world,
                     &mut room.ability_wire,
@@ -160,6 +163,14 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
                 );
             }
             publish_visible(room, &[source], &batch);
+        }
+        Event::HeroAbility(HeroAbilityEvent::AlphaCoreChargeStarted {
+            source,
+            health_cost,
+        }) => {
+            if let Some(cost) = hero_wire::alpha::charge_cost(source, health_cost) {
+                publish_visible(room, &[source], &[cost]);
+            }
         }
         Event::HeroAbility(HeroAbilityEvent::AlphaDash { source, target })
             if hero(room, source, EntityTemplate::Alpha).is_some() =>
@@ -170,13 +181,29 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
                 hero_wire::AlphaAction::Dash as u8,
             );
             let mut batch = vec![dash];
+            let end = hero_wire::alpha::end_scan(&mut room.ability_wire, source);
+            if end.is_some()
+                && let Some(index) = room.world.entities.gameplay_index(source)
+            {
+                let origin = room.world.entities.position(index);
+                batch.push(Message::position(wire_id(source), origin.x, origin.y));
+            }
             batch.extend(reveal(room, source, BuffDefinition::Revealed));
             batch.extend(reveal(room, source, BuffDefinition::GloballyVisible));
+            batch.extend(end);
             publish_visible(room, &[source, target], &batch);
         }
+        Event::HeroAbility(HeroAbilityEvent::AlphaTerminationStarted {
+            source,
+            release_tick,
+            ..
+        }) => hero_wire::alpha::reserve(&mut room.ability_wire, source, release_tick),
         Event::HeroAbility(HeroAbilityEvent::AlphaSelfDestruct { source })
             if hero(room, source, EntityTemplate::Alpha).is_some() =>
         {
+            if hero_wire::alpha::stage_blast(&mut room.ability_wire, source, room.world.tick) {
+                return;
+            }
             let batch = hero_wire::alpha::detonate(&mut room.ability_wire, source, room.world.tick);
             publish_visible(room, &[source], &batch);
         }
@@ -271,15 +298,36 @@ mod tests {
             let hit = Event::HeroAbility(HeroAbilityEvent::VaryaSpearHit {
                 source: 5,
                 target: 1,
+                projectile: None,
             });
+            // Another contact may precede the spear in the same tick.
+            // A separate early publication would cross that contact.
+            publish_before_impacts(room, std::slice::from_ref(&hit));
+            assert!(drain(rx).is_empty());
+            let events = [hit];
+            let plan = hero_wire::contacts::Plan::prepare(room, &events);
+            let project = |room: &mut Room| {
+                let mut batch = Vec::new();
+                for step in plan.iter() {
+                    if let hero_wire::contacts::Step::Project(action) = step {
+                        action.seat(
+                            &room.world,
+                            &mut room.scene_views[0],
+                            0,
+                            Some(1),
+                            |actor| room.visible[0].contains(&actor),
+                            &mut batch,
+                        );
+                    }
+                }
+                batch
+            };
             for id in [1, 5] {
                 room.visible[0].remove(&id);
-                publish_before_impacts(room, std::slice::from_ref(&hit));
-                assert!(drain(rx).is_empty());
+                assert!(project(room).is_empty());
                 room.visible[0].insert(id);
             }
-            publish_before_impacts(room, &[hit]);
-            let batch = drain(rx);
+            let batch = project(room);
             // #5467. Only the instance comes from this room's allocator.
             assert_eq!(batch.len(), 1);
             assert_eq!(applied(&batch).len(), 1);
@@ -341,6 +389,7 @@ mod tests {
                 target,
                 selector_override: None,
                 windup_ticks: 22,
+                energy_spent: None,
             });
             publish_before_impacts(
                 room,
@@ -369,13 +418,13 @@ mod tests {
                 ],
             );
             let batch = drain(rx);
-            assert_eq!(batch.len(), 6);
+            assert_eq!(batch.len(), 8);
             // i=5282, 5284 and 5287. Both plays use exactly the same aim.
             assert_eq!(
                 &batch[0].body[..12],
                 &[0, 0, 5, 0xe0, 0xc3, 0xed, 0x80, 0, 2, 0, 1, 0]
             );
-            for (idx, selector) in [(1, 0), (3, 1)] {
+            for (idx, selector) in [(1, 0), (4, 1)] {
                 assert!(batch[idx].is(Opcode::PlayPointAbility));
                 assert_eq!(
                     &batch[idx].body[..17],
@@ -400,6 +449,11 @@ mod tests {
                 for _ in 0..ticks {
                     let events = room.world.step();
                     publish_before_impacts(room, &events);
+                    for (source, batch) in
+                        hero_wire::arc_recursion::land(&room.world, &mut room.ability_wire)
+                    {
+                        publish_visible(room, &[source], &batch);
+                    }
                 }
             };
             room.world
@@ -423,7 +477,7 @@ mod tests {
             let start = applied(&charge);
             assert_eq!(
                 start.iter().map(|v| v.0).collect::<Vec<_>>(),
-                [61, 969, 970, 973, 971]
+                [61, 969, 970, 973, 977, 971, 974]
             );
             let mut quick = 0;
             for (x, expected) in [(2., &[5, 7][..]), (4., &[6][..])] {
@@ -442,7 +496,7 @@ mod tests {
                 }
                 assert_ne!(quick, ready.2);
                 let tail = &dash[dash.len() - 5..];
-                for (idx, id) in [(0, start[1].2), (2, start[2].2), (3, start[4].2)] {
+                for (idx, id) in [(0, start[1].2), (2, start[2].2), (3, start[5].2)] {
                     assert_eq!(tail[idx].buff_mutation().unwrap().instance, id);
                 }
                 let cd = ModifyCooldownBody::read_exact_or_padded(&tail[1].body).unwrap();

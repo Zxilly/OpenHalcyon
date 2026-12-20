@@ -1,19 +1,48 @@
 //! Checkpoint the combat actors that were actually declared to this seat.
 
+use super::super::gameplay::aral_mine;
 use super::{BTreeMap, BTreeSet, Batch, Message, Opcode};
-use halcyon_data::{
-    CombatChildTemplate, EntityTemplate, GameData, hero_ability_profile_by_template,
-};
+use crate::abilities::hero_wire::child::{Checkpoint, ChildPresentation};
 use halcyon_protocol::{
-    BuffDefinition, BuffPrefix, EntitySpawnBody, EntityStatMask, ForcedMove, TeleportToBody,
-    VisibilityBody,
+    ActorResource, AttributeChange, BuffDefinition, BuffPrefix, EntitySpawnBody, ForcedMove,
+    HeroSpawnBody, ImpactBody, ResourceChange, TeleportToBody, VisibilityBody,
 };
+use halcyon_sim::NativeItemStat;
+
+// ARAL 07/08: 041C declares a mine's lifetime as HP. Both its drains
+// and attacks consume that same pool. Never infer an unobserved drain
+// from the clock, or fill missing visibility rows from the owner's team.
+#[derive(Default)]
+struct Mine {
+    health: Option<AttributeChange>,
+    visibility: [Option<VisibilityBody>; 8],
+}
+
+impl Mine {
+    fn append(&self, out: &mut Batch) {
+        out.extend(self.health.map(AttributeChange::message));
+        out.extend(
+            self.visibility
+                .iter()
+                .flatten()
+                .map(|row| Message::actor_visibility(row.actor, row.index, row.state, row.masks)),
+        );
+    }
+}
 
 struct Child {
     body: EntitySpawnBody,
+    presentation: ChildPresentation,
+    birth: u64,
+    implicit_end: Option<u64>,
     movement: Option<(u64, ForcedMove)>,
+    mine: Option<Box<Mine>>,
 }
 impl Child {
+    fn active(&self, tick: u64) -> bool {
+        self.implicit_end.is_none_or(|end| tick < end)
+    }
+
     fn append(&self, tick: u64, out: &mut Batch) {
         let mut body = self.body.clone();
         let mut resume = None;
@@ -35,6 +64,9 @@ impl Child {
         }
         out.push(body.encode());
         out.extend(resume);
+        if let Some(mine) = &self.mine {
+            mine.append(out);
+        }
     }
 }
 
@@ -42,14 +74,99 @@ impl Child {
 pub(super) struct CombatChildren(BTreeMap<u32, Child>);
 
 impl CombatChildren {
+    fn mine_mut(&mut self, actor: u32) -> Option<&mut Mine> {
+        self.0.get_mut(&actor)?.mine.as_deref_mut()
+    }
+
+    pub(super) fn extended_grant(&self, actor: u32) -> bool {
+        self.0.get(&actor).is_some_and(|child| child.mine.is_none())
+    }
+
+    pub(super) fn mine_controller(&self, prefix: BuffPrefix) -> bool {
+        self.0.get(&prefix.target).is_some_and(|child| {
+            child.mine.is_some()
+                && child.body.owner_actor() == Some(prefix.source)
+                && matches!(
+                    BuffDefinition::from_raw(prefix.definition),
+                    Some(
+                        BuffDefinition::YlvaTrap
+                            | BuffDefinition::YlvaTrapArming
+                            | BuffDefinition::YlvaTrapArmed
+                            | BuffDefinition::YlvaTrapAftermath
+                            | BuffDefinition::Untargetable
+                    )
+                )
+        })
+    }
+
+    pub(super) fn expire(&mut self, tick: u64, mut retire: impl FnMut(u32)) {
+        self.0.retain(|&actor, child| {
+            let active = child.active(tick);
+            if !active {
+                retire(actor);
+            }
+            active
+        });
+    }
+
+    pub(super) fn reset_mines(&mut self, mut retire: impl FnMut(u32)) {
+        self.0.retain(|&actor, child| {
+            if child.mine.is_some() {
+                retire(actor);
+                return false;
+            }
+            true
+        });
+    }
+
     // Only sanitized live messages reach this cache. Inara's observer is
     // outside CombatChildTemplate and has a separate checkpoint projection.
-    pub(super) fn observe(&mut self, tick: u64, message: &Message) {
+    pub(super) fn observe(&mut self, tick: u64, message: &Message, mut retire: impl FnMut(u32)) {
+        if self.0.is_empty() && !message.is(Opcode::EntitySpawn) {
+            return;
+        }
+        if message.is(Opcode::ModifyActorAttribute) {
+            if let Some(change) = AttributeChange::read(message)
+                && change.index == NativeItemStat::Health.wire_index()
+                && change.source == u32::MAX
+                && change.layer == 0
+                && change.set_mode == 1
+                && let Some(mine) = self.mine_mut(change.actor)
+            {
+                mine.health = Some(change);
+            }
+            return;
+        }
+        if message.is(Opcode::ModifyActorResource) {
+            if let Some(change) = ResourceChange::read(message)
+                && change.resource() == ActorResource::Hp
+                && let Some(health) = self
+                    .mine_mut(change.actor)
+                    .and_then(|mine| mine.health.as_mut())
+            {
+                health.value = if change.set_mode == 0 {
+                    health.value + change.value
+                } else {
+                    change.value
+                };
+            }
+            return;
+        }
+        if message.is(Opcode::HealthImpact) {
+            if let Ok(hit) = ImpactBody::read_body(&message.body)
+                && let Some(health) = self
+                    .mine_mut(hit.target)
+                    .and_then(|mine| mine.health.as_mut())
+            {
+                health.value += hit.operand;
+            }
+            return;
+        }
         if message.is(Opcode::AutoMoveTo) {
             if let Some(motion) = message.forced_move()
                 && motion.speed > 0.
                 && let Some(child) = self.0.get_mut(&motion.actor)
-                && child.body.template == u32::from(CombatChildTemplate::BaptisteZombie.as_raw())
+                && child.presentation.checkpoint == Checkpoint::Flight
             {
                 child.movement = Some((tick, motion));
             }
@@ -58,19 +175,19 @@ impl CombatChildren {
         if message.is(Opcode::ModifyVisibility) {
             if let Ok(vis) = VisibilityBody::read_body(&message.body)
                 && let Some(child) = self.0.get_mut(&vis.actor)
-                && matches!(
-                    CombatChildTemplate::from_raw(child.body.template as u16),
-                    Some(
-                        CombatChildTemplate::BaptisteZombie
-                            | CombatChildTemplate::SkyeMissileVolley
-                            | CombatChildTemplate::SkyeLineMissileVolley
-                            | CombatChildTemplate::LorelaiFishFood
-                            | CombatChildTemplate::LorelaiSplashdown
-                    )
-                )
-                && let Some(mask) = child.body.visibility_mask.get_mut(usize::from(vis.index))
             {
-                *mask = vis.masks[0];
+                let index = usize::from(vis.index);
+                if let Some(mine) = &mut child.mine {
+                    if let Some(row) = mine.visibility.get_mut(index) {
+                        *row = Some(vis);
+                    }
+                } else if matches!(
+                    child.presentation.checkpoint,
+                    Checkpoint::Flight | Checkpoint::Visibility
+                ) && let Some(mask) = child.body.visibility_mask.get_mut(index)
+                {
+                    *mask = vis.masks[0];
+                }
             }
             return;
         }
@@ -86,19 +203,48 @@ impl CombatChildren {
         let Ok((spawn, _)) = EntitySpawnBody::read_padded(&message.body) else {
             return;
         };
-        self.0
-            .retain(|_, previous| previous.body.slot != spawn.slot);
-        let Some(template) = u16::try_from(spawn.template)
-            .ok()
-            .and_then(CombatChildTemplate::from_raw)
-        else {
+        let mine = aral_mine(&spawn);
+        if mine {
+            // A fresh 03F2 carries its own complete controller list. Death
+            // can leave a final 1054 even after the old actor is retired.
+            retire(spawn.actor);
+        }
+        // A rejoining seat repeats active declarations. The new transform
+        // is authoritative, but replaying the birth must not renew a warning.
+        let mut birth = tick;
+        self.0.retain(|&actor, previous| {
+            if actor == spawn.actor
+                && previous.body.template == spawn.template
+                && previous.body.owner_actor() == spawn.owner_actor()
+            {
+                birth = previous.birth;
+                return false;
+            }
+            if actor == spawn.actor || previous.body.slot == spawn.slot {
+                retire(actor);
+                return false;
+            }
+            true
+        });
+        let Ok(template) = u16::try_from(spawn.template) else {
+            return;
+        };
+        let Some(presentation) = ChildPresentation::for_spawn(template) else {
             return;
         };
         self.0.insert(
             spawn.actor,
             Child {
-                body: checkpoint_body(spawn, template),
+                body: if mine {
+                    spawn
+                } else {
+                    presentation.snapshot(spawn)
+                },
+                presentation,
+                birth,
+                implicit_end: presentation.implicit_end(birth),
                 movement: None,
+                mine: mine.then(Box::default),
             },
         );
     }
@@ -107,25 +253,19 @@ impl CombatChildren {
         self.0.remove(&actor);
     }
 
+    #[cfg(test)]
     pub(super) fn contains(&self, actor: u32) -> bool {
         self.0.contains_key(&actor)
     }
 
-    // c65272bb: 39.123s untimed 043E on child 262 becomes a timed 043F
-    // at 40.032s. Recover the lifetime only for that declared owner pair.
-    pub(super) fn warning_ticks(&self, prefix: BuffPrefix) -> Option<u64> {
-        if prefix.definition != BuffDefinition::BaronAWarning.as_raw() {
+    pub(super) fn marker_end(&self, prefix: BuffPrefix) -> Option<u64> {
+        let child = self.0.get(&prefix.target)?;
+        if child.body.owner_actor() != Some(prefix.source) {
             return None;
         }
-        let child = &self.0.get(&prefix.target)?.body;
-        let spec = hero_ability_profile_by_template(EntityTemplate::Baron)?
-            .a
-            .child_entity?;
-        (spec.template == CombatChildTemplate::BaronAWarning
-            && child.template == u32::from(spec.template.as_raw())
-            && child.owner_actor() == Some(prefix.source)
-            && spec.primary_buff == Some(prefix.definition))
-        .then(|| crate::abilities::hero_wire::seconds_to_ticks(spec.duration_seconds))
+        child
+            .presentation
+            .marker_end(prefix.definition, child.birth)
     }
 
     pub(super) fn append(
@@ -138,20 +278,34 @@ impl CombatChildren {
         if self.0.is_empty() {
             return;
         }
-        // A reconnect can carry the same birth in the first live batch.
-        // New births are normally observed only after this checkpoint.
-        let pending = deltas
+        // A reconnect can carry the same birth or replace its slot in
+        // the first live batch. Emit only the incoming declaration.
+        let fresh_scene = super::fresh_scene(deltas);
+        let (pending_actors, pending_slots): (BTreeSet<_>, BTreeSet<_>) = deltas
             .iter()
             .filter(|m| m.is(Opcode::EntitySpawn))
             .filter_map(|m| EntitySpawnBody::read_padded(&m.body).ok())
-            .map(|(body, _)| body.actor)
-            .collect::<BTreeSet<_>>();
+            .map(|(body, _)| (body.actor, body.slot))
+            .unzip();
         for record in self.0.values() {
             let child = &record.body;
-            if child
-                .owner_actor()
-                .is_some_and(|owner| visible.contains(&owner))
-                && !pending.contains(&child.actor)
+            // render_before runs before the boundary tick's live observe,
+            // including when the simulation emits no explicit removal.
+            if record.active(tick)
+                && !(fresh_scene && record.mine.is_some())
+                && child.owner_actor().is_some_and(|owner| {
+                    // A mine can remain visible while its registered owner
+                    // is dead or hidden. Only a delivered 03F2 establishes it.
+                    visible.contains(&owner)
+                        || (record.mine.is_some()
+                            && out.iter().any(|m| {
+                                m.is(Opcode::HeroSpawn)
+                                    && HeroSpawnBody::read_summary_prefix(&m.body)
+                                        .is_ok_and(|hero| hero.actor == owner)
+                            }))
+                })
+                && !pending_actors.contains(&child.actor)
+                && !pending_slots.contains(&child.slot)
                 && visible.insert(child.actor)
             {
                 record.append(tick, out);
@@ -160,35 +314,15 @@ impl CombatChildren {
     }
 }
 
-// Baron A, c65272bb, 40.032 and 120.038 s. The compact checkpoint
-// retains the actor, owner, slot, transform and skin, but fills the stats
-// omitted by the pristine birth. Leave unindexed templates pristine.
-fn checkpoint_body(mut child: EntitySpawnBody, template: CombatChildTemplate) -> EntitySpawnBody {
-    if let Some(unit) = GameData::builtin()
-        .combat_content()
-        .units()
-        .find(|unit| unit.entity_type_id == Some(template.as_raw()) && !unit.is_hero)
-    {
-        child.set_stat_mask(EntityStatMask::Full);
-        child.hp = unit.hp;
-        child.max_hp = unit.hp;
-        child.set_move_speed(unit.move_speed);
-        child.set_attack_speed(unit.attack_speed);
-        child.set_stat_level(f32::from(child.level));
-        child.set_team_visibility(0, EntitySpawnBody::VISIBILITY_ACTIVE_MASK);
-        child.visibility_mask[usize::from(3 - child.team_index)] =
-            EntitySpawnBody::VISIBILITY_PRISTINE_MASK;
-    }
-    child
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::{Effects, RiseAbilityTimers, Snapshot};
     use super::*;
     use crate::transport::recording::is_recordable_message;
+    use halcyon_data::CombatChildTemplate;
     use halcyon_protocol::{
-        BuffApplication, BuffDefinition, BuffPrefix, DestroyEntityBody, Fields, HeroSpawnBody,
+        BuffApplication, BuffDefinition, BuffPrefix, DestroyEntityBody, EntityStatMask, Fields,
+        HeroSpawnBody,
     };
     use halcyon_sim::TICK_HZ;
 
@@ -216,7 +350,8 @@ mod tests {
             "00010f00000000000000000000000000000005f34e000001ff02",
         ));
         let (body, _) = EntitySpawnBody::read_padded(&birth).unwrap();
-        let restored = checkpoint_body(body, CombatChildTemplate::BaronAWarning);
+        let restored =
+            ChildPresentation::for_template(CombatChildTemplate::BaronAWarning).snapshot(body);
         assert_eq!(restored.encode().body, expected);
 
         let live = Message::known(
@@ -246,6 +381,80 @@ mod tests {
         assert!(out.is_empty());
     }
 
+    #[test]
+    fn c65272bb_neutral_field_restores_visibility_and_the_original_marker_clock() {
+        // #26256..26257, #26276..26277, #26308. The first visibility
+        // update clears the observer row. The next tick promotes it.
+        let birth = Message::known(
+            Opcode::EntitySpawn,
+            bytes(concat!(
+                "000001334dd5b7d000003289c19c85803d75be29c2261e8dbeec96ea00000000",
+                "3f63078700000000000000000000000000000000000000000000000000000000",
+                "0000000000000000000000000000000000000000000000004941e1ff5541e1ff",
+                "01000000000000000000000000000000000023f86f010001ff0000000000",
+            )),
+        );
+        let marker = Message::known(
+            Opcode::ApplyBuffCompact,
+            bytes("00003289000023f8bc000000328c00df000000000000"),
+        );
+        let row = |hex| Message::known(Opcode::ModifyVisibility, bytes(hex));
+        let mut effects = Effects::default();
+        let tick = 1795;
+        effects.observe(
+            tick,
+            &[
+                birth,
+                marker,
+                row("0000328900010000000000000000"),
+                row("0000328901010100000000000000"),
+            ],
+        );
+        effects.observe(tick + 1, &[row("0000328900010f00000000000000")]);
+        let snapshot = |effects: &Effects, offset| {
+            let mut visible = BTreeSet::from([9208]);
+            let mut out = Vec::new();
+            effects
+                .children
+                .append(tick + offset, &mut visible, &mut out, &[]);
+            effects.append_snapshot(tick + offset, &visible, &mut out, true);
+            out
+        };
+        let restored = snapshot(&effects, 5);
+        assert_eq!(restored.len(), 2);
+        // #26594 and #26686. 1.529 s at the recorded time, 1.55 s
+        // when sampling the nearest preceding 20 Hz simulation tick.
+        assert_eq!(
+            restored[0].body,
+            bytes(concat!(
+                "000001334dd5b7d000003289c19c85803d75be29c2261e8dbeec96ea00000000",
+                "3f63078748127c0048127c000000000000000000000000000000000000000000",
+                "00000000000000000000000000000000000000003f8000000101010101010101",
+                "0f010000000000000000000000000000000023f86f000001ff00",
+            ))
+        );
+        let expected = Message::known(
+            Opcode::ApplyBuffExtended,
+            bytes("00003289000023f83e1e0000328c00df000100000000000000000000000000000000"),
+        );
+        let Ok(Fields::BuffApplication(mut expected)) = expected.fields() else {
+            panic!("missing 223")
+        };
+        assert!((expected.prefix.duration() - 1.55).abs() < 1. / TICK_HZ as f32);
+        expected.prefix.set_duration(1.55);
+        assert_eq!(restored[1], expected.to_message().unwrap());
+        assert_eq!(snapshot(&effects, 35).len(), 2);
+        assert!(snapshot(&effects, 36).is_empty());
+        effects.observe(
+            tick + 36,
+            &[Message::known(
+                Opcode::ActorDeath,
+                bytes("00003289ffffffff000000000000"),
+            )],
+        );
+        assert!(snapshot(&effects, 36).is_empty());
+    }
+
     fn birth(template: CombatChildTemplate, actor: u32) -> Message {
         let mut body = EntitySpawnBody::new(
             u32::from(template.as_raw()),
@@ -271,11 +480,13 @@ mod tests {
             tick: 10 * TICK_HZ,
             solo_rise: true,
             ability_timers: RiseAbilityTimers::default(),
+            reboots: Vec::new(),
             roster: vec![],
             settings: Message::known(Opcode::MatchSettings, []),
             scene: Message::known(Opcode::SceneSettings, []),
             actors: vec![HeroSpawnBody::new(261, 0, 1505, 21, 2).encode()],
             visible: BTreeSet::from([1505]),
+            masked_blitz: Vec::new(),
         }
     }
 
@@ -285,6 +496,129 @@ mod tests {
             .filter(|m| m.is(Opcode::EntitySpawn))
             .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn gauntlet_warning_has_one_window_even_when_rejoined_at_a_chunk_boundary() {
+        let rows = crate::modes::aral::fixtures::indexed(include_str!(
+            "../../../modes/aral/fixtures/ardan_gauntlet.tsv"
+        ))
+        .map(|(_, ix, m)| (ix, m))
+        .collect::<BTreeMap<_, _>>();
+        let mut snap = snapshot();
+        snap.actors = vec![HeroSpawnBody::new(257, 0, 1500, 0, 1).encode()];
+        snap.visible = BTreeSet::from([1500]);
+        for first in [22520, 43531, 65704, 83600, 97462] {
+            let delta = [rows[&first].clone(), rows[&(first + 1)].clone()];
+            let birth = EntitySpawnBody::read_padded(&delta[0].body).unwrap().0;
+            let Fields::BuffApplication(marker) = delta[1].fields().unwrap() else {
+                panic!("missing Gauntlet marker")
+            };
+            let key = (birth.actor, marker.prefix.instance);
+            for solo in [false, true] {
+                snap.solo_rise = solo;
+                let mut effects = Effects::default();
+                let start = 10 * TICK_HZ - 22;
+                effects.observe(start, &delta);
+                snap.tick = start + 21;
+                let active = snap.render(&effects);
+                assert_eq!(declarations(&active)[0].actor, birth.actor);
+                assert!(active.iter().any(|m| matches!(m.fields(),
+                    Ok(Fields::BuffApplication(b)) if b.prefix == marker.prefix)));
+                let assert_absent = |out: &[Message]| {
+                    assert!(declarations(out).is_empty());
+                    assert!(!out.iter().any(|m| matches!(m.fields(),
+                        Ok(Fields::BuffApplication(b)) if b.prefix.target == birth.actor)));
+                };
+                assert_absent(&snap.render_before(&effects, &delta));
+                effects.observe(snap.tick, &delta);
+                assert_eq!(declarations(&snap.render(&effects)).len(), 1);
+                snap.tick = start + 22;
+                // Checkpoint first, then the tick's sanitized gameplay.
+                assert_absent(&snap.render(&effects));
+                effects.observe(snap.tick, &[]);
+                assert!(!effects.children.contains(birth.actor));
+                assert!(!effects.buffs.contains_key(&key));
+                snap.tick += 1;
+                assert_absent(&snap.render(&effects));
+            }
+        }
+    }
+
+    #[test]
+    fn inferred_marker_deadlines_require_the_original_owner_template_and_definition() {
+        let mut effects = Effects::default();
+        let actor = 40_005;
+        let mut marker = BuffPrefix::timed_self(actor, 30_001, BuffDefinition::BaronAWarning, -1.);
+        marker.source = 1505;
+        let born = birth(CombatChildTemplate::BaronAWarning, actor);
+        effects.observe(10, std::slice::from_ref(&born));
+        assert_eq!(effects.children.marker_end(marker), Some(34));
+        effects.observe(28, &[born]);
+        assert_eq!(effects.children.marker_end(marker), Some(34));
+        let mut other = marker;
+        other.source = 1504;
+        assert!(effects.children.marker_end(other).is_none());
+        other = marker;
+        other.definition = BuffDefinition::ArdanArenaWarning.as_raw();
+        assert!(effects.children.marker_end(other).is_none());
+        effects.observe(34, &[]);
+        assert!(effects.children.contains(actor));
+        effects.observe(35, &[birth(CombatChildTemplate::WarhawkCWarning, actor)]);
+        assert!(effects.children.marker_end(marker).is_none());
+    }
+
+    #[test]
+    fn replacing_a_slot_at_the_boundary_retires_the_previous_actors_markers() {
+        let mut effects = Effects::default();
+        let snapshot = snapshot();
+        let actor = 40_005;
+        let mut prefix = BuffPrefix::timed_self(actor, 30_001, BuffDefinition::BaronAWarning, -1.);
+        prefix.source = 1505;
+        let marker = BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let first = birth(CombatChildTemplate::BaronAWarning, actor);
+        effects.observe(snapshot.tick - 1, &[first, marker]);
+        assert!(effects.buffs.contains_key(&(actor, prefix.instance)));
+        let replacement = [birth(CombatChildTemplate::WarhawkCWarning, 40_006)];
+        let before = snapshot.render_before(&effects, &replacement);
+        assert!(declarations(&before).is_empty());
+        assert!(!before.iter().any(|m| m.is(Opcode::ApplyBuffExtended)));
+        effects.observe(snapshot.tick, &replacement);
+        assert!(!effects.buffs.contains_key(&(actor, prefix.instance)));
+        let [current] = declarations(&snapshot.render(&effects)).try_into().unwrap();
+        assert_eq!((current.actor, current.slot), (40_006, 205));
+    }
+
+    #[test]
+    fn a_dead_child_stops_seeking_but_its_delayed_removal_still_reaches_the_witness() {
+        use crate::replication::mirror::ClientActorMirror;
+        let mut mirror = ClientActorMirror::default();
+        let mut effects = Effects::default();
+        let frame = snapshot();
+        let actor = 40_005;
+        let live = birth(CombatChildTemplate::SamuelDarkField, actor);
+        let declaration = EntitySpawnBody::read_padded(&live.body).unwrap().0;
+        let slot = declaration.slot;
+        let batch = [declaration.encode()];
+        assert!(mirror.child_declared(slot, actor, &batch));
+        mirror.observe_child_lifecycle(&batch);
+        effects.observe(1, &[live]);
+        let death = [Message::actor_death(actor, u32::MAX)];
+        mirror.observe_child_lifecycle(&death);
+        effects.observe(2, &death);
+        assert!(mirror.knows_child(slot, actor));
+        assert!(declarations(&frame.render(&effects)).is_empty());
+        let remove = [DestroyEntityBody { actor }.encode_padded()];
+        mirror.observe_child_lifecycle(&remove);
+        effects.observe(4, &remove);
+        assert!(!mirror.knows_child(slot, actor));
+        assert!(declarations(&frame.render(&effects)).is_empty());
     }
 
     #[test]

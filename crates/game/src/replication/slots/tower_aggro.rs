@@ -10,6 +10,8 @@ use crate::modes::aral;
 use crate::replication::{Batch, messages, mirror::ClientActorMirror};
 use crate::{Pick, Room};
 
+mod rotation;
+
 /// Closed vocabulary for turret `0x0415 PlayTargetAbility` slots verified across all 12
 /// turret templates in OBB CFF0 (`#292`).
 #[repr(u8)]
@@ -70,17 +72,32 @@ pub(crate) fn recordable_turret_rotation(message: &Message) -> bool {
     }
 }
 
+// Hero ids start at one in both the six-seat and ten-seat maps. A missing
+// slot must not turn a visibility-filtered grant into a public update.
+const HERO_SEATS: usize = halcyon_protocol::ce::KnownQueue::SoloBots.hero_seats();
+pub(crate) type HeroWitnesses<T> = [T; HERO_SEATS];
+
+pub(crate) fn hero_index(actor: u32) -> Option<usize> {
+    let index = actor.checked_sub(1)? as usize;
+    (index < HERO_SEATS).then_some(index)
+}
+
 #[derive(Default)]
 pub(crate) struct View {
     pub(crate) mirror: ClientActorMirror,
     pub(crate) guard_links: aral::guard::State,
     pub(crate) bonesaw: aral::bonesaw::State,
+    pub(crate) aral_wounds: std::collections::BTreeSet<u32>,
+    pub(crate) aral_attack_items: aral::attack_items::State,
+    pub(crate) aral_clockwork: std::collections::BTreeMap<u32, u32>,
+    pub(crate) aral_atlas: std::collections::BTreeMap<u32, [f32; 2]>,
+    pub(crate) aral_defenses: std::collections::BTreeMap<(u32, halcyon_sim::DefensiveItem), u32>,
+    pub(crate) aral_slows: std::collections::BTreeMap<(u32, u32, halcyon_sim::ItemSlow), u32>,
     // A catch names the simulation flight; 0410 names its original 040F.
     pub(crate) chakrams: std::collections::BTreeMap<(u32, u32), u32>,
-    pub(crate) infusion_effects: [aral::item_actions::InfusionWitness; 6],
-    pub(crate) reflex_effects: [Option<u32>; 6],
-    pub(crate) aral_stuns: [Option<u32>; aral::SEATS],
-    pub(crate) landing_stuns: Vec<aral::stun::Landing>,
+    pub(crate) infusion_effects: HeroWitnesses<aral::item_actions::InfusionWitness>,
+    pub(crate) reflex_effects: HeroWitnesses<Option<u32>>,
+    pub(crate) aral_stuns: aral::stun::Witnesses,
     pub(crate) aral_shop: aral::shop::State,
     pub(crate) ringo_effects: [Option<u32>; 6],
     pub(crate) shop_base_declared: bool,
@@ -92,15 +109,22 @@ pub(crate) struct View {
     pub(crate) rise_shop_respawns: HashMap<u32, crate::modes::scene::rise_shop::BaseRespawn>,
     actors: HashMap<u32, u8>,
     slots: HashMap<u8, u32>,
-    // Target identity distinguishes two successive occupants of a recycled slot.
-    previous: HashMap<u32, Option<(u32, u8)>>,
+    previous: HashMap<u32, TowerState>,
     lane_paths: HashMap<u8, LanePath>,
     pub(crate) movement: point_move::Tracker,
     spawn_visibility: HashMap<u8, aral::spawn::InitialVisibility>,
+    pub(crate) caine_ammo: HeroWitnesses<crate::replication::caine::Ammo>,
     pub(crate) caine_markers: Vec<halcyon_sim::CaineMarker>,
-    pub(crate) point_flights:
-        HashMap<halcyon_sim::ProjectileId, crate::abilities::hero_wire::point_flights::Flight>,
+    pub(crate) point_flights: HashMap<u32, crate::abilities::hero_wire::point_flights::Flight>,
     observed_projectiles: HashMap<halcyon_sim::ProjectileId, u64>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct TowerState {
+    // Actor identity distinguishes two successive occupants of a recycled slot.
+    target: Option<(u32, u8)>,
+    clear_at: Option<u64>,
+    idle_until: u64,
 }
 
 struct LanePath {
@@ -126,9 +150,25 @@ impl View {
     pub fn slot(&self, id: u32) -> Option<u8> {
         self.actors.get(&id).copied()
     }
+    fn forget_hero_effects(&mut self, id: u32) {
+        if let Some(index) = hero_index(id) {
+            self.caine_ammo[index] = Default::default();
+            self.infusion_effects[index] = Default::default();
+            self.reflex_effects[index] = None;
+        }
+    }
     pub(crate) fn release_effect(&mut self, id: u32) -> bool {
         if let Some(slot) = self.actors.remove(&id) {
+            self.forget_hero_effects(id);
             self.bonesaw.forget(id);
+            self.aral_wounds.remove(&id);
+            self.aral_stuns.forget(id);
+            self.aral_attack_items.forget(id);
+            self.aral_clockwork.remove(&id);
+            self.aral_atlas.remove(&id);
+            self.aral_defenses.retain(|&(owner, _), _| owner != id);
+            self.aral_slows
+                .retain(|&(src, target, _), _| id != src && id != target);
             self.caine_markers
                 .retain(|m| m.target != id && m.source != id);
             self.slots.remove(&slot);
@@ -154,9 +194,73 @@ impl View {
         self.declarations_at(batch, 0);
     }
 
+    /// Recover previously issued controls only from a new snapshot. A live
+    /// declaration pass can also contain untracked, one-shot markers.
+    pub(crate) fn restore_scene(&mut self, world: &World, batch: &[Message]) {
+        self.declarations_at(batch, world.tick);
+        aral::stun::restore(world, self, batch);
+    }
+
+    /// All 130 pristine c65272bb births announce the first corner before
+    /// clearing the owner's provisional mask. The next sight pass sets 15.
+    pub(crate) fn append_rise_births(&mut self, world: &World, batch: &[Message], out: &mut Batch) {
+        let mut resets = Vec::new();
+        for message in batch {
+            out.push(message.clone());
+            if !message.is(crate::Opcode::EntitySpawn) {
+                continue;
+            }
+            let Some(spawn) = crate::replication::compact::pristine_lane_birth(&message.body)
+            else {
+                continue;
+            };
+            let id = spawn.actor - u32::from(messages::wire_id(0));
+            if self.registered(id, spawn.slot)
+                && let Some(destination) = world.solo_birth_corner(id)
+            {
+                self.lane_paths.insert(
+                    spawn.slot,
+                    LanePath {
+                        actor: id,
+                        destination,
+                        tick: world.tick,
+                        pursuit: false,
+                    },
+                );
+                out.push(point_move::destination(spawn.slot, destination));
+                resets.push(Message::actor_visibility(
+                    spawn.actor,
+                    spawn.team_index,
+                    halcyon_protocol::VISIBILITY_BIT_NORMAL,
+                    [halcyon_protocol::MASK_HIDDEN, 0],
+                ));
+            }
+        }
+        out.extend(resets);
+    }
+
     pub fn declarations_at(&mut self, batch: &[Message], tick: u64) {
+        self.observe(batch, tick, |_| false);
+    }
+
+    /// A live spawn can already be registered at its event boundary. Its
+    /// following snapshot still restores effects, but must not reset ammo or
+    /// erase an in-flight route admitted later in the same tick.
+    fn observe(&mut self, batch: &[Message], tick: u64, registered: impl Fn(u32) -> bool) {
+        let mut heroes = [false; HERO_SEATS];
         for m in batch {
-            self.mirror.observe_sent(m, tick);
+            if !m.is(crate::Opcode::HeroSpawn) && !m.is(crate::Opcode::EntitySpawn) {
+                self.mirror.observe_sent(m, tick);
+            }
+            // A reconnect may begin with an already armed Double Down.
+            // Only a granted instance can authorize its later cancellation.
+            if m.is(crate::Opcode::ApplyBuffCompact) {
+                crate::abilities::legacy::ringo::restore(self, m);
+                crate::replication::caine::observe_empty(self, m);
+            }
+            if m.is(crate::Opcode::ApplyBuffExtended) {
+                crate::replication::caine::restore(self, &heroes, m);
+            }
             let (slot, wire, is_vain_node) = match m.known_opcode() {
                 Some(crate::Opcode::EntitySpawn) => {
                     let Ok(spawn) = halcyon_protocol::EntitySpawnBody::read_body(&m.body) else {
@@ -182,6 +286,13 @@ impl View {
                 }
                 _ => continue,
             };
+            // The mirror also owns presentation children (slots 200..250).
+            // They must survive a snapshot, without entering actor targeting.
+            let id = wire.checked_sub(1499);
+            let already_seen = slot <= 199 && id.is_some_and(&registered);
+            if !already_seen {
+                self.mirror.observe_sent(m, tick);
+            }
             if slot > 199 {
                 continue;
             }
@@ -190,9 +301,19 @@ impl View {
             if slot == 0 && !(wire == 2000 && is_vain_node) {
                 continue;
             }
-            let Some(id) = wire.checked_sub(1499) else {
+            let Some(id) = id else {
                 continue;
             };
+            let hero = hero_index(id).filter(|_| m.is(crate::Opcode::HeroSpawn));
+            if let Some(index) = hero {
+                heroes[index] = true;
+            }
+            if already_seen {
+                continue;
+            }
+            if let Some(index) = hero {
+                self.caine_ammo[index] = Default::default();
+            }
             if let Some(initial) = aral::spawn::InitialVisibility::read(m) {
                 self.spawn_visibility.insert(slot, initial);
             } else {
@@ -201,7 +322,16 @@ impl View {
             if let Some(old) = self.slots.insert(slot, id)
                 && old != id
             {
+                self.forget_hero_effects(old);
                 self.bonesaw.forget(old);
+                self.aral_wounds.remove(&old);
+                self.aral_stuns.forget(old);
+                self.aral_attack_items.forget(old);
+                self.aral_clockwork.remove(&old);
+                self.aral_atlas.remove(&old);
+                self.aral_defenses.retain(|&(owner, _), _| owner != old);
+                self.aral_slows
+                    .retain(|&(src, target, _), _| old != src && old != target);
                 self.caine_markers
                     .retain(|m| m.target != old && m.source != old);
                 self.actors.remove(&old);
@@ -368,6 +498,11 @@ impl View {
         let Some(&slot) = self.actors.get(&tower.id) else {
             return;
         };
+        let aral_slot = world.aral_structure_slot(tower.id);
+        if tower.hp() <= 0. && aral_slot.is_some() {
+            self.clear_fallen_aral_tower(tower.id, slot, world.tick, out);
+            return;
+        }
         if tower.hp() <= 0. || !visible(tower.id) {
             self.previous.remove(&tower.id);
             return;
@@ -385,11 +520,30 @@ impl View {
             }
             self.actors.get(&id).map(|&slot| (id, slot))
         });
-        let previous_target = self.previous.get(&tower.id).copied().flatten();
-        if self.previous.get(&tower.id) == Some(&target) {
+        let previous = self.previous.get(&tower.id);
+        if previous.is_some_and(|state| state.target == target) {
             return;
         }
-        self.previous.insert(tower.id, target);
+        let rotation_slot = aral_slot.or_else(|| {
+            if !is_rotatable_turret || !world.is_solo_rise() {
+                return None;
+            }
+            halcyon_protocol::SoloStructure::at_actor(u32::from(messages::wire_id(tower.id)))
+                .filter(|p| p.template() == tower.type_id && p.team_index() == tower.team)
+                .map(|p| p.slot())
+        });
+        if let Some(map_slot) = rotation_slot {
+            self.append_rotation(world, tower.id, map_slot, slot, target, out);
+            return;
+        }
+        let previous_target = previous.and_then(|state| state.target);
+        self.previous.insert(
+            tower.id,
+            TowerState {
+                target,
+                ..TowerState::default()
+            },
+        );
         if is_rotatable_turret {
             let tower_wire = messages::wire_id(tower.id);
             if tower_wire != u16::MAX {
@@ -449,6 +603,25 @@ impl ObserverScene {
         }
     }
 
+    pub(crate) fn declaration(
+        &mut self,
+        world: &World,
+        picks: &[Pick],
+        data: Option<&halcyon_data::GameData>,
+        id: u32,
+        fresh: bool,
+    ) -> Option<Message> {
+        let index = world.entities.binary_search_by_key(&id, |e| e.id).ok()?;
+        let actor = world.entities.view(index);
+        match self {
+            Self::Aral(slots) => slots.declaration(world, actor, picks, data, 0, fresh),
+            Self::Solo(_) if world.aral_structure_slot(id).is_some() => {
+                aral::spawn::structure(world, actor)
+            }
+            Self::Solo(slots) => slots.declaration_at(world, actor, picks, data, fresh),
+        }
+    }
+
     pub fn prepare(
         &mut self,
         world: &World,
@@ -469,17 +642,7 @@ impl ObserverScene {
             let Some(id) = spawn.actor.checked_sub(1499) else {
                 return false;
             };
-            let Ok(i) = world.entities.binary_search_by_key(&id, |e| e.id) else {
-                return false;
-            };
-            let actor = world.entities.view(i);
-            let replacement = match self {
-                Self::Aral(slots) => slots.declaration(world, actor, picks, data, 0, fresh_spawns),
-                Self::Solo(_) if world.aral_structure_slot(id).is_some() => {
-                    aral::spawn::structure(world, actor)
-                }
-                Self::Solo(slots) => slots.declaration_at(world, actor, picks, data, fresh_spawns),
-            };
+            let replacement = self.declaration(world, picks, data, id, fresh_spawns);
             if let Some(m) = replacement {
                 *message = m;
                 true
@@ -487,7 +650,17 @@ impl ObserverScene {
                 false
             }
         });
-        view.declarations(batch);
+        self.finish(world, view, batch, |_| false);
+    }
+
+    pub(crate) fn finish(
+        &mut self,
+        world: &World,
+        view: &mut View,
+        batch: &mut Batch,
+        registered: impl Fn(u32) -> bool,
+    ) {
+        view.observe(batch, world.tick, registered);
         self.release(batch);
         view.append(world, |_| true, batch);
     }
@@ -598,11 +771,17 @@ mod tests {
         view.declarations(&[declaration(hero, 17)]);
         assert_eq!(frames(&mut view, &world, |_| true), [state(Some(17))]);
         assert!(frames(&mut view, &world, |_| true).is_empty());
-        assert_eq!(frames(&mut view, &world, |id| id != hero), [state(None)]);
+        assert_eq!(
+            frames(&mut view, &world, |id| id != hero),
+            [state(None), state(None)]
+        );
         assert!(frames(&mut view, &world, |id| id != tower).is_empty());
         assert_eq!(frames(&mut view, &world, |_| true), [state(Some(17))]);
         view.declarations(&[declaration(10000, 17)]);
-        assert_eq!(frames(&mut view, &world, |_| true), [state(None)]);
+        assert_eq!(
+            frames(&mut view, &world, |_| true),
+            [state(None), state(None)]
+        );
         let mut reconnect = View::default();
         reconnect.declarations(&[declaration(tower, 7), declaration(hero, 17)]);
         assert_eq!(frames(&mut reconnect, &world, |_| true), [state(Some(17))]);
@@ -1054,7 +1233,7 @@ mod tests {
         assert_eq!(batch[0].body[116], 7);
         let slot = batch[1].body[745];
         assert_eq!(
-            TowerAggro::decode(batch.last().unwrap()),
+            batch.iter().find_map(TowerAggro::decode),
             Some(TowerAggro {
                 tower_slot: 7,
                 target_slot: Some(slot)
@@ -1065,46 +1244,235 @@ mod tests {
         assert!(next.is_empty());
     }
 
+    fn aral_tower_frames(view: &mut View, world: &World, visible: impl Fn(u32) -> bool) -> Batch {
+        let mut out = Vec::new();
+        view.append_tower_aggro(world, visible, &mut out);
+        for msg in &mut out {
+            assert!(crate::transport::recording::is_recordable_message(
+                msg.clone()
+            ));
+            msg.pad_transport_body();
+        }
+        out
+    }
+
+    fn check_reveal(msg: &Message) -> u32 {
+        assert!(msg.is(crate::Opcode::ApplyBuffCompact));
+        // ARAL 08 #9305. Only the instance depends on the allocator.
+        assert_eq!(&msg.body[..10], &[0, 0, 7, 215, 0, 0, 7, 215, 64, 102]);
+        assert_eq!(&msg.body[14..], &[0, 61, 0, 0, 0, 0, 0, 0]);
+        u32::from_be_bytes(msg.body[10..14].try_into().unwrap())
+    }
+
+    fn aral_clear() -> Message {
+        Message::known(
+            crate::Opcode::SendAggroState,
+            [7, 255, 65, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        )
+    }
+
+    fn check_stop_idle(rows: &[Message]) {
+        // ARAL 08 #7476..7480, after the death of minion 4444.
+        let [stop, reveal, clear, idle, second] = rows else {
+            panic!("{rows:?}");
+        };
+        assert!(stop.is(crate::Opcode::PlayTargetAbility));
+        assert_eq!(stop.body, [0, 0, 7, 215, 0, 0, 7, 215, 2, 0, 0, 0, 0, 0]);
+        assert_eq!(*clear, aral_clear());
+        assert!(idle.is(crate::Opcode::PlayTargetAbility));
+        assert_eq!(idle.body, [0, 0, 7, 215, 0, 0, 7, 215, 3, 0, 0, 0, 0, 0]);
+        assert_eq!(check_reveal(reveal) + 1, check_reveal(second));
+    }
+
+    #[tokio::test]
+    async fn solo_rise_assigns_before_turning_and_stops_once_on_a_fallen_target() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let world = &mut room.world;
+        assert!(world.is_solo_rise());
+        let tower = 2009 - u32::from(messages::wire_id(0));
+        let tower_index = world.entities.gameplay_index(tower).unwrap();
+        let hero = world.entities[5].id;
+        let pos = world.entities.position(tower_index);
+        world.entities.set_position(5, pos);
+        let mut view = View::default();
+        view.declarations(&[declaration(tower, 9), declaration(hero, 20)]);
+        for _ in 0..10 * halcyon_sim::TICK_HZ {
+            world.step();
+            if world.entities.view(tower_index).attack_target() == Some(hero)
+                && world.attack_revealed_this_tick(tower_index)
+            {
+                break;
+            }
+        }
+        assert!(world.attack_revealed_this_tick(tower_index));
+        // An early shot can arrive during the ordinary idle interval.
+        view.previous.entry(tower).or_default().idle_until = world.tick + 1;
+        let frames = |view: &mut View, world: &World| {
+            let mut out = Vec::new();
+            view.append(world, |_| true, &mut out);
+            for m in &mut out {
+                assert!(crate::transport::recording::is_recordable_message(
+                    m.clone()
+                ));
+                m.pad_transport_body();
+            }
+            out
+        };
+        let reveal = |message: &Message| {
+            assert!(message.is(crate::Opcode::ApplyBuffCompact));
+            assert_eq!(&message.body[..10], &[0, 0, 7, 217, 0, 0, 7, 217, 64, 102]);
+            assert_eq!(&message.body[14..], &[0, 61, 0, 0, 0, 0, 0, 0]);
+            u32::from_be_bytes(message.body[10..14].try_into().unwrap())
+        };
+        // c65272bb #12404..12406, substituting our own hero for 1520.
+        let lock = frames(&mut view, world);
+        let [assign, turn, first] = lock.as_slice() else {
+            panic!("{lock:?}");
+        };
+        assert!(assign.is(crate::Opcode::SendAggroState));
+        assert_eq!(assign.body, [9, 20, 65, 16, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+        let mut expected = [0, 0, 7, 217, 0, 0, 5, 240, 1, 0, 0, 0, 0, 0];
+        expected[6..8].copy_from_slice(&messages::wire_id(hero).to_be_bytes());
+        assert!(turn.is(crate::Opcode::PlayTargetAbility));
+        assert_eq!(turn.body, expected);
+        assert!(frames(&mut view, world).is_empty());
+        world.entities.set_hp(5, 0.);
+        assert!(frames(&mut view, world).is_empty());
+        world.tick += halcyon_sim::TICK_HZ / 10;
+        // c65272bb #14464..14468.
+        let loss = frames(&mut view, world);
+        let [stop, second, clear, idle, third] = loss.as_slice() else {
+            panic!("{loss:?}");
+        };
+        assert_eq!(stop.body, [0, 0, 7, 217, 0, 0, 7, 217, 2, 0, 0, 0, 0, 0]);
+        assert_eq!(clear.body, [9, 255, 65, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(idle.body, [0, 0, 7, 217, 0, 0, 7, 217, 3, 0, 0, 0, 0, 0]);
+        assert_ne!(reveal(first), reveal(second));
+        assert_eq!(reveal(second) + 1, reveal(third));
+        assert!(frames(&mut view, world).is_empty());
+    }
+
     #[test]
-    fn turret_target_transitions_emit_official_0415_rotation_sequence() {
-        let (world, tower, hero) = test_world();
-        let tower_wire = u32::from(messages::wire_id(tower));
-        let hero_wire = u32::from(messages::wire_id(hero));
+    fn aral_live_target_loss_brackets_stop_with_two_clears() {
+        let (mut world, tower, hero) = test_world();
         let mut view = View::default();
         view.declarations(&[declaration(tower, 7), declaration(hero, 17)]);
+        let lock = aral_tower_frames(&mut view, &world, |_| true);
+        // ARAL 08 #9303..9305. 048C precedes the rotation.
+        let [aggro, turn, reveal] = lock.as_slice() else {
+            panic!("{lock:?}")
+        };
+        assert!(aggro.is(crate::Opcode::SendAggroState));
+        assert_eq!(aggro.body, [7, 17, 65, 16, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(turn.is(crate::Opcode::PlayTargetAbility));
+        assert_eq!(turn.body, [0, 0, 7, 215, 0, 0, 5, 221, 1, 0, 0, 0, 0, 0]);
+        let instance = check_reveal(reveal);
+        assert!(aral_tower_frames(&mut view, &world, |_| true).is_empty());
+        let mut other = View::default();
+        other.declarations(&[declaration(tower, 7), declaration(hero, 31)]);
+        let lock = aral_tower_frames(&mut other, &world, |_| true);
+        assert_eq!(lock[0].body[1], 31);
+        assert_eq!(check_reveal(&lock[2]), instance);
+        // ARAL 08 #10125..10130. The hero survives the loss of lock.
+        world.tick += 1;
+        let loss = aral_tower_frames(&mut view, &world, |id| id != hero);
+        assert_eq!(loss[0], aral_clear());
+        check_stop_idle(&loss[1..]);
+        assert!(aral_tower_frames(&mut view, &world, |id| id != hero).is_empty());
+    }
 
-        // Lock onto target -> selector=1 RotateTowardsTarget + 0x048C.
-        let mut lock_out = Vec::new();
-        view.append_tower_aggro(&world, |_| true, &mut lock_out);
-        let lock_rot: Vec<_> = lock_out
+    #[test]
+    fn aral_direct_switch_does_not_stop_or_idle() {
+        let (mut world, tower, hero) = test_world();
+        world.tick = 15 * halcyon_sim::TICK_HZ - 1;
+        world.step();
+        let creep = world
+            .entities
             .iter()
-            .filter_map(|m| PlayTargetAbilityBody::read_exact(&m.body).ok())
-            .map(|b| (b.actor, b.target, b.selector))
-            .collect();
-        assert_eq!(lock_rot, vec![(tower_wire, hero_wire, 1)]);
-        assert!(crate::transport::recording::is_recordable_message(
-            lock_out[0].clone()
-        ));
+            .find(|e| e.kind == Kind::Minion && e.team == 1)
+            .unwrap()
+            .id;
+        let mut view = View::default();
+        view.declarations(&[
+            declaration(tower, 7),
+            declaration(hero, 17),
+            declaration(creep, 22),
+        ]);
+        let mut out = Vec::new();
+        view.append_rotation(&world, tower, 7, 7, Some((creep, 22)), &mut out);
+        assert_eq!(out.len(), 3);
+        world.tick += 1;
+        let switch = aral_tower_frames(&mut view, &world, |_| true);
+        let [aggro, turn, reveal] = switch.as_slice() else {
+            panic!("{switch:?}")
+        };
+        assert_eq!(TowerAggro::decode(aggro).unwrap().target_slot, Some(17));
+        assert_eq!(turn.body, [0, 0, 7, 215, 0, 0, 5, 221, 1, 0, 0, 0, 0, 0]);
+        assert_ne!(check_reveal(reveal), check_reveal(&out[2]));
+    }
 
-        // Lose target -> selector=2 StopRotatingToTarget + selector=3 Idle + 0x048C(None).
-        let mut lose_out = Vec::new();
-        view.append_tower_aggro(&world, |id| id != hero, &mut lose_out);
-        let lose_rot: Vec<_> = lose_out
+    #[test]
+    fn aral_removed_minion_finishes_stop_before_the_next_lock() {
+        let (mut world, tower, hero) = test_world();
+        world.tick = 15 * halcyon_sim::TICK_HZ - 1;
+        world.step();
+        let index = world
+            .entities
             .iter()
-            .filter_map(|m| PlayTargetAbilityBody::read_exact(&m.body).ok())
-            .map(|b| (b.actor, b.target, b.selector))
-            .collect();
+            .position(|e| e.kind == Kind::Minion && e.team == 1)
+            .unwrap();
+        let creep = world.entities[index].id;
+        let mut view = View::default();
+        view.declarations(&[
+            declaration(tower, 7),
+            declaration(hero, 17),
+            declaration(creep, 22),
+        ]);
+        view.append_rotation(&world, tower, 7, 7, Some((creep, 22)), &mut Vec::new());
+        world.entities.set_hp(index, 0.);
+        world.step();
+        assert!(world.entities.gameplay_index(creep).is_none());
+        for _ in 0..2 {
+            assert!(aral_tower_frames(&mut view, &world, |_| true).is_empty());
+            world.tick += 1;
+        }
+        check_stop_idle(&aral_tower_frames(&mut view, &world, |_| true));
+        world.tick += 1;
+        assert!(aral_tower_frames(&mut view, &world, |_| true).is_empty());
+        world.tick += 1;
+        let out = aral_tower_frames(&mut view, &world, |_| true);
+        assert_eq!(out.len(), 3);
+        assert_eq!(TowerAggro::decode(&out[0]).unwrap().target_slot, Some(17));
         assert_eq!(
-            lose_rot,
-            vec![(tower_wire, tower_wire, 2), (tower_wire, tower_wire, 3)]
+            out[1].body[8],
+            TurretAbilitySelector::RotateTowardsTarget as u8
         );
-        for m in lose_out
-            .iter()
-            .filter(|m| m.is(crate::Opcode::PlayTargetAbility))
-        {
-            assert!(crate::transport::recording::is_recordable_message(
-                m.clone()
-            ));
+        check_reveal(&out[2]);
+    }
+
+    #[test]
+    fn aral_target_death_and_tower_death_each_clear_once_after_the_death() {
+        let (mut world, tower, hero) = test_world();
+        let mut view = View::default();
+        view.declarations(&[declaration(tower, 7), declaration(hero, 17)]);
+        let _ = aral_tower_frames(&mut view, &world, |_| true);
+        for id in [hero, tower] {
+            let index = world.entities.gameplay_index(id).unwrap();
+            world.entities.set_hp(index, 0.);
+            for _ in 0..2 {
+                assert!(aral_tower_frames(&mut view, &world, |_| true).is_empty());
+                world.tick += 1;
+            }
+            let loss = aral_tower_frames(&mut view, &world, |_| true);
+            if id == hero {
+                check_stop_idle(&loss);
+            } else {
+                assert_eq!(loss, [aral_clear()]);
+            }
+            world.tick += 3;
+            assert!(aral_tower_frames(&mut view, &world, |_| true).is_empty());
         }
     }
 }

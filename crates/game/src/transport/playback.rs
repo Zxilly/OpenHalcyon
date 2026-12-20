@@ -489,6 +489,27 @@ impl ReplayPlaybackController {
     }
 }
 
+/// Sequential playback skips the checkpoint, so both the scene header and
+/// its live delta can carry the same clock. When restoring both, send one
+/// copy of each earlier sample and finish with the requested instant.
+fn seek_records(history: &[TimedReplayBatch], target: f32) -> Batch {
+    let mut last_clock = None;
+    let mut restored = Vec::new();
+    for message in history.iter().flat_map(|batch| &batch.messages) {
+        if message.is(Opcode::SyncWorldClock)
+            && let Ok(clock) = WorldClockBody::read_exact_or_padded(&message.body)
+        {
+            if clock.seconds == target || last_clock == Some(clock.seconds) {
+                continue;
+            }
+            last_clock = Some(clock.seconds);
+        }
+        restored.push(message.clone());
+    }
+    restored.push(WorldClockBody { seconds: target }.encode());
+    restored
+}
+
 /// Spawns a timed playback task streaming [`TimedReplayBatch`]es over an `mpsc::Receiver`.
 pub(crate) fn spawn_timed_stream(
     batches: Vec<TimedReplayBatch>,
@@ -510,16 +531,8 @@ pub(crate) fn spawn_timed_stream(
                     (true, guard.speed, None, false)
                 } else if let Some(mut batch) = guard.batches.get(guard.cursor).cloned() {
                     if seeked && let Some(start) = guard.seek_from.take() {
-                        batch.messages = guard.batches[start..=guard.cursor]
-                            .iter()
-                            .flat_map(|records| records.messages.iter().cloned())
-                            .collect();
-                        batch.messages.push(
-                            WorldClockBody {
-                                seconds: batch.time,
-                            }
-                            .encode(),
-                        );
+                        batch.messages =
+                            seek_records(&guard.batches[start..=guard.cursor], batch.time);
                     }
                     guard.cursor += 1;
                     (guard.paused, guard.speed, Some(batch), seeked)
@@ -866,6 +879,43 @@ mod tests {
         let records = read_chunk_records(temp.path(), id, 0).unwrap();
         assert_eq!(records.len(), 2);
         assert!(read_chunk_records(temp.path(), id, 1).is_err());
+    }
+
+    #[test]
+    fn seeking_at_and_after_a_clock_boundary_does_not_replay_both_samples() {
+        let clock = WorldClockBody { seconds: 110. }.encode();
+        let mut padded = clock.clone();
+        padded.pad_transport_body();
+        let delta = Message::position(1500, 4., 2.);
+        let next = Message::position(1500, 4.25, 2.);
+        let dismiss = Message::known(Opcode::SceneLoadedDismiss, [0]);
+        let history = [
+            TimedReplayBatch {
+                tick: 2200,
+                time: 110.,
+                messages: vec![clock.clone(), dismiss.clone(), delta.clone(), padded],
+            },
+            TimedReplayBatch {
+                tick: 2201,
+                time: 110.05,
+                messages: vec![next.clone()],
+            },
+        ];
+        assert_eq!(
+            seek_records(&history[..1], 110.),
+            [dismiss.clone(), delta.clone(), clock.clone()]
+        );
+        assert_eq!(
+            seek_records(&history, 110.05),
+            [
+                clock,
+                dismiss,
+                delta,
+                next,
+                WorldClockBody { seconds: 110.05 }.encode()
+            ]
+        );
+        assert_eq!(history[0].messages.len(), 4);
     }
 
     #[tokio::test]

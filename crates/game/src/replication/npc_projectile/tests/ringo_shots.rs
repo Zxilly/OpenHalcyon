@@ -3,6 +3,165 @@ use crate::replication::npc_attack;
 use halcyon_protocol::PlayTargetAbilityBody;
 use halcyon_sim::{AbilitySlot, CastTarget, Command, HeroAbilityEvent, Position, ProjectileId};
 
+#[tokio::test]
+async fn double_down_spends_only_the_granted_instance_even_after_rejoining() {
+    use crate::modes::aral;
+    use crate::replication::aral_tests::{connect, room_with_six_seats};
+    use halcyon_protocol::{BuffDefinition as Def, Fields, Opcode};
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.world.entities[0].type_id = halcyon_data::EntityTemplate::Ringo.as_raw();
+    room.phase(crate::RoomPhase::Running);
+    for seat in [0, 3, 4] {
+        room.world.entities.set_position(
+            seat,
+            Position {
+                x: seat as f32,
+                y: 3.,
+            },
+        );
+    }
+    let opening = aral::opening(&mut room, 0, None);
+    let _streams = [0, 1].map(|seat| {
+        room.scene_views[seat].declarations(&opening);
+        connect(&mut room, seat)
+    });
+    let transition = |instance, attack_target| {
+        Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+            source: 1,
+            instance,
+            attack_target,
+        })
+    };
+    let grant = |m: &Message| match m.fields().ok()? {
+        Fields::BuffApplication(v)
+            if v.prefix.definition == Def::RingoDoubleDownCritNext.as_raw() =>
+        {
+            Some(v.prefix.instance)
+        }
+        _ => None,
+    };
+    for (mut events, grants, spent, remaining) in [
+        (
+            vec![
+                transition(990, None),
+                transition(990, Some(4)),
+                transition(991, None),
+            ],
+            vec![2489, 2490],
+            2489u32,
+            Some(2490),
+        ),
+        (
+            vec![
+                transition(991, Some(4)),
+                transition(992, None),
+                transition(991, Some(4)),
+            ],
+            vec![2491],
+            2490,
+            Some(2491),
+        ),
+        (
+            vec![transition(992, Some(4)), transition(992, Some(4))],
+            vec![],
+            2491,
+            None,
+        ),
+    ] {
+        let projectile = ProjectileId::Hero(u64::from(spent));
+        let attack = CombatEvent::Attack {
+            source: 1,
+            target: 4,
+            projectile: Some(projectile),
+        };
+        let secondary = Some(halcyon_sim::CastProjectile {
+            id: ProjectileId::Hero(u64::from(spent) + 100),
+            target: CastTarget::Entity(5),
+        });
+        let shot = HeroAbilityEvent::RingoBasicShot {
+            source: 1,
+            projectile,
+            critical: true,
+            twirling: true,
+            double_down: Some(spent - 1499),
+            split: secondary,
+        };
+        events.push(
+            CombatEvent::BasicProjectile {
+                projectile,
+                source: 1,
+                target: 4,
+                release_tick: room.world.tick,
+                secondary,
+            }
+            .into(),
+        );
+        let at = usize::from(grants.first() == Some(&spent));
+        events.splice(at..at, [Event::Combat(attack), Event::HeroAbility(shot)]);
+        let mut frames = room.build_replication_frames(
+            &events,
+            &Default::default(),
+            &[vec![], vec![]],
+            &[],
+            &[],
+        );
+        collect_into_frames(&mut room, &events, &[], &mut frames);
+        for (seat, frame) in frames.iter().take(2).enumerate() {
+            assert!(frame.phase3_cast_launch.iter().all(|m| grant(m).is_none()));
+            let batch = frame.clone().into_combined();
+            let cancel = batch.iter().position(|m| m.is(Opcode::CancelBuff)).unwrap();
+            let first = cancel + 5;
+            let operands = batch[first..first + 2]
+                .iter()
+                .map(|m| {
+                    let Fields::Projectile(ProjectileAction::FireTracked(shot)) =
+                        m.fields().unwrap()
+                    else {
+                        panic!("expected shot after Double Down")
+                    };
+                    shot.operand
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(operands, [89, 92]);
+            if at == 1 {
+                assert!(batch.iter().position(|m| grant(m) == Some(spent)).unwrap() < cancel);
+            }
+            assert_eq!(batch.iter().filter_map(grant).collect::<Vec<_>>(), grants);
+            let cancels = batch
+                .iter()
+                .filter(|m| m.is(Opcode::CancelBuff))
+                .filter_map(|m| m.buff_mutation())
+                .map(|m| m.instance)
+                .collect::<Vec<_>>();
+            assert_eq!(cancels, [spent], "seat {seat}");
+            let clears = batch
+                .iter()
+                .filter(|m| m.is(Opcode::ClearAbilityOverride))
+                .map(|m| {
+                    halcyon_protocol::ClearAbilityOverrideBody::read_padded_zero(&m.body)
+                        .unwrap()
+                        .key
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(clears, [3, 8, 9, 10]);
+            assert_eq!(room.scene_views[seat].ringo_effects[0], remaining);
+        }
+        let mut joined = opening.clone();
+        room.ability_wire
+            .append_reconnect_frames(&room.world, 0, &mut joined);
+        assert_eq!(
+            joined.iter().filter_map(grant).collect::<Vec<_>>(),
+            remaining.into_iter().collect::<Vec<_>>()
+        );
+        let mut view = View::default();
+        view.declarations_at(&joined, room.world.tick);
+        assert_eq!(view.ringo_effects[0], remaining);
+        room.scene_views[1] = view;
+    }
+}
+
 fn aral_ringo() -> World {
     let data = halcyon_data::GameData::builtin();
     let mut world = World::from_data(3, 6, data).unwrap();
@@ -15,7 +174,7 @@ fn aral_ringo() -> World {
     world
 }
 
-fn release(talent: bool, twirling: bool, second_x: f32) -> (World, Vec<Event>) {
+fn release(talent: bool, twirling: bool, second_x: f32, start: u32) -> (World, Vec<Shot>) {
     let mut world = aral_ringo();
     world.enable_builtin_hero_kits();
     world.entities.set_ability_ranks(0, [1, 3, 0]);
@@ -49,49 +208,45 @@ fn release(talent: bool, twirling: bool, second_x: f32) -> (World, Vec<Event>) {
         }
     }
     world.command(1, Command::Attack(2)).unwrap();
+    let mut state = crate::abilities::AbilityWireState::default();
+    state.projectile_ids = ProjectileIds(start);
     for _ in 0..15 {
         let events = world.step();
-        if events.iter().any(|event| {
-            matches!(
-                event,
-                Event::HeroAbility(HeroAbilityEvent::RingoBasicShot { source: 1, .. })
-            )
-        }) {
-            world.command(1, Command::Stop).unwrap();
-            return (world, events);
+        for event in &events {
+            if let Some((mut primary, extra)) =
+                weapon::collect(&world, &mut state, &[], event, false, &events)
+                && primary.source == 1
+            {
+                assert!(matches!(
+                    event,
+                    Event::Combat(CombatEvent::BasicProjectile { .. })
+                ));
+                let secondary = extra
+                    .and_then(|shot| primary.ringo_split(&world, shot, &mut state.projectile_ids));
+                world.command(1, Command::Stop).unwrap();
+                return (world, secondary.into_iter().chain([primary]).collect());
+            }
         }
     }
-    panic!("Ringo did not release");
+    panic!("Ringo did not fire");
 }
-
-fn project(world: &World, events: &[Event], start: u32) -> Vec<Shot> {
-    let mut next = ProjectileIds(start);
-    let mut primary = events
-        .iter()
-        .find_map(|event| Shot::from_hero_attack(world, event, false, events, &mut next))
-        .unwrap();
-    let split = primary.ringo_split(world, events, &mut next);
-    split.into_iter().chain([primary]).collect()
-}
-
 #[test]
 fn ringo_split_needs_the_talent_buff_and_second_target() {
     for (talent, twirling, x) in [(false, true, 5.), (true, false, 5.), (true, true, 20.)] {
-        let (world, events) = release(talent, twirling, x);
-        assert_eq!(project(&world, &events, 30_000).len(), 1);
+        let (_, shots) = release(talent, twirling, x, 30_000);
+        assert_eq!(shots.len(), 1);
     }
 }
 
 #[test]
 fn ringo_split_shots_are_adjacent_only_for_visible_registered_targets() {
-    let (world, events) = release(true, true, 5.);
     for (start, first) in [
         (30_000, 30_000),
         (60_000, 60_000),
         (ProjectileIds::LAST - 1, ProjectileIds::LAST - 1),
         (ProjectileIds::LAST, ProjectileIds::FIRST),
     ] {
-        let shots = project(&world, &events, start);
+        let (_, shots) = release(true, true, 5., start);
         assert_eq!(shots.len(), 2);
         let mut view = View::default();
         register(&mut view, 1, 21);
@@ -125,8 +280,7 @@ fn ringo_split_shots_are_adjacent_only_for_visible_registered_targets() {
 #[test]
 fn ringo_split_arrives_once_and_survives_loss_of_primary() {
     for lost in [None, Some(2), Some(4)] {
-        let (mut world, events) = release(true, true, 5.);
-        let shots = project(&world, &events, 30_000);
+        let (mut world, shots) = release(true, true, 5., 30_000);
         assert_eq!(shots.len(), 2);
         assert_ne!(shots[0].projectile, shots[1].projectile);
         if let Some(id) = lost {
@@ -142,8 +296,9 @@ fn ringo_split_arrives_once_and_survives_loss_of_primary() {
                         source: 1,
                         target: 4,
                         projectile,
+                        presentation: Some(presentation),
                         ..
-                    }) => hits.push(projectile),
+                    }) => hits.push((projectile, presentation.school)),
                     Event::Combat(CombatEvent::ProjectileEnded {
                         source: 1,
                         projectile,
@@ -166,7 +321,15 @@ fn ringo_split_arrives_once_and_survives_loss_of_primary() {
             assert!(hits.is_empty());
             assert_eq!(ended[1].2, halcyon_sim::ProjectileEnd::TargetLost);
         } else {
-            assert_eq!(hits, [shots[0].projectile]);
+            // Both components of the same secondary arrive even when
+            // the original target was lost (ARAL 02 #5678 and #5680).
+            assert_eq!(
+                hits,
+                [
+                    (shots[0].projectile, halcyon_sim::DamageSchool::Crystal),
+                    (shots[0].projectile, halcyon_sim::DamageSchool::Weapon),
+                ]
+            );
             assert_eq!(ended[1].2, halcyon_sim::ProjectileEnd::Arrived);
         }
     }
@@ -197,34 +360,26 @@ fn ringo_aral_main_projectile_matches_b98d3255() {
         (10, true, 0x4f80_3393, 92),
         (3, true, 0x4f80_3393, 92),
     ] {
-        let mut events = vec![
+        let events = vec![
             HeroAbilityEvent::RingoBasicShot {
                 source: 1,
                 projectile: ProjectileId::Hero(6),
                 critical: true,
                 twirling: !twirling,
+                double_down: Some(456),
                 split: None,
             }
             .into(),
             HeroAbilityEvent::RingoBasicShot {
                 source: 1,
                 projectile,
-                critical: selector == 10,
+                critical: selector == 10 || selector == 3,
                 twirling,
+                double_down: (selector == 3).then_some(123),
                 split: None,
             }
             .into(),
         ];
-        if selector == 3 {
-            events.push(
-                HeroAbilityEvent::DoubleDown {
-                    source: 1,
-                    instance: 123,
-                    attack_target: Some(2),
-                }
-                .into(),
-            );
-        }
         let alt = selector != 8;
         let play = npc_attack::release(&world, &attack, alt, &events, |_| true).unwrap();
         assert_eq!(
@@ -233,8 +388,17 @@ fn ringo_aral_main_projectile_matches_b98d3255() {
                 .selector,
             selector
         );
-        let mut next = ProjectileIds(30_000);
-        let shot = Shot::from_hero_attack(&world, &attack, alt, &events, &mut next).unwrap();
+        let mut state = crate::abilities::AbilityWireState::default();
+        assert!(weapon::collect(&world, &mut state, &[], &attack, alt, &events).is_none());
+        let fired = CombatEvent::BasicProjectile {
+            source: 1,
+            target: 2,
+            projectile,
+            release_tick: world.tick,
+            secondary: None,
+        }
+        .into();
+        let (shot, _) = weapon::collect(&world, &mut state, &[], &fired, !alt, &[]).unwrap();
         assert!(shot.project(&view, &|id| id == 1).is_none());
         let message = shot.project(&view, &|_| true).unwrap();
         assert!(recordable(&message));
@@ -272,21 +436,20 @@ fn ringo_aral_twirling_silver_expires_and_crit_follows_release() {
         }
         world.command(1, Command::Attack(2)).unwrap();
         let mut observed = Vec::new();
+        let mut state = crate::abilities::AbilityWireState::default();
         for _ in 0..7 * halcyon_sim::TICK_HZ {
             let events = world.step();
             for event in &events {
-                if matches!(
-                    event,
-                    Event::Combat(CombatEvent::Attack {
+                if let Some((shot, _)) =
+                    weapon::collect(&world, &mut state, &[], event, false, &events)
+                    && let Event::Combat(CombatEvent::BasicProjectile {
                         source: 1,
                         target: 2,
+                        release_tick,
                         ..
-                    })
-                ) {
-                    let mut next = ProjectileIds(30_000);
-                    let shot =
-                        Shot::from_hero_attack(&world, event, false, &events, &mut next).unwrap();
-                    observed.push((world.tick, shot.operand));
+                    }) = event
+                {
+                    observed.push((*release_tick, shot.operand));
                 }
             }
         }

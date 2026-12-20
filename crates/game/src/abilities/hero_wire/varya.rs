@@ -11,12 +11,58 @@ use halcyon_sim::{CombatEvent, Event, HeroAbilityEvent, SimBuffKind, TICK_HZ, Wo
 
 use crate::abilities::cooldowns::SHARED_ATTACK_KEY as CHAIN_COOLDOWN_KEY;
 
+pub(super) mod arc;
+
+// ARAL 00 #21930, #63705, #92746 and ARAL 07 #18121. Each rank
+// adds an independent permanent 960 and exactly ten attack speed points.
+pub(super) fn passive(actor: u32, instance: u32) -> [Message; 2] {
+    let wire = u32::from(wire_id(actor));
+    [
+        super::packets::grant_effect(
+            wire,
+            wire,
+            instance,
+            Def::VaryaPassiveAttackSpeed,
+            -1.,
+            None,
+        ),
+        super::packets::attribute_delta(
+            wire,
+            u32::MAX,
+            halcyon_sim::NativeItemStat::AttackSpeed,
+            0.1,
+        ),
+    ]
+}
+
+pub(in crate::abilities) fn learn(
+    world: &World,
+    state: &mut AbilityWireState,
+    index: usize,
+    slot: halcyon_sim::AbilitySlot,
+    batch: &mut Vec<Message>,
+) {
+    if !world.is_aral_lane()
+        || slot != halcyon_sim::AbilitySlot::C
+        || world.entities[index].type_id != halcyon_data::EntityTemplate::Varya.as_raw()
+    {
+        return;
+    }
+    let source = world.entities[index].id;
+    let instance = state.alloc_buff();
+    state.varya_passives.push((source, instance));
+    batch.extend(passive(source, instance));
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Effect {
     Damage,
     Beam,
     Primary,
     Secondary { previous: u32 },
+    SpearBeam { previous: u32 },
+    ArcBeam,
+    Barrier { amount: f32 },
     Watch { quick: bool },
     Impact,
     StormCast { started: u64 },
@@ -52,6 +98,9 @@ impl Pulse {
             Effect::Beam => (Def::VaryaBeamFx, 0x3666),
             Effect::Primary => (Def::VaryaChainBeamPrimary, 0x3666),
             Effect::Secondary { .. } => (Def::VaryaChainBeamSecondary, 0x3666),
+            Effect::SpearBeam { .. } => (Def::VaryaSpearBeam, 0x3666),
+            Effect::ArcBeam => (Def::VaryaBDamageBeam, 0x34cc),
+            Effect::Barrier { .. } => (Def::VaryaBBarrier, 0x4000),
             Effect::Watch { quick } => (
                 Def::VaryaSpearWatchForStun,
                 if quick { 0x3800 } else { 0x3c66 },
@@ -98,7 +147,9 @@ impl Pulse {
         visible(self.source)
             && visible(self.target)
             && match self.effect {
-                Effect::Secondary { previous } => visible(previous),
+                Effect::Secondary { previous } | Effect::SpearBeam { previous } => {
+                    visible(previous)
+                }
                 _ => true,
             }
     }
@@ -108,6 +159,8 @@ impl Pulse {
             Effect::Damage => Def::VaryaBeamDamage,
             Effect::Primary => Def::VaryaChainBeamPrimary,
             Effect::Secondary { .. } => Def::VaryaChainBeamSecondary,
+            Effect::SpearBeam { .. } => Def::VaryaSpearBeam,
+            Effect::ArcBeam => Def::VaryaBDamageBeam,
             Effect::Impact => Def::VaryaSpearImpact,
             Effect::StrikeHit(def) => def,
             Effect::StormCast { .. }
@@ -116,6 +169,7 @@ impl Pulse {
             | Effect::EnemyWarning
             | Effect::Watch { .. }
             | Effect::Beam
+            | Effect::Barrier { .. }
             | Effect::QuickSpear
             | Effect::Speed { .. } => {
                 return None;
@@ -131,7 +185,10 @@ impl Pulse {
         }
         let words = match self.effect {
             Effect::Beam | Effect::Primary => Some([0, 0, prefix.source, 1]),
-            Effect::Secondary { previous } => Some([0, 0, u32::from(wire_id(previous)), 0]),
+            Effect::Secondary { previous } | Effect::SpearBeam { previous } => {
+                Some([0, 0, u32::from(wire_id(previous)), 0])
+            }
+            Effect::ArcBeam => Some([0, 0, prefix.source, 0]),
             Effect::Speed { .. } => Some([1.1_f32.to_bits(), 0, 0, 0]),
             // ARAL 00 #34272, #64788, #84140 and ARAL 07 #18244,
             // #41058. The first word tracks time since StartSimulation.
@@ -308,7 +365,42 @@ pub(super) fn cancel_storm(
 }
 
 pub(in crate::abilities) fn expire(state: &mut AbilityWireState, tick: u64) {
-    state.varya_pulses.retain(|pulse| pulse.expires > tick);
+    state.varya_pulses.retain(|pulse| {
+        pulse.expires > tick
+            || pulse.expires == tick && matches!(pulse.effect, Effect::Barrier { .. })
+    });
+}
+
+pub(super) fn spear_beam(
+    state: &mut AbilityWireState,
+    source: u32,
+    target: u32,
+    previous: u32,
+    tick: u64,
+) -> Message {
+    Pulse::start(state, tick, source, target, Effect::SpearBeam { previous }).live()
+}
+
+fn strike_effect(template: halcyon_data::CombatChildTemplate) -> Option<Effect> {
+    use halcyon_data::CombatChildTemplate as Child;
+    let def = match template {
+        Child::VaryaStrikeA => Def::VaryaStrikeHitA,
+        Child::VaryaStrikeB => Def::VaryaStrikeHitB,
+        Child::VaryaStrikeC => Def::VaryaStrikeHitC,
+        Child::VaryaStrikeTalent => Def::VaryaStrikeHitTalent,
+        _ => return None,
+    };
+    Some(Effect::StrikeHit(def))
+}
+
+pub(super) fn storm_impact(
+    state: &mut AbilityWireState,
+    tick: u64,
+    source: u32,
+    target: u32,
+    template: halcyon_data::CombatChildTemplate,
+) -> Option<Message> {
+    Some(Pulse::start(state, tick, source, target, strike_effect(template)?).live())
 }
 
 pub(in crate::abilities) fn spear_impact(
@@ -343,6 +435,15 @@ pub(super) fn collect(
     frames: &mut AbilityTickFrames,
 ) {
     let (source, target, effect) = match *event {
+        Event::Combat(CombatEvent::Damage {
+            source,
+            target,
+            effect: halcyon_sim::ImpactEffect::VaryaSpearHop { previous },
+            ..
+        }) if scope != ProjectileScope::Aral => (source, target, Effect::SpearBeam { previous }),
+        Event::HeroAbility(HeroAbilityEvent::VaryaArcHit { source, target, .. }) => {
+            (source, target, Effect::ArcBeam)
+        }
         Event::HeroAbility(HeroAbilityEvent::VaryaBasicHit { source, target }) => {
             (source, target, Effect::Damage)
         }
@@ -357,16 +458,12 @@ pub(super) fn collect(
             target,
             template,
         }) => {
-            use halcyon_data::CombatChildTemplate as Child;
-            let def = match template {
-                Child::VaryaStrikeA => Def::VaryaStrikeHitA,
-                Child::VaryaStrikeB => Def::VaryaStrikeHitB,
-                Child::VaryaStrikeC => Def::VaryaStrikeHitC,
-                _ => return, // No captured talent impact identifier.
+            let Some(strike) = strike_effect(template) else {
+                return;
             };
-            (source, target, Effect::StrikeHit(def))
+            (source, target, strike)
         }
-        Event::HeroAbility(HeroAbilityEvent::VaryaSpearHit { source, target }) => {
+        Event::HeroAbility(HeroAbilityEvent::VaryaSpearHit { source, target, .. }) => {
             (source, target, Effect::Impact)
         }
         Event::HeroAbility(HeroAbilityEvent::VaryaSpeed {
@@ -380,7 +477,7 @@ pub(super) fn collect(
                 cooldown: chain_target.map(|_| cooldown_seconds),
             },
         ),
-        Event::Combat(CombatEvent::BuffApplied { buff }) => {
+        Event::Combat(CombatEvent::BuffApplied { buff, .. }) => {
             let effect = match buff.kind {
                 SimBuffKind::VaryaChainBeamPrimary => Effect::Primary,
                 SimBuffKind::VaryaChainBeamSecondary => {
@@ -403,9 +500,32 @@ pub(super) fn collect(
         }
         _ => return,
     };
+    let arc_landing = state
+        .arc_recursions
+        .get(&source)
+        .is_some_and(super::arc_recursion::Window::last_dash);
     let mut emit = |effect, target, after_damage: bool| {
         let pulse = Pulse::start(state, world.tick, source, target, effect);
         frames.observer_beams.push(pulse);
+        let mut contact = pulse
+            .hit()
+            .filter(|_| world.is_aral_lane() || world.is_5v5_enabled())
+            .map(|(_, _, marker)| {
+                let trailing = matches!(effect, Effect::Damage).then(|| {
+                    let beam = Pulse::start(state, world.tick, source, target, Effect::Beam);
+                    frames.observer_beams.push(beam);
+                    beam.live()
+                });
+                super::reveal::Pending {
+                    source,
+                    target,
+                    marker,
+                    message: pulse.live(),
+                    trailing,
+                    reward: arc::Reward::for_contact(event),
+                    seats: Vec::new(),
+                }
+            });
         let deliveries = if after_damage {
             &mut frames.impact_and_cleanup
         } else {
@@ -419,7 +539,9 @@ pub(super) fn collect(
                 if !view.knows(id) {
                     return false;
                 }
-                if let Some(index) = world.entities.gameplay_index(id) {
+                if let Some(index) = world.entities.gameplay_index(id)
+                    && (!world.is_aral_lane() || world.entities.hp(index) > 0.)
+                {
                     return world.entities[index].team == viewer.team
                         || (scope == ProjectileScope::FullMap && !world.is_stealthed(index))
                         || world.visible_index(viewer.team, index);
@@ -427,12 +549,17 @@ pub(super) fn collect(
                 // 8410 is removed by the simulation after the basic hit,
                 // but its scene slot survives from 0430 until 040B. Only a
                 // witness may draw the beam through that fallen primary.
-                if !world.is_5v5_enabled() || id == source {
+                if !(world.is_5v5_enabled() || world.is_aral_lane()) || id == source {
                     return false;
                 }
                 if id == target
                     && sent.get(seat).is_some_and(|frame| {
-                        super::reveal::witnessed_lethal_impact(frame, source, target)
+                        super::reveal::witnessed_lethal_impact(
+                            frame,
+                            source,
+                            target,
+                            world.is_aral_lane(),
+                        )
                     })
                 {
                     return true;
@@ -440,28 +567,38 @@ pub(super) fn collect(
                 view.mirror.can_emit_respawn(id)
                     && match effect {
                         Effect::Beam | Effect::Primary => id == target,
-                        Effect::Secondary { previous } => id == previous,
+                        Effect::Damage if world.is_aral_lane() => id == target,
+                        Effect::Secondary { previous } | Effect::SpearBeam { previous } => {
+                            id == previous
+                        }
                         _ => false,
                     }
             }) {
-                deliveries.push((
-                    TargetedDelivery::PrivateSeat(seat),
-                    pulse.launch().collect(),
-                ));
+                if let Some(pending) = &mut contact {
+                    pending.seats.push(seat);
+                } else {
+                    deliveries.push((
+                        TargetedDelivery::PrivateSeat(seat),
+                        pulse.launch().collect(),
+                    ));
+                }
             }
         }
+        frames.pending_beams.extend(contact);
     };
     match effect {
         Effect::Damage => {
             emit(Effect::Damage, target, false);
-            emit(Effect::Beam, target, true);
+            if !world.is_5v5_enabled() && !world.is_aral_lane() {
+                emit(Effect::Beam, target, true);
+            }
         }
         Effect::Speed { cooldown } => {
-            // On Rise the second 962 already played before the chain.
-            if cooldown.is_some() && !world.is_5v5_enabled() {
+            // Both Rise and ARAL refresh the beam before the chain.
+            if cooldown.is_some() && !world.is_5v5_enabled() && !world.is_aral_lane() {
                 emit(Effect::Beam, target, false);
             }
-            emit(effect, source, false);
+            emit(effect, source, arc_landing && cooldown.is_none());
         }
         _ => emit(effect, target, false),
     }

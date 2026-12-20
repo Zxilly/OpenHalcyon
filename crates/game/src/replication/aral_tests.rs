@@ -43,6 +43,106 @@ pub(super) fn connect(room: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> 
 }
 
 #[tokio::test]
+async fn aral_rejoin_streams_the_pad_before_respawn_while_scene_confirmation_is_pending() {
+    use halcyon_protocol::{ActorRespawnBody, ConfirmSceneOwnerBody};
+    for (index, height) in [(0, 1.3), (3, 1.5)] {
+        let shared = room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.world.tick = 100 * halcyon_sim::TICK_HZ;
+        let request = Message::known(Opcode::RequestSceneSnapshot, [0; 6]);
+        let confirm = ConfirmSceneOwnerBody {
+            actor: 1500,
+            flag: 1,
+        }
+        .encode_padded();
+        let player = room.players[0];
+        let (tx, mut prior) = mpsc::channel(64);
+        let (_, _, first, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+        for m in [
+            request.clone(),
+            confirm.clone(),
+            Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+        ] {
+            room.receive(0, 0, m).unwrap();
+        }
+        room.seats[0].world_actor_written = true;
+        room.world_connected(0, 0);
+        assert!(room.seats[0].preamble.confirmed());
+        room.detach(0, 0, first);
+        assert!(room.seats[0].presence.is_absent());
+        while prior.try_recv().is_ok() {}
+
+        let start = room.world.tick;
+        let id = room.world.entities[index].id;
+        let wire = messages::wire_id(id);
+        let actor = u32::from(wire);
+        let home = room.world.aral_hero_pad(id).unwrap();
+        room.world.entities.set_hp(index, 0.);
+        room.world.entities.set_respawn(index, start + 7);
+        // A second control stream has sent 046E without 0471. It has
+        // no roster subscription and must receive neither action.
+        let other = room.players[1];
+        let (tx, mut waiting) = mpsc::channel(64);
+        room.attach(other, tx, watch::channel(false).0).unwrap();
+        room.receive(1, 0, request.clone()).unwrap();
+        assert!(!room.seats[1].control_events_ready());
+        let (tx, mut rx) = mpsc::channel(64);
+        let (_, _, current, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
+        assert_ne!(first, current);
+        room.receive(0, 0, request).unwrap();
+        assert!(!room.seats[0].control_events_ready());
+        room.receive(0, 0, confirm).unwrap();
+        assert!(room.seats[0].control_events_ready());
+        assert!(!room.seats[0].preamble.confirmed());
+        assert!(room.scene_views[0].mirror.can_emit_respawn(id));
+        room.detach(0, 0, first);
+        assert_eq!(room.seats[0].gameplay_peer().unwrap().generation, current);
+        let mut lifecycle = Vec::new();
+        for age in 1..=7 {
+            room.tick();
+            if age == 1 {
+                // The approach queued behind the scene while the writer
+                // was still busy. Completing the scene clears AFK.
+                room.seats[0].world_actor_written = true;
+                room.world_connected(0, 0);
+                assert!(!room.seats[0].presence.is_absent());
+            }
+            if index == 3 {
+                assert!(!room.scene_views[0].mirror.get(id).unwrap().visible);
+            }
+            for m in std::iter::from_fn(|| rx.try_recv().ok()).flat_map(Delivery::into_records) {
+                if matches!(
+                    m.known_opcode(),
+                    Some(Opcode::TeleportTo | Opcode::MoveToCorrection | Opcode::ActorRespawn)
+                ) && m.body.starts_with(&actor.to_be_bytes())
+                {
+                    lifecycle.push((age, m));
+                }
+            }
+        }
+        assert!(prior.try_recv().is_err());
+        assert!(
+            std::iter::from_fn(|| waiting.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .all(|m| !matches!(
+                    m.known_opcode(),
+                    Some(Opcode::TeleportTo | Opcode::MoveToCorrection | Opcode::ActorRespawn)
+                ))
+        );
+        let position = [home.x, height, home.y];
+        assert_eq!(
+            lifecycle,
+            [
+                (1, Message::actor_relocation(actor, position, 1)),
+                (1, Message::position(wire, home.x, home.y)),
+                (7, ActorRespawnBody { actor, position }.encode_padded()),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
 async fn aral_crystal_and_surrender_keep_different_credit_rules_until_the_final_result() {
     use halcyon_protocol::{
         AttributeChange, EndMatchBody, EndMatchReason, ResourceChange, SurrenderVote,
@@ -174,6 +274,10 @@ async fn aral_crystal_and_surrender_keep_different_credit_rules_until_the_final_
                     .filter(|m| m.is(Opcode::CrystalShattered))
                     .count(),
                 usize::from(!surrender)
+            );
+            assert!(
+                stream.iter().all(|m| !m.is(Opcode::SetSimulationSpeed)),
+                "ARAL seat {seat} changed speed during settlement"
             );
         }
         let stream = &received[1];

@@ -1,0 +1,245 @@
+//! Simulation expiry and the timer already advertised to clients can
+//! diverge. A suppressed refresh still changes reconnect state. Once the
+//! advertised timer elapses, no duration or stack delta can revive it.
+use super::{
+    AbilityWireState, ActiveSimBuffWire, BuffDefinition, Message, TICK_HZ, TargetedDelivery,
+    is_vision_reveal_buff, packets, seconds_to_ticks, wire_id,
+};
+use halcyon_protocol::{BuffExtras, BuffPrefix};
+
+/// What a second grant to the same target from the same source means.
+/// The order of the grant within the tick is independent of its identity.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reapply {
+    Independent,
+    /// A checkpoint keeps the first visible grant and extends it.
+    Refresh,
+    /// One gameplay slot. Each pulse supersedes the last client instance.
+    Replace,
+}
+
+impl Reapply {
+    pub(super) fn for_definition(def: BuffDefinition) -> Self {
+        use BuffDefinition::*;
+        match def {
+            // 02 #17472..18701. All 95 grants have different instances.
+            InaraCSpeedBoost => Self::Replace,
+            SpeedDecayingUsingBuffVar
+            | AralOnSpawnPlatform
+            | SpawnStageMidMatchSpeedBoost
+            | SpawnStageMatchStartShoppingDelay
+            | SpawnStageMatchStartSpeedBoost
+            | RevealToBestowersTeam
+            | RiverCombatLockout
+            | RiverBonus
+            | IdrisABarrierLockout
+            | SkyeLockedOnSkye
+            | SkyeLockedOnTarget
+            | SkyeCircleStrafing
+            | SkyeJumpJetsPending => Self::Refresh,
+            _ => Self::Independent,
+        }
+    }
+
+    /// c65272bb: only compact 61/66 attack pulses share a timer.
+    /// Longer reveals and permanent vision remain independent.
+    pub(crate) fn observed(prefix: BuffPrefix, extras: Option<BuffExtras>) -> Self {
+        match BuffDefinition::from_raw(prefix.definition) {
+            Some(BuffDefinition::Revealed | BuffDefinition::GloballyVisible)
+                if extras.is_none()
+                    && prefix.source == prefix.target
+                    && prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS =>
+            {
+                Self::Refresh
+            }
+            Some(def) => Self::for_definition(def),
+            None => Self::Independent,
+        }
+    }
+}
+
+impl AbilityWireState {
+    /// The scene is built from simulation slots before native frames are
+    /// appended. Both feeds must address the same live client grant.
+    pub(crate) fn resume_instance(&self, tick: u64, buff: &mut halcyon_sim::ActiveSimBuff) {
+        if let Some(active) = self.sim_buffs.get(&(buff.target, buff.instance))
+            && Reapply::for_definition(active.definition) == Reapply::Replace
+            && super::sim_buff_to_wire(buff.kind) == Some(active.definition)
+            && active.source_wire == u32::from(wire_id(buff.source))
+            && !active.timer.elapsed(tick)
+        {
+            buff.instance = active.wire_instance;
+        }
+    }
+}
+
+const RENEW_WINDOW: f32 = 0.6;
+const MIN_EXTENSION: f32 = 1.;
+const MIN_RENEW_INTERVAL: u64 = 2 * TICK_HZ;
+const LARGE_CUT: f32 = 2.;
+
+/// The same ledger owns expiry, refresh, removal and resume for all
+/// paths. Only the position of the initial declaration differs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum GrantAt {
+    Contact,
+    Shield,
+    Status,
+    /// An area that samples positions after movement.
+    Pulse,
+}
+
+impl GrantAt {
+    pub(super) fn aral(buff: halcyon_sim::ActiveSimBuff) -> Self {
+        use halcyon_sim::SimBuffKind;
+        match buff.kind {
+            // 00 #19620..24 and #30112..17. These marks precede
+            // detonation damage and the last debit of the field.
+            SimBuffKind::LyraSigilSpeedBoost if buff.instance != 0 => Self::Contact,
+            // 02 #27484. The mark follows true sight and precedes the backstep.
+            SimBuffKind::LanceGuard | SimBuffKind::InaraBanishMark => Self::Contact,
+            // 02 #7810..16. All slows precede the talent's first heal.
+            SimBuffKind::InaraDanceSlow => Self::Contact,
+            // 02 #17618..20 follow the 0403 and its cast anchor.
+            SimBuffKind::InaraRallySpeed => Self::Pulse,
+            SimBuffKind::AmaelPowerPoseDamage | SimBuffKind::AmaelPowerReady => Self::Contact,
+            kind if super::lance::guard_effect(kind) || super::ardan_vanguard::effect(kind) => {
+                Self::Shield
+            }
+            _ => Self::Status,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Timer {
+    expires: Option<u64>,
+    advertised_at: u64,
+    advertised_seconds: f32,
+}
+
+fn deadline(now: u64, seconds: f32) -> Option<u64> {
+    (seconds.is_finite() && seconds > 0.).then(|| now.saturating_add(seconds_to_ticks(seconds)))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Change {
+    Quiet,
+    Duration(f32),
+    Declare(f32),
+    Ended,
+}
+
+impl Timer {
+    pub(super) fn new(tick: u64, runtime: f32, advertised: f32) -> Self {
+        Self {
+            expires: deadline(tick, runtime),
+            advertised_at: tick,
+            advertised_seconds: advertised,
+        }
+    }
+
+    pub(super) fn elapsed(self, tick: u64) -> bool {
+        self.expires.is_some_and(|end| tick >= end)
+    }
+
+    pub(super) fn remaining(self, tick: u64) -> Option<f32> {
+        match self.expires {
+            Some(end) if tick >= end => None,
+            Some(end) => Some((end - tick) as f32 / TICK_HZ as f32),
+            None => Some(-1.),
+        }
+    }
+
+    fn change(&mut self, tick: u64, duration: Option<f32>, stacks_changed: bool) -> Change {
+        if let Some(seconds) = duration {
+            self.expires = deadline(tick, seconds);
+        }
+        let Some(remaining) = self.remaining(tick) else {
+            return Change::Ended;
+        };
+        let elapsed_ticks = tick.saturating_sub(self.advertised_at);
+        let left = self.advertised_seconds - elapsed_ticks as f32 / TICK_HZ as f32;
+        if self.advertised_seconds > 0. && left <= 0. && (duration.is_some() || stacks_changed) {
+            return Change::Declare(duration.unwrap_or(remaining));
+        }
+        let Some(seconds) = duration else {
+            return Change::Quiet;
+        };
+        // #266. A frequent top-up while the client has plenty of time
+        // updates the simulation deadline only. Cuts are independent.
+        let delta = seconds - left.max(0.);
+        if (left <= RENEW_WINDOW && delta >= MIN_EXTENSION && elapsed_ticks >= MIN_RENEW_INTERVAL)
+            || delta <= -LARGE_CUT
+        {
+            Change::Duration(seconds)
+        } else {
+            Change::Quiet
+        }
+    }
+}
+
+impl ActiveSimBuffWire {
+    /// Renew just the effect. No new cost, ability override, speed
+    /// adjustment or attack animation belongs to a replacement timer.
+    pub(super) fn update(
+        &mut self,
+        target: u32,
+        tick: u64,
+        duration: Option<f32>,
+        stacks: Option<u32>,
+    ) -> Option<(TargetedDelivery, Vec<Message>)> {
+        let changed = stacks.filter(|n| *n != self.last_sent_stacks);
+        let change = self.timer.change(tick, duration, changed.is_some());
+        let mut batch = Vec::new();
+        let mut source = None;
+        let mut count = changed;
+        match change {
+            Change::Ended => return None,
+            Change::Quiet => {}
+            _ if is_vision_reveal_buff(self.definition) && changed.is_none() => return None,
+            Change::Duration(seconds) => {
+                batch.push(packets::update_buff_duration(
+                    self.target_wire,
+                    self.wire_instance,
+                    seconds,
+                )?);
+                self.timer = Timer::new(tick, seconds, seconds);
+            }
+            Change::Declare(seconds) => {
+                let grant = packets::buff_prefix(
+                    self.target_wire,
+                    self.source_wire,
+                    self.wire_instance,
+                    self.definition,
+                    seconds,
+                );
+                batch.push(packets::compact_grant(grant)?);
+                self.timer = Timer::new(tick, seconds, grant.duration());
+                if self.source_wire != self.target_wire {
+                    source = Some(self.source_wire.checked_sub(u32::from(wire_id(0)))?);
+                }
+                // An application starts at one stack. Restore the full
+                // count even when this event changed only the duration.
+                count = Some(changed.unwrap_or(self.last_sent_stacks)).filter(|n| *n != 1);
+            }
+        }
+        if let Some(count) = count {
+            batch.push(packets::update_buff_stack(
+                self.target_wire,
+                self.wire_instance,
+                count,
+            )?);
+        }
+        if let Some(n) = changed {
+            self.last_sent_stacks = n;
+        }
+        (!batch.is_empty()).then_some((
+            TargetedDelivery::VisibleTo {
+                source: target,
+                target: source,
+            },
+            batch,
+        ))
+    }
+}

@@ -1,0 +1,429 @@
+//! ARAL permanent equipment effects. The native stream addresses effects
+//! independently from inventory handles, including across recipe upgrades.
+use self::Buff::*;
+use crate::Message;
+use crate::modes::scene::spawn_stage::periodic_instance;
+use crate::replication::messages::{self, wire_id};
+use halcyon_protocol::{
+    AttributeChange, BuffApplication, BuffChange, BuffDefinition as Buff, BuffMutation, BuffPrefix,
+};
+use halcyon_sim::{BasicItem, ItemEvent, NativeItemStat, RemainingEquipment, World};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Change {
+    Equip {
+        capacity: Option<u16>,
+    },
+    Consume {
+        travel_speed: f32,
+        retained: Option<RemainingEquipment>,
+    },
+    Sell {
+        retained: Option<RemainingEquipment>,
+    },
+    Restore {
+        handle: u32,
+    },
+}
+
+impl Change {
+    fn removes(self) -> bool {
+        matches!(self, Self::Consume { .. } | Self::Sell { .. })
+    }
+}
+
+// The order is the observed compact application order, including shared
+// passives. Repeated purchases and upgrades reuse an actor's effect handle.
+const CONTROLLERS: &[(BasicItem, &[Buff])] = &[
+    (
+        BasicItem::BreakingPoint,
+        &[ItemBreakingPointControl, ItemBreakingPoint],
+    ),
+    (
+        BasicItem::DragonsEye,
+        &[ItemDragonsEyeControl, ItemDragonsEyeCrystalBonus],
+    ),
+    (BasicItem::MinionsFoot, &[ItemMinionsFoot]),
+    (BasicItem::SprintBoots, &[ItemSprintBoots]),
+    (BasicItem::TravelBoots, &[ItemTravelBoots, ItemTravel]),
+    (BasicItem::WarTreads, &[ItemTravelBoots, ItemTravel]),
+    (BasicItem::JourneyBoots, &[ItemJourneyBoots, ItemTravel]),
+    (
+        BasicItem::HalcyonChargers,
+        &[ItemTravel, ItemTravelBoots, ItemHalcyonChargers],
+    ),
+    (BasicItem::CapacitorPlate, &[ItemCapacitorPlateControl]),
+    (BasicItem::PiercingShard, &[ItemPiercingShardPen]),
+    (
+        BasicItem::BrokenMyth,
+        &[ItemPiercingShardPen, ItemBrokenMythPen],
+    ),
+    (BasicItem::PiercingSpear, &[ItemPiercingSpearPen]),
+    (
+        BasicItem::Bonesaw,
+        &[ItemBonesaw, ItemPiercingSpearPen, ItemBonesawPen],
+    ),
+    (
+        BasicItem::Pulseweave,
+        &[ItemPulseweaveControl, ItemLifespring],
+    ),
+    (BasicItem::AlternatingCurrent, &[ItemCanAlternatingCurrent]),
+    (BasicItem::Aftershock, &[ItemAftershock]),
+    (BasicItem::FountainOfRenewal, &[ItemLifespring]),
+    (BasicItem::Lifespring, &[ItemLifespring]),
+    (BasicItem::MetalJacket, &[ItemMetalJacketControl]),
+    (BasicItem::SeraphicShell, &[ItemSeraphicShell]),
+    (BasicItem::Clockwork, &[ItemClockwork]),
+    (BasicItem::Frostburn, &[ItemFrostburnControl]),
+    (BasicItem::Spellfire, &[ItemSpellfireControl]),
+    (BasicItem::Spellsword, &[ItemSpellswordControl]),
+    (BasicItem::SlumberingHusk, &[ItemSlumberingHuskControl]),
+    (BasicItem::StormguardBanner, &[ItemStormguardBanner]),
+    (
+        BasicItem::Stormcrown,
+        &[ItemStormguardBanner, ItemStormcrown],
+    ),
+    (
+        BasicItem::BookOfEulogies,
+        &[
+            ItemLowVamp,
+            ItemBookOfEulogiesControl,
+            ItemUnifiedVampControl,
+        ],
+    ),
+    (
+        BasicItem::BarbedNeedle,
+        &[
+            ItemMidVamp,
+            ItemBookOfEulogiesControl,
+            ItemUnifiedVampControl,
+        ],
+    ),
+    (
+        BasicItem::PoisonedShiv,
+        &[
+            ItemMidVamp,
+            ItemUnifiedVampControl,
+            ItemPoisonedShiv,
+            ItemBookOfEulogiesControl,
+        ],
+    ),
+    (
+        BasicItem::SerpentMask,
+        &[
+            ItemHighVamp,
+            ItemBookOfEulogiesControl,
+            ItemSerpentMaskControl,
+            ItemSerpentMask,
+            ItemUnifiedVampControl,
+        ],
+    ),
+    (
+        BasicItem::EveOfHarvest,
+        &[
+            ItemEveOfHarvestControl,
+            ItemEveOfHarvest,
+            ItemHighVamp,
+            ItemUnifiedVampControl,
+        ],
+    ),
+];
+
+fn controllers(item: BasicItem) -> &'static [Buff] {
+    CONTROLLERS
+        .iter()
+        .find(|(kind, _)| *kind == item)
+        .map_or(&[], |(_, defs)| *defs)
+}
+
+pub(crate) fn is_controller(buff: Buff) -> bool {
+    CONTROLLERS.iter().any(|(_, defs)| defs.contains(&buff))
+}
+
+/// A seek rebuilds these permanent effects and their counters from the
+/// equipped items. ItemTravel belongs to the scene even without boots.
+pub(crate) fn restored_by_inventory(prefix: BuffPrefix) -> bool {
+    let Some(kind) = Buff::from_raw(prefix.definition) else {
+        return false;
+    };
+    prefix.target == prefix.source
+        && prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+        && kind != ItemTravel
+        && is_controller(kind)
+        && prefix
+            .target
+            .checked_sub(u32::from(wire_id(0)))
+            .is_some_and(|id| {
+                (1..=super::super::SEATS as u32).contains(&id)
+                    && prefix.instance == periodic_instance(kind, id)
+            })
+}
+
+fn meter(kind: BasicItem) -> Option<Buff> {
+    match kind {
+        BasicItem::SerpentMask => Some(ItemSerpentMask),
+        BasicItem::EveOfHarvest => Some(ItemEveOfHarvest),
+        _ => None,
+    }
+}
+
+fn capacity(id: u32, buff: Buff, count: u16) -> Message {
+    crate::modes::scene::hero_passives::controller_stack(id, buff, u32::from(count))
+}
+
+pub(crate) fn progress(world: &World, event: &ItemEvent) -> Option<(u32, Vec<Message>)> {
+    match *event {
+        ItemEvent::MinionsFootConsumed { actor } => {
+            Some((actor, vec![cancel(actor, ItemMinionsFoot)]))
+        }
+        ItemEvent::EquipmentStacks {
+            actor,
+            kind,
+            count,
+            delta,
+        } => {
+            let mut out = vec![];
+            append_stacks(&mut out, world, actor, kind, count, delta);
+            Some((actor, out))
+        }
+        ItemEvent::EquipmentCapacity {
+            actor, kind, count, ..
+        } if world.is_aral_lane() => Some((actor, vec![capacity(actor, meter(kind)?, count)])),
+        _ => None,
+    }
+}
+
+fn power_effect(kind: BasicItem) -> Option<(Buff, NativeItemStat)> {
+    match kind {
+        BasicItem::BreakingPoint => Some((Buff::ItemBreakingPoint, NativeItemStat::WeaponPower)),
+        BasicItem::DragonsEye => Some((
+            Buff::ItemDragonsEyeCrystalBonus,
+            NativeItemStat::CrystalPower,
+        )),
+        _ => None,
+    }
+}
+
+/// Each 0443 sets the absolute stack count. The adjacent 041C references
+/// the same effect instance and adds only the difference from the old count.
+pub(crate) fn append_stacks(
+    out: &mut Vec<Message>,
+    world: &World,
+    id: u32,
+    kind: BasicItem,
+    count: u8,
+    delta: f32,
+) {
+    let Some((effect, stat)) = power_effect(kind) else {
+        return;
+    };
+    let actor = u32::from(wire_id(id));
+    if actor == u32::from(u16::MAX) || !delta.is_finite() || delta == 0. {
+        return;
+    }
+    if !world.is_aral_lane() {
+        out.push(messages::modifier(actor, stat, delta));
+        return;
+    }
+    out.push(crate::modes::scene::hero_passives::controller_stack(
+        id,
+        effect,
+        u32::from(count),
+    ));
+    out.push(
+        AttributeChange {
+            actor,
+            source: periodic_instance(effect, id),
+            value: delta,
+            index: stat.wire_index(),
+            layer: stat.layer(),
+            set_mode: 0,
+        }
+        .message(),
+    );
+}
+
+fn controller_stat(buff: Buff) -> Option<NativeItemStat> {
+    match buff {
+        Buff::ItemPiercingSpearPen | Buff::ItemBonesawPen => Some(NativeItemStat::ArmorPierce),
+        Buff::ItemPiercingShardPen | Buff::ItemBrokenMythPen => Some(NativeItemStat::ShieldPierce),
+        Buff::ItemPulseweaveControl => Some(NativeItemStat::MoveSpeedAmplifier),
+        _ => None,
+    }
+}
+
+fn cancel(id: u32, buff: Buff) -> Message {
+    BuffMutation {
+        target: u32::from(wire_id(id)),
+        instance: periodic_instance(buff, id),
+        change: BuffChange::Cancel,
+        padding: &[],
+    }
+    .to_message()
+    .expect("cancel equipment effect")
+}
+
+fn controller(id: u32, buff: Buff, change: Change, capacity: Option<u16>) -> Message {
+    if change.removes() {
+        return cancel(id, buff);
+    }
+    let actor = u32::from(wire_id(id));
+    let instance = periodic_instance(buff, id);
+    BuffApplication {
+        prefix: BuffPrefix {
+            target: actor,
+            source: actor,
+            instance,
+            definition: buff.as_raw(),
+            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+        },
+        extras: capacity.map(|stacks| halcyon_protocol::BuffExtras {
+            stacks,
+            words: [0; 4],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("permanent equipment effect")
+}
+
+pub(crate) fn append(
+    out: &mut Vec<Message>,
+    world: &World,
+    id: u32,
+    item: BasicItem,
+    change: Change,
+) {
+    let effects = controllers(item);
+    let aral = world.is_aral_lane();
+    let restore = matches!(change, Change::Restore { .. });
+    // Rise #5975..77 and #38034..36 carry controller 274 alone.
+    let skip_boot_speed = world.uses_standard_blitz_basic_attack_phases()
+        || (aral && !effects.is_empty())
+        || (world.is_5v5_enabled() && item == BasicItem::SprintBoots);
+    let sign = if change.removes() { -1. } else { 1. };
+    let controlled = |stat| {
+        aral && effects
+            .iter()
+            .any(|&buff| controller_stat(buff) == Some(stat))
+    };
+    if !restore {
+        for (stat, value) in world.item_modifiers(item) {
+            if !(controlled(stat) || skip_boot_speed && stat == NativeItemStat::MoveSpeedFlat) {
+                messages::append_item_modifier(out, world, id, stat, sign * value);
+            }
+        }
+    }
+    if !aral || effects.is_empty() {
+        return;
+    }
+    let mut modifiers = world
+        .item_modifiers(item)
+        .filter(|&(stat, _)| controlled(stat));
+    let mut current_capacity = None;
+    for &buff in effects {
+        // ARAL already owns the shared travel controller at scene opening.
+        // A fresh scene redeclares it once through hero_passives::aral.
+        if buff == Buff::ItemTravel && (restore || matches!(change, Change::Sell { .. })) {
+            continue;
+        }
+        // Multiple items can own one controller. Keep it until its last
+        // owner sells and declare it only once when restoring a scene.
+        if buff == ItemMinionsFoot {
+            let active = match change {
+                Change::Restore { .. } => world.minions_foot_active(id),
+                Change::Consume { retained, .. } | Change::Sell { retained } => {
+                    retained.is_some_and(|r| r.removed_minions_foot)
+                }
+                Change::Equip { .. } => true,
+            };
+            if !active {
+                continue;
+            }
+        }
+        let shared = match change {
+            Change::Consume { retained, .. } | Change::Sell { retained } => {
+                retained.is_some_and(|r| r.kinds().any(|kind| controllers(kind).contains(&buff)))
+            }
+            Change::Restore { handle } => world.entities.gameplay_index(id).is_some_and(|i| {
+                world.entities[i]
+                    .inventory
+                    .iter()
+                    .take_while(|held| held.instance != handle)
+                    .any(|held| controllers(held.kind).contains(&buff))
+            }),
+            Change::Equip { .. } => false,
+        };
+        if !shared {
+            let maximum = if meter(item) == Some(buff) {
+                let count = match change {
+                    Change::Equip { capacity } => capacity,
+                    Change::Restore { .. } => world.vamp_capacity(id, item),
+                    _ => None,
+                };
+                current_capacity = count.map(|n| capacity(id, buff, n));
+                world.vamp_maximum(item)
+            } else {
+                None
+            };
+            out.push(controller(id, buff, change, maximum));
+        }
+        if restore && !shared && power_effect(item).is_some_and(|(effect, _)| effect == buff) {
+            let count = world.item_power_stacks(id, item);
+            if count > 0 {
+                out.push(crate::modes::scene::hero_passives::controller_stack(
+                    id,
+                    buff,
+                    u32::from(count),
+                ));
+            }
+        }
+        // A split penetration stat follows each of its own controllers.
+        // Rejoin already has the total in the 03F3 stat layers.
+        // Selling a duplicate reverses its stats even when the controller remains.
+        if !restore
+            && let Some(stat) = controller_stat(buff)
+            && let Some((selector, value)) = modifiers.next()
+        {
+            debug_assert_eq!(selector, stat);
+            messages::append_item_modifier(out, world, id, stat, sign * value);
+        }
+    }
+    // The first absolute capacity follows all the permanent controllers.
+    out.extend(current_capacity);
+    if item == BasicItem::TravelBoots
+        && let Change::Consume { travel_speed, .. } = change
+        && travel_speed > 0.
+    {
+        // b98d3255 #25862..66. The lost 0.5 is three travel stacks,
+        // independent of the boots' permanent 0.3 move-speed bonus.
+        messages::append_item_modifier(
+            out,
+            world,
+            id,
+            NativeItemStat::MoveSpeedFlat,
+            -travel_speed,
+        );
+    }
+    if item == BasicItem::CapacitorPlate
+        && let Some(amount) = world.capacitor_plate_shared_amplification()
+    {
+        // ff8a37e1 #3753..55. Equal tuning cannot identify which native
+        // selector controls heals and which controls barriers.
+        const PLATE_AMPLIFIER: (u8, u8) = (36, 2);
+        const PLATE_BASE: (u8, u8) = (34, 0);
+        for (index, layer) in [PLATE_AMPLIFIER, PLATE_BASE] {
+            out.push(
+                AttributeChange {
+                    actor: u32::from(wire_id(id)),
+                    source: u32::MAX,
+                    value: sign * amount,
+                    index,
+                    layer,
+                    set_mode: 0,
+                }
+                .message(),
+            );
+        }
+    }
+}

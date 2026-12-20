@@ -296,6 +296,137 @@ async fn chakram_reveals_and_refunds_each_pass_on_both_gameplay_connections() {
     );
 }
 
+fn check_marker(message: &Message, original: &Message, remap: impl Fn(u32) -> u32) {
+    let actual = grant(message).unwrap_or_else(|| panic!("expected {original:?}, got {message:?}"));
+    let mut reference = grant(original).unwrap();
+    reference.prefix.instance = actual.prefix.instance;
+    reference.prefix.target = remap(reference.prefix.target);
+    reference.prefix.source = remap(reference.prefix.source);
+    assert_eq!(
+        (actual.prefix, actual.extras),
+        (reference.prefix, reference.extras)
+    );
+    assert_eq!(message.opcode, original.opcode);
+}
+
+#[tokio::test]
+async fn chakram_both_legs_reveal_only_the_tower_before_it_answers_and_receives_the_mark() {
+    let f = records(0);
+    aral(EntityTemplate::Idris, |r, rx| {
+        let tower = r
+            .world
+            .entities
+            .iter()
+            .position(|e| u32::from(wire_id(e.id)) == 2015)
+            .unwrap();
+        let target = r.world.entities[tower].id;
+        let anchor = r.world.entities.position(tower);
+        prepare(
+            r,
+            Position {
+                x: anchor.x - 6.,
+                y: anchor.y,
+            },
+        );
+        r.world.entities.set_max_hp(0, 20_000.);
+        r.world.entities.set_hp(0, 20_000.);
+        declare_victim(r, tower, r.world.aral_structure_slot(target).unwrap());
+        throw(r, [anchor.x, 0.001, anchor.y]);
+        let sent = advance(r, rx, 46);
+        let rows: Vec<_> = sent
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| {
+                let hit = impact(m)?;
+                (hit.target == 2015 && hit.source == 1500).then_some((i, hit))
+            })
+            .collect();
+        assert_eq!(rows.len(), 2);
+        for ((index, hit), original) in rows.into_iter().zip([43298, 43391]) {
+            let expected = impact(&f[&original]).unwrap();
+            assert_eq!(
+                (hit.word, hit.byte, hit.flag),
+                (expected.word, expected.byte, expected.flag)
+            );
+            for (i, n) in [
+                (index - 1, original - 1),
+                (index + 1, original + 1),
+                (index + 2, original + 2),
+            ] {
+                check_marker(&sent[i], &f[&n], std::convert::identity);
+            }
+        }
+        assert_eq!(
+            sent.iter()
+                .filter_map(grant)
+                .filter(|a| {
+                    a.prefix.definition == Def::RevealToBestowersTeam.as_raw()
+                        && [a.prefix.target, a.prefix.source].contains(&2015)
+                })
+                .count(),
+            2
+        );
+        assert!(!sent.iter().filter_map(resource).any(|r| r.value == 10.));
+    });
+}
+
+#[tokio::test]
+async fn chakram_eve_budget_and_vamp_precede_each_leg_marker_and_stamina_refund() {
+    let f = records(0);
+    aral(EntityTemplate::Idris, |r, rx| {
+        r.world
+            .entities
+            .set_position(0, r.world.entities.position(2));
+        r.world.entities.set_gold(0, 12_000);
+        r.world
+            .purchase(1, halcyon_sim::BasicItem::EveOfHarvest)
+            .unwrap();
+        prepare(r, Position { x: 0., y: 4. });
+        r.world.entities.set_position(1, Position { x: 5., y: 4. });
+        let mut peer = watch_from(r, 1);
+        r.visible[1].extend([1, 2]);
+        throw(r, [2., 0.001, 4.]);
+        let own = advance(r, rx, 46);
+        let mut other = Vec::new();
+        while let Ok(batch) = peer.try_recv() {
+            other.extend(batch.into_records());
+        }
+        for sent in [own, other] {
+            let hits: Vec<_> = sent
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    impact(m)
+                        .filter(|h| h.source == 1500 && h.target == 1501)
+                        .map(|_| i)
+                })
+                .collect();
+            assert_eq!(hits.len(), 2);
+            for (at, (n, mark)) in hits.into_iter().zip([(99023, 99028), (99312, 99323)]) {
+                let remap = |a| if a == 1502 { 1501 } else { a };
+                for (i, original) in [(at - 2, n - 2), (at - 1, n - 1), (at + 3, mark)] {
+                    check_marker(&sent[i], &f[&original], remap);
+                }
+                assert_eq!(sent[at + 1].opcode, f[&(n + 1)].opcode);
+                let heal = impact(&sent[at + 2]).unwrap();
+                let reference = impact(&f[&(n + 2)]).unwrap();
+                assert!(heal.operand > 0.);
+                assert_eq!(
+                    (heal.source, heal.target, heal.word, heal.byte, heal.flag),
+                    (
+                        reference.source,
+                        reference.target,
+                        reference.word,
+                        reference.byte,
+                        reference.flag
+                    )
+                );
+                assert_eq!(resource(&sent[at + 4]), resource(&f[&(mark + 1)]));
+            }
+        }
+    });
+}
+
 #[tokio::test]
 async fn chakram_stamina_keeps_ticking_through_death_and_tracks_eve_of_harvest() {
     use halcyon_sim::BasicItem;

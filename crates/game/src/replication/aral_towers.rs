@@ -213,10 +213,16 @@ mod tests {
                 let events = world.step();
                 for event in events {
                     match event {
-                        Event::Combat(CombatEvent::Feedback {
-                            actor,
-                            feedback: CombatFeedback::DeathReveal { .. },
-                        }) if actor == id => {
+                        Event::Combat(
+                            CombatEvent::Feedback {
+                                actor,
+                                feedback: CombatFeedback::DeathReveal { .. },
+                            }
+                            | CombatEvent::AralTurret {
+                                tower: actor,
+                                change: TurretEffect::Fall { .. },
+                            },
+                        ) if actor == id => {
                             messages::append_combat(&mut out, &world, &event, |_| true);
                         }
                         Event::Progression(ProgressionEvent::GoldAward {
@@ -239,6 +245,7 @@ mod tests {
             assert_eq!(out.len(), 4, "{line}");
             let mut expected = fixtures::bytes(reveal);
             assert!(out[0].is(Opcode::ApplyBuffCompact));
+            out[0].pad_transport_body();
             // The local scene allocator chooses its own fresh instance.
             expected[10..14].copy_from_slice(&out[0].body[10..14]);
             assert_eq!(out[0].body, expected);
@@ -337,13 +344,17 @@ mod tests {
         let pos = room.world.entities.position(slot);
         room.world.entities.set_position(0, pos);
         room.world.entities.set_position(1, pos);
-        let projectile = Some(ProjectileId::Hero(14));
-        room.replicate(&[CombatEvent::Attack {
+        let id = ProjectileId::Hero(14);
+        let projectile = Some(id);
+        let play = [CombatEvent::Attack {
             source,
             target,
             projectile,
         }
-        .into()]);
+        .into()];
+        let release_tick = room.world.tick;
+        room.replicate(&play);
+        crate::replication::npc_projectile::publish(&mut room, &play, &[false]);
         for rx in &mut streams {
             assert!(
                 std::iter::from_fn(|| rx.try_recv().ok())
@@ -351,7 +362,36 @@ mod tests {
                     .any(|m| crate::replication::npc_attack::actors(&m) == Some((source, target)))
             );
         }
-        room.world.tick += 5;
+        for seat in [0, 3, 4] {
+            let generation = room.seats[seat].gameplay_peer().unwrap().generation;
+            assert!(!room.scene_views[seat].saw_projectile(id, generation));
+        }
+        room.world.tick += 2;
+        let fire = CombatEvent::BasicProjectile {
+            projectile: id,
+            source,
+            target,
+            release_tick,
+            secondary: None,
+        };
+        crate::replication::npc_projectile::publish(&mut room, &[fire.into()], &[false]);
+        for (seat, rx) in [0, 3, 4].into_iter().zip(&mut streams) {
+            let generation = room.seats[seat].gameplay_peer().unwrap().generation;
+            assert!(room.scene_views[seat].saw_projectile(id, generation));
+            assert_eq!(
+                std::iter::from_fn(|| rx.try_recv().ok())
+                    .flat_map(Delivery::into_records)
+                    .filter(|m| matches!(
+                        m.fields(),
+                        Ok(halcyon_protocol::Fields::Projectile(
+                            halcyon_protocol::ProjectileAction::FireTracked(_)
+                        ))
+                    ))
+                    .count(),
+                1
+            );
+        }
+        room.world.tick += 3;
         let death = room.world.apply_true_damage(source, f32::MAX);
         room.replicate(&death);
         room.seats[4].peers[0].as_mut().unwrap().generation += 1;
@@ -368,7 +408,7 @@ mod tests {
                 school: DamageSchool::Weapon,
                 source_kind: Some(Kind::Hero),
                 critical: false,
-                basic_projectile_release_tick: Some(0),
+                basic_projectile_release_tick: Some(release_tick),
                 unclamped_hp_damage: 399.,
                 absorbed: 0.,
                 shield_before: Default::default(),
@@ -479,6 +519,7 @@ mod tests {
         use halcyon_sim::{Command, Event, LifecycleEvent};
         let shared = room_with_six_seats();
         let mut room = shared.lock().unwrap();
+        room.world.entities[0].type_id = halcyon_data::EntityTemplate::Ringo.as_raw();
         room.phase(crate::RoomPhase::Running);
         let opening = aral::opening(&mut room, 0, None);
         let mut streams = [0, 3].map(|seat| {
@@ -545,10 +586,20 @@ mod tests {
                     .iter()
                     .position(|m| ResourceChange::read(m).is_some_and(|r| r.value == 300.))
                     .unwrap();
+                assert!(index(Opcode::ActorDeath) < award);
+                assert_eq!(award + 3, index(Opcode::ActorRespawnTimer));
+                let perk = index(Opcode::ActorRespawnTimer) + 2;
                 assert!(
-                    index(Opcode::ActorDeath) < award && award < index(Opcode::ActorRespawnTimer)
+                    matches!(batch[perk].fields(), Ok(halcyon_protocol::Fields::BuffApplication(b))
+                    if b.prefix.definition == Def::RingoDoubleDownCritNext.as_raw() && b.prefix.target == 1500)
                 );
-                assert!(index(Opcode::ActorRespawnTimer) < index(Opcode::DecrementBuffStack));
+                for (m, expected) in batch[perk + 1..perk + 4].iter().zip([8, 9, 10]) {
+                    assert!(m.is(Opcode::OverrideAbility));
+                    let ov =
+                        halcyon_protocol::OverrideAbilityBody::read_padded_zero(&m.body).unwrap();
+                    assert_eq!((ov.actor, ov.key, ov.replacement), (1500, expected, 3));
+                }
+                assert_eq!(perk + 4, index(Opcode::DecrementBuffStack));
             }
             for batch in &frames {
                 let death = batch.iter().position(|m| m.is(Opcode::ActorDeath)).unwrap();

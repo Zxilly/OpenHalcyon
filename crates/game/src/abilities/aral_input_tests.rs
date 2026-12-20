@@ -13,6 +13,36 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
 
+mod cooldown_meters;
+
+/// A fresh room starts each victim with three travel stacks. A capture
+/// can start mid-fight, after they have already been lost. Verify each
+/// extra opening debit separately before comparing the remaining stream.
+fn check_opening_travel(sent: &[Message], wire_targets: &[u32]) -> Vec<Message> {
+    use halcyon_protocol::AttributeChange;
+    let (_, _, debit) =
+        crate::modes::aral::fixtures::indexed(include_str!("../modes/aral/fixtures/gwen.tsv"))
+            .find(|(_, n, _)| *n == 7436)
+            .unwrap();
+    let mut expected = AttributeChange::read(&debit).unwrap();
+    let mut targets = Vec::new();
+    let mut rest = Vec::new();
+    for message in sent {
+        if let Some(change) = AttributeChange::read(message)
+            && change.index == expected.index
+            && change.value == expected.value
+        {
+            expected.actor = change.actor;
+            assert_eq!(change, expected);
+            targets.push(change.actor);
+        } else {
+            rest.push(message.clone());
+        }
+    }
+    assert_eq!(targets, wire_targets);
+    rest
+}
+
 fn declare_victim(r: &mut Room, i: usize, slot: u8) {
     use halcyon_protocol::EntitySpawnBody;
     let target = &r.world.entities[i];
@@ -35,14 +65,25 @@ fn aral_with_opponent(
     first: Option<EntityTemplate>,
     test: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>),
 ) {
-    let data = GameData::builtin();
+    aral_with_lineup(hero, first, None, test);
+}
+
+fn aral_with_lineup(
+    hero: EntityTemplate,
+    first: Option<EntityTemplate>,
+    ally: Option<EntityTemplate>,
+    test: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>),
+) {
+    aral_with_id(Uuid::new_v4(), hero, first, ally, test);
+}
+
+fn reserved_aral(match_id: Uuid) -> crate::Shared {
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
         1,
-        Some(Arc::clone(data)),
+        Some(Arc::clone(GameData::builtin())),
     );
-    let match_id = Uuid::new_v4();
     rooms
         .reserve(Reservation {
             match_id,
@@ -53,7 +94,18 @@ fn aral_with_opponent(
             talent_levels: vec![],
         })
         .unwrap();
-    let shared = rooms.room(match_id).unwrap();
+    rooms.room(match_id).unwrap()
+}
+
+fn aral_with_id(
+    match_id: Uuid,
+    hero: EntityTemplate,
+    first: Option<EntityTemplate>,
+    ally: Option<EntityTemplate>,
+    test: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>),
+) {
+    let data = GameData::builtin();
+    let shared = reserved_aral(match_id);
     let mut room = shared.lock().unwrap();
     room.world
         .select_hero(0, hero.hero_id().unwrap(), data)
@@ -85,8 +137,27 @@ fn aral_with_opponent(
             .select_hero(2 * i + 1, victim.hero_id().unwrap(), data)
             .unwrap();
     }
-    if hero == EntityTemplate::Idris {
+    if let Some(ally) = ally {
+        room.world
+            .select_hero(2, ally.hero_id().unwrap(), data)
+            .unwrap();
+    } else if hero == EntityTemplate::Idris {
         room.world.select_hero(2, "Alpha", data).unwrap();
+    } else if hero == EntityTemplate::Lyra {
+        room.world.select_hero(2, "Varya", data).unwrap();
+    }
+    if hero == EntityTemplate::Lyra {
+        // ARAL 00 #91057..70. Random Ozo drafts amplify received
+        // healing and change the observed operands.
+        room.world.select_hero(4, "Lance", data).unwrap();
+    }
+    if hero == EntityTemplate::Gwen {
+        // The slow handoff needs two actual casters with the same kit.
+        room.world.select_hero(2, "Gwen", data).unwrap();
+    }
+    if hero == EntityTemplate::Ardan {
+        // ARAL 04 #629. All seven allied Vanguards target Karas.
+        room.world.select_hero(4, "Karas", data).unwrap();
     }
     if hero == EntityTemplate::Rona {
         // A teammate must not become the inferred source of Rona's own
@@ -153,8 +224,15 @@ async fn aral_human_grants_all_183_buttons_once_with_their_own_selectors() {
                 }
                 .encode_padded();
                 let reply = r.receive(0, 0, request.clone()).unwrap();
+                let effects = match (profile.type_id, index) {
+                    (hero, 2) if hero == EntityTemplate::Varya.as_raw() => 2,
+                    (hero, 1) if hero == EntityTemplate::Ardan.as_raw() => 2,
+                    (hero, 1) if hero == EntityTemplate::Gwen.as_raw() => 3,
+                    _ => 0,
+                };
+                assert_eq!(reply.len(), 2 + effects);
                 assert_eq!(
-                    reply,
+                    reply[..2],
                     [
                         request.clone(),
                         Message::ability_learned(1500, u32::from(selector))

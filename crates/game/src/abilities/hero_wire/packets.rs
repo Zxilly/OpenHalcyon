@@ -266,20 +266,38 @@ pub(super) fn apply_buff_raw(
     if definition > halcyon_protocol::MAX_KINDRED_BUFF_DEF_ID {
         return None;
     }
+    compact_grant(raw_prefix(target, source, instance, definition, seconds))
+}
+
+fn raw_prefix(
+    target: u32,
+    source: u32,
+    instance: u32,
+    definition: u16,
+    seconds: f32,
+) -> BuffPrefix {
+    let duration_bits = if definition == BuffDefinition::LanceStaminaPause.as_raw()
+        || definition == BuffDefinition::LanceImmobilize.as_raw()
+        || definition == BuffDefinition::AmaelACharging.as_raw()
+        // ARAL 00 #40898 and #62313 are one binary16 step below nearest.
+        || definition == BuffDefinition::AlphaThrusterPfx.as_raw()
+    {
+        BuffPrefix::truncated_duration_bits(seconds)
+    } else {
+        duration_bits(seconds)
+    };
+    BuffPrefix {
+        target,
+        source,
+        duration_bits,
+        instance,
+        definition,
+    }
+}
+
+pub(super) fn compact_grant(prefix: BuffPrefix) -> Option<Message> {
     BuffApplication {
-        prefix: BuffPrefix {
-            target,
-            source,
-            duration_bits: if definition == BuffDefinition::LanceStaminaPause.as_raw()
-                || definition == BuffDefinition::LanceImmobilize.as_raw()
-            {
-                BuffPrefix::truncated_duration_bits(seconds)
-            } else {
-                duration_bits(seconds)
-            },
-            instance,
-            definition,
-        },
+        prefix,
         extras: None,
         suffix: &[],
     }
@@ -332,21 +350,38 @@ pub(super) fn baron_mortar_slow(
 }
 
 /// Emit `0x043e` `ApplyBuffCompact`.
-pub(super) fn apply_buff(
+pub(crate) fn apply_buff(
     target: u32,
     source: u32,
     instance: u32,
     definition: BuffDefinition,
     seconds: f32,
 ) -> Option<Message> {
+    compact_grant(buff_prefix(target, source, instance, definition, seconds))
+}
+
+/// Build the exact advertised timer once. Reconnect deadlines use the
+/// simulation duration, while subsequent updates use this binary16 clock.
+pub(super) fn buff_prefix(
+    target: u32,
+    source: u32,
+    instance: u32,
+    definition: BuffDefinition,
+    seconds: f32,
+) -> BuffPrefix {
     // The control window drives expiry. The fully charged visual persists
     // until the shot, an explicit cancel or the control window closing.
-    let seconds = if definition == BuffDefinition::YlvaACharged {
+    let seconds = if matches!(
+        definition,
+        BuffDefinition::YlvaACharged
+            | BuffDefinition::AmaelACharged
+            | BuffDefinition::LanceGuardOverdrive
+    ) {
         -1.0
     } else {
         seconds
     };
-    apply_buff_raw(target, source, instance, definition.as_raw(), seconds)
+    raw_prefix(target, source, instance, definition.as_raw(), seconds)
 }
 
 /// Emit `0x0441` `ModifyBuffDuration`.
@@ -386,6 +421,7 @@ pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
         || matches!(
             def,
             BuffDefinition::Untargetable
+                | BuffDefinition::LanceGuardOverdrive
                 | BuffDefinition::Stasis
                 | BuffDefinition::RonaRupturedGroundFortifiedHealth
                 | BuffDefinition::RonaWhirlwind
@@ -439,6 +475,7 @@ pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
             | BuffDefinition::FortressPrey
             | BuffDefinition::FortressBleeding
             | BuffDefinition::SkyeLockedOnTarget
+            | BuffDefinition::AmaelACharged
             | BuffDefinition::YlvaACharging
             | BuffDefinition::YlvaAChargeControl
             | BuffDefinition::YlvaACharged
@@ -551,7 +588,18 @@ pub(super) fn spawn_child_entity(
     position: [f32; 3],
     dir: (f32, f32),
 ) -> Message {
-    let owner = owner.into();
+    child_body(template, actor, owner.into(), slot, team, position, dir).encode()
+}
+
+pub(super) fn child_body(
+    template: halcyon_data::CombatChildTemplate,
+    actor: u32,
+    owner: ChildOwner,
+    slot: u8,
+    team: u8,
+    position: [f32; 3],
+    dir: (f32, f32),
+) -> EntitySpawnBody {
     let (fx, fz) = normalize_dir_2d(dir.0, dir.1);
     let wire_team = if team == 0 { 1 } else { 2 };
     let mut body = EntitySpawnBody::new(
@@ -577,10 +625,12 @@ pub(super) fn spawn_child_entity(
         && position[1].to_bits() == EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS
     {
         body.visibility_required = EntitySpawnBody::BULWARK_VISIBILITY_REQUIRED;
+    } else if template == halcyon_data::CombatChildTemplate::GenericLocator {
+        body.visibility_required = EntitySpawnBody::VOX_PULSE_VISIBILITY_REQUIRED;
     }
     body.set_owner_actor(Some(owner.wire));
     body.set_stat_mask(halcyon_protocol::EntityStatMask::Pristine);
-    body.encode()
+    body
 }
 
 /// Emit `0x043c` `CancelAbility`.

@@ -9,18 +9,33 @@ use halcyon_protocol::{
 };
 use std::collections::BTreeMap;
 
+mod alpha;
+mod ardan_strike;
+mod ardan_vanguard;
 mod bulwark;
+mod cast_points;
 mod celeste;
 mod chakram;
 mod dash_projectiles;
 mod gauntlet;
 mod glaive;
+mod gwen;
+mod hellfire;
 mod idris;
+mod inara;
+mod karas;
+mod lorelai;
 mod lyra;
+mod magnus;
+mod recast_points;
 mod reim;
+mod ringo;
 mod rona;
 mod skaarf;
 mod storm;
+mod varya;
+mod vox;
+mod ylva;
 
 const LORELAI: &str = include_str!("../../modes/aral/fixtures/lorelai_pools.tsv");
 const LYRA: &str = include_str!("../../modes/aral/fixtures/lyra_sigil.tsv");
@@ -63,9 +78,134 @@ fn grant(m: &Message) -> Option<BuffApplication<'_>> {
     }
 }
 
+fn cleanse_with_waterwall(
+    r: &mut Room,
+    rx: &mut mpsc::Receiver<Delivery>,
+    live: halcyon_protocol::BuffPrefix,
+) {
+    assert_eq!(
+        r.world.entities[1].type_id,
+        EntityTemplate::Lorelai.as_raw()
+    );
+    let active = |room: &Room| {
+        room.ability_wire
+            .reconnect_frames(&room.world, &room.scene_views[0], 0)
+            .iter()
+            .filter_map(grant)
+            .filter(|g| g.prefix.target == 1501 && g.prefix.definition == live.definition)
+            .map(|g| g.prefix)
+            .collect::<Vec<_>>()
+    };
+    let resumed = active(r);
+    assert_eq!(resumed.len(), 1);
+    let snapshot = resumed[0];
+    assert_eq!(snapshot.instance, live.instance);
+    assert_eq!(snapshot.source, live.source);
+    assert!(snapshot.duration() > 0. && snapshot.duration() < live.duration());
+    // A complete actor snapshot includes fallback movement buffs. Merging
+    // the live ability state must leave exactly one native application.
+    let mut opening = r.spawn_view(Some(0));
+    r.ability_wire
+        .append_reconnect_frames(&r.world, 0, &mut opening);
+    let grants = opening
+        .iter()
+        .filter_map(grant)
+        .filter(|g| {
+            g.prefix.target == live.target
+                && (g.prefix.definition == live.definition
+                    || matches!(
+                        halcyon_protocol::BuffDefinition::from_raw(g.prefix.definition),
+                        Some(
+                            halcyon_protocol::BuffDefinition::Rooted
+                                | halcyon_protocol::BuffDefinition::Slow
+                        )
+                    ))
+        })
+        .map(|g| g.prefix)
+        .collect::<Vec<_>>();
+    assert_eq!(grants, [snapshot]);
+    r.world.entities.set_ability_ranks(1, [1, 1, 1]);
+    r.world.entities.set_energy(1, 500.);
+    r.world
+        .command(
+            2,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Entity(2),
+            },
+        )
+        .unwrap();
+    let after = advance(r, rx, 2);
+    assert_eq!(
+        after
+            .iter()
+            .filter_map(|m| m.buff_mutation())
+            .filter(|b| b.target == 1501
+                && b.instance == live.instance
+                && b.change == halcyon_protocol::BuffChange::Cancel)
+            .count(),
+        1
+    );
+    assert!(active(r).is_empty());
+}
+
 fn spawn(m: &Message) -> Option<EntitySpawnBody> {
     m.is(Opcode::EntitySpawn)
         .then(|| EntitySpawnBody::read_padded(&m.body).unwrap().0)
+}
+
+fn equip_at_base(r: &mut Room, seat: usize, item: halcyon_sim::BasicItem) -> u32 {
+    let before = r.world.entities.position(seat);
+    let shop = r.world.entities.position(seat + 2);
+    r.world.entities.set_position(seat, shop);
+    r.world.entities.set_gold(seat, 16_000);
+    let instance = r
+        .world
+        .purchase(r.world.entities[seat].id, item)
+        .unwrap()
+        .granted
+        .instance;
+    r.world.entities.set_position(seat, before);
+    instance
+}
+
+fn take_scene(r: &mut Room, seat: usize) -> (Vec<Message>, mpsc::Receiver<Delivery>) {
+    let player = r.players[seat];
+    if let Some(old) = r.seats[seat].peers[0].as_ref().map(|peer| peer.generation) {
+        r.detach(seat, 0, old);
+    }
+    let (tx, rx) = mpsc::channel(256);
+    let (index, ch, _, _) = r.attach(player, tx, watch::channel(false).0).unwrap();
+    assert_eq!((index, ch), (seat, 0));
+    let mut scene = r
+        .receive(
+            seat,
+            0,
+            Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+        )
+        .unwrap();
+    scene.extend(
+        r.receive(
+            seat,
+            0,
+            halcyon_protocol::ConfirmSceneOwnerBody {
+                actor: u32::from(wire_id(r.world.entities[seat].id)),
+                flag: 1,
+            }
+            .encode_padded(),
+        )
+        .unwrap(),
+    );
+    assert!(
+        scene.iter().any(|m| m.is(Opcode::SceneSettings)),
+        "missing scene: {:?}",
+        scene.iter().map(|m| m.opcode).collect::<Vec<_>>()
+    );
+    r.receive(seat, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
+        .unwrap();
+    r.seats[seat].world_actor_written = true;
+    r.world_connected(seat, 0);
+    (scene, rx)
 }
 
 fn watch_from(r: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> {

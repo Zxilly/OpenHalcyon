@@ -5,6 +5,24 @@ use halcyon_sim::ItemEvent;
 use halcyon_types::{MatchHost, Reservation};
 use uuid::Uuid;
 
+#[path = "item_activation_fixtures.rs"]
+mod archive;
+
+#[path = "item_flask_fixtures.rs"]
+mod flask;
+
+#[path = "item_infusion_fixtures.rs"]
+mod infusion;
+
+#[path = "item_lifespring_fixtures.rs"]
+mod lifespring;
+
+#[path = "item_rise_fixtures.rs"]
+mod rise;
+
+#[path = "item_team_fixtures.rs"]
+mod team_items;
+
 /// Replay the seven independent item ledgers through the live simulation.
 /// Fund each purchase at the pad, isolating instance, stack and component
 /// behavior from the unrelated timeline of gold income and movement.
@@ -19,11 +37,22 @@ fn archived_inventory_transactions_preserve_handles_stacks_and_consumption() {
         games.entry(game).or_default().push(m);
     }
     assert_eq!(games.len(), 7);
+    let mut equipment = archive::Equipment::new();
     let mut counts = [0; 6];
     for (game, records) in games {
         let mut world = World::new(19, 6);
         world.use_six_human_roster().unwrap();
         world.use_aral_lane().unwrap();
+        // b98d3255 #19959..64. Lance also gains 75 stamina from 250 energy.
+        if game == 2 {
+            world.entities[1].type_id = halcyon_data::EntityTemplate::Lance.as_raw();
+            world
+                .select_hero(5, "Ringo", halcyon_data::GameData::builtin())
+                .unwrap();
+        }
+        if game == 0 {
+            world.entities[0].type_id = halcyon_data::EntityTemplate::Idris.as_raw();
+        }
         let mut live = BTreeMap::<u32, ItemStacks>::new();
         let mut consumed = BTreeMap::<u32, Vec<Message>>::new();
         let mut sales = BTreeMap::new();
@@ -46,6 +75,18 @@ fn archived_inventory_transactions_preserve_handles_stacks_and_consumption() {
                     }
                     world.entities.set_gold(seat, 50_000);
                     let kind = BasicItem::from_template(grant.item).unwrap();
+                    if matches!(kind, BasicItem::SerpentMask | BasicItem::EveOfHarvest) {
+                        // The most recent 041C XP threshold (selector 39)
+                        // fixes the buyer's level independently of the meter.
+                        let level = match (game, actor) {
+                            (0, 1500 | 1504) | (1, 1500) => 9,
+                            (0, 1501) => 10,
+                            (2, 1501) | (6, 1505) => 6,
+                            (4, 1501) => 12,
+                            _ => panic!("unexpected capacity purchase"),
+                        };
+                        world.entities.set_level(seat, level);
+                    }
                     let receipt = world
                         .purchase(id, kind)
                         .unwrap_or_else(|err| panic!("{game} {grant:?} {err}"));
@@ -54,12 +95,16 @@ fn archived_inventory_transactions_preserve_handles_stacks_and_consumption() {
                     crate::replication::messages::append_purchase(
                         &mut batch, &world, &receipt, true,
                     );
+                    batch.iter_mut().for_each(Message::pad_transport_body);
+                    equipment.check(game, actor, handle, &batch);
+                    if kind == BasicItem::MinionsFoot {
+                        archive::ringos_first_critical_hit(&mut world, &batch);
+                    }
                     batch.retain(|m| {
                         m.is(Opcode::ConsumeItem)
                             || m.is(Opcode::ItemGrant)
                             || m.is(Opcode::ItemActivated)
                     });
-                    batch.iter_mut().for_each(Message::pad_transport_body);
                     pending.push(m);
                     if records.peek().is_some_and(|m| m.is(Opcode::ItemActivated)) {
                         let auto = records.next().unwrap();
@@ -82,9 +127,24 @@ fn archived_inventory_transactions_preserve_handles_stacks_and_consumption() {
                     else {
                         panic!()
                     };
-                    let sale = world.sell_item(id, instance).unwrap();
+                    // Opening 2,000 plus all preceding signed 041D[6]
+                    // writes for the seller. This focused replay omits the
+                    // kills, assists and lane awards that earned the fraction.
+                    let (income, spent, parts) = match (game, actor) {
+                        (0, 1502) => (11_311, 11_650, 24),
+                        (4, 1503) => (11_375, 12_100, 0),
+                        (4, 1501) => (15_895, 14_200, 0),
+                        (8, 1500) => (3_210, 3_000, 0),
+                        _ => panic!("unexpected sale"),
+                    };
+                    world.entities.set_gold(seat, 2000 + income - spent);
+                    let sale = halcyon_sim::ItemSale {
+                        balance_remainder_96ths: std::num::NonZeroU8::new(parts),
+                        ..world.sell_item(id, instance).unwrap()
+                    };
                     let mut batch = encode_sale(&world, &sale, actor);
                     batch.iter_mut().for_each(Message::pad_transport_body);
+                    equipment.check(game, actor, instance, &batch);
                     assert_eq!(batch[0], m);
                     sales.insert(
                         actor,
@@ -141,6 +201,8 @@ fn archived_inventory_transactions_preserve_handles_stacks_and_consumption() {
         assert!(sales.is_empty() && consumed.values().all(Vec::is_empty));
     }
     assert_eq!(counts, [84, 341, 30, 4, 150, 9]);
+    assert!(equipment.receipts.is_empty());
+    assert!(equipment.sales.is_empty());
 }
 #[test]
 fn infusion_replacement_and_level_require_the_original_scene_instance() {
@@ -152,6 +214,7 @@ fn infusion_replacement_and_level_require_the_original_scene_instance() {
             actor: 1,
             item: 40000,
             effect,
+            refresh_of: None,
             kind: BasicItem::WeaponInfusion,
             level: 8,
             duration_ticks: 150 * halcyon_sim::TICK_HZ,
@@ -179,6 +242,61 @@ fn infusion_replacement_and_level_require_the_original_scene_instance() {
     assert!(!witnessed(&mut seen, &level(5)));
     assert!(witnessed(&mut seen, &level(6)));
 }
+
+#[test]
+fn rise_infusion_and_reflex_need_a_grant_on_each_of_the_last_four_heroes() {
+    // Solo 978s: 1507 received a level 11 stack and four modifiers for
+    // 11524 on a seat that had never seen its Weapon Infusion.
+    let mut seen = tower_aggro::View::default();
+    let mut missed = tower_aggro::View::default();
+    for actor in [7, 8, 9, 10, 0, 11, u32::MAX] {
+        let valid = (7..=10).contains(&actor);
+        let effect = 11524 - 1499;
+        let apply = Event::Item(ItemEvent::InfusionApplied {
+            on_purchase: true,
+            actor,
+            item: 40000,
+            effect,
+            refresh_of: None,
+            kind: BasicItem::WeaponInfusion,
+            level: 10,
+            duration_ticks: 150 * halcyon_sim::TICK_HZ,
+        });
+        let level = Event::Item(ItemEvent::InfusionLevel {
+            actor,
+            effect,
+            level: 11,
+        });
+        let refund = Event::Item(ItemEvent::InfusionModifiers {
+            actor,
+            effect,
+            kind: BasicItem::WeaponInfusion,
+            refund: true,
+            values: [-1.; 4],
+        });
+        let remove = Event::Item(ItemEvent::InfusionReplaced { actor, effect });
+        let reflex = Event::Item(ItemEvent::ReflexActivated {
+            actor,
+            item: 40001,
+            first_effect: effect,
+            barrier: 509.,
+        });
+        let expire = Event::Item(ItemEvent::ReflexExpired {
+            actor,
+            effect: effect + 1,
+        });
+        for update in [&level, &refund, &remove, &expire] {
+            assert!(!witnessed(&mut missed, update));
+            assert!(!witnessed(&mut seen, update));
+        }
+        for event in [&apply, &level, &remove, &refund, &reflex, &expire] {
+            assert_eq!(witnessed(&mut seen, event), valid);
+        }
+        assert!(!witnessed(&mut seen, &level));
+        assert!(!witnessed(&mut seen, &expire));
+    }
+}
+
 #[test]
 fn reflex_vectors_match_the_item_transaction_fixture() {
     let (_, batch) = action(
@@ -248,7 +366,8 @@ fn authoritative_cam_and_trap_choose_distinct_witness_prefixes() {
                 else {
                     return None;
                 };
-                deployment(&device, instance, consumed, Some(16), 0.)
+                let aim = [device.point.x, 0., device.point.y].map(f32::to_bits);
+                deployment(&device, instance, consumed, Some(16), aim)
             })
             .unwrap();
         assert_eq!(owner, 1);
@@ -276,7 +395,7 @@ fn flare_and_trap_deployments_keep_native_actor_instance_and_projectile_order() 
     else {
         panic!()
     };
-    let [x, height, y] = vector_bits.map(f32::from_bits);
+    let [x, _, y] = vector_bits.map(f32::from_bits);
     let point = Position { x, y };
     world.entities.set_gold(0, 50_000);
     let gun = world.purchase(1, BasicItem::Flaregun).unwrap().granted;
@@ -312,8 +431,21 @@ fn flare_and_trap_deployments_keep_native_actor_instance_and_projectile_order() 
             !consumed
         );
         device.owner = 1503 - key;
-        device.id = 3876 - key;
-        let (_, mut batch) = deployment(&device, argument, spent, Some(19), height).unwrap();
+        let (_, mut batch) = deployment(&device, argument, spent, Some(19), vector_bits).unwrap();
+        let Fields::Projectile(halcyon_protocol::ProjectileAction::FirePoint(mut shot)) =
+            batch[2].fields().unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            shot.projectile,
+            u32::from(wire_id(device.flare_launch().unwrap().0))
+        );
+        assert_ne!(shot.projectile, u32::from(wire_id(device.id)));
+        shot.projectile = 3876;
+        batch[2] = halcyon_protocol::ProjectileAction::FirePoint(shot)
+            .message()
+            .unwrap();
         batch.iter_mut().for_each(Message::pad_transport_body);
         assert_eq!(batch, flare[..if consumed { 4 } else { 3 }]);
         world.tick += halcyon_sim::TICK_HZ * 60;
@@ -329,7 +461,7 @@ fn flare_and_trap_deployments_keep_native_actor_instance_and_projectile_order() 
         .copied()
         .unwrap();
     device.owner = 1504 - key;
-    let (_, mut prefix) = deployment(&device, 2005, true, Some(20), 0.).unwrap();
+    let (_, mut prefix) = deployment(&device, 2005, true, Some(20), [0; 3]).unwrap();
     prefix.iter_mut().for_each(Message::pad_transport_body);
     assert_eq!(prefix, trap[..2]);
 }
@@ -384,6 +516,9 @@ fn replay_allows_only_supported_witness_payloads() {
             sold: held,
             refund: 125,
             balance: 1400,
+            balance_remainder_96ths: None,
+            removed_power_stacks: None,
+            retained: None,
         })),
     )
     .unwrap();
@@ -504,6 +639,9 @@ fn all_76_item_sales_encode_0x044d_modifiers_0x044b_and_gold_0x041d() {
             },
             refund: 100,
             balance: 5000,
+            balance_remainder_96ths: None,
+            removed_power_stacks: None,
+            retained: None,
         };
         let (owner, batch) = action(&world, &Event::Item(ItemEvent::ItemSold(sale))).unwrap();
         assert_eq!(owner, 1);
@@ -670,7 +808,10 @@ async fn infusion_transactions_split_the_real_bonus_between_level_and_consume() 
             .unwrap();
         let pos = events.iter().position(|e| e == apply).unwrap();
         let (_, batch) = transaction(world, &events[..pos], apply).unwrap();
-        assert_eq!(batch.len(), 16);
+        assert_eq!(batch.len(), 17);
+        assert!(batch[0].is(Opcode::RequestActivateItemSelf));
+        let batch = &batch[1..];
+        assert!(batch[0].is(Opcode::ItemActivated));
         assert!(batch[1].is(Opcode::ApplyBuffCompact));
         assert!(batch[15].is(Opcode::ConsumeItem));
         if seat == reim_seat {
@@ -771,6 +912,7 @@ async fn hidden_infusion_removes_only_a_granted_handle_without_revealing_the_cas
             actor,
             item,
             effect: 91,
+            refresh_of: None,
             kind: BasicItem::CrystalInfusion,
             level: 8,
             duration_ticks: 150 * halcyon_sim::TICK_HZ,
@@ -982,12 +1124,16 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
             sold: blade,
             refund: 150,
             balance: 49_850,
+            balance_remainder_96ths: None,
+            removed_power_stacks: None,
+            retained: None,
         })),
         Event::Item(ItemEvent::InfusionApplied {
             on_purchase: false,
             actor: ally0_id,
             item: inf.instance,
             effect: 90,
+            refresh_of: None,
             kind: BasicItem::WeaponInfusion,
             level: 1,
             duration_ticks: 150 * halcyon_sim::TICK_HZ,

@@ -159,6 +159,7 @@ async fn lyra_marker_only_owns_the_movement_slot_when_it_actually_slows() {
                 seconds: 1.,
             }),
             Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     target: 6,
                     source: 6,
@@ -445,20 +446,19 @@ fn lyra_sigil_resource_and_extended_effects_match_the_recorded_field() {
             (1505, 713)
         ]
     );
-    let drain = lyra::sigil_drain(4761, 16.);
+    let drain = lyra::sigil_drain(4761, halcyon_sim::SigilDebit::Ticks(16.));
     assert_eq!(&drain.body, &sample[6].1);
     assert!(is_recordable_message(drain));
 }
 
 #[tokio::test]
 async fn lyra_sigil_heals_six_times_then_detonates_with_remaining_charge() {
-    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+    let (shared, mut caster, mut teammate, _enemy) = setup_5v5_room_with_two_peers(
         EntityTemplate::Lyra.as_raw(),
         EntityTemplate::Silvernail.as_raw(),
         EntityTemplate::Petal.as_raw(),
     );
     let mut room = shared.lock().unwrap();
-    let mut state = AbilityWireState::default();
     let point = room.world.entities.position(1);
     room.world.entities.set_hp(1, 1500.);
     room.world.entities.set_ability_ranks(0, [1, 0, 1]);
@@ -469,12 +469,14 @@ async fn lyra_sigil_heals_six_times_then_detonates_with_remaining_charge() {
     let mut pulses = 0;
     let mut end = false;
     for _ in 0..35 {
-        let (events, frames) = mage_tick(&mut room, &mut state);
-        if let Some(id) = skin_checked_child(&frames, CombatChildTemplate::LyraSigil) {
+        let events = room.tick_capturing_events();
+        let messages = drain_deliveries(&mut caster);
+        let friendly = drain_deliveries(&mut teammate);
+        if let Some(id) = declared_child(&messages, CombatChildTemplate::LyraSigil) {
             assert!(field.replace(id).is_none());
-            assert!(wire_applied(&frames, id, 61).is_some());
-            assert!(wire_applied(&frames, id, 712).is_some());
-            assert!(wire_applied(&frames, 1500, 716).is_some());
+            assert!(received_grant(&messages, id, 61).is_some());
+            assert!(received_grant(&messages, id, 712).is_some());
+            assert!(received_grant(&messages, 1500, 716).is_some());
         }
         let Some(sigil) = field else {
             continue;
@@ -491,14 +493,9 @@ async fn lyra_sigil_heals_six_times_then_detonates_with_remaining_charge() {
                 _ => None,
             })
             .collect();
-        let messages = frames
-            .impact_and_cleanup
-            .iter()
-            .flat_map(|(_, batch)| batch)
-            .collect::<Vec<_>>();
         let drain = messages
             .iter()
-            .filter_map(|m| ResourceChange::read(m))
+            .filter_map(ResourceChange::read)
             .find(|r| r.actor == sigil);
         if let Some(delta) = drain {
             pulses += 1;
@@ -507,6 +504,10 @@ async fn lyra_sigil_heals_six_times_then_detonates_with_remaining_charge() {
             assert_eq!(delta.value.to_bits(), 0xc285_5555);
             assert_eq!(heals, [2.5]);
             for (target, def) in [(1501, 715), (1505, 714)] {
+                assert_eq!(
+                    received_grant(&messages, target, def),
+                    received_grant(&friendly, target, def)
+                );
                 assert!(messages.iter().any(
                     |m| matches!(m.fields(),Ok(Fields::BuffApplication(b))
                     if b.prefix.target == target && b.prefix.definition == def &&
@@ -514,7 +515,9 @@ async fn lyra_sigil_heals_six_times_then_detonates_with_remaining_charge() {
                 ));
             }
             if pulses == 6 {
-                let snapshot = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
+                let snapshot =
+                    room.ability_wire
+                        .reconnect_frames(&room.world, &room.scene_views[0], 0);
                 assert!(
                     snapshot
                         .iter()
@@ -526,10 +529,13 @@ async fn lyra_sigil_heals_six_times_then_detonates_with_remaining_charge() {
                 mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
             }
         }
-        if messages.iter().any(|m| m.is(Opcode::DestroyEntity)) {
+        if messages
+            .iter()
+            .any(|m| m.is(Opcode::DestroyEntity) && m.body.starts_with(&sigil.to_be_bytes()))
+        {
             assert_eq!(heals.len(), 1);
             assert!((heals[0] - 13.5).abs() < 0.001);
-            assert!(wire_applied(&frames, 1501, 713).is_some());
+            assert!(received_grant(&messages, 1501, 713).is_some());
             end = true;
             break;
         }

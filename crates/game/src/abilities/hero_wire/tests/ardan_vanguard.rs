@@ -1,5 +1,103 @@
 use super::*;
 
+#[tokio::test]
+async fn rise_vanguard_has_one_reveal_and_one_delayed_ally_shield() {
+    use crate::modes::aral::fixtures;
+    use crate::protocol_invariants_tests::confirm_solo_room;
+    use halcyon_protocol::{ActorResource, ResourceChange};
+
+    // c65272bb #38013..15, #38139..41. Local Ardan and Varya replace
+    // 1516 and 1518. The live sample does not give Varya's exact aim.
+    let sample = fixtures::packets(include_str!("ardan_vanguard_rise.tsv"));
+    let (_rooms, _, shared, mut rx, _) = confirm_solo_room(
+        "5v5_bots_solo",
+        Some(["Ardan", "Inara", "Varya", "Tony", "Idris", "Alpha"]),
+        None,
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.set_external_bot_driver(true);
+    room.world.entities.set_gold(0, 5000);
+    room.world
+        .purchase(1, halcyon_sim::BasicItem::Oakheart)
+        .unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    room.world
+        .entities
+        .set_position(0, Position { x: -92.5, y: -1.5 });
+    room.world
+        .entities
+        .set_position(2, Position { x: -93., y: 5. });
+    room.tick();
+    drain_deliveries(&mut rx);
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Entity(3));
+    let mut observed = Vec::new();
+    for tick in 0..20 {
+        room.tick();
+        for msg in drain_deliveries(&mut rx) {
+            let relevant = if msg.is(Opcode::PlayTargetAbility) {
+                let body = PlayTargetAbilityBody::read_body(&msg.body).unwrap();
+                body.actor == 1500 && body.target == 1502
+            } else if let Ok(Fields::BuffApplication(buff)) = msg.fields() {
+                buff.prefix.source == 1500
+                    && matches!(
+                        BuffDefinition::from_raw(buff.prefix.definition),
+                        Some(
+                            BuffDefinition::Revealed
+                                | BuffDefinition::ArdanSpeedBoost
+                                | BuffDefinition::ArdanBarrier
+                        )
+                    )
+            } else {
+                msg.forced_move().is_some_and(|d| d.actor == 1500)
+                    || ResourceChange::read(&msg)
+                        .is_some_and(|c| c.actor == 1502 && c.resource() == ActorResource::Barrier)
+            };
+            if relevant {
+                observed.push((tick, msg));
+            }
+        }
+    }
+    assert_eq!(
+        observed.iter().map(|(_, m)| m.opcode).collect::<Vec<_>>(),
+        sample.iter().map(|m| m.opcode).collect::<Vec<_>>(),
+        "{observed:?}"
+    );
+    assert!(observed[2].0 < observed[3].0);
+    assert_eq!(
+        (observed[3].0, observed[4].0),
+        (observed[5].0, observed[5].0)
+    );
+    for n in [1, 3, 4] {
+        let (Ok(Fields::BuffApplication(actual)), Ok(Fields::BuffApplication(original))) =
+            (observed[n].1.fields(), sample[n].fields())
+        else {
+            panic!("missing buff at {n}")
+        };
+        assert_eq!(
+            (actual.prefix.target, actual.prefix.source),
+            (if n == 1 { 1500 } else { 1502 }, 1500)
+        );
+        assert_eq!(
+            (
+                actual.prefix.definition,
+                actual.prefix.duration_bits,
+                actual.extras
+            ),
+            (
+                original.prefix.definition,
+                original.prefix.duration_bits,
+                original.extras
+            )
+        );
+    }
+    let dash = observed[2].1.forced_move().unwrap();
+    let expected = sample[2].forced_move().unwrap();
+    assert_eq!((dash.speed, dash.mode), (expected.speed, expected.mode));
+    let mut expected = ResourceChange::read(&sample[5]).unwrap();
+    expected.actor = 1502;
+    assert_eq!(ResourceChange::read(&observed[5].1), Some(expected));
+}
+
 #[test]
 fn unrelated_speed_and_barriers_on_ardan_do_not_fabricate_vanguard() {
     let ardan = EntityTemplate::Ardan.as_raw();
@@ -83,6 +181,7 @@ async fn ardan_vanguard_identifies_the_ally_and_only_cancels_an_interrupted_barr
         room.world.tick += 100;
         let applied = pair.map(|(kind, instance)| {
             CombatEvent::BuffApplied {
+                projectile: None,
                 buff: ActiveSimBuff {
                     kind,
                     instance,

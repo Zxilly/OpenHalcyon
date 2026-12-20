@@ -73,26 +73,12 @@ fn catalog_covers_all_61_heroes_with_verified_cff0_learn_slots() {
 
 #[test]
 fn all_61_heroes_wire_selectors_convert_0411_0412_to_0415_0416_043c() {
-    let entities = [
-        ActorTeamRef {
-            id: 1,
-            team: 0,
-            pos: Position { x: 0.0, y: 0.0 },
-            alive: true,
-        },
-        ActorTeamRef {
-            id: 2,
-            team: 0,
-            pos: Position { x: 2.0, y: 0.0 },
-            alive: true,
-        },
-        ActorTeamRef {
-            id: 3,
-            team: 1,
-            pos: Position { x: 4.0, y: 0.0 },
-            alive: true,
-        },
-    ];
+    let mut world = halcyon_sim::World::new(6, 3);
+    world.assign_teams(&[0, 0, 1]).unwrap();
+    for (idx, x) in [10., 12., 14.].into_iter().enumerate() {
+        world.entities.set_position(idx, Position { x, y: 0. });
+    }
+    let targets = CastTargets::new(&world, world.entities.view(0));
     let enemy_wire = u32::from(wire_id(3));
     let ally_wire = u32::from(wire_id(2));
 
@@ -103,7 +89,7 @@ fn all_61_heroes_wire_selectors_convert_0411_0412_to_0415_0416_043c() {
                 body[..4].copy_from_slice(&u32::MAX.to_be_bytes());
                 body[4] = entry.selector;
                 let req = Message::known(Opcode::RequestTargetAbility, body);
-                let intent = decode_cast_intent(profile.type_id, 1, 0, &entities, &req).unwrap();
+                let intent = decode_cast_intent(profile.type_id, &targets, &req).unwrap();
                 assert_eq!(
                     intent,
                     CatalogCastIntent::Cancel {
@@ -127,11 +113,11 @@ fn all_61_heroes_wire_selectors_convert_0411_0412_to_0415_0416_043c() {
                 body[8..12].copy_from_slice(&4.366_973f32.to_be_bytes());
                 body[12] = entry.selector;
                 let req = Message::known(Opcode::RequestPointAbility, body);
-                let intent = decode_cast_intent(profile.type_id, 1, 0, &entities, &req).unwrap();
+                let intent = decode_cast_intent(profile.type_id, &targets, &req).unwrap();
                 assert_eq!(
                     intent,
                     CatalogCastIntent::Cast {
-                        slot: entry.role.slot(),
+                        spec: entry,
                         target: CastTarget::Point(Position {
                             x: -0.909_949,
                             y: 4.366_973,
@@ -161,11 +147,11 @@ fn all_61_heroes_wire_selectors_convert_0411_0412_to_0415_0416_043c() {
                 body[..4].copy_from_slice(&target_wire.to_be_bytes());
                 body[4] = entry.selector;
                 let req = Message::known(Opcode::RequestTargetAbility, body);
-                let intent = decode_cast_intent(profile.type_id, 1, 0, &entities, &req).unwrap();
+                let intent = decode_cast_intent(profile.type_id, &targets, &req).unwrap();
                 assert_eq!(
                     intent,
                     CatalogCastIntent::Cast {
-                        slot: entry.role.slot(),
+                        spec: entry,
                         target: expected_cast_target,
                         reply: Message::ability_target_used(
                             1500,

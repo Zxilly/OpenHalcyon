@@ -1,5 +1,5 @@
 use halcyon_data::EntityTemplate;
-use halcyon_protocol::{EntitySpawnBody, EntityStatMask, Message};
+use halcyon_protocol::{EntityLifeState, EntitySpawnBody, EntityStatMask, Message};
 use halcyon_sim::{ActorView, Kind, World};
 
 use crate::Pick;
@@ -33,6 +33,31 @@ pub(crate) fn pad_facing(team: u8, slot: usize) -> Option<[f32; 3]> {
     )
 }
 
+/// A running client needs all six roster slots even when no opponent
+/// is in sight. Never seed the hidden actor at a private live position.
+pub(crate) fn roster_hero(
+    room: &crate::Room,
+    actor: ActorView<'_>,
+    hidden: bool,
+) -> Option<halcyon_protocol::HeroSpawnBody> {
+    if actor.kind != Kind::Hero || !sane(&room.world, actor) {
+        return None;
+    }
+    let mut body =
+        point_move::full_spawn_body(&room.world, actor, &room.picks, room.data.as_deref(), true);
+    crate::room::populate_hero_spawn_body(room, actor, &mut body);
+    if hidden {
+        let pad = room.world.aral_hero_pad(actor.id)?;
+        body.position[0] = pad.x;
+        body.position[2] = pad.y;
+        if actor.hp() > 0.0 {
+            body.hp = body.max_hp;
+            body.energy = body.max_energy;
+        }
+    }
+    Some(body)
+}
+
 /// One actual ARAL tower or crystal, registered at its observed map slot.
 pub(crate) fn structure(world: &World, entity: ActorView<'_>) -> Option<Message> {
     three_lane_structure_spawn(world, entity, ThreeLaneStructureMode::Aral)
@@ -52,6 +77,20 @@ fn scenery_body(slot: u8) -> Option<EntitySpawnBody> {
 
 const FIRST_WAVE_SLOT: usize = 22;
 const WAVE_SLOTS: usize = 200 - FIRST_WAVE_SLOT;
+
+/// A running lane unit keeps ARAL's team-based lane index on both
+/// scene re-entry and recording boundaries.
+pub(crate) fn lane_snapshot(entity: ActorView<'_>, slot: u8) -> Option<EntitySpawnBody> {
+    crate::modes::scene::spawn_common::dynamic_entity_spawn(
+        slot,
+        entity,
+        EntitySpawnBody::MINION_SKIN,
+        FIRST_WAVE_SLOT as u8,
+        200,
+        None,
+        Some(entity.team),
+    )
+}
 
 pub(crate) struct WaveSlots {
     slots: [Option<WaveActor>; WAVE_SLOTS],
@@ -83,7 +122,7 @@ impl WaveSlots {
         team: u8,
         fresh_wave: bool,
     ) -> Option<Message> {
-        if !sane(entity) {
+        if !sane(world, entity) || entity.hp() <= 0.0 {
             return None;
         }
         if entity.kind == Kind::Hero {
@@ -102,15 +141,7 @@ impl WaveSlots {
         {
             Some(pristine_minion(entity, slot))
         } else if native_minion {
-            crate::modes::scene::spawn_common::dynamic_entity_spawn(
-                slot,
-                entity,
-                EntitySpawnBody::MINION_SKIN,
-                FIRST_WAVE_SLOT as u8,
-                200,
-                None,
-                Some(entity.team),
-            )
+            lane_snapshot(entity, slot).map(|body| body.encode())
         } else if let Some(skin) =
             crate::modes::scene::spawn_common::summon_skin_for_template(entity.type_id)
                 .or_else(|| entity.owner.map(|_| EntitySpawnBody::MINION_SKIN))
@@ -124,6 +155,7 @@ impl WaveSlots {
                 None,
                 None,
             )
+            .map(|body| body.encode())
         } else {
             let mut body = messages::hero_spawn_body(Some(world), entity, picks, data);
             body.slot = slot;
@@ -255,28 +287,38 @@ fn is_recordable(spawn: &EntitySpawnBody) -> bool {
     ) {
         return scenery_body(spawn.slot).is_some_and(|scenery| spawn.bit_eq(&scenery));
     }
+    let life = spawn.life_state();
     match (
         template,
         [
             spawn.slot,
             spawn.flag117,
-            spawn.flag118,
             spawn.level,
             spawn.lane_index,
             spawn.team_index,
         ],
     ) {
-        (EntityTemplate::VainCrystalHome3v3, [1, 0, 0, 1, 255, 1])
-        | (EntityTemplate::VainCrystalAway3v3, [9, 0, 0, 1, 255, 2])
-        | (EntityTemplate::Turret, [5..=7, 0, 0, 1, 255, 1] | [13..=15, 0, 0, 1, 255, 2])
-        | (EntityTemplate::VainTurret, [3..=4, 0, 0, 1, 255, 1] | [11..=12, 0, 0, 1, 255, 2]) => {
-            spawn.skin == EntitySpawnBody::STRUCTURE_SKIN
+        (EntityTemplate::VainCrystalHome3v3, [1, 0, 1, 255, 1])
+        | (EntityTemplate::VainCrystalAway3v3, [9, 0, 1, 255, 2])
+        | (EntityTemplate::Turret, [5..=7, 0, 1, 255, 1] | [13..=15, 0, 1, 255, 2])
+        | (EntityTemplate::VainTurret, [3..=4, 0, 1, 255, 1] | [11..=12, 0, 1, 255, 2]) => {
+            let destroyed = life == EntityLifeState::Dead
+                && matches!(
+                    template,
+                    EntityTemplate::Turret | EntityTemplate::VainTurret
+                )
+                && spawn.hp == 0.0
+                && spawn.max_hp.is_finite()
+                && spawn.max_hp > 0.0;
+            (life == EntityLifeState::Alive || destroyed)
+                && spawn.skin == EntitySpawnBody::STRUCTURE_SKIN
                 && spawn.actor == 2000 + u32::from(spawn.slot)
         }
-        (kind, [22..=199, 1, 0, 2..=12, 0, 1] | [22..=199, 1, 0, 2..=12, 1, 2])
+        (kind, [22..=199, 1, 2..=12, 0, 1] | [22..=199, 1, 2..=12, 1, 2])
             if kind.is_aral_lane_minion() =>
         {
-            spawn.skin == EntitySpawnBody::MINION_SKIN
+            life == EntityLifeState::Alive
+                && spawn.skin == EntitySpawnBody::MINION_SKIN
                 && spawn.hp.to_bits() == 0
                 && spawn.max_hp.to_bits() == 0
                 && spawn.reserved_44 == [0; 8]
@@ -290,15 +332,23 @@ fn is_recordable(spawn: &EntitySpawnBody) -> bool {
     }
 }
 
-fn sane(entity: ActorView<'_>) -> bool {
+fn sane(world: &World, entity: ActorView<'_>) -> bool {
     (1..=u32::from(u16::MAX) - 1500).contains(&entity.id)
         && entity.team < 2
         && entity.position().x.is_finite()
         && entity.position().y.is_finite()
         && entity.hp().is_finite()
         && entity.max_hp().is_finite()
-        && entity.hp() > 0.0
-        && entity.hp() <= entity.max_hp()
+        && entity.max_hp() > 0.0
+        && entity.hp() >= 0.0
+        // A high-rank Alpha can have a larger reboot body than her normal
+        // health pool. Both the roster and a late AOI declaration need it.
+        && (entity.hp() <= entity.max_hp()
+            || (entity.kind == Kind::Hero
+                && entity.type_id == EntityTemplate::Alpha.as_raw()
+                && matches!(world.alpha_reboot_timer(entity.id),
+                    Some(halcyon_sim::AlphaRebootTimer::Rebooting { .. }))
+                && world.actor_alt_hp(entity.id).is_some_and(|(_, cap)| entity.hp() <= cap)))
 }
 
 fn base(entity: ActorView<'_>, skin: u32, slot: u8) -> EntitySpawnBody {

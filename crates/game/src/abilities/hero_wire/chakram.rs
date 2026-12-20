@@ -6,12 +6,9 @@ use super::{
     wire_id,
 };
 use crate::abilities::cooldowns::SHARED_ATTACK_KEY;
-use crate::replication::messages::CHAKRAM_PRESENTATION;
 use halcyon_data::ability_profiles::{IDRIS_POST_ABILITY_RANGE, IDRIS_POST_ABILITY_SECONDS};
-use halcyon_protocol::{ImpactBody, Opcode};
-use halcyon_sim::{ImpactEffect, NativeItemStat};
+use halcyon_sim::NativeItemStat;
 
-const REVEAL_SECONDS: f32 = 1.5;
 const MARK_SECONDS: f32 = 1.;
 
 pub(super) struct PostAbility {
@@ -109,118 +106,15 @@ pub(super) fn collect(
         }
         out.cast_and_launch.push((route, batch));
     }
-
-    for event in events {
-        let Event::Combat(CombatEvent::Damage {
-            source,
-            target,
-            effect: ImpactEffect::IdrisChakram,
-            amount,
-            ..
-        }) = *event
-        else {
-            continue;
-        };
-        if amount <= 0. {
-            continue;
-        }
-        let caster = u32::from(wire_id(source));
-        let victim = u32::from(wire_id(target));
-        let reveal = (!world.is_5v5_enabled()
-            && world
-                .entities
-                .gameplay_index(target)
-                .is_some_and(|i| world.entities[i].kind == Kind::Hero))
-        .then(|| {
-            [(caster, victim), (victim, caster)].map(|(to, from)| {
-                packets::grant_effect(
-                    to,
-                    from,
-                    state.alloc_buff(),
-                    Def::RevealToBestowersTeam,
-                    REVEAL_SECONDS,
-                    None,
-                )
-            })
-        });
-        let mark = packets::grant_effect(
-            victim,
-            caster,
-            state.alloc_buff(),
-            Def::IdrisBChakramImpact,
-            MARK_SECONDS,
-            None,
-        );
-        let observer = reveal
-            .iter()
-            .flatten()
-            .cloned()
-            .chain([mark.clone()])
-            .collect();
-        out.impact_and_cleanup.push((
-            TargetedDelivery::Observers {
-                source,
-                target: Some(target),
-            },
-            observer,
-        ));
-        out.chakram_hits.push(Contact {
-            caster,
-            victim,
-            reveal,
-            mark,
-        });
-    }
 }
 
-#[derive(Clone, Debug)]
-pub(super) struct Contact {
-    caster: u32,
-    victim: u32,
-    reveal: Option<[Message; 2]>,
-    mark: Message,
-}
-
-fn impact(message: &Message) -> Option<ImpactBody> {
-    message
-        .is(Opcode::HealthImpact)
-        .then(|| ImpactBody::read_body(&message.body).ok())
-        .flatten()
-}
-
-impl AbilityTickFrames {
-    // Match only delivered hits. A simultaneous 832 pulse (#99312) has
-    // different presentation. Lifesteal, if present, precedes 830.
-    pub(crate) fn place_chakram_hits(&self, frames: &mut [crate::replication::SeatTickFrame]) {
-        if self.chakram_hits.is_empty() {
-            return;
-        }
-        for frame in frames {
-            let hits = &mut frame.phase4_impacts_health;
-            let mut cursor = 0;
-            for contact in &self.chakram_hits {
-                let Some(index) = hits[cursor..].iter().position(|m| {
-                    impact(m).is_some_and(|p| {
-                        p.word == CHAKRAM_PRESENTATION
-                            && p.source == contact.caster
-                            && p.target == contact.victim
-                            && p.operand < 0.
-                    })
-                }) else {
-                    continue;
-                };
-                let at = cursor + index;
-                let heal = hits.get(at + 1).and_then(impact).is_some_and(|p| {
-                    p.target == contact.caster && p.source == u32::MAX && p.operand > 0.
-                });
-                let end = at + 1 + usize::from(heal);
-                hits.insert(end, contact.mark.clone());
-                cursor = end + 1;
-                if let Some(reveal) = &contact.reveal {
-                    hits.splice(at..at, reveal.iter().cloned());
-                    cursor += reveal.len();
-                }
-            }
-        }
-    }
+pub(super) fn mark(state: &mut AbilityWireState, source: u32, target: u32) -> Message {
+    packets::grant_effect(
+        wire_id(target).into(),
+        wire_id(source).into(),
+        state.alloc_buff(),
+        Def::IdrisBChakramImpact,
+        MARK_SECONDS,
+        None,
+    )
 }

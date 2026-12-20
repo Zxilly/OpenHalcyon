@@ -7,6 +7,7 @@ use halcyon_protocol::{
 use halcyon_sim::LifecycleEvent;
 
 const MAP_SOURCE: u32 = u32::MAX;
+const SIDE_REDUCTION_TICKS: u64 = 300 * halcyon_sim::TICK_HZ;
 const MAP_STRUCTURE_EFFECT: u16 = BuffDefinition::TurretInvulnerable.as_raw();
 const DURATION: u16 = BuffApplication::INFINITE_DURATION_BITS;
 const EXTRAS: BuffExtras = BuffExtras {
@@ -136,7 +137,7 @@ fn damage_reduction_prefix(slot: u8, actor: u32, tick: u64) -> Option<BuffPrefix
     let seconds = if matches!(lane, 1 | 4) {
         -1.
     } else {
-        let remaining = (300 * halcyon_sim::TICK_HZ).checked_sub(tick)?;
+        let remaining = SIDE_REDUCTION_TICKS.checked_sub(tick)?;
         if remaining == 0 {
             return None;
         }
@@ -163,10 +164,9 @@ fn damage_reduction(slot: u8, actor: u32, tick: u64) -> Option<Message> {
     .ok()
 }
 
-pub(crate) fn append_turret_reductions(batch: &mut Batch, tick: u64) {
-    let declarations = batch.len();
-    for i in 0..declarations {
-        let message = &batch[i];
+pub(crate) fn append_turret_effects(batch: &mut Batch, world: &halcyon_sim::World) {
+    let mut declared = Vec::new();
+    for message in batch.iter() {
         let (slot, actor, template) = match message.known_opcode() {
             Some(Opcode::EntitySpawn) => {
                 let Ok(b) = halcyon_protocol::EntitySpawnBody::read_body(&message.body) else {
@@ -185,10 +185,17 @@ pub(crate) fn append_turret_reductions(batch: &mut Batch, tick: u64) {
         };
         if SoloStructure::at_slot(slot)
             .is_some_and(|s| s.actor() == actor && u32::from(s.template()) == template)
-            && let Some(effect) = damage_reduction(slot, actor, tick)
+            && let Some(opening) = damage_reduction_prefix(slot, actor, 0)
         {
-            batch.push(effect);
+            declared.push((opening.instance, slot, actor));
         }
+    }
+    // #3458..3481. The descending lanes each declare their outer
+    // reduction and growth, then their two interior reductions.
+    declared.sort_unstable();
+    for (_, slot, actor) in declared {
+        batch.extend(damage_reduction(slot, actor, world.tick));
+        super::rise_map::append_power(world, actor, batch);
     }
 }
 
@@ -327,6 +334,23 @@ fn recordable_reduction(prefix: BuffPrefix) -> bool {
         } else {
             seconds > 0.0 && seconds <= expected.duration()
         }
+}
+
+/// Opening deliveries can share the first simulation tick. The absolute
+/// deadline prevents the recorded 300 s and 480 s controllers from surviving
+/// one tick past the rejoin and simulation clocks.
+pub(crate) fn controller_deadline(prefix: BuffPrefix) -> Option<u64> {
+    match BuffDefinition::from_raw(prefix.definition)? {
+        BuffDefinition::TurretDamageReduction5v5
+            if prefix.duration() > 0. && recordable_reduction(prefix) =>
+        {
+            Some(SIDE_REDUCTION_TICKS)
+        }
+        BuffDefinition::TurretGainPowerOverTime5v5 if super::rise_map::power_controller(prefix) => {
+            Some(halcyon_sim::map_5v5::OuterTurretPower::DURATION)
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn recordable(message: &Message) -> bool {

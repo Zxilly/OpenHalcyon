@@ -1,9 +1,10 @@
+use super::inventory::equipment;
 use crate::replication::slots::tower_aggro;
 use crate::replication::{Batch, SeatTickFrame, messages, messages::wire_id};
 use crate::{Message, Room, transport};
 use halcyon_protocol::{ActorResource, ItemAction, ItemActivationMode, ResourceChange};
-use halcyon_sim::ItemEvent;
 use halcyon_sim::{BasicItem, Event, World};
+use halcyon_sim::{ItemEvent, TeamItemEffect};
 
 pub(crate) fn consume_item(actor: u32, instance: u32) -> Message {
     halcyon_protocol::ConsumeItemBody {
@@ -93,7 +94,9 @@ fn flare_projectile(device: &halcyon_sim::VisionDevice, point: [f32; 3], slot: u
     const FLARE_PROFILE: u32 = 0x3e32_70a0;
     const FLARE_DEFINITION: u16 = 37;
     ProjectileAction::FirePoint(ProjectileFire {
-        projectile: u32::from(wire_id(device.id)),
+        projectile: u32::from(wire_id(
+            device.flare_launch().map_or(device.id, |(id, _)| id),
+        )),
         profile_word: FLARE_PROFILE,
         values: [point[0], point[1], point[2], 0.],
         operand: FLARE_DEFINITION,
@@ -109,13 +112,13 @@ fn deployment(
     instance: u32,
     consumed: bool,
     slot: Option<u8>,
-    height: f32,
+    aim: [u32; 3],
 ) -> Option<(u32, Batch)> {
     let point = [device.point.x.to_bits(), device.point.y.to_bits()];
     let (request, mode, coordinates) = match device.kind {
         halcyon_sim::VisionDeviceKind::ScoutCam | halcyon_sim::VisionDeviceKind::Flare => (
             ItemAction::VectorRequest {
-                vector_bits: [point[0], height.to_bits(), point[1]],
+                vector_bits: aim,
                 argument: instance,
                 suffix: &[],
             },
@@ -144,7 +147,7 @@ fn deployment(
         if let Some(slot) = slot {
             batch.push(flare_projectile(
                 device,
-                [device.point.x, height, device.point.y],
+                [device.point.x, f32::from_bits(aim[1]), device.point.y],
                 slot,
             ));
         }
@@ -157,6 +160,122 @@ fn deployment(
     Some((device.owner, batch))
 }
 
+/// An instant press and its successful activation are distinct on the
+/// witness stream. The initiating player already supplied the first message.
+fn instant_activation(actor: u32, instance: u32) -> Option<Batch> {
+    let request = ItemAction::Activate {
+        instance,
+        suffix: &[],
+    };
+    Some(vec![
+        request.to_message().ok()?,
+        instant_result(actor, instance)?,
+    ])
+}
+
+fn instant_result(actor: u32, instance: u32) -> Option<Message> {
+    ItemAction::Activation {
+        actor: u32::from(wire_id(actor)),
+        instance,
+        target_word: u32::MAX,
+        coordinate_bits: [0, 0],
+        mode: ItemActivationMode::Untargeted,
+        suffix: &[],
+    }
+    .to_message()
+    .ok()
+}
+
+fn team_effect(
+    world: &World,
+    source: u32,
+    target: u32,
+    instance: u32,
+    effect: TeamItemEffect,
+) -> Option<Batch> {
+    use crate::replication::slots::point_move;
+    use halcyon_protocol::{
+        BuffApplication, BuffDefinition, BuffPrefix, ProjectileAction, ProjectileFire,
+    };
+    const REVEAL_DURATION_BITS: u16 = 0x4066;
+    const FOUNTAIN_PROJECTILE: u16 = 36;
+    let id = instance.checked_add(u32::from(wire_id(0)))?;
+    let recipient = u32::from(wire_id(target));
+    let timed = |definition: BuffDefinition, instance: u32, duration_ticks: u64| {
+        let mut prefix = BuffPrefix::timed_self(
+            recipient,
+            instance,
+            definition,
+            duration_ticks as f32 / halcyon_sim::TICK_HZ as f32,
+        );
+        prefix.source = u32::from(wire_id(source));
+        BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .ok()
+    };
+    Some(match effect {
+        TeamItemEffect::Reveal => vec![
+            BuffApplication {
+                prefix: BuffPrefix {
+                    target: recipient,
+                    source: recipient,
+                    duration_bits: REVEAL_DURATION_BITS,
+                    instance: id,
+                    definition: BuffDefinition::Revealed.as_raw(),
+                },
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .ok()?,
+        ],
+        TeamItemEffect::Fountain { duration_ticks } => vec![timed(
+            BuffDefinition::ItemFountainOfRenewal,
+            id,
+            duration_ticks,
+        )?],
+        TeamItemEffect::FountainShot => {
+            let slot =
+                |a| point_move::aral_slot(&world.entities[world.entities.gameplay_index(a)?]);
+            let caster = slot(source)?;
+            vec![
+                ProjectileAction::FireTracked(ProjectileFire {
+                    projectile: id,
+                    profile_word: halcyon_data::ability_profiles::DEFAULT_MUZZLE_LOCATOR_HASH,
+                    values: [0.],
+                    operand: FOUNTAIN_PROJECTILE,
+                    slots: [caster, caster, slot(target)?],
+                    padding: &[],
+                })
+                .message()?,
+            ]
+        }
+        TeamItemEffect::Crucible {
+            barrier,
+            duration_ticks,
+        } => vec![
+            timed(BuffDefinition::ItemReflexBlock, id, duration_ticks)?,
+            ResourceChange {
+                actor: recipient,
+                value: barrier,
+                index: ActorResource::Barrier.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message(),
+            timed(
+                BuffDefinition::BlockDebuffs,
+                id.checked_add(1)?,
+                duration_ticks,
+            )?,
+        ],
+    })
+}
+
 /// The ARAL camera recorded other actors' transactions from either team.
 fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
     match *event {
@@ -165,6 +284,7 @@ fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
             on_purchase,
             item,
             effect,
+            refresh_of,
             kind,
             level,
             duration_ticks,
@@ -184,25 +304,20 @@ fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
             }
             .to_message()
             .ok()?;
-            let level = infusion_level(target, instance, level)?;
-            if on_purchase {
+            let mut batch = if on_purchase {
                 // The 043D receipt already carries the self-targeted 044C.
-                return Some((actor, vec![application, level]));
+                Vec::new()
+            } else {
+                instant_activation(actor, item)?
+            };
+            batch.push(application);
+            if refresh_of.is_none() {
+                batch.push(infusion_level(target, instance, level)?);
             }
-            let active = ItemAction::Activation {
-                actor: target,
-                instance: item,
-                target_word: u32::MAX,
-                coordinate_bits: [0, 0],
-                mode: ItemActivationMode::Untargeted,
-                suffix: &[],
+            if !on_purchase {
+                batch.push(consume_item(actor, item));
             }
-            .to_message()
-            .ok()?;
-            Some((
-                actor,
-                vec![active, application, level, consume_item(actor, item)],
-            ))
+            Some((actor, batch))
         }
         Event::Item(ItemEvent::InfusionLevel {
             actor,
@@ -240,71 +355,60 @@ fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
             .ok()?;
             Some((actor, vec![m]))
         }
+        // Rise c65272bb #6011 and #23984 are bot activations. The ally
+        // receives 044C directly, with no player button to relay.
+        Event::Item(ItemEvent::FlaskActivated { actor, instance })
+            if world.is_5v5_enabled()
+                && world
+                    .entities
+                    .gameplay_index(actor)
+                    .is_some_and(|i| world.entities[i].bot) =>
+        {
+            Some((actor, vec![instant_result(actor, instance)?]))
+        }
         Event::Item(ItemEvent::ReflexActivated {
             actor,
             item: instance,
             ..
         })
         | Event::Item(ItemEvent::FlaskActivated { actor, instance }) => {
-            let active = ItemAction::Activation {
-                actor: u32::from(wire_id(actor)),
-                instance,
-                target_word: u32::MAX,
-                coordinate_bits: [0, 0],
-                mode: ItemActivationMode::Untargeted,
-                suffix: &[],
-            };
-            let mut batch = vec![
-                ItemAction::Activate {
-                    instance,
-                    suffix: &[],
-                }
-                .to_message()
-                .ok()?,
-                active.to_message().ok()?,
-            ];
+            let mut batch = instant_activation(actor, instance)?;
             if let Event::Item(ItemEvent::ReflexActivated {
                 first_effect,
                 barrier,
                 ..
             }) = *event
             {
-                let actor = u32::from(wire_id(actor));
-                let first = first_effect.checked_add(1499)?;
-                for (offset, definition, duration_bits) in
-                    [(0, 61, 0x4066), (1, 268, 0x3e00), (2, 18, 0x3e00)]
-                {
-                    if offset == 2 {
-                        batch.push(
-                            ResourceChange {
-                                actor,
-                                value: barrier,
-                                index: ActorResource::Barrier.raw(),
-                                set_mode: 0,
-                                flags: [1, 0],
-                            }
-                            .message(),
-                        );
-                    }
-                    batch.push(
-                        halcyon_protocol::BuffApplication {
-                            prefix: halcyon_protocol::BuffPrefix {
-                                target: actor,
-                                source: actor,
-                                duration_bits,
-                                instance: first.checked_add(offset)?,
-                                definition,
-                            },
-                            extras: None,
-                            suffix: &[],
-                        }
-                        .to_message()
-                        .ok()?,
-                    );
-                }
+                batch.extend(team_effect(
+                    world,
+                    actor,
+                    actor,
+                    first_effect,
+                    TeamItemEffect::Reveal,
+                )?);
+                batch.extend(team_effect(
+                    world,
+                    actor,
+                    actor,
+                    first_effect.checked_add(1)?,
+                    TeamItemEffect::Crucible {
+                        barrier,
+                        duration_ticks: 3 * halcyon_sim::TICK_HZ / 2,
+                    },
+                )?);
             }
             Some((actor, batch))
         }
+        Event::Item(ItemEvent::TeamEffect {
+            source,
+            target,
+            instance,
+            effect,
+            ..
+        }) => Some((
+            source,
+            team_effect(world, source, target, instance, effect)?,
+        )),
         Event::Item(ItemEvent::ItemActivated {
             actor,
             instance,
@@ -317,6 +421,7 @@ fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
                 | BasicItem::Flare
                 | BasicItem::FlareLoader
                 | BasicItem::Flaregun
+                | BasicItem::ScoutPak
                 | BasicItem::ScoutTuff
                 | BasicItem::SuperScout2000
                 | BasicItem::Contraption
@@ -324,15 +429,9 @@ fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
         {
             let wire_actor = u32::from(wire_id(actor));
             let (request, mode, target_word, coordinate_bits) = match target {
-                halcyon_sim::ItemTarget::SelfCast => (
-                    ItemAction::Activate {
-                        instance,
-                        suffix: &[],
-                    },
-                    ItemActivationMode::Untargeted,
-                    u32::MAX,
-                    [0, 0],
-                ),
+                halcyon_sim::ItemTarget::SelfCast => {
+                    return Some((actor, instant_activation(actor, instance)?));
+                }
                 halcyon_sim::ItemTarget::Entity(tgt) => {
                     let wire_tgt = u32::from(wire_id(tgt));
                     (
@@ -390,12 +489,25 @@ fn encode_sale(world: &World, sale: &halcyon_sim::ItemSale, wire_actor: u32) -> 
         .to_message()
         .expect("native sale prefix"),
     ];
-    let skip_blitz_boot_ms = world.uses_standard_blitz_basic_attack_phases();
-    for (stat, value) in world.item_modifiers(sale.sold.kind) {
-        if !(skip_blitz_boot_ms && stat == halcyon_sim::NativeItemStat::MoveSpeedFlat) {
-            messages::append_item_modifier(&mut batch, world, sale.actor, stat, -value);
-        }
+    if let Some(stacks) = sale.removed_power_stacks {
+        equipment::append_stacks(
+            &mut batch,
+            world,
+            sale.actor,
+            sale.sold.kind,
+            0,
+            -world.item_stack_power(sale.sold.kind, stacks.get()),
+        );
     }
+    equipment::append(
+        &mut batch,
+        world,
+        sale.actor,
+        sale.sold.kind,
+        equipment::Change::Sell {
+            retained: sale.retained,
+        },
+    );
     batch.push(
         halcyon_protocol::ConsumeItemBody {
             actor: wire_actor,
@@ -407,7 +519,7 @@ fn encode_sale(world: &World, sale: &halcyon_sim::ItemSale, wire_actor: u32) -> 
     batch.push(
         ResourceChange {
             actor: wire_actor,
-            value: sale.balance as f32,
+            value: sale.spendable_balance(),
             index: ActorResource::SpendableGold.raw(),
             set_mode: 1,
             flags: [0, 0],
@@ -518,70 +630,125 @@ fn infusion_level(target: u32, instance: u32, level: u8) -> Option<Message> {
 pub(crate) struct InfusionWitness {
     active: Option<u32>,
     preceding: Option<u32>,
+    refunding: Option<u32>,
 }
 fn witnessed(view: &mut tower_aggro::View, event: &Event) -> bool {
-    let slot_idx = |actor: u32| actor.checked_sub(1).map(|n| n as usize);
+    use tower_aggro::hero_index;
     match *event {
-        Event::Item(ItemEvent::InfusionApplied { actor, effect, .. }) => {
-            let Some(seen) = slot_idx(actor).and_then(|idx| view.infusion_effects.get_mut(idx))
-            else {
-                return actor != 0;
+        Event::Item(ItemEvent::TeamEffect {
+            source,
+            target,
+            effect,
+            instance,
+            ..
+        }) => {
+            if !view.knows(source) || !view.knows(target) {
+                return false;
+            }
+            if matches!(effect, TeamItemEffect::Crucible { .. }) {
+                let Some(index) = hero_index(target) else {
+                    return false;
+                };
+                view.reflex_effects[index] = Some(instance);
+            }
+            true
+        }
+        Event::Item(ItemEvent::InfusionApplied {
+            actor,
+            effect,
+            refresh_of,
+            ..
+        }) => {
+            let Some(index) = hero_index(actor) else {
+                return false;
             };
-            seen.preceding = seen.active.replace(effect);
+            let seen = &mut view.infusion_effects[index];
+            seen.refunding = None;
+            // A renewal never grants knowledge of a missed initial source.
+            if refresh_of.is_none() {
+                seen.preceding = seen.active.replace(effect);
+            }
             true
         }
         Event::Item(
             ItemEvent::InfusionLevel { actor, effect, .. }
             | ItemEvent::InfusionModifiers { actor, effect, .. },
         ) => {
-            let Some(seen) = slot_idx(actor).and_then(|idx| view.infusion_effects.get(idx)) else {
-                return actor != 0;
+            let Some(index) = hero_index(actor) else {
+                return false;
             };
+            let seen = &view.infusion_effects[index];
             seen.active == Some(effect)
+                || (seen.refunding == Some(effect)
+                    && matches!(
+                        event,
+                        Event::Item(ItemEvent::InfusionModifiers { refund: true, .. })
+                    ))
         }
         Event::Item(ItemEvent::InfusionReplaced { actor, effect }) => {
-            let Some(seen) = slot_idx(actor).and_then(|idx| view.infusion_effects.get_mut(idx))
-            else {
-                return actor != 0;
+            let Some(index) = hero_index(actor) else {
+                return false;
             };
+            let seen = &mut view.infusion_effects[index];
             if seen.preceding == Some(effect) {
                 seen.preceding = None;
-                true
             } else if seen.active == Some(effect) {
                 seen.active = None;
-                true
             } else {
-                false
+                return false;
             }
+            // 04 #72859..67. Cancellation precedes both refund groups.
+            seen.refunding = Some(effect);
+            true
         }
         Event::Item(ItemEvent::ReflexActivated {
             actor,
             first_effect,
             ..
         }) => {
-            if let Some(slot) = slot_idx(actor).and_then(|idx| view.reflex_effects.get_mut(idx)) {
-                *slot = Some(first_effect + 1);
-            }
-            actor != 0
+            let Some(index) = hero_index(actor) else {
+                return false;
+            };
+            view.reflex_effects[index] = Some(first_effect + 1);
+            true
         }
         Event::Item(ItemEvent::ReflexExpired { actor, effect }) => {
-            let Some(slot) = slot_idx(actor).and_then(|idx| view.reflex_effects.get_mut(idx))
-            else {
-                return actor != 0;
+            let Some(index) = hero_index(actor) else {
+                return false;
             };
-            slot.take() == Some(effect)
+            view.reflex_effects[index]
+                .take_if(|active| *active == effect)
+                .is_some()
         }
         _ => true,
     }
 }
-fn activated_on_purchase(events: &[Event], actor: u32, event: &Event) -> bool {
-    let instance = match *event {
+fn activated_on_purchase(events: &[Event], actor: u32, index: usize) -> bool {
+    let instance = match events[index] {
         Event::Item(
             ItemEvent::ItemActivated { instance, .. }
+            | ItemEvent::TeamEffect { item: instance, .. }
             | ItemEvent::VisionDeployed { instance, .. }
             | ItemEvent::ReflexActivated { item: instance, .. }
             | ItemEvent::InfusionApplied { item: instance, .. },
         ) => instance,
+        // A refresh or replacement can follow an automatic purchase.
+        // Keep its old-source changes after the newly declared effect.
+        Event::Item(
+            ItemEvent::InfusionLevel { .. }
+            | ItemEvent::InfusionReplaced { .. }
+            | ItemEvent::InfusionModifiers { refund: true, .. },
+        ) => {
+            let Some(item) = events[..index].iter().rev().find_map(|prior| match prior {
+                Event::Item(ItemEvent::InfusionApplied {
+                    actor: id, item, ..
+                }) if *id == actor => Some(*item),
+                _ => None,
+            }) else {
+                return false;
+            };
+            item
+        }
         _ => return false,
     };
     events.iter().any(|e| {
@@ -659,7 +826,17 @@ impl Room {
                 }
                 continue;
             }
-            let result = if let Event::Item(ItemEvent::VisionDeployed {
+            // Every witnessed ARAL Flask starts with 044C, 043E, then
+            // the barrier. Observers receive combat before hero casts,
+            // so declare this timed effect in the item stream itself.
+            let result = if self.legacy_aral()
+                && let Event::Combat(halcyon_sim::CombatEvent::BuffApplied { buff, .. }) = event
+                && buff.kind == halcyon_sim::SimBuffKind::HealingFlask
+            {
+                let mut batch = Vec::new();
+                crate::replication::mirror::encode_active_sim_buff(buff, &mut batch);
+                Some((buff.target, batch))
+            } else if let Event::Item(ItemEvent::VisionDeployed {
                 device,
                 instance,
                 consumed,
@@ -668,24 +845,27 @@ impl Room {
                 let Some(owner) = self.world.entities.gameplay_index(device.owner) else {
                     continue;
                 };
-                let height = self
+                let aim = self
                     .seats
                     .get(owner)
                     .and_then(|seat| {
-                        seat.placement_heights
+                        seat.placement_requests
                             .iter()
                             .find(|(id, _)| *id == device.id)
                     })
                     .map_or_else(
-                        || messages::movement_point(&self.world, device.point)[1],
-                        |(_, height)| *height,
+                        || {
+                            let height = messages::movement_point(&self.world, device.point)[1];
+                            [device.point.x, height, device.point.y].map(f32::to_bits)
+                        },
+                        |(_, aim)| *aim,
                     );
                 deployment(
                     &device,
                     instance,
                     consumed,
                     self.hero_slot(&self.world.entities[owner]),
-                    height,
+                    aim,
                 )
             } else {
                 transaction(&self.world, &events[..index], event)
@@ -699,7 +879,7 @@ impl Room {
             }
             let is_sale = matches!(event, Event::Item(ItemEvent::ItemSold(_)));
             let legacy_aral = self.legacy_aral();
-            let defer = legacy_aral && activated_on_purchase(events, id, event);
+            let defer = legacy_aral && activated_on_purchase(events, id, index);
             for (i, (seat, viewer)) in self.seats.iter().zip(&self.world.entities).enumerate() {
                 let team = viewer.team;
                 let ch1 = seat.peers[1].is_some();
@@ -712,9 +892,24 @@ impl Room {
                         event,
                         Event::Item(ItemEvent::InfusionModifiers { refund: true, .. })
                     ))
-                    || (!legacy_aral && is_sale && (declared || ch1))
+                    // A sale must remove the same handle from the scoreboard,
+                    // including for opponents who cannot see the shop.
+                    || (is_sale && (declared || (!legacy_aral && ch1)))
                     || (self.visible[usize::from(team)].contains(&id)
                         && self.world.visible(team, &entity));
+                if let Event::Item(ItemEvent::TeamEffect { target, .. }) = *event
+                    && target != id
+                    && (!self.visible[usize::from(team)].contains(&target)
+                        || !self
+                            .world
+                            .entities
+                            .gameplay_index(target)
+                            .is_some_and(|idx| {
+                                self.world.visible(team, &self.world.entities.view(idx))
+                            }))
+                {
+                    continue;
+                }
                 let hidden_placement = matches!(event, Event::Item(ItemEvent::VisionDeployed {device, ..})
                     if team != device.team && !self.world.sees_position(team, device.point));
                 if legacy_aral
@@ -744,12 +939,14 @@ impl Room {
                         && !deployed_device
                         && !matches!(
                             event,
-                            Event::Item(ItemEvent::ReflexActivated { .. })
+                            Event::Combat(halcyon_sim::CombatEvent::BuffApplied { .. })
+                                | Event::Item(ItemEvent::ReflexActivated { .. })
                                 | Event::Item(ItemEvent::ReflexExpired { .. })
                                 | Event::Item(ItemEvent::InfusionApplied { .. })
                                 | Event::Item(ItemEvent::InfusionReplaced { .. })
                                 | Event::Item(ItemEvent::InfusionLevel { .. })
                                 | Event::Item(ItemEvent::InfusionModifiers { .. })
+                                | Event::Item(ItemEvent::TeamEffect { .. })
                                 | Event::Item(ItemEvent::ItemActivated { .. })
                         ))
                     || !stream_ready
@@ -763,12 +960,14 @@ impl Room {
                     // The initiating client already sent its button press.
                     let start = usize::from(
                         viewer.id == id
-                            && (deployed_device
-                                || matches!(
-                                    event,
-                                    Event::Item(ItemEvent::ReflexActivated { .. })
-                                        | Event::Item(ItemEvent::ItemActivated { .. })
-                                )),
+                            && matches!(
+                                batch.first().and_then(Message::known_opcode),
+                                Some(
+                                    crate::Opcode::RequestActivateItemSelf
+                                        | crate::Opcode::RequestActivateItemTarget
+                                        | crate::Opcode::RequestActivateItemPoint
+                                )
+                            ),
                     );
                     let slice = &batch[start..];
                     // Keep the original witness and mirror update before frame
@@ -790,7 +989,7 @@ impl Room {
             }
         }
         for seat in &mut self.seats {
-            seat.placement_heights.clear();
+            seat.placement_requests.clear();
         }
         pending
     }

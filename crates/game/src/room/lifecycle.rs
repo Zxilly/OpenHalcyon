@@ -66,9 +66,14 @@ impl Room {
         aral::inventory::append_starters(self, &mut records);
         records.push(halcyon_protocol::StartMatchBody.encode());
         if self.legacy_aral() {
+            let loading = aral::shop::loading_ticks(self);
+            self.world.set_aral_income_phase(loading);
             let start = records.len();
             aral::match_started(&mut self.world, &mut records);
             for view in &mut self.scene_views {
+                for message in &records[start..] {
+                    crate::replication::caine::observe_empty(view, message);
+                }
                 view.mirror
                     .observe_batch(&records[start..], self.world.tick);
             }
@@ -314,19 +319,15 @@ impl Room {
             } else {
                 batch.extend(self.spawn_view(Some(team)));
             }
-            self.scene_views[idx] = crate::replication::slots::tower_aggro::View::default();
-            self.scene_views[idx].declarations(&batch);
             if self.world.tick > 0 {
                 crate::abilities::cooldowns::resume_starters(&self.world, idx, &mut batch);
-                let ability_reconnect =
-                    self.ability_wire
-                        .reconnect_frames(&self.world, &self.scene_views[idx], team);
-                if !ability_reconnect.is_empty() {
-                    self.scene_views[idx]
-                        .mirror
-                        .observe_batch(&ability_reconnect, self.world.tick);
-                    batch.extend(ability_reconnect);
-                }
+                self.ability_wire
+                    .append_reconnect_frames(&self.world, team, &mut batch);
+            }
+            self.scene_views[idx] = crate::replication::slots::tower_aggro::View::default();
+            self.scene_views[idx].restore_scene(&self.world, &batch);
+            if self.world.tick > 0 && self.legacy_aral() {
+                self.scene_views[idx].mirror.mask_aral_roster(team);
             }
             for (actor_idx, actor) in self.world.entities.iter_views().enumerate() {
                 if actor.kind != halcyon_sim::Kind::Hero
@@ -362,44 +363,79 @@ impl Room {
     }
 
     pub(crate) fn spawn_view(&self, team: Option<u8>) -> replication::Batch {
+        let (mut out, statuses) = self.spawn_declarations(team);
+        statuses.append(&self.world, &self.ability_wire, &mut out);
+        out
+    }
+
+    /// Observer scenes assign their own slots before restoring statuses.
+    pub(crate) fn spawn_declarations(
+        &self,
+        team: Option<u8>,
+    ) -> (replication::Batch, replication::mirror::StatusSnapshot) {
+        let mut statuses = crate::replication::mirror::StatusSnapshot::default();
         if fold_blitz::is_managed(self.known_queue) {
             let mut out = Vec::new();
             fold_blitz::append_opening_snapshot(self, team, false, &mut out);
-            return out;
+            return (out, statuses);
         }
         let mut out = vec![];
         let reconnect = self.world.tick > 0;
+        let deferred_status = reconnect && self.legacy_aral();
         for e in self.world.entities.iter_views() {
             let is_hero = e.kind == halcyon_sim::Kind::Hero;
             let visible = e.hp() > 0.0 && team.is_none_or(|t| self.world.visible(t, &e));
-            if e.hp() <= 0.0 && !(reconnect && is_hero) {
-                continue;
-            }
-            if !visible && !(reconnect && is_hero && !self.legacy_aral()) {
-                continue;
-            }
-            let decl = point_move::full_spawn(
-                &self.world,
-                e,
-                &self.picks,
-                self.data.as_deref(),
-                self.legacy_aral(),
-            );
-            let mut decl = crate::room::populate_hero_spawn(self, e, decl);
-            if reconnect
-                && is_hero
-                && let Ok(mut body) =
-                    halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&decl.body)
+            if deferred_status
+                && matches!(
+                    e.kind,
+                    halcyon_sim::Kind::Tower | halcyon_sim::Kind::Crystal
+                )
             {
-                body.visibility_required =
-                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
-                body.visibility_mask = [0; 8];
-                body.visibility_mask[usize::from(e.team) + 1] =
-                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
-                decl = body.encode();
+                if let Some(declaration) = aral::spawn::structure(&self.world, e) {
+                    out.push(declaration);
+                    if visible {
+                        statuses.declare(e.id);
+                    }
+                }
+                continue;
             }
+            if !(visible || reconnect && is_hero) {
+                continue;
+            }
+            let decl = if reconnect && is_hero && self.legacy_aral() {
+                let hidden = team.is_some_and(|side| side != e.team && !visible);
+                let Some(body) = aral::spawn::roster_hero(self, e, hidden) else {
+                    continue;
+                };
+                body.encode()
+            } else {
+                let mut body = point_move::full_spawn_body(
+                    &self.world,
+                    e,
+                    &self.picks,
+                    self.data.as_deref(),
+                    self.legacy_aral(),
+                );
+                crate::room::populate_hero_spawn_body(self, e, &mut body);
+                if reconnect && is_hero {
+                    body.set_team_visibility();
+                }
+                body.encode()
+            };
             out.push(decl);
-            messages::append_hero_snapshot(&mut out, &self.world, e);
+            if deferred_status && !visible && team.is_some_and(|t| t != e.team) {
+                messages::append_hero_snapshot_for(
+                    &mut out,
+                    &self.world,
+                    e,
+                    messages::HeroSnapshot::MaskedAralClient,
+                );
+            } else {
+                messages::append_hero_snapshot(&mut out, &self.world, e);
+            }
+            if deferred_status && visible {
+                statuses.declare(e.id);
+            }
             if is_hero {
                 if !reconnect {
                     let before = out.len();
@@ -420,9 +456,9 @@ impl Room {
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(&mut out, &self.world, e.id);
                 } else {
-                    scene::spawn_stage::opening(&self.world, e.id, &mut out);
                     if visible {
-                        if reconnect {
+                        scene::spawn_stage::opening(&self.world, e.id, &mut out);
+                        if reconnect && !deferred_status {
                             crate::replication::mirror::append_active_sim_buffs_snapshot(
                                 &self.world,
                                 e.id,
@@ -437,7 +473,7 @@ impl Room {
                         );
                     }
                 }
-            } else if reconnect {
+            } else if reconnect && !deferred_status {
                 crate::replication::mirror::append_active_sim_buffs_snapshot(
                     &self.world,
                     e.id,
@@ -456,16 +492,14 @@ impl Room {
             }
         }
         if self.world.is_5v5_enabled() {
-            crate::replication::structure_effects::append_turret_reductions(
-                &mut out,
-                self.world.tick,
-            );
+            crate::replication::rise_map::restore_hero_effects(&self.world, &mut out);
+            crate::replication::structure_effects::append_turret_effects(&mut out, &self.world);
         }
         out.extend(self.recommended_paths(team));
         out.extend(aral::talent_snapshot(self));
         self.camp_markers
             .append_opening(&mut out, &self.world, team.map_or(0, |t| t + 1));
-        out
+        (out, statuses)
     }
 
     pub(crate) fn detach(&mut self, i: usize, ch: usize, generation: u64) {

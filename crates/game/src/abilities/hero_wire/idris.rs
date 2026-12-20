@@ -57,7 +57,7 @@ impl AbilityWireState {
             .range((actor, 0)..=(actor, u32::MAX))
             .any(|(_, b)| {
                 b.source_wire == b.target_wire
-                    && b.expires_tick.is_none_or(|end| tick < end)
+                    && !b.timer.elapsed(tick)
                     && matches!(
                         b.definition,
                         BuffDefinition::IdrisAEmpoweredAttackAvailable
@@ -281,20 +281,18 @@ impl AbilityWireState {
         event_index: usize,
         batch: &mut Vec<Message>,
         start: usize,
-    ) {
+    ) -> Option<crate::replication::impact::TargetFeedback> {
         let Event::Combat(CombatEvent::Damage { source, target, .. }) = *event else {
-            return;
+            return None;
         };
-        let Some(index) = world.entities.gameplay_index(target) else {
-            return;
-        };
+        let index = world.entities.gameplay_index(target)?;
         if source == target
             || source == 0
             || world.entities[index].kind != Kind::Hero
             || world.entities[index].type_id != EntityTemplate::Idris.as_raw()
             || world.entities.ability_ranks(index)[0] == 0
         {
-            return;
+            return None;
         }
         let actor = u32::from(wire_id(target));
         if !batch.get(start).is_some_and(|hit| {
@@ -302,8 +300,44 @@ impl AbilityWireState {
                 && ImpactBody::read_body(&hit.body)
                     .is_ok_and(|body| body.target == actor && body.operand < 0.)
         }) {
-            return;
+            return None;
         }
+        let offset = batch.len();
+        batch.push(self.idris_lockout_grant(world, index, target, event_index));
+        Some(crate::replication::impact::TargetFeedback {
+            event: event_index,
+            source,
+            target,
+            offset,
+        })
+    }
+
+    /// 00 #35215 and #35477 still refresh the lockout through 121.
+    /// The contact plan already checks who can see the affected hero.
+    pub(super) fn idris_contact_lockout(
+        &mut self,
+        world: &World,
+        target: u32,
+        event_index: usize,
+    ) -> Option<Message> {
+        let index = world.entities.gameplay_index(target)?;
+        if world.entities.hp(index) <= 0. {
+            return Some(lockout_message(
+                target,
+                self.alloc_buff(),
+                world.idris_barrier_lockout_ticks(index),
+            ));
+        }
+        Some(self.idris_lockout_grant(world, index, target, event_index))
+    }
+
+    fn idris_lockout_grant(
+        &mut self,
+        world: &World,
+        index: usize,
+        target: u32,
+        event_index: usize,
+    ) -> Message {
         let tick = world.tick;
         self.maybe_reset_for_tick(tick);
         let duration = world.idris_barrier_lockout_ticks(index);
@@ -327,19 +361,21 @@ impl AbilityWireState {
             lock.hits.push((event_index, id));
             id
         });
-        batch.push(
-            BuffApplication {
-                prefix: BuffPrefix::timed_self(
-                    actor,
-                    instance,
-                    BuffDefinition::IdrisABarrierLockout,
-                    duration as f32 / TICK_HZ as f32,
-                ),
-                extras: None,
-                suffix: &[0; 6],
-            }
-            .to_message()
-            .expect("Idris lockout body"),
-        );
+        lockout_message(target, instance, duration)
     }
+}
+
+fn lockout_message(target: u32, instance: u32, duration: u64) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(
+            u32::from(wire_id(target)),
+            instance,
+            BuffDefinition::IdrisABarrierLockout,
+            duration as f32 / TICK_HZ as f32,
+        ),
+        extras: None,
+        suffix: &[0; 6],
+    }
+    .to_message()
+    .expect("Idris lockout body")
 }

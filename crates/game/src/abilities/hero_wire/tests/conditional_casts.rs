@@ -18,6 +18,29 @@ pub(super) fn tick_peers(
 }
 
 #[tokio::test]
+async fn celeste_bot_plays_each_released_cast_once_on_both_seats() {
+    // ARAL 01 point plays #3489, #3682 and #17325.
+    for (slot, selector) in ALL_SLOTS.into_iter().zip([0, 1, 2]) {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Celeste.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [3, 1, 1]);
+        let aim = room.world.entities.position(5);
+        mage_cast(&mut room, slot, CastTarget::Point(aim));
+        for peer in tick_peers(&mut room, &mut owner, &mut ally, 24) {
+            let plays: Vec<_> = peer
+                .iter()
+                .filter(|m| m.is(Opcode::PlayPointAbility))
+                .map(|m| PlayPointAbilityBody::read_exact_or_padded(&m.body).unwrap())
+                .filter(|play| play.actor == 1500)
+                .map(|play| play.selector)
+                .collect();
+            assert_eq!(plays, [selector], "{slot:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn celeste_queen_t3_uses_the_recorded_locator_on_both_hands_and_both_seats() {
     // ARAL 8033dd36: 03F3(template 285, skin c860f103), 22 shots after
     // selector 7 and 13 after selector 8. The default rig stays unchanged.

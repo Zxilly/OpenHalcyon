@@ -76,44 +76,6 @@ pub(super) fn prison(
     )
 }
 
-/// The two players gain mutual vision. A structure gains only the
-/// target-side application and lane minions gain neither (#5481/7391/8842).
-pub(crate) fn mojo_sight(
-    out: &mut Vec<Message>,
-    source: u32,
-    target: u32,
-    reveal: u32,
-    kind: halcyon_sim::Kind,
-) {
-    use halcyon_sim::Kind;
-    let source = u32::from(wire_id(source));
-    let target = u32::from(wire_id(target));
-    let first = reveal + u32::from(wire_id(0));
-    if kind == Kind::Hero {
-        out.push(grant(
-            source,
-            target,
-            first,
-            Def::RevealToBestowersTeam,
-            1.5,
-            None,
-        ));
-    }
-    if matches!(
-        kind,
-        Kind::Hero | Kind::Tower | Kind::Crystal | Kind::Armory
-    ) {
-        out.push(grant(
-            target,
-            source,
-            first + 1,
-            Def::RevealToBestowersTeam,
-            1.5,
-            None,
-        ));
-    }
-}
-
 pub(crate) fn impact(out: &mut Vec<Message>, event: &HeroAbilityEvent) {
     match *event {
         // ARAL 06 #9223, #15379, #21862. The extended marker carries
@@ -133,7 +95,7 @@ pub(crate) fn impact(out: &mut Vec<Message>, event: &HeroAbilityEvent) {
                 center,
                 duration,
             ));
-            mojo_sight(out, source, target, reveal, halcyon_sim::Kind::Hero);
+            super::impact_sight(out, source, target, reveal, halcyon_sim::Kind::Hero);
         }
         HeroAbilityEvent::BaptisteMojoHit {
             source,

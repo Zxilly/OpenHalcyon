@@ -159,7 +159,8 @@ impl ActorSlots {
                         ACTOR_SLOTS,
                         None,
                         None,
-                    );
+                    )
+                    .map(|body| body.encode());
                 }
                 compact::minion(entity, slot, fresh)
             }

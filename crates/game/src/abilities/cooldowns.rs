@@ -115,6 +115,19 @@ pub(super) const fn fnv1a_32(name: &str) -> u32 {
     hash
 }
 
+pub(crate) const ALPHA_REBOOT_KEY: u32 = fnv1a_32("Reboot");
+pub(crate) fn alpha_reboot_timer(owner: u32, remaining: f32) -> halcyon_protocol::InitCooldownBody {
+    let (config_value, mut flags) = Preset::Internal.operands();
+    flags[0] = u8::from(remaining == 0.);
+    halcyon_protocol::InitCooldownBody {
+        owner,
+        key: ALPHA_REBOOT_KEY,
+        value: remaining,
+        config_value,
+        flags,
+    }
+}
+
 const fn row(name: &str, preset: Preset) -> Row {
     Row::raw(fnv1a_32(name), preset)
 }
@@ -279,12 +292,62 @@ pub(crate) fn opening(batch: &mut Batch, actor: &Entity, mode: NativeMode) {
     }
 }
 
+/// ARAL 08 #38258..63. Only adjust keys declared by the caster's
+/// opening. Internal recast timers and the shared attack timer stay put.
+pub(crate) fn clockwork_adjustments(
+    actor: u32,
+    template: u32,
+    reductions: [u64; 3],
+    out: &mut Batch,
+) {
+    let Some(profile) = profiles::ALL
+        .iter()
+        .find(|p| u32::from(p.template.as_raw()) == template && p.modes.includes(NativeMode::Aral))
+    else {
+        return;
+    };
+    let [taunt, dance, withdraw, ..] = profile.rows else {
+        return;
+    };
+    let Some([c, b, a]) = profile.rows.windows(3).find(|rows| {
+        matches!(
+            (rows[0].preset, rows[1].preset, rows[2].preset),
+            (Preset::Ultimate, Preset::Ability, Preset::Ability)
+        )
+    }) else {
+        return;
+    };
+    let [a_ticks, b_ticks, c_ticks] = reductions;
+    for (row, ticks) in [
+        (taunt, 0),
+        (dance, 0),
+        (withdraw, 0),
+        (c, c_ticks),
+        (b, b_ticks),
+        (a, a_ticks),
+    ] {
+        out.push(
+            halcyon_protocol::ModifyCooldownBody::from_mode(
+                u32::from(wire_id(actor)),
+                row.key,
+                -(ticks as f32) / halcyon_sim::TICK_HZ as f32,
+                halcyon_protocol::CooldownMode::Adjust,
+            )
+            .encode_padded(),
+        );
+    }
+}
+
 pub(crate) fn recordable(msg: &Message) -> bool {
     let Ok(body) = halcyon_protocol::InitCooldownBody::read_exact(&msg.body) else {
         return false;
     };
     if !(1500..=1509).contains(&body.owner) {
         return false;
+    }
+    if body.key == ALPHA_REBOOT_KEY {
+        return (0.0..=85.).contains(&body.value)
+            && body == alpha_reboot_timer(body.owner, body.value);
     }
     static VERIFIED: OnceLock<HashSet<[u8; 18]>> = OnceLock::new();
     VERIFIED
@@ -301,6 +364,42 @@ pub(crate) fn recordable(msg: &Message) -> bool {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    #[test]
+    fn clockwork_follows_the_declared_c_b_a_rows_and_skips_recast_timers() {
+        use halcyon_protocol::{CooldownMode, ModifyCooldownBody};
+        let mut out = Batch::new();
+        let hz = halcyon_sim::TICK_HZ;
+        clockwork_adjustments(
+            1,
+            u32::from(EntityTemplate::Blackfeather.as_raw()),
+            [hz / 2, hz, 3 * hz],
+            &mut out,
+        );
+        let names = [
+            "Ability__Emote_Taunt",
+            "Ability__Emote_Dance",
+            "Ability__Withdraw",
+            "Ability__Blackfeather__C",
+            "Ability__Blackfeather__B",
+            "Ability__Blackfeather__A",
+        ];
+        assert_eq!(out.len(), names.len());
+        for ((message, name), seconds) in out
+            .iter()
+            .zip(names)
+            .zip([-0.0f32, -0., -0., -3., -1., -0.5])
+        {
+            let cd = ModifyCooldownBody::read_exact_or_padded(&message.body).unwrap();
+            assert_eq!(cd.owner, 1500);
+            assert_eq!(cd.key, fnv1a_32(name));
+            assert_eq!(cd.cooldown_mode(), Some(CooldownMode::Adjust));
+            assert_eq!(cd.value.to_bits(), seconds.to_bits());
+        }
+        out.clear();
+        clockwork_adjustments(1, u32::MAX, [hz; 3], &mut out);
+        assert!(out.is_empty());
+    }
 
     #[test]
     fn rise_inventory_matches_native_checkpoint_order_charges_and_configuration() {

@@ -9,12 +9,32 @@ use super::messages::{append_combat, wire_id};
 
 mod alpha;
 #[cfg(test)]
+mod aral_regen;
+#[cfg(test)]
 mod stamina_tests;
 
 const ATTRIBUTE_XP_REQUIRED: u8 = 39;
 /// Minimum incremental `0x041D` resource delta (`>= 0.2`) to allow valid Lv1 5v5 natural HP/Energy
 /// regen (`~0.28..0.31/s`) while filtering per-tick `+0.006..+0.091` micro-spam (`#213`/`#219`).
 const MIN_INCREMENTAL_RESOURCE_DELTA: f32 = 0.2;
+
+/// Restore public values when a previously registered ARAL enemy returns to sight.
+pub(super) fn append_revealed_bars(out: &mut Vec<Message>, hero: ActorView<'_>) {
+    let set = |resource: ActorResource, value| {
+        ResourceChange {
+            actor: u32::from(wire_id(hero.id)),
+            value,
+            index: resource.raw(),
+            set_mode: 1,
+            flags: [1, 0],
+        }
+        .message()
+    };
+    out.push(set(ActorResource::Hp, hero.hp()));
+    if hero.max_energy() > 0.0 {
+        out.push(set(ActorResource::Energy, hero.energy()));
+    }
+}
 
 /// Standard Blitz publishes natural regeneration once per second. Small heals
 /// (e.g. Lifespring) suppressed by the combat encoder accumulate in the mirror
@@ -83,7 +103,13 @@ pub(crate) fn secondary_update(
         }) => {
             // ff8a37e1 (Idris, Lance), b98d3255 (Lance) and c65272bb
             // (Idris) use ADD for stamina. ARAL 04/08 do the same for Blackfeather's focus.
-            if uses_secondary_deltas(world, queue, id) {
+            let reboot_debit = delta < 0.
+                && (queue == Some(KnownQueue::CasualAral)
+                    || (queue == Some(KnownQueue::SoloBots) && world.is_5v5_enabled()))
+                && world.entities.gameplay_index(id).is_some_and(|idx| {
+                    world.entities[idx].type_id == halcyon_data::EntityTemplate::Alpha.as_raw()
+                });
+            if reboot_debit || uses_secondary_deltas(world, queue, id) {
                 (id, delta, false)
             } else {
                 (id, current, true)
@@ -190,7 +216,11 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     }
     if let Some((current, maximum)) = world.actor_secondary_resource(actor.id) {
         body.alt_energy = current;
-        body.max_alt_energy = maximum;
+        let equipment = world
+            .item_stamina_change(actor.id, body.max_energy_bonus)
+            .unwrap_or_default();
+        body.max_alt_energy = maximum - equipment;
+        body.max_alt_energy_bonus = equipment;
     }
     let Some(required) = world.native_xp_required(actor.level()) else {
         return;
@@ -246,36 +276,62 @@ pub(crate) fn append(
                 ));
             }
         }
-        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::AlphaCoreRecovery {
-            source,
-            seconds,
-        }) => {
+        Event::HeroAbility(ref ability) => {
+            use halcyon_protocol::CooldownMode;
+            use halcyon_sim::HeroAbilityEvent;
+            let (source, key, seconds, mode) = match *ability {
+                HeroAbilityEvent::AlphaCoreRecovery { source, seconds } => (
+                    source,
+                    crate::abilities::cooldowns::SHARED_ATTACK_KEY,
+                    seconds,
+                    CooldownMode::Set,
+                ),
+                HeroAbilityEvent::AbilityCooldownReduction {
+                    source,
+                    slot,
+                    seconds,
+                } => {
+                    let Some(key) =
+                        crate::abilities::hero_wire::slot_cooldown_key(world, source, slot)
+                    else {
+                        return true;
+                    };
+                    (source, key, -seconds, CooldownMode::Adjust)
+                }
+                HeroAbilityEvent::AlphaCoreChargeReduction { source, seconds } => (
+                    source,
+                    halcyon_data::fnv1a_32_const("Ability__Alpha__B"),
+                    -seconds,
+                    CooldownMode::Adjust,
+                ),
+                HeroAbilityEvent::BloodForBloodReduction { source, seconds }
+                | HeroAbilityEvent::VanguardHit {
+                    source, seconds, ..
+                } => (
+                    source,
+                    halcyon_data::fnv1a_32_const("Ability__Ardan__B"),
+                    -seconds,
+                    CooldownMode::Adjust,
+                ),
+                _ => return false,
+            };
             if previously_declared(source) {
                 out.push(
                     halcyon_protocol::ModifyCooldownBody::from_mode(
                         u32::from(wire_id(source)),
-                        crate::abilities::cooldowns::SHARED_ATTACK_KEY,
+                        key,
                         seconds,
-                        halcyon_protocol::CooldownMode::Set,
+                        mode,
                     )
                     .encode_padded(),
                 );
-            }
-        }
-        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::AlphaCoreChargeReduction {
-            source,
-            seconds,
-        }) => {
-            if previously_declared(source) {
-                out.push(
-                    halcyon_protocol::ModifyCooldownBody::from_mode(
-                        u32::from(wire_id(source)),
-                        halcyon_data::fnv1a_32_const("Ability__Alpha__B"),
-                        -seconds,
-                        halcyon_protocol::CooldownMode::Adjust,
-                    )
-                    .encode_padded(),
-                );
+                if let HeroAbilityEvent::VanguardHit { instance, .. } = *ability {
+                    // Each component has its own one-second indicator. There
+                    // is no stack write or timeout cancel in the 78 pairs.
+                    out.extend(crate::abilities::hero_wire::ardan_vanguard::indicator(
+                        source, instance, 1.,
+                    ));
+                }
             }
         }
         Event::Progression(ProgressionEvent::TravelSpeedChanged { id, delta }) => {
@@ -607,9 +663,10 @@ pub(crate) fn reward_change(
     let flagged = match reward {
         RewardSource::Bounty | RewardSource::HeroKill { .. } | RewardSource::TowerTeam => true,
         RewardSource::PeriodicIncome => resource == ActorResource::Experience,
-        RewardSource::Passive | RewardSource::LaneLastHit | RewardSource::CampLastHit { .. } => {
-            false
-        }
+        RewardSource::Passive
+        | RewardSource::LaneLastHit
+        | RewardSource::ScoutCam { .. }
+        | RewardSource::CampLastHit { .. } => false,
     };
     ResourceChange {
         actor: u32::from(wire_id(id)),
@@ -638,12 +695,13 @@ mod tests {
 
         // c65272bb and ff8a37e1, 041D bodies after the actor id, including
         // transport padding. Rise's XP delta is one ULP above 0.06f32.
-        for (aral, first, gold, xp, regular_xp) in [
+        for (aral, start, gold, xp, regular_gold, regular_xp) in [
             (
                 false,
-                40,
+                39,
                 [0x3e, 0x99, 0x99, 0x9a, 6, 0, 0, 0, 0, 0],
                 [0x3d, 0x75, 0xc2, 0x90, 8, 0, 1, 0, 0, 0],
+                [0x40, 0x40, 0, 0, 6, 0, 0, 0, 0, 0],
                 [0x3f, 0x19, 0x99, 0x9a, 8, 0, 1, 0, 0, 0],
             ),
             (
@@ -651,6 +709,7 @@ mod tests {
                 30,
                 [0x3f, 0xc0, 0, 0, 6, 0, 0, 0, 0, 0],
                 [0x3e, 0x38, 0x51, 0xeb, 8, 0, 1, 0, 0, 0],
+                [0x41, 0x70, 0, 0, 6, 0, 0, 0, 0, 0],
                 [0x3f, 0xe6, 0x66, 0x66, 8, 0, 1, 0, 0, 0],
             ),
         ] {
@@ -659,6 +718,9 @@ mod tests {
                 world.use_six_human_roster().unwrap();
                 world.assign_teams(&[]).unwrap();
                 world.use_aral_lane().unwrap();
+                // ARAL 00 loads for 34.103 seconds. The regular pair
+                // arrives with Varya's ninth pulse, before her settlement.
+                world.set_aral_income_phase(34 * TICK_HZ + TICK_HZ / 10);
             } else {
                 world.use_sovereigns_rise_5v5(None).unwrap();
             }
@@ -666,7 +728,7 @@ mod tests {
             world.entities[1].type_id = EntityTemplate::Ringo.as_raw();
             let mut baseline = HeroSpawnBody::default();
             set_spawn(&world, &mut baseline, world.entities.view(0));
-            world.tick = (first - 1) * TICK_HZ;
+            world.tick = start * TICK_HZ;
             for tick in 1..=TICK_HZ {
                 let mut sent = Vec::new();
                 for event in world.step() {
@@ -674,26 +736,36 @@ mod tests {
                         event,
                         Event::Progression(
                             ProgressionEvent::PassiveIncomePulse { id: 1, .. }
+                                | ProgressionEvent::GoldAward { id: 1 | 2, .. }
                                 | ProgressionEvent::XpGain { id: 1 | 2, .. }
                         )
                     ) {
                         continue;
                     }
                     let mut new_actor = Vec::new();
-                    assert!(append(&world, &mut new_actor, &event, |_| false));
+                    let handled = append(&world, &mut new_actor, &event, |_| false);
+                    assert!(
+                        handled
+                            || matches!(
+                                event,
+                                Event::Progression(ProgressionEvent::GoldAward { .. })
+                            )
+                    );
                     assert!(new_actor.is_empty());
-                    assert!(append(&world, &mut sent, &event, |_| true));
+                    append_declared_award(&world, &mut sent, &event);
                 }
                 if !tick.is_multiple_of(2) {
                     assert!(sent.is_empty());
                     continue;
                 }
-                let expected = if tick == TICK_HZ { 3 } else { 2 };
-                assert_eq!(sent.len(), expected);
-                for (message, (actor, sample)) in
-                    sent.iter_mut()
-                        .zip([(1500, gold), (1500, xp), (1501, regular_xp)])
-                {
+                let regular_tick = if aral { 9 * TICK_HZ / 10 } else { TICK_HZ };
+                let mut expected = Vec::new();
+                if tick == regular_tick {
+                    expected.extend([(1501, regular_gold), (1501, regular_xp)]);
+                }
+                expected.extend([(1500, gold), (1500, xp)]);
+                assert_eq!(sent.len(), expected.len());
+                for (message, (actor, sample)) in sent.iter_mut().zip(expected) {
                     assert!(message.is(crate::Opcode::ModifyActorResource));
                     assert!(crate::transport::recording::is_recordable_message(
                         message.clone()
@@ -948,6 +1020,7 @@ mod tests {
         assert_eq!(spawn.max_alt_energy, 100.0);
 
         let event = ProgressionEvent::SecondaryResource {
+            origin: halcyon_sim::SecondaryOrigin::Effect,
             id: 1,
             current: 70.0,
             max: 100.0,

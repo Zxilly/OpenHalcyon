@@ -2,7 +2,93 @@
 //! the same child and status lifetime tracking as Blitz for the rest.
 use super::*;
 use halcyon_data::ability_profiles::LANCE_IMPALE_RANGE;
-use halcyon_protocol::{Fields, Opcode};
+use halcyon_protocol::{ActorResource, Fields, Opcode, ResourceChange};
+
+mod impacts;
+pub(crate) use impacts::Contacts;
+pub(super) use impacts::{strafing, wall_contact};
+
+pub(super) fn guard_effect(kind: SimBuffKind) -> bool {
+    matches!(
+        kind,
+        SimBuffKind::LanceGuard
+            | SimBuffKind::LanceGuardOverdrive
+            | SimBuffKind::LanceReinforcedWalls
+    )
+}
+
+/// ARAL 00 #11042..11052 and #42241..42244. The shield mirror has
+/// already calculated the recipient's delta, including damage on this
+/// tick. Keep it with its own 757, before Capacitor and overdrive.
+pub(crate) fn place_guards(
+    world: &World,
+    events: &[Event],
+    out: &mut Vec<Message>,
+    visible: impl Fn(u32) -> bool,
+) {
+    for event in events {
+        let Event::Combat(CombatEvent::BuffApplied { buff: guard, .. }) = event else {
+            continue;
+        };
+        if guard.kind != SimBuffKind::LanceGuard || !visible(guard.source) {
+            continue;
+        }
+        let actor = u32::from(wire_id(guard.source));
+        let Some(anchor) = out.iter().position(|m| {
+            m.is(Opcode::ApplyBuffCompact)
+                && matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                    if b.prefix.definition == BuffDefinition::LanceGuard.as_raw()
+                        && b.prefix.target == actor && b.prefix.instance == guard.instance)
+        }) else {
+            continue;
+        };
+        let mut group = Vec::new();
+        for event in events {
+            let Event::Combat(CombatEvent::BuffApplied { buff, .. }) = event else {
+                continue;
+            };
+            if buff.source != guard.source
+                || buff.kind == SimBuffKind::LanceGuard
+                || !guard_effect(buff.kind)
+                || !visible(buff.target)
+            {
+                continue;
+            }
+            let target = u32::from(wire_id(buff.target));
+            let Some(def) = sim_buff_to_wire(buff.kind) else {
+                continue;
+            };
+            group.extend(packets::apply_buff(
+                target,
+                actor,
+                buff.instance,
+                def,
+                buff.remaining_seconds,
+            ));
+            if buff.kind == SimBuffKind::LanceReinforcedWalls {
+                if let Some(at) = out.iter().enumerate().skip(anchor + 1).find_map(|(i, m)| {
+                    ResourceChange::read(m)
+                        .is_some_and(|change| {
+                            change.actor == target
+                                && change.resource() == ActorResource::Barrier
+                                && change.value > 0.
+                        })
+                        .then_some(i)
+                }) {
+                    group.push(out.remove(at));
+                }
+                crate::modes::aral::item_debuffs::append_capacitor(
+                    world,
+                    buff.source,
+                    buff.target,
+                    &mut group,
+                );
+            }
+        }
+        let at = anchor + 1;
+        out.splice(at..at, group);
+    }
+}
 
 /// 0416, (Impale marker + 753), 752, 0403 in both archived ARAL matches.
 /// Move only this actor's dash. Unrelated displacements stay in phase 2.

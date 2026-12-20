@@ -4,7 +4,7 @@
 use super::field::{CORPSE_TICKS, REVEAL_SECONDS};
 use super::packets::grant_effect as grant;
 use super::*;
-use halcyon_protocol::{BuffDefinition as Def, EntitySpawnBody, MASK_HIDDEN};
+use halcyon_protocol::{BuffDefinition as Def, MASK_HIDDEN};
 use halcyon_sim::SkyeVolleyShape;
 
 const FX_LEAD: u64 = TICK_HZ / 5;
@@ -80,11 +80,6 @@ impl Volley {
 
     fn declare(&self, world: &World, out: &mut Vec<Message>) {
         let tick = world.tick;
-        let height = if world.is_aral_lane() {
-            EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS
-        } else {
-            EntitySpawnBody::GROUND_HEIGHT_BITS
-        };
         let (template, delay, _) = self.definition();
         out.push(packets::spawn_child_entity(
             template,
@@ -92,7 +87,7 @@ impl Volley {
             self.owner,
             self.slot,
             self.team,
-            [self.center.x, f32::from_bits(height), self.center.y],
+            super::child_position(world, template, self.center),
             self.shape.forward().into(),
         ));
         out.push(grant(

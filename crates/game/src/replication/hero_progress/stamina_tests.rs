@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 fn stamina(id: u32, current: f32, delta: f32) -> Event {
     ProgressionEvent::SecondaryResource {
+        origin: halcyon_sim::SecondaryOrigin::Effect,
         id,
         current,
         max: 100.0,

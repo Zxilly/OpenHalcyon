@@ -13,6 +13,20 @@ const REDASH: u16 = 0x3f33;
 const CHARGING: u16 = 0x3c66;
 const UNTIL_CANCELLED: u16 = 0xbc00;
 
+// ARAL 00 #26528..27293 and ARAL 07 #6954..7059. The move button
+// changes only after the first dash lands, even if it hit no targets.
+enum Movement {
+    Charging {
+        available: u32,
+        double: Option<u32>,
+    },
+    Moving {
+        phase: ArcRecursionPhase,
+        landing: u64,
+    },
+    Again(u32),
+}
+
 pub(super) struct Window {
     wire: u32,
     started: u64,
@@ -21,6 +35,7 @@ pub(super) struct Window {
     icon: u32,
     charging: Option<u32>,
     pressable: Option<u32>,
+    movement: Option<Movement>,
 }
 
 impl Window {
@@ -98,6 +113,40 @@ impl Window {
         if let Some(pressable) = self.pressable {
             batch.push(self.pressable(pressable));
         }
+        let remaining = Some(self.expires - tick);
+        match self.movement {
+            Some(Movement::Charging { available, double }) => {
+                batch.push(self.apply(available, Def::VaryaBMoveAvailable, CONTROL, remaining));
+                if let Some(double) = double {
+                    batch.push(self.apply(double, Def::VaryaBDoubleDash, CONTROL, remaining));
+                }
+            }
+            Some(Movement::Again(button)) => {
+                batch.push(self.apply(button, Def::VaryaBMoveDefaultAvailable, REDASH, remaining));
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn last_dash(&self) -> bool {
+        matches!(
+            self.movement,
+            Some(Movement::Moving {
+                phase: ArcRecursionPhase::Early | ArcRecursionPhase::Redash,
+                ..
+            })
+        )
+    }
+
+    fn stop_movement(&mut self, batch: &mut Vec<Message>) {
+        let ids = match self.movement.take() {
+            Some(Movement::Charging { available, double }) => [Some(available), double],
+            Some(Movement::Again(button)) => [Some(button), None],
+            _ => return,
+        };
+        for id in ids.into_iter().flatten() {
+            batch.extend(packets::end_buff(self.wire, id, false));
+        }
     }
 
     fn stop_charging(&mut self, tick: u64, batch: &mut Vec<Message>) {
@@ -110,6 +159,7 @@ impl Window {
 
     pub(super) fn close_control(&mut self, tick: u64, batch: &mut Vec<Message>) {
         self.stop_charging(tick, batch);
+        self.stop_movement(batch);
         batch.extend(packets::end_buff(self.wire, self.control, false));
     }
 
@@ -137,6 +187,7 @@ pub(in crate::abilities) fn start(
     };
     let control = state.alloc_buff();
     let charging = state.alloc_buff();
+    let available = world.is_aral_lane().then(|| state.alloc_buff());
     let window = Window {
         wire: u32::from(wire_id(source)),
         started: world.tick,
@@ -145,12 +196,19 @@ pub(in crate::abilities) fn start(
         icon: state.alloc_buff(),
         charging: Some(charging),
         pressable: None,
+        movement: available.map(|available| Movement::Charging {
+            available,
+            double: None,
+        }),
     };
-    let batch = vec![
+    let mut batch = vec![
         window.apply(control, Def::VaryaBControl, CONTROL, None),
         window.icon(),
         window.apply(charging, Def::VaryaBChargingFx, CHARGING, None),
     ];
+    if let Some(button) = available {
+        batch.push(window.apply(button, Def::VaryaBMoveAvailable, CONTROL, None));
+    }
     state.arc_recursions.insert(source, window);
     Some(batch)
 }
@@ -162,7 +220,9 @@ pub(in crate::abilities) fn dash(
     phase: ArcRecursionPhase,
     batch: &mut Vec<Message>,
 ) {
-    if phase == ArcRecursionPhase::Early || !state.arc_recursions.contains_key(&source) {
+    if (phase == ArcRecursionPhase::Early && !world.is_aral_lane())
+        || !state.arc_recursions.contains_key(&source)
+    {
         return;
     }
     let quick = varya::quick_spear(state, source, world.tick);
@@ -172,6 +232,13 @@ pub(in crate::abilities) fn dash(
         .get_mut(&source)
         .expect("active Arc Recursion");
     window.stop_charging(world.tick, batch);
+    if world.is_aral_lane() {
+        window.stop_movement(batch);
+        window.movement = Some(Movement::Moving {
+            phase,
+            landing: world.tick + seconds_to_ticks(ArcRecursionPhase::DASH_SECONDS),
+        });
+    }
     if let Some((2, remaining)) = world.actor_ability_recast_stage(source, AbilitySlot::B) {
         window.expires = world.tick + seconds_to_ticks(remaining);
     }
@@ -191,7 +258,8 @@ pub(super) fn interrupt(
     }
 }
 
-// ff8a37e1 i=36578..36582. Only a completed second move cancels A_Queue.
+// ff8a37e1 i=36578..36582 and ARAL 07 #7055..7059. Both final moves
+// cancel A_Queue after removing the control and both button states.
 pub(in crate::abilities) fn finish_redash(
     world: &World,
     state: &mut AbilityWireState,
@@ -219,6 +287,42 @@ pub(in crate::abilities) fn finish_redash(
     batch.push(packets::cancel_ability(window.wire, queue, false));
 }
 
+pub(in crate::abilities) fn land(
+    world: &World,
+    state: &mut AbilityWireState,
+) -> BTreeMap<u32, Vec<Message>> {
+    let arrivals: Vec<_> = state
+        .arc_recursions
+        .iter()
+        .filter_map(|(&source, window)| match window.movement {
+            Some(Movement::Moving { phase, landing }) if world.tick >= landing => {
+                Some((source, phase))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut updates = BTreeMap::<u32, Vec<Message>>::new();
+    for (source, phase) in arrivals {
+        let batch = updates.entry(source).or_default();
+        if phase == ArcRecursionPhase::Charged
+            && world
+                .actor_ability_recast_stage(source, AbilitySlot::B)
+                .is_some()
+        {
+            let button = state.alloc_buff();
+            let window = state
+                .arc_recursions
+                .get_mut(&source)
+                .expect("active movement");
+            window.movement = Some(Movement::Again(button));
+            batch.push(window.apply(button, Def::VaryaBMoveDefaultAvailable, REDASH, None));
+        } else {
+            finish_redash(world, state, source, batch);
+        }
+    }
+    updates
+}
+
 pub(in crate::abilities) fn tick(
     world: &World,
     state: &mut AbilityWireState,
@@ -229,6 +333,20 @@ pub(in crate::abilities) fn tick(
     }
     let mut windows = std::mem::take(&mut state.arc_recursions);
     windows.retain(|&source, window| {
+        if let Some(Movement::Moving { landing, .. }) = window.movement {
+            if landing == world.tick && window.last_dash() {
+                cleanup
+                    .entry(source)
+                    .or_default()
+                    .push(packets::modify_cooldown(
+                        window.wire,
+                        crate::abilities::cooldowns::SHARED_ATTACK_KEY,
+                        0.,
+                        halcyon_protocol::CooldownMode::Set,
+                    ));
+            }
+            return true;
+        }
         if world.tick >= window.expires
             || world
                 .actor_ability_recast_stage(source, AbilitySlot::B)
@@ -255,6 +373,21 @@ pub(in crate::abilities) fn tick(
                 .or_default()
                 .push(window.pressable(instance));
         }
+        // The double-dash hint appears 0.7–0.8 s after the opening play
+        // in each of the seven observed charged moves.
+        if let Some(Movement::Charging { ref mut double, .. }) = window.movement
+            && double.is_none()
+            && world.tick >= window.started + seconds_to_ticks(0.8)
+        {
+            let instance = state.alloc_buff();
+            *double = Some(instance);
+            cleanup.entry(source).or_default().push(window.apply(
+                instance,
+                Def::VaryaBDoubleDash,
+                CONTROL,
+                None,
+            ));
+        }
         true
     });
     state.arc_recursions = windows;
@@ -276,6 +409,7 @@ mod tests {
             charging: Some(8586),
             icon: 8587,
             pressable: None,
+            movement: None,
         };
         const CLOCK_WORD: std::ops::Range<usize> = 18..22;
         let mut body: [u8; 34] = [

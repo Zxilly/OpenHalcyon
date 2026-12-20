@@ -6,6 +6,12 @@ use crate::Room;
 use crate::abilities as native_abilities;
 use crate::replication::messages::wire_id;
 
+mod cancel;
+mod recasts;
+mod targets;
+pub(super) use recasts::RecastButtons;
+use targets::CastTargets;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CatalogInputKind {
     Point,
@@ -67,10 +73,16 @@ pub(crate) struct PendingCatalogCast {
     pub reply: Message,
 }
 
+impl PendingCatalogCast {
+    pub(super) fn matches(&self, source: u32, slot: AbilitySlot, target: CastTarget) -> bool {
+        (self.source, self.slot, self.target) == (source, slot, target)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum CatalogCastIntent {
     Cast {
-        slot: AbilitySlot,
+        spec: &'static SelectorSpec,
         target: CastTarget,
         reply: Message,
     },
@@ -731,7 +743,7 @@ static HERO_SLOT_PROFILES: [HeroCatalogSpec; 61] = [
             p(0, AbilitySlot::A, CatalogInputKind::Point),
             p(1, AbilitySlot::B, CatalogInputKind::TargetActor),
             p(2, AbilitySlot::C, CatalogInputKind::SelfOnly),
-            r(4, AbilitySlot::B, CatalogInputKind::PointOrTarget),
+            r(4, AbilitySlot::B, CatalogInputKind::TargetActor),
             c(5, AbilitySlot::C),
         ],
     },
@@ -1129,21 +1141,26 @@ pub(super) fn cast_message_with_selector(
         }
     };
     let nearest_wire_target = |anchor: Position, want_team: u8| -> u32 {
-        world
-            .entities
-            .iter_views()
-            .filter(|e| e.hp() > 0.0 && e.team == want_team && e.id != source)
-            .map(|e| (dist_2d(anchor, e.position()), e.id))
-            .filter(|(d, _)| *d <= 10.0)
-            .min_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
-            .map_or(u32::MAX, |(_, id)| u32::from(wire_id(id)))
+        caster
+            .and_then(|actor| {
+                CastTargets::new(world, actor).nearest(anchor, 10., want_team, Some(slot))
+            })
+            .map_or(u32::MAX, |actor| u32::from(wire_id(actor.id)))
     };
 
     let input = selector_spec(type_id, selector).map(|s| s.input);
     match input {
         Some(CatalogInputKind::Point) => {
             let mut point = resolve_point(target);
-            if type_id == halcyon_data::EntityTemplate::Lance.as_raw() && slot == AbilitySlot::A {
+            // A virtual ARAL player's point is already the accepted command
+            // aim. Reconstructing it from a later pose can turn the dash.
+            let bot_point = world.is_aral_lane()
+                && matches!(target, CastTarget::Point(_))
+                && caster.is_some_and(|e| e.bot);
+            if !bot_point
+                && type_id == halcyon_data::EntityTemplate::Lance.as_raw()
+                && slot == AbilitySlot::A
+            {
                 point = super::hero_wire::lance::impale_aim(caster_pos, point);
             }
             Some(Message::ability_point_used(
@@ -1234,120 +1251,6 @@ pub(super) fn default_cast_message(
     cast_message_with_selector(world, source, type_id, slot, None, target)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ActorTeamRef {
-    pub id: u32,
-    pub team: u8,
-    pub pos: Position,
-    pub alive: bool,
-}
-
-fn dist_2d(a: Position, b: Position) -> f32 {
-    (a.x - b.x).hypot(a.y - b.y)
-}
-
-fn clamp_point_to_range(origin: Position, target: Position, max_range: f32) -> Position {
-    let d = dist_2d(origin, target);
-    if d <= max_range || d <= 1e-6 {
-        return target;
-    }
-    let scale = max_range / d;
-    Position {
-        x: origin.x + (target.x - origin.x) * scale,
-        y: origin.y + (target.y - origin.y) * scale,
-    }
-}
-
-fn nearest_actor(
-    actors: &[ActorTeamRef],
-    caster_id: u32,
-    anchor: Position,
-    max_dist: f32,
-    want_team: u8,
-    exclude_self: bool,
-) -> Option<&ActorTeamRef> {
-    let mut best: Option<(f32, &ActorTeamRef)> = None;
-    for actor in actors {
-        if !actor.alive || actor.team != want_team || (exclude_self && actor.id == caster_id) {
-            continue;
-        }
-        let d = dist_2d(anchor, actor.pos);
-        if d <= max_dist && best.is_none_or(|(bd, _)| (d, actor.id) < (bd, actor.id)) {
-            best = Some((d, actor));
-        }
-    }
-    best.map(|(_, actor)| actor)
-}
-
-fn resolve_target_entity(
-    caster_id: u32,
-    team: u8,
-    input: CatalogInputKind,
-    target: u32,
-    actors: &[ActorTeamRef],
-) -> Option<(CastTarget, u32)> {
-    if target == u32::MAX {
-        if !matches!(
-            input,
-            CatalogInputKind::SelfOnly
-                | CatalogInputKind::AllyOrSelf
-                | CatalogInputKind::PointOrSelf
-                | CatalogInputKind::PointOrTarget
-        ) {
-            return None;
-        }
-        return Some((CastTarget::SelfCast, u32::MAX));
-    }
-    let target_id = target.checked_sub(1499)?;
-    let target_entity = actors.iter().find(|e| e.id == target_id)?;
-    match input {
-        CatalogInputKind::SelfOnly => {
-            (target_entity.id == caster_id).then_some((CastTarget::SelfCast, u32::MAX))
-        }
-        CatalogInputKind::AllyOrSelf => {
-            if target_entity.team != team {
-                return None;
-            }
-            if target_entity.id == caster_id {
-                Some((CastTarget::SelfCast, u32::MAX))
-            } else {
-                Some((CastTarget::Entity(target_entity.id), target))
-            }
-        }
-        CatalogInputKind::TargetActor => (target_entity.id != caster_id)
-            .then_some((CastTarget::Entity(target_entity.id), target)),
-        CatalogInputKind::PointOrSelf | CatalogInputKind::PointOrTarget => {
-            if target_entity.id == caster_id {
-                Some((CastTarget::SelfCast, u32::MAX))
-            } else {
-                Some((CastTarget::Entity(target_entity.id), target))
-            }
-        }
-        CatalogInputKind::Point => None,
-    }
-}
-
-fn quick_point_for_target(
-    caster_id: u32,
-    team: u8,
-    caster_pos: Position,
-    target: u32,
-    actors: &[ActorTeamRef],
-) -> Option<Position> {
-    if target != u32::MAX {
-        let target_id = target.checked_sub(1499)?;
-        return actors.iter().find(|e| e.id == target_id).map(|e| e.pos);
-    }
-    if let Some(enemy) = nearest_actor(actors, caster_id, caster_pos, 14.0, 1 - team, true) {
-        return Some(enemy.pos);
-    }
-    let dir = if team == 0 { 2.0 } else { -2.0 };
-    Some(Position {
-        x: caster_pos.x + dir,
-        y: caster_pos.y,
-    })
-}
-
 fn target_reply(hero: u16, actor: u32, target: u32, selector: u8) -> Message {
     // ARAL-06 Vanguard names the caster explicitly when self-shielding.
     let target = if target == u32::MAX
@@ -1373,18 +1276,13 @@ fn cancel_button_reply(hero: u16, wire: u32, selector: u8) -> Message {
     }
 }
 
-pub(super) fn decode_cast_intent(
+fn decode_cast_intent(
     hero: u16,
-    caster_id: u32,
-    team: u8,
-    actors: &[ActorTeamRef],
+    targets: &CastTargets<'_>,
     m: &Message,
 ) -> Option<CatalogCastIntent> {
-    let wire = u32::from(wire_id(caster_id));
-    let caster_pos = actors
-        .iter()
-        .find(|e| e.id == caster_id)
-        .map_or(Position::default(), |e| e.pos);
+    let wire = u32::from(wire_id(targets.caster.id));
+    let team = targets.caster.team;
     match m.known_opcode() {
         Some(Opcode::RequestPointAbility) => {
             let Ok(Fields::Live(LiveFields::AbilityPoint { vector, selector })) = m.fields() else {
@@ -1403,7 +1301,7 @@ pub(super) fn decode_cast_intent(
             };
             if spec.input.accepts_point() {
                 return Some(CatalogCastIntent::Cast {
-                    slot: spec.role.slot(),
+                    spec,
                     target: CastTarget::Point(tapped),
                     reply: Message::ability_point_used(wire, vector, selector),
                 });
@@ -1411,14 +1309,14 @@ pub(super) fn decode_cast_intent(
             let (cast_target, reply_target) = match spec.input {
                 CatalogInputKind::SelfOnly => (CastTarget::SelfCast, u32::MAX),
                 CatalogInputKind::AllyOrSelf => {
-                    if let Some(ally) = nearest_actor(actors, caster_id, tapped, 4.5, team, true) {
+                    if let Some(ally) = targets.nearest(tapped, 4.5, team, Some(spec.role.slot())) {
                         (CastTarget::Entity(ally.id), u32::from(wire_id(ally.id)))
                     } else {
                         (CastTarget::SelfCast, u32::MAX)
                     }
                 }
                 CatalogInputKind::TargetActor => {
-                    let enemy = nearest_actor(actors, caster_id, tapped, 4.5, 1 - team, true)?;
+                    let enemy = targets.nearest(tapped, 4.5, 1 - team, Some(spec.role.slot()))?;
                     (CastTarget::Entity(enemy.id), u32::from(wire_id(enemy.id)))
                 }
                 CatalogInputKind::Point
@@ -1426,7 +1324,7 @@ pub(super) fn decode_cast_intent(
                 | CatalogInputKind::PointOrTarget => unreachable!(),
             };
             Some(CatalogCastIntent::Cast {
-                slot: spec.role.slot(),
+                spec,
                 target: cast_target,
                 reply: target_reply(hero, wire, reply_target, selector),
             })
@@ -1444,17 +1342,16 @@ pub(super) fn decode_cast_intent(
                 });
             }
             if !spec.input.accepts_target() {
-                let pt = quick_point_for_target(caster_id, team, caster_pos, target, actors)?;
+                let pt = targets.quick_point(target)?;
                 return Some(CatalogCastIntent::Cast {
-                    slot: spec.role.slot(),
+                    spec,
                     target: CastTarget::Point(pt),
                     reply: Message::ability_point_used(wire, [pt.x, 0.0, pt.y], selector),
                 });
             }
-            let (cast_target, reply_target) =
-                resolve_target_entity(caster_id, team, spec.input, target, actors)?;
+            let (cast_target, reply_target) = targets.entity(spec.input, target)?;
             Some(CatalogCastIntent::Cast {
-                slot: spec.role.slot(),
+                spec,
                 target: cast_target,
                 reply: target_reply(hero, wire, reply_target, selector),
             })
@@ -1488,18 +1385,17 @@ pub(super) fn decode_cast_intent(
             if spec.input.accepts_target()
                 && target != 0
                 && target != u32::MAX
-                && let Some((cast_target, reply_target)) =
-                    resolve_target_entity(caster_id, team, spec.input, target, actors)
+                && let Some((cast_target, reply_target)) = targets.entity(spec.input, target)
             {
                 return Some(CatalogCastIntent::Cast {
-                    slot: spec.role.slot(),
+                    spec,
                     target: cast_target,
                     reply: target_reply(hero, wire, reply_target, selector),
                 });
             }
             if spec.input.accepts_point() && has_finite_point {
                 return Some(CatalogCastIntent::Cast {
-                    slot: spec.role.slot(),
+                    spec,
                     target: CastTarget::Point(Position {
                         x: vector[0],
                         y: vector[2],
@@ -1508,19 +1404,18 @@ pub(super) fn decode_cast_intent(
                 });
             }
             if spec.input.accepts_target()
-                && let Some((cast_target, reply_target)) =
-                    resolve_target_entity(caster_id, team, spec.input, target, actors)
+                && let Some((cast_target, reply_target)) = targets.entity(spec.input, target)
             {
                 return Some(CatalogCastIntent::Cast {
-                    slot: spec.role.slot(),
+                    spec,
                     target: cast_target,
                     reply: target_reply(hero, wire, reply_target, selector),
                 });
             }
             if spec.input == CatalogInputKind::Point {
-                let pt = quick_point_for_target(caster_id, team, caster_pos, target, actors)?;
+                let pt = targets.quick_point(target)?;
                 return Some(CatalogCastIntent::Cast {
-                    slot: spec.role.slot(),
+                    spec,
                     target: CastTarget::Point(pt),
                     reply: Message::ability_point_used(wire, [pt.x, 0.0, pt.y], selector),
                 });
@@ -1536,79 +1431,16 @@ fn finish_slot_cancel(room: &mut Room, seat: usize, slot: AbilitySlot) {
         .native_abilities
         .catalog_cast
         .take_if(|pending| pending.slot == slot);
-    native_abilities::hero_wire::on_cancel(room, room.world.entities[seat].id, Some(slot));
+    native_abilities::hero_wire::on_cancel(room, room.world.entities[seat].id, slot);
 }
 
 pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> {
     let id = room.world.entities[seat].id;
     let hero = room.world.entities[seat].type_id;
-    let team = room.world.entities[seat].team;
     let wire = u32::from(wire_id(id));
 
     match m.known_opcode() {
-        Some(Opcode::RequestCancelAbility)
-            if hero_profile(hero).is_some_and(|profile| {
-                profile
-                    .selectors
-                    .iter()
-                    .any(|spec| matches!(spec.role, CatalogSlotRole::Cancel(_)))
-            }) =>
-        {
-            let Ok(request) = halcyon_protocol::RequestCancelAbilityBody::read_padded_zero(&m.body)
-            else {
-                return Vec::new();
-            };
-            let Some(spec) = selector_spec(hero, request.ability_slot) else {
-                return Vec::new();
-            };
-            let slot = spec.role.slot();
-            if room.world.cancel_native_ability(id, slot) {
-                finish_slot_cancel(room, seat, slot);
-            } else if !matches!(
-                halcyon_data::EntityTemplate::from_raw(hero),
-                Some(halcyon_data::EntityTemplate::Skye | halcyon_data::EntityTemplate::Ylva)
-            ) {
-                return Vec::new();
-            }
-            let selector = learn_operand(hero, slot).unwrap_or(request.ability_slot);
-            let cancel = cancel_message(wire, selector, false);
-            native_abilities::witness(room, id, None, &cancel, None);
-            vec![m, cancel]
-        }
-        Some(Opcode::RequestCancelAbility) => {
-            if room.legacy_aral() {
-                let Ok(req) = halcyon_protocol::RequestCancelAbilityBody::read_padded_zero(&m.body)
-                else {
-                    return Vec::new();
-                };
-                let Some(pending) = room.seats[seat].native_abilities.catalog_cast.as_ref() else {
-                    return Vec::new();
-                };
-                if req.cancel_flag != 0
-                    || reply_selector(&pending.reply) != Some(req.ability_slot)
-                    || !(room.world.cancel_cast(id, pending.slot, pending.target)
-                        || room.world.cancel_native_ability(id, pending.slot))
-                {
-                    return Vec::new();
-                }
-            }
-            let selector = room.seats[seat]
-                .native_abilities
-                .catalog_cast
-                .take()
-                .and_then(|pending| learn_operand(hero, pending.slot))
-                .or_else(|| {
-                    room.seats[seat]
-                        .native_abilities
-                        .take_legacy_cast_slot()
-                        .and_then(|slot| learn_operand(hero, slot))
-                })
-                .unwrap_or(0);
-            let cancel = cancel_message(wire, selector, false);
-            native_abilities::witness(room, id, None, &cancel, None);
-            native_abilities::hero_wire::on_cancel(room, id, None);
-            vec![m, cancel]
-        }
+        Some(Opcode::RequestCancelAbility) => cancel::single(room, seat, m).unwrap_or_default(),
         Some(Opcode::RequestUpgradeAbility) => {
             let Ok((req, tail)) =
                 halcyon_protocol::RequestUpgradeAbilityBody::read_with_padding(&m.body)
@@ -1640,18 +1472,8 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                 let _ = room.world.command(id, Command::Recall);
                 return Vec::new();
             }
-            let actors: Vec<ActorTeamRef> = room
-                .world
-                .entities
-                .iter_views()
-                .map(|e| ActorTeamRef {
-                    id: e.id,
-                    team: e.team,
-                    pos: e.position(),
-                    alive: e.hp() > 0.0,
-                })
-                .collect();
-            let Some(intent) = decode_cast_intent(hero, id, team, &actors, &m) else {
+            let Some(intent) = decode_cast_intent(hero, &CastTargets::for_seat(room, seat), &m)
+            else {
                 return Vec::new();
             };
             match intent {
@@ -1662,81 +1484,57 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                         return Vec::new();
                     }
                     native_abilities::witness(room, id, None, &reply, None);
+                    // ARAL 04 #51087 precedes the owner's immediate 61/579
+                    // close. The transport enqueues returned replies only
+                    // after receive has sent those effects.
+                    let mut out = vec![m, reply];
+                    if room.legacy_aral()
+                        && hero == halcyon_data::EntityTemplate::Rona.as_raw()
+                        && slot == AbilitySlot::C
+                        && let Some(peer) = room.seats[seat].peers[0].as_ref()
+                    {
+                        peer.send(crate::transport::Delivery::Private(std::mem::take(
+                            &mut out,
+                        )));
+                    }
                     finish_slot_cancel(room, seat, slot);
-                    vec![m, reply]
+                    out
                 }
                 CatalogCastIntent::Cast {
-                    slot,
+                    spec,
                     mut target,
                     mut reply,
                 } => {
-                    if room.legacy_aral()
-                        && let CastTarget::Entity(other) = target
-                        && other != id
-                        && (!room.scene_views[seat].knows(other)
-                            || !room.visible[usize::from(team)].contains(&other))
-                    {
+                    if !spec.matches_action(&room.world, id, hero, target) {
                         return Vec::new();
                     }
-                    // Shin's two stages share a simulation slot. An inactive
-                    // follow-up would otherwise execute the primary action
-                    // while both peers see the empowered selector.
-                    if hero == halcyon_data::EntityTemplate::Shin.as_raw()
-                        && reply_selector(&reply)
-                            .and_then(|selector| selector_spec(hero, selector))
-                            .is_some_and(|spec| spec.role == CatalogSlotRole::Recast(slot))
-                        && room.world.actor_ability_recast_stage(id, slot).is_none()
-                    {
-                        return Vec::new();
-                    }
-                    // ARAL 00 #74675: the host moved about 7.5 units during
-                    // attachment. The recorded direction is now 7.19 units
-                    // away. Only the subsequent leap is range limited.
-                    let shimmer = hero == halcyon_data::EntityTemplate::Idris.as_raw()
-                        && slot == AbilitySlot::C;
-                    if shimmer {
-                        let attached = room.world.actor_ability_recast_stage(id, slot).is_some();
-                        let recast = reply_selector(&reply)
-                            .and_then(|s| selector_spec(hero, s))
-                            .is_some_and(|s| s.role == CatalogSlotRole::Recast(slot));
-                        if attached != recast
-                            || !matches!(
-                                (attached, target),
-                                (true, CastTarget::Point(_)) | (false, CastTarget::Entity(_))
-                            )
-                        {
+                    let slot = spec.role.slot();
+                    if let CastTarget::Point(p) = target {
+                        let point = reply
+                            .is(Opcode::PlayPointAbility)
+                            .then(|| {
+                                halcyon_protocol::PlayPointAbilityBody::read_body(&reply.body).ok()
+                            })
+                            .flatten();
+                        let requested = point
+                            .as_ref()
+                            .map_or([p.x, 0., p.y], |body| body.coordinates);
+                        let elevation = point.as_ref().map(|_| {
+                            let origin = room.world.entities.position(seat);
+                            crate::replication::messages::movement_point(&room.world, origin)[1]
+                        });
+                        let Some(aim) = room
+                            .world
+                            .project_cast_point(id, slot, elevation, requested)
+                        else {
                             return Vec::new();
-                        }
-                    }
-                    if let CastTarget::Point(p) = target
-                        && !shimmer
-                        && let Some(range) = room.world.effective_cast_range(id, slot)
-                        && range < 180.0
-                    {
-                        let origin = room.world.entities.position(seat);
-                        use halcyon_data::EntityTemplate as Hero;
-                        let tolerance = if matches!(
-                            (Hero::from_raw(hero), slot),
-                            (Some(Hero::Reim | Hero::Rona), AbilitySlot::A)
-                                | (Some(Hero::Skaarf), AbilitySlot::A | AbilitySlot::B)
-                        ) {
-                            halcyon_data::ability_profiles::POINT_AIM_TOLERANCE
-                        } else {
-                            0.
                         };
-                        if dist_2d(origin, p) > range + tolerance {
-                            let clamped = clamp_point_to_range(origin, p, (range - 0.1).max(0.5));
-                            target = CastTarget::Point(clamped);
-                            if reply.is(Opcode::PlayPointAbility)
-                                && let Ok(point_body) =
-                                    halcyon_protocol::PlayPointAbilityBody::read_body(&reply.body)
-                            {
-                                reply = Message::ability_point_used(
-                                    wire,
-                                    [clamped.x, point_body.coordinates[1], clamped.y],
-                                    point_body.selector,
-                                );
-                            }
+                        target = CastTarget::Point(Position {
+                            x: aim[0],
+                            y: aim[2],
+                        });
+                        if let Some(body) = point {
+                            reply = Message::ability_point_used(wire, aim, body.selector);
                         }
                     }
                     if hero == halcyon_data::EntityTemplate::Idris.as_raw()
@@ -1749,23 +1547,10 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                     {
                         reply = Message::ability_point_used(wire, point_body.coordinates, 2);
                     }
-                    let effective_target = if room
-                        .world
-                        .command(id, Command::Cast { slot, target })
-                        .is_ok()
-                    {
-                        target
-                    } else if target == CastTarget::SelfCast
-                        && room
-                            .world
-                            .command(
-                                id,
-                                Command::Cast {
-                                    slot,
-                                    target: CastTarget::Entity(id),
-                                },
-                            )
-                            .is_ok()
+                    // Some self selectors encode the caster as an explicit
+                    // recipient. Resolve that ambiguity before issuing one command.
+                    let effective_target = if target == CastTarget::SelfCast
+                        && room.world.preview_cast(id, slot, target).is_err()
                     {
                         if m.known_opcode() == Some(Opcode::RequestTargetAbility)
                             && let Ok(req) =
@@ -1775,9 +1560,23 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                         }
                         CastTarget::Entity(id)
                     } else {
-                        return Vec::new();
+                        target
                     };
-                    if hero == halcyon_data::EntityTemplate::Lance.as_raw()
+                    if room
+                        .world
+                        .command(
+                            id,
+                            Command::Cast {
+                                slot,
+                                target: effective_target,
+                            },
+                        )
+                        .is_err()
+                    {
+                        return Vec::new();
+                    }
+                    if !room.legacy_aral()
+                        && hero == halcyon_data::EntityTemplate::Lance.as_raw()
                         && slot == AbilitySlot::A
                         && let Ok(play) =
                             halcyon_protocol::PlayPointAbilityBody::read_body(&reply.body)
@@ -1839,16 +1638,10 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             };
             let hero = room.world.entities[idx].type_id;
             let pending_reply = room.seats.get_mut(idx).and_then(|seat| {
-                let matches_cast = seat
-                    .native_abilities
+                seat.native_abilities
                     .catalog_cast
-                    .as_ref()
-                    .is_some_and(|pending| pending.source == source && pending.slot == slot);
-                if matches_cast {
-                    seat.native_abilities.catalog_cast.take().map(|p| p.reply)
-                } else {
-                    None
-                }
+                    .take_if(|p| p.matches(source, slot, target))
+                    .map(|p| p.reply)
             });
             let actor_wire = u32::from(wire_id(source));
             let is_pending = pending_reply.is_some();

@@ -220,10 +220,14 @@ async fn idris_replays_each_host_orbit_and_both_leap_paths() {
             let host_mark = compare_buff(&attached[at], &f[&role_original]);
             assert_eq!(grant(&attached[at]).unwrap().prefix.target, host);
             let delta = if enemy { 1 } else { 2 };
-            if !enemy {
+            if enemy {
+                // The four recorded hosts spent Travel at #37043,
+                // #51199, #71037 and #97770. A fresh host still has it.
+                assert!(check_opening_travel(&attached[at + 1..at + 2], &[host]).is_empty());
+            } else {
                 compare_buff(&attached[at + 1], &f[&(role_original + 1)]);
             }
-            let got = impact(&attached[at + delta]).unwrap();
+            let got = impact(&attached[at + 2]).unwrap();
             let want = impact(&f[&(role_original + delta)]).unwrap();
             assert_eq!(
                 (got.target, got.source, got.word, got.byte, got.flag),

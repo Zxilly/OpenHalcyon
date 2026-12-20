@@ -1,21 +1,26 @@
 //! Finish a witnessed death across ARAL and 5v5/3v3/Blitz after the presentation delay.
 
+use crate::abilities::hero_wire::inara;
 use crate::replication::{
-    Batch,
+    Batch, SeatTickFrame,
     messages::{hero_respawn_height, spawn_stage_height, wire_id},
+    slots::tower_aggro::View,
 };
 use crate::{Message, Room, Seat, transport};
+use halcyon_protocol::{ActorDeadBody, DestroyEntityBody};
 use halcyon_sim::LifecycleEvent;
 use halcyon_sim::{Event, Kind, World};
 use tokio::sync::mpsc;
 
 const MAX_SEATS: usize = 10;
+const HERO_CORPSE_TICKS: u64 = 18 * halcyon_sim::TICK_HZ / 10;
+const MINION_CORPSE_TICKS: u64 = 38 * halcyon_sim::TICK_HZ / 10;
 
 pub(crate) struct Pending {
     id: u32,
     minion: bool,
     reveal: Option<Message>,
-    cooldown: Option<Message>,
+    after_death: Batch,
     due: u64,
     teams: u8,
     // An attached but unready socket must not inherit another socket's declaration.
@@ -70,7 +75,9 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
             // Fold/Blitz PvP also uses the shared native dynamic slot table.
             room.solo_slots.defer_destroy(id);
         }
-        let reveal = if legacy && !minion {
+        // ARAL and all six Rise deaths in c65272bb have a fresh 043E/61
+        // immediately before the timer (ARAL) or the death counter (Rise).
+        let reveal = if (legacy || room.world.is_5v5_enabled()) && !minion {
             crate::replication::attack_reveal_buff_message(
                 id,
                 room.allocate_combat_buff_instance(),
@@ -87,17 +94,31 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
                         source,
                         seconds,
                         on_death: true,
+                        ..
                     }) if source == id => Some(crate::abilities::cooldowns::sigil(source, seconds)),
                     _ => None,
                 })
             })
             .flatten();
+        let mut after_death = Vec::new();
+        if !minion {
+            room.ability_wire
+                .take_death_attributes(id, &mut after_death);
+        }
+        after_death.extend(cooldown);
+        let delay = if minion {
+            room.ability_wire
+                .treant_cleanup_delay(id)
+                .unwrap_or(MINION_CORPSE_TICKS)
+        } else {
+            HERO_CORPSE_TICKS
+        };
         room.dead_actors.push(Pending {
             id,
-            cooldown,
+            after_death,
             reveal,
             minion,
-            due: room.world.tick + halcyon_sim::TICK_HZ * if minion { 38 } else { 18 } / 10,
+            due: room.world.tick + delay,
             generations,
             teams,
             observers,
@@ -105,8 +126,7 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
     }
 }
 
-/// Each live ARAL death has a separate self-reveal before the respawn timer.
-/// Share its handle with observers, without creating it on reconnect.
+/// Share a live hero's death reveal with observers, without creating it on reconnect.
 pub(crate) fn append_presentation(
     world: &World,
     pending: &[Pending],
@@ -122,21 +142,22 @@ pub(crate) fn append_presentation(
     }
     let death = pending.iter().rev().find(|d| d.id == id);
     let mut next = start + 1;
-    if let Some(message) = death.and_then(|d| d.cooldown.as_ref()) {
-        batch.insert(next, message.clone());
-        next += 1;
+    if let Some(death) = death {
+        batch.splice(next..next, death.after_death.iter().cloned());
+        next += death.after_death.len();
     }
     if let Some(message) = death.and_then(|d| d.reveal.as_ref()) {
         batch.insert(next, message.clone());
-        next += 1;
-        let before = batch.len();
-        crate::replication::messages::append_respawn_timer(batch, world, id);
-        if batch.len() != before {
-            batch[next..].rotate_right(1);
+        if !world.is_5v5_enabled() {
+            let before = batch.len();
+            crate::replication::messages::append_respawn_timer(batch, world, id);
+            if batch.len() != before {
+                batch[next + 1..].rotate_right(1);
+            }
+            return;
         }
-    } else {
-        crate::replication::messages::append_respawn_timer(batch, world, id);
     }
+    crate::replication::messages::append_respawn_timer(batch, world, id);
 }
 
 pub(crate) fn witness(pending: &mut [Pending], id: u32, team: u8, seats: &[Seat], world: &World) {
@@ -157,69 +178,41 @@ pub(crate) fn witness(pending: &mut [Pending], id: u32, team: u8, seats: &[Seat]
     }
 }
 
-/// Collects due `0x0431 ActorDead` (and `0x040B DestroyEntity` for minions) into each
-/// witnessing seat's Phase 5 buffer so `flush_seat_frames` sends them in the single causal
-/// tick frame and updates `ClientActorMirror`.
+/// c65272bb #24790..24791, #24841..24842. Finish every declared
+/// TreantObserver before its center, then remove both in that same order.
+fn cleanup(actor: u32, minion: bool, linked: &[inara::Observer], view: Option<&View>) -> Batch {
+    let actors = linked
+        .iter()
+        .filter_map(|child| child.declared_actor(view?))
+        .chain(std::iter::once(actor));
+    let mut out = Vec::with_capacity((linked.len() + 1) * 2);
+    out.extend(
+        actors
+            .clone()
+            .map(|actor| ActorDeadBody { actor }.encode_padded()),
+    );
+    if minion {
+        out.extend(actors.map(|actor| DestroyEntityBody { actor }.encode_padded()));
+    }
+    out
+}
+
+/// During a running tick the frame flush updates each receiving mirror.
+/// The ending phase has no simulation frame, so it sends the same records directly.
 pub(crate) fn collect_flush_into_frames(
     room: &mut Room,
     now: u64,
-    seat_frames: &mut [crate::replication::SeatTickFrame],
+    seat_frames: &mut [SeatTickFrame],
 ) {
-    let legacy = room.legacy_aral();
-    let mut i = 0;
-    while i < room.dead_actors.len() {
-        if room.dead_actors[i].due > now {
-            i += 1;
-            continue;
-        }
-        let death = room.dead_actors.remove(i);
-        if !death.minion
-            && room
-                .world
-                .entities
-                .iter_views()
-                .any(|e| e.id == death.id && e.hp() > 0.)
-        {
-            continue;
-        }
-        let actor = u32::from(wire_id(death.id));
-        let mut out = vec![halcyon_protocol::ActorDeadBody { actor }.encode_padded()];
-        if death.minion {
-            out.push(halcyon_protocol::DestroyEntityBody { actor }.encode_padded());
-            if legacy {
-                for team in 0..2 {
-                    if death.teams & (1 << team) != 0 {
-                        room.aral_slots.destroy_sent(death.id, team);
-                    }
-                }
-            } else {
-                room.solo_slots.destroy_sent(death.id);
-            }
-        }
-        if !death.observers.is_empty() {
-            room.publish_witnessed_death(&death.observers, &out);
-        }
-        for (index, (seat, gen_at_death)) in room.seats.iter().zip(death.generations).enumerate() {
-            if let Some(peer) = seat.gameplay_peer()
-                && Some(peer.generation) == gen_at_death
-                && let Some(frame) = seat_frames.get_mut(index)
-            {
-                frame.phase5_cleanup_clock.extend(out.iter().cloned());
-                if !legacy
-                    && death.minion
-                    && let Some(view) = room.scene_views.get_mut(index)
-                {
-                    view.release_effect(death.id);
-                }
-            }
-        }
-    }
+    flush_due(room, now, Some(seat_frames));
 }
 
 pub(crate) fn flush(room: &mut Room, now: u64) {
+    flush_due(room, now, None);
+}
+
+fn flush_due(room: &mut Room, now: u64, mut seat_frames: Option<&mut [SeatTickFrame]>) {
     let legacy = room.legacy_aral();
-    let tick = room.world.tick;
-    // The window contains only the last 3.8 seconds of actual deaths.
     let mut i = 0;
     while i < room.dead_actors.len() {
         if room.dead_actors[i].due > now {
@@ -237,9 +230,9 @@ pub(crate) fn flush(room: &mut Room, now: u64) {
             continue;
         }
         let actor = u32::from(wire_id(death.id));
-        let mut out = vec![halcyon_protocol::ActorDeadBody { actor }.encode_padded()];
+        let linked = room.ability_wire.retire_treant_observers(death.id, now);
+        let project = |view: Option<&View>| cleanup(actor, death.minion, &linked, view);
         if death.minion {
-            out.push(halcyon_protocol::DestroyEntityBody { actor }.encode_padded());
             if legacy {
                 for team in 0..2 {
                     if death.teams & (1 << team) != 0 {
@@ -251,20 +244,35 @@ pub(crate) fn flush(room: &mut Room, now: u64) {
             }
         }
         if !death.observers.is_empty() {
-            room.publish_witnessed_death(&death.observers, &out);
+            room.publish_witnessed_death(
+                &death.observers,
+                death.minion.then_some(death.id),
+                project,
+            );
         }
-        let batch = transport::TeamBatch::new(out.clone());
         for (index, (seat, gen_at_death)) in room.seats.iter().zip(death.generations).enumerate() {
             if let Some(peer) = seat.gameplay_peer()
                 && Some(peer.generation) == gen_at_death
             {
-                if let Some(view) = room.scene_views.get_mut(index) {
-                    view.mirror.observe_batch(&out, tick);
-                    if !legacy && death.minion {
-                        view.release_effect(death.id);
+                let mut view = room.scene_views.get_mut(index);
+                let out = project(view.as_deref());
+                if let Some(frames) = &mut seat_frames {
+                    let Some(frame) = frames.get_mut(index) else {
+                        continue;
+                    };
+                    frame.phase5_cleanup_clock.extend(out);
+                } else {
+                    if let Some(view) = view.as_deref_mut() {
+                        view.mirror.observe_batch(&out, room.world.tick);
                     }
+                    peer.send(transport::Delivery::Team(transport::TeamBatch::new(out)));
                 }
-                peer.send(transport::Delivery::Team(batch.clone()));
+                if !legacy
+                    && death.minion
+                    && let Some(view) = view
+                {
+                    view.release_effect(death.id);
+                }
             }
         }
     }
@@ -292,8 +300,9 @@ pub(crate) fn publish_approaches(room: &mut Room, events: &[Event]) {
         let enemy_visible = room.world.sees_position(1 - team, home);
         for (i, seat) in room.seats.iter().enumerate() {
             let registered = if legacy {
-                seat.world_actor_written
-                    && seat.preamble.confirmed()
+                // A running scene queues its snapshot before the next tick.
+                // Between 0471 and 046D it already receives the matching 0432.
+                seat.control_events_ready()
                     && seat.peers[1].is_none()
                     && room.scene_views[i].knows(id)
             } else {
@@ -327,6 +336,54 @@ mod tests {
     use crate::Opcode;
     use halcyon_protocol::{ActorDeadBody, ActorRespawnBody, TeleportToBody};
     use halcyon_sim::Position;
+
+    #[tokio::test]
+    async fn solo_rise_reveals_the_fallen_hero_before_counting_the_death() {
+        let (_rooms, _, shared, mut rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let viewer = room.world.entities[0].team;
+        let index = room
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team != viewer)
+            .unwrap();
+        let id = room.world.entities[index].id;
+        let actor = u32::from(wire_id(id));
+        let tick = room.world.tick;
+        room.world.entities.set_hp(index, 0.);
+        room.world.entities.set_respawn(index, tick + 120);
+        let _ = room.world.take_actor_deltas();
+        // c65272bb, 43.044s. Actor IDs differ from the dense Solo seat
+        // mapping, while the instance and compact payload below are literal.
+        room.next_combat_buff_instance = 0x23a7;
+        let events = [Event::Lifecycle(LifecycleEvent::Death { id, killer: 1 })];
+        schedule(&mut room, &events);
+        room.replicate(&events);
+        let out: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(transport::Delivery::into_records)
+            .filter(|m| m.body.starts_with(&actor.to_be_bytes()))
+            .collect();
+        let start = out.iter().position(|m| m.is(Opcode::ActorDeath)).unwrap();
+        let reveal = &out[start + 1];
+        assert!(reveal.is(Opcode::ApplyBuffCompact));
+        assert_eq!(reveal.body[4..8], actor.to_be_bytes());
+        assert_eq!(
+            reveal.body[8..],
+            [0x40, 0x66, 0, 0, 0x23, 0xa7, 0, 0x3d, 0, 0, 0, 0, 0, 0]
+        );
+        assert!(out[start + 2].is(Opcode::ModifyActorAttribute));
+        assert_eq!(out[start + 2].body[12], 42);
+        assert_eq!(out.iter().filter(|m| *m == reveal).count(), 1);
+        let mut reconnect = Vec::new();
+        crate::replication::messages::append_dead_hero_reconnect_state(
+            &mut reconnect,
+            &room.world,
+            id,
+        );
+        assert!(reconnect.iter().all(|m| !m.is(Opcode::ApplyBuffCompact)));
+    }
 
     #[tokio::test]
     async fn solo_rise_witness_receives_one_hidden_pad_approach_without_a_correction() {

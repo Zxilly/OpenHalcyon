@@ -1,5 +1,5 @@
 //! Casual ARAL uses the Fold store (452). The HUD icon outlives individual
-//! purchase grants. Only the icon receives an explicit cancellation.
+//! purchase grants. The separate respawn speed effect can end on contact.
 use crate::replication::{Batch, SeatTickFrame, messages::wire_id};
 use crate::{Message, Opcode, Room};
 use halcyon_data::EntityTemplate;
@@ -8,7 +8,8 @@ use halcyon_protocol::{
     EntitySpawnBody, Fields, HeroSpawnBody, SoloStructure,
 };
 use halcyon_sim::{
-    ARAL_RECHARGE_TICKS, ARAL_RESPAWN_PULSES, ARAL_RESPAWN_SPEED_TICKS, Position, TICK_HZ,
+    ARAL_RECHARGE_TICKS, ARAL_RESPAWN_PULSES, ARAL_RESPAWN_SPEED_TICKS, CombatEvent, Event,
+    Position, ProgressionEvent, TICK_HZ,
 };
 
 const GRANT_TICKS: u64 = halcyon_sim::ARAL_PLATFORM_TICKS;
@@ -63,10 +64,48 @@ struct Visit {
 pub(crate) struct State {
     keepers: [Option<Keeper>; 2],
     visits: [Option<Visit>; super::SEATS],
+    first_speed: [Option<u32>; super::SEATS],
     loading_tick: u64,
 }
 
+/// A projected hit can insert a sight pair immediately before damage.
+/// Keep its cancellation on that boundary. Blocked contacts have no
+/// later damage event and already supplied their own sight.
+pub(crate) fn interruption(events: &[Event], index: usize) -> Option<u32> {
+    use ProgressionEvent::AralRespawnSpeedInterrupted as Interrupted;
+    match events[index] {
+        Event::Progression(Interrupted {
+            id,
+            before_impact: false,
+        }) => Some(id),
+        Event::Combat(CombatEvent::Damage { target, .. })
+            if matches!(events[..index].last(),
+                Some(Event::Progression(Interrupted { id, before_impact:true })) if *id==target
+            ) =>
+        {
+            Some(target)
+        }
+        _ => None,
+    }
+}
+
 impl State {
+    /// All fifteen 0445s name the first observed 253, including two
+    /// cancellations of the same instance in 07 #32201 and #32218.
+    pub(crate) fn cancel_speed(&self, id: u32) -> Option<Message> {
+        let instance = (*self.first_speed.get(id.checked_sub(1)? as usize)?)?;
+        Some(
+            BuffMutation {
+                target: u32::from(wire_id(id)),
+                instance,
+                change: BuffChange::Cancel,
+                padding: &[],
+            }
+            .to_message()
+            .expect("ARAL respawn speed cancellation"),
+        )
+    }
+
     fn keeper(&self, team: u8, at: Position) -> Option<u32> {
         self.keepers[usize::from(team)]
             .filter(|k| (k.position.x - at.x).hypot(k.position.y - at.y) <= KEEPER_RANGE)
@@ -76,7 +115,7 @@ impl State {
 
 // The scene runs on a loading clock before 03EF. It must never
 // consume preparation time or advance any cooldown/respawn timer.
-fn loading_ticks(room: &Room) -> u64 {
+pub(crate) fn loading_ticks(room: &Room) -> u64 {
     if room.phase == crate::RoomPhase::Loading {
         (room.phase_start.elapsed().as_millis() * u128::from(TICK_HZ) / 1000) as u64
     } else {
@@ -248,12 +287,14 @@ pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
         }
         let mid = room.world.aral_respawn_speed_remaining_ticks(id);
         if mid > 0 {
+            let instance = super::scene::spawn_stage::periodic_instance(
+                Buff::SpawnStageMidMatchSpeedBoost,
+                id,
+            );
+            state.first_speed[index] = Some(instance);
             effects.push(extended(
                 actor,
-                super::scene::spawn_stage::periodic_instance(
-                    Buff::SpawnStageMidMatchSpeedBoost,
-                    id,
-                ),
+                instance,
                 Buff::SpawnStageMidMatchSpeedBoost,
                 mid,
             ));
@@ -360,7 +401,12 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
         for index in 0..super::SEATS {
             let hero = &room.world.entities[index];
             let (id, team) = (hero.id, hero.team);
-            if !room.scene_views[seat].knows(id) {
+            let known = room.scene_views[seat].knows(id);
+            let remaining = room.world.aral_respawn_speed_remaining_ticks(id);
+            if !known || remaining == 0 {
+                room.scene_views[seat].aral_shop.first_speed[index] = None;
+            }
+            if !known {
                 room.scene_views[seat].aral_shop.visits[index] = None;
                 continue;
             }
@@ -387,7 +433,13 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
             {
                 let first = recharge(room, actor, ARAL_RECHARGE_TICKS);
                 let (visit, [access, icon]) = begin(room, actor, actor, None);
-                impacts.splice(i + 1..i + 1, [first, access, icon]);
+                // 8033dd36 #39767..69 resets the persistent Amael
+                // meter between the respawn and the recharge grant.
+                let after = i + 1;
+                let reset = room.world.entities[index].type_id == EntityTemplate::Amael.as_raw()
+                    && impacts.get(after).is_some_and(|m| *m == crate::modes::scene::hero_passives::meter_update(id,0));
+                let at = after + usize::from(reset);
+                impacts.splice(at..at, [first, access, icon]);
                 room.scene_views[seat].aral_shop.visits[index] = Some(visit);
                 continue;
             }
@@ -400,12 +452,14 @@ pub(crate) fn collect(room: &mut Room, frames: &mut [SeatTickFrame]) {
             // 37 allied and 26 opposing respawns all advertise seven
             // self pulses. These follow the public respawn clock, even
             // if the hero has already left the platform or entered fog.
-            if room.world.aral_respawn_speed_remaining_ticks(id) == ARAL_RESPAWN_SPEED_TICKS {
+            if remaining == ARAL_RESPAWN_SPEED_TICKS {
+                let instance = room.allocate_combat_buff_instance();
+                room.scene_views[seat].aral_shop.first_speed[index].get_or_insert(instance);
                 frame.phase5_cleanup_clock.push(
                     BuffApplication {
                         prefix: BuffPrefix::timed_self(
                             actor,
-                            room.allocate_combat_buff_instance(),
+                            instance,
                             Buff::SpawnStageMidMatchSpeedBoost,
                             ARAL_RESPAWN_SPEED_TICKS as f32 / TICK_HZ as f32,
                         ),
@@ -545,6 +599,50 @@ mod tests {
             panic!("expected an ARAL buff");
         };
         app
+    }
+
+    #[tokio::test]
+    async fn aral_movement_starts_on_the_shopping_delay_cancel_tick() {
+        use halcyon_protocol::{MovePointRequestBody, MoveToBody};
+        use halcyon_sim::ARAL_PREP_TICKS;
+
+        // Game 00 #4513. Reuse the first observed route for hero 1500
+        // to synthesize identical requests on either side of the boundary.
+        let route = Message::known(
+            Opcode::MoveTo,
+            [0x10, 0xc2, 0x84, 0xd9, 0x37, 0xc0, 0x03, 0x70, 0xc9],
+        );
+        let MoveToBody { x, y, .. } = MoveToBody::read_exact(&route.body).unwrap();
+        for opcode in [
+            Opcode::RequestMoveJoystick,
+            Opcode::RequestMovePoint,
+            Opcode::Unseen03F6,
+        ] {
+            fixture(|room, _| {
+                room.phase = crate::RoomPhase::Running;
+                let start = room.world.entities.position(0);
+                let mut request = MovePointRequestBody { x, y }.encode_padded();
+                request.opcode = opcode.raw();
+                room.world.tick = ARAL_PREP_TICKS - 1;
+                let before = room.world.state_digest();
+                assert!(room.receive(0, 1, request.clone()).unwrap().is_empty());
+                assert_eq!(room.world.state_digest(), before);
+                let release = tick(room, ARAL_PREP_TICKS, 1500, None);
+                assert!(
+                    release
+                        .iter()
+                        .any(|m| m
+                            .buff_mutation()
+                            .is_some_and(|b| b.instance == initial_delay(1)
+                                && b.change == BuffChange::Cancel))
+                );
+                assert_eq!(room.world.entities.position(0), start);
+                let accepted = room.receive(0, 1, request).unwrap();
+                assert_eq!(accepted, std::slice::from_ref(&route));
+                room.tick();
+                assert!(room.world.entities.position(0).x > start.x);
+            });
+        }
     }
 
     #[tokio::test]
@@ -729,6 +827,76 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn aral_respawn_speed_contacts_cancel_the_first_grant_in_all_fifteen_records() {
+        use super::super::fixtures;
+        use halcyon_protocol::ImpactBody;
+        let pulses = include_str!("fixtures/respawn_pulses.tsv")
+            .lines()
+            .skip(1)
+            .map(|line| {
+                let fields = line.split_whitespace().collect::<Vec<_>>();
+                let msg = Message::new(
+                    u16::from_str_radix(fields[4], 16).unwrap(),
+                    fixtures::bytes(fields[5]),
+                );
+                (
+                    fields[0].parse::<u8>().unwrap(),
+                    fields[2].parse::<usize>().unwrap(),
+                    application(&msg).prefix,
+                )
+            })
+            .collect::<Vec<_>>();
+        let (lives, tail) = pulses.as_chunks::<8>();
+        assert!(tail.is_empty());
+        let contacts = fixtures::indexed(include_str!("fixtures/respawn_speed_contacts.tsv"))
+            .collect::<Vec<_>>();
+        let mut counts = [0, 0];
+        let mut instances = std::collections::BTreeSet::new();
+        for (i, (game, row, msg)) in contacts.iter().enumerate() {
+            if !msg.is(Opcode::CancelBuff) {
+                continue;
+            }
+            let cancel = msg.buff_mutation().unwrap();
+            let life = lives
+                .iter()
+                .rev()
+                .find(|life| {
+                    life[0].0 == *game && life[0].1 < *row && life[0].2.target == cancel.target
+                })
+                .unwrap();
+            assert!(life[7].1 < *row);
+            assert_eq!(
+                life[1].2.definition,
+                Buff::SpawnStageMidMatchSpeedBoost.as_raw()
+            );
+            let id = cancel.target - u32::from(wire_id(0));
+            let mut state = State::default();
+            assert!(state.cancel_speed(id).is_none());
+            state.first_speed[(id - 1) as usize] = Some(life[1].2.instance);
+            let mut expected = state.cancel_speed(id).unwrap();
+            expected.pad_transport_body();
+            assert_eq!(expected, *msg, "{game} #{row}");
+            instances.insert((*game, cancel.instance));
+            let (g, n, next) = &contacts[i + 1];
+            assert_eq!((*g, *n), (*game, row + 1));
+            let damage = next.is(Opcode::HealthImpact);
+            if damage {
+                let hit = ImpactBody::read_body(&next.body).unwrap();
+                assert_eq!(hit.target, cancel.target);
+                assert!(hit.operand < 0.);
+            } else {
+                let before = application(&contacts[i - 1].2).prefix;
+                assert_eq!(before.target, cancel.target);
+                assert_eq!(before.definition, Buff::RevealToBestowersTeam.as_raw());
+            }
+            counts[usize::from(damage)] += 1;
+        }
+        assert_eq!(counts, [3, 12]);
+        // 07 #32201 and #32218 cancel the same instance.
+        assert_eq!(instances.len(), 14);
     }
 
     #[tokio::test]

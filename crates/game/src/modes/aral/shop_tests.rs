@@ -42,6 +42,20 @@ async fn shop_request(
     }
 }
 
+async fn check_order_on_other_streams<'a>(
+    others: impl IntoIterator<Item = &'a mut TcpStream>,
+    cipher: &MatchCipher,
+    expected: &[Message],
+) {
+    for other in others {
+        let order = until(other, cipher, crate::wire_opcode::BuyItem).await;
+        assert_eq!(order, expected[0]);
+        for change in &expected[1..] {
+            assert_eq!(&next(other, cipher).await, change);
+        }
+    }
+}
+
 pub(super) async fn shop_sequence(
     clients: &mut [TcpStream],
     cipher: &MatchCipher,
@@ -73,7 +87,18 @@ pub(super) async fn shop_sequence(
             assert!(
                 matches!(frames[i+1].fields().unwrap(),Fields::EntityStat{stat:6,value,..} if value==-(paid as f32))
             );
-            assert!(frames[i+2..].iter().any(|m|matches!(m.fields().unwrap(),Fields::ItemGrant{item:granted,..} if granted==item)));
+            assert!(
+                frames[i + 2..].iter().any(
+                    |m| matches!(m.fields().unwrap(), Fields::ItemGrant { item: granted, .. } if granted == item)
+                )
+            );
+            let (before, rest) = clients.split_at_mut(seat);
+            check_order_on_other_streams(
+                before.iter_mut().chain(&mut rest[1..]),
+                cipher,
+                &frames[i..],
+            )
+            .await;
         }
     }
     let (socket, other_seats) = clients.split_first_mut().unwrap();
@@ -116,6 +141,7 @@ pub(super) async fn shop_sequence(
         assert!(
             matches!(frames[1].fields().unwrap(),Fields::EntityStat{stat:6,value,..} if value==-(paid as f32))
         );
+        check_order_on_other_streams(other_seats.iter_mut(), cipher, &frames).await;
         let mut mods = vec![];
         for m in frames {
             match m.fields().unwrap() {
@@ -144,14 +170,7 @@ pub(super) async fn shop_sequence(
         rejected[1],
         Message::known(crate::Opcode::RejectBuyItem, [0; 6])
     );
-    let ally = &mut other_seats[1];
-    loop {
-        let order = until(ally, cipher, crate::wire_opcode::BuyItem).await;
-        if order == rejected[0] {
-            assert_eq!(next(ally, cipher).await, rejected[1]);
-            break;
-        }
-    }
+    check_order_on_other_streams(other_seats.iter_mut(), cipher, &rejected).await;
     // Advance real simulation time with the hero still on its starting pad.
     // Passive ARAL awards finance the observed late upgrades.
     {

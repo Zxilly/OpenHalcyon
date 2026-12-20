@@ -25,16 +25,26 @@ pub(super) async fn next(socket: &mut TcpStream, cipher: &MatchCipher) -> Messag
 }
 
 pub(super) async fn until(socket: &mut TcpStream, cipher: &MatchCipher, opcode: u16) -> Message {
-    timeout(Duration::from_secs(3), async {
+    until_with_timeout(socket, cipher, opcode, Duration::from_secs(3)).await
+}
+
+async fn until_with_timeout(
+    socket: &mut TcpStream,
+    cipher: &MatchCipher,
+    opcode: u16,
+    wait: Duration,
+) -> Message {
+    timeout(wait, async {
         loop {
-            let message = next(socket, cipher).await;
+            let bytes = transport::frame(socket).await.unwrap();
+            let message = cipher.decode_owned(bytes).unwrap();
             if message.opcode == opcode {
                 return message;
             }
         }
     })
     .await
-    .unwrap_or_else(|_| panic!("ARAL opcode {opcode:#06x} did not arrive"))
+    .unwrap_or_else(|_| panic!("ARAL opcode {opcode:#06x} did not arrive within {wait:?}"))
 }
 
 async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32, initial: bool) {
@@ -788,6 +798,9 @@ async fn play_six_seats(scenario: Scenario) {
             [x.to_be_bytes(), z.to_be_bytes()].concat(),
         )
     };
+    // The ability checks run during the countdown. Exercise accepted
+    // movement only once the opening shopping delay has elapsed.
+    room.lock().unwrap().world.tick = halcyon_sim::ARAL_PREP_TICKS;
     for (seat, opcode, x, z) in [
         (0, crate::wire_opcode::RequestMovePoint, -74.0, 0.88),
         (3, crate::wire_opcode::RequestMoveJoystick, 75.0, -5.06),
@@ -1035,7 +1048,13 @@ async fn play_six_seats(scenario: Scenario) {
             .await
             .unwrap();
         let held = loop {
-            let grant = until(&mut clients[0], &cipher, crate::wire_opcode::ItemGrant).await;
+            let grant = until_with_timeout(
+                &mut clients[0],
+                &cipher,
+                crate::wire_opcode::ItemGrant,
+                Duration::from_secs(10),
+            )
+            .await;
             if grant.body[4..8] == 493u32.to_be_bytes() {
                 break u32::from_be_bytes(grant.body[8..12].try_into().unwrap());
             }
@@ -1087,7 +1106,13 @@ async fn play_six_seats(scenario: Scenario) {
             .await
             .unwrap();
         let instance = loop {
-            let m = until(&mut clients[0], &cipher, crate::wire_opcode::ItemGrant).await;
+            let m = until_with_timeout(
+                &mut clients[0],
+                &cipher,
+                crate::wire_opcode::ItemGrant,
+                Duration::from_secs(10),
+            )
+            .await;
             if m.body[4..8] == 485u32.to_be_bytes() {
                 break u32::from_be_bytes(m.body[8..12].try_into().unwrap());
             }
@@ -1128,15 +1153,37 @@ async fn play_six_seats(scenario: Scenario) {
             .write_all(&cipher.encode(&buy).unwrap())
             .await
             .unwrap();
+        // All six participants have the scoreboard hero. The enemy team
+        // cannot see the fountain, even when a purchase is delivered there.
+        let hidden = {
+            let state = room.lock().unwrap();
+            let buyer = state.world.entities[0].id;
+            std::array::from_fn::<_, SEATS, _>(|seat| {
+                assert!(state.scene_views[seat].knows(buyer));
+                !state
+                    .world
+                    .visible_index(state.world.entities[seat].team, 0)
+            })
+        };
+        assert_eq!(hidden.iter().filter(|h| **h).count(), SEATS / 2);
         let mut instance = None;
-        for socket in [&mut clients[2], &mut observer] {
+        for socket in clients.iter_mut().chain(std::iter::once(&mut observer)) {
             loop {
-                let grant = until(socket, &cipher, crate::wire_opcode::ItemGrant).await;
-                if grant.body[0..4] == 1500u32.to_be_bytes()
-                    && grant.body[4..8] == 473u32.to_be_bytes()
-                {
-                    let id = u32::from_be_bytes(grant.body[8..12].try_into().unwrap());
-                    assert!(instance.replace(id).is_none_or(|was| was == id));
+                let grant = until_with_timeout(
+                    socket,
+                    &cipher,
+                    crate::wire_opcode::ItemGrant,
+                    Duration::from_secs(10),
+                )
+                .await;
+                let item =
+                    halcyon_protocol::ItemGrantBody::read_exact_or_padded(&grant.body).unwrap();
+                if item.actor == 1500 && item.item == 473 {
+                    assert!(
+                        instance
+                            .replace(item.instance)
+                            .is_none_or(|was| was == item.instance)
+                    );
                     break;
                 }
             }
@@ -1177,7 +1224,12 @@ async fn play_six_seats(scenario: Scenario) {
             state.tick();
             sale.balance
         };
-        for socket in [&mut clients[2], &mut observer] {
+        for (seat, socket) in clients
+            .iter_mut()
+            .chain(std::iter::once(&mut observer))
+            .enumerate()
+            .skip(1)
+        {
             let sale = until(socket, &cipher, crate::wire_opcode::SellItem).await;
             assert_eq!(
                 &sale.body[..8],
@@ -1198,6 +1250,9 @@ async fn play_six_seats(scenario: Scenario) {
                 (money.actor, money.index, money.set_mode, money.value),
                 (1500, 6, 1, balance as f32)
             );
+            if hidden.get(seat) == Some(&true) {
+                continue;
+            }
             let request = next(socket, &cipher).await;
             assert!(request.is(Opcode::RequestActivateItemSelf));
             assert_eq!(&request.body[..4], &2000u32.to_be_bytes());
@@ -1213,6 +1268,19 @@ async fn play_six_seats(scenario: Scenario) {
                 .concat()
             );
             assert_eq!(&active.body[12..21], &[0, 0, 0, 0, 0, 0, 0, 0, 2]);
+            // All 62 original uses put 259 immediately after 044C.
+            // Placing a camera on this same tick is our ordering test.
+            let effect = next(socket, &cipher).await;
+            let Fields::BuffApplication(flask) = effect.fields().unwrap() else {
+                panic!("expected Flask effect before the next item, got {effect:?}");
+            };
+            assert_eq!(flask.prefix.target, 1500);
+            assert_eq!(flask.prefix.source, 1500);
+            assert_eq!(
+                flask.prefix.definition,
+                halcyon_protocol::BuffDefinition::ItemHealingFlask.as_raw()
+            );
+            assert_eq!(flask.prefix.duration_bits, 0x4500);
             let point = next(socket, &cipher).await;
             assert!(point.is(Opcode::RequestActivateItemPoint));
             assert_eq!(&point.body[12..16], &2001_u32.to_be_bytes());
@@ -1222,8 +1290,27 @@ async fn play_six_seats(scenario: Scenario) {
             assert_eq!(&cam.body[12..16], &point.body[..4]);
             assert_eq!(&cam.body[16..20], &point.body[8..12]);
             assert_eq!(cam.body[20], 1);
+            timeout(Duration::from_secs(3), async {
+                loop {
+                    let message = next(socket, &cipher).await;
+                    assert!(
+                        !matches!(message.fields(), Ok(Fields::BuffApplication(extra))
+                        if extra.prefix == flask.prefix)
+                    );
+                    if let Some(change) = halcyon_protocol::ResourceChange::read(&message)
+                        && change.actor == 1500
+                        && change.resource() == halcyon_protocol::ActorResource::Barrier
+                    {
+                        assert_eq!((change.set_mode, change.flags), (0, [1, 0]));
+                        assert!(change.value > 0.);
+                        break;
+                    }
+                }
+            })
+            .await
+            .expect("Flask barrier missing after use");
         }
-        for seat in [0, 1] {
+        for seat in (0..SEATS).filter(|&seat| seat == 0 || hidden[seat]) {
             let mut activations = Vec::new();
             clients[seat]
                 .write_all(&cipher.encode(&barrier).unwrap())
@@ -1238,6 +1325,7 @@ async fn play_six_seats(scenario: Scenario) {
                     m.known_opcode(),
                     Some(
                         Opcode::SellItem
+                            | Opcode::ItemGrant
                             | Opcode::RequestActivateItemSelf
                             | Opcode::RequestActivateItemPoint
                     )
@@ -1633,9 +1721,44 @@ async fn play_six_seats(scenario: Scenario) {
         room.world
             .command(1, halcyon_sim::Command::Attack(target))
             .unwrap();
-        for _ in 0..5 {
-            room.tick();
+        let mut release = None;
+        let mut launch = None;
+        for _ in 0..halcyon_sim::TICK_HZ {
+            for event in room.tick_capturing_events() {
+                use halcyon_sim::{CombatEvent, Event};
+                match event {
+                    Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target: id,
+                        projectile: Some(shot),
+                    }) if id == target => {
+                        release = Some((room.world.tick, shot));
+                    }
+                    Event::Combat(CombatEvent::BasicProjectile {
+                        source: 1,
+                        target: id,
+                        projectile,
+                        release_tick,
+                        ..
+                    }) if id == target => {
+                        assert_eq!(release, Some((release_tick, projectile)));
+                        assert!(room.world.tick > release_tick);
+                        launch = Some(room.world.tick);
+                    }
+                    _ => {}
+                }
+            }
+            if room.phase == crate::RoomPhase::Ending {
+                break;
+            }
         }
+        assert!(
+            launch.is_some_and(|t| t + 1 == room.world.tick),
+            "point-blank crystal hit, release {release:?}, launch {launch:?}, tick {}, hero {}, hp {}",
+            room.world.tick,
+            room.world.entities[0].type_id,
+            room.world.entities.hp(crystal_idx)
+        );
         assert_eq!(room.phase, crate::RoomPhase::Ending);
         assert!(!*room.stop.borrow());
         room.phase_start = Instant::now() - Duration::from_secs(6);
@@ -1847,6 +1970,34 @@ async fn aral_red_mist_is_published_and_restored_on_a_fresh_control_stream() {
         let fresh = enter(&mut room);
         assert_eq!(draw(&fresh), initial, "{mode}");
 
+        if room.known_queue == Some(halcyon_protocol::ce::KnownQueue::BattleRoyaleBotsSolo) {
+            // The solo roster still declares hidden heroes for the scoreboard.
+            // Rebuild the same reconnect from the opponent's perspective.
+            room.world.clear_attack_reveal(source);
+            let ordinary = room.world.entities.visibility_state(0);
+            room.world.entities.set_visibility_state(
+                0,
+                halcyon_sim::ActorVisibilityState {
+                    stealthed: true,
+                    ..ordinary
+                },
+            );
+            assert!(!room.world.visible_index(room.world.entities[1].team, 0));
+            let hidden = crate::modes::scene::solo_opening(&mut room, 1).unwrap();
+            assert!(draw(&hidden).is_empty());
+            assert!(
+                !hidden
+                    .iter()
+                    .filter_map(Message::buff_stack)
+                    .any(|stack| stack.target == 1500 && stack.instance == initial[1].0)
+            );
+            room.world.entities.set_visibility_state(0, ordinary);
+            assert_eq!(
+                draw(&crate::modes::scene::solo_opening(&mut room, 1).unwrap()),
+                initial
+            );
+        }
+
         room.receive(0, 0, cast(5)).unwrap();
         assert!(!room.world.rona_whirlwind_active(source), "{mode}");
         let updates: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
@@ -1938,20 +2089,49 @@ async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
     let afk = until(&mut clients[1], &cipher, crate::wire_opcode::PlayerAfk).await;
     assert_eq!(afk.actor_flags().unwrap().actor, 1500);
 
-    // Kill hero 0 via authoritative combat while disconnected.
+    // Fight in the lane. On the pad, the 0.30 s fountain pulse can
+    // heal the victim before Ringo's first projectile arrives.
     {
+        use halcyon_sim::{Event, LifecycleEvent, Position, TICK_HZ};
         let mut r = room.lock().unwrap();
-        let pos = r.world.entities.position(0);
-        r.world.entities.set_position(1, pos);
+        r.world.entities.set_position(0, Position { x: 1., y: 0. });
+        r.world.entities.set_position(1, Position { x: 2., y: 0. });
         r.world.entities.set_hp(0, 0.1);
         r.world.command(2, halcyon_sim::Command::Attack(1)).unwrap();
-        while r.world.entities.hp(0) > 0.0 {
-            r.tick();
-        }
+        let killed = (0..TICK_HZ).any(|_| {
+            r.tick_capturing_events()
+                .contains(&Event::Lifecycle(LifecycleEvent::Death {
+                    id: 1,
+                    killer: 2,
+                }))
+        });
+        assert!(
+            killed,
+            "no kill within one second, hp {}",
+            r.world.entities.hp(0)
+        );
+        assert!(r.world.entities.hp(0) <= 0.);
     }
 
-    // Reconnect seat 0 while dead: opening omits 1500 EntitySpawn, yet write completion
-    // marks world_actor_written and clears AFK immediately.
+    // Reconnect while dead. One enemy is away from their public pad
+    // under fog, and one previously destroyed tower is still on the board.
+    let (hidden_pad, tower_wire) = {
+        let mut r = room.lock().unwrap();
+        let hidden_pad = r.world.aral_hero_pad(6).unwrap();
+        let mut moved = hidden_pad;
+        moved.x -= 5.0;
+        r.world.entities.set_position(5, moved);
+        assert!(!r.world.visible_index(0, 5));
+        let tower = r
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Tower && r.world.aral_structure_slot(e.id) == Some(7))
+            .unwrap();
+        let wire = u32::from(messages::wire_id(r.world.entities[tower].id));
+        r.world.entities.set_hp(tower, 0.0);
+        (hidden_pad, wire)
+    };
     let mut returned = TcpStream::connect(&address).await.unwrap();
     returned
         .write_all(&hello("localhost").unwrap())
@@ -1996,16 +2176,63 @@ async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
         )
         .await
         .unwrap();
+    let mut roster = Vec::new();
+    let mut dead_owner = Vec::new();
+    let mut dead_tower = false;
     loop {
         let msg = next(&mut returned, &cipher).await;
         if msg.is(crate::Opcode::HeroSpawn) {
-            let actor = u32::from_be_bytes(msg.body[8..12].try_into().unwrap());
-            assert_ne!(actor, 1500, "dead hero must not spawn in aral::opening");
+            let hero = halcyon_protocol::HeroSpawnBody::read_body(&msg.body).unwrap();
+            roster.push(hero.actor);
+            if hero.actor == 1500 {
+                assert_eq!(hero.death_state, halcyon_protocol::HeroDeathState::Dead);
+                assert!(hero.respawn_seconds > 0.0);
+                dead_owner.push(crate::Opcode::HeroSpawn);
+            } else if hero.actor == 1505 {
+                assert_eq!(
+                    [hero.position[0], hero.position[2]],
+                    [hidden_pad.x, hidden_pad.y]
+                );
+                assert_eq!(hero.visibility_mask[1], 0);
+                assert_eq!(
+                    hero.visibility_mask[2],
+                    halcyon_protocol::EntitySpawnBody::VISIBILITY_ACTIVE_MASK
+                );
+            }
+        } else if msg.is(crate::Opcode::EntitySpawn) {
+            let (unit, padding) =
+                halcyon_protocol::EntitySpawnBody::read_padded(&msg.body).unwrap();
+            assert_eq!(padding, [0; 4]);
+            if unit.actor == tower_wire {
+                assert_eq!(unit.hp, 0.0);
+                assert_eq!(unit.life_state(), halcyon_protocol::EntityLifeState::Dead);
+                assert!(!dead_tower);
+                dead_tower = true;
+            }
+        } else if let Some(
+            op @ (crate::Opcode::ActorDeath
+            | crate::Opcode::ActorDead
+            | crate::Opcode::ActorRespawnTimer),
+        ) = msg.known_opcode()
+            && msg.body.starts_with(&1500u32.to_be_bytes())
+        {
+            dead_owner.push(op);
         }
         if msg.is(crate::Opcode::ConfirmSceneOwner) {
             break;
         }
     }
+    assert!(dead_tower);
+    assert_eq!(roster, [1505, 1504, 1503, 1502, 1501, 1500]);
+    assert_eq!(
+        dead_owner,
+        [
+            crate::Opcode::HeroSpawn,
+            crate::Opcode::ActorDeath,
+            crate::Opcode::ActorDead,
+            crate::Opcode::ActorRespawnTimer
+        ]
+    );
     timeout(Duration::from_secs(2), async {
         while !room.lock().unwrap().seats[0].world_actor_written {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -2020,29 +2247,106 @@ async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
     )
     .await;
     assert_eq!(reconnected.actor_flags().unwrap().actor, 1500);
-    ready(&mut returned, &cipher).await;
-    until(&mut returned, &cipher, crate::wire_opcode::StartMatch).await;
-
-    // Advance simulation until hero 0 respawns; verify fresh 0x03F3 arrives on reconnect stream
-    // without an unpaired 0x0432 (hero 0 was never declared dead via 0x0430 on this socket, so an
-    // unpaired 0x0432 would leak a client MinimapIcon pool slot).
+    // Force the respawn between 0471 and 046D, exactly when an Android
+    // client is still loading. Deltas must follow the snapshot in order.
     {
         let mut r = room.lock().unwrap();
-        while r.world.entities.hp(0) <= 0.0 {
+        assert!(!r.seats[0].preamble.confirmed());
+        assert!(r.seats[0].control_events_ready());
+        let return_tick = r.world.entities.respawn_tick(0);
+        assert!(return_tick > r.world.tick);
+        for _ in r.world.tick..return_tick {
             r.tick();
         }
+        assert_eq!(r.world.tick, return_tick);
+        assert!(r.world.entities.hp(0) > 0.);
     }
-    let mut saw_spawn = false;
     timeout(Duration::from_secs(4), async {
-        while !saw_spawn {
+        loop {
             let msg = next(&mut returned, &cipher).await;
-            if msg.is(crate::Opcode::HeroSpawn) && msg.body[8..12] == 1500u32.to_be_bytes() {
-                saw_spawn = true;
+            assert!(!msg.is(crate::Opcode::HeroSpawn), "duplicate registration");
+            if msg.is(crate::Opcode::ActorRespawn) && msg.body.starts_with(&1500u32.to_be_bytes()) {
+                break;
             }
+        }
+    })
+    .await
+    .unwrap();
+    ready(&mut returned, &cipher).await;
+    until(&mut returned, &cipher, crate::wire_opcode::SyncWorldClock).await;
+    // The hero registered at a masked pad becomes visible without a walk
+    // command. The private pad substitute must never become the path origin.
+    let (position, hp) = {
+        let mut r = room.lock().unwrap();
+        let enemy = r.scene_views[0].mirror.get(6).unwrap();
+        assert!(!enemy.visible);
+        assert!(enemy.last_visible_tick.is_none());
+        let position = r.world.entities.position(2);
+        r.world.entities.set_position(5, position);
+        let injured = r.world.entities.max_hp(5) - 100.0;
+        r.world.entities.set_hp(5, injured);
+        r.tick();
+        assert!(r.world.visible_index(0, 5));
+        let revealed = r.scene_views[0].mirror.get(6).unwrap();
+        assert!(revealed.visible);
+        assert_eq!(revealed.last_known_hp, r.world.entities.hp(5));
+        (r.world.entities.position(5), r.world.entities.hp(5))
+    };
+    let correction = Message::position(1505, position.x, position.y);
+    let mut positioned = false;
+    let mut revealed = false;
+    let mut restored = false;
+    // Bound the check by an explicit echo. Periodic world clocks are ten seconds apart.
+    let probe = halcyon_protocol::ClockSyncBody { seconds: 7.5 }.encode();
+    returned
+        .write_all(&cipher.encode(&probe).unwrap())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let msg = next(&mut returned, &cipher).await;
             assert!(
-                !(msg.is(crate::Opcode::ActorRespawn) && msg.body[..4] == 1500u32.to_be_bytes()),
-                "unpaired 0x0432 must not follow a fresh 0x03F3 without prior 0x0430"
+                !msg.is(crate::Opcode::StartMatch),
+                "restarted preparation countdown"
             );
+            assert!(
+                !msg.is(crate::Opcode::ActorRespawn)
+                    || !msg.body.starts_with(&1500u32.to_be_bytes())
+            );
+            assert!(
+                !msg.is(crate::Opcode::HeroSpawn),
+                "redeclared a masked hero"
+            );
+            if msg.opcode == correction.opcode && msg.body.starts_with(&correction.body) {
+                positioned = true;
+            }
+            if msg.is(crate::Opcode::ModifyVisibility)
+                && let Ok(row) = halcyon_protocol::VisibilityBody::read_body(&msg.body)
+                && row.actor == 1505
+                && row.index == 1
+                && row.masks[0] != 0
+            {
+                assert!(positioned);
+                revealed = true;
+            }
+            if let Some(bar) = halcyon_protocol::ResourceChange::read(&msg)
+                && bar.actor == 1505
+                && bar.resource() == halcyon_protocol::ActorResource::Hp
+                && bar.set_mode == 1
+            {
+                assert!(revealed);
+                assert!(!restored);
+                assert_eq!(bar.value, hp);
+                restored = true;
+            }
+            if msg.is(crate::Opcode::ClockSync) {
+                assert!(msg.body.starts_with(&probe.body));
+                assert!(
+                    positioned && revealed && restored,
+                    "reveal state: {positioned}/{revealed}/{restored}"
+                );
+                break;
+            }
         }
     })
     .await

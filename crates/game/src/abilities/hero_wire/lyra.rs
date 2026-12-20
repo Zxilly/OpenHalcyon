@@ -311,58 +311,135 @@ pub(super) fn sync_portals(
 
 // 271 has a 1000-point charge bar. Every 100 ms costs one passive
 // tenth of a second or four tenths per hero being healed or damaged.
-const SIGIL_CAPACITY: f32 = 1000.0;
-const SIGIL_SECONDS: f32 = 12.0;
+use halcyon_sim::SigilDebit;
 
-pub(super) fn close_sigil(
-    state: &mut AbilityWireState,
-    frames: &mut AbilityTickFrames,
+/// A historical event lacking a handle may name a field by owner only
+/// while that owner has exactly one declared sigil.
+pub(super) fn sigil_index(
+    state: &AbilityWireState,
     source: u32,
-    seconds: f32,
-    on_death: bool,
+    field: Option<u64>,
+) -> Option<usize> {
+    let mut candidates = state.active_children.iter().enumerate().filter(|(_, c)| {
+        c.template == CombatChildTemplate::LyraSigil
+            && c.owner_id == source
+            && field.is_none_or(|id| c.simulation_id == Some(id))
+    });
+    let (index, _) = candidates.next()?;
+    candidates.next().is_none().then_some(index)
+}
+
+/// Every tick uses the same generational handle as the declaration. In
+/// particular the last pulse runs before sync_combat_children retires it.
+/// Historical events lacking an ID can only match an unambiguous field.
+pub(super) fn sigil(
+    world: &World,
+    state: &mut AbilityWireState,
+    event: &halcyon_sim::HeroAbilityEvent,
+    at: &mut super::contacts::At<'_, '_>,
 ) {
-    let mut delivery = TargetedDelivery::VisibleTo {
-        source,
-        target: None,
+    use halcyon_sim::HeroAbilityEvent::*;
+    let (source, field) = match *event {
+        LyraSigilHeal { source, field, .. }
+        | LyraSigilHarm { source, field, .. }
+        | LyraSigilDrain { source, field, .. }
+        | LyraSigilCooldown { source, field, .. } => (source, field),
+        _ => return,
     };
-    let mut batch = Vec::with_capacity(3);
-    if let Some(child) = state
-        .active_children
-        .iter_mut()
-        .find(|child| child.template == CombatChildTemplate::LyraSigil && child.owner_id == source)
-    {
-        let recast = child.sigil_recast.take();
-        if on_death {
-            // 0430 implicitly drops 716. 712 and the field's HP stay live.
-            // The matching 0428 is delivered with the death presentation.
-            return;
+    let Some(index) = sigil_index(state, source, field) else {
+        // The slot pool can be exhausted. Even then, the caster has a
+        // cooldown. There is no field or recast instance to revoke.
+        if let LyraSigilCooldown {
+            seconds,
+            on_death: false,
+            ..
+        } = *event
+            && !state
+                .active_children
+                .iter()
+                .any(|c| c.owner_id == source && c.template == CombatChildTemplate::LyraSigil)
+        {
+            at.pair(
+                source,
+                source,
+                vec![crate::abilities::cooldowns::sigil(source, seconds)],
+            );
         }
-        delivery = child.delivery();
-        if let Some((_, instance)) = child.secondary_buff.take() {
-            batch.extend(packets::end_buff(child.actor_id, instance, false));
+        return;
+    };
+    match *event {
+        LyraSigilHeal { target, .. } | LyraSigilHarm { target, .. } => {
+            if let Some(handle) = field {
+                at.sample(source, handle, target);
+            }
+            let definition = if matches!(event, LyraSigilHeal { .. }) {
+                BuffDefinition::LyraSpiritFlameHeal
+            } else {
+                BuffDefinition::LyraSpiritFlameHarm
+            };
+            let instance = state.alloc_buff();
+            let child = &state.active_children[index];
+            let pulse = sigil_pulse(
+                u32::from(wire_id(target)),
+                u32::from(wire_id(source)),
+                instance,
+                child.actor_id,
+                definition,
+            );
+            at.child(world, child, Some(target), vec![pulse]);
         }
-        if let Some(instance) = recast {
-            batch.extend(packets::end_buff(child.owner.wire, instance, false));
+        LyraSigilCooldown {
+            seconds, on_death, ..
+        } => {
+            let child = &mut state.active_children[index];
+            let recast = child.sigil_recast.take();
+            if on_death {
+                // 0430 implicitly drops 716. The field stays live and
+                // the death presentation emits 0428 immediately after it.
+                return;
+            }
+            let mut batch = Vec::with_capacity(3);
+            if let Some((_, instance)) = child.secondary_buff.take() {
+                batch.extend(packets::end_buff(child.actor_id, instance, false));
+            }
+            if let Some(instance) = recast {
+                batch.extend(packets::end_buff(child.owner.wire, instance, false));
+            }
+            batch.push(crate::abilities::cooldowns::sigil(source, seconds));
+            at.child(world, child, None, batch);
         }
-    }
-    if !on_death {
-        batch.push(crate::abilities::cooldowns::sigil(source, seconds));
-        frames.impact_and_cleanup.push((delivery, batch));
+        LyraSigilDrain {
+            debit, exhausted, ..
+        } => {
+            if let Some(handle) = field {
+                at.paid(source, handle);
+            }
+            let child = &mut state.active_children[index];
+            let mut batch = Vec::with_capacity(1 + usize::from(exhausted));
+            // 00 #56388..89. When Lyra died first, her cooldown already
+            // ran but the field must still revoke its own aura once.
+            if exhausted && let Some((_, instance)) = child.secondary_buff.take() {
+                batch.extend(packets::end_buff(child.actor_id, instance, false));
+            }
+            batch.push(sigil_drain(child.actor_id, debit));
+            at.child(world, child, None, batch);
+        }
+        _ => {}
     }
 }
 
-pub(super) fn sigil_remaining(actor: u32, seconds: f32) -> Message {
+pub(super) fn sigil_remaining(actor: u32, seconds: f32, balance: Option<f32>) -> Message {
     packets::resource_set(
         actor,
         halcyon_protocol::ActorResource::Hp,
-        SIGIL_CAPACITY * seconds / SIGIL_SECONDS,
+        balance.unwrap_or_else(|| SigilDebit::Ticks(seconds * TICK_HZ as f32).units()),
     )
 }
 
-pub(super) fn sigil_drain(actor: u32, spent_ticks: f32) -> Message {
+pub(super) fn sigil_drain(actor: u32, debit: SigilDebit) -> Message {
     halcyon_protocol::ResourceChange {
         actor,
-        value: -SIGIL_CAPACITY * spent_ticks / (SIGIL_SECONDS * TICK_HZ as f32),
+        value: -debit.units(),
         index: halcyon_protocol::ActorResource::Hp.raw(),
         set_mode: 0,
         flags: [1, 0],

@@ -9,6 +9,8 @@
 //! - Dead-reckoned prediction error gates protective `0x042E` micro-corrections
 //!   (`0.6u..=5.0u`) and promotes abnormal `>5.0u` hero desyncs to `0x0409(0) + 0x042E`.
 
+mod rise;
+
 use super::{Batch, VisibilityRow, messages::wire_id};
 use halcyon_protocol::{
     ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
@@ -248,8 +250,79 @@ pub(crate) fn encode_active_sim_buff(buff: &ActiveSimBuff, out: &mut Batch) {
 /// Encodes all live runtime [`ActiveSimBuff`]s on `actor_id` (excluding spawn-stage opening buffs)
 /// with remaining durations for mid-match reconnect recovery.
 pub(crate) fn append_active_sim_buffs_snapshot(world: &World, actor_id: u32, out: &mut Batch) {
-    for buff in world.active_actor_buffs(actor_id) {
-        if crate::abilities::hero_wire::inara::local_jump_check(world, buff.kind)
+    append_allowed_buffs(world, None, actor_id, |_| true, out);
+}
+
+/// Actors whose current state was actually declared on this connection.
+/// Public roster placeholders are sufficient for naming a player on the
+/// scoreboard, but they do not authorize another player's live effects.
+/// Finalize after both hero and lane declarations so every source exists.
+#[derive(Default)]
+pub(crate) struct StatusSnapshot(std::collections::BTreeSet<u32>);
+
+impl StatusSnapshot {
+    pub(crate) fn declare(&mut self, actor: u32) {
+        self.0.insert(actor);
+    }
+
+    pub(crate) fn append(
+        self,
+        world: &World,
+        wire: &crate::abilities::AbilityWireState,
+        out: &mut Batch,
+    ) {
+        for &target in &self.0 {
+            append_allowed_buffs(
+                world,
+                Some(wire),
+                target,
+                |source| source == 0 || self.0.contains(&source),
+                out,
+            );
+        }
+    }
+
+    /// Observer templates have no slot assignments. A full wave or a
+    /// rejected declaration must suppress both the status and its stacks.
+    pub(crate) fn append_registered(
+        mut self,
+        world: &World,
+        wire: &crate::abilities::AbilityWireState,
+        view: &mut crate::replication::slots::tower_aggro::View,
+        out: &mut Batch,
+    ) {
+        if self.0.is_empty() {
+            return;
+        }
+        self.0.retain(|&id| view.knows(id));
+        let start = out.len();
+        wire.resume_markers(world.tick, |id| self.0.contains(&id), out);
+        self.append(world, wire, out);
+        view.restore_scene(world, &out[start..]);
+    }
+}
+
+fn append_allowed_buffs(
+    world: &World,
+    wire: Option<&crate::abilities::AbilityWireState>,
+    actor_id: u32,
+    allowed: impl Fn(u32) -> bool,
+    out: &mut Batch,
+) {
+    if let Some(grant) = world.displacement(actor_id)
+        && allowed(grant.source)
+    {
+        crate::abilities::hero_wire::displacement::statuses(
+            actor_id,
+            grant.source,
+            grant.lock,
+            grant.remaining_seconds,
+            out,
+        );
+    }
+    for mut buff in world.active_actor_buffs(actor_id) {
+        if !allowed(buff.source)
+            || crate::abilities::hero_wire::inara::local_jump_check(world, buff.kind)
             || matches!(
                 buff.kind,
                 SimBuffKind::SpawnStageMatchStartSpeedBoost
@@ -259,8 +332,26 @@ pub(crate) fn append_active_sim_buffs_snapshot(world: &World, actor_id: u32, out
         {
             continue;
         }
+        if let Some(wire) = wire {
+            wire.resume_instance(world.tick, &mut buff);
+        }
         encode_active_sim_buff(&buff, out);
     }
+}
+
+/// The route used for interruption, keyframes and landing prediction must
+/// use exactly the speed sent in 0403, including a heavily clipped slide.
+fn slide_speed(origin: Position, destination: Position, speed: f32, duration: f32) -> f32 {
+    if speed.is_finite() && speed > 0.1 {
+        return speed;
+    }
+    let distance = (destination.x - origin.x).hypot(destination.y - origin.y);
+    let seconds = if duration.is_finite() && duration > 0.01 {
+        duration
+    } else {
+        0.25
+    };
+    (distance / seconds).max(6.)
 }
 
 /// Encodes a `CombatEvent::ForcedMove` into its wire displacement frame(s):
@@ -284,17 +375,7 @@ pub(crate) fn encode_forced_move(
         return;
     }
     let actor = u32::from(wire);
-    let safe_speed = if speed.is_finite() && speed > 0.1 {
-        speed
-    } else {
-        let dist = (destination.x - origin.x).hypot(destination.y - origin.y);
-        let dur = if duration_seconds.is_finite() && duration_seconds > 0.01 {
-            duration_seconds
-        } else {
-            0.25
-        };
-        (dist / dur).max(6.0)
-    };
+    let safe_speed = slide_speed(origin, destination, speed, duration_seconds);
     match kind {
         ForcedMoveKind::Dash => {
             let mut point = super::messages::movement_point(world, destination);
@@ -451,9 +532,13 @@ pub(crate) struct HeroPresentation {
 
 #[derive(Clone, Copy, Debug)]
 struct ForcedSlide {
+    kind: ForcedMoveKind,
     origin: Position,
     start: u64,
     speed: f32,
+    /// A dash can also publish a planar position at an exact simulation
+    /// tick. Never derive that clock from a received 0403 alone.
+    dash_ticks: u64,
     sent: Option<ForcedMove>,
 }
 
@@ -462,6 +547,7 @@ pub(crate) struct MirroredActor {
     pub(crate) slot: u8,
     pub(crate) is_hero: bool,
     pub(crate) hero: Option<HeroPresentation>,
+    rise_unit: Option<Box<rise::RiseUnit>>,
     pub(crate) visible: bool,
     pub(crate) dead: bool,
     /// True iff this seat has observed `0x0430 ActorDeath` without a matching `0x0432 ActorRespawn`
@@ -493,6 +579,22 @@ pub(crate) struct MirroredActor {
 }
 
 impl MirroredActor {
+    // ARAL 00 #47715 still sends all 4.46 HP when less than one point
+    // is missing. Clamp each published change before a later impact in
+    // the same frame. Only the public maximum may be read through fog.
+    fn cap_aral_hp(&mut self, id: u32, aral: Option<&World>) {
+        if self.is_hero
+            && let Some(world) = aral
+            && let Some(index) = world.entities.gameplay_index(id)
+        {
+            self.last_known_hp = if self.dead {
+                0.
+            } else {
+                self.last_known_hp.min(world.entities.max_hp(index))
+            };
+        }
+    }
+
     /// The ordinary mirror already holds the destination. A stun interrupt
     /// needs the point reached on this seat's actual 0403 instead.
     pub(crate) fn slide_position(&self, tick: u64) -> Option<Position> {
@@ -512,6 +614,39 @@ impl MirroredActor {
             x: slide.origin.x + dx * (step / distance),
             y: slide.origin.y + dy * (step / distance),
         })
+    }
+
+    /// A cast or an attack can release before a knockback lands. Only use
+    /// this view's route if it owns the simulated endpoint. A launch admitted
+    /// earlier in this tick is still waiting for the same batch to flush.
+    pub(crate) fn knockback_position(&self, tick: u64, endpoint: Position) -> Option<Position> {
+        let slide = self.slide?;
+        if !self.is_hero
+            || slide.kind != ForcedMoveKind::Knockback
+            || self.forced_move_dest != Some(endpoint)
+            || (slide.sent.is_none() && slide.start != tick)
+        {
+            return None;
+        }
+        self.slide_position(tick)
+    }
+
+    /// A mid-flight contact can anchor either the delivered 0403 or the
+    /// fixed-duration dash. Accept only the exact point at this tick. In
+    /// particular a repeated correction from a previous tick is a redirect.
+    fn follows_slide(&self, tick: u64, point: Position) -> bool {
+        let Some(projected) = self.slide_position(tick) else {
+            return false;
+        };
+        if projected == point {
+            return true;
+        }
+        let (Some(slide), Some(goal)) = (self.slide, self.forced_move_dest) else {
+            return false;
+        };
+        let elapsed = tick - slide.start;
+        elapsed < slide.dash_ticks
+            && slide.origin.timed_step(goal, elapsed, slide.dash_ticks) == point
     }
 
     /// A seek needs the original mode, terrain height and speed. Do not infer
@@ -541,18 +676,21 @@ impl MirroredActor {
             return;
         }
         let step = speed * (dt_ticks as f32 / TICK_HZ as f32);
-        let dx = active.destination.x - self.predicted_pos.x;
-        let dy = active.destination.y - self.predicted_pos.y;
-        let dist = dx.hypot(dy);
-        if dist <= step || dist <= 1e-4 {
-            self.predicted_pos = active.destination;
-        } else {
-            let ratio = step / dist;
-            self.predicted_pos = Position {
-                x: self.predicted_pos.x + dx * ratio,
-                y: self.predicted_pos.y + dy * ratio,
-            };
-        }
+        self.predicted_pos = advance_towards(self.predicted_pos, active.destination, step);
+    }
+}
+
+fn advance_towards(origin: Position, destination: Position, step: f32) -> Position {
+    let dx = destination.x - origin.x;
+    let dy = destination.y - origin.y;
+    let dist = dx.hypot(dy);
+    if dist <= step || dist <= 1e-4 {
+        return destination;
+    }
+    let ratio = step / dist;
+    Position {
+        x: origin.x + dx * ratio,
+        y: origin.y + dy * ratio,
     }
 }
 
@@ -708,6 +846,12 @@ impl ClientActorMirror {
                     tick,
                     visible,
                 );
+                if let Some(unit) = rise::RiseUnit::declared(spawn)
+                    && let Some(actor) = self.actors.get_mut(&id)
+                {
+                    actor.last_known_hp = unit.spawn.hp;
+                    actor.rise_unit = Some(unit);
+                }
             }
             _ => {}
         }
@@ -739,6 +883,7 @@ impl ClientActorMirror {
                 slot,
                 is_hero: hero.is_some(),
                 hero,
+                rise_unit: None,
                 visible,
                 dead,
                 client_dead_via_0430: false,
@@ -773,6 +918,10 @@ impl ClientActorMirror {
 
     /// Updates mirrored client state from any outbound gameplay message sent to this seat.
     pub(crate) fn observe_sent(&mut self, message: &Message, tick: u64) {
+        self.observe_with_limits(message, tick, None);
+    }
+
+    fn observe_with_limits(&mut self, message: &Message, tick: u64, aral: Option<&World>) {
         match message.known_opcode() {
             Some(Opcode::HeroSpawn | Opcode::EntitySpawn) => {
                 self.observe_declaration(message, tick, true);
@@ -781,13 +930,19 @@ impl ClientActorMirror {
             Some(Opcode::ModifyVisibility) => {
                 if let Ok(row) = VisibilityBody::read_body(&message.body)
                     && let Some(id) = row.actor.checked_sub(u32::from(wire_id(0)))
-                    && let Some(hero) = self.actors.get_mut(&id).and_then(|a| a.hero.as_mut())
-                    && usize::from(row.index) < hero.mask.len()
+                    && let Some(actor) = self.actors.get_mut(&id)
+                    && usize::from(row.index) < EntitySpawnBody::VISIBILITY_ALL_REQUIRED.len()
                 {
                     let i = usize::from(row.index);
-                    hero.required[i] = row.state;
-                    hero.mask[i] = row.masks[0];
-                    hero.aux[i] = row.masks[1];
+                    if let Some(hero) = &mut actor.hero {
+                        hero.required[i] = row.state;
+                        hero.mask[i] = row.masks[0];
+                        hero.aux[i] = row.masks[1];
+                    } else if let Some(unit) = &mut actor.rise_unit {
+                        unit.spawn.visibility_required[i] = row.state;
+                        unit.spawn.visibility_mask[i] = row.masks[0];
+                        unit.spawn.visibility_aux[i] = row.masks[1];
+                    }
                 }
             }
             Some(Opcode::ModifyActorAttribute) => {
@@ -880,6 +1035,8 @@ impl ClientActorMirror {
                     if let Some(hero) = &mut actor.hero {
                         hero.position = body.position;
                         hero.waypoint = None;
+                    } else if let Some(unit) = &mut actor.rise_unit {
+                        unit.place(pos);
                     }
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
@@ -899,15 +1056,24 @@ impl ClientActorMirror {
                         x: body.x,
                         y: body.y,
                     };
-                    if let Some(hero) = &mut actor.hero {
-                        hero.position[0] = body.x;
-                        hero.position[2] = body.y;
-                    }
-                    actor.last_known_pos = pos;
-                    actor.predicted_pos = pos;
-                    actor.predicted_tick = tick;
-                    if actor.slide_position(tick) != Some(pos) {
+                    // The 042E after a delivered 0403 can repeat its launch
+                    // point, including on both sides of an Amael bounce.
+                    // Keep the landing prediction and the live slide. A
+                    // different correction really does replace the route.
+                    let on_slide = actor.follows_slide(tick, pos);
+                    if !on_slide {
                         actor.slide = None;
+                    }
+                    if !on_slide || actor.slide.is_none_or(|s| s.sent.is_none()) {
+                        if let Some(hero) = &mut actor.hero {
+                            hero.position[0] = body.x;
+                            hero.position[2] = body.y;
+                        } else if let Some(unit) = &mut actor.rise_unit {
+                            unit.correct(tick, pos);
+                        }
+                        actor.last_known_pos = pos;
+                        actor.predicted_pos = pos;
+                        actor.predicted_tick = tick;
                     }
                     actor.last_corr_tick = Some(tick);
                     actor.pending_release_position = false;
@@ -925,6 +1091,8 @@ impl ClientActorMirror {
                     if let Some(hero) = &mut actor.hero {
                         hero.position = body.values;
                         hero.waypoint = None;
+                    } else if let Some(unit) = &mut actor.rise_unit {
+                        unit.place(pos);
                     }
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
@@ -946,6 +1114,8 @@ impl ClientActorMirror {
                     if let Some(hero) = &mut actor.hero {
                         hero.position = body.destination;
                         hero.waypoint = None;
+                    } else if let Some(unit) = &mut actor.rise_unit {
+                        unit.place(pos);
                     }
                     let flight_ticks =
                         forced_move_flight_ticks(actor.last_known_pos, pos, body.speed, 0.0);
@@ -981,6 +1151,8 @@ impl ClientActorMirror {
                     };
                     if let Some(hero) = &mut actor.hero {
                         hero.waypoint = Some(destination);
+                    } else if let Some(unit) = &mut actor.rise_unit {
+                        unit.walk(tick, destination);
                     }
                     actor.advance_prediction(tick);
                     let speed = actor
@@ -1008,6 +1180,8 @@ impl ClientActorMirror {
                     };
                     if let Some(hero) = &mut actor.hero {
                         hero.waypoint = Some(destination);
+                    } else if let Some(unit) = &mut actor.rise_unit {
+                        unit.walk(tick, destination);
                     }
                     actor.advance_prediction(tick);
                     let (speed, target) = actor
@@ -1064,6 +1238,8 @@ impl ClientActorMirror {
                     if let Some(hero) = &mut actor.hero {
                         hero.waypoint = None;
                         hero.death = HeroDeathState::Dead;
+                    } else if let Some(unit) = &mut actor.rise_unit {
+                        unit.fall(tick);
                     }
                     actor.dead = true;
                     actor.slide = None;
@@ -1101,6 +1277,13 @@ impl ClientActorMirror {
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
                     let value = match change.resource() {
+                        // ARAL 04 #62200..67222. An out-of-combat pulse
+                        // on a dead hero leaves the corpse at zero until 0432.
+                        ActorResource::Hp
+                            if actor.dead && actor.hero.is_some() && change.set_mode == 0 =>
+                        {
+                            return;
+                        }
                         ActorResource::Hp => &mut actor.last_known_hp,
                         ActorResource::Barrier => &mut actor.shields.barrier,
                         ActorResource::FortifiedHealth => &mut actor.shields.fortified_health,
@@ -1111,6 +1294,9 @@ impl ClientActorMirror {
                     } else if *value >= 0.0 {
                         *value = (*value + change.value).max(0.0);
                     }
+                    if change.resource() == ActorResource::Hp {
+                        actor.cap_aral_hp(id, aral);
+                    }
                 }
             }
             Some(Opcode::HealthImpact) => {
@@ -1120,6 +1306,7 @@ impl ClientActorMirror {
                     && actor.last_known_hp >= 0.0
                 {
                     actor.last_known_hp = (actor.last_known_hp + impact.operand).max(0.0);
+                    actor.cap_aral_hp(id, aral);
                 }
             }
             Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
@@ -1134,6 +1321,13 @@ impl ClientActorMirror {
                     } else {
                         u64::MAX
                     };
+                    if let Some(unit) = &mut actor.rise_unit
+                        && buff.prefix.target == buff.prefix.source
+                        && buff.prefix.definition == BuffDefinition::Revealed.as_raw()
+                        && buff.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
+                    {
+                        unit.revealed_until = until;
+                    }
                     actor.active_buffs.insert(buff.prefix.instance, until);
                 }
             }
@@ -1158,12 +1352,18 @@ impl ClientActorMirror {
     /// Observes a combined single-tick flush without double-counting additive `set_mode=0`
     /// attribute deltas or re-declaring spawn frames already observed during frame assembly.
     pub(crate) fn observe_flush(&mut self, batch: &[Message], tick: u64) {
-        self.observe_frame(batch, tick, 0);
+        self.observe_frame(batch, tick, 0, None);
     }
 
     /// Receipts and deferred consumables were observed while building phase
     /// one. Later trap declarations also consume a unit and still need applying.
-    pub(crate) fn observe_frame(&mut self, batch: &[Message], tick: u64, mut applied_items: usize) {
+    pub(crate) fn observe_frame(
+        &mut self,
+        batch: &[Message],
+        tick: u64,
+        mut applied_items: usize,
+        aral: Option<&World>,
+    ) {
         for message in batch {
             match message.known_opcode() {
                 Some(Opcode::ItemGrant | Opcode::ConsumeItem | Opcode::ItemActivated)
@@ -1193,14 +1393,11 @@ impl ClientActorMirror {
                 {
                     continue;
                 }
-                _ => self.observe_sent(message, tick),
+                _ => self.observe_with_limits(message, tick, aral),
             }
         }
     }
 
-    /// c65272bb advances all 31 moving, hidden heroes along published paths.
-    /// Track ordinary walk steps only. A later placement without its own
-    /// announcement must never replace a receiver's last position.
     pub(crate) fn observe_rise_frame(&mut self, world: &World, batch: &[Message]) {
         // A 041E operand includes damage absorbed by barriers. In c65272bb
         // Tony's 60-point barrier absorbs three 19.2 impacts before expiring
@@ -1237,7 +1434,7 @@ impl ClientActorMirror {
             };
             if let Some(id) = wire.and_then(|a| a.checked_sub(u32::from(wire_id(0))))
                 && let Some(sent) = self.actors.get_mut(&id)
-                && sent.is_hero
+                && (sent.is_hero || sent.rise_unit.is_some())
                 && !sent.dead
                 && let Some(index) = world.entities.gameplay_index(id)
                 && world.entities.hp(index) > 0.
@@ -1245,6 +1442,13 @@ impl ClientActorMirror {
                 sent.last_known_hp = world.entities.hp(index);
             }
         }
+        self.observe_published_walks(world);
+    }
+
+    /// c65272bb advances all 31 moving, hidden heroes along published paths.
+    /// Standard Blitz also keeps issuing 03F8 and 03F9 through fog. Track
+    /// ordinary walk steps only, never a later unpublished placement.
+    pub(crate) fn observe_published_walks(&mut self, world: &World) {
         for (index, actor) in world
             .entities
             .iter_views()
@@ -1310,6 +1514,19 @@ impl ClientActorMirror {
             actor.forced_move_dedup = None;
             actor.pending_release_position = false;
             actor.forced_move_dest = Some(pos);
+        }
+    }
+
+    /// A masked ARAL reconnect declaration establishes a slot and public
+    /// counters. Its pad and full bars are placeholders until first sight.
+    pub(crate) fn mask_aral_roster(&mut self, viewer: u8) {
+        for actor in self.actors.values_mut() {
+            if actor.hero.as_ref().is_some_and(|hero| {
+                hero.team != u32::from(viewer) + 1 && hero.mask[usize::from(viewer) + 1] == 0
+            }) {
+                actor.visible = false;
+                actor.last_visible_tick = None;
+            }
         }
     }
 
@@ -1402,6 +1619,18 @@ impl ClientActorMirror {
         tick: u64,
     ) {
         if let Some(actor) = self.actors.get_mut(&actor_id) {
+            let horizontal = match kind {
+                ForcedMoveKind::Blink | ForcedMoveKind::Portal => false,
+                ForcedMoveKind::Bounce => {
+                    (destination.x - origin.x).hypot(destination.y - origin.y) > 0.1
+                }
+                ForcedMoveKind::Dash | ForcedMoveKind::Knockback | ForcedMoveKind::Pull => true,
+            };
+            let speed = if horizontal {
+                slide_speed(origin, destination, speed, duration_seconds)
+            } else {
+                0.
+            };
             let flight_ticks =
                 forced_move_flight_ticks(origin, destination, speed, duration_seconds);
             actor.last_known_pos = destination;
@@ -1409,17 +1638,20 @@ impl ClientActorMirror {
             actor.predicted_tick = tick.saturating_add(flight_ticks - 1);
             actor.active_move = None;
             actor.forced_move_until_tick = Some(tick.saturating_add(flight_ticks));
-            actor.slide = (actor.is_hero
-                && !matches!(kind, ForcedMoveKind::Blink | ForcedMoveKind::Portal)
-                && speed.is_finite()
-                && speed > 0.1
-                && origin != destination)
-                .then_some(ForcedSlide {
-                    origin,
-                    start: tick,
-                    speed,
-                    sent: None,
-                });
+            // A wall can clip the entire knockback. The emitted 0403 still
+            // has a known origin for the stun even if its distance is zero.
+            actor.slide = horizontal.then_some(ForcedSlide {
+                kind,
+                origin,
+                start: tick,
+                speed,
+                dash_ticks: if kind == ForcedMoveKind::Dash && duration_seconds.is_finite() {
+                    (duration_seconds * TICK_HZ as f32).round() as u64
+                } else {
+                    0
+                },
+                sent: None,
+            });
             actor.forced_move_dedup = Some((
                 kind,
                 tick.saturating_add(flight_ticks.max(Self::FORCED_MOVE_DEDUP_MIN_TICKS)),
@@ -1633,19 +1865,30 @@ impl ClientActorMirror {
         true
     }
 
-    /// Stop projecting the old destination when a field cuts a dash short.
-    pub(crate) fn interrupt_slide(&mut self, id: u32, point: Position, tick: u64) -> bool {
+    /// Terminate the slide without discarding a new movement request.
+    pub(crate) fn release_slide(&mut self, id: u32, tick: u64) -> bool {
         let Some(actor) = self.actors.get_mut(&id) else {
             return false;
         };
-        if actor.slide.is_none() || actor.forced_move_until_tick.is_none_or(|end| tick > end) {
+        // A 03F8 can precede the redirect by a tick. It already replaced
+        // the projected slide, but the forced-move interval is still live.
+        if actor.forced_move_until_tick.is_none_or(|end| tick > end) {
             return false;
         }
         actor.slide = None;
         actor.forced_move_until_tick = None;
         actor.forced_move_dest = None;
         actor.forced_move_dedup = None;
-        self.try_emit_tracked_stop(id, point, tick)
+        true
+    }
+
+    /// Stop projecting the old destination when a field cuts a dash short.
+    pub(crate) fn interrupt_slide(&mut self, id: u32, point: Position, tick: u64) -> bool {
+        self.actors
+            .get(&id)
+            .is_some_and(|actor| actor.slide.is_some())
+            && self.release_slide(id, tick)
+            && self.try_emit_tracked_stop(id, point, tick)
     }
 
     /// Marks an explicit transition from an active tracked path to stopped on `tick`,
@@ -2351,6 +2594,69 @@ mod tests {
         assert!(!mirror.in_forced_move(1, start + 30));
         assert!(mirror.protective_position_sync(1, dest, start + 30, &mut out));
         assert_eq!(out, [Message::position(1500, dest.x, dest.y)]);
+    }
+
+    #[test]
+    fn knockback_origin_anchors_preserve_the_delivered_landing_until_redirected() {
+        let world = World::new(3, 2);
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 14;
+        let origin = Position {
+            x: -12.478731,
+            y: 1.2509005,
+        };
+        let dest = Position {
+            x: -6.458518,
+            y: -1.436413,
+        };
+        spawn.position = [origin.x, 0., origin.y];
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let tick = 7778;
+        let speed = 24.;
+        mirror.mark_forced_move(
+            1,
+            ForcedMoveKind::Knockback,
+            origin,
+            dest,
+            speed,
+            0.2747,
+            tick,
+        );
+        let launch = ForcedMove {
+            actor: 1500,
+            speed,
+            destination: [dest.x, 0.06, dest.y],
+            mode: ForcedMoveMode::Knockback,
+        };
+        let anchor = Message::position(1500, origin.x, origin.y);
+        mirror.observe_flush(
+            &[
+                launch.encode_padded(),
+                anchor.clone(),
+                Message::actor_bounce(1500, 10., 0.2747),
+                anchor.clone(),
+            ],
+            tick,
+        );
+        let actor = mirror.get(1).unwrap();
+        assert_eq!(actor.slide_snapshot(tick), Some((origin, launch)));
+        assert_eq!(actor.hero.as_ref().unwrap().position, launch.destination);
+        assert_eq!(actor.predicted_pos, dest);
+        assert_eq!(actor.last_corr_tick, Some(tick));
+        let mut arriving = ClientActorMirror::default();
+        arriving.actors.insert(1, actor.clone());
+        let mut out = Vec::new();
+        assert!(!arriving.protective_position_sync(1, dest, tick + 6, &mut out));
+        assert!(out.is_empty());
+        // The same coordinate one tick later falls behind the slide.
+        mirror.observe_sent(&anchor, tick + 1);
+        let actor = mirror.get(1).unwrap();
+        assert_eq!(actor.slide_snapshot(tick + 1), None);
+        assert_eq!(actor.predicted_pos, origin);
+        assert!(mirror.protective_position_sync(1, dest, tick + 6, &mut out));
+        assert_eq!(out.len(), 2);
+        assert!(out[0].is(Opcode::TeleportTo));
     }
 
     #[test]

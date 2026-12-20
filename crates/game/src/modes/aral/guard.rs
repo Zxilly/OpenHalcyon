@@ -122,6 +122,18 @@ pub(crate) struct State {
 }
 
 impl View {
+    /// The death and the reward boundary are separate events. A late
+    /// joiner or a team without 0430 cannot consume a guard decrement.
+    pub(crate) fn witnessed_guard_death(&mut self, slot: u8, out: &mut Batch) {
+        if out.iter().rev().any(|m| {
+            m.is(Opcode::ActorDeath)
+                && halcyon_protocol::DeathBody::read_body(&m.body)
+                    .is_ok_and(|death| death.victim == wire_id(slot))
+        }) {
+            self.guard_death(slot, out);
+        }
+    }
+
     pub(crate) fn accept_guard_links(&mut self, batch: &[Message]) {
         for m in batch
             .iter()
@@ -183,6 +195,28 @@ mod tests {
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
     use uuid::Uuid;
+
+    #[test]
+    fn a_reward_boundary_requires_its_own_death_in_the_current_batch() {
+        let mut view = View::default();
+        for slot in [6, 7, 14, 15] {
+            let mut b = vec![0; 122];
+            b[116] = slot;
+            b[8..12].copy_from_slice(&wire_id(slot).to_be_bytes());
+            view.declarations(&[Message::known(Opcode::EntitySpawn, b)]);
+        }
+        view.accept_guard_links(&[opening(6).unwrap(), opening(14).unwrap()]);
+        let first = Message::actor_death(wire_id(7), 1505);
+        let second = Message::actor_death(wire_id(15), 1500);
+        let mut out = vec![first.clone()];
+        view.witnessed_guard_death(15, &mut out);
+        assert_eq!(out.len(), 1);
+        view.witnessed_guard_death(7, &mut out);
+        out.push(second.clone());
+        view.witnessed_guard_death(15, &mut out);
+        view.witnessed_guard_death(7, &mut out);
+        assert_eq!(out, [first, decrement(6), second, decrement(14)]);
+    }
 
     #[test]
     fn only_declared_instances_follow_same_side_tower_deaths_once() {

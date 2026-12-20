@@ -10,16 +10,19 @@ pub(crate) mod captain;
 pub(crate) mod compact;
 mod feedback;
 pub(crate) mod hero_progress;
+pub(crate) mod impact;
 pub(crate) mod messages;
 pub(crate) mod mirror;
+pub(crate) mod motion;
 pub(crate) mod npc_attack;
 pub(crate) mod npc_projectile;
 pub(crate) mod result_frames;
+pub(crate) mod rise_map;
 mod shields;
 pub(crate) mod slots;
 pub(crate) mod structure_effects;
 
-use crate::abilities::legacy::ringo;
+use crate::abilities::hero_wire::contacts;
 use crate::modes::{aral, fold_blitz};
 use crate::room::{Room, Seat};
 use crate::transport;
@@ -36,14 +39,20 @@ pub(crate) type Batch = Vec<Message>;
 
 /// Single-tick causally ordered outbound frame buffer for one human seat.
 ///
-/// Flushed once per tick in strict causal order so that declarations and Enter-AoI
-/// snaps always precede movement, movement precedes cast start/launch, cast start/launch
-/// always precedes `0x041E` impacts and deaths, and cleanup/clock closes the tick.
+/// Declare actors before referencing them. Ordinary launches precede impacts.
+/// A release caused by, or following, a movement in the impact stream stays
+/// with that movement. Cleanup and the world clock close the tick.
 #[derive(Clone, Default)]
 pub(crate) struct SeatTickFrame {
     /// Actors who died this tick and were actually in sight immediately
     /// beforehand. A retained declaration or visibility hold does not qualify.
     pub(crate) visible_deaths: Vec<u32>,
+    /// Causal positions in phase 4, recorded only for late contact projections.
+    pub(crate) delivered: Vec<impact::Delivered>,
+    /// A missile cannot leave the muzzle before the release that owns it.
+    pub(crate) displaced_shots: Vec<halcyon_sim::ProjectileId>,
+    pub(crate) impact_prelude: Option<impact::Prelude>,
+    pub(crate) target_feedback: Option<impact::TargetFeedback>,
     /// Phase 1: Declarations (`0x03F3`/`0x03F2`), Enter-AoI 4-step prefix
     /// (`0x0409(0)`, `0x042E(pos)`, `0x042B`), fog-penetrating hero state
     /// (items, `0x041C(attr=18)` move speed, travel speed, counters, shields, active buffs).
@@ -56,14 +65,27 @@ pub(crate) struct SeatTickFrame {
     /// and `AttackReveal` buffs.
     pub(crate) phase3_cast_launch: Batch,
     /// Phase 4: Detonations (`0x0410`), health impacts (`0x041E`), HP/shields/gold/XP (`0x041D`),
-    /// hit buffs/CC, deaths (`0x0430`), respawns (`0x0432`), and level-ups (`0x042D`).
+    /// hit buffs/CC, deaths (`0x0430`), guard links (`0x0447`), respawns (`0x0432`), and level-ups (`0x042D`).
     pub(crate) phase4_impacts_health: Batch,
-    /// Phase 5: Buff ends (`0x0445`/`0x0446`), zone destruction (`0x0423`), guard deaths,
+    /// Phase 5: Buff ends (`0x0445`/`0x0446`), zone destruction (`0x0423`),
     /// camp markers, shop buffs, periodic snapshot, and `WorldClock`.
     pub(crate) phase5_cleanup_clock: Batch,
 }
 
 impl SeatTickFrame {
+    /// Remember the first prefix actually visible to this seat. Several
+    /// controllers or a sight grant may precede the same impact.
+    fn note_prelude(&mut self, event: usize, first: usize) -> &mut impact::Prelude {
+        if self.impact_prelude.is_some_and(|p| p.event != event) {
+            self.impact_prelude = None;
+        }
+        self.impact_prelude.get_or_insert(impact::Prelude {
+            event,
+            first,
+            before_cancel: None,
+        })
+    }
+
     // Shared events may accumulate until a seat-specific write. Flush
     // *all* team seats at that boundary so filtered impacts, deaths and
     // payments cannot leapfrog earlier messages on any connection.
@@ -78,6 +100,10 @@ impl SeatTickFrame {
     }
 
     pub(crate) fn into_combined(self) -> Batch {
+        self.into_combined_for_mode(false)
+    }
+
+    fn into_combined_for_mode(self, aral_lane: bool) -> Batch {
         let phase1_len = self.phase1_declare_aoi.len();
         let len = phase1_len
             + self.phase2_movement.len()
@@ -90,7 +116,7 @@ impl SeatTickFrame {
         out.extend(self.phase3_cast_launch);
         out.extend(self.phase4_impacts_health);
         out.extend(self.phase5_cleanup_clock);
-        dedup_same_tick_position_corrections(&mut out, phase1_len);
+        dedup_same_tick_position_corrections(&mut out, phase1_len, aral_lane);
         dedup_same_tick_stop_actors(&mut out);
         out
     }
@@ -125,17 +151,18 @@ fn dedup_same_tick_stop_actors(batch: &mut Batch) {
     });
 }
 
-/// Deduplicates `0x042E MoveToCorrection` within a single tick's flush:
+/// Deduplicates ordinary `0x042E MoveToCorrection` within a single tick's flush.
+/// An ARAL lane attack and a stun can each require their own position.
 /// - If Phase 1 emitted `0x042E(pos)`, preserve that Phase 1 packet and drop any later
 ///   redundant/pre-step `0x042E` in Phases 2–5 for that actor (both heroes and non-heroes).
 /// - Otherwise, for non-hero actors (`wire_actor >= 2000`), if Phases 2–5 emitted multiple
 ///   `0x042E` frames (e.g. `append_blitz_path` pre-step `origin` followed by `reached_contact`
 ///   or `npc_attack` post-step `pos`), keep only the latest authoritative `0x042E`.
-fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
+fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize, aral_lane: bool) {
     const FIRST_NON_HERO_WIRE: u32 = 2000;
     let mut keep_idx: std::collections::HashMap<u32, (usize, bool)> =
         std::collections::HashMap::new();
-    let mut stun_anchors = Vec::new();
+    let mut required_positions = Vec::new();
     let mut has_drop = false;
     for (idx, msg) in batch.iter().enumerate() {
         if !msg.is(crate::Opcode::MoveToCorrection) {
@@ -144,6 +171,19 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
         let Ok(body) = halcyon_protocol::PositionBody::read_body(&msg.body) else {
             continue;
         };
+        // An impact later in the tick can anchor the same minion again.
+        // Neither that position nor a prior entry correction replaces the
+        // one attached to the release (ARAL 00 #6265..6267).
+        if aral_lane
+            && idx > 0
+            && (body.actor >= FIRST_NON_HERO_WIRE
+                && npc_attack::actors(&batch[idx - 1])
+                    .is_some_and(|(source, _)| u32::from(wire_id(source)) == body.actor)
+                || motion::requires_anchor(&batch[idx - 1], body.actor))
+        {
+            required_positions.push(idx);
+            continue;
+        }
         // The stun's 042E belongs to its cancellation sequence. A separate
         // 0403 launch origin in the same tick cannot substitute for it.
         if idx > 0
@@ -159,7 +199,7 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
                     )
             })
         {
-            stun_anchors.push(idx);
+            required_positions.push(idx);
             continue;
         }
         let in_phase1 = idx < phase1_len;
@@ -191,7 +231,7 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize) {
         let Ok(body) = halcyon_protocol::PositionBody::read_body(&msg.body) else {
             return true;
         };
-        stun_anchors.contains(&cur)
+        required_positions.contains(&cur)
             || keep_idx
                 .get(&body.actor)
                 .is_none_or(|&(kept, _)| cur == kept)
@@ -339,6 +379,14 @@ pub(crate) fn actor_visibility_rows(
 ) -> (VisibilityRow, Option<VisibilityRow>) {
     let flags = actor.visibility_state();
     let in_brush = world.in_brush(actor.position());
+    // ARAL 00 #65471 and #65478, 07 #41704 and #41719. A live attack
+    // or spell reveal grants brush sight independently of the terrain.
+    let brush_sight = |team: u8| {
+        in_brush
+            || (world.is_aral_lane()
+                && actor.kind == Kind::Hero
+                && flags.attack_revealed_mask & (1 << team) != 0)
+    };
     let state = VISIBILITY_BIT_NORMAL
         | if in_brush { VISIBILITY_BIT_BRUSH } else { 0 }
         | if flags.stealthed {
@@ -352,7 +400,7 @@ pub(crate) fn actor_visibility_rows(
             MASK_HIDDEN
         } else if flags.stealthed || flags.true_sight_mask & (1 << enemy_team) != 0 {
             MASK_TRUE_SIGHT
-        } else if in_brush {
+        } else if brush_sight(enemy_team) {
             MASK_BRUSH
         } else {
             MASK_NORMAL
@@ -372,7 +420,7 @@ pub(crate) fn actor_visibility_rows(
         MASK_HIDDEN
     } else if flags.stealthed || flags.true_sight_mask & (1 << viewer) != 0 {
         MASK_TRUE_SIGHT
-    } else if in_brush {
+    } else if brush_sight(viewer) {
         MASK_BRUSH
     } else {
         MASK_NORMAL
@@ -392,7 +440,12 @@ pub(crate) fn append_special_hero_visibility(
         return false;
     }
     let flags = actor.visibility_state();
-    if !flags.stealthed && flags.true_sight_mask == 0 && !world.in_brush(actor.position()) {
+    let marked = world.is_aral_lane() && flags.attack_revealed_mask != 0;
+    if !flags.stealthed
+        && flags.true_sight_mask == 0
+        && !marked
+        && !world.in_brush(actor.position())
+    {
         return false;
     }
     let (row, enemy_row) = actor_visibility_rows(world, index, actor, viewer, true);
@@ -429,91 +482,15 @@ pub(crate) fn attack_reveal_buff_message(
     .ok()
 }
 
-pub(crate) struct AttackReveal {
-    pub actor: u32,
-    instance: u32,
-    release: Option<AttackReleaseEffects>,
-}
-
-struct AttackReleaseEffects {
-    target: u32,
-    global: Option<u32>,
-    baron_charge: Option<u32>,
-}
-
-// c65272bb contains 42 hero and 18 outer-turret attacks with 61 followed
-// by 66. All 298 minion and camp attacks omit 66.
-fn release_reveals_globally(rise: bool, kind: Kind, template: u16) -> bool {
-    kind == Kind::Hero
-        || (rise && kind == Kind::Tower && template == EntityTemplate::OuterTurret5v5.as_raw())
-}
-
-/// c65272bb, actor 1523: all 21 default/alternate rocket releases have
-/// 043F(590) after 61 and (only against heroes) 66. Despite its name this
-/// is not an effect of casting Jump Jets. No quick volley was observed.
-fn baron_rocket_charge(release: &Message, instance: u32) -> Option<Message> {
-    use halcyon_protocol::{
-        BuffApplication, BuffDefinition, BuffExtras, BuffPrefix, PlayTargetAbilityBody,
-    };
-    let play = PlayTargetAbilityBody::read_exact(&release.body).ok()?;
-    let profile = halcyon_data::hero_basic_attack_profile(EntityTemplate::Baron)?;
-    if ![profile.default_selector, profile.alt_selector].contains(&play.selector) {
-        return None;
-    }
-    BuffApplication {
-        prefix: BuffPrefix::timed_self(play.actor, instance, BuffDefinition::BaronBCharging, 0.5),
-        extras: Some(BuffExtras {
-            stacks: 0,
-            words: [0; 4],
-        }),
-        suffix: &[0; 4],
-    }
-    .to_message()
-    .ok()
-}
-
-impl AttackReveal {
-    pub(crate) fn append(&self, batch: &mut Batch) {
-        use halcyon_protocol::BuffDefinition;
-        let Some(revealed) =
-            attack_reveal_buff_message(self.actor, self.instance, BuffDefinition::Revealed)
-        else {
-            return;
-        };
-        let Some(effects) = &self.release else {
-            batch.push(revealed);
-            return;
-        };
-        let visible = effects.global.and_then(|instance| {
-            attack_reveal_buff_message(self.actor, instance, BuffDefinition::GloballyVisible)
-        });
-        let release = batch
-            .iter()
-            .position(|m| npc_attack::actors(m) == Some((self.actor, effects.target)));
-        let charge = effects
-            .baron_charge
-            .and_then(|instance| baron_rocket_charge(&batch[release?], instance));
-        let mut after = release.map_or(batch.len(), |i| i + 1);
-        if batch.get(after).is_some_and(|m| {
-            m.is(crate::Opcode::MoveToCorrection)
-                && m.body
-                    .starts_with(&u32::from(wire_id(self.actor)).to_be_bytes())
-        }) {
-            after += 1;
-        }
-        batch.splice(
-            after..after,
-            std::iter::once(revealed).chain(visible).chain(charge),
-        );
-    }
-}
-
+pub(crate) use npc_attack::AttackReveal;
+#[cfg(test)]
+use npc_attack::{AttackReleaseEffects, release_reveals_globally};
 struct ReplicationFrame<'a> {
     profile: ReplicationModeProfile,
+    contacts: &'a contacts::Plan<'a>,
     deltas: &'a ActorDeltaBatch,
     events: &'a [Event],
-    attack_parities: &'a [bool],
-    attack_reveals: &'a [AttackReveal],
+    releases: &'a npc_attack::Releases,
     fallen: HashSet<u32>,
     postgame: Option<u32>,
     facing_targets: [Option<u32>; aral::SEATS],
@@ -652,59 +629,6 @@ impl Room {
         instance
     }
 
-    pub(crate) fn next_attack_reveals(&mut self, events: &[Event]) -> Vec<AttackReveal> {
-        let mut reveals = Vec::new();
-        let rise = self.known_queue == Some(halcyon_protocol::ce::KnownQueue::SoloBots);
-        let aral = self.legacy_aral();
-        for idx in 0..self.world.entities.len() {
-            let e = self.world.entities.view(idx);
-            if e.hp() > 0.0
-                && self.world.attack_revealed_this_tick(idx)
-                && wire_id(e.id) != u16::MAX
-            {
-                let actor = e.id;
-                let baron = e.type_id == EntityTemplate::Baron.as_raw();
-                let attack = if e.kind == Kind::Hero
-                    && (aral || self.is_standard_blitz() || rise || baron)
-                {
-                    events.iter().find_map(|ev| match *ev {
-                        Event::Combat(
-                            CombatEvent::Attack { source, target, .. }
-                            | CombatEvent::CaineDryFire { source, target },
-                        ) if source == actor => {
-                            let global =
-                                self.world.entities.gameplay_index(target).is_some_and(|i| {
-                                    let victim = &self.world.entities[i];
-                                    if aral {
-                                        // All three ARAL lane templates get only 61.
-                                        // Heroes, structures and destructible traps get 61/66.
-                                        !EntityTemplate::from_raw(victim.type_id)
-                                            .is_some_and(|t| t.is_aral_lane_minion())
-                                    } else {
-                                        release_reveals_globally(rise, victim.kind, victim.type_id)
-                                    }
-                                });
-                            (aral || baron || global).then_some((target, global))
-                        }
-                        _ => None,
-                    })
-                } else {
-                    None
-                };
-                reveals.push(AttackReveal {
-                    actor,
-                    instance: self.allocate_combat_buff_instance(),
-                    release: attack.map(|(target, global)| AttackReleaseEffects {
-                        target,
-                        global: global.then(|| self.allocate_combat_buff_instance()),
-                        baron_charge: baron.then(|| self.allocate_combat_buff_instance()),
-                    }),
-                });
-            }
-        }
-        reveals
-    }
-
     #[cfg(test)]
     pub(crate) fn replicate(&mut self, events: &[Event]) {
         let _ = self.world.take_actor_deltas();
@@ -749,10 +673,7 @@ impl Room {
         self.flush_seat_frames(frames);
     }
 
-    /// Assembles per-seat causally ordered [`SeatTickFrame`] buffers for all teams
-    /// without issuing any `peer.send()`. Callers (`tick_inner` or `replicate_*`) may
-    /// append projectiles, abilities, scene views, and shop/spawn-stage messages into
-    /// their causal phases before calling [`Room::flush_seat_frames`] once per tick.
+    #[cfg(test)]
     pub(crate) fn build_replication_frames(
         &mut self,
         events: &[Event],
@@ -761,6 +682,30 @@ impl Room {
         attack_parities: &[bool],
         attack_reveals: &[AttackReveal],
     ) -> Vec<SeatTickFrame> {
+        let contacts = contacts::Plan::prepare(self, events);
+        let releases =
+            npc_attack::Releases::prepare(self, &contacts, attack_parities, attack_reveals);
+        let mut frames =
+            self.project_replication_frames(&contacts, actor_deltas, team_camps, &releases);
+        if self.legacy_aral() {
+            let frame = crate::abilities::hero_wire::prepare_aral(self, &contacts, &frames);
+            crate::abilities::hero_wire::route_aral(self, frame, &mut frames);
+        }
+        // This test path builds impacts without the later launch pass.
+        npc_projectile::retire(self, events);
+        frames
+    }
+
+    /// Build all teams using the exact plan already prepared for observers.
+    /// No network writes occur until each recipient has its ordered phases.
+    pub(crate) fn project_replication_frames(
+        &mut self,
+        contacts: &contacts::Plan<'_>,
+        actor_deltas: &ActorDeltaBatch,
+        team_camps: &[Batch; 2],
+        releases: &npc_attack::Releases,
+    ) -> Vec<SeatTickFrame> {
+        let events = contacts.events();
         let fallen: HashSet<u32> = events
             .iter()
             .filter_map(|event| match event {
@@ -777,10 +722,10 @@ impl Room {
         };
         let frame = ReplicationFrame {
             profile,
+            contacts,
             deltas: actor_deltas,
             events,
-            attack_parities,
-            attack_reveals,
+            releases,
             fallen,
             postgame,
             facing_targets,
@@ -804,16 +749,6 @@ impl Room {
         for (team, camps) in team_camps.iter().enumerate() {
             self.replicate_team_into_frames(team, &frame, &team_visible, camps, &mut seat_frames);
         }
-        for event in events {
-            if let Event::Combat(CombatEvent::ProjectileEnded { projectile, .. }) = event {
-                for view in &mut self.scene_views {
-                    view.forget_projectile(*projectile);
-                }
-            }
-        }
-        if profile.uses_legacy_aral() {
-            crate::abilities::hero_wire::collect_aral(self, events, &mut seat_frames);
-        }
         if frame.profile.uses_solo_slots {
             for &id in &actor_deltas.removed {
                 self.solo_slots.released(id);
@@ -832,11 +767,12 @@ impl Room {
     pub(crate) fn flush_seat_frames(&mut self, seat_frames: Vec<SeatTickFrame>) {
         let tick = self.world.tick;
         let mut combined_per_seat: Vec<Option<(u8, Batch)>> = Vec::with_capacity(seat_frames.len());
-        let sync_hp = self.is_standard_blitz();
+        let standard_blitz = self.is_standard_blitz();
+        let aral = self.world.is_aral_lane().then_some(&self.world);
         for (seat_idx, mut frame) in seat_frames.into_iter().enumerate() {
             // Leave room for HP reconciliation after observed impacts and
             // before the final cleanup/clock phase.
-            let cleanup = if sync_hp {
+            let cleanup = if standard_blitz {
                 std::mem::take(&mut frame.phase5_cleanup_clock)
             } else {
                 Vec::new()
@@ -855,9 +791,8 @@ impl Room {
                     )
                 })
                 .count();
-            let mut combined = frame.into_combined();
+            let mut combined = frame.into_combined_for_mode(self.world.is_aral_lane());
             crate::abilities::hero_wire::order_dash_plays(&self.world, &mut combined);
-            crate::abilities::hero_wire::ring::order_opening(&mut combined);
             if let Some(view) = self.scene_views.get(seat_idx) {
                 crate::abilities::hero_wire::afterburn::order(&self.world, view, &mut combined);
             }
@@ -865,11 +800,13 @@ impl Room {
                 slots::point_move::pair_solo_cast_stops(&self.world, &mut combined);
             }
             if let Some(view) = self.scene_views.get_mut(seat_idx) {
-                view.mirror.observe_frame(&combined, tick, applied_items);
+                view.mirror
+                    .observe_frame(&combined, tick, applied_items, aral);
                 if self.known_queue == Some(KnownQueue::SoloBots) && self.world.is_5v5_enabled() {
                     view.mirror.observe_rise_frame(&self.world, &combined);
                 }
-                if sync_hp && self.seats[seat_idx].gameplay_peer().is_some() {
+                if standard_blitz && self.seats[seat_idx].gameplay_peer().is_some() {
+                    view.mirror.observe_published_walks(&self.world);
                     hero_progress::reconcile_hp(&self.world, &mut view.mirror, &mut combined);
                 }
                 view.mirror.observe_flush(&cleanup, tick);
@@ -1025,7 +962,8 @@ impl Room {
                 .filter(|&i| {
                     let seat = &self.seats[i];
                     !frame.profile.control_stream
-                        || (seat.peers[1].is_none() && seat.preamble.confirmed())
+                        || (seat.peers[1].is_none()
+                            && (seat.preamble.confirmed() || seat.control_events_ready()))
                 })
                 .collect()
         } else {
@@ -1055,7 +993,6 @@ impl Room {
         let mut newly_declared = HashSet::new();
         let mut partial_spawns = HashSet::new();
         let mut bloodrage_redeclared = HashSet::new();
-        let mut guard_deaths = Vec::new();
 
         // Team sight drives 042B and the opposing players' Blitz movement stream.
         let mut current = std::mem::take(&mut self.next_visible[team]);
@@ -1208,13 +1145,13 @@ impl Room {
         }
         self.solo_structure_snapshot.append(&mut shared_decls);
         if self.world.is_5v5_enabled() {
-            structure_effects::append_turret_reductions(&mut shared_decls, tick);
+            structure_effects::append_turret_effects(&mut shared_decls, &self.world);
         }
         for (seat, decls) in &mut per_seat_decls {
             if !decls.is_empty() {
                 self.solo_structure_snapshot.append(decls);
                 if self.world.is_5v5_enabled() {
-                    structure_effects::append_turret_reductions(decls, tick);
+                    structure_effects::append_turret_effects(decls, &self.world);
                 }
                 self.scene_views[*seat].declarations_at(decls, tick);
                 seat_frames[*seat]
@@ -1233,9 +1170,12 @@ impl Room {
                 }
             }
             for &seat in &team_seats {
-                seat_frames[seat]
-                    .phase1_declare_aoi
-                    .extend(shared_decls.iter().cloned());
+                let out = &mut seat_frames[seat].phase1_declare_aoi;
+                if self.world.is_solo_rise() {
+                    self.scene_views[seat].append_rise_births(&self.world, &shared_decls, out);
+                } else {
+                    out.extend(shared_decls.iter().cloned());
+                }
             }
         }
 
@@ -1251,7 +1191,7 @@ impl Room {
             }
         }
 
-        // Authoritative `0x042B ModifyVisibility` updates (zero Enter-AoI `0x0409`/`0x042E`).
+        // Authoritative `0x042B ModifyVisibility` updates.
         let viewer_team = team as u8;
         for id in &frame.deltas.removed {
             for index in 0..8 {
@@ -1270,6 +1210,31 @@ impl Room {
                     e.position(),
                 )
             };
+            if self.world.is_solo_rise()
+                && matches!(kind, Kind::Tower | Kind::Minion)
+                && alive
+                && !frame.fallen.contains(&actor_id)
+            {
+                let mut handled = false;
+                for &seat in &declaration_seats {
+                    let view = &mut self.scene_views[seat];
+                    if let Some(sent) = view.mirror.get(actor_id)
+                        && sent.append_rise_visibility(
+                            self.world.entities.view(idx),
+                            tick,
+                            team_visible,
+                            &mut seat_frames[seat].phase1_declare_aoi,
+                        )
+                    {
+                        handled = true;
+                        view.mirror
+                            .set_visible(actor_id, current.contains(&actor_id), tick);
+                    }
+                }
+                if handled {
+                    continue;
+                }
+            }
             if standard_blitz
                 && matches!(kind, Kind::Minion | Kind::Neutral)
                 && !declaration_seats.is_empty()
@@ -1378,8 +1343,15 @@ impl Room {
                 // In modern modes (Blitz / Fold / 5v5), emit the enemy-spotted `0x042B` row
                 // (`hero/other_row`, `mask=1` when spotted / `mask=0` when back in fog) whenever
                 // enemy visibility of an allied hero actually changes from its initial hidden state.
-                if !legacy_aral {
-                    let enemy_key = (actor_id, 1 - viewer_team);
+                let enemy_key = (actor_id, 1 - viewer_team);
+                // A marked hero also sees their own enemy-facing row
+                // return to its ordinary mask on expiry (#66420).
+                if !legacy_aral
+                    || vis_flags.attack_revealed_mask & (1 << enemy_key.1) != 0
+                    || self.visibility_rows[team]
+                        .get(&enemy_key)
+                        .is_some_and(|row| row.mask == MASK_BRUSH)
+                {
                     let (_, enemy_row) = {
                         let e = self.world.entities.view(idx);
                         actor_visibility_rows(&self.world, idx, e, viewer_team, now_visible)
@@ -1430,6 +1402,46 @@ impl Room {
             if ally_hero && row.state == VISIBILITY_BIT_NORMAL && vis_flags.true_sight_mask == 0 {
                 self.visibility_rows[team].remove(&key);
                 self.visibility_rows[team].remove(&(actor_id, 1 - viewer_team));
+            }
+            // ARAL 01 #3431..3433 and #3466..3469 put the current
+            // position before the reveal. A rejoining client may only
+            // know the enemy's public pad, even if the hero is at rest.
+            if legacy_aral
+                && enemy_toggle
+                && kind == Kind::Hero
+                && now_visible
+                && !was_visible
+                && !newly_declared.contains(&actor_id)
+            {
+                let hero = self.world.entities.view(idx);
+                // A kick reveals the victim at the launch point. Its
+                // simulated destination still belongs to the upcoming trip.
+                let actor_pos = frame
+                    .contacts
+                    .departure(actor_id, actor_pos)
+                    .unwrap_or(actor_pos);
+                for &seat in &team_seats {
+                    let view = &mut self.scene_views[seat];
+                    let Some(sent) = view.mirror.get(actor_id) else {
+                        continue;
+                    };
+                    let masked = sent.last_visible_tick.is_none();
+                    if sent.last_known_pos != actor_pos
+                        && !view.mirror.in_forced_move(actor_id, tick)
+                    {
+                        let pos = Message::position(wire_id(actor_id), actor_pos.x, actor_pos.y);
+                        view.mirror.observe_sent(&pos, tick);
+                        seat_frames[seat].phase1_declare_aoi.push(pos);
+                    }
+                    // Only a masked rejoin needs to replace placeholder bars.
+                    // Restore them after any impacts on this tick.
+                    if masked {
+                        hero_progress::append_revealed_bars(
+                            &mut seat_frames[seat].phase5_cleanup_clock,
+                            hero,
+                        );
+                    }
+                }
             }
             if !vis_msgs.is_empty() {
                 for &seat in &team_seats {
@@ -1523,15 +1535,30 @@ impl Room {
                         }
                     }
                 }
-                Event::Progression(ProgressionEvent::TravelSpeedChanged { id, .. }) => {
+                Event::Progression(ProgressionEvent::TravelSpeedChanged { id, delta }) => {
                     if newly_declared.contains(id) {
+                        continue;
+                    }
+                    // Reserve the exact ARAL deltas before reconciliation.
+                    // Phase four will emit each at its own contact, even
+                    // with two controllers on one layer (#7436..37).
+                    if legacy_aral {
+                        let message = halcyon_protocol::AttributeChange::flat_move_speed(
+                            u32::from(messages::wire_id(*id)),
+                            *delta,
+                        )
+                        .message();
+                        for &seat in &team_seats {
+                            let view = &mut self.scene_views[seat];
+                            if view.knows(*id) && !partial_spawns.contains(&(seat, *id)) {
+                                view.mirror.observe_sent(&message, tick);
+                            }
+                        }
                         continue;
                     }
                     for &seat in &team_seats {
                         if self.scene_views[seat].knows(*id) {
-                            // `reconcile_move_speed` below is the sole authoritative writer of
-                            // `StatBlock[18]` (`0x041C set_mode=1`) for mirrored seats, avoiding
-                            // redundant `set_mode=0` delta + `set_mode=1` overwrite pairs.
+                            // Reconcile only the remaining difference below.
                             continue;
                         }
                         let known_now = current.contains(id)
@@ -1562,8 +1589,10 @@ impl Room {
                         continue;
                     }
                     let msg = messages::modifier(wire_actor, *stat, *delta);
+                    let payload = rise_map::power_increment(&self.world, wire_actor, *stat, *delta);
                     for &seat in &team_seats {
                         if self.scene_views[seat].knows(*actor) {
+                            seat_frames[seat].phase1_declare_aoi.extend(payload.clone());
                             seat_frames[seat].phase1_declare_aoi.push(msg.clone());
                         }
                     }
@@ -1616,94 +1645,23 @@ impl Room {
         } else {
             &current
         };
-        for ev in frame.events {
+        let mut pending_motion = motion::Pending::default();
+        for (event_index, ev) in frame.events.iter().enumerate() {
             match *ev {
-                Event::Combat(CombatEvent::ForcedMove {
-                    actor,
-                    kind,
-                    origin,
-                    destination,
-                    speed,
-                    height,
-                    duration_seconds,
-                    ..
-                }) if stream_set.contains(&actor) => {
-                    let mut forced_buf = Vec::new();
-                    mirror::encode_forced_move(
-                        &self.world,
-                        actor,
-                        kind,
-                        origin,
-                        destination,
-                        speed,
-                        height,
-                        duration_seconds,
-                        &mut forced_buf,
-                    );
-                    if !forced_buf.is_empty() {
-                        let is_slide = matches!(
-                            kind,
-                            halcyon_sim::ForcedMoveKind::Dash
-                                | halcyon_sim::ForcedMoveKind::Knockback
-                                | halcyon_sim::ForcedMoveKind::Pull
-                        );
-                        let flight_speed = if matches!(
-                            kind,
-                            halcyon_sim::ForcedMoveKind::Blink
-                                | halcyon_sim::ForcedMoveKind::Portal
-                        ) {
-                            0.0
-                        } else {
-                            speed
-                        };
-                        let flight_dur = if matches!(
-                            kind,
-                            halcyon_sim::ForcedMoveKind::Blink
-                                | halcyon_sim::ForcedMoveKind::Portal
-                        ) {
-                            0.0
-                        } else {
-                            duration_seconds
-                        };
+                Event::Combat(
+                    CombatEvent::ForcedMove { actor, .. }
+                    | CombatEvent::ForcedMoveRedirected { actor, .. }
+                    | CombatEvent::ForcedMoveInterrupted { actor, .. },
+                ) if stream_set.contains(&actor) => {
+                    if let Some(change) = frame.contacts.movement(event_index) {
                         for &seat in &team_seats {
-                            if self.scene_views[seat].knows(actor) {
-                                if is_slide
-                                    && self.scene_views[seat].mirror.is_duplicate_forced_move(
-                                        actor,
-                                        kind,
-                                        destination,
-                                        tick,
-                                    )
-                                {
-                                    continue;
-                                }
-                                seat_frames[seat]
-                                    .phase2_movement
-                                    .extend(forced_buf.iter().cloned());
-                                self.scene_views[seat].mirror.mark_forced_move(
-                                    actor,
-                                    kind,
-                                    origin,
-                                    destination,
-                                    flight_speed,
-                                    flight_dur,
-                                    tick,
-                                );
-                                self.scene_views[seat].movement.remove(actor);
-                            }
-                        }
-                    }
-                }
-                Event::Combat(CombatEvent::ForcedMoveInterrupted { actor, position })
-                    if stream_set.contains(&actor) =>
-                {
-                    for &seat in &team_seats {
-                        let view = &mut self.scene_views[seat];
-                        if view.knows(actor) && view.mirror.interrupt_slide(actor, position, tick) {
-                            view.movement.remove(actor);
-                            seat_frames[seat]
-                                .phase2_movement
-                                .push(slots::point_move::stop(&self.world, actor, position));
+                            pending_motion.route(
+                                event_index,
+                                seat,
+                                change,
+                                &mut self.scene_views[seat],
+                                &mut seat_frames[seat].phase2_movement,
+                            );
                         }
                     }
                 }
@@ -1807,8 +1765,7 @@ impl Room {
             let seat_state = &self.seats[seat];
             let viewer = &self.world.entities[seat];
             let native_lane_routes = dedicated_lane_paths
-                && seat_state.world_actor_written
-                && seat_state.preamble.confirmed()
+                && seat_state.control_events_ready()
                 && seat_state.peers[1].is_none();
             let predicting_actor = (!viewer.bot).then_some(viewer.id);
             #[cfg(feature = "qa-ai-owner")]
@@ -2010,7 +1967,7 @@ impl Room {
             })
             .collect();
         let known = |actor: u32| stream_set.contains(&actor) || fallen_known.contains(&actor);
-        let mut attack_batch = Vec::new();
+        let mut attacks = Vec::new();
         let mut phase4_shared = Vec::new();
         let hero_shields = |id| {
             shields::HeroShields::for_actor(
@@ -2020,22 +1977,37 @@ impl Room {
                 !full_broadcast && !previous.contains(&id),
             )
         };
-        let mut has_attack_release = false;
 
-        // Secondary resource snapshot for newly visible actors in non-full-broadcast modes.
-        if !full_broadcast {
-            for &id in current.difference(previous) {
-                if !newly_declared.contains(&id)
-                    && !bloodrage_redeclared.contains(&id)
-                    && let Some((value, _)) = self.world.actor_secondary_resource(id)
-                    // Phase 1 already restored the secondary meter on first visibility.
-                    && !hero_progress::uses_secondary_deltas(&self.world, self.known_queue, id)
+        for &actor in current.difference(previous) {
+            let Some(clip) = self.world.caine_magazine(actor) else {
+                continue;
+            };
+            // A reload or shot on this same tick supplies its own
+            // pre-mutation state at the actual event boundary.
+            if newly_declared.contains(&actor)
+                || frame.events.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Combat(CombatEvent::CaineAmmo { actor: source, .. })
+                            if *source == actor
+                    )
+                })
+            {
+                continue;
+            }
+            for &seat in &team_seats {
+                if self.seats[seat].scene_events_ready() && !partial_spawns.contains(&(seat, actor))
                 {
-                    phase4_shared.push(hero_progress::secondary_change(id, value, true));
+                    caine::reveal(
+                        &mut self.scene_views[seat],
+                        actor,
+                        clip,
+                        tick,
+                        &mut seat_frames[seat].phase1_declare_aoi,
+                    );
                 }
             }
         }
-
         if legacy_aral {
             for &seat in &team_seats {
                 aral::bonesaw::resume(
@@ -2045,7 +2017,99 @@ impl Room {
                 );
             }
         }
-        for (ev_idx, ev) in frame.events.iter().enumerate() {
+        for step in frame.contacts.iter() {
+            let (ev_idx, ev) = match step {
+                contacts::Step::Event(index, event) => (index, event),
+                contacts::Step::Project(action) => {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                    for &seat in &team_seats {
+                        let state = &self.seats[seat];
+                        let ready = if action.requires_guard_scene() {
+                            state.control_events_ready() && state.peers[1].is_none()
+                        } else {
+                            state.scene_events_ready()
+                        };
+                        let frame = &mut seat_frames[seat];
+                        let out = if action.launches() {
+                            &mut frame.phase3_cast_launch
+                        } else {
+                            &mut frame.phase4_impacts_health
+                        };
+                        let first = out.len();
+                        let generation = state
+                            .gameplay_peer()
+                            .filter(|_| ready)
+                            .map(|peer| peer.generation);
+                        action.seat(
+                            &self.world,
+                            &mut self.scene_views[seat],
+                            seat,
+                            generation,
+                            known,
+                            out,
+                        );
+                        if let Some(event) = action.impact()
+                            && first < out.len()
+                        {
+                            frame.note_prelude(event, first);
+                        }
+                    }
+                    continue;
+                }
+            };
+            if matches!(ev, Event::Combat(CombatEvent::ForcedMove { .. })) {
+                pending_motion.project(
+                    ev_idx,
+                    &self.scene_views,
+                    |id| current.contains(&id),
+                    seat_frames,
+                    &mut phase4_shared,
+                    &team_seats,
+                );
+            }
+            if legacy_aral && let Some(id) = aral::shop::interruption(frame.events, ev_idx) {
+                SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                for &seat in &team_seats {
+                    let view = &self.scene_views[seat];
+                    if view.knows(id)
+                        && !partial_spawns.contains(&(seat, id))
+                        && let Some(cancel) = view.aral_shop.cancel_speed(id)
+                    {
+                        let out = &mut seat_frames[seat];
+                        if matches!(ev, Event::Combat(CombatEvent::Damage { .. })) {
+                            let at = out.phase4_impacts_health.len();
+                            out.note_prelude(ev_idx, at).before_cancel = Some(at);
+                        }
+                        out.phase4_impacts_health.push(cancel);
+                    }
+                }
+            }
+            if legacy_aral
+                && let Some(update) = crate::abilities::hero_wire::impact_update::update(
+                    &self.world,
+                    &self.ability_wire,
+                    ev,
+                )
+            {
+                if known(update.source)
+                    && previous.contains(&update.source)
+                    && !newly_declared.contains(&update.source)
+                {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                    for &seat in &team_seats {
+                        if !partial_spawns.contains(&(seat, update.source))
+                            && let Some(actor) =
+                                self.scene_views[seat].mirror.get_mut(update.source)
+                        {
+                            update.append(
+                                &mut actor.shields,
+                                &mut seat_frames[seat].phase4_impacts_health,
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
             if let Event::Combat(
                 CombatEvent::CaineAmmo { actor, .. } | CombatEvent::BaptisteReap { actor, .. },
             ) = *ev
@@ -2054,11 +2118,47 @@ impl Room {
                 // The declaration includes the current magazine and perk counters.
                 continue;
             }
-            if legacy_aral && let Some(item) = aral::bonesaw::event(ev) {
-                SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
-                for &seat in &team_seats {
-                    let out = &mut seat_frames[seat].phase4_impacts_health;
-                    aral::bonesaw::append(&mut self.scene_views[seat], known, item, out);
+            if let Event::Combat(CombatEvent::CaineAmmo { actor, change }) = *ev {
+                if known(actor) {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                    for &seat in &team_seats {
+                        if self.seats[seat].scene_events_ready()
+                            && !partial_spawns.contains(&(seat, actor))
+                        {
+                            caine::deliver(
+                                &mut self.scene_views[seat],
+                                &self.world,
+                                actor,
+                                change,
+                                &mut seat_frames[seat].phase4_impacts_health,
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
+            // The hit lands before its equipment counters and the associated
+            // heal. A new declaration already carries the post-tick counts.
+            if let Event::Item(item) = ev
+                && let Some((actor, updates)) =
+                    aral::inventory::equipment::progress(&self.world, item)
+            {
+                if !newly_declared.contains(&actor) {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                    for &seat in &team_seats {
+                        if self.scene_views[seat].knows(actor)
+                            && !partial_spawns.contains(&(seat, actor))
+                        {
+                            let frame = &mut seat_frames[seat];
+                            impact::TargetFeedback::equipment(
+                                frame.target_feedback.take(),
+                                &mut frame.phase4_impacts_health,
+                                ev_idx,
+                                item,
+                                updates.iter().cloned(),
+                            );
+                        }
+                    }
                 }
                 continue;
             }
@@ -2084,6 +2184,7 @@ impl Room {
                     if legacy_aral
                         && let Some(plays) = crate::abilities::legacy::stamina::after_debit(
                             &self.world,
+                            &self.seats,
                             &frame.events[..=ev_idx],
                         )
                     {
@@ -2104,31 +2205,20 @@ impl Room {
                 continue;
             }
             // Already handled in Phase 1C / Phase 2.
-            if matches!(
-                ev,
-                Event::Item(ItemEvent::Purchase(_))
-                    | Event::Progression(ProgressionEvent::TravelSpeedChanged { .. })
-                    | Event::Lifecycle(LifecycleEvent::Move { .. })
-                    | Event::Combat(
-                        CombatEvent::ForcedMove { .. } | CombatEvent::DynamicStatDelta { .. }
-                    )
-            ) {
-                continue;
-            }
-            let before_attack = attack_batch.len();
-            if legacy_aral
-                && ringo::append(&mut attack_batch, ev, |id| {
-                    current.contains(&id) || frame.fallen.contains(&id) && previous.contains(&id)
-                })
+            if !legacy_aral
+                && matches!(
+                    ev,
+                    Event::Progression(ProgressionEvent::TravelSpeedChanged { .. })
+                )
+                || matches!(
+                    ev,
+                    Event::Item(ItemEvent::Purchase(_))
+                        | Event::Lifecycle(LifecycleEvent::Move { .. })
+                        | Event::Combat(
+                            CombatEvent::ForcedMove { .. } | CombatEvent::DynamicStatDelta { .. }
+                        )
+                )
             {
-                if attack_batch
-                    .get(before_attack)
-                    .is_some_and(|m| m.is(crate::Opcode::PlayTargetAbility))
-                    && let Some(position) = npc_attack::release_position(self, ev)
-                {
-                    attack_batch.insert(before_attack + 1, position);
-                }
-                has_attack_release = true;
                 continue;
             }
             if let Event::Combat(CombatEvent::AttackSwingCancelled { source, .. }) = *ev {
@@ -2161,32 +2251,42 @@ impl Room {
             ) {
                 continue;
             }
-            let double_down_aral = legacy_aral
-                && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target, .. }) if frame.events.iter().any(|e| {
-                    matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
-                }));
-            let aa_override = match *ev {
-                Event::Combat(CombatEvent::Attack { source, .. }) => {
-                    self.ability_wire.swing_selector(source)
+            if let Some(release) = frame.releases.get(ev_idx) {
+                let audience = npc_attack::Audience {
+                    world: &self.world,
+                    facing: &frame.facing_targets,
+                    visible: known(release.source) && known(release.target),
+                    reveal: stream_set.contains(&release.source),
+                };
+                for &seat in &team_seats {
+                    if pending_motion.precedes(ev_idx, seat, release.source) {
+                        SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                        release.seat(
+                            npc_attack::Recipient {
+                                seat: &self.seats[seat],
+                                view: &mut self.scene_views[seat],
+                                frame: &mut seat_frames[seat],
+                            },
+                            &audience,
+                            npc_attack::Timing::AfterDisplacement,
+                        );
+                    }
                 }
-                _ => None,
-            };
-            if !double_down_aral
-                && let Some(m) = npc_attack::release_with_override(
-                    &self.world,
-                    ev,
-                    frame.attack_parities.get(ev_idx).copied().unwrap_or(false),
-                    aa_override,
-                    frame.events,
-                    known,
-                )
-            {
-                attack_batch.push(m);
-                attack_batch.extend(npc_attack::release_position(self, ev));
-                has_attack_release = true;
+                attacks.push((ev_idx, release, audience));
                 continue;
             }
-            result_frames::append_postgame(&mut phase4_shared, ev, frame.postgame);
+            result_frames::append_postgame(&mut phase4_shared, ev, frame.postgame, legacy_aral);
+            if let Event::Objective(halcyon_sim::ObjectiveEvent::RiverEffect {
+                actor,
+                effect,
+                cancel,
+            }) = *ev
+            {
+                if known(actor) {
+                    rise_map::append_river(&mut phase4_shared, actor, effect, cancel, tick, false);
+                }
+                continue;
+            }
             if let Event::Objective(halcyon_sim::ObjectiveEvent::CaptainEffect { actor, effect }) =
                 *ev
             {
@@ -2223,9 +2323,11 @@ impl Room {
                 }
                 continue;
             }
-            // All six ARAL declarations receive income and XP through fog
-            // and death. ff8a37e1 #11583 even levels a dead hero. A new
-            // 03F3 already contains this tick's post-payment XP and level.
+            // All six ARAL declarations receive travel, income and XP through fog
+            // and death. ff8a37e1 #11583 even levels a dead hero. Controller
+            // 123 and energy updates continue on corpses (04 #62438 and
+            // #44001). Live bars remain sight gated. A new 03F3 already
+            // contains this tick's final values.
             if legacy_aral
                 && let Event::Progression(
                     ProgressionEvent::GoldAward {
@@ -2234,22 +2336,32 @@ impl Room {
                             halcyon_sim::RewardSource::PeriodicIncome
                             | halcyon_sim::RewardSource::TowerTeam
                             | halcyon_sim::RewardSource::LaneLastHit
+                            | halcyon_sim::RewardSource::ScoutCam { .. }
                             | halcyon_sim::RewardSource::HeroKill { .. },
                         ..
                     }
                     | ProgressionEvent::AmbientGold { id, .. }
                     | ProgressionEvent::CreepScore { id, .. }
                     | ProgressionEvent::RespawnTimer { id, .. }
+                    | ProgressionEvent::TravelSpeedChanged { id, .. }
+                    | ProgressionEvent::HealthRegenerated { id, .. }
+                    | ProgressionEvent::EnergyRestored { id, .. }
                     | ProgressionEvent::Assist { id, .. }
                     | ProgressionEvent::PassiveIncomePulse { id, .. }
                     | ProgressionEvent::XpGain { id, .. }
                     | ProgressionEvent::Level { id, .. },
                 ) = *ev
-                && self
-                    .world
-                    .entities
-                    .gameplay_index(id)
-                    .is_some_and(|i| self.world.entities[i].kind == Kind::Hero)
+                && self.world.entities.gameplay_index(id).is_some_and(|i| {
+                    self.world.entities[i].kind == Kind::Hero
+                        && (self.world.entities.hp(i) <= 0.
+                            || !matches!(
+                                ev,
+                                Event::Progression(
+                                    ProgressionEvent::HealthRegenerated { .. }
+                                        | ProgressionEvent::EnergyRestored { .. }
+                                )
+                            ))
+                })
             {
                 if newly_declared.contains(&id) {
                     continue;
@@ -2257,6 +2369,17 @@ impl Room {
                 let receives = |seat: usize| {
                     self.scene_views[seat].knows(id) && !partial_spawns.contains(&(seat, id))
                 };
+                if let Some(event) = frame.contacts.travel_impact(ev_idx) {
+                    for &seat in &team_seats {
+                        if receives(seat) {
+                            let out = &mut seat_frames[seat];
+                            out.note_prelude(
+                                event,
+                                out.phase4_impacts_health.len() + phase4_shared.len(),
+                            );
+                        }
+                    }
+                }
                 if team_seats.iter().all(|&seat| receives(seat)) {
                     hero_progress::append_declared_award(&self.world, &mut phase4_shared, ev);
                 } else if team_seats.iter().any(|&seat| receives(seat)) {
@@ -2369,6 +2492,9 @@ impl Room {
                             view.mirror.set_visible(id, false, tick);
                         }
                         seat_frames[seat].phase4_impacts_health.push(msg.clone());
+                        frame
+                            .contacts
+                            .after_respawn(ev_idx, &mut seat_frames[seat].phase4_impacts_health);
                         view.mirror
                             .mark_respawn_emitted(id, position, tick, respawn_hp);
                     }
@@ -2413,8 +2539,14 @@ impl Room {
                             &mut phase4_shared,
                             before,
                         );
-                        if legacy_aral {
-                            guard_deaths.extend(self.world.aral_structure_slot(id));
+                        if self.world.is_solo_rise() {
+                            for &seat in &team_seats {
+                                if let Some(sent) = self.scene_views[seat].mirror.get(id) {
+                                    sent.append_rise_death_visibility(
+                                        &mut seat_frames[seat].phase5_cleanup_clock,
+                                    );
+                                }
+                            }
                         }
                         aral::death::witness(
                             &mut self.dead_actors,
@@ -2481,6 +2613,82 @@ impl Room {
                 }
                 continue;
             }
+            if let Event::HeroAbility(HeroAbilityEvent::ReimFortified {
+                source,
+                amount,
+                after,
+            }) = *ev
+            {
+                if known(source) && (full_broadcast || previous.contains(&source)) {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                    for &seat in &team_seats {
+                        if let Some(actor) = self.scene_views[seat].mirror.get_mut(source) {
+                            messages::append_reim_fortified(
+                                &mut seat_frames[seat].phase4_impacts_health,
+                                &mut actor.shields,
+                                source,
+                                amount,
+                                after,
+                            );
+                        }
+                    }
+                }
+                continue;
+            }
+            // A dead ARAL hero can still receive a nominal Lifespring write.
+            // Use only its existing declaration, without restoring vision.
+            if let Event::Item(ItemEvent::LifespringPulse {
+                actor,
+                during_respawn: true,
+                ..
+            }) = *ev
+            {
+                SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                for &seat in &team_seats {
+                    if self.scene_views[seat].knows(actor) {
+                        messages::append_combat(
+                            &mut seat_frames[seat].phase4_impacts_health,
+                            &self.world,
+                            ev,
+                            |id| id == actor,
+                        );
+                    }
+                }
+                continue;
+            }
+            // ARAL 01 #15969..70. The last Flask heal follows removal of
+            // the unspent barrier. Each seat owns its previous shield value.
+            if let Event::Item(ItemEvent::FlaskPulse { actor, shields, .. }) = *ev
+                && let Some(hero) = hero_shields(actor)
+            {
+                if known(actor) && !newly_declared.contains(&actor) {
+                    if let Some(current) = shields {
+                        SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                        for &seat in &team_seats {
+                            hero.change(current, current).append(
+                                &mut seat_frames[seat].phase4_impacts_health,
+                                &mut self.scene_views[seat],
+                            );
+                        }
+                    }
+                    messages::append_combat(&mut phase4_shared, &self.world, ev, known);
+                }
+                continue;
+            }
+            // An unseen attacker's gift is emitted next to the corresponding
+            // private impact below. Do not also send a team-wide copy.
+            if let Event::HeroAbility(HeroAbilityEvent::JuliasGift { attacker, .. }) = *ev
+                && !known(attacker)
+            {
+                continue;
+            }
+            // A contact may reveal and kill a previously unseen hero
+            // in one tick. Its own damage and shield changes share that
+            // brief grant. No movement or other attack inherits it.
+            let revealed_fatal = legacy_aral
+                && frame.contacts.saw_fatal_impact(ev_idx, viewer_team)
+                && matches!(*ev, Event::Combat(CombatEvent::Damage { source, target, .. })
+                    if frame.fallen.contains(&target) && !known(target) && known(source));
             let private_shield = if let Event::Combat(CombatEvent::Damage {
                 source,
                 target,
@@ -2488,7 +2696,7 @@ impl Room {
                 presentation: Some(damage),
                 ..
             }) = *ev
-                && known(target)
+                && (known(target) || revealed_fatal)
                 && let Some(hero) = hero_shields(target)
             {
                 let change = hero.impact(amount, damage);
@@ -2498,7 +2706,7 @@ impl Room {
                     &self.scene_views,
                     seat_frames,
                 );
-                if known(source) {
+                if known(source) && !revealed_fatal {
                     for &seat in &team_seats {
                         change.append(
                             &mut seat_frames[seat].phase4_impacts_health,
@@ -2521,11 +2729,27 @@ impl Room {
             };
             let mut lockout = |batch: &mut Batch, start| {
                 self.ability_wire
-                    .append_idris_lockout(&self.world, ev, ev_idx, batch, start);
+                    .append_idris_lockout(&self.world, ev, ev_idx, batch, start)
             };
             let start = phase4_shared.len();
             messages::append_combat(&mut phase4_shared, &self.world, ev, known);
-            lockout(&mut phase4_shared, start);
+            if let Some(contact) = impact::Delivered::at(&self.world, ev, &phase4_shared, start) {
+                for &seat in &team_seats {
+                    let frame = &mut seat_frames[seat];
+                    frame.delivered.push(contact.on_seat(
+                        frame.phase4_impacts_health.len(),
+                        ev_idx,
+                        frame.impact_prelude,
+                    ));
+                }
+            }
+            if let Some(feedback) = lockout(&mut phase4_shared, start) {
+                for &seat in &team_seats {
+                    let frame = &mut seat_frames[seat];
+                    frame.target_feedback =
+                        Some(feedback.on_seat(frame.phase4_impacts_health.len()));
+                }
+            }
             if let Event::Combat(CombatEvent::Damage {
                 source,
                 target,
@@ -2533,14 +2757,38 @@ impl Room {
                 projectile,
                 ..
             }) = *ev
-                && !known(source)
-                && (current.contains(&target)
-                    || frame.fallen.contains(&target) && previous.contains(&target))
+                && (revealed_fatal
+                    || !known(source)
+                        && (current.contains(&target)
+                    // Solo continues to replicate registered heroes through
+                    // fog. A delayed spell or burn may outlive its caster.
+                    // Dropping the contact here also loses its 048D damage.
+                    || (full_broadcast
+                        && self.world.is_solo_rise()
+                        && known(target)
+                        && self.world.entities.gameplay_index(target)
+                            .is_some_and(|i| self.world.entities[i].kind == Kind::Hero))
+                    || frame.fallen.contains(&target) && previous.contains(&target)))
             {
                 // A lethal projectile can outlive its shooter. The victim is
                 // absent from the new sight set, but still has its declaration
                 // until 0430. Keep 041E between earlier hits and that death.
                 SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                // ARAL 04 pairs the positive and negative 041E with the
+                // same attacker. Use this connection's exact knowledge of
+                // the launch, including posthumous projectiles.
+                let gift = frame.events.get(ev_idx + 1).filter(|event| {
+                    matches!(event, Event::HeroAbility(HeroAbilityEvent::JuliasGift {
+                        source: hero, attacker, ..
+                    }) if *hero == target && *attacker == source)
+                });
+                let append_gift = |batch: &mut Batch, declared: bool| {
+                    if let Some(event) = gift {
+                        messages::append_combat(batch, &self.world, event, |id| {
+                            id == target || (id == source && declared)
+                        });
+                    }
+                };
                 let source_idx = self.world.entities.gameplay_index(source);
                 let dead_basic_projectile = presentation
                     .and_then(|d| d.basic_projectile_release_tick)
@@ -2555,7 +2803,8 @@ impl Room {
                             && self.scene_views[seat].knows(target)
                             && self.scene_views[seat].saw_projectile(projectile, peer.generation)
                         {
-                            let batch = &mut seat_frames[seat].phase4_impacts_health;
+                            let frame = &mut seat_frames[seat];
+                            let batch = &mut frame.phase4_impacts_health;
                             if let Some(change) = private_shield {
                                 change.append(batch, &mut self.scene_views[seat]);
                             }
@@ -2563,7 +2812,17 @@ impl Room {
                             messages::append_combat(batch, &self.world, ev, |id| {
                                 id == source || id == target
                             });
-                            lockout(batch, start);
+                            if let Some(contact) =
+                                impact::Delivered::at(&self.world, ev, batch, start)
+                            {
+                                frame.delivered.push(contact.on_seat(
+                                    0,
+                                    ev_idx,
+                                    frame.impact_prelude,
+                                ));
+                            }
+                            append_gift(batch, true);
+                            frame.target_feedback = lockout(batch, start);
                         }
                     }
                 } else {
@@ -2571,6 +2830,13 @@ impl Room {
                     // (e.g. bush ability, delayed blast, DoT, or post-death spell): always
                     // deliver 0x041E HealthImpact so the player's HUD and HP stay authoritative.
                     for &seat in &team_seats {
+                        if revealed_fatal
+                            && !(self.seats[seat].scene_events_ready()
+                                && self.scene_views[seat].knows(target)
+                                && self.scene_views[seat].knows(source))
+                        {
+                            continue;
+                        }
                         if self.scene_views[seat].knows(target)
                             || self.seats[seat].peers[1].is_some()
                         {
@@ -2580,7 +2846,8 @@ impl Room {
                                         .iter()
                                         .any(|d| d.witnessed_by(source, seat, peer.generation))
                                 });
-                            let batch = &mut seat_frames[seat].phase4_impacts_health;
+                            let frame = &mut seat_frames[seat];
+                            let batch = &mut frame.phase4_impacts_health;
                             if let Some(change) = private_shield {
                                 change.append(batch, &mut self.scene_views[seat]);
                             }
@@ -2592,7 +2859,18 @@ impl Room {
                                 |id| id == target,
                                 |id| id == source && knows_source,
                             );
-                            lockout(batch, start);
+                            if knows_source
+                                && let Some(contact) =
+                                    impact::Delivered::at(&self.world, ev, batch, start)
+                            {
+                                frame.delivered.push(contact.on_seat(
+                                    0,
+                                    ev_idx,
+                                    frame.impact_prelude,
+                                ));
+                            }
+                            append_gift(batch, knows_source);
+                            frame.target_feedback = lockout(batch, start);
                         }
                     }
                 }
@@ -2644,29 +2922,26 @@ impl Room {
                 && *shield != halcyon_sim::ActorShieldState::default()
         });
 
-        // AttackReveal buffs follow their matching attack release in Phase 3.
-        for reveal in frame.attack_reveals {
-            if stream_set.contains(&reveal.actor) {
-                reveal.append(&mut attack_batch);
+        // A Double Down turn may need the cancellation from this same
+        // impact pass. Keep ordinary launches together in the launch phase.
+        for &seat in &team_seats {
+            for (event, release, audience) in &attacks {
+                if !pending_motion.precedes(*event, seat, release.source) {
+                    release.seat(
+                        npc_attack::Recipient {
+                            seat: &self.seats[seat],
+                            view: &mut self.scene_views[seat],
+                            frame: &mut seat_frames[seat],
+                        },
+                        audience,
+                        npc_attack::Timing::Normal,
+                    );
+                }
             }
-        }
-        if has_attack_release {
-            npc_attack::append_into_frames(
-                &attack_batch,
-                &self.seats,
-                &self.world,
-                &mut self.scene_views,
-                team,
-                &frame.facing_targets,
-                frame.events,
-                seat_frames,
+            frame.releases.finish(
+                |id| stream_set.contains(&id) && self.scene_views[seat].knows(id),
+                &mut seat_frames[seat].phase3_cast_launch,
             );
-        } else if !attack_batch.is_empty() {
-            for &seat in &team_seats {
-                seat_frames[seat]
-                    .phase3_cast_launch
-                    .extend(attack_batch.iter().cloned());
-            }
         }
 
         SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
@@ -2675,6 +2950,12 @@ impl Room {
             ReplicationMode::AralLegacy | ReplicationMode::AralSolo
         ) {
             for &seat in &team_seats {
+                aral::item_debuffs::sync(
+                    &self.world,
+                    &mut self.scene_views[seat],
+                    known,
+                    &mut seat_frames[seat].phase4_impacts_health,
+                );
                 aral_towers::append(
                     &self.world,
                     &self.scene_views[seat],
@@ -2688,7 +2969,7 @@ impl Room {
         self.next_visible[team] = HashSet::new();
 
         // ------------------------------------------------------------------
-        // Phase 5: Cleanup, guard deaths, camp markers, snapshot & clock
+        // Phase 5: Cleanup, camp markers, snapshot & clock
         // ------------------------------------------------------------------
         let mut phase5_shared = Vec::new();
         // Both archived Pure games stop DraftRosterFull with the loading
@@ -2713,21 +2994,6 @@ impl Room {
                 seat_frames[seat]
                     .phase5_cleanup_clock
                     .extend(phase5_shared.iter().cloned());
-            }
-        }
-        if !guard_deaths.is_empty() {
-            for &seat in &team_seats {
-                let seat_state = &self.seats[seat];
-                if !seat_state.world_actor_written
-                    || !seat_state.preamble.confirmed()
-                    || seat_state.peers[1].is_some()
-                {
-                    continue;
-                }
-                for &slot in &guard_deaths {
-                    self.scene_views[seat]
-                        .guard_death(slot, &mut seat_frames[seat].phase5_cleanup_clock);
-                }
             }
         }
     }
@@ -2758,16 +3024,19 @@ mod tests {
                 actor: 24,
                 instance: 9024,
                 release: Some(AttackReleaseEffects {
-                    target: target - 1499,
+                    event: 0,
                     global: global.then_some(9025),
                     baron_charge: Some(9026),
                 }),
             };
-            let mut batch = vec![
-                Message::ability_target_used(1523, target, selector),
-                Message::ability_target_used(1500, 1501, 8),
-            ];
-            reveal.append(&mut batch);
+            let play = halcyon_protocol::PlayTargetAbilityBody {
+                actor: 1523,
+                target,
+                selector,
+            };
+            let mut batch = vec![play.encode()];
+            reveal.grants(Some(play)).append(true, &mut batch);
+            batch.push(Message::ability_target_used(1500, 1501, 8));
             let effects = batch
                 .iter()
                 .filter_map(|m| match m.fields().ok()? {
@@ -2791,8 +3060,15 @@ mod tests {
                 &[0, 0, 5, 243, 0, 0, 5, 243, 56, 0, 0, 0, 35, 66, 2, 78]
             );
             assert_eq!(&charge.body[16..], &[0; 22]);
-            for mut absent in [vec![], vec![Message::ability_target_used(1523, target, 0)]] {
-                reveal.append(&mut absent);
+            for presented in [
+                None,
+                Some(halcyon_protocol::PlayTargetAbilityBody {
+                    selector: 0,
+                    ..play
+                }),
+            ] {
+                let mut absent = Vec::new();
+                reveal.grants(presented).append(true, &mut absent);
                 assert!(
                     !absent
                         .iter()
@@ -2807,18 +3083,19 @@ mod tests {
         let mut batch = vec![
             Message::ability_target_used(1500, 1501, 8),
             Message::position(1500, 2.0, 4.5),
-            Message::ability_target_used(1501, 1500, 9),
         ];
         AttackReveal {
             actor: 1,
             instance: 100_000,
             release: Some(AttackReleaseEffects {
-                target: 2,
+                event: 0,
                 global: Some(100_001),
                 baron_charge: None,
             }),
         }
-        .append(&mut batch);
+        .grants(None)
+        .append(true, &mut batch);
+        batch.push(Message::ability_target_used(1501, 1500, 9));
         for (message, definition) in batch[2..4].iter().zip([
             halcyon_protocol::BuffDefinition::Revealed,
             halcyon_protocol::BuffDefinition::GloballyVisible,

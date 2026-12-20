@@ -3,13 +3,13 @@
 //! Shimmer Strike has no extra 041A override or 0410 detonation.
 use super::{
     AbilitySlot, AbilityTickFrames, AbilityWireState, BuffDefinition as Def, CastTarget,
-    CombatEvent, CooldownMode, EntityTemplate, Event, HeroAbilityEvent as Hero, Kind, Message,
+    CombatEvent, CooldownMode, EntityTemplate, Event, HeroAbilityEvent as Hero, Message,
     PendingProjectileFire, PendingProjectilePayload, Position, ProjectileScope, Seat, TICK_HZ,
     TargetedDelivery, View, World, catalog, emit_projected_projectile, fnv1a_32,
     lookup_hero_ability_slots_by_raw, packets, wire_id,
 };
 use crate::replication::messages::movement_point;
-use halcyon_protocol::{Fields, ForcedMoveMode, ImpactBody, Opcode};
+use halcyon_protocol::ForcedMoveMode;
 use halcyon_protocol::{HealthImpactType, OrbitAction, OrbitPosition};
 use halcyon_sim::{ImpactEffect, ProjectileDefinition};
 
@@ -17,7 +17,6 @@ const KEY: u32 = fnv1a_32("Ability__Idris__C");
 const TRACKING_PROFILE: u32 = 0x3e32_70a0;
 const ACTION_DURATION: f32 = 2.2;
 const DONT_CATCH_DURATION: f32 = 0.8;
-const REVEAL_DURATION: f32 = 1.5;
 const INFINITE: f32 = -1.;
 const HEAL_PRESENTATION: u16 = 5;
 
@@ -454,41 +453,6 @@ pub(super) fn collect(
                     });
                 }
             }
-            Event::Combat(CombatEvent::Damage {
-                source,
-                target,
-                effect: ImpactEffect::IdrisPulse | ImpactEffect::IdrisSweep,
-                ..
-            }) if !world.is_5v5_enabled()
-                && world
-                    .entities
-                    .gameplay_index(target)
-                    .is_some_and(|j| world.entities[j].kind == Kind::Hero) =>
-            {
-                let mut grants = Vec::new();
-                for (who, from) in [(source, target), (target, source)] {
-                    grants.push(packets::grant_effect(
-                        actor(who),
-                        actor(from),
-                        state.alloc_buff(),
-                        Def::RevealToBestowersTeam,
-                        REVEAL_DURATION,
-                        None,
-                    ));
-                }
-                out.impact_and_cleanup.push((
-                    TargetedDelivery::Observers {
-                        source,
-                        target: Some(target),
-                    },
-                    grants.clone(),
-                ));
-                out.shimmer.push(Placement::Reveal {
-                    source,
-                    target,
-                    grants,
-                });
-            }
             Event::HeroAbility(Hero::IdrisSweep { source, center }) => {
                 out.shimmer.push(Placement::Sweep { source, center })
             }
@@ -512,101 +476,62 @@ pub(super) enum Placement {
         host: u32,
         stamina: u32,
     },
-    Reveal {
-        source: u32,
-        target: u32,
-        grants: Vec<Message>,
-    },
     Sweep {
         source: u32,
         center: Position,
     },
 }
 
-fn instance_index(messages: &[Message], instance: u32) -> Option<usize> {
-    messages.iter().position(|m|m.is(Opcode::ApplyBuffCompact)
-        && matches!(m.fields(), Ok(Fields::BuffApplication(app)) if app.prefix.instance==instance))
-}
-fn impact(
-    messages: &[Message],
-    source: u32,
-    target: u32,
-    kind: Option<HealthImpactType>,
-) -> Option<usize> {
-    messages.iter().position(|m| {
-        m.is(Opcode::HealthImpact)
-            && ImpactBody::read_body(&m.body).is_ok_and(|p| {
-                p.source == actor(source)
-                    && p.target == actor(target)
-                    && p.word != crate::replication::messages::CHAKRAM_PRESENTATION
-                    && p.operand < 0.
-                    && kind.is_none_or(|kind| p.impact_type() == kind)
-            })
-    })
-}
-
-impl AbilityTickFrames {
-    // Reuse the damage records that already passed each seat's visibility
-    // and source checks. The same impact must not be shown a second time.
-    pub(crate) fn place_shimmer(&self, frames: &mut [crate::replication::SeatTickFrame]) {
-        for action in &self.shimmer {
-            for frame in &mut *frames {
-                let start = &mut frame.phase3_cast_launch;
-                let hits = &mut frame.phase4_impacts_health;
-                match *action {
-                    Placement::Attach {
-                        source,
-                        host,
-                        instance,
-                    } => {
-                        if let Some(i) = instance_index(start, instance)
-                            && let Some(j) =
-                                impact(hits, source, host, Some(HealthImpactType::True))
-                        {
-                            start.insert(i + 1, hits.remove(j));
-                        }
-                    }
-                    Placement::FinalPulse {
-                        source,
-                        host,
-                        stamina,
-                    } => {
-                        if let Some(i) = instance_index(start, stamina)
-                            && let Some(j) =
-                                impact(hits, source, host, Some(HealthImpactType::Crystal))
-                        {
-                            // The last pulse belongs to detachment. A
-                            // simultaneous stamina tick (e.g. Lance's)
-                            // must not split the four removals from it.
-                            start.insert(i, hits.remove(j));
-                        }
-                    }
-                    Placement::Reveal {
-                        source,
-                        target,
-                        ref grants,
-                    } => {
-                        if let Some(i) =
-                            impact(start, source, target, Some(HealthImpactType::Crystal))
-                        {
-                            start.splice(i..i, grants.iter().cloned());
-                        } else if let Some(i) = impact(hits, source, target, None) {
-                            hits.splice(i..i, grants.iter().cloned());
-                        }
-                    }
-                    Placement::Sweep { source, center } => {
-                        let movements = &mut frame.phase2_movement;
-                        if let Some(i) = movements.iter().position(|m| {
-                            m.forced_move().is_some_and(|m| {
-                                m.actor == actor(source) && m.mode == ForcedMoveMode::Dash
-                            })
-                        }) {
-                            hits.push(movements.remove(i));
-                            hits.push(Message::position(wire_id(source), center.x, center.y));
-                        }
-                    }
+impl Placement {
+    pub(super) fn schedule(
+        &self,
+        frame: &mut crate::replication::SeatTickFrame,
+        edits: &mut Vec<super::contacts::Edit<'_>>,
+    ) {
+        use super::contacts::{Anchor, Edit};
+        let (source, target, effect, anchor) = match *self {
+            Self::Attach {
+                source,
+                host,
+                instance,
+            } => (
+                source,
+                host,
+                ImpactEffect::IdrisLatch,
+                Anchor::After(instance),
+            ),
+            Self::FinalPulse {
+                source,
+                host,
+                stamina,
+            } => (
+                source,
+                host,
+                ImpactEffect::IdrisPulse,
+                Anchor::Before(stamina),
+            ),
+            Self::Sweep { source, center } => {
+                let movements = &mut frame.phase2_movement;
+                if let Some(i) = movements.iter().position(|m| {
+                    m.forced_move()
+                        .is_some_and(|m| m.actor == actor(source) && m.mode == ForcedMoveMode::Dash)
+                }) {
+                    let hits = &mut frame.phase4_impacts_health;
+                    hits.push(movements.remove(i));
+                    hits.push(Message::position(wire_id(source), center.x, center.y));
                 }
+                return;
             }
+        };
+        // A recast can follow the last periodic hit in the same tick.
+        // No other spell or item is a substitute for this exact component.
+        if let Some(hit) = frame
+            .delivered
+            .iter()
+            .rev()
+            .find(|h| (h.source, h.target, h.effect) == (source, target, effect))
+        {
+            edits.push(Edit::Cast { hit: *hit, anchor });
         }
     }
 }
@@ -635,5 +560,56 @@ pub(crate) fn recordable(m: &Message) -> bool {
             padding: None,
         }) => hero(actor) && valid(position),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::modes::aral::fixtures;
+    use crate::replication::{SeatTickFrame, impact::Delivered};
+    use halcyon_protocol::Fields;
+
+    #[test]
+    fn detach_takes_only_the_delivered_pulse_even_with_another_crystal_hit() {
+        // ARAL 00, #99564..99578. Put an earlier crystal hit on that
+        // same host and give a second seat only the earlier hit.
+        let f: std::collections::BTreeMap<_, _> =
+            fixtures::indexed(include_str!("../../modes/aral/fixtures/idris_shimmer.tsv"))
+                .map(|(_, n, m)| (n, m))
+                .collect();
+        let group = |indices: &[usize]| indices.iter().map(|n| f[n].clone()).collect::<Vec<_>>();
+        let Ok(Fields::BuffApplication(stamina)) = f[&99578].fields() else {
+            panic!()
+        };
+        let mut plan = AbilityTickFrames::default();
+        plan.shimmer.push(Placement::FinalPulse {
+            source: 1,
+            host: 3,
+            stamina: stamina.prefix.instance,
+        });
+        let earlier = group(&[99289]);
+        let mut visible = SeatTickFrame {
+            phase3_cast_launch: group(&[99564, 99578]),
+            phase4_impacts_health: earlier.clone(),
+            ..Default::default()
+        };
+        let hidden = visible.clone();
+        visible.phase4_impacts_health.push(f[&99567].clone());
+        visible.delivered.push(Delivered {
+            source: 1,
+            target: 3,
+            effect: ImpactEffect::IdrisPulse,
+            component: halcyon_sim::DamageOrigin::Ability,
+            first: 1,
+            sight: 1,
+            offset: 1,
+        });
+        let mut seats = [visible, hidden];
+        plan.place_contacts(false, &mut seats);
+        assert_eq!(seats[0].phase4_impacts_health, earlier);
+        assert_eq!(seats[0].phase3_cast_launch, group(&[99564, 99567, 99578]));
+        assert_eq!(seats[1].phase4_impacts_health, earlier);
+        assert_eq!(seats[1].phase3_cast_launch, group(&[99564, 99578]));
     }
 }

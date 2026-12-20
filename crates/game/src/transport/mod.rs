@@ -322,7 +322,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     let mut replay_health = recording::health::ReplayHealth::default();
     let mut replay_locomotion = recording::locomotion::ReplayLocomotion::default();
     let replay_dir = manager.0.replay_directory.lock().unwrap().clone();
-    let ((seat, ch, generation, initial), mut replay_root, mut data_opening) = {
+    let ((seat, ch, generation, initial), mut replay_root, mut opening) = {
         let mut state = room.lock().unwrap();
         let connection = state
             .attach(uuid, tx.clone(), stalled)
@@ -335,15 +335,17 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         // A data-channel attach can release the simulation immediately. Bind
         // the keyframe to its scene while still holding the same lock. A
         // slow socket write must not turn a tick-zero opening into a rejoin.
-        let first = (root.is_some() && ch == 1).then(|| {
-            let snapshot = recording::keyframe::Snapshot::capture(&state, seat, state.world.tick);
-            let mut records = initial.clone();
-            replay_health.append(&state, seat, &mut records, true);
-            replay_locomotion.append(&state, seat, &mut records, true);
-            (snapshot, records)
-        });
+        let first = (root.is_some()
+            && (ch == 1 || initial.iter().any(|m| m.is(Opcode::SceneSettings))))
+        .then(|| recording::Opening::capture(&state, seat, initial));
         (connection, root, first)
     };
+    // Channel zero sends the scene during 046E/0471, possibly minutes
+    // after the draft socket attached. The reader hands off exactly one
+    // sample before it enqueues the matching scene in the same room lock.
+    let (mut scene_tx, mut scene_rx) = (replay_root.is_some() && ch == 0 && opening.is_none())
+        .then(tokio::sync::oneshot::channel::<recording::Opening>)
+        .unzip();
     let mut recording = None;
     let connected = Connected(room.clone(), seat, ch, generation);
     let (mut rd, mut wr) = sock.into_split();
@@ -520,6 +522,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             if replay_root.is_some()
                 && (ch == 1 || batch.contains(crate::wire_opcode::SceneSettings))
             {
+                if let Some(mut rx) = scene_rx.take() {
+                    opening = rx.try_recv().ok();
+                }
                 let state = room.lock().unwrap();
                 let participants = (0..state.picks.len())
                     .filter_map(|slot| {
@@ -544,9 +549,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                         root,
                         state.id,
                         generation,
-                        data_opening
+                        opening
                             .as_ref()
-                            .map_or(state.world.tick, |(snapshot, _)| snapshot.tick),
+                            .map_or(state.world.tick, |scene| scene.snapshot.tick),
                         state.replay_bytes.clone(),
                         metadata,
                     )
@@ -555,7 +560,13 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             }
             if let Some(recorder) = recording.as_mut() {
                 let mut state = room.lock().unwrap();
-                let (first_snapshot, first_batch) = data_opening.take().unzip();
+                let mut first_batch = None;
+                let first_snapshot = opening.take().map(|scene| {
+                    first_batch = scene.records;
+                    replay_health = scene.health;
+                    replay_locomotion = scene.locomotion;
+                    scene.snapshot
+                });
                 let tick = first_snapshot
                     .as_ref()
                     .map_or(state.world.tick, |snapshot| snapshot.tick);
@@ -666,6 +677,12 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 _ => state.receive(seat, ch, m)?,
             };
             if !out.is_empty() {
+                if scene_tx.is_some()
+                    && out.iter().any(|m| m.is(Opcode::SceneSettings))
+                    && let Some(sender) = scene_tx.take()
+                {
+                    let _ = sender.send(recording::Opening::capture(&state, seat, &out));
+                }
                 tx.try_send(Delivery::Private(out))
                     .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "output queue full"))?;
             }

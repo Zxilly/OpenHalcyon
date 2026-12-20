@@ -1,8 +1,50 @@
 //! Native statistics columns populated from this room's authoritative simulation.
 use crate::replication::messages::wire_id;
 use halcyon_protocol::{Message, PlayerStatistics, StatisticsReport, TeamStatistics};
-use halcyon_sim::{Kind, World};
+use halcyon_sim::{BasicItem, Kind, PlayerScore, TeamScore, World};
 use std::io;
+
+const EMPTY_ITEM: u32 = 0x0000_ffff;
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum ItemBuild {
+    Unspecified = 0,
+    Weapon = 1,
+    Crystal = 2,
+    Support = 3,
+    Hybrid = 4,
+}
+
+fn completed_build(score: &PlayerScore) -> ([u32; 10], ItemBuild) {
+    use BasicItem::*;
+    let mut items = [EMPTY_ITEM; 10];
+    let (mut weapon, mut crystal, mut support) = (0, 0, 0);
+    for (slot, item) in items.iter_mut().zip(score.completed_items()) {
+        *slot = item.template();
+        // The weapon and crystal pages in the delivered item stores each
+        // contain nine completed items. Boots count with other utility items.
+        match item {
+            Sorrowblade | SerpentMask | Spellsword | PoisonedShiv | BreakingPoint | TensionBow
+            | Bonesaw | TornadoTrigger | TyrantsMonocle => weapon += 1,
+            Shatterglass | Spellfire | Frostburn | DragonsEye | Clockwork | BrokenMyth
+            | EveOfHarvest | Aftershock | AlternatingCurrent => crystal += 1,
+            _ => support += 1,
+        }
+    }
+    // Reconstructs the 52 occupied slots in the ARAL and Rise references,
+    // including empty histories, ties with boots and one mixed build.
+    let build = if weapon > 0 && crystal > 0 {
+        ItemBuild::Hybrid
+    } else if support > weapon.max(crystal) {
+        ItemBuild::Support
+    } else if crystal > 0 {
+        ItemBuild::Crystal
+    } else {
+        ItemBuild::Weapon
+    };
+    (items, build)
+}
 
 pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
     let mut players = Vec::new();
@@ -11,10 +53,17 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
         let score = world
             .player_score(hero.id)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing hero statistics"))?;
-        let mut items = [0x0000ffff; 10];
-        for (wire, held) in items.iter_mut().zip(&hero.inventory) {
-            *wire = held.kind.template();
-        }
+        // The archive confirms purchase history on ARAL and Rise. Blitz
+        // and Fold retain their current-inventory settlement contract.
+        let (items, build) = if world.is_aral_lane() || world.is_5v5_enabled() {
+            completed_build(score)
+        } else {
+            let mut items = [EMPTY_ITEM; 10];
+            for (slot, held) in items.iter_mut().zip(&hero.inventory) {
+                *slot = held.kind.template();
+            }
+            (items, ItemBuild::Unspecified)
+        };
         players.push(PlayerStatistics {
             player: u32::from(wire_id(hero.id)),
             team: hero.team + 1,
@@ -37,7 +86,7 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
             scout_cam_uses: u8::try_from(score.scout_cam_uses).unwrap_or(u8::MAX),
             smurf_score: 0.,
             average_interactions_per_minute_alive: 0.,
-            item_build: 0,
+            item_build: build as u8,
             items,
         });
     }
@@ -49,35 +98,7 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
         damage.crystals.minions,
     ];
     let teams = std::array::from_fn(|i| {
-        let score = &world.team_scores()[i];
-        let five = score.at_five.unwrap_or_default();
-        let ten = score.at_ten.unwrap_or_default();
-        let ten_kills = score.structure_kills_at_ten.unwrap_or_default();
-        TeamStatistics {
-            team: i as u8 + 1,
-            average_net_worth_at_five: five.average_net_worth as f32,
-            average_level_at_five: five.average_level as f32,
-            average_net_worth_at_ten: ten.average_net_worth as f32,
-            average_level_at_ten: ten.average_level as f32,
-            hero_kills_at_five: u8::try_from(five.hero_kills).unwrap_or(u8::MAX),
-            hero_kills_at_ten: u8::try_from(ten.hero_kills).unwrap_or(u8::MAX),
-            first_armory_kill_time: score.first_enemy_armory_kill_seconds.unwrap_or(0.) as f32,
-            first_outer_turret_kill_time: score.first_enemy_outer_tower_kill_seconds.unwrap_or(0.)
-                as f32,
-            structure_kills_at_ten: u8::try_from(ten_kills.towers + ten_kills.crystals)
-                .unwrap_or(u8::MAX),
-            structure_kills: u8::try_from(
-                score.structure_kills.towers + score.structure_kills.crystals,
-            )
-            .unwrap_or(u8::MAX),
-            first_blackclaw_capture_time: score.first_blackclaw_capture_seconds.unwrap_or(0.)
-                as f32,
-            first_ghostwing_capture_time: score.first_ghostwing_capture_seconds.unwrap_or(0.)
-                as f32,
-            blackclaw_captures: u8::try_from(score.blackclaw_captures).unwrap_or(u8::MAX),
-            ghostwing_captures: u8::try_from(score.ghostwing_captures).unwrap_or(u8::MAX),
-            ..Default::default()
-        }
+        team_statistics(&world.team_scores()[i], i as u8 + 1, world.is_aral_lane())
     });
     StatisticsReport {
         players,
@@ -88,11 +109,75 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
     .encode()
 }
 
+fn team_statistics(score: &TeamScore, team: u8, aral: bool) -> TeamStatistics {
+    let five = score.at_five.unwrap_or_default();
+    let ten = score.at_ten.unwrap_or_default();
+    let five_kills = score.structure_kills_at_five.unwrap_or_default();
+    let ten_kills = score.structure_kills_at_ten.unwrap_or_default();
+    TeamStatistics {
+        team,
+        average_net_worth_at_five: five.average_net_worth as f32,
+        average_level_at_five: five.average_level as f32,
+        average_net_worth_at_ten: ten.average_net_worth as f32,
+        average_level_at_ten: ten.average_level as f32,
+        hero_kills_at_five: u8::try_from(five.hero_kills).unwrap_or(u8::MAX),
+        hero_kills_at_ten: u8::try_from(ten.hero_kills).unwrap_or(u8::MAX),
+        first_armory_kill_time: score.first_enemy_armory_kill_seconds.unwrap_or(0.) as f32,
+        // All seven ARAL reports leave the tier times blank, including
+        // games with all five turrets on one side destroyed.
+        first_outer_turret_kill_time: if aral {
+            0.
+        } else {
+            score.first_enemy_outer_tower_kill_seconds.unwrap_or(0.) as f32
+        },
+        // 0630 / 0634 / 063A count towers at five minutes, ten minutes
+        // and game end. The crystal contributes damage but no extra kill.
+        byte_630: u8::try_from(five_kills.towers).unwrap_or(u8::MAX),
+        structure_kills_at_ten: u8::try_from(ten_kills.towers).unwrap_or(u8::MAX),
+        structure_kills: u8::try_from(score.structure_kills.towers).unwrap_or(u8::MAX),
+        first_blackclaw_capture_time: score.first_blackclaw_capture_seconds.unwrap_or(0.) as f32,
+        first_ghostwing_capture_time: score.first_ghostwing_capture_seconds.unwrap_or(0.) as f32,
+        blackclaw_captures: u8::try_from(score.blackclaw_captures).unwrap_or(u8::MAX),
+        ghostwing_captures: u8::try_from(score.ghostwing_captures).unwrap_or(u8::MAX),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use halcyon_protocol::Fields;
-    use halcyon_sim::{BasicItem, CombatEvent, Event};
+    use halcyon_sim::{CombatEvent, Event};
+
+    #[test]
+    fn aral_tower_columns_are_independent_of_crystal_damage_and_tier_times() {
+        // ARAL 00: 2007 and 2006 fall before minute five, with 2005,
+        // 2004, 2003 and crystal 2001 falling afterwards. ARAL 04 reaches
+        // minute ten with all five fallen but the crystal still standing.
+        for (at_five, ten_minutes, expected) in [(2, false, [2, 0, 5]), (0, true, [0, 5, 5])] {
+            let mut score = TeamScore::default();
+            score.structure_kills.towers = at_five;
+            score.structure_kills_at_five = Some(score.structure_kills);
+            score.structure_kills.towers = 5;
+            score.structure_kills_at_ten = ten_minutes.then_some(score.structure_kills);
+            score.structure_kills.crystals = 1;
+            score.first_enemy_outer_tower_kill_seconds = Some(87.);
+            let team = team_statistics(&score, 2, true);
+            assert_eq!(
+                [
+                    team.byte_630,
+                    team.structure_kills_at_ten,
+                    team.structure_kills
+                ],
+                expected
+            );
+            assert_eq!(team.first_outer_turret_kill_time, 0.);
+            assert_eq!(
+                team_statistics(&score, 2, false).first_outer_turret_kill_time,
+                87.
+            );
+        }
+    }
 
     #[test]
     fn player_info_actor_ids_items_and_teams_follow_the_real_roster() {
@@ -125,8 +210,143 @@ mod tests {
             let row = report.slot(0).unwrap();
             assert_eq!(row.items[0], BasicItem::SixSins.template());
             assert_eq!(row.items[1..], [0xffff; 9]);
+            assert_eq!(row.item_build, 0);
             assert_eq!(report.auxiliary_words(), [0; 19]);
         }
+    }
+
+    #[test]
+    fn rise_records_completed_items_even_when_only_a_component_is_still_held() {
+        let mut world = World::new(17, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.entities.set_gold(0, 50_000);
+        let item = world.purchase(1, BasicItem::Shatterglass).unwrap().granted;
+        world.sell_item(1, item.instance).unwrap();
+        world.purchase(1, BasicItem::WeaponBlade).unwrap();
+        let message = snapshot(&world).unwrap();
+        let Fields::MatchStatistics(report) = message.fields().unwrap() else {
+            panic!()
+        };
+        let first = report.slot(0).unwrap();
+        assert_eq!(first.items[0], 465);
+        assert_eq!(first.items[1..], [0xffff; 9]);
+        assert_eq!(first.item_build, 2);
+    }
+
+    #[test]
+    fn aral_completed_builds_keep_sold_items_and_group_repeated_purchases() {
+        use BasicItem::*;
+        let mut world = World::new(17, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        // 048D+0x300 and +0x580 extracts from ARAL 00 and 04. The
+        // Stormcrown is sold before the seventh completed purchase.
+        let cases: &[(u8, &[BasicItem], &[u32])] = &[
+            (
+                2,
+                &[
+                    AlternatingCurrent,
+                    SeraphicShell,
+                    EveOfHarvest,
+                    BrokenMyth,
+                    AlternatingCurrent,
+                ],
+                &[509, 509, 539, 511, 496],
+            ),
+            (
+                1,
+                &[
+                    Stormcrown,
+                    SerpentMask,
+                    BreakingPoint,
+                    Pulseweave,
+                    JourneyBoots,
+                    Bonesaw,
+                    Sorrowblade,
+                ],
+                &[519, 479, 507, 533, 489, 482, 464],
+            ),
+            (
+                3,
+                &[
+                    DragonsEye,
+                    AlternatingCurrent,
+                    HalcyonChargers,
+                    FountainOfRenewal,
+                    SlumberingHusk,
+                ],
+                &[523, 509, 490, 487, 525],
+            ),
+            (
+                4,
+                &[
+                    HalcyonChargers,
+                    Shatterglass,
+                    Shatterglass,
+                    Spellfire,
+                    SeraphicShell,
+                    PoisonedShiv,
+                ],
+                &[490, 465, 465, 522, 539, 520],
+            ),
+            (1, &[SixSins, WeaponInfusion], &[]),
+            (2, &[HalcyonChargers, Spellfire], &[490, 522]),
+        ];
+        for (seat, &(_, purchases, _)) in cases.iter().enumerate() {
+            world.entities.set_gold(seat, 50_000);
+            let actor = seat as u32 + 1;
+            for &item in purchases {
+                let held = world.purchase(actor, item).unwrap().granted;
+                if item == Stormcrown {
+                    world.sell_item(actor, held.instance).unwrap();
+                }
+            }
+        }
+        let message = snapshot(&world).unwrap();
+        let Fields::MatchStatistics(report) = message.fields().unwrap() else {
+            panic!()
+        };
+        for (seat, &(build, _, expected)) in cases.iter().enumerate() {
+            let row = report.slot(seat).unwrap();
+            assert_eq!(&row.items[..expected.len()], expected);
+            assert!(
+                row.items[expected.len()..]
+                    .iter()
+                    .all(|item| *item == 0xffff)
+            );
+            assert_eq!(row.item_build, build);
+        }
+    }
+
+    #[test]
+    fn repurchases_do_not_overflow_the_ten_slots_or_the_adjacent_build() {
+        let mut world = World::new(17, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.entities.set_gold(0, 50_000);
+        world.entities.set_gold(1, 50_000);
+        world.purchase(2, BasicItem::Sorrowblade).unwrap();
+        // Synthetic overflow case. The longest recorded history is seven.
+        for turn in 0..11 {
+            let item = if turn % 2 == 0 {
+                BasicItem::AlternatingCurrent
+            } else {
+                BasicItem::Shatterglass
+            };
+            let held = world.purchase(1, item).unwrap().granted;
+            world.sell_item(1, held.instance).unwrap();
+        }
+        let message = snapshot(&world).unwrap();
+        let Fields::MatchStatistics(report) = message.fields().unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            report.slot(0).unwrap().items,
+            [509, 509, 509, 509, 509, 465, 465, 465, 465, 465]
+        );
+        let second = report.slot(1).unwrap();
+        assert_eq!(second.items[0], 464);
+        assert_eq!(second.items[1..], [0xffff; 9]);
     }
 
     #[test]
@@ -221,8 +441,9 @@ mod tests {
         let truth = &world.team_scores()[winner];
         assert_eq!(
             u32::from(team.structure_kills),
-            truth.structure_kills.towers + 1
+            truth.structure_kills.towers
         );
+        assert_eq!(truth.structure_kills.crystals, 1);
         let sums = report.minion_damage_ratio_inputs().map(f32::from_bits);
         assert_eq!(sums, observed);
         assert!(sums[2] + sums[3] > 0.);

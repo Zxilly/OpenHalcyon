@@ -288,6 +288,11 @@ fn exercise_rise_lanes(seconds: u64) {
                 if tick >= start
                     && (tick - start).is_multiple_of(24 * TICK_HZ)
                     && room.world.entities.hp(seat) > 0.
+                    // Alpha's reboot body has positive HP but cannot walk.
+                    && !matches!(
+                        room.world.alpha_reboot_timer(room.world.entities[seat].id),
+                        Some(halcyon_sim::AlphaRebootTimer::Rebooting { .. })
+                    )
                 {
                     let hero = &room.world.entities[seat];
                     let x = if hero.team == 1 { -1. } else { 1. };

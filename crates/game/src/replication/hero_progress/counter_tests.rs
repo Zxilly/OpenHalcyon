@@ -76,6 +76,21 @@ async fn casual_aral_keeps_income_and_levels_for_declared_opponents_out_of_sight
         assert!(updates(&mut late).is_empty());
     }
     room.world.entities.set_hp(0, 100.);
+    // ARAL 01 #6082. The final attacker on camera 4402 receives
+    // unflagged gold alone, also on an already declared enemy stream.
+    room.replicate(&[ProgressionEvent::GoldAward {
+        id: 1,
+        amount: 5,
+        reward: RewardSource::ScoutCam {
+            device: 4402 - 1499,
+        },
+    }
+    .into()]);
+    assert_frames(
+        &updates(&mut enemy),
+        &[(0x41d, "000005dc40a00000060000000000")],
+    );
+    assert!(updates(&mut late).is_empty());
     // Still out of sight on both sockets. The same seat last-hits one
     // minion and assists on another before coming back into view.
     let farm: [Event; 4] = [

@@ -1,0 +1,260 @@
+//! Unmodified 0412 requests, 0416 replies and caster locations. A 043A
+//! supplies the actual rank before each request. The room maps the caster
+//! to local actor 1500; all scene and packet ordinals remain independent.
+use super::*;
+use halcyon_protocol::{ActorResource, GrantAbilityBody, StopActorBody};
+use halcyon_sim::{AbilitySlot, CastTarget};
+
+fn recorded_slot(game: u8, play: PlayPointAbilityBody) -> (EntityTemplate, AbilitySlot) {
+    use AbilitySlot::{A, B, C};
+    use EntityTemplate::*;
+    match (game, play.actor, play.selector) {
+        (0, 1505, 0) | (2, 1501, 0) => (Lance, A),
+        (0, 1505, 1) => (Lance, B),
+        (0, 1505, 2) => (Lance, C),
+        (0, 1500, 0) => (Idris, A),
+        (0, 1500, 3) => (Idris, B),
+        (0, 1502, 3) => (Lyra, C),
+        (1, 1505, 0) => (Reim, A),
+        (1, 1505, 2) => (Reim, C),
+        (1, 1504, 1) => (Amael, B),
+        (1, 1500, 1) | (7, 1503, 1) => (Caine, B),
+        (1, 1500, 2) => (Caine, C),
+        (2, 1504, 0) => (Glaive, A),
+        (4, 1501, 0) => (Rona, A),
+        (4, 1500, 2) => (Ardan, C),
+        (8, 1503, 1) => (Gwen, A),
+        other => panic!("unknown recorded action {other:?}"),
+    }
+}
+
+fn chakram_vector(m: &Message) -> Option<[f32; 8]> {
+    match m.fields().ok()? {
+        Fields::Projectile(ProjectileAction::FireDirected(p)) if p.operand == 125 => Some(p.values),
+        _ => None,
+    }
+}
+
+fn check_stamina_play(
+    sent: &[Message],
+    hero: EntityTemplate,
+    slot: AbilitySlot,
+    play: usize,
+    recorded: usize,
+    projected: [f32; 3],
+) {
+    let debits = sent
+        .iter()
+        .enumerate()
+        .filter_map(|(at, m)| Some((at, ResourceChange::read(m)?)))
+        .filter(|(_, r)| {
+            r.actor == 1500 && r.resource() == ActorResource::SecondaryResource && r.value < 0.
+        })
+        .map(|(at, _)| at)
+        .collect::<Vec<_>>();
+    assert_eq!(debits.len(), 1, "#{recorded}");
+    assert!(debits[0] < play, "#{recorded}");
+    if hero == EntityTemplate::Idris && slot == AbilitySlot::A {
+        // ARAL 00 #27273, #48156, #51855 carry the exact primary aim.
+        let dash = sent
+            .iter()
+            .skip(play + 1)
+            .filter(|m| m.is(Opcode::PlayPointAbility))
+            .map(|m| PlayPointAbilityBody::read_exact_or_padded(&m.body).unwrap())
+            .filter(|p| p.actor == 1500 && p.selector == 1)
+            .map(|p| p.coordinates)
+            .collect::<Vec<_>>();
+        assert_eq!(dash, [projected], "#{recorded}");
+    }
+    if hero == EntityTemplate::Idris && slot == AbilitySlot::B {
+        // Compare the first directed 040F after the recorded 0416, including
+        // the vertical component derived from that cast's projected height.
+        let original = fixtures::indexed(include_str!(
+            "../../../modes/aral/fixtures/idris_chakram.tsv"
+        ))
+        .filter(|(game, index, _)| *game == 0 && *index > recorded)
+        .find_map(|(_, _, m)| chakram_vector(&m))
+        .unwrap();
+        let mut launches = sent.iter().skip(play + 1).filter_map(chakram_vector);
+        let actual = launches.next().unwrap();
+        assert!(launches.next().is_none());
+        for (value, expected) in actual.into_iter().zip(original) {
+            assert!(
+                (value - expected).abs() < 0.00001,
+                "#{recorded} {value} vs {expected}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn bot_impale_keeps_the_accepted_point_across_a_position_correction() {
+    aral(EntityTemplate::Lance, |r, _| {
+        let slot = AbilitySlot::A;
+        r.world.entities[0].bot = true;
+        r.world.entities.set_ability_ranks(0, [1, 0, 0]);
+        let aim = r
+            .world
+            .project_cast_point(1, slot, Some(0.), [3., 0., 4.])
+            .unwrap();
+        assert_eq!(aim, [4.5, 0., 4.]);
+        let target = CastTarget::Point(Position {
+            x: aim[0],
+            y: aim[2],
+        });
+        r.submit_hero_command(0, Command::Cast { slot, target })
+            .unwrap();
+        r.world
+            .entities
+            .set_position(0, Position { x: 0.25, y: 4.25 });
+        let events: Vec<_> = (0..TICK_HZ).flat_map(|_| r.world.step()).collect();
+        let debit = events
+            .iter()
+            .position(|e| {
+                matches!(e, Event::Progression(ProgressionEvent::SecondaryResource {
+                id: 1, delta, ..
+            }) if *delta < 0.)
+            })
+            .unwrap();
+        let sent = legacy::stamina::after_debit(&r.world, &r.seats, &events[..=debit])
+            .unwrap()
+            .collect::<Vec<_>>();
+        assert_eq!(sent, [Message::ability_point_used(1500, aim, 0)]);
+    });
+}
+
+#[tokio::test]
+async fn recorded_aim_matches_the_command_and_the_play_on_every_clamped_input() {
+    let (grants, points): (Vec<_>, Vec<_>) =
+        fixtures::indexed(include_str!("../../../modes/aral/fixtures/cast_points.tsv"))
+            .partition(|(_, _, m)| m.is(Opcode::GrantAbility));
+    assert_eq!(grants.len(), 50);
+    assert_eq!(points.len(), 91 * 3);
+    let mut stops = 0;
+    for sample in points.as_chunks::<3>().0 {
+        let (game, n, request) = &sample[0];
+        let mut play = &sample[1];
+        let mut position = &sample[2];
+        if position.2.is(Opcode::PlayPointAbility) {
+            std::mem::swap(&mut play, &mut position);
+        }
+        assert_eq!((play.0, position.0), (*game, *game));
+        assert!(request.is(Opcode::RequestPointAbility) && play.2.is(Opcode::PlayPointAbility));
+        let req = RequestPointAbilityBody::read_exact_or_padded(&request.body).unwrap();
+        let aim = PlayPointAbilityBody::read_exact_or_padded(&play.2.body).unwrap();
+        assert_eq!(req.selector, aim.selector);
+        assert_ne!(req.coordinates, aim.coordinates);
+        let (hero, slot) = recorded_slot(*game, aim);
+        let rank = grants
+            .iter()
+            .filter(|(g, k, m)| {
+                let grant = GrantAbilityBody::read_exact_or_padded(&m.body).unwrap();
+                g == game
+                    && k < n
+                    && grant.actor == aim.actor
+                    && grant.operand == u32::from(aim.selector)
+            })
+            .count() as u8;
+        assert!(rank > 0);
+        let (origin, height) = if position.2.is(Opcode::StopActor) {
+            let stop = StopActorBody::read_exact_or_padded(&position.2.body).unwrap();
+            assert_eq!(stop.actor, aim.actor);
+            stops += 1;
+            (
+                Position {
+                    x: stop.values[0],
+                    y: stop.values[2],
+                },
+                Some(stop.values[1]),
+            )
+        } else {
+            assert!(position.2.is(Opcode::MoveToCorrection));
+            let p = PositionBody::read_body(&position.2.body).unwrap();
+            assert_eq!(p.actor, aim.actor);
+            (Position { x: p.x, y: p.y }, None)
+        };
+        aral(hero, |r, rx| {
+            let mut ranks = [0; 3];
+            ranks[slot as usize] = rank;
+            r.world.entities.set_ability_ranks(0, ranks);
+            r.world.entities.set_position(0, origin);
+            let mesh = crate::replication::messages::movement_point(&r.world, origin)[1];
+            if let Some(height) = height {
+                assert!((mesh - height).abs() < 0.001, "{game} #{n} {mesh} {height}");
+            }
+            let projected = r
+                .world
+                .project_cast_point(1, slot, Some(mesh), req.coordinates)
+                .unwrap();
+            assert!(
+                projected
+                    .iter()
+                    .zip(aim.coordinates)
+                    .all(|(a, b)| (*a - b).abs() < 0.001),
+                "{game} #{n} {hero:?} {slot:?} rank {rank}: {projected:?} vs {:?}",
+                aim.coordinates
+            );
+            let target = CastTarget::Point(Position {
+                x: projected[0],
+                y: projected[2],
+            });
+            let preview = r
+                .world
+                .preview_cast(1, slot, target)
+                .unwrap_or_else(|e| panic!("{game} #{n} {hero:?} {slot:?}: {e}"));
+            assert_eq!((preview.rank, preview.target), (rank, target));
+            assert_eq!(
+                r.receive(0, 0, request.clone()).unwrap(),
+                std::slice::from_ref(request),
+                "{game} #{n}"
+            );
+            let state = &r.seats[0].native_abilities;
+            let expected = Message::ability_point_used(1500, projected, aim.selector);
+            match (&state.catalog_cast, &state.cast) {
+                (Some(p), None) => {
+                    assert_eq!((p.source, p.slot, p.target), (1, slot, target));
+                    assert_eq!(p.reply, expected, "{game} #{n}");
+                }
+                (None, Some(p)) => {
+                    assert_eq!((hero, slot), (EntityTemplate::Idris, AbilitySlot::B));
+                    assert_eq!((p.slot, p.target), (slot, target));
+                    assert_eq!(p.reply, expected, "{game} #{n}");
+                    assert_eq!(state.chakram_height, projected[1]);
+                }
+                _ => panic!("{game} #{n} {hero:?} {slot:?} requires a single owner"),
+            }
+            let sent = advance(r, rx, TICK_HZ);
+            let mut plays = sent
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.is(Opcode::PlayPointAbility))
+                .map(|(at, m)| {
+                    (
+                        at,
+                        PlayPointAbilityBody::read_exact_or_padded(&m.body).unwrap(),
+                    )
+                })
+                .filter(|(_, p)| p.actor == 1500 && p.selector == aim.selector);
+            let (at, played) = plays
+                .next()
+                .unwrap_or_else(|| panic!("{game} #{n} {hero:?} {slot:?} missing play"));
+            assert!(
+                plays.next().is_none(),
+                "{game} #{n} {hero:?} {slot:?} duplicate play"
+            );
+            assert_eq!(
+                played.coordinates, projected,
+                "{game} #{n} {hero:?} {slot:?}"
+            );
+            if matches!(hero, EntityTemplate::Lance | EntityTemplate::Idris) {
+                check_stamina_play(&sent, hero, slot, at, play.1, projected);
+            }
+            let state = &r.seats[0].native_abilities;
+            assert!(
+                state.cast.is_none() && state.catalog_cast.is_none(),
+                "{game} #{n}"
+            );
+        });
+    }
+    assert_eq!(stops, 68);
+}

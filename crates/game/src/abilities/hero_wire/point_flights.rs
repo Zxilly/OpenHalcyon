@@ -4,13 +4,13 @@
 //! pierces targets and reaches the end of its ray without a stop message.
 //! Stormforged Spear has 70 ARAL launches and 51 witnessed hits. Only
 //! the exact connections that saw a launch may receive its 0410.
+use super::AbilityWireState;
 use super::{
     PendingProjectileFire, PendingProjectilePayload, View, data_slot, hero_wire_profile, packets,
 };
-use crate::Room;
-use crate::replication::SeatTickFrame;
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::Message;
+use halcyon_sim::{AbilitySlot, World};
 use halcyon_sim::{
     CombatEvent, Event, Position, ProjectileDefinition, ProjectileEnd, ProjectileId,
     ProjectileLaunchKind,
@@ -25,45 +25,71 @@ const RISE_SPEAR_HEIGHT: f32 = f32::from_bits(0x3fce_6644);
 const CENTER_BODY_HEIGHT: f32 = 1.0125;
 
 pub(crate) struct Flight {
-    wire_id: u32,
     generation: Option<u64>,
     height: f32,
 }
 
+pub(super) struct Recipe {
+    hero: EntityTemplate,
+    slot: AbilitySlot,
+    form: Form,
+}
+
+enum Form {
+    Mojo,
+    Spear,
+    Bullet { stop: Option<f32> },
+}
+
+/// The generic projector and the contact plan use the same selector.
+/// Last Rites pierces, so the client completes it without a 0410.
+pub(super) fn recipe(def: ProjectileDefinition) -> Option<Recipe> {
+    use ProjectileDefinition::*;
+    let (hero, slot, form) = match def {
+        BaptisteBadMojo | BaptisteBadMojoEmpowered => {
+            (EntityTemplate::Baptiste, AbilitySlot::A, Form::Mojo)
+        }
+        VaryaSpear => (EntityTemplate::Varya, AbilitySlot::A, Form::Spear),
+        CaineTripleTap => (
+            EntityTemplate::Caine,
+            AbilitySlot::A,
+            Form::Bullet {
+                stop: Some(LANE_HIT_HEIGHT),
+            },
+        ),
+        CaineExecution => (
+            EntityTemplate::Caine,
+            AbilitySlot::C,
+            Form::Bullet { stop: None },
+        ),
+        _ => return None,
+    };
+    Some(Recipe { hero, slot, form })
+}
+
 #[derive(Clone, Copy)]
 enum Bullet {
-    Launch(PendingProjectileFire, f32),
-    End(Option<Position>),
+    Launch(PendingProjectileFire, Option<f32>),
+    End(u32, Option<Position>),
 }
 
 impl Bullet {
-    fn project(
-        self,
-        view: &mut View,
-        id: ProjectileId,
-        generation: Option<u64>,
-    ) -> Option<Message> {
+    fn project(self, view: &mut View, generation: Option<u64>) -> Option<Message> {
         match self {
-            Self::Launch(launch, height) => {
+            Self::Launch(launch, stop) => {
                 let message = launch.fire_for_view(view)?;
-                if launch.operand != ProjectileDefinition::CaineExecution as u16 {
-                    view.point_flights.insert(
-                        id,
-                        Flight {
-                            wire_id: launch.proj_id,
-                            generation,
-                            height,
-                        },
-                    );
+                if let Some(height) = stop {
+                    view.point_flights
+                        .insert(launch.proj_id, Flight { generation, height });
                 }
                 Some(message)
             }
-            Self::End(hit) => {
-                let flight = view.point_flights.remove(&id)?;
+            Self::End(wire, hit) => {
+                let flight = view.point_flights.remove(&wire)?;
                 if flight.generation != generation {
                     return None;
                 }
-                packets::detonate_projectile(flight.wire_id, hit?, flight.height, 1)
+                packets::detonate_projectile(wire, hit?, flight.height, 1)
             }
         }
     }
@@ -91,7 +117,7 @@ impl Bullet {
                     param: 0.,
                 },
             },
-            ground + CENTER_BODY_HEIGHT,
+            Some(ground + CENTER_BODY_HEIGHT),
         )
     }
 
@@ -122,153 +148,147 @@ impl Bullet {
                     param: f32::from(rank == SPEAR_OVERDRIVE_RANK),
                 },
             },
-            hit_height,
+            Some(hit_height),
         )
     }
 }
 
-pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickFrame]) {
-    let aral = room.legacy_aral();
-    for event in events {
-        let (source, projectile, launch) = match *event {
-            Event::Combat(CombatEvent::ProjectileSpawned {
-                projectile,
-                source,
-                slot: Some(slot),
-                kind: ProjectileLaunchKind::Point { destination, .. },
-                def_override:
-                    Some(
-                        def @ (ProjectileDefinition::BaptisteBadMojo
-                        | ProjectileDefinition::BaptisteBadMojoEmpowered
-                        | ProjectileDefinition::CaineTripleTap
-                        | ProjectileDefinition::CaineExecution
-                        | ProjectileDefinition::VaryaSpear),
-                    ),
-                ..
-            }) => (source, projectile, Some((slot, destination, def))),
-            Event::Combat(CombatEvent::ProjectileEnded {
-                projectile: id @ ProjectileId::Hero(_),
-                source,
-                ..
-            }) => (source, id, None),
-            _ => continue,
-        };
-        let Some(index) = room.world.entities.gameplay_index(source) else {
-            continue;
-        };
-        let actor = &room.world.entities[index];
-        if !matches!(
-            EntityTemplate::from_raw(actor.type_id),
-            Some(EntityTemplate::Baptiste | EntityTemplate::Caine | EntityTemplate::Varya)
-        ) {
-            continue;
+/// A point flight is recorded only in the view that received its launch.
+/// The terminal action borrows the same connection generation and runs at
+/// ProjectileEnded, between the last contact and the resulting rewards.
+pub(super) struct Dispatch {
+    action: Bullet,
+    sight: Option<u8>,
+}
+
+impl Dispatch {
+    pub(super) fn prepare(
+        world: &World,
+        state: &mut AbilityWireState,
+        aral: bool,
+        event: &Event,
+    ) -> Option<Self> {
+        if let Event::Combat(CombatEvent::ProjectileEnded {
+            projectile: id @ ProjectileId::Hero(_),
+            source,
+            reason,
+            target,
+            position,
+        }) = *event
+        {
+            let wire = state.take_point(id, source)?;
+            let hit = position.filter(|_| reason == ProjectileEnd::Arrived && target.is_some());
+            return Some(Self {
+                action: Bullet::End(wire, hit),
+                sight: None,
+            });
         }
-        let team = actor.team;
-        let action = if let Some((slot, aim, ProjectileDefinition::VaryaSpear)) = launch {
-            let origin = room.world.entities.position(index);
-            let [_, ground, _] = crate::replication::messages::movement_point(&room.world, origin);
-            let cast =
-                room.ability_wire
+        let Event::Combat(CombatEvent::ProjectileSpawned {
+            projectile: id @ ProjectileId::Hero(_),
+            source,
+            slot: Some(slot),
+            kind: ProjectileLaunchKind::Point { destination, .. },
+            def_override: Some(def),
+            origin_actor: None,
+        }) = *event
+        else {
+            return None;
+        };
+        let recipe = recipe(def)?;
+        let index = world.entities.gameplay_index(source)?;
+        let actor = &world.entities[index];
+        if actor.type_id != recipe.hero.as_raw()
+            || slot != recipe.slot
+            || state.active_projectiles.contains_key(&id)
+        {
+            return None;
+        }
+        let ground = || {
+            crate::replication::messages::movement_point(world, world.entities.position(index))[1]
+        };
+        let aim = [destination.x, packets::GROUND_Y, destination.y];
+        let wire = state.projectile_ids.allocate();
+        let action = match recipe.form {
+            Form::Spear => {
+                let cast = state
                     .spear_casts
                     .remove(&source)
                     .unwrap_or(super::varya::Spear {
-                        coordinates: [aim.x, packets::GROUND_Y, aim.y],
+                        coordinates: aim,
                         quick: false,
                     });
-            Bullet::spear(
-                source,
-                room.ability_wire.projectile_ids.allocate(),
-                cast,
-                room.world.entities.ability_ranks(index)[super::sim_slot_idx(slot)],
-                ground,
-            )
-        } else if let Some((
-            _,
-            aim,
-            def @ (ProjectileDefinition::BaptisteBadMojo
-            | ProjectileDefinition::BaptisteBadMojoEmpowered),
-        )) = launch
-        {
-            let origin = room.world.entities.position(index);
-            let [_, ground, _] = crate::replication::messages::movement_point(&room.world, origin);
-            let coords = room.ability_wire.primary_aim.remove(&source).unwrap_or([
-                aim.x,
-                packets::GROUND_Y,
-                aim.y,
-            ]);
-            Bullet::mojo(
-                source,
-                room.ability_wire.projectile_ids.allocate(),
-                def,
-                coords,
-                ground,
-            )
-        } else if let Some((slot, destination, def)) = launch {
-            let spec = hero_wire_profile(actor.type_id)
-                .expect("Caine projectile profile")
-                .slot(data_slot(slot), 0);
-            Bullet::Launch(
-                PendingProjectileFire {
+                Bullet::spear(
                     source,
-                    proj_id: room.ability_wire.projectile_ids.allocate(),
-                    profile_word: spec.muzzle_hash(),
-                    baron_tube_instance: None,
-                    operand: def as u16,
-                    payload: PendingProjectilePayload::Point {
-                        height: packets::GROUND_Y,
-                        destination,
-                        param: 0.,
+                    wire,
+                    cast,
+                    world.entities.ability_ranks(index)[super::sim_slot_idx(slot)],
+                    ground(),
+                )
+            }
+            Form::Mojo => {
+                let coords = state.primary_aim.remove(&source).unwrap_or(aim);
+                Bullet::mojo(source, wire, def, coords, ground())
+            }
+            Form::Bullet { stop } => {
+                let spec = hero_wire_profile(actor.type_id)?.slot(data_slot(slot), 0);
+                Bullet::Launch(
+                    PendingProjectileFire {
+                        source,
+                        proj_id: wire,
+                        profile_word: spec.muzzle_hash(),
+                        baron_tube_instance: None,
+                        operand: def as u16,
+                        payload: PendingProjectilePayload::Point {
+                            height: packets::GROUND_Y,
+                            destination,
+                            param: 0.,
+                        },
                     },
-                },
-                LANE_HIT_HEIGHT,
-            )
-        } else {
-            Bullet::End(match *event {
-                Event::Combat(CombatEvent::ProjectileEnded {
-                    target: Some(_),
-                    reason: ProjectileEnd::Arrived,
-                    position,
-                    ..
-                }) => position,
-                _ => None,
-            })
+                    stop,
+                )
+            }
         };
-        for (i, ((seat, view), frame)) in room
-            .seats
-            .iter()
-            .zip(&mut room.scene_views)
-            .zip(&mut *frames)
-            .enumerate()
-        {
-            let viewer = room.world.entities[i].team;
-            let peer = seat.gameplay_peer();
-            if launch.is_some()
-                && (peer.is_none()
-                    || !seat.scene_events_ready()
-                    || (aral || room.world.is_stealthed(index))
-                        && viewer != team
-                        && !room.visible[usize::from(viewer)].contains(&source))
-            {
-                continue;
-            }
-            if let Some(message) = action.project(view, projectile, peer.map(|p| p.generation)) {
-                if launch.is_some() {
-                    frame.phase3_cast_launch.push(message);
-                } else {
-                    frame.phase4_impacts_health.push(message);
-                }
-            }
+        if matches!(action, Bullet::Launch(_, Some(_))) {
+            state.track_point(id, source, wire);
         }
-        room.project_observer_scenes(|view| {
-            action.project(view, projectile, None).map(|m| vec![m])
-        });
+        let sight = (aral || world.is_stealthed(index)).then_some(actor.team);
+        Some(Self { action, sight })
+    }
+
+    pub(super) fn launches(&self) -> bool {
+        matches!(self.action, Bullet::Launch(..))
+    }
+
+    pub(super) fn arrived(&self) -> bool {
+        matches!(self.action, Bullet::End(_, Some(_)))
+    }
+
+    pub(super) fn seat(
+        &self,
+        view: &mut View,
+        generation: Option<u64>,
+        viewer: u8,
+        visible: impl Fn(u32) -> bool,
+    ) -> Option<Message> {
+        if let Bullet::Launch(shot, _) = self.action
+            && (generation.is_none()
+                || self
+                    .sight
+                    .is_some_and(|team| viewer != team && !visible(shot.source)))
+        {
+            return None;
+        }
+        self.action.project(view, generation)
+    }
+
+    pub(super) fn observer(&self, view: &mut View) -> Option<Message> {
+        self.action.project(view, None)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use halcyon_sim::AbilitySlot;
 
     #[test]
     fn baptiste_reuses_the_play_height_but_explodes_above_the_launch_ground() {
@@ -324,22 +344,24 @@ mod tests {
                 0x3d19_2e1f
             });
             let launch = Bullet::mojo(1, shot.projectile, def, play.coordinates, origin_height);
-            let hit = Bullet::End(Some(Position {
-                x: position[0],
-                y: position[2],
-            }));
+            let hit = Bullet::End(
+                shot.projectile,
+                Some(Position {
+                    x: position[0],
+                    y: position[2],
+                }),
+            );
             let mut view = View::default();
-            let id = ProjectileId::Hero(17);
             view.declarations(&[HeroSpawnBody::new(399, 0, 1500, 0, 16).encode()]);
             for (action, original) in [(launch, fire), (hit, end)] {
-                let mut actual = action.project(&mut view, id, Some(5)).unwrap();
+                let mut actual = action.project(&mut view, Some(5)).unwrap();
                 assert!(crate::transport::recording::is_recordable_message(
                     actual.clone()
                 ));
                 actual.pad_transport_body();
                 assert_eq!(actual.body, original, "{line}");
             }
-            assert!(hit.project(&mut view, id, Some(5)).is_none());
+            assert!(hit.project(&mut view, Some(5)).is_none());
         }
         assert_eq!(counts, [9, 7]);
     }
@@ -380,28 +402,35 @@ mod tests {
                 rank.parse().unwrap(),
                 f32::from_bits(0x3d19_2e1f),
             );
-            let hit = Bullet::End(Some(Position {
-                x: position[0],
-                y: position[2],
-            }));
-            let id = ProjectileId::Hero(42);
+            let wire = observed.projectile;
+            let hit = Bullet::End(
+                wire,
+                Some(Position {
+                    x: position[0],
+                    y: position[2],
+                }),
+            );
             let mut view = View::default();
-            assert!(shot.project(&mut view, id, Some(1)).is_none());
+            assert!(shot.project(&mut view, Some(1)).is_none());
             view.declarations(&[HeroSpawnBody::new(413, 0, 1500, 0, observed.slots[0]).encode()]);
-            assert!(hit.project(&mut view, id, Some(1)).is_none());
+            assert!(hit.project(&mut view, Some(1)).is_none());
             for (action, expected) in [(shot, fire), (hit, end)] {
-                let mut message = action.project(&mut view, id, Some(1)).unwrap();
+                let mut message = action.project(&mut view, Some(1)).unwrap();
                 assert!(crate::transport::recording::is_recordable_message(
                     message.clone()
                 ));
                 message.pad_transport_body();
                 assert_eq!(message.body, expected, "{line}");
             }
-            assert!(hit.project(&mut view, id, Some(1)).is_none());
-            assert!(shot.project(&mut view, id, Some(1)).is_some());
-            assert!(hit.project(&mut view, id, Some(2)).is_none());
-            assert!(shot.project(&mut view, id, Some(2)).is_some());
-            assert!(Bullet::End(None).project(&mut view, id, Some(2)).is_none());
+            assert!(hit.project(&mut view, Some(1)).is_none());
+            assert!(shot.project(&mut view, Some(1)).is_some());
+            assert!(hit.project(&mut view, Some(2)).is_none());
+            assert!(shot.project(&mut view, Some(2)).is_some());
+            assert!(
+                Bullet::End(wire, None)
+                    .project(&mut view, Some(2))
+                    .is_none()
+            );
             assert!(view.point_flights.is_empty());
         }
     }
@@ -409,9 +438,11 @@ mod tests {
     #[test]
     fn caine_flights_match_01_and_only_a_witness_gets_a_hit() {
         let mut view = View::default();
-        let id = ProjectileId::Hero(24);
         let shot = |slot, def, proj_id, x, z| {
             let profile = hero_wire_profile(EntityTemplate::Caine.as_raw()).unwrap();
+            let Form::Bullet { stop } = recipe(def).unwrap().form else {
+                panic!("Caine bullet")
+            };
             Bullet::Launch(
                 PendingProjectileFire {
                     source: 1,
@@ -428,7 +459,7 @@ mod tests {
                         param: 0.,
                     },
                 },
-                LANE_HIT_HEIGHT,
+                stop,
             )
         };
         let a = shot(
@@ -445,16 +476,19 @@ mod tests {
             0x4249_fea2,
             0x40c5_cdc8,
         );
-        let hit = Bullet::End(Some(Position {
-            x: f32::from_bits(0xc089_400c),
-            y: f32::from_bits(0x4128_aaa6),
-        }));
-        assert!(a.project(&mut view, id, Some(1)).is_none());
+        let hit = Bullet::End(
+            4428,
+            Some(Position {
+                x: f32::from_bits(0xc089_400c),
+                y: f32::from_bits(0x4128_aaa6),
+            }),
+        );
+        assert!(a.project(&mut view, Some(1)).is_none());
         view.declarations(&[halcyon_protocol::HeroSpawnBody::new(915, 0, 1500, 0, 16).encode()]);
-        assert!(hit.project(&mut view, id, Some(1)).is_none());
+        assert!(hit.project(&mut view, Some(1)).is_none());
         let fixture = include_str!("../../modes/aral/fixtures/aral_caine_bullets.tsv");
         for (action, row) in [a, hit, c].into_iter().zip(fixture.lines().skip(1)) {
-            let mut message = action.project(&mut view, id, Some(1)).unwrap();
+            let mut message = action.project(&mut view, Some(1)).unwrap();
             assert!(crate::transport::recording::is_recordable_message(
                 message.clone()
             ));
@@ -467,11 +501,15 @@ mod tests {
             assert_eq!(message.opcode, u16::from_str_radix(op, 16).unwrap());
             assert_eq!(message.body, crate::modes::aral::fixtures::bytes(body));
         }
-        assert!(hit.project(&mut view, id, Some(1)).is_none());
-        assert!(a.project(&mut view, id, Some(1)).is_some());
-        assert!(hit.project(&mut view, id, Some(2)).is_none());
-        assert!(a.project(&mut view, id, Some(2)).is_some());
-        assert!(Bullet::End(None).project(&mut view, id, Some(2)).is_none());
+        assert!(hit.project(&mut view, Some(1)).is_none());
+        assert!(a.project(&mut view, Some(1)).is_some());
+        assert!(hit.project(&mut view, Some(2)).is_none());
+        assert!(a.project(&mut view, Some(2)).is_some());
+        assert!(
+            Bullet::End(4428, None)
+                .project(&mut view, Some(2))
+                .is_none()
+        );
         assert!(view.point_flights.is_empty());
     }
 }

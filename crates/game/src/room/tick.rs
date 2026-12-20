@@ -3,7 +3,7 @@ use super::state::Room;
 use crate::abilities;
 use crate::host::admin_views::{RoomEndReason, RoomPhase};
 use crate::modes::{aral, fold_blitz, fun_modes, scene};
-use crate::replication::npc_projectile;
+use crate::replication::{npc_attack, npc_projectile};
 use crate::transport;
 use halcyon_protocol::ce::{KnownQueue, NativeMode};
 use halcyon_sim::{BotDiagnostics, Event};
@@ -77,6 +77,7 @@ impl ProjectileFrame {
                         ..
                     }
                     | CombatEvent::NpcProjectile { .. }
+                    | CombatEvent::BasicProjectile { .. }
                     | CombatEvent::GwenProjectile { .. }
                     | CombatEvent::LyraProjectile { .. }
                     | CombatEvent::BaronProjectile { .. }
@@ -250,43 +251,54 @@ impl Room {
         self.record_combat_metrics(&events);
         if legacy {
             abilities::publish_before_impacts(self, &events);
+            abilities::hero_wire::lorelai::prepare_snaps(
+                &self.world,
+                &mut self.ability_wire,
+                &events,
+            );
         }
         let attack_parities = self.next_attack_parities(&events);
         let attack_reveals = self.next_attack_reveals(&events);
         let announcements = self.aral_announcements.prepare(&self.world, &events);
-        self.tick_observers_with_parities(
-            &events,
-            &attack_parities,
-            &attack_reveals,
-            &announcements,
-        );
-        if !observer_camps.is_empty() {
-            self.publish_observers(&observer_camps);
-        }
+        let contacts = abilities::hero_wire::contacts::Plan::prepare(self, &events);
+        let releases =
+            npc_attack::Releases::prepare(self, &contacts, &attack_parities, &attack_reveals);
+        let observers = self.prepare_observers(&contacts, &releases, &announcements);
         // Single-tick causally ordered FrameFlush across all 5 phases:
         // 1. Declarations & Enter-AoI -> 2. Movement & ForcedMove -> 3. Cast Start & Launch ->
         // 4. Impacts, Health & Deaths -> 5. Cleanup & Clock.
-        let mut seat_frames = self.build_replication_frames(
-            &events,
-            &actor_deltas,
-            &team_camps,
-            &attack_parities,
-            &attack_reveals,
-        );
+        let mut seat_frames =
+            self.project_replication_frames(&contacts, &actor_deltas, &team_camps, &releases);
+        let reactions =
+            legacy.then(|| abilities::hero_wire::prepare_aral(self, &contacts, &seat_frames));
+        if let Some(frame) = observers {
+            self.publish_observer_frame(frame, reactions.as_ref());
+        }
+        if !observer_camps.is_empty() {
+            self.publish_observers(&observer_camps);
+        }
+        let interruptions = reactions
+            .map(|frame| abilities::hero_wire::route_aral(self, frame, &mut seat_frames))
+            .unwrap_or_default();
         after_purchases.append(self, &mut seat_frames);
         aral::death::collect_flush_into_frames(self, self.world.tick, &mut seat_frames);
-        aral::stun::collect(self, &events, &mut seat_frames);
+        aral::stun::collect_plan(self, &contacts, &mut seat_frames, &interruptions);
         if legacy {
             aral::spin_up::collect(self, &events, &mut seat_frames);
         }
-        npc_projectile::collect_into_frames(self, &events, &attack_parities, &mut seat_frames);
+        npc_projectile::collect_prepared(
+            self,
+            &events,
+            &attack_parities,
+            &releases,
+            &mut seat_frames,
+        );
         scene::spawn_stage::collect_into_frames(self, &mut seat_frames);
         scene::collect_shops_into_frames(self, &mut seat_frames);
         self.collect_scene_views_into_frames(legacy || self.solo_scene(), &mut seat_frames);
         if !legacy {
             self.collect_modern_abilities_into_frames(&events, &mut seat_frames);
         }
-        abilities::hero_wire::point_flights::collect(self, &events, &mut seat_frames);
         crate::replication::caine::collect_markers(self, &mut seat_frames);
         aral::announcements::collect_into_frames(self, &announcements, &mut seat_frames);
         self.flush_seat_frames(seat_frames);
@@ -446,68 +458,42 @@ impl Room {
         use crate::replication::messages::wire_id;
         use halcyon_sim::ProgressionEvent;
 
-        // Spawn-stage buffs (`def=254` / `def=253`) are emitted with stable instances by
-        // `scene::spawn_stage::collect_into_frames`; filter duplicate `BuffApplied`
-        // for those two kinds before calling `collect_tick_frames` so `t=15s` emits `def=254` once.
-        let filtered_events: Vec<Event> = events
-            .iter()
-            .filter(|ev| {
-                !matches!(
-                    ev,
-                    Event::Combat(CombatEvent::BuffApplied { buff })
-                        if matches!(
-                            buff.kind,
-                            halcyon_sim::SimBuffKind::SpawnStageMatchStartSpeedBoost
-                                | halcyon_sim::SimBuffKind::SpawnStageRechargeAndSpeed
-                                | halcyon_sim::SimBuffKind::RecallChannel
-                        )
-                )
-            })
-            .cloned()
-            .collect();
         let ability_frames = abilities::hero_wire::collect_tick_frames_for_seats(
             &self.world,
             &mut self.ability_wire,
             &self.seats,
             &self.scene_views,
-            &filtered_events,
+            events,
             seat_frames,
         );
-        // Keep the original three-coordinate aim until its play is emitted.
+        // A play can precede release by many ticks. Keep the request's
+        // selector and exact target for a possible single-windup cancel.
         for event in events {
-            let (source, slot) = match *event {
-                Event::Combat(CombatEvent::CastStarted {
-                    source,
-                    slot,
-                    target,
-                    ..
-                }) if self.world.entities.gameplay_index(source).is_some_and(|i| {
-                    abilities::hero_wire::plays_on_release(
-                        self.world.entities[i].type_id,
+            let (source, slot, target) = match *event {
+                Event::Combat(CombatEvent::CastCancelled { source, slot }) => (source, slot, None),
+                Event::Combat(
+                    CombatEvent::CastReleased {
+                        source,
                         slot,
                         target,
-                    )
-                }) =>
-                {
-                    continue;
-                }
-                Event::Combat(
-                    CombatEvent::CastStarted { source, slot, .. }
-                    | CombatEvent::CastCancelled { source, slot }
-                    | CombatEvent::CastReleased { source, slot, .. }
-                    | CombatEvent::Cast { source, slot, .. },
-                ) => (source, slot),
+                        ..
+                    }
+                    | CombatEvent::Cast {
+                        source,
+                        slot,
+                        target,
+                        ..
+                    },
+                ) => (source, slot, Some(target)),
                 _ => continue,
             };
-            if let Some(idx) = self.world.entities.iter().position(|e| e.id == source)
+            if let Some(idx) = self.world.entities.gameplay_index(source)
                 && let Some(seat) = self.seats.get_mut(idx)
-                && seat
-                    .native_abilities
-                    .catalog_cast
-                    .as_ref()
-                    .is_some_and(|p| p.source == source && p.slot == slot)
             {
-                seat.native_abilities.catalog_cast = None;
+                seat.native_abilities.catalog_cast.take_if(|pending| {
+                    (pending.source, pending.slot) == (source, slot)
+                        && target.is_none_or(|aim| pending.target == aim)
+                });
             }
         }
         let mut learned_grants = Vec::new();
@@ -573,11 +559,7 @@ impl Room {
                 _ => {}
             }
         }
-        self.route_ability_tick_frames_with_extra_observer(
-            ability_frames,
-            &learned_grants,
-            seat_frames,
-        );
+        self.route_ability_projections(ability_frames, &learned_grants, None, seat_frames);
     }
 
     /// Routes [`abilities::AbilityTickFrames`] into causal phases (`phase3_cast_launch`,
@@ -588,13 +570,14 @@ impl Room {
         ability_frames: abilities::AbilityTickFrames,
         seat_frames: &mut [crate::replication::SeatTickFrame],
     ) {
-        self.route_ability_tick_frames_with_extra_observer(ability_frames, &[], seat_frames);
+        self.route_ability_projections(ability_frames, &[], None, seat_frames);
     }
 
-    fn route_ability_tick_frames_with_extra_observer(
+    pub(crate) fn route_ability_projections(
         &mut self,
         ability_frames: abilities::AbilityTickFrames,
         extra_observer: &[crate::Message],
+        plan: Option<&abilities::hero_wire::contacts::Plan<'_>>,
         seat_frames: &mut [crate::replication::SeatTickFrame],
     ) {
         use crate::Opcode;
@@ -603,16 +586,16 @@ impl Room {
         for (delivery, batch) in &ability_frames.cast_and_launch {
             self.route_ability_delivery_to_seats(*delivery, batch, true, seat_frames);
         }
+        ability_frames.place_contacts(self.world.is_aral_lane(), seat_frames);
         for (delivery, batch) in &ability_frames.impact_and_cleanup {
             self.route_ability_delivery_to_seats(*delivery, batch, false, seat_frames);
         }
-        ability_frames.place_rise_reveals(&self.world, &self.scene_views, seat_frames);
-        ability_frames.place_shimmer(seat_frames);
-        ability_frames.place_chakram_hits(seat_frames);
+        ability_frames.place_solar_stops(seat_frames);
         ability_frames.place_dash_projectiles(seat_frames);
 
         // Coalesce all observer frames for this tick into one batch per observer.
-        let has_observer_work = !extra_observer.is_empty()
+        let has_observer_work = ability_frames.has_view_dependent_launches()
+            || !extra_observer.is_empty()
             || !ability_frames.cast_and_launch.is_empty()
             || !ability_frames.impact_and_cleanup.is_empty();
         if !has_observer_work {
@@ -634,7 +617,7 @@ impl Room {
                     continue;
                 }
                 match *delivery {
-                    TargetedDelivery::PrivateSeat(_) => {}
+                    TargetedDelivery::PrivateSeat(_) | TargetedDelivery::PrivateImpact(_) => {}
                     TargetedDelivery::DeclaredChild { slot, actor } => {
                         if view_opt
                             .as_deref()
@@ -695,6 +678,9 @@ impl Room {
                 }
             }
             if let Some(view) = view_opt {
+                if let Some(plan) = plan {
+                    aral::stun::retain_cancellations(plan, view, &mut batch);
+                }
                 view.mirror.observe_child_lifecycle(&batch);
             }
             (!batch.is_empty()).then_some(batch)
@@ -778,12 +764,16 @@ impl Room {
         };
 
         match delivery {
-            TargetedDelivery::PrivateSeat(seat_idx) => {
+            TargetedDelivery::PrivateSeat(seat_idx) | TargetedDelivery::PrivateImpact(seat_idx) => {
                 if let Some(seat) = self.seats.get(seat_idx)
                     && seat.scene_events_ready()
                     && seat.gameplay_peer().is_some()
                     && let Some(frame) = seat_frames.get_mut(seat_idx)
                 {
+                    if matches!(delivery, TargetedDelivery::PrivateImpact(_)) {
+                        frame.phase4_impacts_health.extend(batch.iter().cloned());
+                        return;
+                    }
                     if is_cast_or_launch
                         && let [message] = batch
                         && let Some(view) = self.scene_views.get(seat_idx)
@@ -934,8 +924,7 @@ impl Room {
     }
 
     /// Publishes only the legacy hero-ability events not yet subsumed by `collect_tick_frames`
-    /// (`Skedaddle`, `RebootRecovered`, `ChillWindsRoot`, Silvernail tripwires).
-    /// Note: Reim B's `0x0419 Effect_Reim_B_AOE_Range` is emitted in Phase 3 by `hero_wire`.
+    /// (`Skedaddle`, `RebootRecovered`, Silvernail tripwires).
     fn publish_legacy_hero_ability_fallbacks(&mut self, events: &[Event]) {
         use halcyon_sim::HeroAbilityEvent;
         let legacy_subset: Vec<Event> = events
@@ -946,7 +935,6 @@ impl Room {
                     Event::HeroAbility(
                         HeroAbilityEvent::Skedaddle { .. }
                             | HeroAbilityEvent::RebootRecovered { .. }
-                            | HeroAbilityEvent::ChillWindsRoot { .. }
                     )
                 )
             })

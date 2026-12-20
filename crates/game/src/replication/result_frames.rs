@@ -12,7 +12,7 @@ pub(crate) fn statistics_snapshot(world: &World) -> std::io::Result<Message> {
     statistics::snapshot(world)
 }
 
-/// Crystal shatter slow-motion playback multiplier emitted alongside `0x0452 CrystalShattered`.
+/// Existing slow-motion presentation for queues outside Casual ARAL.
 const CRYSTAL_SHATTER_SIM_SPEED: f32 = 0.25;
 
 /// Returns the defeated Vain Crystal actor ID across all modes when a match ends by crystal loss.
@@ -34,11 +34,17 @@ pub(crate) fn append_postgame(
     out: &mut Vec<Message>,
     ev: &halcyon_sim::Event,
     crystal: Option<u32>,
+    legacy_aral: bool,
 ) {
     if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev
         && Some(*id) == crystal
     {
         out.push(halcyon_protocol::CrystalShatteredBody.encode());
+        // All five ARAL crystal endings keep the ordinary world clock
+        // until 048D. None sends 0476 (e.g. game 06 #21478–21479).
+        if legacy_aral {
+            return;
+        }
         out.push(
             halcyon_protocol::SetSimulationSpeedBody {
                 speed: CRYSTAL_SHATTER_SIM_SPEED,
@@ -243,7 +249,7 @@ mod tests {
     }
 
     #[test]
-    fn crystal_shatter_emits_0452_and_0476_slow_motion_in_all_modes() {
+    fn blitz_crystal_shatter_keeps_the_slow_motion_control() {
         let mut w = World::new(7, 6);
         w.use_six_human_roster().unwrap();
         w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
@@ -263,7 +269,7 @@ mod tests {
             id: crystal_id,
             killer: 1,
         });
-        append_postgame(&mut out, &ev, lost_crystal(&w));
+        append_postgame(&mut out, &ev, lost_crystal(&w), false);
         assert_eq!(out.len(), 2);
         assert_eq!(
             out[0].known_opcode(),

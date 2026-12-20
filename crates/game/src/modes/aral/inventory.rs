@@ -1,4 +1,6 @@
 //! Authorize native ARAL slot swaps on the current seat's original world stream.
+pub(crate) mod equipment;
+
 use crate::replication::messages;
 use crate::transport;
 use crate::{Message, Room};

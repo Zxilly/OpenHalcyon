@@ -1,11 +1,17 @@
 //! Free second presses in Casual ARAL. Never infer a release just from
 //! a recast window closing (timeout, death and interruption can close it).
-use super::super::{catalog, publish_visible};
-use crate::{Message, Room};
+use super::super::catalog;
+use super::presentation::Cast;
+use crate::{Message, Room, Seat};
 use halcyon_data::EntityTemplate;
-use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event, World};
+use halcyon_sim::{AbilitySlot, CastTarget, CombatEvent, Event, HeroAbilityEvent, World};
 
-fn play(world: &World, events: &[Event]) -> Option<(u32, Message)> {
+enum Recast {
+    Direct { cast: Cast, play: Message },
+    ArcRecursion,
+}
+
+fn play(world: &World, seats: &mut [Seat], events: &[Event]) -> Option<Recast> {
     // A native sigil can expire between validation and detonation. The
     // committed Cast is present only when there was still a field to remove.
     let [
@@ -29,47 +35,74 @@ fn play(world: &World, events: &[Event]) -> Option<(u32, Message)> {
     if (source, slot, target) != (actor, committed, aim) {
         return None;
     }
-    let hero = world.entities[world.entities.gameplay_index(*source)?].type_id;
+    let index = world.entities.gameplay_index(*source)?;
+    let hero = world.entities[index].type_id;
+    let mut effects = rest
+        .iter()
+        .take_while(|e| !matches!(e, Event::Combat(CombatEvent::CastReleased { .. })));
     match (EntityTemplate::from_raw(hero)?, *slot, *target) {
         (EntityTemplate::Lyra, AbilitySlot::A, CastTarget::SelfCast) => {}
         (EntityTemplate::Amael, AbilitySlot::A, CastTarget::Point(_))
-        | (EntityTemplate::Inara, AbilitySlot::C, CastTarget::Point(_)) => {
-            let cleared = rest
-                .iter()
-                .take_while(|e| !matches!(e, Event::Combat(CombatEvent::CastReleased { .. })))
-                .any(|e| {
-                    matches!(e, Event::Combat(CombatEvent::AbilityOverrideChanged {
+        | (EntityTemplate::Inara, AbilitySlot::C, CastTarget::Point(_))
+        | (EntityTemplate::Rona, AbilitySlot::B, CastTarget::Entity(_)) => {
+            let cleared = effects.any(|e| {
+                matches!(e, Event::Combat(CombatEvent::AbilityOverrideChanged {
                     source: caster, slot: ability, stage: 0, ..
                 }) if (caster, ability) == (source, slot))
-                });
+            });
             if !cleared {
                 return None;
             }
         }
+        // 0412/5 and 0412/6 can each be a free dash. Its VaryaDash
+        // event owns the full batch, including the charged sub-ability.
+        (EntityTemplate::Varya, AbilitySlot::B, CastTarget::Point(point)) => {
+            let moved = effects.any(|e| {
+                matches!(e, Event::HeroAbility(HeroAbilityEvent::VaryaDash {
+                    source: caster, point: aim, ..
+                }) if caster == source && *aim == point)
+            });
+            return moved.then_some(Recast::ArcRecursion);
+        }
         _ => return None,
     }
     let selector = catalog::unique_recast_selector(hero, *slot)?;
-    let msg =
-        catalog::cast_message_with_selector(world, *source, hero, *slot, Some(selector), *target)?;
-    Some((*source, msg))
+    let play = seats
+        .get_mut(index)
+        .and_then(|seat| {
+            seat.native_abilities
+                .catalog_cast
+                .take_if(|p| p.matches(*source, *slot, *target))
+        })
+        .filter(|p| catalog::reply_selector(&p.reply) == Some(selector))
+        .map(|p| p.reply)
+        .or_else(|| {
+            catalog::cast_message_with_selector(
+                world,
+                *source,
+                hero,
+                *slot,
+                Some(selector),
+                *target,
+            )
+        })?;
+    Some(Recast::Direct {
+        cast: Cast {
+            index,
+            slot: *slot,
+            target: *target,
+            cost: None,
+        },
+        play,
+    })
 }
 
 pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) -> bool {
-    let Some((actor, msg)) = play(&room.world, events) else {
-        return false;
-    };
-    if let Some(seat) = room
-        .world
-        .entities
-        .gameplay_index(actor)
-        .and_then(|i| room.seats.get_mut(i))
-        && let Some(Event::Combat(CombatEvent::CastReleased { slot, .. })) = events.first()
-    {
-        seat.native_abilities
-            .catalog_cast
-            .take_if(|p| p.slot == *slot);
+    match play(&room.world, &mut room.seats, events) {
+        Some(Recast::Direct { cast, play }) => cast.publish(room, play),
+        Some(Recast::ArcRecursion) => {}
+        None => return false,
     }
-    publish_visible(room, &[actor], &[msg]);
     true
 }
 
@@ -121,9 +154,9 @@ mod tests {
                     projectiles: vec![],
                 }),
             ];
-            assert!(play(&world, &events[..1]).is_none());
+            assert!(play(&world, &mut [], &events[..1]).is_none());
             if point.is_some() {
-                assert!(play(&world, &events).is_none());
+                assert!(play(&world, &mut [], &events).is_none());
                 events.push(Event::Combat(CombatEvent::AbilityOverrideChanged {
                     source,
                     slot,
@@ -131,9 +164,14 @@ mod tests {
                     remaining_seconds: 0.,
                 }));
             }
-            assert!(play(&world, &events[1..]).is_none());
-            let (actor, msg) = play(&world, &events).unwrap();
-            assert_eq!(actor, source);
+            assert!(play(&world, &mut [], &events[1..]).is_none());
+            let Some(Recast::Direct { cast, play: msg }) = play(&world, &mut [], &events) else {
+                panic!("missing direct recast for {hero:?}");
+            };
+            assert_eq!(world.entities[cast.index].id, source);
+            assert_eq!(cast.target, target);
+            assert_eq!(cast.slot, slot);
+            assert_eq!(cast.cost, None);
             assert_eq!(catalog::reply_selector(&msg), Some(expected));
             if let Some((x, y)) = point {
                 assert!(msg.is(crate::Opcode::PlayPointAbility));
@@ -149,7 +187,7 @@ mod tests {
                 target,
                 energy_spent: Some(10.),
             });
-            assert!(play(&world, &events).is_none());
+            assert!(play(&world, &mut [], &events).is_none());
         }
     }
 }

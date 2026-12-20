@@ -2,6 +2,200 @@ use super::*;
 use crate::replication::{messages, npc_attack};
 use halcyon_sim::{CaineImpact, CombatEvent, Event};
 
+fn loaded(world: &mut World) -> CaineMagazine {
+    world.enable_builtin_hero_kits();
+    world.entities[0].type_id = halcyon_data::EntityTemplate::Caine.as_raw();
+    world.start_aral_caine(1).unwrap();
+    for _ in 0..=CAINE_RELOAD_TICKS {
+        world.step();
+    }
+    let clip = world.caine_magazine(1).unwrap();
+    assert_eq!(clip.remaining, clip.perk.capacity());
+    clip
+}
+
+fn balances(batch: &[Message]) -> Vec<(u32, u16)> {
+    batch
+        .iter()
+        .filter_map(|m| match m.fields().ok()? {
+            Fields::BuffApplication(app)
+                if app.prefix.target == 1500
+                    && matches!(
+                        Def::from_raw(app.prefix.definition),
+                        Some(Def::CaineAmmoPerk | Def::CaineAmmoPerkTalent)
+                    ) =>
+            {
+                Some((app.prefix.instance, app.extras?.stacks))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn hidden_reload_is_declared_once_on_reveal_and_before_the_first_visible_shot() {
+    use crate::modes::aral;
+    use crate::replication::aral_tests::{connect, room_with_six_seats};
+    use crate::transport::Delivery;
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    let clip = loaded(&mut room.world);
+    let seat = (1..6)
+        .find(|&i| room.world.entities[i].team != room.world.entities[0].team)
+        .unwrap();
+    let team = room.world.entities[seat].team;
+    let spawn = room.world.entities.position(seat);
+    let near = room.world.entities.position(0);
+    let mut rx = connect(&mut room, seat);
+    let mut drain = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect::<Vec<_>>()
+    };
+    let masked = aral::opening(&mut room, seat, Some(team));
+    let expected = [(handle(clip.instance), u16::from(clip.remaining))];
+    assert!(balances(&masked).is_empty());
+    assert_eq!(balances(&aral::opening(&mut room, seat, None)), expected);
+    room.scene_views[seat].declarations(&masked);
+    assert!(room.scene_views[seat].knows(1));
+    // All seats receive 1208 and the three NoAmmo overrides at match
+    // start even if they cannot see the 2.05s load that clears them.
+    let blocked = effect(
+        1500,
+        clip.instance - 1,
+        Def::CaineOutOfAmmo,
+        CAINE_RELOAD_TICKS,
+    );
+    observe_empty(&mut room.scene_views[seat], &blocked);
+    let load = Event::Combat(CombatEvent::CaineAmmo {
+        actor: 1,
+        change: CaineAmmo::Load {
+            perk: clip.perk,
+            instance: clip.instance,
+            opening: true,
+            clear_empty: true,
+        },
+    });
+    room.replicate(&[load]);
+    assert!(balances(&drain()).is_empty());
+    for first in [true, false] {
+        room.world.entities.set_position(seat, near);
+        room.replicate(&[]);
+        let batch = drain();
+        assert!(room.visible[usize::from(team)].contains(&1));
+        let unlocks = batch
+            .iter()
+            .filter(|m| m.is(crate::Opcode::ClearAbilityOverride))
+            .count();
+        assert_eq!(unlocks, if first { 3 } else { 0 });
+        if first {
+            assert_eq!(balances(&batch), expected);
+        } else {
+            assert!(balances(&batch).is_empty());
+        }
+        room.world.entities.set_position(seat, spawn);
+        room.replicate(&[]);
+        assert!(!room.visible[usize::from(team)].contains(&1));
+        assert!(balances(&drain()).is_empty());
+    }
+    // Reconnect in fog. This socket did not witness the original grant.
+    room.scene_views[seat] = View::default();
+    room.scene_views[seat].declarations(&masked);
+    room.world.entities.set_position(seat, near);
+    let shot = |remaining| {
+        Event::Combat(CombatEvent::CaineAmmo {
+            actor: 1,
+            change: CaineAmmo::Fire {
+                instance: clip.instance,
+                remaining,
+                control: clip.instance + 9,
+                empty: None,
+            },
+        })
+    };
+    room.replicate(&[shot(4), shot(3)]);
+    let batch = drain();
+    assert_eq!(balances(&batch), [(handle(clip.instance), 5)]);
+    let stacks: Vec<_> = batch
+        .iter()
+        .enumerate()
+        .filter_map(|(index, message)| {
+            let update = message.buff_stack()?;
+            (update.instance == handle(clip.instance)).then_some((index, update.count))
+        })
+        .collect();
+    assert_eq!(
+        stacks.iter().map(|&(_, count)| count).collect::<Vec<_>>(),
+        [4, 3]
+    );
+    assert_eq!(
+        balances(&batch[..stacks[0].0]),
+        [(handle(clip.instance), 5)]
+    );
+    assert!(
+        !batch
+            .iter()
+            .any(|m| m.is(crate::Opcode::ClearAbilityOverride))
+    );
+    assert_eq!(
+        room.scene_views[seat].caine_ammo[0].balance.unwrap().rounds,
+        3
+    );
+}
+
+#[tokio::test]
+async fn restored_balances_keep_the_first_instance_until_empty_or_slot_reuse() {
+    let shared = crate::replication::aral_tests::room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    let clip = loaded(&mut room.world);
+    let mut view = View::default();
+    let spawn = halcyon_protocol::HeroSpawnBody::new(915, 0, 1500, 1, 16).encode();
+    let mut scene = vec![spawn];
+    messages::append_hero_snapshot(&mut scene, &room.world, room.world.entities.view(0));
+    view.declarations(&scene);
+    let mut out = vec![];
+    reveal(&mut view, 1, clip, room.world.tick, &mut out);
+    assert!(out.is_empty());
+    let reload = CaineAmmo::Load {
+        instance: clip.instance + 4,
+        perk: clip.perk,
+        opening: false,
+        clear_empty: false,
+    };
+    deliver(&mut view, &room.world, 1, reload, &mut out);
+    assert_eq!(
+        balances(&out),
+        [(handle(clip.instance + 4), u16::from(clip.remaining))]
+    );
+    out.clear();
+    let shot = |remaining| CaineAmmo::Fire {
+        instance: clip.instance,
+        remaining,
+        control: clip.instance + 7,
+        empty: None,
+    };
+    deliver(&mut view, &room.world, 1, shot(2), &mut out);
+    assert!(balances(&out).is_empty());
+    assert_eq!(out[0].buff_stack().unwrap().instance, handle(clip.instance));
+    let mut checkpoint = vec![];
+    append_snapshot(
+        &mut checkpoint,
+        &room.world,
+        1,
+        &HeroSnapshot::MaskedAralRecording(view.caine_ammo[0]),
+    );
+    assert_eq!(balances(&checkpoint), [(handle(clip.instance), 2)]);
+    deliver(&mut view, &room.world, 1, shot(0), &mut out);
+    assert!(view.caine_ammo[0].balance.is_none());
+    view.declarations(&scene);
+    view.declarations(&[halcyon_protocol::HeroSpawnBody::new(268, 0, 1501, 1, 16).encode()]);
+    assert!(view.caine_ammo[0].balance.is_none());
+    out.clear();
+    deliver(&mut view, &room.world, 1, shot(1), &mut out);
+    assert!(out.is_empty());
+}
+
 #[test]
 fn aral_caine_reload_shots_and_empty_clip_match_original_actor_stream() {
     // Seven excerpts from 01, Caine 1500. Generated ids are supplied by
@@ -201,12 +395,13 @@ async fn caine_dry_fire_and_impact_effects_match_original_release_order_and_payl
         actor: 1,
         instance: 5384,
         release: Some(AttackReleaseEffects {
-            target,
+            event: 0,
             global: Some(5385),
             baron_charge: None,
         }),
     }
-    .append(&mut out);
+    .grants(None)
+    .append(true, &mut out);
     super::super::feedback::append(
         &mut out,
         1,

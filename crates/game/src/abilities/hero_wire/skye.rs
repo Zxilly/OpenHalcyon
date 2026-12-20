@@ -32,10 +32,78 @@ impl Timed {
 #[derive(Clone, Copy)]
 struct Lock {
     target: u32,
+    recipient: Recipient,
     target_mark: Timed,
     indicator: u32,
     owner_mark: u32,
     strafe: Timed,
+}
+
+#[derive(Clone, Copy)]
+enum Recipient {
+    Unit,
+    Mine(u8),
+    RemovedMine,
+}
+
+impl Lock {
+    fn target_snapshot(self, source: u32, tick: u64, out: &mut Vec<Message>) {
+        out.push(apply(
+            source,
+            self.target,
+            self.target_mark.instance,
+            Def::SkyeLockedOnTarget,
+            self.target_mark.remaining(tick),
+            true,
+        ));
+        out.push(apply(
+            source,
+            self.target,
+            self.indicator,
+            Def::SkyeHardLockIndicator,
+            -1.,
+            true,
+        ));
+    }
+}
+
+pub(super) fn mine_snapshot(
+    perks: &std::collections::BTreeMap<u32, Perk>,
+    actor: u32,
+    view: &View,
+    tick: u64,
+    out: &mut Vec<Message>,
+) {
+    for (&source, perk) in perks {
+        if let Some(lock) = perk.lock
+            && matches!(lock.recipient, Recipient::Mine(_))
+            && u32::from(wire_id(lock.target)) == actor
+            && lock.target_mark.until > tick
+            && view.knows(source)
+        {
+            lock.target_snapshot(source, tick, out);
+        }
+    }
+}
+
+pub(super) fn mine_died(
+    state: &mut AbilityWireState,
+    actor: u32,
+    tick: u64,
+    out: &mut Vec<Message>,
+) {
+    for perk in state.skye.values_mut() {
+        if let Some(lock) = &mut perk.lock
+            && matches!(lock.recipient, Recipient::Mine(_))
+            && u32::from(wire_id(lock.target)) == actor
+        {
+            // 08 #17209 and #17697 retire 603 between 1054 and 61.
+            // The owner keeps 601/604 until the following update.
+            out.push(cancel(lock.target, lock.indicator));
+            lock.recipient = Recipient::RemovedMine;
+            lock.target_mark.until = tick + TICK_HZ / 10;
+        }
+    }
 }
 
 // ARAL 08: each 0416/0 is followed by 61 and a 607 carrying the angle
@@ -366,23 +434,8 @@ impl Perk {
         }
         let active = self.lock.filter(|l| l.target_mark.until > tick);
         if let Some(lock) = active {
-            if visible(lock.target) {
-                out.push(apply(
-                    source,
-                    lock.target,
-                    lock.target_mark.instance,
-                    Def::SkyeLockedOnTarget,
-                    lock.target_mark.remaining(tick),
-                    true,
-                ));
-                out.push(apply(
-                    source,
-                    lock.target,
-                    lock.indicator,
-                    Def::SkyeHardLockIndicator,
-                    -1.,
-                    true,
-                ));
+            if matches!(lock.recipient, Recipient::Unit) && visible(lock.target) {
+                lock.target_snapshot(source, tick, out);
             }
             out.push(apply(
                 source,
@@ -424,6 +477,20 @@ struct Projection<'a> {
 }
 
 impl Projection<'_> {
+    fn target(&mut self, source: u32, target: u32, recipient: Recipient, messages: Vec<Message>) {
+        match recipient {
+            Recipient::Unit => self.emit(source, target, messages),
+            Recipient::Mine(slot) => self.frames.impact_and_cleanup.push((
+                TargetedDelivery::DeclaredChild {
+                    slot,
+                    actor: u32::from(wire_id(target)),
+                },
+                messages,
+            )),
+            Recipient::RemovedMine => {}
+        }
+    }
+
     fn emit(&mut self, source: u32, recipient: u32, messages: Vec<Message>) {
         let target = (recipient != source).then_some(recipient);
         for (seat, view) in self.views.iter().enumerate() {
@@ -454,16 +521,17 @@ impl Projection<'_> {
         // On target death the client drops timed 602. The infinite indicator
         // still gets an explicit 0445. A live retarget cancels both in order.
         if old.target_mark.until > self.world.tick
-            && self
-                .world
-                .entities
-                .gameplay_index(old.target)
-                .is_some_and(|i| self.world.entities.hp(i) > 0.)
+            && (matches!(old.recipient, Recipient::Mine(_))
+                || self
+                    .world
+                    .entities
+                    .gameplay_index(old.target)
+                    .is_some_and(|i| self.world.entities.hp(i) > 0.))
         {
             ends.push(cancel(old.target, old.target_mark.instance));
         }
         ends.push(cancel(old.target, old.indicator));
-        self.emit(source, old.target, ends);
+        self.target(source, old.target, old.recipient, ends);
     }
 
     fn clear(&mut self, source: u32, lock: Lock) {
@@ -486,6 +554,11 @@ impl Projection<'_> {
         let tick = self.world.tick;
         let old = state.skye.entry(source).or_default().lock;
         let refresh = old.filter(|l| l.target == target && l.target_mark.until > tick);
+        let recipient = state
+            .active_children
+            .iter()
+            .find(|c| c.mine.is_some() && c.actor_id == u32::from(wire_id(target)))
+            .map_or(Recipient::Unit, |c| Recipient::Mine(c.slot));
         // The first ID also identifies the sim mark used by refresh/removal
         // events and by the generic actor snapshot on a visibility transition.
         let target_application = if refresh.is_some() {
@@ -494,9 +567,10 @@ impl Projection<'_> {
             instance
         };
         let owner = state.alloc_buff();
-        self.emit(
+        self.target(
             source,
             target,
+            recipient,
             vec![apply(
                 source,
                 target,
@@ -513,9 +587,10 @@ impl Projection<'_> {
             active.indicator
         } else {
             let id = state.alloc_buff();
-            self.emit(
+            self.target(
                 source,
                 target,
+                recipient,
                 vec![apply(
                     source,
                     target,
@@ -528,9 +603,16 @@ impl Projection<'_> {
             id
         };
         let strafe = state.alloc_buff();
-        self.emit(
+        // Mine grants share the hit's child delivery. On the last hit,
+        // 602/601/604 must precede 0430, even in the player's staged flush.
+        self.target(
             source,
-            source,
+            if matches!(recipient, Recipient::Mine(_)) {
+                target
+            } else {
+                source
+            },
+            recipient,
             vec![
                 apply(source, source, owner, Def::SkyeLockedOnSkye, -1., false),
                 apply(
@@ -545,6 +627,7 @@ impl Projection<'_> {
         );
         state.skye.entry(source).or_default().lock = Some(Lock {
             target,
+            recipient,
             target_mark: Timed {
                 instance,
                 until: tick + seconds_to_ticks(seconds),
@@ -793,6 +876,20 @@ pub(super) fn collect(
     };
     for event in events {
         match *event {
+            Event::HeroAbility(HeroAbilityEvent::YlvaMineHit {
+                source,
+                mine,
+                skye_lock_ticks: Some(ticks),
+                ..
+            }) => {
+                let instance = state
+                    .skye
+                    .get(&source)
+                    .and_then(|perk| perk.lock)
+                    .filter(|l| l.target == mine && l.target_mark.until > world.tick)
+                    .map_or_else(|| state.alloc_buff(), |l| l.target_mark.instance);
+                projection.hit(state, source, mine, instance, ticks as f32 / TICK_HZ as f32);
+            }
             Event::HeroAbility(HeroAbilityEvent::SkyeMissileHit { source, target }) => {
                 projection.frames.cast_and_launch.push((
                     TargetedDelivery::VisibleTo {
@@ -829,7 +926,7 @@ pub(super) fn collect(
                     perk.pending = Some(barrage_timer(instance + 1, world.tick));
                 }
             }
-            Event::Combat(CombatEvent::BuffApplied { buff })
+            Event::Combat(CombatEvent::BuffApplied { buff, .. })
                 if buff.kind == SimBuffKind::SkyeTargetLock
                     && !striking(buff.source, buff.target) =>
             {
@@ -859,8 +956,11 @@ pub(super) fn collect(
                 if let Some(source) = lock_source(state, target, instance) {
                     // The sim ends the old mark before adding a new one. In
                     // c65272bb 65.113 s the new 602 precedes both old cancels.
-                    if events.iter().any(|e| matches!(e, Event::Combat(CombatEvent::BuffApplied { buff })
-                        if buff.kind == SimBuffKind::SkyeTargetLock && buff.source == source && buff.target != target)) {
+                    if events.iter().any(|e| matches!(e, Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                        if buff.kind == SimBuffKind::SkyeTargetLock && buff.source == source && buff.target != target)
+                        || matches!(e, Event::HeroAbility(HeroAbilityEvent::YlvaMineHit {
+                            source: attacker, skye_lock_ticks: Some(_), ..
+                        }) if *attacker == source)) {
                         continue;
                     }
                     if let Some(old) = state.skye.get_mut(&source).and_then(|p| p.lock.take()) {
@@ -898,10 +998,12 @@ pub(super) fn collect(
         {
             finish_barrage(world, projection.frames, source, channel, alive);
         }
-        if perk
-            .lock
-            .is_some_and(|l| !alive || l.target_mark.until <= tick)
-            && let Some(lock) = perk.lock.take()
+        if perk.lock.is_some_and(|l| {
+            !alive
+                || l.target_mark.until <= tick
+                || (matches!(l.recipient, Recipient::Mine(_))
+                    && !world.skye_locks_mine(i, l.target))
+        }) && let Some(lock) = perk.lock.take()
         {
             projection.clear(source, lock);
         }

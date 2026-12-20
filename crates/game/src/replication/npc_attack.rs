@@ -1,48 +1,141 @@
 use super::{messages::wire_id, slots::tower_aggro::View};
-use crate::abilities::legacy::ringo;
-use crate::modes::aral;
-use crate::{Message, Seat};
+use crate::Message;
+#[cfg(test)]
+use crate::{Seat, modes::aral};
 use halcyon_data::{
     EntityTemplate, TemplateRole, hero_basic_attack_profile, is_valid_hero_basic_selector,
 };
+use halcyon_protocol::PlayTargetAbilityBody;
 use halcyon_sim::{CombatEvent, HeroAbilityEvent};
 use halcyon_sim::{Event, Kind, World};
+
+mod release;
+mod sight;
+pub(super) use release::{Audience, Recipient, Timing};
+pub(crate) use release::{Release, Releases};
+pub(crate) use sight::AttackReveal;
+#[cfg(test)]
+pub(super) use sight::{AttackReleaseEffects, release_reveals_globally};
 
 const GWEN_BOOMSTICK_SELECTOR: u8 = 0;
 const BARON_QUICK_ATTACK_SELECTOR: u8 = 0;
 
-pub(super) fn ringo_attack(
-    source: u32,
-    target: u32,
-    projectile: Option<halcyon_sim::ProjectileId>,
-    alternate: bool,
-    events: &[Event],
-) -> Option<(halcyon_data::RingoAttack, bool)> {
-    use halcyon_data::RingoAttack;
-    let projectile = projectile?;
-    let (critical, twirling) = events.iter().find_map(|event| match *event {
-        Event::HeroAbility(HeroAbilityEvent::RingoBasicShot {
-            source: shooter,
-            projectile: shot,
-            critical,
-            twirling,
-            ..
-        }) if (shooter, shot) == (source, projectile) => Some((critical, twirling)),
-        _ => None,
-    })?;
-    let attack = if events.iter().any(|event| matches!(*event,
-        Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: shooter, attack_target: Some(victim), .. })
-        if (shooter, victim) == (source, target)
-    )) {
-        RingoAttack::DoubleDown
-    } else if critical {
-        RingoAttack::Critical
-    } else if alternate {
-        RingoAttack::Alternate
-    } else {
-        RingoAttack::Default
-    };
-    Some((attack, twirling))
+/// Per-play decisions shared by the selector, the projectile and
+/// the consumption of a one-shot grant. An actor can attack the same
+/// target twice in one tick with different hands or damage modifiers.
+#[derive(Clone, Copy)]
+pub(super) enum Appearance {
+    Ordinary,
+    Boomstick,
+    Ringo {
+        attack: halcyon_data::RingoAttack,
+        twirling: bool,
+        double_down: Option<u32>,
+    },
+    Ylva(halcyon_data::YlvaAttack),
+}
+
+impl Appearance {
+    pub(super) fn select(
+        template: EntityTemplate,
+        source: u32,
+        target: u32,
+        projectile: Option<halcyon_sim::ProjectileId>,
+        alternate: bool,
+        events: &[Event],
+    ) -> Self {
+        use halcyon_data::RingoAttack;
+        match template {
+            EntityTemplate::Ylva => Self::Ylva(ylva_attack(projectile, alternate, events)),
+            EntityTemplate::Gwen if gwen_boomstick(source, target, events) => Self::Boomstick,
+            EntityTemplate::Ringo => events
+                .iter()
+                .find_map(|event| match *event {
+                    Event::HeroAbility(HeroAbilityEvent::RingoBasicShot {
+                        source: shooter,
+                        projectile: shot,
+                        critical,
+                        twirling,
+                        double_down,
+                        ..
+                    }) if shooter == source && Some(shot) == projectile => {
+                        let attack = if double_down.is_some() {
+                            RingoAttack::DoubleDown
+                        } else if critical {
+                            RingoAttack::Critical
+                        } else if alternate {
+                            RingoAttack::Alternate
+                        } else {
+                            RingoAttack::Default
+                        };
+                        Some(Self::Ringo {
+                            attack,
+                            twirling,
+                            double_down: double_down
+                                .and_then(|id| id.checked_add(u32::from(wire_id(0)))),
+                        })
+                    }
+                    _ => None,
+                })
+                .unwrap_or(Self::Ordinary),
+            _ => Self::Ordinary,
+        }
+    }
+
+    pub(super) fn double_down(self) -> Option<u32> {
+        match self {
+            Self::Ringo { double_down, .. } => double_down,
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Profile {
+    pub actor: usize,
+    pub alternate: bool,
+    pub appearance: Appearance,
+    pub launch: Option<halcyon_sim::BasicLaunch>,
+}
+
+impl Profile {
+    #[cfg(test)]
+    pub(super) fn read(
+        world: &World,
+        event: &Event,
+        alternate: bool,
+        events: &[Event],
+    ) -> Option<Self> {
+        Self::for_swing(world, Swing::read(event)?, alternate, events)
+    }
+
+    fn for_swing(
+        world: &World,
+        swing: Swing<'_>,
+        alternate: bool,
+        events: &[Event],
+    ) -> Option<Self> {
+        let actor = world.entities.gameplay_index(swing.source)?;
+        let entity = &world.entities[actor];
+        let appearance = if entity.kind == Kind::Hero && !swing.dry_fire {
+            Appearance::select(
+                EntityTemplate::from_raw(entity.type_id)?,
+                swing.source,
+                swing.target,
+                swing.projectile,
+                alternate,
+                events,
+            )
+        } else {
+            Appearance::Ordinary
+        };
+        Some(Self {
+            actor,
+            alternate,
+            appearance,
+            launch: world.basic_launch(actor),
+        })
+    }
 }
 
 pub(crate) fn ylva_attack(
@@ -73,7 +166,7 @@ pub(crate) fn ylva_attack(
     }
 }
 
-pub(super) fn gwen_boomstick(source: u32, target: u32, events: &[Event]) -> bool {
+fn gwen_boomstick(source: u32, target: u32, events: &[Event]) -> bool {
     events.iter().any(|event| {
         matches!(*event,
             Event::HeroAbility(HeroAbilityEvent::GwenBoomstick { source: shooter, target: aim })
@@ -95,6 +188,7 @@ pub(crate) fn release(
 
 /// Same as [`release`], honoring any active `0x041A OverrideAbility` basic-attack replacement
 /// selector (e.g. Baron B `Buff_Baron_B_QuickAttackAvailable` -> `selector = 0`).
+#[cfg(test)]
 pub(crate) fn release_with_override(
     world: &World,
     event: &Event,
@@ -103,22 +197,65 @@ pub(crate) fn release_with_override(
     frame_events: &[Event],
     visible: impl Fn(u32) -> bool,
 ) -> Option<Message> {
-    let (source, target, projectile, dry_fire) = match *event {
-        Event::Combat(CombatEvent::Attack {
+    let swing = Swing::read(event)?;
+    if !visible(swing.source) || !visible(swing.target) {
+        return None;
+    }
+    let profile = Profile::for_swing(world, swing, alt_swing, frame_events)?;
+    Some(play(world, swing, profile, aa_override_selector, frame_events)?.encode())
+}
+
+#[derive(Clone, Copy)]
+struct Swing<'a> {
+    event: &'a Event,
+    source: u32,
+    target: u32,
+    projectile: Option<halcyon_sim::ProjectileId>,
+    dry_fire: bool,
+}
+
+impl<'a> Swing<'a> {
+    fn read(event: &'a Event) -> Option<Self> {
+        let (source, target, projectile, dry_fire) = match *event {
+            Event::Combat(CombatEvent::Attack {
+                source,
+                target,
+                projectile,
+            }) => (source, target, projectile, false),
+            Event::Combat(CombatEvent::CaineDryFire { source, target }) => {
+                (source, target, None, true)
+            }
+            _ => return None,
+        };
+        Some(Self {
+            event,
             source,
             target,
             projectile,
-        }) => (source, target, projectile, false),
-        Event::Combat(CombatEvent::CaineDryFire { source, target }) => (source, target, None, true),
-        _ => return None,
-    };
-    if source == target || !visible(source) || !visible(target) {
+            dry_fire,
+        })
+    }
+}
+
+fn play(
+    world: &World,
+    swing: Swing<'_>,
+    profile: Profile,
+    aa_override_selector: Option<u8>,
+    frame_events: &[Event],
+) -> Option<PlayTargetAbilityBody> {
+    let Swing {
+        event,
+        source,
+        target,
+        dry_fire,
+        ..
+    } = swing;
+    let alt_swing = profile.alternate;
+    if source == target {
         return None;
     }
-    let actor = &world.entities[world
-        .entities
-        .binary_search_by_key(&source, |e| e.id)
-        .ok()?];
+    let actor = &world.entities[profile.actor];
     let selector = if actor.kind == Kind::Minion
         && (crate::modes::scene::spawn_common::extra_non_hero_skin(actor.type_id).is_some()
             || actor.owner.is_some())
@@ -173,17 +310,21 @@ pub(crate) fn release_with_override(
                     && world.is_baron_quick_attack_active(source)
                 {
                     BARON_QUICK_ATTACK_SELECTOR
-                } else if template == EntityTemplate::Gwen
-                    && gwen_boomstick(source, target, frame_events)
-                {
+                } else if matches!(profile.appearance, Appearance::Boomstick) {
                     GWEN_BOOMSTICK_SELECTOR
-                } else if template == EntityTemplate::Ringo
-                    && let Some((attack, _)) =
-                        ringo_attack(source, target, projectile, alt_swing, frame_events)
+                } else if template == EntityTemplate::Magnus
+                    && world.is_aral_lane()
+                    && (world.magnus_can_consume_mark(source, target)
+                        || frame_events.iter().any(|ev| matches!(*ev,
+                            Event::HeroAbility(HeroAbilityEvent::MagnusPerk {
+                                source: caster, target: victim, ..
+                            }) if (caster, victim) == (source, target))))
                 {
+                    halcyon_data::MagnusAttack::Marked as u8
+                } else if let Appearance::Ringo {attack, ..} = profile.appearance {
                     attack as u8
-                } else if template == EntityTemplate::Ylva {
-                    ylva_attack(projectile, alt_swing, frame_events) as u8
+                } else if let Appearance::Ylva(attack) = profile.appearance {
+                    attack as u8
                 } else {
                     hero_basic_attack_profile(template)?.selector_for_swing(alt_swing)
                 }
@@ -237,11 +378,11 @@ pub(crate) fn release_with_override(
     if a == u16::MAX || b == u16::MAX {
         return None;
     }
-    Some(Message::ability_target_used(
-        u32::from(a),
-        u32::from(b),
+    Some(PlayTargetAbilityBody {
+        actor: u32::from(a),
+        target: u32::from(b),
         selector,
-    ))
+    })
 }
 
 /// Encodes `0x043C CancelAbility` for an interrupted basic-attack windup (heroes and NPCs)
@@ -285,29 +426,26 @@ pub(crate) fn cancel_swing(
     )
 }
 
+fn lane_release_position(world: &World, actor: halcyon_sim::ActorView<'_>) -> bool {
+    actor.kind == Kind::Minion
+        && (world.is_aral_lane() || world.uses_standard_blitz_basic_attack_phases())
+        && EntityTemplate::from_raw(actor.type_id).is_some_and(EntityTemplate::is_aral_lane_minion)
+}
+
+#[cfg(test)]
 pub(crate) fn release_position(room: &crate::Room, event: &Event) -> Option<Message> {
+    let source = Swing::read(event)?.source;
+    let pos = release_origin(room, source)?;
+    Some(Message::position(wire_id(source), pos.x, pos.y))
+}
+
+fn release_origin(room: &crate::Room, source: u32) -> Option<halcyon_sim::Position> {
     let world = &room.world;
-    let source = match *event {
-        Event::Combat(CombatEvent::Attack { source, .. })
-        | Event::Combat(CombatEvent::CaineDryFire { source, .. })
-        | Event::HeroAbility(HeroAbilityEvent::DoubleDown { source, .. }) => source,
-        _ => return None,
-    };
     let actor = world
         .entities
         .get_view(world.entities.gameplay_index(source)?)?;
     let wire = wire_id(source);
-    let lane_release = actor.kind == Kind::Minion
-        && world.uses_standard_blitz_basic_attack_phases()
-        && matches!(
-            EntityTemplate::from_raw(actor.type_id),
-            Some(
-                EntityTemplate::LeadMinion
-                    | EntityTemplate::TankMinion
-                    | EntityTemplate::RangedMinion
-            )
-        );
-    if (actor.kind != Kind::Hero && !lane_release) || wire == u16::MAX {
+    if (actor.kind != Kind::Hero && !lane_release_position(world, actor)) || wire == u16::MAX {
         return None;
     }
     // The 426 hero target plays in Solo 5v5 c65272bb have no accompanying
@@ -315,8 +453,7 @@ pub(crate) fn release_position(room: &crate::Room, event: &Event) -> Option<Mess
     if actor.kind == Kind::Hero && actor.bot && world.is_5v5_enabled() && room.solo_scene() {
         return None;
     }
-    let pos = actor.position();
-    Some(Message::position(wire, pos.x, pos.y))
+    Some(actor.position())
 }
 
 /// A release during a dash can already see its simulated endpoint. Sending that
@@ -413,18 +550,19 @@ pub(crate) fn actors(m: &Message) -> Option<(u32, u32)> {
     Some((body.actor - 1499, body.target - 1499))
 }
 
-pub(crate) fn registered(view: &View, message: &Message) -> bool {
-    actors(message).is_none_or(|(a, b)| view.knows(a) && view.knows(b))
+fn registered(view: &View, source: u32, target: u32) -> bool {
+    view.knows(source) && view.knows(target)
 }
 
-fn catherine_pursuit_release(world: &World, message: &Message) -> Option<(u32, u32)> {
+fn catherine_pursuit_release(
+    world: &World,
+    source: u32,
+    target: u32,
+    select: u8,
+) -> Option<(u32, u32)> {
     if world.blitz_state()?.variant != halcyon_sim::maps::blitz::BlitzVariant::Standard {
         return None;
     }
-    let (source, target) = actors(message)?;
-    let select = halcyon_protocol::PlayTargetAbilityBody::read_exact(&message.body)
-        .ok()?
-        .selector;
     let profile = hero_basic_attack_profile(EntityTemplate::Catherine)?;
     if ![
         profile.default_selector,
@@ -449,159 +587,10 @@ fn catherine_pursuit_release(world: &World, message: &Message) -> Option<(u32, u
     .then_some((source, target))
 }
 
-/// Filters and appends attack release messages into each team member's Phase 3 buffer
-/// without issuing a separate `peer.send()`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn append_into_frames(
-    out: &[Message],
-    seats: &[Seat],
-    world: &World,
-    views: &mut [View],
-    team: usize,
-    facing_targets: &[Option<u32>; aral::SEATS],
-    events: &[Event],
-    frames: &mut [super::SeatTickFrame],
-) {
-    // For ordinary ranged basics 0415 is the launch. Gwen and Baron
-    // publish a separate projectile after their windup and are witnessed
-    // by npc_projectile only if that later record reaches the connection.
-    let basic_releases = events
-        .iter()
-        .filter_map(|event| {
-            let Event::Combat(CombatEvent::Attack {
-                source,
-                target,
-                projectile: Some(id),
-            }) = *event
-            else {
-                return None;
-            };
-            let shooter = &world.entities[world.entities.gameplay_index(source)?];
-            if shooter.kind != Kind::Hero
-                || (shooter.type_id == EntityTemplate::Gwen.as_raw()
-                    && world.uses_deferred_gwen_projectile())
-                || (shooter.type_id == EntityTemplate::Baron.as_raw()
-                    && world.uses_baron_rocket_impact())
-            {
-                return None;
-            }
-            Some(((source, target), id))
-        })
-        .collect::<Vec<_>>();
-    let tracked_ringo = out.iter().any(|m| {
-        matches!(
-            m.opcode,
-            crate::wire_opcode::ApplyBuffCompact | crate::wire_opcode::CancelBuff
-        ) && ringo::references(m).is_some()
-    });
-    let has_catherine_stop = out
-        .iter()
-        .any(|m| catherine_pursuit_release(world, m).is_some());
-    for (idx, ((seat, actor), view)) in seats
-        .iter()
-        .zip(&world.entities)
-        .zip(views.iter_mut())
-        .enumerate()
-    {
-        if usize::from(actor.team) != team {
-            continue;
-        }
-        let (Some(frame), Some(peer)) = (frames.get_mut(idx), seat.gameplay_peer()) else {
-            continue;
-        };
-        let ringo_ready = seat.control_events_ready() && seat.peers[1].is_none();
-        let attack_ready = seat.scene_events_ready();
-        for (m, guard) in guarded_releases(out) {
-            if can_receive(guard, ringo_ready, attack_ready, view, actor.id)
-                && (!tracked_ringo || ringo::track(view, m))
-            {
-                if !basic_releases.is_empty()
-                    && !peer.unavailable()
-                    && let Some(pair) = actors(m)
-                {
-                    for &(_, projectile) in basic_releases
-                        .iter()
-                        .filter(|(targets, _)| *targets == pair)
-                    {
-                        view.remember_projectile(projectile, peer.generation);
-                    }
-                }
-                if tracked_ringo {
-                    ringo::face_attack_target(
-                        &mut frame.phase3_cast_launch,
-                        m,
-                        world,
-                        facing_targets,
-                        view,
-                    );
-                }
-                if has_catherine_stop
-                    && let Some((source, target)) = catherine_pursuit_release(world, m)
-                {
-                    super::slots::point_move::append_pursuit_stop(
-                        world,
-                        view,
-                        source,
-                        target,
-                        &mut frame.phase3_cast_launch,
-                    );
-                }
-                if m.is(crate::Opcode::MoveToCorrection)
-                    && let Ok(pos_body) = halcyon_protocol::PositionBody::read_body(&m.body)
-                    && let Some(actor_id) = pos_body.actor.checked_sub(1499)
-                    && (view.mirror.recent_hero_corr(actor_id, world.tick)
-                        // In six-player Blitz the position belongs to the
-                        // lane unit's attack, even immediately after a walk correction.
-                        || (view.mirror.recent_non_hero_corr(actor_id, world.tick)
-                            && !(guard.is(crate::Opcode::PlayTargetAbility)
-                                && world.uses_standard_blitz_basic_attack_phases()
-                                && world.entities.gameplay_index(actor_id)
-                                    .is_some_and(|i| world.entities[i].kind == Kind::Minion)))
-                        || (guard.is(crate::Opcode::PlayTargetAbility)
-                            && defer_release_position(view, actor_id, pos_body, world.tick)))
-                {
-                    continue;
-                }
-                frame.phase3_cast_launch.push(m.clone());
-                if m.is(crate::Opcode::MoveToCorrection) {
-                    view.mirror.observe_sent(m, world.tick);
-                }
-            }
-        }
-    }
-}
-
-/// A correction attached to a release shares its source and target visibility.
-fn guarded_releases(messages: &[Message]) -> impl Iterator<Item = (&Message, &Message)> {
-    messages.iter().enumerate().map(|(i, message)| {
-        let guard = i.checked_sub(1).map(|j| &messages[j]).filter(|prior| {
-            message.is(crate::Opcode::MoveToCorrection)
-                && prior.is(crate::Opcode::PlayTargetAbility)
-                && prior
-                    .body
-                    .get(..4)
-                    .is_some_and(|actor| message.body.starts_with(actor))
-        });
-        (message, guard.unwrap_or(message))
-    })
-}
-
-fn can_receive(
-    message: &Message,
-    ringo_ready: bool,
-    attack_ready: bool,
-    view: &View,
-    viewer: u32,
-) -> bool {
-    if let Some((actor, target)) = ringo::references(message) {
-        return ringo_ready
-            && viewer != actor
-            && view.knows(actor)
-            && target.is_none_or(|id| view.knows(id));
-    }
-    actors(message)
-        .is_none_or(|(source, target)| attack_ready && view.knows(source) && view.knows(target))
-}
+#[cfg(test)]
+mod displaced;
+#[cfg(test)]
+mod witness;
 
 #[cfg(test)]
 mod tests {
@@ -682,15 +671,20 @@ mod tests {
         // San Feng can release on launch, Baron several ticks into a jump.
         for tick in [100, 104] {
             world.tick = tick;
-            append_into_frames(
-                &[play.clone(), Message::position(1500, 10., 0.)],
-                std::slice::from_ref(&seat),
-                &world,
-                std::slice::from_mut(&mut view),
-                0,
-                &[None; aral::SEATS],
-                &[],
-                &mut frames,
+            let attack = Release::test_play(1, 2, play.clone(), Position { x: 10., y: 0. });
+            attack.seat(
+                Recipient {
+                    seat: &seat,
+                    view: &mut view,
+                    frame: &mut frames[0],
+                },
+                &Audience {
+                    world: &world,
+                    facing: &[None; aral::SEATS],
+                    visible: true,
+                    reveal: true,
+                },
+                Timing::Normal,
             );
             assert_eq!(frames[0].phase3_cast_launch, std::slice::from_ref(&play));
             frames[0].phase3_cast_launch.clear();
@@ -828,11 +822,11 @@ mod tests {
                         spawn[8..12].copy_from_slice(&u32::from(wire_id(tid)).to_be_bytes());
                         spawn[116] = 7;
                         view.declarations(&[Message::known(crate::Opcode::EntitySpawn, spawn)]);
-                        assert!(!registered(&view, &frame));
+                        assert!(!registered(&view, tid, hid));
                         spawn[8..12].copy_from_slice(&u32::from(wire_id(hid)).to_be_bytes());
                         spawn[116] = 17;
                         view.declarations(&[Message::known(crate::Opcode::EntitySpawn, spawn)]);
-                        assert!(registered(&view, &frame));
+                        assert!(registered(&view, tid, hid));
                         released += 1;
                     }
                     Event::Combat(CombatEvent::Damage { source, target, .. })
@@ -884,6 +878,193 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    fn check_npc_self_reveal(buff: &Message, actor: u32) {
+        let wire = u32::from(wire_id(actor)).to_be_bytes();
+        assert!(buff.is(crate::Opcode::ApplyBuffCompact));
+        assert_eq!(buff.body[..4], wire);
+        assert_eq!(buff.body[4..8], wire);
+        assert_eq!(buff.body[8..10], [64, 102]);
+        assert_eq!(buff.body[14..], [0, 61, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn aral_release_position_survives_a_second_correction_on_the_same_tick() {
+        use crate::replication::{SeatTickFrame, attack_reveal_buff_message};
+        // ARAL 02 #16938..16941. Actor 6438 gets the same position twice.
+        let pos = Message::position(6438, -46.5, 5.5);
+        let play = Message::ability_target_used(6438, 1501, 0);
+        let reveal = attack_reveal_buff_message(
+            6438 - u32::from(wire_id(0)),
+            0x19ff,
+            halcyon_protocol::BuffDefinition::Revealed,
+        )
+        .unwrap();
+        for before in [true, false] {
+            let mut frame = SeatTickFrame {
+                phase3_cast_launch: vec![play.clone(), pos.clone(), reveal.clone()],
+                ..SeatTickFrame::default()
+            };
+            if before {
+                frame.phase1_declare_aoi.push(pos.clone());
+            } else {
+                frame.phase4_impacts_health.push(pos.clone());
+            }
+            assert_eq!(frame.clone().into_combined().len(), 3);
+            let mut out = frame.into_combined_for_mode(true);
+            assert_eq!(out.len(), 4);
+            let start = usize::from(before);
+            assert_eq!(&out[start], &play);
+            assert_eq!(&out[start + 2], &reveal);
+            for i in [start + 1, if before { 0 } else { 3 }] {
+                out[i].pad_transport_body();
+                assert_eq!(
+                    out[i].body,
+                    [0, 0, 25, 38, 194, 58, 0, 0, 64, 176, 0, 0, 0, 0]
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn aral_npc_release_keeps_its_position_and_reveal_before_the_next_attack() {
+        use crate::replication::aral_tests::room_with_six_seats;
+        let shared = room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        let tower = room
+            .world
+            .entities
+            .iter_views()
+            .find(|e| room.world.aral_structure_slot(e.id) == Some(7))
+            .unwrap()
+            .position();
+        room.world.entities.set_position(3, tower);
+        room.world.tick = halcyon_sim::ARAL_PREP_TICKS - 1;
+        let mut saw_tower = false;
+        let mut saw_lane = false;
+        for _ in 0..35 * halcyon_sim::TICK_HZ {
+            let events = room.world.step();
+            let reveals = room.next_attack_reveals(&events);
+            for ev in &events {
+                let Event::Combat(CombatEvent::Attack { source, .. }) = *ev else {
+                    continue;
+                };
+                let index = room.world.entities.gameplay_index(source).unwrap();
+                match room.world.entities[index].kind {
+                    Kind::Tower if !saw_tower => saw_tower = true,
+                    Kind::Minion if !saw_lane => saw_lane = true,
+                    _ => continue,
+                }
+                let lane = room.world.entities[index].kind == Kind::Minion;
+                if lane {
+                    // ARAL 00 #6265..6267, substitute the local actor and buff instance.
+                    room.world
+                        .entities
+                        .set_position(index, Position { x: 0.5, y: 4.5 });
+                }
+                let wire = u32::from(wire_id(source)).to_be_bytes();
+                let mut batch = vec![release(&room.world, ev, false, &events, |_| true).unwrap()];
+                batch.extend(release_position(&room, ev));
+                let next = Message::ability_target_used(1500, 1501, 8);
+                reveals
+                    .iter()
+                    .find(|r| r.actor == source)
+                    .unwrap()
+                    .grants(None)
+                    .append(true, &mut batch);
+                batch.push(next.clone());
+                assert_eq!(batch.len(), 3 + usize::from(lane));
+                assert_eq!(batch.last(), Some(&next));
+                if lane {
+                    batch[1].pad_transport_body();
+                    assert!(batch[1].is(crate::Opcode::MoveToCorrection));
+                    assert_eq!(batch[1].body[..4], wire);
+                    assert_eq!(batch[1].body[4..], [63, 0, 0, 0, 64, 144, 0, 0, 0, 0]);
+                }
+                check_npc_self_reveal(&batch[1 + usize::from(lane)], source);
+                if saw_tower && saw_lane {
+                    return;
+                }
+            }
+        }
+        panic!("missing release, tower={saw_tower} lane={saw_lane}");
+    }
+
+    #[tokio::test]
+    async fn aral_lane_impacts_do_not_replay_reveals_and_a_death_has_one() {
+        let shared = crate::replication::aral_tests::room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.world.tick = halcyon_sim::ARAL_PREP_TICKS - 1;
+        check_lane_reveals(&mut room);
+    }
+
+    #[tokio::test]
+    async fn solo_rise_lane_releases_have_no_correction_or_second_reveal_at_impact() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 19 * halcyon_sim::TICK_HZ - 1;
+        check_lane_reveals(&mut room);
+    }
+
+    fn check_lane_reveals(room: &mut crate::Room) {
+        use crate::replication::messages;
+        use halcyon_sim::{CombatFeedback, LifecycleEvent};
+        let mut saw_release = false;
+        let mut saw_impact = false;
+        let mut saw_death = false;
+        for _ in 0..45 * halcyon_sim::TICK_HZ {
+            let lane = room
+                .world
+                .entities
+                .iter()
+                .filter(|e| e.kind == Kind::Minion)
+                .map(|e| e.id)
+                .collect::<HashSet<_>>();
+            let events = room.world.step();
+            let reveals = room.next_attack_reveals(&events);
+            for (i, event) in events.iter().enumerate() {
+                match *event {
+                    Event::Combat(CombatEvent::Attack { source, .. }) if lane.contains(&source) => {
+                        // c65272bb #9897..9898, with no intervening 042E.
+                        let mut out = vec![release(&room.world, event, false, &events, |_| true).unwrap()];
+                        out.extend(release_position(room, event));
+                        reveals.iter().find(|r| r.actor == source).unwrap().grants(None).append(true,&mut out);
+                        assert_eq!(out.len(), if room.world.is_solo_rise() { 2 } else { 3 });
+                        check_npc_self_reveal(out.last().unwrap(), source);
+                        saw_release = true;
+                    }
+                    Event::Combat(CombatEvent::Damage { source, .. })
+                        if lane.contains(&source)
+                            && !events.iter().any(|e| matches!(e,
+                                Event::Combat(CombatEvent::Attack {source: id, ..}) if *id == source)) =>
+                    {
+                        assert!(!reveals.iter().any(|r| r.actor == source));
+                        saw_impact = true;
+                    }
+                    Event::Lifecycle(LifecycleEvent::Death { id, .. }) if lane.contains(&id) => {
+                        // ARAL 00 #6848..6849 and c65272bb #11004..11006.
+                        let mut out = Vec::new();
+                        for ev in &events[i + 1..] {
+                            if matches!(ev, Event::Combat(CombatEvent::Feedback {
+                                actor, feedback: CombatFeedback::DeathReveal { .. }
+                            }) if *actor == id) {
+                                messages::append_combat(&mut out, &room.world, ev, |_| true);
+                            }
+                        }
+                        assert_eq!(out.len(), 1);
+                        check_npc_self_reveal(&out[0], id);
+                        saw_death = true;
+                    }
+                    _ => {}
+                }
+            }
+            if saw_release && saw_impact && saw_death {
+                return;
+            }
+        }
+        panic!("missing lane event, release={saw_release} impact={saw_impact} death={saw_death}");
     }
 
     #[test]

@@ -3,6 +3,11 @@
 use super::*;
 use halcyon_protocol::{BuffDefinition as Def, ImpactBody};
 
+mod red_mist;
+mod second_hit;
+mod shroud;
+mod sight;
+
 fn contacts(sent: &[Message], def: Def) -> Vec<&Message> {
     sent.iter()
         .filter(|m| grant(m).is_some_and(|b| b.prefix.definition == def.as_raw()))
@@ -32,6 +37,176 @@ fn fixture() -> BTreeMap<usize, Message> {
     fixtures::indexed(include_str!("../../../modes/aral/fixtures/rona_ground.tsv"))
         .map(|(_, i, m)| (i, m))
         .collect()
+}
+
+fn incoming() -> BTreeMap<usize, Message> {
+    fixtures::indexed(include_str!(
+        "../../../modes/aral/fixtures/rona_bloodrage.tsv"
+    ))
+    .map(|(_, i, m)| (i, m))
+    .collect()
+}
+
+fn equip_banner(r: &mut Room) {
+    let home = r.world.entities.position(3);
+    r.world.entities.set_position(1, home);
+    r.world
+        .purchase(2, halcyon_sim::BasicItem::StormguardBanner)
+        .unwrap();
+    assert!((r.world.entities.max_hp(1) - 1414.84).abs() < 0.001);
+}
+
+fn incoming_hit(m: &Message, source: u32) -> Option<ImpactBody> {
+    m.is(Opcode::HealthImpact)
+        .then(|| ImpactBody::read_body(&m.body).unwrap())
+        .filter(|b| b.source == source && b.target == 1501 && b.operand < 0.)
+}
+
+fn check_incoming(sent: &[Message], source: u32, f: &BTreeMap<usize, Message>, n: usize) {
+    let actual = incoming_hit(&sent[0], source).unwrap();
+    let mut sample = ImpactBody::read_body(&f[&n].body).unwrap();
+    assert!(
+        (actual.operand - sample.operand).abs() < 0.001,
+        "#{n} {actual:?} vs {sample:?}"
+    );
+    sample.source = source;
+    sample.operand = actual.operand;
+    assert_eq!(actual, sample);
+    let gain = ResourceChange::read(&sent[1])
+        .unwrap_or_else(|| panic!("#{n} expected bloodrage, got {:?}", sent[1]));
+    let mut expected = ResourceChange::read(&f[&(n + 1)]).unwrap();
+    assert!(
+        (gain.value - expected.value).abs() < 0.00001,
+        "#{n} {gain:?} vs {expected:?}"
+    );
+    expected.value = gain.value;
+    assert_eq!(gain, expected);
+}
+
+#[test]
+fn rona_bloodrage_recording_reports_damage_rewards_even_at_full_capacity() {
+    let f = incoming();
+    let mut rage = 0_f32;
+    let mut overflowing = Vec::new();
+    for (&n, m) in f.range(..=4459) {
+        let Some(change) = ResourceChange::read(m) else {
+            continue;
+        };
+        assert_eq!(change.actor, 1501);
+        assert_eq!(
+            change.resource(),
+            halcyon_protocol::ActorResource::SecondaryResource
+        );
+        assert_eq!(change.set_mode, 0);
+        if rage + change.value > 100. {
+            overflowing.push(n);
+        }
+        rage = (rage + change.value).min(100.);
+    }
+    assert_eq!(overflowing, [4349, 4438, 4459]);
+}
+
+#[tokio::test]
+async fn rona_bloodrage_ignores_the_tower_ramp_and_precedes_its_marker() {
+    let f = incoming();
+    aral_with_opponent(
+        EntityTemplate::Ardan,
+        Some(EntityTemplate::Rona),
+        |r, rx| {
+            equip_banner(r);
+            for level in 4..12 {
+                let xp = r.world.native_xp_required(level).unwrap();
+                r.world.award_mode_pace(0, xp);
+            }
+            assert_eq!(r.world.entities.level(1), 12);
+            assert!((r.world.entities.max_hp(1) - 2713.08).abs() < 0.001);
+            let index = |r: &Room, wire| {
+                r.world
+                    .entities
+                    .iter()
+                    .position(|e| u32::from(wire_id(e.id)) == wire)
+                    .unwrap()
+            };
+            let outer = index(r, 2007);
+            r.world.entities.set_hp(outer, 0.);
+            let tower = index(r, 2006);
+            let slot = r
+                .world
+                .aral_structure_slot(r.world.entities[tower].id)
+                .unwrap();
+            declare_victim(r, tower, slot);
+            let pos = PositionBody::read_body(&f[&60056].body).unwrap();
+            r.world
+                .entities
+                .set_position(1, Position { x: pos.x, y: pos.y });
+            r.world.entities.set_order(tower, Command::Attack(2));
+            for n in [60058, 60245, 60534, 60832, 61432] {
+                if n == 61432 {
+                    // Leave tower range for a full four-second expiry.
+                    let home = r.world.entities.position(3);
+                    r.world.entities.set_position(1, home);
+                    advance(r, rx, 4 * TICK_HZ + 1);
+                    r.world
+                        .entities
+                        .set_position(1, Position { x: pos.x, y: pos.y });
+                    r.world.entities.set_order(tower, Command::Attack(2));
+                }
+                let (sent, at) = (0..3 * TICK_HZ)
+                    .find_map(|_| {
+                        let batch = advance(r, rx, 1);
+                        let i = batch.iter().position(|m| incoming_hit(m, 2006).is_some())?;
+                        Some((batch, i))
+                    })
+                    .unwrap_or_else(|| panic!("missing turret contact #{n}"));
+                check_incoming(&sent[at..], 2006, &f, n);
+                let actual = grant(&sent[at + 2]).unwrap().prefix;
+                let mut original = grant(&f[&(n + 2)]).unwrap().prefix;
+                original.instance = actual.instance;
+                assert_eq!(actual, original);
+            }
+        },
+    );
+}
+
+#[tokio::test]
+async fn rona_bloodrage_uses_the_launch_power_of_all_three_lane_minions() {
+    let f = incoming();
+    for (template, n) in [
+        (EntityTemplate::TankMinion, 4458),
+        (EntityTemplate::LeadMinion, 4550),
+        (EntityTemplate::RangedMinion, 4656),
+    ] {
+        aral_with_opponent(
+            EntityTemplate::Ardan,
+            Some(EntityTemplate::Rona),
+            |r, rx| {
+                equip_banner(r);
+                r.world.tick = 15 * TICK_HZ - 1;
+                advance(r, rx, 3 * TICK_HZ + 1);
+                let i = r
+                    .world
+                    .entities
+                    .iter()
+                    .position(|e| e.team == 0 && e.type_id == template.as_raw())
+                    .unwrap();
+                let source = u32::from(wire_id(r.world.entities[i].id));
+                r.world
+                    .entities
+                    .set_position(1, Position { x: -5.35, y: 4.45 });
+                r.world
+                    .entities
+                    .set_position(i, Position { x: -5.85, y: 4.45 });
+                r.world.entities.set_order(i, Command::Attack(2));
+                declare_victim(r, i, 52);
+                let sent = advance(r, rx, 2 * TICK_HZ);
+                let at = sent
+                    .iter()
+                    .position(|m| incoming_hit(m, source).is_some())
+                    .unwrap_or_else(|| panic!("missing {template:?} attack"));
+                check_incoming(&sent[at..], source, &f, n);
+            },
+        );
+    }
 }
 
 #[tokio::test]

@@ -351,6 +351,7 @@ fn actors_for_event(event: &Event) -> Option<(u32, u32)> {
     match event {
         Event::Combat(
             CombatEvent::Attack { source, target, .. }
+            | CombatEvent::BasicProjectile { source, target, .. }
             | CombatEvent::GwenProjectile { source, target, .. }
             | CombatEvent::LyraProjectile { source, target, .. }
             | CombatEvent::KestrelProjectile { source, target, .. }

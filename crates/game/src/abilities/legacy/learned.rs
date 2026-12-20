@@ -5,7 +5,72 @@ use crate::abilities::catalog;
 use crate::replication::messages::wire_id;
 use crate::transport::{Delivery, TeamBatch};
 use crate::{Message, Room};
-use halcyon_sim::{Event, Kind, ProgressionEvent};
+use halcyon_protocol::{ActorResource, AttributeChange, ResourceChange};
+use halcyon_sim::{AbilitySlot, Event, Kind, ProgressionEvent};
+
+#[cfg(test)]
+mod fixtures;
+
+pub(in crate::abilities) fn append_effects(
+    room: &mut Room,
+    index: usize,
+    slot: AbilitySlot,
+    grant: &mut Vec<Message>,
+) {
+    crate::abilities::hero_wire::varya::learn(
+        &room.world,
+        &mut room.ability_wire,
+        index,
+        slot,
+        grant,
+    );
+    let world = &room.world;
+    let hero = &world.entities[index];
+    if slot == AbilitySlot::B
+        && hero.type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
+        && world.entities.ability_ranks(index)[slot as usize] == 1
+        && world.aral_gwen_travel_speed(hero.id).is_some()
+    {
+        crate::modes::scene::hero_passives::learn_skedaddle(hero.id, grant);
+        return;
+    }
+    if slot != AbilitySlot::B
+        || hero.type_id != halcyon_data::EntityTemplate::Ardan.as_raw()
+        || !(world.is_aral_lane() || world.is_5v5_enabled())
+    {
+        return;
+    }
+    let Some((current, capacity)) = world.actor_secondary_resource(hero.id) else {
+        return;
+    };
+    let actor = u32::from(wire_id(hero.id));
+    // ARAL 04 #1838..39, #1847, #1872, #24956, #32501. Only
+    // learning the first rank fills resource 3; upgrading leaves the
+    // existing cooldown in place and changes the capacity.
+    grant.push(
+        AttributeChange {
+            actor,
+            source: u32::MAX,
+            value: capacity,
+            index: AttributeChange::MAX_ALT_ENERGY_INDEX,
+            layer: 0,
+            set_mode: 1,
+        }
+        .message(),
+    );
+    if world.entities.ability_ranks(index)[slot as usize] == 1 {
+        grant.push(
+            ResourceChange {
+                actor,
+                value: current,
+                index: ActorResource::SecondaryResource.raw(),
+                set_mode: 1,
+                flags: [1, 0],
+            }
+            .message(),
+        );
+    }
+}
 
 /// Virtual players learn before their actions are submitted for this tick.
 /// Human requests reply separately and do not generate Learned events.
@@ -24,19 +89,55 @@ pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
         let Some(selector) = catalog::learn_operand(hero.type_id, slot) else {
             continue;
         };
-        let grant = Message::ability_learned(wire_id(source).into(), selector.into());
-        let mut shared = None;
-        for (seat, view) in room.seats.iter().zip(&room.scene_views) {
-            if seat.scene_events_ready()
-                && view.knows(source)
-                && let Some(peer) = seat.gameplay_peer()
-            {
-                let batch = shared.get_or_insert_with(|| TeamBatch::new(vec![grant.clone()]));
-                peer.send(Delivery::Team(batch.clone()));
-            }
-        }
-        room.publish_observer_actor(source, &[grant]);
+        let mut grant = vec![Message::ability_learned(
+            wire_id(source).into(),
+            selector.into(),
+        )];
+        append_effects(room, index, slot, &mut grant);
+        publish_grant(room, source, None, &grant);
     }
+}
+
+/// Skill ranks are public on the registered roster, regardless of sight.
+/// A human player's own stream already receives the complete reply. Other
+/// players see the accepted button echo before the actor-qualified grant
+/// (01 #2371..2372 and #2378..2379). Observers only consume actor events.
+pub(in crate::abilities) fn publish_grant(
+    room: &mut Room,
+    source: u32,
+    request: Option<(usize, &Message)>,
+    grant: &[Message],
+) {
+    let mut shared = None;
+    let travel = grant.iter().find(|m| {
+        AttributeChange::read(m)
+            .is_some_and(|a| a.index == halcyon_sim::NativeItemStat::MoveSpeedFlat.wire_index())
+    });
+    for (index, (seat, view)) in room.seats.iter().zip(&mut room.scene_views).enumerate() {
+        let owner = request.is_some_and(|(owner, _)| owner == index);
+        if !view.knows(source) || (!owner && !seat.scene_events_ready()) {
+            continue;
+        }
+        if !owner {
+            let Some(peer) = seat.gameplay_peer() else {
+                continue;
+            };
+            let batch = shared.get_or_insert_with(|| {
+                let records = request
+                    .into_iter()
+                    .map(|(_, echo)| echo)
+                    .chain(grant)
+                    .cloned()
+                    .collect();
+                TeamBatch::new(records)
+            });
+            peer.send(Delivery::Team(batch.clone()));
+        }
+        if let Some(delta) = travel {
+            view.mirror.observe_sent(delta, room.world.tick);
+        }
+    }
+    room.publish_observer_actor(source, grant);
 }
 
 #[cfg(test)]
@@ -118,9 +219,13 @@ mod tests {
                 abilities::publish_before_impacts(&mut room, &events);
                 abilities::publish(&mut room, &events);
                 let expected = Message::ability_learned(1504, selector);
-                assert_eq!(drain(&mut streams[0]), std::slice::from_ref(&expected));
+                let observed = drain(&mut streams[0]);
+                let passive = template == halcyon_data::EntityTemplate::Varya.as_raw()
+                    && slot == AbilitySlot::C;
+                assert_eq!(observed.len(), if passive { 3 } else { 1 });
+                assert_eq!(observed[0], expected);
                 assert!(drain(&mut streams[1]).is_empty());
-                assert_eq!(drain(&mut streams[2]), [expected]);
+                assert_eq!(drain(&mut streams[2]), observed);
             }
         }
         // ff8a37e1 #92746: another C rank uses the same selector again.
@@ -138,7 +243,7 @@ mod tests {
         abilities::publish_before_impacts(&mut room, &events);
         abilities::publish(&mut room, &events);
         let batch = drain(&mut streams[2]);
-        assert_eq!(batch.len(), 3);
+        assert_eq!(batch.len(), 5);
         assert!(batch[0].is(Opcode::GrantAbility));
         let mut grant = batch[0].clone();
         grant.pad_transport_body();
@@ -146,9 +251,11 @@ mod tests {
             &grant.body[..],
             &[0, 0, 5, 224, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0]
         );
-        assert!(batch[1].is(Opcode::ModifyActorResource));
-        assert!(batch[2].is(Opcode::PlayTargetAbility));
-        assert_eq!(drain(&mut streams[0]), [batch[0].clone()]);
+        assert!(batch[1].is(Opcode::ApplyBuffCompact));
+        assert!(batch[2].is(Opcode::ModifyActorAttribute));
+        assert!(batch[3].is(Opcode::ModifyActorResource));
+        assert!(batch[4].is(Opcode::PlayTargetAbility));
+        assert_eq!(drain(&mut streams[0]), &batch[..3]);
         assert!(drain(&mut streams[1]).is_empty());
     }
 }

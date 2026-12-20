@@ -1,8 +1,10 @@
-//! First-human data-channel recording. The socket writer offers bounded batches after a successful write.
+//! First-human scene recording. The socket writer offers bounded batches after a successful write.
 mod gameplay;
 pub(crate) mod health;
 pub(crate) mod keyframe;
 pub(crate) mod locomotion;
+#[cfg(test)]
+mod rejoin;
 use crate::abilities;
 use crate::abilities::legacy::{mobile_bulwark, ringo};
 use crate::host::admin_views::ReplayStopReason;
@@ -36,6 +38,37 @@ const RECORD_HEADER_BYTES: usize = 10;
 const QUEUE_DEPTH: usize =
     QUEUE_BYTE_LIMIT / (size_of::<Sample>() + size_of::<Message>() + RECORD_HEADER_BYTES);
 pub(crate) const CHUNK_TICKS: u64 = halcyon_sim::TICK_HZ * 10;
+
+/// Freeze the scene and its replay-only overlays with the response, before
+/// the next simulation tick. Only the socket writer may submit this sample.
+pub(super) struct Opening {
+    pub snapshot: keyframe::Snapshot,
+    pub records: Option<Batch>,
+    pub health: health::ReplayHealth,
+    pub locomotion: locomotion::ReplayLocomotion,
+}
+
+impl Opening {
+    pub(super) fn capture(room: &crate::Room, seat: usize, batch: &[Message]) -> Self {
+        let snapshot = keyframe::Snapshot::capture(room, seat, room.world.tick);
+        let mut health = health::ReplayHealth::default();
+        let mut locomotion = locomotion::ReplayLocomotion::default();
+        // ARAL has no replay-only health or path fixes. Keep the actual
+        // post-filter delivery there, including inventory deduplication.
+        let records = (!room.legacy_aral()).then(|| {
+            let mut records = batch.to_vec();
+            health.append(room, seat, &mut records, true);
+            locomotion.append(room, seat, &mut records, true);
+            records
+        });
+        Self {
+            snapshot,
+            records,
+            health,
+            locomotion,
+        }
+    }
+}
 
 impl Rooms {
     /// Call before serving. The caller controls retention and the directory's Windows ACL.
@@ -105,7 +138,7 @@ pub(crate) struct Recorder {
     queued_bytes: Arc<AtomicUsize>,
     last_chunk: Option<u64>,
     effects: keyframe::SharedEffects,
-    chunk_inventory: Option<keyframe::BlitzInventory>,
+    blitz: Option<keyframe::blitz::Recording>,
 }
 impl Recorder {
     #[cfg_attr(not(test), allow(dead_code))]
@@ -136,8 +169,8 @@ impl Recorder {
     ) -> Self {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         let queue = halcyon_protocol::ce::KnownQueue::parse(&metadata.queue);
-        let chunk_inventory =
-            crate::modes::fold_blitz::is_blitz(queue).then(keyframe::BlitzInventory::default);
+        let blitz =
+            crate::modes::fold_blitz::is_blitz(queue).then(keyframe::blitz::Recording::default);
         tokio::spawn(async move {
             let match_dir = root.join(room_id.to_string());
             let directory = match_dir.join(format!("seat-0-{generation}-{}", Uuid::new_v4()));
@@ -158,7 +191,7 @@ impl Recorder {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
-            chunk_inventory,
+            blitz,
         }
     }
 
@@ -218,6 +251,10 @@ impl Recorder {
             sanitize(message)
         });
         let mut effects = self.effects.lock();
+        let fresh_scene = keyframe::fresh_scene(&batch);
+        if fresh_scene && let Some(blitz) = &mut self.blitz {
+            blitz.begin_scene(&batch);
+        }
         let checkpoint = snapshot
             .filter(|_| self.wants_checkpoint(tick))
             .and_then(|snapshot| {
@@ -230,13 +267,15 @@ impl Recorder {
                     }
                     None
                 } else if snapshot.tick / CHUNK_TICKS == tick / CHUNK_TICKS {
-                    if batch
+                    let rejoining = batch
                         .iter()
-                        .any(|m| m.is(Opcode::MatchSettings) || m.is(Opcode::SceneSettings))
-                    {
+                        .any(|m| m.is(Opcode::MatchSettings) || m.is(Opcode::SceneSettings));
+                    let records = snapshot.render_recorded(&effects, &batch, self.blitz.as_ref());
+                    if rejoining {
                         batch.retain(|message| !snapshot.covers_opening_record(message));
+                        keyframe::remove_restored_effects(&records, &mut batch);
                     }
-                    Some((snapshot.tick, snapshot.render_before(&effects, &batch)))
+                    Some((snapshot.tick, records))
                 } else {
                     None
                 }
@@ -245,7 +284,11 @@ impl Recorder {
             return Ok(());
         }
         let reset_inventory = self.wants_checkpoint(tick);
-        if let Some(inventory) = &mut self.chunk_inventory {
+        if let Some(blitz) = &mut self.blitz {
+            if !fresh_scene {
+                blitz.observe(&batch);
+            }
+            let inventory = &mut blitz.inventory;
             if reset_inventory {
                 *inventory = keyframe::BlitzInventory::default();
             }
@@ -307,6 +350,9 @@ impl Recorder {
                 used.checked_add(size as u64).filter(|n| *n <= MATCH_LIMIT)
             })
             .map_err(|_| ReplayStopReason::MatchByteLimit)?;
+        if fresh_scene {
+            effects.reset_mines();
+        }
         effects.observe(tick, &batch);
         self.last_chunk = Some(tick / CHUNK_TICKS);
         permit.send(Sample {
@@ -478,13 +524,11 @@ fn sanitize(m: &mut Message) -> bool {
                         && matches!((effect.prefix.definition, effect.prefix.duration_bits), (268 | 18, 0x3e00)))
                     || ((1500..=1509).contains(&effect.prefix.target)
                         && effect.prefix.duration_bits == halcyon_protocol::BuffApplication::INFINITE_DURATION_BITS
-                        && matches!(
-                            halcyon_protocol::BuffDefinition::from_raw(effect.prefix.definition),
-                            Some(
-                                halcyon_protocol::BuffDefinition::BlitzRegeneration
-                                    | halcyon_protocol::BuffDefinition::ItemTravel
-                            )
-                        )))) => {}
+                        && halcyon_protocol::BuffDefinition::from_raw(effect.prefix.definition)
+                            .is_some_and(|buff| {
+                                buff == halcyon_protocol::BuffDefinition::BlitzRegeneration
+                                    || aral::inventory::equipment::is_controller(buff)
+                            })))) => {}
         Some(Opcode::TimeoutBuff)
             if m.buff_mutation().is_some_and(|e| {
                 (1500..=1509).contains(&e.target)
@@ -534,6 +578,7 @@ fn sanitize(m: &mut Message) -> bool {
                         && padding.iter().all(|&byte| byte == 0)
                 },
             ) => {}
+        Some(Opcode::PlayPointAbility) if abilities::hero_wire::treant::recordable_cast(m) => {}
         Some(Opcode::PlayPointAbility)
             if halcyon_protocol::PlayPointAbilityBody::read_with_padding(&m.body).is_ok_and(
                 |(body, padding)| {
@@ -1218,7 +1263,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: effects.clone(),
-            chunk_inventory: None,
+            blitz: None,
         };
         let delta = Message::position(1500, 1., 2.);
         assert!(
@@ -1314,7 +1359,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects,
-            chunk_inventory: None,
+            blitz: None,
         };
         assert!(
             reconnect
@@ -1364,7 +1409,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
-            chunk_inventory: None,
+            blitz: None,
         };
         assert!(r.record(0, vec![Message::position(1, 0., 0.)]));
         assert_eq!(
@@ -1379,7 +1424,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
-            chunk_inventory: None,
+            blitz: None,
         };
         assert_eq!(
             r.record_scene(2, vec![Message::position(3, 0., 0.)], None),
@@ -1407,7 +1452,7 @@ mod tests {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
-            chunk_inventory: None,
+            blitz: None,
         };
         for sequence in 0..8 {
             old_queue
@@ -1433,7 +1478,7 @@ mod tests {
             queued_bytes: queued_bytes.clone(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
-            chunk_inventory: None,
+            blitz: None,
         };
         // Feed the burst before polling the disk receiver. The old eight-item
         // channel stopped here even though these messages use a few KiB.

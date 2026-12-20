@@ -31,6 +31,7 @@ fn app(message: &Message) -> BuffApplication<'_> {
 
 fn mark(source: u32, target: u32, instance: u32, duration: f32) -> Event {
     CombatEvent::BuffApplied {
+        projectile: None,
         buff: ActiveSimBuff {
             source,
             target,

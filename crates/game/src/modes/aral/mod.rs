@@ -1,4 +1,5 @@
 pub(crate) mod announcements;
+pub(crate) mod attack_items;
 pub(crate) mod bonesaw;
 pub(crate) mod death;
 #[cfg(test)]
@@ -6,6 +7,7 @@ pub(crate) mod fixtures;
 pub(crate) mod guard;
 pub(crate) mod inventory;
 pub(crate) mod item_actions;
+pub(crate) mod item_debuffs;
 pub(crate) mod shop;
 pub(crate) mod spawn;
 pub(crate) mod spin_up;
@@ -277,8 +279,31 @@ pub(crate) fn opening(room: &mut Room, seat: usize, team: Option<u8>) -> Batch {
     }
     let mut heroes = Vec::with_capacity(SEATS);
     let mut lane_minions = Vec::new();
-    for actor in room.world.entities.iter_views() {
-        if actor.hp() <= 0.0 || team.is_some_and(|side| !room.world.visible(side, &actor)) {
+    let mut statuses = crate::replication::mirror::StatusSnapshot::default();
+    for (index, actor) in room.world.entities.iter_views().enumerate() {
+        let visible = team.is_none_or(|side| room.world.visible_index(side, index));
+        if !initial && actor.kind == halcyon_sim::Kind::Hero {
+            let hidden = team.is_some_and(|side| side != actor.team && !visible);
+            if let Some(hero) = spawn::roster_hero(room, actor, hidden) {
+                heroes.push((index, actor, hero.encode(), visible));
+            }
+            continue;
+        }
+        if !initial
+            && matches!(
+                actor.kind,
+                halcyon_sim::Kind::Tower | halcyon_sim::Kind::Crystal
+            )
+        {
+            if let Some(declaration) = spawn::structure(&room.world, actor) {
+                map_objects.push(declaration);
+                if visible && actor.hp() > 0. {
+                    statuses.declare(actor.id);
+                }
+            }
+            continue;
+        }
+        if actor.hp() <= 0.0 || !visible {
             continue;
         }
         if let Some(declaration) = room.aral_slots.declaration(
@@ -292,25 +317,61 @@ pub(crate) fn opening(room: &mut Room, seat: usize, team: Option<u8>) -> Batch {
             match actor.kind {
                 halcyon_sim::Kind::Hero => {
                     heroes.push((
+                        index,
                         actor,
                         crate::room::populate_hero_spawn(room, actor, declaration),
+                        visible,
                     ));
                 }
-                halcyon_sim::Kind::Minion => lane_minions.push(declaration),
+                halcyon_sim::Kind::Minion => {
+                    if !initial {
+                        statuses.declare(actor.id);
+                    }
+                    lane_minions.push(declaration);
+                }
                 _ => map_objects.push(declaration),
             }
         }
     }
     // The native scene visits the six hero slots in descending order,
     // with each 03F3 immediately followed by its 048A declarations.
-    for (actor, declaration) in heroes.into_iter().rev() {
+    for (index, actor, declaration, visible) in heroes.into_iter().rev() {
         if initial {
             batch.push(inventory::defer_starters(actor, declaration));
             native_cooldown::opening(&mut batch, &actor, halcyon_protocol::ce::NativeMode::Aral);
         } else {
             batch.push(declaration);
         }
-        messages::append_hero_snapshot(&mut batch, &room.world, actor);
+        let target = if visible {
+            messages::HeroSnapshot::Client(None)
+        } else {
+            messages::HeroSnapshot::MaskedAralClient
+        };
+        messages::append_hero_snapshot_for(&mut batch, &room.world, actor, target);
+        if actor.hp() <= 0.0 {
+            messages::append_dead_hero_reconnect_state(&mut batch, &room.world, actor.id);
+            continue;
+        }
+        if !visible {
+            continue;
+        }
+        if let Some(viewer) = team {
+            let special = crate::replication::append_special_hero_visibility(
+                &mut batch,
+                &room.world,
+                index,
+                actor,
+                viewer,
+            );
+            if actor.team != viewer && !special {
+                batch.push(crate::replication::actor_visibility_message(
+                    actor.id, viewer, true,
+                ));
+            }
+        }
+        if !initial {
+            statuses.declare(actor.id);
+        }
         crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
             &room.world,
             &room.ability_wire,
@@ -334,6 +395,7 @@ pub(crate) fn opening(room: &mut Room, seat: usize, team: Option<u8>) -> Batch {
         }
     }
     batch.extend(lane_minions);
+    statuses.append(&room.world, &room.ability_wire, &mut batch);
     if initial {
         batch.extend(
             (0..16)

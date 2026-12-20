@@ -46,12 +46,6 @@ pub(crate) struct NativeAbilities {
     pub(crate) tripwires: catalog::TripwireWireTracker,
 }
 
-impl NativeAbilities {
-    pub(crate) fn take_legacy_cast_slot(&mut self) -> Option<AbilitySlot> {
-        self.cast.take().map(|pending| pending.slot)
-    }
-}
-
 struct PendingCast {
     slot: AbilitySlot,
     target: CastTarget,
@@ -164,8 +158,10 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
             }
             state.learned_at = Some(room.world.tick);
             let grant = Message::ability_learned(u32::from(wire_id(id)), u32::from(operand));
-            witness(room, id, None, &grant, None);
-            vec![m, grant]
+            let mut batch = vec![m, grant];
+            legacy::learned::append_effects(room, seat, slot, &mut batch);
+            legacy::learned::publish_grant(room, id, Some((seat, &batch[0])), &batch[1..]);
+            batch
         }
         Some(crate::Opcode::RequestPointAbility)
             if halcyon_protocol::RequestPointAbilityBody::read_padded_zero(&m.body).is_ok() =>
@@ -177,11 +173,14 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
                 return Vec::new();
             };
             let slot = cast.slot();
-            let coordinates = req.coordinates;
-            let [x, height, y] = coordinates;
-            if !height.is_finite() || !x.is_finite() || !y.is_finite() {
+            let elevation = crate::replication::messages::movement_point(&room.world, position)[1];
+            let Some(coordinates) =
+                room.world
+                    .project_cast_point(id, slot, Some(elevation), req.coordinates)
+            else {
                 return Vec::new();
-            }
+            };
+            let [x, height, y] = coordinates;
             let target = CastTarget::Point(Position { x, y });
             if room
                 .world
@@ -252,9 +251,16 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
                     reply: Message::ability_target_used(
                         u32::from(wire_id(id)),
                         wire_target,
-                        NativeCast::LorelaiC.selector(),
+                        if hero == AMAEL {
+                            NativeCast::AmaelC.selector()
+                        } else {
+                            NativeCast::LorelaiC.selector()
+                        },
                     ),
-                    interrupted_walk: None,
+                    interrupted_walk: (aral
+                        && hero == AMAEL
+                        && state.walked_at == Some(room.world.tick))
+                    .then_some(position),
                 });
             }
             Vec::new()
@@ -430,6 +436,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             energy::publish(room, event);
         }
         legacy::followups::publish(room, event);
+        hero_wire::red_mist::open(room, event);
         legacy::lorelai::publish(room, event, events);
         match *event {
             Event::Combat(CombatEvent::CastCancelled { source, slot }) => {
@@ -463,7 +470,11 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             kind,
         }) = *event
         {
-            amael::publish(room, source, target, instance, kind, events);
+            // Ordinary Super Kick is projected with its 041E so the
+            // bounce and the two 62s precede damage on each connection.
+            if kind == halcyon_sim::KickKind::ElbowDrop {
+                amael::publish(room, source, target, instance, kind, events);
+            }
         }
         if let Event::HeroAbility(HeroAbilityEvent::ChakramLaunch {
             source,
@@ -533,6 +544,16 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
 
 /// All actor references must belong to the recipient's registered scene (and visible in legacy ARAL).
 pub(crate) fn publish_visible(room: &mut Room, actors: &[u32], frames: &[Message]) {
+    publish_projected(room, actors, frames, |_| None);
+}
+
+/// Allocate effects once. Only diverging scene histories need a private batch.
+fn publish_projected(
+    room: &mut Room,
+    actors: &[u32],
+    frames: &[Message],
+    project: impl Fn(&crate::replication::slots::tower_aggro::View) -> Option<Batch>,
+) {
     let legacy = room.legacy_aral();
     let mut shared = None;
     for (i, seat) in room.seats.iter().enumerate() {
@@ -543,14 +564,23 @@ pub(crate) fn publish_visible(room: &mut Room, actors: &[u32], frames: &[Message
             })
             && let Some(peer) = seat.gameplay_peer()
         {
-            peer.send(Delivery::Team(
-                shared
-                    .get_or_insert_with(|| TeamBatch::new(frames.to_vec()))
-                    .clone(),
-            ));
+            let records = project(&room.scene_views[i]).map_or_else(
+                || {
+                    shared
+                        .get_or_insert_with(|| TeamBatch::new(frames.to_vec()))
+                        .clone()
+                },
+                TeamBatch::new,
+            );
+            peer.send(Delivery::Team(records));
         }
     }
-    room.publish_observer_actors(actors, frames);
+    room.project_observer_scenes(|view| {
+        actors
+            .iter()
+            .all(|&id| view.knows(id))
+            .then(|| project(view).unwrap_or_else(|| frames.to_vec()))
+    });
 }
 
 /// Encodes an `0x0425 ModifyBasicAttackTarget` frame, using `u32::MAX` to clear the lock.
@@ -634,18 +664,9 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             && let Event::Lifecycle(LifecycleEvent::Move { id, .. }) = *event
             && let Some(index) = id.checked_sub(1).map(|v| v as usize)
             && let Some(seat) = room.seats.get_mut(index)
-            && room.world.entities[index].type_id == IDRIS
+            && matches!(room.world.entities[index].type_id, IDRIS | AMAEL)
         {
             seat.native_abilities.walked_at = Some(room.world.tick);
-        }
-        if let Event::HeroAbility(HeroAbilityEvent::ChillWindsRoot {
-            source,
-            target,
-            instance,
-        }) = *event
-        {
-            chill_winds::root(room, source, target, instance);
-            continue;
         }
         if !aral
             && let Event::Combat(CombatEvent::CastReleased { source, slot, .. }) = *event
@@ -716,10 +737,17 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         };
         let hero = actor.type_id;
         let actor_wire = u32::from(wire_id(source));
-        if aral && hero == EntityTemplate::Rona.as_raw() && slot == AbilitySlot::C {
-            if matches!(event, Event::Combat(CombatEvent::Cast { .. })) {
-                catalog::publish_event(room, event);
+        if aral && legacy::stamina::plays_after_debit(hero, slot) {
+            // Both team streams and observers have now consumed the same
+            // pending aim. Hidden releases must not survive to the next cast.
+            if let Some(seat) = room.seats.get_mut(index) {
+                seat.native_abilities
+                    .catalog_cast
+                    .take_if(|p| (p.source, p.slot) == (source, slot));
             }
+            continue;
+        }
+        if aral && hero == EntityTemplate::Rona.as_raw() && slot == AbilitySlot::C {
             continue;
         }
         if aral && hero == EntityTemplate::Reim.as_raw() && slot == AbilitySlot::A {
@@ -798,6 +826,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         let lunge = match events.get(event_index + 1) {
             Some(Event::HeroAbility(HeroAbilityEvent::AmaelLunge {
                 source: caster,
+                kind,
                 target: victim,
                 goal,
                 speed,
@@ -806,9 +835,19 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                 && *caster == source
                 && Some(*victim) == target_id =>
             {
-                Some(aral_dash_message(source, *goal, *speed))
+                let movement = aral_dash_message(source, *goal, *speed);
+                if *kind == halcyon_sim::KickKind::SuperKick {
+                    hero_wire::amael::lunge(
+                        &mut room.ability_wire,
+                        source,
+                        actor.position(),
+                        movement,
+                    )
+                } else {
+                    vec![movement]
+                }
             }
-            _ => None,
+            _ => Vec::new(),
         };
         let team = actor.team;
         let position = actor.position();
@@ -816,6 +855,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             .then(|| energy::before_play(events, source, slot))
             .flatten();
         let mut stop = None;
+        let mut kick_stop = None;
         if let Some(seat) = room.seats.get_mut(index)
             && let Some(pending) = seat.native_abilities.cast.take()
             && pending.slot == slot
@@ -828,8 +868,20 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             if chakram.is_some() && pending.interrupted_walk == Some(position) {
                 stop = chakram_motion::stop(actor_wire, position);
             }
+            if cast == NativeCast::AmaelC && pending.interrupted_walk == Some(position) {
+                kick_stop = Some(crate::replication::slots::point_move::stop(
+                    &room.world,
+                    source,
+                    position,
+                ));
+            }
             message = pending.reply;
-            let mut batch: Batch = charge.iter().cloned().chain([message.clone()]).collect();
+            let mut batch: Batch = charge
+                .iter()
+                .chain(kick_stop.iter())
+                .cloned()
+                .chain([message.clone()])
+                .collect();
             batch.extend(chakram.iter().flatten().cloned());
             batch.extend(lunge.iter().cloned());
             peer.send(Delivery::Private(batch));
@@ -846,7 +898,13 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         if cast == NativeCast::AmaelC
             && let Some(victim) = target_id
         {
-            let release: Batch = charge.into_iter().chain([message]).chain(lunge).collect();
+            let release: Batch = charge
+                .into_iter()
+                .chain(kick_stop)
+                .chain([message])
+                .chain(lunge)
+                .collect();
+            deliver_registered(room, source, team, Some(victim), &release);
             deliver_registered(room, source, 1 - team, Some(victim), &release);
             room.publish_observer_actors(&[source, victim], &release);
         } else if let Some(charge) = charge {
@@ -855,9 +913,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             witness(room, source, target_id, &message, ally_release);
         }
     }
-    if aral {
-        hero_wire::publish_rona_whirlwinds(room);
-    } else {
+    if !aral {
         hero_wire::end_of_tick(room);
     }
 }

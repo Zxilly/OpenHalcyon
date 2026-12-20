@@ -3,8 +3,8 @@
 
 use super::{
     AbilityTickFrames, AbilityWireState, BTreeSet, BuffDefinition, EntityTemplate, Kind, Message,
-    Position, SimBuffKind, TICK_HZ, TargetedDelivery, View, World, packets, unit_dir_or_default,
-    wire_id,
+    Position, SimBuffKind, TICK_HZ, TargetedDelivery, View, World, field, packets,
+    unit_dir_or_default, wire_id,
 };
 use halcyon_protocol::{
     BuffApplication, BuffExtras, BuffPrefix, DestroyEntityBody, EntitySpawnBody, EntityStatMask,
@@ -18,7 +18,6 @@ const OBSERVER_HP: f32 = 5000.;
 const BIRTH_VISIBILITY: [u8; 8] = [0x69, 0x3d, 0xe1, 0xff, 0x75, 0x3d, 0xe1, 0xff];
 const REVEAL_DURATION: u16 = 0x4066;
 const DEATH_DELAY_TICKS: u64 = TICK_HZ / 5;
-const CORPSE_TICKS: u64 = 4 * TICK_HZ;
 const GROUND: u32 = EntitySpawnBody::GROUND_HEIGHT_BITS;
 
 pub(crate) fn local_jump_check(world: &World, kind: SimBuffKind) -> bool {
@@ -37,7 +36,7 @@ fn is_treant(template: u16) -> bool {
     )
 }
 
-pub(super) struct Observer {
+pub(crate) struct Observer {
     owner: u32,
     treant: u32,
     team: u8,
@@ -279,6 +278,10 @@ impl Observer {
 
     fn hide(&mut self, i: usize, view: &View, frames: &mut AbilityTickFrames) {
         // Losing sight is not a kill. Do not reveal the hidden camp's position or fate.
+        self.seats &= !(1 << i);
+        if self.declared_actor(view).is_none() {
+            return;
+        }
         let mut batch = vec![self.destroy()];
         if view.knows(self.treant) {
             batch.extend(packets::end_buff(self.center(), self.mark, false));
@@ -286,12 +289,17 @@ impl Observer {
         frames
             .impact_and_cleanup
             .push((TargetedDelivery::PrivateSeat(i), batch));
-        self.seats &= !(1 << i);
     }
 
-    fn finish(&self, frames: &mut AbilityTickFrames, batch: Vec<Message>) {
-        for i in 0..u16::BITS as usize {
-            if self.seats & (1 << i) != 0 {
+    pub(crate) fn declared_actor(&self, view: &View) -> Option<u32> {
+        view.mirror
+            .knows_child(self.slot, self.actor)
+            .then_some(self.actor)
+    }
+
+    fn finish(&self, views: &[View], frames: &mut AbilityTickFrames, batch: Vec<Message>) {
+        for (i, view) in views.iter().take(u16::BITS as usize).enumerate() {
+            if self.seats & (1 << i) != 0 && self.declared_actor(view).is_some() {
                 frames
                     .impact_and_cleanup
                     .push((TargetedDelivery::PrivateSeat(i), batch.clone()));
@@ -302,6 +310,24 @@ impl Observer {
 }
 
 impl AbilityWireState {
+    // c65272bb #24790..24842, #29813..29850 and #36278..36318:
+    // the paired bodies disappear together, 3.8s after the child's death.
+    pub(crate) fn treant_cleanup_delay(&self, id: u32) -> Option<u64> {
+        self.inara_observers
+            .values()
+            .any(|o| o.treant == id && o.life == Life::Active)
+            .then_some(DEATH_DELAY_TICKS + field::CORPSE_TICKS)
+    }
+
+    pub(crate) fn retire_treant_observers(&mut self, id: u32, now: u64) -> Vec<Observer> {
+        self.inara_observers
+            .extract_if(.., |_, o| {
+                o.treant == id && matches!(o.life, Life::Dead { destroy_at } if now >= destroy_at)
+            })
+            .map(|(_, o)| o)
+            .collect()
+    }
+
     pub(crate) fn append_inara_keyframe(
         &self,
         world: &World,
@@ -360,12 +386,16 @@ pub(super) fn collect(
     state.inara_observers.retain(|&key, o| {
         match o.life {
             Life::Dead { destroy_at } if world.tick >= destroy_at => {
-                o.finish(frames, vec![o.destroy()]);
+                // A witnessed camp death normally collected both bodies already.
+                // A center removed without a queued death can only retire its child.
+                let mut batch = Vec::new();
+                field::remove(o.actor, &mut batch);
+                o.finish(views, frames, batch);
                 return false;
             }
             Life::Dying { death_at } if world.tick >= death_at => {
                 o.life = Life::Dead {
-                    destroy_at: death_at + CORPSE_TICKS,
+                    destroy_at: death_at + field::CORPSE_TICKS,
                 };
                 deaths.push(key);
             }
@@ -407,12 +437,12 @@ pub(super) fn collect(
     for key in dying {
         let instance = state.alloc_buff();
         let o = &state.inara_observers[&key];
-        o.finish(frames, vec![o.delayed_kill(instance)]);
+        o.finish(views, frames, vec![o.delayed_kill(instance)]);
     }
     for key in deaths {
         let instance = state.alloc_buff();
         let o = &state.inara_observers[&key];
-        o.finish(frames, o.death(instance));
+        o.finish(views, frames, o.death(instance));
     }
     for hero in world
         .entities
@@ -564,10 +594,8 @@ mod tests {
         assert_eq!(m.body.as_slice(), expected.as_slice());
     }
 
-    #[test]
-    fn c65272bb_treant_9205_birth_checkpoint_and_death() {
-        // Independent c65272bb bodies at 44.402s / 81.368s, without transport alignment.
-        let observer = Observer {
+    fn recorded_observer() -> Observer {
+        Observer {
             owner: 1515 - 1499,
             treant: 9205 - 1499,
             team: 0,
@@ -582,7 +610,13 @@ mod tests {
             facing: (f32::from_bits(0x3f7ed0f8), f32::from_bits(0x3dc4b80a)),
             seats: 0,
             life: Life::Active,
-        };
+        }
+    }
+
+    #[test]
+    fn c65272bb_treant_9205_birth_checkpoint_and_death() {
+        // Independent c65272bb bodies at 44.402s / 81.368s, without transport alignment.
+        let observer = recorded_observer();
         let birth = observer.launch(Position {
             x: f32::from_bits(0xc006ce4f),
             y: f32::from_bits(0x42631123),
@@ -635,6 +669,72 @@ mod tests {
         assert_body(&death[1], 0x0430, "0000241cffffffff000000000000");
         assert_body(&death[2], 0x0407, "0000241cc18f47ae3d75be29c1b7eb86");
         assert_body(&death[3], 0x043e, "0000241c0000241c406600002fac003d");
+    }
+
+    #[tokio::test]
+    async fn c65272bb_finishes_the_observer_and_treant_together_only_on_the_original_connection() {
+        use crate::{modes::aral::death, replication::SeatTickFrame};
+        use halcyon_sim::{Event, LifecycleEvent};
+        for (declared, replaced) in [(true, false), (false, false), (true, true)] {
+            let (_rooms, _, shared, _rx, _) =
+                crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+            let mut room = shared.lock().unwrap();
+            let mut child = recorded_observer();
+            // The local presentation slot pool starts at 200.
+            child.slot = 203;
+            let id = child.treant;
+            let key = (child.owner, id);
+            room.scene_views[0].declarations(&[EntitySpawnBody::new(
+                326,
+                0,
+                child.center(),
+                96,
+                0,
+            )
+            .encode()]);
+            if declared {
+                room.scene_views[0]
+                    .mirror
+                    .observe_child_lifecycle(&[child.snapshot()]);
+            }
+            room.ability_wire.inara_observers.insert(key, child);
+            let start = room.world.tick;
+            death::schedule(
+                &mut room,
+                &[Event::Lifecycle(LifecycleEvent::Death { id, killer: 1 })],
+            );
+            if replaced {
+                room.seats[0].peers[0].as_mut().unwrap().generation += 1;
+            }
+            room.ability_wire
+                .inara_observers
+                .get_mut(&key)
+                .unwrap()
+                .life = Life::Dead {
+                destroy_at: start + 80,
+            };
+            let mut frames = [SeatTickFrame::default()];
+            death::collect_flush_into_frames(&mut room, start + 79, &mut frames);
+            assert!(frames[0].phase5_cleanup_clock.is_empty());
+            assert!(room.ability_wire.inara_observers.contains_key(&key));
+            death::collect_flush_into_frames(&mut room, start + 80, &mut frames);
+            assert!(!room.ability_wire.inara_observers.contains_key(&key));
+            let out = &frames[0].phase5_cleanup_clock;
+            if replaced {
+                assert!(out.is_empty());
+            } else if declared {
+                // c65272bb #24790, #24791, #24841, #24842 at 85.155s.
+                assert_eq!(out.len(), 4);
+                assert_body(&out[0], 0x0431, "0000241c0000");
+                assert_body(&out[1], 0x0431, "000023f50000");
+                assert_body(&out[2], 0x040b, "0000241c0000");
+                assert_body(&out[3], 0x040b, "000023f50000");
+            } else {
+                assert_eq!(out.len(), 2);
+                assert_body(&out[0], 0x0431, "000023f50000");
+                assert_body(&out[1], 0x040b, "000023f50000");
+            }
+        }
     }
 
     fn rise() -> World {
@@ -749,7 +849,10 @@ mod tests {
         world.entities.set_hp(idx, 0.);
         // Seat zero retired the tree in this tick, after queuing 0430.
         // Seat one still has the camp declared. Both witnessed the death.
-        views[0] = View::default();
+        views[0].release_effect(treant);
+        views[1].mirror.observe_child_lifecycle(&reconnect);
+        assert_eq!(state.treant_cleanup_delay(treant), Some(80));
+        assert_eq!(state.treant_cleanup_delay(owner), None);
         let mut delivery = crate::replication::SeatTickFrame::default();
         delivery.phase4_impacts_health.push(Message::actor_death(
             u32::from(wire_id(treant)),
@@ -777,10 +880,13 @@ mod tests {
                 .impact_and_cleanup
                 .is_empty()
         );
+        // A replacement on the same seat has no declaration for the dying child.
+        views[1] = View::default();
         world.tick += 1;
         let death = tick(&world, &mut state, &views);
-        assert_eq!(death.impact_and_cleanup.len(), 3);
-        for (_, batch) in death.impact_and_cleanup {
+        assert_eq!(death.impact_and_cleanup.len(), 2);
+        for (recipient, batch) in death.impact_and_cleanup {
+            assert_ne!(recipient, TargetedDelivery::PrivateSeat(1));
             assert_eq!(
                 batch.iter().map(|m| m.opcode).collect::<Vec<_>>(),
                 [0x041d, 0x0430, 0x0407, 0x043e]
@@ -791,7 +897,7 @@ mod tests {
         spectator.clear();
         state.append_inara_spectator(&views[0], &mut spectator);
         assert!(spectator.is_empty());
-        world.tick += 4 * TICK_HZ - 1;
+        world.tick += 75;
         assert!(
             tick(&world, &mut state, &views)
                 .impact_and_cleanup
@@ -799,9 +905,17 @@ mod tests {
         );
         world.tick += 1;
         let cleanup = tick(&world, &mut state, &views);
-        assert_eq!(cleanup.impact_and_cleanup.len(), 3);
-        for (_, batch) in cleanup.impact_and_cleanup {
-            assert_eq!(batch, [DestroyEntityBody { actor: child }.encode_padded()]);
+        assert_eq!(cleanup.impact_and_cleanup.len(), 2);
+        for (recipient, batch) in cleanup.impact_and_cleanup {
+            assert_ne!(recipient, TargetedDelivery::PrivateSeat(1));
+            assert_eq!(
+                batch,
+                [
+                    halcyon_protocol::ActorDeadBody { actor: child }.encode_padded(),
+                    DestroyEntityBody { actor: child }.encode_padded()
+                ]
+            );
+            assert!(batch.into_iter().all(is_recordable_message));
         }
         assert!(!state.inara_observers.contains_key(&(owner, treant)));
     }
@@ -814,11 +928,15 @@ mod tests {
             .iter()
             .position(|e| e.kind == Kind::Neutral && is_treant(e.type_id))
             .unwrap();
-        let views = declared_views(&world, idx);
+        let mut views = declared_views(&world, idx);
         let mut state = AbilityWireState::default();
         let anchor = world.entities.position(idx);
         world.entities.set_position(0, anchor);
-        tick(&world, &mut state, &views);
+        for (delivery, batch) in tick(&world, &mut state, &views).cast_and_launch {
+            if let TargetedDelivery::PrivateSeat(i) = delivery {
+                views[i].mirror.observe_child_lifecycle(&batch);
+            }
+        }
         world
             .entities
             .set_position(idx, Position { x: 500., y: 500. });

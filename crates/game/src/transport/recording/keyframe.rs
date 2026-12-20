@@ -1,9 +1,14 @@
 mod ability_timers;
+pub(super) mod blitz;
 mod children;
+#[cfg(test)]
+mod mines;
+mod scouts;
 
 use self::ability_timers::RiseAbilityTimers;
 use crate::Room;
 use crate::abilities::hero_wire::{alpha, idris};
+use crate::abilities::legacy::reboot;
 use crate::modes::{
     aral, fold_blitz,
     scene::{self, spawn_common},
@@ -11,9 +16,9 @@ use crate::modes::{
 use crate::replication::{self, Batch, compact, messages, slots::actor_slots::ActorSlots};
 use halcyon_protocol::{
     AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix,
-    ConsumeItemBody, CooldownMode, DestroyEntityBody, Fields, HeroDeathState, HeroSpawnBody,
-    InitCooldownBody, ItemGrantBody, MatchSettingsBody, Message, ModifyCooldownBody, Opcode,
-    PlayerInfoBody, ce::KnownQueue,
+    ConsumeItemBody, CooldownMode, DestroyEntityBody, EntitySpawnBody, Fields, HeroDeathState,
+    HeroSpawnBody, InitCooldownBody, ItemGrantBody, MatchSettingsBody, Message, ModifyCooldownBody,
+    Opcode, PlayerInfoBody, ce::KnownQueue,
 };
 use halcyon_sim::{Kind, TICK_HZ};
 use std::{
@@ -26,10 +31,12 @@ pub(crate) struct Snapshot {
     pub(crate) tick: u64,
     solo_rise: bool,
     ability_timers: RiseAbilityTimers,
+    reboots: Vec<reboot::Resume>,
     settings: Message,
     roster: Batch,
     actors: Batch,
     visible: BTreeSet<u32>,
+    masked_blitz: Vec<blitz::Masked>,
     scene: Message,
 }
 
@@ -41,6 +48,7 @@ impl Snapshot {
         let native_dynamic = room.world.is_5v5_enabled()
             || (profile.mode == replication::ReplicationMode::FiveVFive && profile.control_stream);
         let solo_rise = room.known_queue == Some(KnownQueue::SoloBots);
+        let aral = room.legacy_aral();
         let settings = if solo_rise {
             // All 14 c65272bb checkpoints leave the two local pick words
             // empty. Live loading and reconnect still need the selected pick.
@@ -72,14 +80,16 @@ impl Snapshot {
         room.camp_markers
             .append_keyframe(&mut actors, &room.world, viewer.team + 1);
         let mut visible = BTreeSet::new();
+        let mut masked_blitz = Vec::new();
         for (index, actor) in room.world.entities.iter_views().enumerate() {
             let in_sight = actor.hp() > 0. && room.world.visible_index(viewer.team, index);
             // c65272bb includes all ten registered heroes at every checkpoint.
             // The full broadcast retains their slots through fog and death.
             let full_roster = solo_rise && profile.control_stream && actor.kind == Kind::Hero;
-            if !in_sight && !full_roster {
-                continue;
-            }
+            // An ARAL checkpoint, like a running scene request, must retain
+            // the six registered slots and the map's destroyed towers.
+            let public_aral =
+                aral && matches!(actor.kind, Kind::Hero | Kind::Tower | Kind::Crystal);
             let slot = view.slot(actor.id).or_else(|| {
                 (actor.id == viewer.id)
                     .then(|| room.hero_slot(&actor))
@@ -90,19 +100,79 @@ impl Snapshot {
             if wire == u16::MAX {
                 continue;
             }
+            // c65272bb restores all 26 registered structures plus both
+            // teams' lanes and ordinary camps. A seat's last 03F2 and its
+            // subsequent 042B rows supply all 24 visibility bytes.
+            let rise_unit = if solo_rise && profile.control_stream && actor.kind != Kind::Hero {
+                view.mirror
+                    .get(actor.id)
+                    .and_then(|sent| sent.rise_checkpoint(actor, slot, tick, in_sight))
+            } else {
+                None
+            };
+            let inline_visibility = full_roster || rise_unit.is_some();
+            if !(in_sight || inline_visibility || public_aral) {
+                if actor.kind == Kind::Hero
+                    && room.is_standard_blitz()
+                    && let Some(hero) = blitz::Masked::capture(room, seat, index, slot)
+                {
+                    masked_blitz.push(hero);
+                }
+                continue;
+            }
             let mut published_waypoint = None;
             let mut slide = None;
-            let declaration = if actor.kind == Kind::Hero {
-                let mut body = messages::hero_spawn_body(
-                    Some(&room.world),
-                    actor,
-                    &room.picks,
-                    room.data.as_deref(),
-                );
-                if room.solo_scene() && room.seats[seat].control_world {
-                    body.apply_solo_profile(actor.bot, actor.team, room.world.tick);
+            // The declaration resets the client's path. Only a launch
+            // delivered on this slot can supply a position and a route.
+            let mut resume = |position: &mut [f32; 3]| {
+                if actor.hp() > 0.
+                    && (!aral || in_sight)
+                    && let Some((point, motion)) = view
+                        .mirror
+                        .get(actor.id)
+                        .filter(|sent| sent.slot == slot)
+                        .and_then(|sent| sent.slide_snapshot(tick))
+                {
+                    position[0] = point.x;
+                    position[2] = point.y;
+                    slide = Some(motion);
                 }
-                crate::room::populate_hero_spawn_body(room, actor, &mut body);
+            };
+            let declaration = if actor.kind == Kind::Hero {
+                let mut body = if aral {
+                    let hidden = actor.team != viewer.team && !in_sight;
+                    let Some(mut hero) = aral::spawn::roster_hero(room, actor, hidden) else {
+                        continue;
+                    };
+                    if hero.slot != slot || !view.registered(actor.id, slot) {
+                        continue;
+                    }
+                    // Retain only the state that this seat could have seen.
+                    // Live coordinates and pending routes remain private under fog.
+                    if hidden && let Some(last) = view.mirror.get(actor.id) {
+                        hero.position[0] = last.last_known_pos.x;
+                        hero.position[2] = last.last_known_pos.y;
+                        if actor.hp() > 0.0 && last.last_known_hp > 0.0 {
+                            // The public limit includes equipment and level
+                            // growth. Never replace this seat's last observed
+                            // HP with the enemy's current private value.
+                            hero.hp = last.last_known_hp.min(actor.max_hp());
+                        }
+                    }
+                    hero
+                } else {
+                    let mut body = messages::hero_spawn_body(
+                        Some(&room.world),
+                        actor,
+                        &room.picks,
+                        room.data.as_deref(),
+                    );
+                    if room.solo_scene() && room.seats[seat].control_world {
+                        body.apply_solo_profile(actor.bot, actor.team, room.world.tick);
+                    }
+                    crate::room::populate_hero_spawn_body(room, actor, &mut body);
+                    body
+                };
                 body.slot = slot;
                 if solo_rise {
                     let sent = view.mirror.get(actor.id);
@@ -159,24 +229,24 @@ impl Snapshot {
                     }
                     ability_timers.capture(&room.world, index, &body);
                 }
-                // Keyframes precede the next tick's deltas. A new 03F3 resets
-                // the client's path, including any 0403 crossing this boundary.
-                if actor.hp() > 0.
-                    && let Some((point, motion)) = view
-                        .mirror
-                        .get(actor.id)
-                        .filter(|sent| sent.slot == slot)
-                        .and_then(|sent| sent.slide_snapshot(tick))
-                {
-                    body.position[0] = point.x;
-                    body.position[2] = point.y;
-                    slide = Some(motion);
-                }
+                resume(&mut body.position);
                 let mut message = body.encode();
                 if solo_rise {
                     message.body.truncate(HeroSpawnBody::UNPADDED_LEN);
                 }
                 Some(message)
+            } else if aral
+                && actor.kind == Kind::Minion
+                && halcyon_data::EntityTemplate::from_raw(actor.type_id)
+                    .is_some_and(halcyon_data::EntityTemplate::is_aral_lane_minion)
+            {
+                aral::spawn::lane_snapshot(actor, slot).map(|mut body| {
+                    resume(&mut body.position);
+                    body.encode()
+                })
+            } else if let Some((body, waypoint)) = rise_unit {
+                published_waypoint = waypoint;
+                Some(body.encode())
             } else if let Some(message) = native_dynamic
                 .then(|| ActorSlots::compact_dynamic_declaration(actor, slot, false))
                 .flatten()
@@ -214,18 +284,24 @@ impl Snapshot {
                         room.world.blitz_spawn_rotation(actor.id),
                         fold_blitz::standard_blitz_lane_index(&room.world, actor),
                     )
+                    .map(|body| body.encode())
                 })
             };
             if let Some(declaration) = declaration {
-                visible.insert(u32::from(wire));
+                if !aral || in_sight {
+                    visible.insert(u32::from(wire));
+                }
                 actors.push(declaration);
                 if actor.kind == Kind::Hero {
-                    messages::append_hero_snapshot_for(
-                        &mut actors,
-                        &room.world,
-                        actor,
-                        messages::HeroSnapshot::Recording,
-                    );
+                    let target = if aral && !in_sight {
+                        let ammo = replication::slots::tower_aggro::hero_index(actor.id)
+                            .map(|index| view.caine_ammo[index])
+                            .unwrap_or_default();
+                        messages::HeroSnapshot::MaskedAralRecording(ammo)
+                    } else {
+                        messages::HeroSnapshot::Recording
+                    };
+                    messages::append_hero_snapshot_for(&mut actors, &room.world, actor, target);
                     fold_blitz::append_blitz_score_snapshot(&mut actors, actor);
                 } else if actor.kind == Kind::Minion {
                     replication::ace::append_snapshot(&mut actors, &room.world, actor.id);
@@ -247,8 +323,8 @@ impl Snapshot {
                 {
                     actors.push(replication::slots::point_move::destination(slot, waypoint));
                 }
-                if full_roster {
-                    // Hero visibility is inline. A new 042B would overwrite
+                if inline_visibility || (public_aral && !in_sight) {
+                    // Visibility is inline. A new 042B would overwrite
                     // the masks observed by this receiver.
                     continue;
                 }
@@ -271,6 +347,15 @@ impl Snapshot {
                 }
             }
         }
+        if solo_rise && profile.control_stream {
+            // All 34 dead lane and jungle snapshots in c65272bb have zero
+            // HP and life state 1. None resumes a route or active effects.
+            for (id, body) in view.mirror.rise_corpses() {
+                if view.registered(id, body.slot) && !visible.contains(&body.actor) {
+                    actors.push(body.encode());
+                }
+            }
+        }
         if native_dynamic {
             replication::captain::snapshot(
                 &mut actors,
@@ -290,15 +375,12 @@ impl Snapshot {
                 scene::rise_shop::append_checkpoint(view, &mut actors, &mut visible);
             }
         }
-        room.ability_wire.append_scout_device_keyframe(
-            &room.world,
-            viewer.team,
-            &mut actors,
-            &mut visible,
-        );
+        scouts::append(room, viewer.team, &mut actors, &mut visible);
         // Orient any visible living turret toward its current visible target so seeking to a
         // keyframe immediately rotates the barrel instead of leaving it frozen at rest pose.
-        for actor in room.world.entities.iter_views() {
+        // All 13 non-opening Solo Rise headers omit live 0415 actions.
+        // The public roster also includes towers currently under fog.
+        for actor in room.world.entities.iter_views().filter(|_| !solo_rise) {
             if actor.kind != Kind::Tower || actor.hp() <= 0.0 {
                 continue;
             }
@@ -328,10 +410,12 @@ impl Snapshot {
             tick,
             solo_rise,
             ability_timers,
+            reboots: reboot::Resume::capture(&room.world, Some(viewer.team)),
             settings,
             roster,
             actors,
             visible,
+            masked_blitz,
             scene: messages::scene_mode_at(&room.queue, 1, tick),
         }
     }
@@ -368,12 +452,40 @@ impl Snapshot {
                 | Opcode::SceneSettings
                 | Opcode::SceneLoadedDismiss,
             ) => true,
-            Some(Opcode::HeroSpawn) => halcyon_protocol::HeroSpawnBody::read_body(&message.body)
-                .is_ok_and(|body| self.visible.contains(&body.actor)),
+            // Hidden and dead ARAL heroes still occupy roster slots. Their
+            // declaration is covered even though resuming their effects or
+            // paths would leak information. Never swallow a reused slot.
+            Some(Opcode::HeroSpawn) => HeroSpawnBody::read_unpadded_or_padded(&message.body)
+                .is_ok_and(|body| {
+                    self.actors.iter().any(|row| {
+                        row.is(Opcode::HeroSpawn)
+                            && HeroSpawnBody::read_unpadded_or_padded(&row.body).is_ok_and(|hero| {
+                                (hero.actor, hero.template, hero.team, hero.slot)
+                                    == (body.actor, body.template, body.team, body.slot)
+                            })
+                    })
+                }),
+            Some(Opcode::SyncWorldClock) => {
+                !self.solo_rise
+                    && halcyon_protocol::WorldClockBody::read_exact_or_padded(&message.body)
+                        .is_ok_and(|clock| clock.seconds == self.tick as f32 / TICK_HZ as f32)
+            }
+            // A visible ID alone cannot cover a new slot assignment, nor
+            // can a registered hero cover a non-hero with that ID.
             Some(Opcode::EntitySpawn) => {
-                halcyon_protocol::EntitySpawnBody::read_body(&message.body)
-                    .is_ok_and(|body| self.visible.contains(&body.actor))
-                    || self.actors.contains(message)
+                EntitySpawnBody::read_padded(&message.body).is_ok_and(|(body, _)| {
+                    self.actors.iter().any(|row| {
+                        row.is(Opcode::EntitySpawn)
+                            && EntitySpawnBody::read_padded(&row.body).is_ok_and(|(entity, _)| {
+                                (
+                                    entity.actor,
+                                    entity.template,
+                                    entity.team_index,
+                                    entity.slot,
+                                ) == (body.actor, body.template, body.team_index, body.slot)
+                            })
+                    })
+                })
             }
             Some(
                 Opcode::BuyItem
@@ -388,8 +500,22 @@ impl Snapshot {
 
     #[cfg(test)]
     pub(crate) fn render_observed(&self, records: &[Message]) -> Batch {
+        self.render_observed_at(self.tick, records)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_timeline(&self, records: &[(u64, Batch)]) -> Batch {
         let mut effects = Effects::default();
-        effects.observe(self.tick, records);
+        for (tick, frames) in records {
+            effects.observe(*tick, frames);
+        }
+        self.render(&effects)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn render_observed_at(&self, tick: u64, records: &[Message]) -> Batch {
+        let mut effects = Effects::default();
+        effects.observe(tick, records);
         self.render(&effects)
     }
 
@@ -398,7 +524,17 @@ impl Snapshot {
         self.render_before(effects, &[])
     }
 
+    #[cfg(test)]
     pub(super) fn render_before(&self, effects: &Effects, deltas: &[Message]) -> Batch {
+        self.render_recorded(effects, deltas, None)
+    }
+
+    pub(super) fn render_recorded(
+        &self,
+        effects: &Effects,
+        deltas: &[Message],
+        blitz: Option<&blitz::Recording>,
+    ) -> Batch {
         let mut out = self.roster.clone();
         out.push(self.settings());
         out.push(self.scene.clone());
@@ -426,11 +562,17 @@ impl Snapshot {
                 );
             }
         }
+        let masked = blitz.map_or_else(BTreeSet::new, |recording| {
+            recording.append(&self.masked_blitz, deltas, &mut out)
+        });
         let mut visible = self.visible.clone();
         effects
             .children
             .append(self.tick, &mut visible, &mut out, deltas);
-        effects.append_snapshot(self.tick, &visible, &mut out, self.solo_rise);
+        effects.append_observed(self.tick, &visible, &masked, &mut out, self.solo_rise);
+        for reboot in &self.reboots {
+            reboot.append(&mut out);
+        }
         if self.solo_rise {
             scene::rise_snapshot::order(&mut out);
         }
@@ -570,6 +712,7 @@ impl SharedEffects {
 pub(super) struct Effects {
     children: children::CombatChildren,
     buffs: BTreeMap<(u32, u32), ActiveBuff>,
+    tower_increments: BTreeSet<(u32, u32)>,
     // The 5v5 recording keeps each hero's 048A presets in declaration order
     // after its 03F3, even when the remaining time has reached zero.
     initializers: BTreeMap<u32, Vec<ActiveCooldown>>,
@@ -583,6 +726,17 @@ struct ActiveBuff {
     stacks: Option<u32>,
 }
 
+impl ActiveBuff {
+    // ARAL 02 #14390..27951. Each hit adds a separate application.
+    // The first handle receives all three resets, even across death.
+    fn bloodsong(&self) -> bool {
+        self.prefix.definition == BuffDefinition::GlaiveAbilityPerkBloodsong.as_raw()
+            && self.prefix.target == self.prefix.source
+            && self.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+            && self.end.is_none()
+    }
+}
+
 struct ActiveCooldown {
     until: f64,
     init: InitCooldownBody,
@@ -592,9 +746,63 @@ fn seconds(tick: u64) -> f64 {
     tick as f64 / TICK_HZ as f64
 }
 
+/// A full scene redeclares every mine still visible to this seat.
+/// Standalone readiness echoes do not replace the existing declarations.
+pub(super) fn fresh_scene(batch: &[Message]) -> bool {
+    batch.iter().any(|m| m.is(Opcode::SceneSettings))
+        && batch.iter().any(|m| m.is(Opcode::HeroSpawn))
+}
+
+fn control_grant(prefix: BuffPrefix) -> bool {
+    matches!(
+        BuffDefinition::from_raw(prefix.definition),
+        Some(BuffDefinition::Stunned | BuffDefinition::Slow | BuffDefinition::Taunt)
+    )
+}
+
+/// The generic stun, slow and taunt timers can be restored from the
+/// simulation clock. Subtracting elapsed time from their rounded binary16
+/// grant can leave a positive duration at expiry (0.3 s is 0x34cd).
+/// Retain the original clock for non-tick grants and ambiguous encodings.
+fn effect_deadline(tick: u64, prefix: BuffPrefix, update: Option<f32>) -> f64 {
+    let duration = update.unwrap_or_else(|| prefix.duration());
+    let observed = seconds(tick) + f64::from(duration);
+    if !control_grant(prefix) {
+        return observed;
+    }
+    let steps = (duration * TICK_HZ as f32).round() as u64;
+    let matches = |candidate| {
+        let value = seconds(candidate) as f32;
+        if update.is_some() {
+            // 0441 carries an uncompressed float.
+            return duration == value;
+        }
+        let mut grant = prefix;
+        grant.set_duration(value);
+        // ARAL's live 22 truncates. Reconnect and Solo grants round.
+        grant.duration_bits == prefix.duration_bits
+            || (prefix.definition == BuffDefinition::Stunned.as_raw()
+                && BuffPrefix::truncated_duration_bits(value) == prefix.duration_bits)
+    };
+    if steps > 0 && matches(steps) && !matches(steps - 1) && !matches(steps.saturating_add(1)) {
+        seconds(tick.saturating_add(steps))
+    } else {
+        observed
+    }
+}
+
 impl Effects {
+    pub(super) fn reset_mines(&mut self) {
+        self.children.reset_mines(|actor| {
+            self.buffs.retain(|(target, _), _| *target != actor);
+        });
+    }
+
     pub(super) fn observe(&mut self, tick: u64, batch: &[Message]) {
         let now = seconds(tick);
+        self.children.expire(tick, |actor| {
+            self.buffs.retain(|(target, _), _| *target != actor);
+        });
         self.buffs.retain(|_, b| b.end.is_none_or(|end| end > now));
         self.standalone_timers.retain(|_, until| *until > now);
 
@@ -609,9 +817,14 @@ impl Effects {
                         | Opcode::TeleportTo
                         | Opcode::AutoMoveTo
                         | Opcode::ModifyVisibility
+                        | Opcode::ModifyActorAttribute
+                        | Opcode::ModifyActorResource
+                        | Opcode::HealthImpact
                 )
             ) {
-                self.children.observe(tick, message);
+                self.children.observe(tick, message, |actor| {
+                    self.buffs.retain(|(target, _), _| *target != actor);
+                });
                 continue;
             }
             if !matches!(
@@ -659,7 +872,45 @@ impl Effects {
                 ) {
                     continue;
                 }
-                if replication::baptiste::fragment(&app) {
+                // c65272bb #17183, #39049 and #41458. 203 first declares
+                // the counter, then increments it with fresh compact handles.
+                // A rejoin sends its absolute count on the original handle.
+                if app.extras.is_none() && replication::rise_map::power_payload(app.prefix) {
+                    if !self
+                        .tower_increments
+                        .insert((app.prefix.target, app.prefix.instance))
+                    {
+                        continue;
+                    }
+                    if let Some(active) = self.buffs.values_mut().find(|b| {
+                        b.prefix.target == app.prefix.target
+                            && replication::rise_map::power_payload(b.prefix)
+                    }) {
+                        if active.prefix.instance != app.prefix.instance {
+                            use halcyon_sim::map_5v5::OuterTurretPower;
+                            let cap =
+                                u32::from(OuterTurretPower::stacks(OuterTurretPower::DURATION));
+                            let initial = active.extras.map_or(1, |e| u32::from(e.stacks));
+                            active.stacks =
+                                Some(active.stacks.unwrap_or(initial).saturating_add(1).min(cap));
+                        }
+                        continue;
+                    }
+                }
+                let capacity = if replication::baptiste::fragment(&app) {
+                    Some(u32::from(halcyon_sim::REAP_CAPACITY))
+                } else if app.prefix.definition == BuffDefinition::AmaelEmpowerMeter.as_raw()
+                    && app.prefix.target == app.prefix.source
+                    && app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+                    && app.extras.is_none()
+                {
+                    // #4101 and #4363 are increments. #6365 resets #640,
+                    // the original controller, not either transient instance.
+                    Some(halcyon_data::ability_profiles::AMAEL_PUMP_HITS)
+                } else {
+                    None
+                };
+                if let Some(capacity) = capacity {
                     // Compact increments have their own untimed handles. Merge
                     // them into the original counter instead of replaying heals.
                     if let Some(counter) = self.buffs.values_mut().find(|b| {
@@ -669,12 +920,16 @@ impl Effects {
                         let n = counter
                             .stacks
                             .unwrap_or_else(|| counter.extras.map_or(0, |e| u32::from(e.stacks)));
-                        counter.stacks =
-                            Some(n.saturating_add(1).min(halcyon_sim::REAP_CAPACITY.into()));
+                        counter.stacks = Some(n.saturating_add(1).min(capacity));
                     }
                     continue;
                 }
-                if scene::hero_passives::transient_launcher(app.prefix) {
+                // A disconnected seat may miss the sale or upgrade. Replaying
+                // the former controller here would also apply a retained one
+                // twice alongside the current inventory in the actor snapshot.
+                if scene::hero_passives::transient_launcher(app.prefix)
+                    || aral::inventory::equipment::restored_by_inventory(app.prefix)
+                {
                     continue;
                 }
                 let duration = app.prefix.duration();
@@ -689,11 +944,15 @@ impl Effects {
                 } else if app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS {
                     app.extras
                         .is_none()
-                        .then(|| self.children.warning_ticks(app.prefix))
+                        .then(|| self.children.marker_end(app.prefix))
                         .flatten()
-                        .map(|lifetime| seconds(tick.saturating_add(lifetime)))
+                        .map(seconds)
                 } else if duration.is_finite() && duration > 0. {
-                    Some(now + f64::from(duration))
+                    let end = effect_deadline(tick, app.prefix, None);
+                    Some(
+                        replication::structure_effects::controller_deadline(app.prefix)
+                            .map_or(end, |tick| end.min(seconds(tick))),
+                    )
                 } else {
                     continue;
                 };
@@ -735,48 +994,27 @@ impl Effects {
                         .map(|(previous, next)| previous.max(next));
                     continue;
                 }
-                // c65272bb: compact 61/66 attack pulses allocate fresh IDs,
-                // but each overlapping series has one checkpoint instance.
-                // Other reveal durations and permanent vision stay independent.
-                let attack_reveal = app.extras.is_none()
-                    && app.prefix.source == app.prefix.target
-                    && app.prefix.duration_bits == halcyon_sim::ATTACK_REVEAL_DURATION_BITS
-                    && matches!(
-                        BuffDefinition::from_raw(app.prefix.definition),
-                        Some(BuffDefinition::Revealed | BuffDefinition::GloballyVisible)
-                    );
-                let refresh = attack_reveal
-                    || matches!(
-                        BuffDefinition::from_raw(app.prefix.definition),
-                        Some(
-                            BuffDefinition::SpeedDecayingUsingBuffVar
-                                | BuffDefinition::AralOnSpawnPlatform
-                                | BuffDefinition::SpawnStageMidMatchSpeedBoost
-                                | BuffDefinition::SpawnStageMatchStartShoppingDelay
-                                | BuffDefinition::SpawnStageMatchStartSpeedBoost
-                                | BuffDefinition::RevealToBestowersTeam
-                                | BuffDefinition::IdrisABarrierLockout
-                                | BuffDefinition::SkyeLockedOnSkye
-                                | BuffDefinition::SkyeLockedOnTarget
-                                | BuffDefinition::SkyeCircleStrafing
-                                | BuffDefinition::SkyeJumpJetsPending
-                        )
-                    );
-                if refresh
-                    && let Some((_, active)) = self
+                use crate::abilities::hero_wire::Reapply;
+                let policy = Reapply::observed(app.prefix, app.extras);
+                if policy != Reapply::Independent
+                    && let Some((&key, active)) = self
                         .buffs
                         .range_mut((app.prefix.target, 0)..=(app.prefix.target, u32::MAX))
                         .find(|(_, b)| {
                             b.prefix.source == app.prefix.source
                                 && b.prefix.definition == app.prefix.definition
-                                && (!attack_reveal
-                                    || (b.extras.is_none()
-                                        && b.prefix.duration_bits == app.prefix.duration_bits))
+                                && (app.prefix.definition != BuffDefinition::RiverBonus.as_raw()
+                                    || b.extras == app.extras)
+                                && Reapply::observed(b.prefix, b.extras) == policy
                         })
                 {
-                    active.end = end;
-                    active.extras = app.extras;
-                    continue;
+                    if policy == Reapply::Refresh {
+                        active.end = end;
+                        active.extras = app.extras;
+                        continue;
+                    }
+                    // A replacement's subsequent mutations address the new ID.
+                    self.buffs.remove(&key);
                 }
                 self.buffs.insert(
                     (app.prefix.target, app.prefix.instance),
@@ -794,7 +1032,7 @@ impl Effects {
                 match mutation.change {
                     BuffChange::Duration(duration) if duration.is_finite() && duration > 0. => {
                         if let Some(buff) = self.buffs.get_mut(&key) {
-                            buff.end = Some(now + f64::from(duration));
+                            buff.end = Some(effect_deadline(tick, buff.prefix, Some(duration)));
                             if BuffDefinition::from_raw(buff.prefix.definition)
                                 .is_some_and(alpha::is_overload)
                             {
@@ -811,6 +1049,13 @@ impl Effects {
             if let Some(stack) = message.buff_stack() {
                 if let Some(buff) = self.buffs.get_mut(&(stack.target, stack.instance)) {
                     buff.stacks = Some(stack.count);
+                    if stack.count == 0 && buff.bloodsong() {
+                        self.buffs.retain(|&(target, instance), other| {
+                            target != stack.target
+                                || instance == stack.instance
+                                || !other.bloodsong()
+                        });
+                    }
                 }
                 continue;
             }
@@ -862,18 +1107,14 @@ impl Effects {
             }
             if let Ok(Fields::ActorDeath { victim, .. }) = message.fields() {
                 self.children.remove(victim);
-                let rise = self
-                    .buffs
-                    .range((victim, 0)..=(victim, u32::MAX))
-                    .any(|(_, b)| {
-                        b.prefix.definition == BuffDefinition::Standard5v5HeroTuning.as_raw()
-                    });
                 self.buffs.retain(|(target, _), buff| {
                     *target != victim || scene::hero_passives::persists_through_death(buff.prefix)
+                        || buff.bloodsong()
                         || idris::permanent_paths(buff.prefix).is_some()
+                        || replication::rise_map::survives_death(buff.prefix)
                         // c65272bb Alpha keeps instance 10202 through the
                         // next death, with the same deadline as Reboot 048A.
-                        || (rise && buff.prefix.definition == BuffDefinition::RebootCooldown.as_raw()
+                        || (buff.prefix.definition == BuffDefinition::RebootCooldown.as_raw()
                             && buff.prefix.source == victim && buff.end.is_some())
                 });
             }
@@ -908,6 +1149,11 @@ impl Effects {
                     .map(|row| {
                         let mut init = row.init;
                         init.value = (row.until - now).max(0.) as f32;
+                        if rise.is_none()
+                            && init.key == crate::abilities::cooldowns::ALPHA_REBOOT_KEY
+                        {
+                            init.flags[0] = u8::from(init.value == 0.);
+                        }
                         if let Some(timers) = rise {
                             timers.apply(&mut init);
                         }
@@ -922,6 +1168,7 @@ impl Effects {
         self.append_snapshot(tick, visible, out, false);
     }
 
+    #[cfg(test)]
     fn append_snapshot(
         &self,
         tick: u64,
@@ -929,15 +1176,50 @@ impl Effects {
         out: &mut Batch,
         solo_rise: bool,
     ) {
+        self.append_observed(tick, visible, &BTreeSet::new(), out, solo_rise);
+    }
+
+    fn append_observed(
+        &self,
+        tick: u64,
+        visible: &BTreeSet<u32>,
+        masked_blitz: &BTreeSet<u32>,
+        out: &mut Batch,
+        solo_rise: bool,
+    ) {
         let now = seconds(tick);
+        let devices = scouts::declared(out);
+        if solo_rise {
+            // A direct scene grant can also arrive on the control stream.
+            // All 3,111 c65272bb checkpoint applications use 34-byte 043F.
+            for message in out.iter_mut().filter(|m| m.is(Opcode::ApplyBuffCompact)) {
+                if let Ok(Fields::BuffApplication(mut app)) = message.fields()
+                    && single_stack_grant(app.prefix, &devices)
+                    && app.suffix.iter().all(|&b| b == 0)
+                {
+                    app.extras = Some(SINGLE_STACK);
+                    app.suffix = &[];
+                    *message = app.to_message().expect("checkpoint grant");
+                }
+            }
+        }
         for buff in self.buffs.values() {
-            let meter = matches!(
-                BuffDefinition::from_raw(buff.prefix.definition),
-                Some(BuffDefinition::AmaelEmpowerMeter | BuffDefinition::BaptistePerkSoulStacks)
-            );
-            if !visible.contains(&buff.prefix.target)
+            let meter = buff.bloodsong()
+                || matches!(
+                    BuffDefinition::from_raw(buff.prefix.definition),
+                    Some(
+                        BuffDefinition::AmaelEmpowerMeter | BuffDefinition::BaptistePerkSoulStacks
+                    )
+                );
+            let masked =
+                masked_blitz.contains(&buff.prefix.target) && blitz::observed_controller(buff);
+            if !(visible.contains(&buff.prefix.target) || masked)
+                || (devices.contains(&buff.prefix.target) && scouts::controller(buff.prefix))
                 || (solo_rise && scene::rise_shop::keeper_self_effect(buff.prefix))
-                || (buff.prefix.source != u32::MAX && !visible.contains(&buff.prefix.source))
+                || (!masked
+                    && buff.prefix.source != u32::MAX
+                    && !visible.contains(&buff.prefix.source)
+                    && !self.children.mine_controller(buff.prefix))
                 || (!meter && buff.stacks == Some(0))
             {
                 continue;
@@ -945,14 +1227,11 @@ impl Effects {
             let mut prefix = buff.prefix;
             let mut extras = buff.extras;
             let mut stacks = buff.stacks;
-            // All 3,111 checkpoint effects are 34-byte extended declarations,
-            // even when the live application was compact.
-            let extended = solo_rise || self.children.contains(prefix.target);
+            // All 3,111 Solo checkpoint effects are extended. ARAL mines
+            // use the compact declarations from their live reconnect.
+            let extended = solo_rise || self.children.extended_grant(prefix.target);
             if extended {
-                extras.get_or_insert(BuffExtras {
-                    stacks: 1,
-                    words: [0; 4],
-                });
+                extras.get_or_insert(SINGLE_STACK);
             }
             // A zero level still declares the meter. All thirteen subsequent
             // Solo checkpoints carry its count inside 043F instead of a new 0443.
@@ -974,6 +1253,8 @@ impl Effects {
                     if let Some(extra) = extras.as_mut() {
                         extra.words[0] = remaining.to_bits();
                     }
+                } else if prefix.definition == BuffDefinition::RebootCooldown.as_raw() {
+                    prefix.duration_bits = BuffPrefix::truncated_duration_bits(remaining);
                 } else {
                     prefix.set_duration(remaining);
                 }
@@ -1014,6 +1295,74 @@ impl Effects {
             }
         }
     }
+}
+
+const SINGLE_STACK: BuffExtras = BuffExtras {
+    stacks: 1,
+    words: [0; 4],
+};
+
+fn single_stack_grant(prefix: BuffPrefix, devices: &BTreeSet<u32>) -> bool {
+    control_grant(prefix)
+        || (prefix.target == prefix.source && prefix.definition == BuffDefinition::Ace.as_raw())
+        || (devices.contains(&prefix.target) && scouts::controller(prefix))
+}
+
+/// A rejoin response and its checkpoint describe the same instant. Suppress
+/// only identical declarations already restored, never a later live refresh,
+/// a different stack count or a repeated additive change.
+pub(super) fn remove_restored_effects(checkpoint: &[Message], opening: &mut Batch) {
+    let devices = scouts::declared(checkpoint);
+    // Compact live grants can have a one-stack extended counterpart.
+    // Compare the entire prefix, including duration and source.
+    let compact = checkpoint
+        .iter()
+        .filter_map(|m| {
+            if !m.is(Opcode::ApplyBuffExtended) {
+                return None;
+            }
+            let Fields::BuffApplication(app) = m.fields().ok()? else {
+                return None;
+            };
+            (single_stack_grant(app.prefix, &devices)
+                && app.extras == Some(SINGLE_STACK)
+                && app.suffix.is_empty())
+            .then_some(app.prefix)
+        })
+        .collect::<Vec<_>>();
+    let effect = |message: &Message| {
+        matches!(
+            message.known_opcode(),
+            Some(
+                Opcode::ApplyBuffCompact
+                    | Opcode::ApplyBuffExtended
+                    | Opcode::ModifyBuffStack
+                    | Opcode::InitCooldown
+                    | Opcode::ActorUndead
+            )
+        )
+    };
+    let restored = checkpoint
+        .iter()
+        .filter(|m| effect(m))
+        .map(|m| (m.opcode, m.body.as_slice()))
+        .collect::<BTreeSet<_>>();
+    opening.retain(|m| {
+        if let Some(hp) = halcyon_protocol::ResourceChange::read(m)
+            && hp.resource() == halcyon_protocol::ActorResource::Hp
+            && hp.set_mode == 1
+            && devices.contains(&hp.actor)
+        {
+            return !checkpoint.contains(m);
+        }
+        if m.is(Opcode::ApplyBuffCompact)
+            && matches!(m.fields(), Ok(Fields::BuffApplication(app))
+                if app.suffix.iter().all(|&b| b == 0) && compact.contains(&app.prefix))
+        {
+            return false;
+        }
+        !effect(m) || !restored.contains(&(m.opcode, m.body.as_slice()))
+    });
 }
 
 /// A keyframe starts with its redacted roster and ends at SceneLoadedDismiss.
@@ -1058,6 +1407,327 @@ mod tests {
                 HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap()
             })
             .collect()
+    }
+
+    #[test]
+    fn control_clocks_keep_the_last_live_tick_and_drop_the_expired_grant() {
+        use aral::fixtures::bytes;
+        // b98d3255 at 59.4 and ff8a37e1 at 259.65 each have four
+        // simulation ticks left at the next ten-second boundary. The
+        // Solo tower slow at 849.7 expires exactly on that boundary.
+        for (body, start, ticks, elapsed, expected, solo) in [
+            (
+                "000005e1000005e03a66004006040016",
+                1188,
+                16,
+                12,
+                0x3266,
+                false,
+            ),
+            (
+                "00000c1d000005df3866004642040016",
+                5193,
+                11,
+                7,
+                0x3266,
+                false,
+            ),
+            (
+                "000005dd000005e13999004002040016",
+                4627,
+                14,
+                4,
+                0x3800,
+                false,
+            ),
+            (
+                "000005e2000007d734cd004007060023000000000000",
+                16994,
+                6,
+                2,
+                0x3266,
+                true,
+            ),
+            (
+                "000005dc000005e13ccd0040010a002e000000000000",
+                4337,
+                24,
+                2,
+                0x3c66,
+                true,
+            ),
+        ] {
+            let live = Message::known(Opcode::ApplyBuffCompact, bytes(body));
+            let Fields::BuffApplication(app) = live.fields().unwrap() else {
+                panic!()
+            };
+            let mut prefix = app.prefix;
+            let visible = BTreeSet::from([prefix.target, prefix.source]);
+            let mut effects = Effects::default();
+            effects.observe(start, &[live]);
+            let snapshot = |tick| {
+                let mut out = vec![];
+                effects.append_snapshot(tick, &visible, &mut out, solo);
+                out
+            };
+            for (offset, remaining) in [(elapsed, expected), (ticks - 1, 0x2a66)] {
+                let out = snapshot(start + offset);
+                let [grant] = out.as_slice() else {
+                    panic!("{body}")
+                };
+                let Fields::BuffApplication(restored) = grant.fields().unwrap() else {
+                    panic!()
+                };
+                prefix.duration_bits = remaining;
+                assert_eq!(restored.prefix, prefix, "{body}");
+                assert_eq!(restored.extras, solo.then_some(SINGLE_STACK));
+                let reconnect = BuffApplication {
+                    prefix,
+                    extras: None,
+                    suffix: &[],
+                }
+                .to_message()
+                .unwrap();
+                let mut opening = vec![reconnect];
+                remove_restored_effects(&out, &mut opening);
+                assert!(opening.is_empty(), "{body}");
+            }
+            assert!(snapshot(start + ticks).is_empty(), "{body}");
+            effects.observe(start + ticks, &[]);
+            assert!(effects.buffs.is_empty(), "{body}");
+        }
+    }
+
+    #[test]
+    fn fractional_stuns_keep_their_own_clocks_and_rejoin_refreshes() {
+        use aral::fixtures::bytes;
+        // ARAL 00 #73818 (Lance) and 07 #8268 (Varya). Neither
+        // declaration is an encoding of an integral number of ticks.
+        for (body, remaining) in [
+            ("000005dc000005e13d3c0000330f0016000000000000", 0x3cd6),
+            ("000005df000005de2fae0000119a0016000000000000", 0x251e),
+        ] {
+            let live = Message::known(Opcode::ApplyBuffCompact, bytes(body));
+            let Fields::BuffApplication(app) = live.fields().unwrap() else {
+                panic!()
+            };
+            let prefix = app.prefix;
+            let mut effects = Effects::default();
+            effects.observe(198, std::slice::from_ref(&live));
+            let mut out = vec![];
+            effects.append_snapshot(200, &BTreeSet::from([prefix.target]), &mut out, true);
+            assert!(out.is_empty());
+            let visible = BTreeSet::from([prefix.target, prefix.source]);
+            effects.append_snapshot(200, &visible, &mut out, true);
+            assert!(matches!(out.as_slice(), [m] if matches!(m.fields(),
+                Ok(Fields::BuffApplication(app)) if app.prefix.duration_bits == remaining)));
+            let mut refresh = vec![live.clone()];
+            remove_restored_effects(&out, &mut refresh);
+            assert_eq!(refresh, [live]);
+            effects.observe(200, &[Message::actor_death(prefix.target, prefix.source)]);
+            out.clear();
+            effects.append(201, &visible, &mut out);
+            assert!(out.is_empty());
+        }
+    }
+
+    #[test]
+    fn control_duration_updates_and_cancels_address_only_the_live_instance() {
+        use aral::fixtures::bytes;
+        let mut effects = Effects::default();
+        let visible = BTreeSet::from([1505, 1504]);
+        let live = Message::known(
+            Opcode::ApplyBuffCompact,
+            bytes("000005e1000005e03a66004006040016"),
+        );
+        effects.observe(100, std::slice::from_ref(&live));
+        let update = |raw| Message::known(Opcode::ModifyBuffDuration, bytes(raw));
+        effects.observe(102, &[update("000005e1004006043e99999a0000")]);
+        let mut out = vec![];
+        effects.append(108, &visible, &mut out);
+        assert!(out.is_empty());
+        effects.observe(110, &[live]);
+        effects.observe(113, &[update("000005e1004006043df5c28f0000")]);
+        effects.observe(
+            114,
+            &[Message::known(
+                Opcode::CancelBuff,
+                bytes("000005e100400605000000000000"),
+            )],
+        );
+        effects.append(115, &visible, &mut out);
+        assert!(matches!(out.as_slice(), [m] if matches!(m.fields(),
+            Ok(Fields::BuffApplication(app)) if app.prefix.duration_bits == 0x251f)));
+        effects.observe(
+            115,
+            &[Message::known(
+                Opcode::CancelBuff,
+                bytes("000005e100400604000000000000"),
+            )],
+        );
+        assert!(effects.buffs.is_empty());
+    }
+
+    fn aral_seek_room() -> (Rooms, Uuid) {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                mode: KnownQueue::CasualAral.as_str().into(),
+                difficulty: None,
+                talent_levels: Vec::new(),
+            })
+            .unwrap();
+        (rooms, id)
+    }
+
+    #[tokio::test]
+    async fn aral_seek_caps_an_overheal_before_the_next_impact_without_exposing_current_hp() {
+        use crate::replication::SeatTickFrame;
+        use halcyon_protocol::{ActorResource, HealthImpactType, ResourceChange};
+        use tokio::sync::{mpsc, watch};
+
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let initial = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&initial);
+        let (tx, mut rx) = mpsc::channel(4);
+        room.seats[0].peers[1] = Some(crate::Peer {
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        let maximum = room.world.entities.max_hp(3) + 150.;
+        room.world.entities.set_max_hp(3, maximum);
+        room.world.entities.set_hp(3, 25.);
+        assert!(!room.world.visible_index(0, 3));
+        let observed = |room: &Room| {
+            Snapshot::capture(room, 0, room.world.tick)
+                .actors
+                .into_iter()
+                .filter(|m| m.is(Opcode::HeroSpawn))
+                .map(|m| HeroSpawnBody::read_body(&m.body).unwrap())
+                .find(|h| h.actor == 1503)
+                .unwrap()
+        };
+        let before = observed(&room);
+        assert_eq!(before.max_hp_pct, 0.);
+        assert!(before.max_hp_bonus > 0.);
+        assert_eq!(before.max_hp + before.max_hp_bonus, maximum);
+        let last_hp = ResourceChange {
+            actor: 1503,
+            index: ActorResource::Hp.raw(),
+            value: maximum - 0.8,
+            set_mode: 1,
+            flags: [1, 0],
+        };
+        let regen =
+            aral::fixtures::indexed(include_str!("../../modes/aral/fixtures/hero_regen.tsv"))
+                .find_map(|(g, i, m)| (g == 6 && i == 5716).then_some(m))
+                .unwrap();
+        let mut frame = SeatTickFrame::default();
+        frame.phase4_impacts_health.extend([
+            last_hp.message(),
+            regen.clone(),
+            Message::health_impact(
+                1503,
+                1500,
+                -37.,
+                messages::STANDARD_PRESENTATION,
+                HealthImpactType::Weapon.raw(),
+                0,
+            ),
+        ]);
+        room.flush_seat_frames(vec![frame]);
+        let sent = rx.try_recv().unwrap().into_records();
+        assert_eq!(sent.len(), 3);
+        assert_eq!(sent[1], regen);
+        assert_eq!(
+            room.scene_views[0].mirror.get(4).unwrap().last_known_hp,
+            maximum - 37.
+        );
+        assert_eq!(observed(&room).hp, maximum - 37.);
+        // A stale pre-sale mirror cannot overflow a reduced public limit.
+        room.world.entities.set_max_hp(3, maximum - 150.);
+        assert_eq!(observed(&room).hp, maximum - 150.);
+        room.world.entities.set_hp(3, 0.);
+        room.world.entities.set_respawn(3, 10 * TICK_HZ);
+        assert_eq!(observed(&room).hp, 0.);
+    }
+
+    #[tokio::test]
+    async fn aral_seek_keeps_the_roster_and_lost_towers_without_resuming_fogged_paths() {
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let initial = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&initial);
+        let public = room.world.entities.position(1);
+        let mut private = public;
+        private.x -= 4.0;
+        room.world.entities.set_position(1, private);
+        room.world.entities.set_hp(1, 25.);
+        room.world.entities.set_hp(4, 0.);
+        room.world.entities.set_respawn(4, 15 * TICK_HZ);
+        let tower = room
+            .world
+            .entities
+            .iter()
+            .position(|actor| {
+                actor.kind == Kind::Tower && room.world.aral_structure_slot(actor.id) == Some(7)
+            })
+            .unwrap();
+        room.world.entities.set_hp(tower, 0.);
+        room.world.tick = 10 * TICK_HZ;
+        assert!(!room.world.visible_index(0, 1));
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick);
+        let batch = snapshot.render(&Effects::default());
+        let heroes: Vec<_> = batch
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_body(&m.body).unwrap())
+            .collect();
+        assert_eq!(heroes.len(), 6);
+        let hidden = heroes.iter().find(|hero| hero.actor == 1501).unwrap();
+        assert_eq!(
+            [hidden.position[0], hidden.position[2]],
+            [public.x, public.y]
+        );
+        assert_ne!(hidden.hp, 25.);
+        assert_eq!(hidden.visibility_mask[1], MASK_HIDDEN);
+        assert!(!snapshot.visible.contains(&1501));
+        assert!(
+            !batch
+                .iter()
+                .any(|m| m.is(Opcode::ModifyVisibility)
+                    && m.body.starts_with(&1501u32.to_be_bytes()))
+        );
+        let dead = heroes.iter().find(|hero| hero.actor == 1504).unwrap();
+        assert_eq!(dead.death_state, HeroDeathState::Dead);
+        assert!(dead.respawn_seconds > 0.);
+        let towers: Vec<_> = batch
+            .iter()
+            .filter(|m| m.is(Opcode::EntitySpawn))
+            .filter_map(|m| EntitySpawnBody::read_body(&m.body).ok())
+            .filter(|body| body.slot == 7)
+            .collect();
+        assert_eq!(towers.len(), 1);
+        let mut destroyed = towers[0].clone();
+        assert_eq!(
+            destroyed.life_state(),
+            halcyon_protocol::EntityLifeState::Dead
+        );
+        assert!(crate::transport::recording::is_recordable_message(
+            destroyed.encode()
+        ));
+        destroyed.hp = 3.;
+        assert!(!crate::transport::recording::is_recordable_message(
+            destroyed.encode()
+        ));
     }
 
     #[tokio::test]
@@ -1120,6 +1790,136 @@ mod tests {
             checkpoint - 1,
         );
         assert!(motions(&Snapshot::capture(&room, 0, checkpoint)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn rise_seek_preserves_all_published_structures_and_their_inline_visibility() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.tick();
+        let structures = |snapshot: &Snapshot| {
+            snapshot
+                .actors
+                .iter()
+                .filter(|m| m.is(Opcode::EntitySpawn))
+                .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
+                .filter(|s| halcyon_protocol::SoloStructure::at_actor(s.actor).is_some())
+                .map(|s| (s.actor, s))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let id = 2012 - u32::from(messages::wire_id(0));
+        let index = room.world.entities.gameplay_index(id).unwrap();
+        assert!(!room.world.visible_index(0, index));
+        room.world.entities.set_hp(index, 17.);
+        let first = Snapshot::capture(&room, 0, 10 * TICK_HZ);
+        let known = structures(&first);
+        assert_eq!(known.len(), 26);
+        // c65272bb #4765, #4778. Both enemy slots exist under fog.
+        for (wire, slot, hp) in [(2007, 7, 20_000.), (2012, 12, 3_000.)] {
+            let body = &known[&wire];
+            assert_eq!((body.slot, body.hp), (slot, hp));
+            assert_eq!(body.visibility_mask, [1, 1, 15, 1, 1, 1, 1, 1]);
+            assert_eq!(body.visibility_required, [1; 8]);
+            assert_eq!(body.visibility_aux, [0; 8]);
+        }
+        let view = &mut room.scene_views[0];
+        // c65272bb #17233..17239, with the tower ID remapped.
+        for i in [0, 1, 3, 4, 5, 6, 7, 8] {
+            view.mirror
+                .observe_sent(&Message::actor_visibility(2012, i, 1, [3, 0]), 201);
+        }
+        let next = Snapshot::capture(&room, 0, 20 * TICK_HZ);
+        assert_eq!(
+            structures(&next)[&2012].visibility_mask,
+            [3, 3, 15, 3, 3, 3, 3, 3]
+        );
+        assert!(!next.actors.iter().any(|m| m.is(Opcode::ModifyVisibility)
+            && ModifyVisibilityBody::read_body(&m.body).unwrap().actor == 2012));
+        assert!(!next.actors.iter().any(|m| m.is(Opcode::PlayTargetAbility)));
+        assert!(room.scene_views[0].release_effect(id));
+        let removed = Snapshot::capture(&room, 0, 30 * TICK_HZ);
+        assert!(!structures(&removed).contains_key(&2012));
+        assert!(!removed.visible.contains(&2012));
+    }
+
+    #[tokio::test]
+    async fn rise_seek_advances_hidden_minions_only_toward_the_declared_corner() {
+        use halcyon_sim::Position;
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 19 * TICK_HZ - 1;
+        room.tick();
+        let index = room
+            .world
+            .entities
+            .iter()
+            .position(|actor| actor.kind == Kind::Minion && actor.team == 1)
+            .unwrap();
+        let id = room.world.entities[index].id;
+        let wire = messages::wire_id(id);
+        let slot = room.scene_views[0].slot(id).unwrap();
+        let hp = room.world.entities.hp(index);
+        room.world
+            .entities
+            .set_position(index, Position { x: 56., y: 19. });
+        room.world.entities.set_hp(index, 11.);
+        assert!(!room.world.visible_index(0, index));
+        let corner = replication::slots::point_move::destination(slot, Position { x: 60., y: 0. });
+        let sent = &mut room.scene_views[0].mirror;
+        sent.observe_flush(
+            &[
+                Message::position(wire, 70., 0.),
+                corner.clone(),
+                Message::actor_visibility(u32::from(wire), 2, 1, [15, 0]),
+            ],
+            19 * TICK_HZ,
+        );
+        let snapshot = Snapshot::capture(&room, 0, 20 * TICK_HZ);
+        let body = snapshot
+            .actors
+            .iter()
+            .filter(|m| m.is(Opcode::EntitySpawn))
+            .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
+            .find(|s| s.actor == u32::from(wire))
+            .unwrap();
+        // c65272bb #7787, a full declaration following a pristine birth.
+        assert_eq!((body.hp, body.max_hp, body.move_speed()), (hp, hp, 3.5));
+        assert_eq!(body.stat_mask(), halcyon_protocol::EntityStatMask::Full);
+        assert_eq!(body.visibility_mask, [0, 0, 15, 0, 0, 0, 0, 0]);
+        assert_eq!([body.position[0], body.position[2]], [66.5, 0.]);
+        assert!(snapshot.actors.contains(&corner));
+        let reached = Snapshot::capture(&room, 0, 23 * TICK_HZ);
+        assert!(!reached.actors.contains(&corner));
+        // c65272bb #11982. A dead unit remains registered until 040B.
+        room.scene_views[0]
+            .mirror
+            .observe_sent(&Message::actor_death(u32::from(wire), 1500), 23 * TICK_HZ);
+        let dead = Snapshot::capture(&room, 0, 24 * TICK_HZ);
+        let corpse = dead
+            .actors
+            .iter()
+            .filter(|m| m.is(Opcode::EntitySpawn))
+            .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
+            .find(|s| s.actor == u32::from(wire))
+            .unwrap();
+        assert_eq!(corpse.life_state(), halcyon_protocol::EntityLifeState::Dead);
+        assert_eq!((corpse.hp, corpse.max_hp, corpse.slot), (0., hp, slot));
+        assert!(!dead.visible.contains(&corpse.actor));
+        assert!(!dead.actors.contains(&corner));
+        room.scene_views[0].declarations(&[EntitySpawnBody::new(
+            335,
+            EntitySpawnBody::MINION_SKIN,
+            8001,
+            slot,
+            1,
+        )
+        .encode()]);
+        let replaced = Snapshot::capture(&room, 0, 24 * TICK_HZ);
+        assert!(!replaced.visible.contains(&u32::from(wire)));
+        assert!(!replaced.actors.iter().any(|m| m.is(Opcode::EntitySpawn)
+            && EntitySpawnBody::read_body(&m.body).unwrap().actor == corpse.actor));
     }
 
     #[tokio::test]
@@ -1433,7 +2233,11 @@ mod tests {
             invalid.skin = EntitySpawnBody::MINION_SKIN;
             assert!(!is_recordable_message(invalid.encode()));
             let replay = |room: &Room| Snapshot::capture(room, 0, tick).render(&Effects::default());
-            assert!(declarations(&replay(&room)).is_empty());
+            let [prior] = declarations(&replay(&room)).try_into().unwrap();
+            assert_eq!((prior.slot, prior.actor), (spawn.slot, wire));
+            assert_eq!((prior.position, prior.hp), (spawn.position, spawn.hp));
+            let team_row = usize::from(viewer + 1);
+            assert_eq!(prior.visibility_mask[team_row] & VISIBILITY_BIT_NORMAL, 0);
 
             let mut observer = ObserverScene::new(&room).unwrap();
             let mut view = View::default();
@@ -1457,11 +2261,27 @@ mod tests {
             let reveal = drain();
             assert!(declarations(&reveal).is_empty());
             assert_eq!(rows(&reveal), [VISIBILITY_BIT_NORMAL]);
+            let mut resumed = prior;
+            for row in reveal
+                .iter()
+                .filter(|m| m.is(Opcode::ModifyVisibility))
+                .filter_map(|m| ModifyVisibilityBody::read_body(&m.body).ok())
+                .filter(|row| row.actor == wire)
+            {
+                let index = usize::from(row.index);
+                resumed.visibility_required[index] = row.state;
+                resumed.visibility_mask[index] = row.masks[0];
+                resumed.visibility_aux[index] = row.masks[1];
+            }
+            assert_eq!(
+                resumed.visibility_mask[team_row] & VISIBILITY_BIT_NORMAL,
+                VISIBILITY_BIT_NORMAL
+            );
             let snapshot = replay(&room);
             assert_eq!(declarations(&snapshot), std::slice::from_ref(&spawn));
             assert_eq!(rows(&snapshot), [VISIBILITY_BIT_NORMAL]);
             let reconnect = scene::solo_opening(&mut room, 0).unwrap();
-            assert_eq!(declarations(&reconnect), [spawn]);
+            assert_eq!(declarations(&reconnect), std::slice::from_ref(&spawn));
             assert_eq!(rows(&reconnect), [VISIBILITY_BIT_NORMAL]);
 
             room.world.entities.set_position(0, home);
@@ -1469,7 +2289,99 @@ mod tests {
             let hidden = drain();
             assert!(declarations(&hidden).is_empty());
             assert_eq!(rows(&hidden), [MASK_HIDDEN]);
+            // The only state available to a seek here is the declared
+            // transform, HP and updated masks. The pit is out of sight.
+            let [before] = declarations(&replay(&room)).try_into().unwrap();
+            assert_eq!(before.visibility_mask[team_row] & VISIBILITY_BIT_NORMAL, 0);
+            let mut private = pit;
+            private.x += 2.;
+            room.world.entities.set_position(index, private);
+            room.world.entities.set_hp(index, spawn.hp * 0.4);
+            assert!(!room.world.visible_index(viewer, index));
+            assert_eq!(declarations(&replay(&room)), [before]);
+            assert!(room.scene_views[0].release_effect(id));
+            assert!(declarations(&replay(&room)).is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn rise_ace_seek_keeps_one_extended_grant_and_the_live_deadline() {
+        use crate::transport::Delivery;
+        use halcyon_sim::{Command, Position};
+        let (_rooms, _, shared, mut rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        let team = room.world.entities[0].team;
+        let opponent = room
+            .world
+            .entities
+            .iter()
+            .position(|e| {
+                e.kind == Kind::Hero
+                    && e.team != team
+                    && e.type_id != halcyon_data::EntityTemplate::Alpha.as_raw()
+            })
+            .unwrap();
+        for i in 0..10 {
+            if room.world.entities[i].team != team && i != opponent {
+                room.world.entities.set_hp(i, 0.);
+                room.world.entities.set_respawn(i, 100 * TICK_HZ);
+            }
+        }
+        let victim = room.world.entities[opponent].id;
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 0. });
+        room.world
+            .entities
+            .set_position(opponent, Position { x: 1., y: 0. });
+        room.world.entities.set_hp(opponent, 0.1);
+        room.world.command(1, Command::Attack(victim)).unwrap();
+        for _ in 0..80 {
+            room.tick();
+            if room.world.ace_effect(1).is_some() {
+                break;
+            }
+        }
+        let ace = |m: &Message| {
+            let Fields::BuffApplication(app) = m.fields().ok()? else {
+                return None;
+            };
+            (app.prefix.target == 1500 && app.prefix.definition == BuffDefinition::Ace.as_raw())
+                .then_some((app.prefix, app.extras, m.body.len()))
+        };
+        let live = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect::<Batch>();
+        let [(mut prefix, extras, _)]: [_; 1] = live
+            .iter()
+            .filter_map(ace)
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("single live Ace");
+        assert!(extras.is_none());
+        assert_eq!(prefix.duration(), 10.);
+        for _ in 0..7 {
+            room.tick();
+        }
+        prefix.set_duration(10. - 7. / TICK_HZ as f32);
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick).render_observed(&live);
+        assert_eq!(
+            snapshot.iter().filter_map(ace).collect::<Vec<_>>(),
+            [(
+                prefix,
+                Some(BuffExtras {
+                    stacks: 1,
+                    words: [0; 4]
+                }),
+                34
+            )]
+        );
+        let mut rejoin = scene::solo_opening(&mut room, 0).unwrap();
+        assert_eq!(rejoin.iter().filter_map(ace).next().unwrap().0, prefix);
+        remove_restored_effects(&snapshot, &mut rejoin);
+        assert!(rejoin.iter().all(|m| ace(m).is_none()));
     }
 
     #[tokio::test]
@@ -1697,11 +2609,13 @@ mod tests {
             tick: TICK_HZ,
             solo_rise: false,
             ability_timers: RiseAbilityTimers::default(),
+            reboots: Vec::new(),
             roster: vec![],
             settings: Message::known(Opcode::MatchSettings, []),
             scene: Message::known(Opcode::SceneSettings, []),
             actors: vec![hero.clone(), teammate.clone()],
             visible: BTreeSet::from([first.owner, other.owner]),
+            masked_blitz: Vec::new(),
         };
         let set_timer = |key, value| {
             ModifyCooldownBody::from_mode(first.owner, key, value, CooldownMode::Set).encode()
@@ -1907,6 +2821,97 @@ mod tests {
             msg.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == 1371
                 && b.prefix.instance == 2126 && b.extras.unwrap().stacks == 0
         )));
+    }
+
+    #[test]
+    fn amael_aral_seeks_keep_one_controller_through_hits_consumption_and_respawn() {
+        use crate::modes::aral::fixtures::indexed;
+        let sample: BTreeMap<_, _> = indexed(include_str!("../../modes/aral/fixtures/amael.tsv"))
+            .chain(indexed(include_str!(
+                "../../modes/aral/fixtures/dash_projectiles.tsv"
+            )))
+            .filter_map(|(game, n, m)| (game == 1).then_some((n, m)))
+            .collect();
+        let mut effects = Effects::default();
+        let actor = 1504;
+        let mut controller = None;
+        for (n, count) in [
+            (640, 1),
+            (1728, 0),
+            (4101, 1),
+            (4363, 2),
+            (6305, 2),
+            (6365, 0),
+            (35299, 1),
+            (39768, 0),
+        ] {
+            effects.observe(n as u64, std::slice::from_ref(&sample[&n]));
+            let mut out = Vec::new();
+            effects.append(n as u64 + TICK_HZ, &BTreeSet::from([actor]), &mut out);
+            assert_eq!(out.len(), 1, "#{n}");
+            let Ok(Fields::BuffApplication(app)) = out[0].fields() else {
+                panic!("#{n}")
+            };
+            assert_eq!(
+                app.prefix.definition,
+                BuffDefinition::AmaelEmpowerMeter.as_raw()
+            );
+            assert_eq!(
+                app.prefix.instance,
+                *controller.get_or_insert(app.prefix.instance)
+            );
+            assert_eq!(app.extras.unwrap().stacks, count, "#{n}");
+        }
+    }
+
+    #[test]
+    fn bloodsong_seek_retains_the_first_handle_and_only_unspent_hits_across_death() {
+        let mut effects = Effects::default();
+        let visible = BTreeSet::from([1504]);
+        let mut instances = Vec::new();
+        let mut resets = Vec::new();
+        let mut hits = 0;
+        for (_, n, row) in aral::fixtures::indexed(include_str!(
+            "../../modes/aral/fixtures/glaive_bloodsong.tsv"
+        )) {
+            if let Ok(Fields::BuffApplication(app)) = row.fields()
+                && app.prefix.definition == BuffDefinition::GlaiveAbilityPerkBloodsong.as_raw()
+            {
+                instances.push(app.prefix.instance);
+                hits += 1;
+            } else if let Some(reset) = row.buff_stack() {
+                assert_eq!((reset.instance, reset.count), (instances[0], 0));
+                resets.push(n);
+                instances.truncate(1);
+            } else if n != 19226 {
+                continue;
+            } else {
+                assert!(row.is(Opcode::ActorDeath));
+                assert_eq!(instances.len(), 17);
+            }
+            effects.observe(n as u64, &[row]);
+            let mut out = Vec::new();
+            effects.append(n as u64 + 1, &visible, &mut out);
+            let grants = out
+                .iter()
+                .filter_map(|m| {
+                    let Fields::BuffApplication(app) = m.fields().ok()? else {
+                        return None;
+                    };
+                    Some(app.prefix.instance)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(grants, instances, "#{n}");
+            if !resets.is_empty() {
+                assert_eq!(out.len(), instances.len() + 1);
+                let reset = out[1].buff_stack().unwrap();
+                assert_eq!((reset.instance, reset.count), (instances[0], 0));
+            }
+        }
+        assert_eq!(resets, [14718, 17565, 27951]);
+        assert_eq!((hits, instances.len()), (34, 12));
+        effects.observe(30000, &[DestroyEntityBody { actor: 1504 }.encode()]);
+        assert!(effects.buffs.is_empty());
     }
 
     #[test]
@@ -2368,6 +3373,127 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(observed, [(859, 2142), (1061, 2143)]);
+    }
+
+    #[test]
+    fn rise_timed_turret_controllers_do_not_gain_a_tick_at_startup() {
+        let first = [
+            Message::known(
+                Opcode::ApplyBuffCompact,
+                [
+                    0, 0, 7, 221, 255, 255, 255, 255, 92, 176, 0, 0, 25, 142, 0, 200,
+                ],
+            ),
+            Message::known(
+                Opcode::ApplyBuffCompact,
+                [
+                    0, 0, 7, 221, 255, 255, 255, 255, 95, 128, 0, 0, 25, 143, 0, 202,
+                ],
+            ),
+        ];
+        let mut effects = Effects::default();
+        effects.observe(1, &first);
+        for (tick, count) in [(299, 2), (300, 1), (479, 1), (480, 0)] {
+            let mut out = Vec::new();
+            effects.append_snapshot(tick * TICK_HZ, &BTreeSet::from([2013]), &mut out, true);
+            assert_eq!(out.len(), count);
+        }
+    }
+
+    #[test]
+    fn rise_river_refresh_cancel_and_lethal_lock_use_original_handles() {
+        use halcyon_sim::map_5v5::{RiverBuff, RiverEffect, RiverSide};
+        use replication::rise_map::append_river;
+
+        let mut effects = Effects::default();
+        let visible = BTreeSet::from([1522]);
+        let mut out = Vec::new();
+        for (tick, instance) in [(0, 8642), (6, 8649)] {
+            out.clear();
+            let effect = RiverEffect {
+                buff: RiverBuff::Bonus(RiverSide::North),
+                instance,
+                until: tick + 10,
+            };
+            append_river(&mut out, 23, effect, None, tick, false);
+            effects.observe(tick, &out);
+        }
+        out.clear();
+        effects.append_snapshot(11, &visible, &mut out, true);
+        assert_eq!(out.len(), 1);
+        let Fields::BuffApplication(pulse) = out[0].fields().unwrap() else {
+            panic!("missing active pulse")
+        };
+        assert_eq!(
+            (pulse.prefix.instance, pulse.prefix.duration()),
+            (8642, 0.25)
+        );
+        assert_eq!(pulse.extras.unwrap().words, [1_f32.to_bits(), 0, 0, 0]);
+        for (tick, instance, cancel) in [(12, 8742, Some(8642)), (30, 8781, None)] {
+            out.clear();
+            let effect = RiverEffect {
+                buff: RiverBuff::CombatLockout,
+                instance,
+                until: tick + 100,
+            };
+            append_river(&mut out, 23, effect, cancel, tick, false);
+            effects.observe(tick, &out);
+        }
+        effects.observe(30, &[Message::actor_death(1522, 1515)]);
+        out.clear();
+        effects.append_snapshot(110, &visible, &mut out, true);
+        assert_eq!(out.len(), 1);
+        let Fields::BuffApplication(lock) = out[0].fields().unwrap() else {
+            panic!("missing active lock")
+        };
+        assert_eq!((lock.prefix.instance, lock.prefix.duration()), (8742, 1.));
+        out.clear();
+        effects.append_snapshot(130, &visible, &mut out, true);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn c65272bb_river_checker_persists_and_outer_power_merges_on_the_first_id() {
+        // Live #3457, #17183, #39049. The latter two are compact +10 increments.
+        let compact = |body: [u8; 16]| Message::known(Opcode::ApplyBuffCompact, body);
+        let mut effects = Effects::default();
+        effects.observe(
+            0,
+            &[compact([
+                0, 0, 5, 220, 255, 255, 255, 255, 188, 0, 0, 0, 25, 141, 0, 186,
+            ])],
+        );
+        effects.observe(
+            60 * TICK_HZ,
+            &[compact([
+                0, 0, 7, 216, 255, 255, 255, 255, 188, 0, 0, 0, 42, 82, 0, 203,
+            ])],
+        );
+        effects.observe(75 * TICK_HZ, &[Message::actor_death(1500, 1505)]);
+        let second = compact([
+            0, 0, 7, 216, 255, 255, 255, 255, 188, 0, 0, 0, 63, 95, 0, 203,
+        ]);
+        effects.observe(120 * TICK_HZ, &[second.clone(), second]);
+        let mut out = Vec::new();
+        let visible = BTreeSet::from([1500, 2008]);
+        effects.append_snapshot(125 * TICK_HZ, &visible, &mut out, true);
+        assert_eq!(out.len(), 2);
+        assert!(out.iter().all(|m| m.is(Opcode::ApplyBuffExtended)));
+        assert!(
+            matches!(out[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance==6541 && b.prefix.definition==186)
+        );
+        // #41458 keeps the original handle and two stacks, not two applications.
+        assert_eq!(
+            out[1].body,
+            [
+                0, 0, 7, 216, 255, 255, 255, 255, 188, 0, 0, 0, 42, 82, 0, 203, 0, 2, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
+        effects.observe(125 * TICK_HZ, &out);
+        let mut rejoined = Vec::new();
+        effects.append_snapshot(126 * TICK_HZ, &visible, &mut rejoined, true);
+        assert_eq!(out, rejoined);
     }
 
     #[test]

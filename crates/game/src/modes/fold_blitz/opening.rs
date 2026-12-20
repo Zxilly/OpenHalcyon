@@ -126,8 +126,8 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                 messages::append_hero_snapshot(&mut out, &room.world, e);
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
-                } else {
-                    if !initial && visible {
+                } else if visible {
+                    if !initial {
                         crate::replication::mirror::append_active_sim_buffs_snapshot(
                             &room.world,
                             e.id,
@@ -421,6 +421,7 @@ pub(crate) fn entity_spawn(
         world.blitz_spawn_rotation(entity.id),
         lane,
     )
+    .map(|body| body.encode())
 }
 
 fn hero_spawn(room: &Room, entity: ActorView<'_>, slot: u8, solo: bool) -> Message {

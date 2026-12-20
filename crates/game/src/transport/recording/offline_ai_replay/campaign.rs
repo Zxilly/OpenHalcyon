@@ -645,7 +645,7 @@ fn observe(
         }
         // Each Jawbreaker cast arms the first punch once. A2 and A3 are
         // subsequent basic attacks within that same window.
-        Event::Combat(CombatEvent::BuffApplied { buff })
+        Event::Combat(CombatEvent::BuffApplied { buff, .. })
             if buff.kind == SimBuffKind::TonyAChargedAttack1 && buff.source == buff.target =>
         {
             assert!(buff.remaining_seconds > 0.0);
@@ -675,6 +675,7 @@ fn observe(
             target,
             goal,
             speed,
+            ..
         }) => {
             assert!(source != target && goal.x.is_finite() && goal.y.is_finite() && *speed > 0.0);
             Some((*source, EntityTemplate::Amael, C, "lunge started"))
@@ -683,6 +684,7 @@ fn observe(
             source,
             target,
             instance,
+            ..
         }) => {
             assert!(source != target && *instance != 0);
             Some((*source, EntityTemplate::Reim, B, "Chill Winds root applied"))
@@ -766,6 +768,7 @@ fn tony_jawbreaker_campaign_counts_the_opening_once_per_cast() {
         SimBuffKind::TonyAChargedAttack3,
     ] {
         let event = Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
             buff: halcyon_sim::ActiveSimBuff {
                 source: actors[0],
                 target: actors[0],

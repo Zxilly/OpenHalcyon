@@ -1,0 +1,150 @@
+//! A top-up can be intentionally suppressed while the client's timer is
+//! comfortably live. Its actual deadline can then precede the room's.
+use super::*;
+
+const INSTANCE: u32 = 4311;
+
+fn timer(
+    room: &Room,
+    state: &mut AbilityWireState,
+    event: CombatEvent,
+) -> Vec<(TargetedDelivery, Vec<Message>)> {
+    let mut frames = collect_tick_frames(
+        &room.world,
+        state,
+        &room.seats,
+        &room.scene_views,
+        &[event.into()],
+    );
+    frames
+        .cast_and_launch
+        .append(&mut frames.impact_and_cleanup);
+    frames.cast_and_launch
+}
+
+fn open(room: &Room, state: &mut AbilityWireState, seconds: f32, stacks: u32) -> ActiveSimBuff {
+    let buff = ActiveSimBuff {
+        target: room.world.entities[1].id,
+        source: room.world.entities[0].id,
+        kind: SimBuffKind::Root,
+        instance: INSTANCE,
+        remaining_seconds: seconds,
+        stacks,
+    };
+    let frames = timer(
+        room,
+        state,
+        CombatEvent::BuffApplied {
+            buff,
+            projectile: None,
+        },
+    );
+    assert!(
+        frames
+            .iter()
+            .flat_map(|(_, ms)| ms)
+            .any(|m| m.is(Opcode::ApplyBuffCompact))
+    );
+    buff
+}
+
+fn update(buff: ActiveSimBuff, remaining_seconds: Option<f32>, stacks: Option<u32>) -> CombatEvent {
+    CombatEvent::BuffUpdated {
+        target: buff.target,
+        instance: buff.instance,
+        remaining_seconds,
+        stacks,
+    }
+}
+
+#[tokio::test]
+async fn a_late_refresh_redeclares_the_timer_and_its_current_count_once() {
+    for elapsed in [20, 21, 40] {
+        let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);
+        let mut room = shared.lock().unwrap();
+        let mut state = AbilityWireState::default();
+        let buff = open(&room, &mut state, 1., 3);
+        room.world.tick += elapsed;
+        let outgoing = timer(&room, &mut state, update(buff, Some(1.5), None));
+        let [(delivery, batch)] = &outgoing[..] else {
+            panic!("{outgoing:?}")
+        };
+        assert_eq!(
+            *delivery,
+            TargetedDelivery::VisibleTo {
+                source: buff.target,
+                target: Some(buff.source)
+            }
+        );
+        let [application, stacks] = &batch[..] else {
+            panic!("{batch:?}")
+        };
+        let Fields::BuffApplication(grant) = application.fields().unwrap() else {
+            panic!("{application:?}")
+        };
+        assert_eq!(
+            (
+                grant.prefix.target,
+                grant.prefix.source,
+                grant.prefix.instance,
+                grant.prefix.duration_bits
+            ),
+            (
+                wire_id(buff.target).into(),
+                wire_id(buff.source).into(),
+                INSTANCE,
+                0x3e00
+            )
+        );
+        let count = stacks.buff_stack().unwrap();
+        assert_eq!(
+            (count.target, count.instance, count.count),
+            (grant.prefix.target, INSTANCE, 3)
+        );
+        assert!(timer(&room, &mut state, update(buff, Some(1.5), Some(3))).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_stack_only_change_after_a_suppressed_top_up_carries_the_remaining_clock() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let buff = open(&room, &mut state, 2., 3);
+    room.world.tick += 15;
+    assert!(timer(&room, &mut state, update(buff, Some(2.), None)).is_empty());
+    room.world.tick += 29;
+    // The original timer ended at +40. The suppressed top-up runs
+    // through +55. At +44 the replacement must carry exactly 11 ticks.
+    let packets = timer(&room, &mut state, update(buff, None, Some(2)));
+    let [(_, batch)] = &packets[..] else {
+        panic!("{packets:?}")
+    };
+    let [application, stacks] = &batch[..] else {
+        panic!("{batch:?}")
+    };
+    let Fields::BuffApplication(grant) = application.fields().unwrap() else {
+        panic!("{application:?}")
+    };
+    assert_eq!(grant.prefix.duration_bits, 0x3866);
+    assert_eq!(stacks.buff_stack().unwrap().count, 2);
+    room.world.tick += 11;
+    assert!(timer(&room, &mut state, update(buff, None, Some(1))).is_empty());
+}
+
+#[tokio::test]
+async fn a_live_timer_still_accepts_deltas_and_permanent_grants_do_not_age() {
+    for seconds in [1., -1.] {
+        let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);
+        let mut room = shared.lock().unwrap();
+        let mut state = AbilityWireState::default();
+        let buff = open(&room, &mut state, seconds, 3);
+        room.world.tick += if seconds > 0. { 19 } else { 10000 };
+        let updates = timer(&room, &mut state, update(buff, None, Some(2)));
+        let [(_, messages)] = &updates[..] else {
+            panic!("{updates:?}")
+        };
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].buff_stack().unwrap().count, 2);
+    }
+}

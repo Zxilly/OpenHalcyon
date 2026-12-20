@@ -31,9 +31,20 @@ async fn all_aral_opening_effects_match_the_original_seven_rosters() {
         })
         .collect::<Vec<_>>();
     assert_eq!(rows.len(), 391);
+    let spawns = fixtures::indexed(include_str!("hero_openings.tsv"))
+        .map(|(game, index, message)| {
+            assert!(message.is(Opcode::HeroSpawn));
+            let hero = HeroSpawnBody::read_body(&message.body).unwrap();
+            assert_eq!(hero.encode(), message, "{game} #{index}");
+            (game, index, hero)
+        })
+        .collect::<Vec<_>>();
+    let mut openings = spawns.chunk_by(|left, right| left.0 == right.0);
     let mut games = 0;
     for sample in rows.chunk_by(|a, b| a.0 == b.0) {
         games += 1;
+        let original = openings.next().unwrap();
+        assert_eq!(original.len(), aral::SEATS);
         let roster = sample
             .chunk_by(|a, b| a.2 == b.2)
             .map(|group| &group[0])
@@ -46,6 +57,22 @@ async fn all_aral_opening_effects_match_the_original_seven_rosters() {
             1,
             Some(std::sync::Arc::clone(data)),
         );
+        // The first three games used the older max-level grant. Later
+        // players had a level-one grant for each slot, including Idris.
+        let max_grant = original[0].0 <= 2;
+        rooms.set_unlock_all_talents(max_grant);
+        let talent_levels = if max_grant {
+            Vec::new()
+        } else {
+            roster
+                .iter()
+                .map(|row| {
+                    let mut levels = halcyon_data::TalentLevels::default();
+                    levels.insert(row.3, std::num::NonZeroU8::MIN);
+                    levels
+                })
+                .collect()
+        };
         let id = Uuid::new_v4();
         rooms
             .reserve(Reservation {
@@ -59,17 +86,28 @@ async fn all_aral_opening_effects_match_the_original_seven_rosters() {
             .unwrap();
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
+        // Replay the catalogue inputs at the encoder boundary. Legacy 243,
+        // 409, 246 and 927 grants in these snapshots are outside the local
+        // inventory's verified triplets. Do not extend reservation authority.
+        room.talent_levels = talent_levels;
         for (seat, row) in roster.iter().enumerate() {
             let hero = EntityTemplate::from_raw(row.3).unwrap().hero_id().unwrap();
             room.world.select_hero(seat, hero, data).unwrap();
             room.picks[seat].name = hero.into();
+            let pick = &original[aral::SEATS - 1 - seat].2;
+            assert_eq!(pick.actor, row.2);
+            assert_eq!(pick.template, u32::from(row.3));
+            room.picks[seat].skin = pick.skin;
         }
         let opening = aral::opening(&mut room, 0, None);
         let heroes = opening
             .iter()
             .filter(|m| m.is(Opcode::HeroSpawn))
-            .map(|m| {
+            .enumerate()
+            .map(|(ordinal, m)| {
                 let body = HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap();
+                let (game, index, recorded) = &original[ordinal];
+                compare_opening_hero(*game, *index, recorded, &body);
                 let speed = if body.template == 250 { 0.41 } else { 0.5 };
                 assert!(
                     (body.move_speed_bonus - speed).abs() < 1e-5,
@@ -140,6 +178,58 @@ async fn all_aral_opening_effects_match_the_original_seven_rosters() {
         assert_match_start(&mut room.world, sample[0].0, &handles);
     }
     assert_eq!(games, 7);
+    assert!(openings.next().is_none());
+}
+
+fn compare_opening_hero(game: u8, index: usize, recorded: &HeroSpawnBody, sent: &HeroSpawnBody) {
+    let mut expected = recorded.clone();
+    // The current CE guest has Rare 10. The first three archived
+    // matches predate that grant. Check the original before substituting.
+    if game <= 2 {
+        let rare = if halcyon_data::hero_talent_slot_is_reversed(recorded.template as u16) {
+            2
+        } else {
+            0
+        };
+        assert_eq!(expected.talent_levels[rare], 20);
+        expected.talent_levels[rare] = 10;
+    }
+    // Four descriptors have an extra byte with no known draft input.
+    // Keep their raw values in the fixtures and enforce the host default.
+    let descriptor = match (game, recorded.actor) {
+        (0, 1501) | (2, 1505) => 0xff00,
+        (1, 1504) => 0xff02,
+        (6, 1502) => 0xff01,
+        _ => HeroSpawnBody::DEFAULT_FLAGS16,
+    };
+    assert_eq!(recorded.flags16, descriptor);
+    expected.flags16 = HeroSpawnBody::DEFAULT_FLAGS16;
+    // Two east pad headings and SAW's speed layer vary by a single ULP.
+    if matches!((game, recorded.actor), (4 | 7, 1501)) {
+        assert!(
+            expected.forward[2]
+                .to_bits()
+                .abs_diff(sent.forward[2].to_bits())
+                <= 1
+        );
+        expected.forward[2] = sent.forward[2];
+    }
+    if recorded.template == u32::from(EntityTemplate::Saw.as_raw()) {
+        assert!(
+            expected
+                .move_speed_bonus
+                .to_bits()
+                .abs_diff(sent.move_speed_bonus.to_bits())
+                <= 1
+        );
+        expected.move_speed_bonus = sent.move_speed_bonus;
+    }
+    assert_eq!(
+        sent, &expected,
+        "ARAL {game} #{index}, actor {}",
+        recorded.actor
+    );
+    assert_eq!(sent.encode(), expected.encode());
 }
 
 fn assert_match_start(

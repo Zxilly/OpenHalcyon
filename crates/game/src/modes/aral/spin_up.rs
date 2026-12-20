@@ -54,7 +54,7 @@ fn insert(out: &mut Batch, actor: u32, message: Message) {
 
 pub(crate) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickFrame]) {
     for event in events {
-        let Event::Combat(CombatEvent::BuffApplied { buff }) = event else {
+        let Event::Combat(CombatEvent::BuffApplied { buff, .. }) = event else {
             continue;
         };
         if buff.kind != SimBuffKind::SawSpinUp {

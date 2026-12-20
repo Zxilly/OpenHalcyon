@@ -670,6 +670,16 @@ pub(crate) fn full_spawn(
     data: Option<&halcyon_data::GameData>,
     legacy_aral: bool,
 ) -> Message {
+    full_spawn_body(world, actor, picks, data, legacy_aral).encode()
+}
+
+pub(crate) fn full_spawn_body(
+    world: &World,
+    actor: ActorView<'_>,
+    picks: &[Pick],
+    data: Option<&halcyon_data::GameData>,
+    legacy_aral: bool,
+) -> halcyon_protocol::HeroSpawnBody {
     let mut body = messages::hero_spawn_body(Some(world), actor, picks, data);
     if legacy_aral && let Some(slot) = aral_slot(&actor) {
         body.slot = slot;
@@ -681,7 +691,7 @@ pub(crate) fn full_spawn(
         body.position[1] = height;
         body.forward[0] = heading;
     }
-    body.encode()
+    body
 }
 
 #[cfg(test)]

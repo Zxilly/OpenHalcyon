@@ -1,4 +1,5 @@
 use super::{acknowledge, close_clients, next_delivery, write};
+use crate::abilities::hero_wire::{AralFrame, contacts};
 use crate::host::manager::{Rooms, Shared};
 use crate::modes::{aral, fold_blitz, scene};
 use crate::replication::{
@@ -13,7 +14,7 @@ use halcyon_protocol::{
     Fields, MatchCipher, PauseCommand, SpectatorTimelineControl, WorldClockBody, parse_hello,
 };
 use halcyon_sim::Event;
-use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
+use halcyon_sim::{CombatEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_types::{HostError, HostResult, SpectatorExit};
 use std::{
     collections::VecDeque,
@@ -173,6 +174,25 @@ pub(crate) struct Observer {
     pub(crate) history: Arc<Mutex<SpectatorHistory>>,
     pub(crate) notify: Arc<Notify>,
     expires: Instant,
+}
+
+enum Projection<'a> {
+    Spawn { actor: u32, fallback: Message },
+    Contact(contacts::Projection<'a>),
+    Movement(&'a crate::replication::motion::Change),
+    Attack(&'a npc_attack::Release),
+    Ammo(u32, halcyon_sim::CaineAmmo),
+}
+
+/// Capture ordinary records before the seat pass consumes shared state.
+/// Keep projections attached to their offsets until late reactions (such
+/// as the interrupted charge) have been resolved for this same frame.
+pub(crate) struct ObserverFrame<'a> {
+    plan: &'a contacts::Plan<'a>,
+    releases: &'a npc_attack::Releases,
+    announcements: &'a aral::announcements::TickAnnouncements,
+    out: Batch,
+    projections: Vec<(usize, Projection<'a>)>,
 }
 
 impl Observer {
@@ -358,7 +378,8 @@ async fn client(
                 info
             }));
         }
-        b.extend(r.spawn_view(None));
+        let (declarations, statuses) = r.spawn_declarations(None);
+        b.extend(declarations);
         b.extend(r.absent_players());
         let mut view = tower_aggro::View::default();
         if let Some(scene) = &mut scene {
@@ -371,7 +392,9 @@ async fn client(
                 false,
             );
         }
+        statuses.append_registered(&r.world, &r.ability_wire, &mut view, &mut b);
         if matches!(scene, Some(tower_aggro::ObserverScene::Aral(_))) {
+            r.ability_wire.resume_sight(&r.world, &view, None, &mut b);
             view.observer_guard_links(&r.world, &mut b);
         } else {
             r.solo_structure_snapshot.append(&mut b);
@@ -389,6 +412,9 @@ async fn client(
         }
         r.ability_wire
             .resume_children(&r.world, &view, None, &mut b);
+        for reboot in crate::abilities::legacy::reboot::Resume::capture(&r.world, None) {
+            reboot.append(&mut b);
+        }
         r.ability_wire
             .append_scout_devices(&r.world, &view, None, &mut b);
         view.mirror.observe_child_lifecycle(&b);
@@ -643,16 +669,22 @@ impl Room {
         let parities = vec![false; events.len()];
         let reveals = self.next_attack_reveals(events);
         let announcements = self.aral_announcements.prepare(&self.world, events);
-        self.tick_observers_with_parities(events, &parities, &reveals, &announcements);
+        let plan = contacts::Plan::prepare(self, events);
+        let releases = npc_attack::Releases::prepare(self, &plan, &parities, &reveals);
+        if let Some(frame) = self.prepare_observers(&plan, &releases, &announcements) {
+            let aral = self
+                .legacy_aral()
+                .then(|| AralFrame::new(self, &plan, Default::default()));
+            self.publish_observer_frame(frame, aral.as_ref());
+        }
     }
 
-    pub(crate) fn tick_observers_with_parities(
+    pub(crate) fn prepare_observers<'a>(
         &mut self,
-        events: &[Event],
-        parities: &[bool],
-        attack_reveals: &[crate::replication::AttackReveal],
-        announcements: &aral::announcements::TickAnnouncements,
-    ) {
+        plan: &'a contacts::Plan<'_>,
+        releases: &'a npc_attack::Releases,
+        announcements: &'a aral::announcements::TickAnnouncements,
+    ) -> Option<ObserverFrame<'a>> {
         self.observers.retain(|_, o| {
             if o.live.is_none() && Instant::now() >= o.expires {
                 o.stop.send_replace(true);
@@ -662,11 +694,12 @@ impl Room {
             }
         });
         if !self.observers.values().any(|o| o.live.is_some()) {
-            return;
+            return None;
         }
         let mut out = vec![];
         let mut recall_cleanup = Vec::new();
-        let mut bonesaw = Vec::new();
+        let events = plan.events();
+        let mut projections = Vec::new();
         let aral = self.legacy_aral();
         let postgame = result_frames::lost_crystal(&self.world);
         let spawned = |actor| {
@@ -674,36 +707,49 @@ impl Room {
                 .iter()
                 .any(|e| matches!(e,Event::Lifecycle(LifecycleEvent::Spawn{id}) if *id==actor))
         };
-        for (ev_idx, ev) in events.iter().enumerate() {
-            if aral && let Some(item) = aral::bonesaw::event(ev) {
-                bonesaw.push((out.len(), item));
-                continue;
-            }
-            let double_down_aral = aral
-                && matches!(*ev, Event::Combat(CombatEvent::Attack { source, target, .. }) if events.iter().any(|e| {
-                    matches!(e, Event::HeroAbility(HeroAbilityEvent::DoubleDown { source: s, attack_target: Some(t), .. }) if *s == source && *t == target)
-                }));
-            let aa_override = match *ev {
-                Event::Combat(CombatEvent::Attack { source, .. }) => {
-                    self.ability_wire.swing_selector(source)
+        let mut target_feedback = None;
+        for step in plan.iter() {
+            let (ev_idx, ev) = match step {
+                contacts::Step::Event(index, event) => (index, event),
+                contacts::Step::Project(action) => {
+                    projections.push((out.len(), Projection::Contact(action)));
+                    continue;
                 }
-                _ => None,
             };
-            if !double_down_aral
-                && let Some(m) = npc_attack::release_with_override(
+            if aral
+                && let Some(update) = crate::abilities::hero_wire::impact_update::update(
                     &self.world,
+                    &self.ability_wire,
                     ev,
-                    parities.get(ev_idx).copied().unwrap_or(false),
-                    aa_override,
-                    events,
-                    |_| true,
                 )
             {
-                out.push(m);
-                out.extend(npc_attack::release_position(self, ev));
+                update.append(
+                    self.observer_shields.entry(update.source).or_default(),
+                    &mut out,
+                );
                 continue;
             }
-            result_frames::append_postgame(&mut out, ev, postgame);
+            if let Some(release) = releases.get(ev_idx) {
+                projections.push((out.len(), Projection::Attack(release)));
+                continue;
+            }
+            result_frames::append_postgame(&mut out, ev, postgame, aral);
+            if let Event::Objective(halcyon_sim::ObjectiveEvent::RiverEffect {
+                actor,
+                effect,
+                cancel,
+            }) = *ev
+            {
+                crate::replication::rise_map::append_river(
+                    &mut out,
+                    actor,
+                    effect,
+                    cancel,
+                    self.world.tick,
+                    false,
+                );
+                continue;
+            }
             if let Event::Objective(halcyon_sim::ObjectiveEvent::CaptainEffect { actor, effect }) =
                 *ev
             {
@@ -726,6 +772,21 @@ impl Room {
                 }
                 continue;
             }
+            if let Event::Item(item) = ev
+                && let Some((actor, updates)) =
+                    crate::modes::aral::inventory::equipment::progress(&self.world, item)
+            {
+                if !spawned(actor) {
+                    crate::replication::impact::TargetFeedback::equipment(
+                        target_feedback.take(),
+                        &mut out,
+                        ev_idx,
+                        item,
+                        updates,
+                    );
+                }
+                continue;
+            }
             if let Some((id, message)) =
                 hero_progress::secondary_update(&self.world, self.known_queue, ev)
             {
@@ -734,6 +795,7 @@ impl Room {
                     if aral
                         && let Some(plays) = crate::abilities::legacy::stamina::after_debit(
                             &self.world,
+                            &self.seats,
                             &events[..=ev_idx],
                         )
                     {
@@ -749,34 +811,17 @@ impl Room {
                 Event::Combat(
                     CombatEvent::CaineAmmo { actor, .. } | CombatEvent::BaptisteReap { actor, .. },
                 ) if spawned(actor) => {}
-                Event::Combat(CombatEvent::ForcedMove {
-                    actor,
-                    kind,
-                    origin,
-                    destination,
-                    speed,
-                    height,
-                    duration_seconds,
-                    ..
-                }) => {
-                    crate::replication::mirror::encode_forced_move(
-                        &self.world,
-                        actor,
-                        kind,
-                        origin,
-                        destination,
-                        speed,
-                        height,
-                        duration_seconds,
-                        &mut out,
-                    );
+                Event::Combat(CombatEvent::CaineAmmo { actor, change }) => {
+                    projections.push((out.len(), Projection::Ammo(actor, change)));
                 }
-                Event::Combat(CombatEvent::ForcedMoveInterrupted { actor, position }) => {
-                    out.push(crate::replication::slots::point_move::stop(
-                        &self.world,
-                        actor,
-                        position,
-                    ));
+                Event::Combat(
+                    CombatEvent::ForcedMove { .. }
+                    | CombatEvent::ForcedMoveRedirected { .. }
+                    | CombatEvent::ForcedMoveInterrupted { .. },
+                ) => {
+                    if let Some(change) = plan.movement(ev_idx) {
+                        projections.push((out.len(), Projection::Movement(change)));
+                    }
                 }
                 Event::Combat(CombatEvent::AttackSwingCancelled { source, .. }) => {
                     let alt_swing = !self
@@ -805,6 +850,12 @@ impl Room {
                     {
                         let wire_actor = u32::from(wire_id(actor));
                         if wire_actor != u32::from(u16::MAX) {
+                            out.extend(crate::replication::rise_map::power_increment(
+                                &self.world,
+                                wire_actor,
+                                stat,
+                                delta,
+                            ));
                             out.push(messages::modifier(wire_actor, stat, delta));
                         }
                     }
@@ -841,7 +892,13 @@ impl Room {
                     ));
                 }
                 Event::Lifecycle(LifecycleEvent::Move { id, position }) => {
-                    out.push(Message::position(wire_id(id), position.x, position.y))
+                    if plan
+                        .movement(ev_idx + 1)
+                        .and_then(|m| m.departure(id, position))
+                        .is_none()
+                    {
+                        out.push(Message::position(wire_id(id), position.x, position.y));
+                    }
                 }
                 Event::Lifecycle(LifecycleEvent::Respawn { id, position }) => {
                     out.push(messages::actor_respawn(
@@ -850,6 +907,7 @@ impl Room {
                         id,
                         position,
                     ));
+                    plan.after_respawn(ev_idx, &mut out);
                 }
                 Event::Lifecycle(LifecycleEvent::Spawn { id }) => {
                     if fold_blitz::is_managed(self.known_queue)
@@ -880,7 +938,13 @@ impl Room {
                             self.data.as_deref(),
                             aral,
                         );
-                        out.push(crate::room::populate_hero_spawn(self, e, decl));
+                        projections.push((
+                            out.len(),
+                            Projection::Spawn {
+                                actor: id,
+                                fallback: crate::room::populate_hero_spawn(self, e, decl),
+                            },
+                        ));
                         messages::append_hero_snapshot(&mut out, &self.world, e);
                     }
                 }
@@ -920,7 +984,7 @@ impl Room {
                             start,
                         );
                     }
-                    self.ability_wire.append_idris_lockout(
+                    target_feedback = self.ability_wire.append_idris_lockout(
                         &self.world,
                         ev,
                         ev_idx,
@@ -954,22 +1018,145 @@ impl Room {
         if self.world.tick.is_multiple_of(20) {
             out.push(self.observer_snapshot());
         }
+        Some(ObserverFrame {
+            plan,
+            releases,
+            announcements,
+            out,
+            projections,
+        })
+    }
+
+    pub(crate) fn publish_observer_frame(
+        &mut self,
+        frame: ObserverFrame<'_>,
+        reactions: Option<&AralFrame<'_>>,
+    ) {
+        let ObserverFrame {
+            plan,
+            releases,
+            announcements,
+            out,
+            projections,
+        } = frame;
+        let events = plan.events();
+        let aral = reactions.is_some();
+        let empty = aral::stun::Interruptions::default();
+        let interruptions = reactions.map_or(&empty, AralFrame::interruptions);
         let tick = self.world.tick;
         self.observers.retain(|_, o| {
             if o.live.is_none() {
                 return true;
             }
-            let mut batch = aral::bonesaw::observer_batch(&mut o.view, &out, &bonesaw);
+            let mut batch =
+                contacts::interleave(&out, &projections, |projection, out| match *projection {
+                    Projection::Spawn {
+                        actor,
+                        ref fallback,
+                    } => {
+                        if let Some(scene) = o.scene.as_mut() {
+                            if let Some(declaration) = scene.declaration(
+                                &self.world,
+                                &self.picks,
+                                self.data.as_deref(),
+                                actor,
+                                true,
+                            ) {
+                                o.view
+                                    .declarations_at(std::slice::from_ref(&declaration), tick);
+                                out.push(declaration);
+                            }
+                        } else {
+                            out.push(fallback.clone());
+                        }
+                    }
+                    Projection::Contact(action) => {
+                        let scene = if action.requires_guard_scene() {
+                            matches!(o.scene, Some(tower_aggro::ObserverScene::Aral(_)))
+                        } else {
+                            o.scene.is_some()
+                        };
+                        action.observe(&mut o.view, scene, interruptions, out);
+                    }
+                    Projection::Movement(change) if o.scene.is_some() => {
+                        change.deliver(&mut o.view, out)
+                    }
+                    Projection::Movement(change) => change.untracked(out),
+                    Projection::Attack(release) => {
+                        release.observe(&self.world, o.scene.as_ref().map(|_| &o.view), out);
+                    }
+                    Projection::Ammo(actor, change) if o.scene.is_some() => {
+                        crate::replication::caine::deliver(
+                            &mut o.view,
+                            &self.world,
+                            actor,
+                            change,
+                            out,
+                        );
+                    }
+                    Projection::Ammo(actor, change) => {
+                        let event = Event::Combat(CombatEvent::CaineAmmo { actor, change });
+                        messages::append_combat(out, &self.world, &event, |_| true);
+                    }
+                });
+            if let Some(reactions) = reactions {
+                if o.scene.is_some() {
+                    aral::stun::finish_observer(
+                        &self.world,
+                        plan,
+                        &mut o.view,
+                        interruptions,
+                        &mut batch,
+                    );
+                }
+                crate::abilities::hero_wire::lorelai::place_snaps(
+                    &self.ability_wire,
+                    &o.view,
+                    &mut batch,
+                );
+                crate::abilities::hero_wire::lorelai::place_waterwall(
+                    &self.world,
+                    events,
+                    &mut batch,
+                    |id| o.view.knows(id),
+                );
+                reactions
+                    .contacts
+                    .place(None, &mut batch, |id| o.view.knows(id));
+                crate::abilities::hero_wire::lance::place_guards(
+                    &self.world,
+                    events,
+                    &mut batch,
+                    |id| o.view.knows(id),
+                );
+                crate::abilities::hero_wire::ardan_vanguard::place(
+                    &self.world,
+                    &self.ability_wire,
+                    events,
+                    &mut batch,
+                    &o.view,
+                    None,
+                    |id| o.view.knows(id),
+                );
+                crate::abilities::hero_wire::ylva::place_fangs(events, None, &mut batch);
+                crate::abilities::hero_wire::ylva::place_mines(
+                    &self.ability_wire,
+                    &mut batch,
+                    &o.view,
+                    None,
+                    |id| o.view.knows(id),
+                );
+            }
+            if self.world.is_aral_lane() {
+                aral::item_debuffs::sync(&self.world, &mut o.view, |_| true, &mut batch);
+            }
             announcements.append_to(&mut batch);
             if let Some(scene) = &mut o.scene {
-                scene.prepare(
-                    &self.world,
-                    &self.picks,
-                    self.data.as_deref(),
-                    &mut o.view,
-                    &mut batch,
-                    true,
-                );
+                scene.finish(&self.world, &mut o.view, &mut batch, |id| {
+                    projections
+                        .iter()
+                        .any(|(_, p)| matches!(p, Projection::Spawn{actor,..} if *actor == id))
+                });
                 crate::replication::aral_towers::append(&self.world, &o.view, &mut batch);
                 if let tower_aggro::ObserverScene::Solo(slots) = scene {
                     scene::rise_shop::declare(
@@ -1000,23 +1187,9 @@ impl Room {
                 {
                     return o.view.knows(id);
                 }
-                npc_attack::actors(m).is_none()
-                    || o.scene.is_some() && npc_attack::registered(&o.view, m)
+                true
             });
-            for reveal in attack_reveals {
-                if o.scene.is_none() || o.view.knows(reveal.actor) {
-                    reveal.append(&mut batch);
-                }
-            }
-            if matches!(o.scene, Some(tower_aggro::ObserverScene::Aral(_))) {
-                for ev in events {
-                    if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = ev
-                        && let Some(slot) = self.world.aral_structure_slot(*id)
-                    {
-                        o.view.guard_death(slot, &mut batch);
-                    }
-                }
-            }
+            releases.finish(|actor| o.scene.is_none() || o.view.knows(actor), &mut batch);
             o.record_and_send(tick, batch)
         });
     }
@@ -1084,7 +1257,8 @@ impl Room {
     pub(crate) fn publish_witnessed_death(
         &mut self,
         observed: &[mpsc::WeakSender<Batch>],
-        out: &[Message],
+        retired_actor: Option<u32>,
+        project: impl Fn(Option<&tower_aggro::View>) -> Batch,
     ) {
         let tick = self.world.tick;
         self.observers.retain(|_, o| {
@@ -1093,12 +1267,17 @@ impl Room {
                     .iter()
                     .any(|prior| prior.upgrade().is_some_and(|old| old.same_channel(tx)))
             {
-                if !o.record_and_send(tick, out.to_vec()) {
-                    return false;
-                }
+                let out = project(o.scene.is_some().then_some(&o.view));
+                o.view.mirror.observe_child_lifecycle(&out);
                 if let Some(scene) = &mut o.scene {
-                    scene.release(out);
+                    scene.release(&out);
+                    // Releasing the allocator slot does not revoke the
+                    // actor's registration for subsequent targeted updates.
+                    if let Some(id) = retired_actor {
+                        o.view.release_effect(id);
+                    }
                 }
+                return o.record_and_send(tick, out);
             }
             true
         });

@@ -5,6 +5,399 @@ use halcyon_sim::Position;
 use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_types::{MatchHost, Reservation};
 
+impl Room {
+    /// Live observer connection with only the specified actor declarations.
+    /// An opposing seat still has team visibility and its own controller.
+    pub(crate) fn test_spectator(&mut self, actors: &[usize]) -> mpsc::Receiver<Batch> {
+        let mut view = tower_aggro::View::default();
+        for &i in actors {
+            let hero = &self.world.entities[i];
+            if hero.kind != halcyon_sim::Kind::Hero {
+                let mut spawn = halcyon_protocol::EntitySpawnBody::new(
+                    hero.type_id.into(),
+                    0,
+                    wire_id(hero.id).into(),
+                    16 + u8::try_from(i).unwrap(),
+                    hero.team + 1,
+                );
+                spawn.hp = self.world.entities.hp(i);
+                spawn.max_hp = self.world.entities.max_hp(i);
+                view.declarations_at(&[spawn.encode()], self.world.tick);
+                continue;
+            }
+            let mut spawn = halcyon_protocol::HeroSpawnBody::new(
+                hero.type_id.into(),
+                0,
+                wire_id(hero.id).into(),
+                hero.team.into(),
+                16 + i as u8,
+            );
+            spawn.hp = self.world.entities.hp(i);
+            spawn.max_hp = self.world.entities.max_hp(i);
+            view.declarations_at(&[spawn.encode()], self.world.tick);
+        }
+        let (tx, rx) = mpsc::channel(512);
+        let scene = tower_aggro::ObserverScene::new(self);
+        assert!(scene.is_some());
+        self.observers.insert(
+            Uuid::new_v4(),
+            Observer {
+                view,
+                scene,
+                exit: None,
+                viewer: Uuid::new_v4(),
+                address: String::new(),
+                stop: watch::channel(false).0,
+                live: Some(tx),
+                history: Arc::default(),
+                notify: Arc::default(),
+                expires: Instant::now() + Duration::from_secs(60),
+            },
+        );
+        rx
+    }
+}
+
+#[tokio::test]
+async fn caine_observers_restore_only_their_missing_clip_before_its_first_shot() {
+    use halcyon_sim::{CAINE_RELOAD_TICKS, CaineAmmo};
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "localhost".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            mode: halcyon_protocol::ce::KnownQueue::CasualAral.as_str().into(),
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            talent_levels: vec![],
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world.enable_builtin_hero_kits();
+    room.world.entities[0].type_id = halcyon_data::EntityTemplate::Caine.as_raw();
+    room.world.start_aral_caine(1).unwrap();
+    for _ in 0..=CAINE_RELOAD_TICKS {
+        room.world.step();
+    }
+    let clip = room.world.caine_magazine(1).unwrap();
+    let instance = u32::from(wire_id(0)) + clip.instance;
+    let mut opening = vec![halcyon_protocol::HeroSpawnBody::new(915, 0, 1500, 1, 16).encode()];
+    messages::append_hero_snapshot(&mut opening, &room.world, room.world.entities.view(0));
+    let mut viewers = vec![];
+    for declared in [&opening[..], &opening[..1], &opening[..0]] {
+        let (tx, rx) = mpsc::channel(4);
+        let mut view = tower_aggro::View::default();
+        view.declarations(declared);
+        let scene = tower_aggro::ObserverScene::new(&room);
+        room.observers.insert(
+            Uuid::new_v4(),
+            Observer {
+                view,
+                scene,
+                exit: None,
+                viewer: Uuid::new_v4(),
+                address: String::new(),
+                stop: watch::channel(false).0,
+                live: Some(tx),
+                history: Arc::default(),
+                notify: Arc::default(),
+                expires: Instant::now() + Duration::from_secs(60),
+            },
+        );
+        viewers.push(rx);
+    }
+    for remaining in [4, 3] {
+        room.tick_observers(&[Event::Combat(CombatEvent::CaineAmmo {
+            actor: 1,
+            change: CaineAmmo::Fire {
+                instance: clip.instance,
+                remaining,
+                control: clip.instance + 10,
+                empty: None,
+            },
+        })]);
+        for (index, rx) in viewers.iter_mut().enumerate() {
+            let rows = std::iter::from_fn(|| rx.try_recv().ok())
+                .flatten()
+                .filter_map(|message| match message.fields().ok()? {
+                    Fields::BuffApplication(app) if app.prefix.instance == instance => {
+                        Some((Opcode::ApplyBuffExtended, u32::from(app.extras?.stacks)))
+                    }
+                    _ => message
+                        .buff_stack()
+                        .filter(|s| s.instance == instance)
+                        .map(|s| (Opcode::ModifyBuffStack, s.count)),
+                })
+                .collect::<Vec<_>>();
+            let mut expected = vec![];
+            if index == 1 && remaining == 4 {
+                expected.push((Opcode::ApplyBuffExtended, 5));
+            }
+            if index != 2 {
+                expected.push((Opcode::ModifyBuffStack, u32::from(remaining)));
+            }
+            assert_eq!(rows, expected);
+        }
+    }
+}
+
+#[tokio::test]
+async fn ringo_observers_spend_one_instance_then_keep_the_next_grant() {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "localhost".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            mode: halcyon_protocol::ce::KnownQueue::CasualAral.as_str().into(),
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            talent_levels: vec![],
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    room.world.entities[0].type_id = halcyon_data::EntityTemplate::Ringo.as_raw();
+    room.phase(crate::RoomPhase::Running);
+    let opening = aral::opening(&mut room, 0, None);
+    let mut view = tower_aggro::View::default();
+    view.declarations(&opening);
+    let scene = tower_aggro::ObserverScene::new(&room);
+    let (tx, mut rx) = mpsc::channel(4);
+    let key = Uuid::new_v4();
+    room.observers.insert(
+        key,
+        Observer {
+            view,
+            scene,
+            exit: None,
+            viewer: Uuid::new_v4(),
+            address: String::new(),
+            stop: watch::channel(false).0,
+            live: Some(tx),
+            history: Arc::default(),
+            notify: Arc::default(),
+            expires: Instant::now() + Duration::from_secs(60),
+        },
+    );
+    let transition = |instance, attack_target| {
+        Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+            source: 1,
+            instance,
+            attack_target,
+        })
+    };
+    room.tick_observers(&[
+        transition(990, None),
+        Event::Combat(CombatEvent::Attack {
+            source: 1,
+            target: 4,
+            projectile: Some(halcyon_sim::ProjectileId::Hero(41)),
+        }),
+        Event::HeroAbility(HeroAbilityEvent::RingoBasicShot {
+            source: 1,
+            projectile: halcyon_sim::ProjectileId::Hero(41),
+            twirling: false,
+            critical: true,
+            double_down: Some(990),
+            split: None,
+        }),
+        transition(990, Some(4)),
+        transition(991, None),
+        transition(990, Some(4)),
+    ]);
+    let batch = rx.try_recv().unwrap();
+    let plays = batch
+        .iter()
+        .filter(|m| m.is(Opcode::PlayTargetAbility))
+        .collect::<Vec<_>>();
+    assert_eq!(plays, [&Message::ability_target_used(1500, 1503, 3)]);
+    let instances = batch
+        .iter()
+        .filter_map(|m| match m.fields().ok()? {
+            Fields::BuffApplication(v) if v.prefix.definition == 379 => Some(v.prefix.instance),
+            _ if m.is(Opcode::CancelBuff) => m.buff_mutation().map(|b| b.instance),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(instances, [2489, 2489, 2490]);
+    assert_eq!(room.observers[&key].view.ringo_effects[0], Some(2490));
+}
+
+#[tokio::test]
+async fn solo_treant_kill_retires_the_child_and_center_only_for_the_original_subscribers() {
+    use crate::transport::Delivery;
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::{EntitySpawnBody, OrbitAction};
+    use halcyon_sim::{Command, map_5v5::CAMP_SPAWN_TICK};
+
+    let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
+        "5v5_bots_solo",
+        Some(["Inara", "Idris", "Baron", "Ringo", "Ardan", "Alpha"]),
+        None,
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.tick = CAMP_SPAWN_TICK - 1;
+    room.tick();
+    let index = room
+        .world
+        .entities
+        .iter()
+        .position(|e| e.type_id == EntityTemplate::CrystalTreant.as_raw())
+        .unwrap();
+    let treant = room.world.entities[index].id;
+    let center = u32::from(wire_id(treant));
+    let hero = room.world.entities[0].id;
+    let point = room.world.entities.position(index);
+    room.world.entities.set_position(0, point);
+    room.tick();
+    let declarations: Batch = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(Delivery::into_records)
+        .collect();
+    let actor = declarations
+        .iter()
+        .find_map(|m| match m.orbit_action()? {
+            OrbitAction::Start {
+                actor,
+                center: target,
+                ..
+            } if target == center => Some(actor),
+            _ => None,
+        })
+        .unwrap();
+    let slot = declarations
+        .iter()
+        .filter(|m| m.is(Opcode::EntitySpawn))
+        .filter_map(|m| EntitySpawnBody::read_body(&m.body).ok())
+        .find(|b| b.actor == actor)
+        .unwrap()
+        .slot;
+    assert!(room.scene_views[0].mirror.knows_child(slot, actor));
+
+    let grants = [Uuid::new_v4(), Uuid::new_v4()];
+    let [mut watcher, mut replaced] = grants.map(|grant| {
+        let mut scene = tower_aggro::ObserverScene::new(&room).unwrap();
+        let mut view = tower_aggro::View::default();
+        let mut snapshot = room.spawn_view(None);
+        scene.prepare(
+            &room.world,
+            &room.picks,
+            room.data.as_deref(),
+            &mut view,
+            &mut snapshot,
+            false,
+        );
+        room.ability_wire
+            .append_inara_spectator(&view, &mut snapshot);
+        view.mirror.observe_child_lifecycle(&snapshot);
+        assert!(view.mirror.knows_child(slot, actor));
+        let (tx, rx) = mpsc::channel(1024);
+        room.observers.insert(
+            grant,
+            Observer {
+                view,
+                scene: Some(scene),
+                exit: None,
+                viewer: Uuid::new_v4(),
+                address: String::new(),
+                stop: watch::channel(false).0,
+                live: Some(tx),
+                history: Arc::default(),
+                notify: Arc::default(),
+                expires: Instant::now() + Duration::from_secs(60),
+            },
+        );
+        rx
+    });
+    room.world.entities.set_hp(index, 1.);
+    room.world.command(hero, Command::Attack(treant)).unwrap();
+    let lifecycle = |m: Message| {
+        let (op, id) = match m.fields() {
+            Ok(Fields::ActorDeath { victim, .. }) => (Opcode::ActorDeath, victim),
+            Ok(Fields::ActorLifecycle { kind, actor, .. }) => (kind, actor),
+            _ => return None,
+        };
+        (id == actor || id == center).then_some((op, id))
+    };
+    let mut actions = Vec::new();
+    let mut watched = Vec::new();
+    let mut replacement = None;
+    for _ in 0..145 {
+        room.tick();
+        let tick = room.world.tick;
+        actions.extend(
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .filter_map(lifecycle)
+                .map(|(op, id)| (tick, op, id)),
+        );
+        watched.extend(
+            std::iter::from_fn(|| watcher.try_recv().ok())
+                .flatten()
+                .filter_map(lifecycle)
+                .map(|(op, id)| (tick, op, id)),
+        );
+        if replacement.is_none() && actions.len() == 2 {
+            // A replacement under the same grant must not inherit pending
+            // deaths even before the scene view is rebuilt.
+            let (tx, rx) = mpsc::channel(1024);
+            room.observers.get_mut(&grants[1]).unwrap().live = Some(tx);
+            replacement = Some(rx);
+        }
+        if actions.len() == 6 {
+            // Check the registration immediately, before another spawn
+            // can reuse the released slot later in this match.
+            break;
+        }
+    }
+    let start = actions.first().expect("camp death").0;
+    assert_eq!(
+        actions,
+        [
+            (start, Opcode::ActorDeath, center),
+            (start + 4, Opcode::ActorDeath, actor),
+            (start + 80, Opcode::ActorDead, actor),
+            (start + 80, Opcode::ActorDead, center),
+            (start + 80, Opcode::DestroyEntity, actor),
+            (start + 80, Opcode::DestroyEntity, center),
+        ]
+    );
+    assert_eq!(watched, actions);
+    assert!(!room.scene_views[0].mirror.knows_child(slot, actor));
+    assert!(!room.scene_views[0].knows(treant));
+    assert!(
+        !room.observers[&grants[0]]
+            .view
+            .mirror
+            .knows_child(slot, actor)
+    );
+    // An actor-scoped update after 040B must not reach the old registration.
+    room.publish_observer_actor(
+        treant,
+        &[Message::position(wire_id(treant), point.x, point.y)],
+    );
+    assert!(watcher.try_recv().is_err());
+    assert!(!room.observers[&grants[0]].view.knows(treant));
+    assert_eq!(
+        std::iter::from_fn(|| replaced.try_recv().ok())
+            .flatten()
+            .filter_map(lifecycle)
+            .collect::<Vec<_>>(),
+        [(Opcode::ActorDeath, center), (Opcode::ActorDeath, actor)]
+    );
+    let mut replacement = replacement.unwrap();
+    assert!(
+        std::iter::from_fn(|| replacement.try_recv().ok())
+            .flatten()
+            .filter_map(lifecycle)
+            .next()
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn solo_shop_observer_retries_only_a_missing_river_slot_and_rejoins_once() {
     use halcyon_protocol::EntitySpawnBody;
@@ -99,7 +492,87 @@ async fn solo_shop_observer_retries_only_a_missing_river_slot_and_rejoins_once()
 }
 
 #[tokio::test]
+async fn observer_redirect_ends_only_the_witnessed_slide_and_keeps_a_later_launch() {
+    use halcyon_sim::ForcedMoveKind;
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "localhost".into(), 1, None);
+    let match_id = Uuid::from_u128(0x403042e);
+    rooms
+        .reserve(Reservation {
+            match_id,
+            mode: "casual_aral".into(),
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            talent_levels: vec![],
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(match_id).unwrap();
+    let mut r = shared.lock().unwrap();
+    r.world.tick = 71;
+    let mut early = r.test_spectator(&[0]);
+    let mut unknown = r.test_spectator(&[4]);
+    let origin = r.world.entities.position(0);
+    let destination = Position {
+        x: origin.x + 6.,
+        ..origin
+    };
+    let launch = Event::Combat(CombatEvent::ForcedMove {
+        actor: 1,
+        source: 1,
+        kind: ForcedMoveKind::Dash,
+        lock: None,
+        origin,
+        destination,
+        speed: 10.,
+        height: 0.,
+        duration_seconds: 0.6,
+    });
+    let drain = |rx: &mut mpsc::Receiver<Batch>| {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flatten()
+            .filter(|m| {
+                matches!(
+                    m.known_opcode(),
+                    Some(Opcode::AutoMoveTo | Opcode::MoveToCorrection | Opcode::StopActor)
+                )
+            })
+            .collect::<Batch>()
+    };
+    r.tick_observers(std::slice::from_ref(&launch));
+    let motion = drain(&mut early);
+    assert_eq!(motion.len(), 1);
+    assert!(motion[0].is(Opcode::AutoMoveTo));
+    assert!(drain(&mut unknown).is_empty());
+    r.world.tick += 2;
+    let mut late = r.test_spectator(&[0]);
+    let position = Position {
+        x: origin.x + 1.,
+        ..origin
+    };
+    let redirect = Event::Combat(CombatEvent::ForcedMoveRedirected { actor: 1, position });
+    r.tick_observers(&[redirect.clone(), redirect]);
+    assert_eq!(
+        drain(&mut early),
+        [Message::position(1500, position.x, position.y)]
+    );
+    assert!(drain(&mut unknown).is_empty());
+    assert!(drain(&mut late).is_empty());
+    assert!(
+        r.observers
+            .values()
+            .all(|o| !o.view.mirror.in_forced_move(1, r.world.tick))
+    );
+    r.world.tick += 1;
+    r.tick_observers(&[launch]);
+    assert_eq!(drain(&mut early), motion);
+    assert_eq!(drain(&mut late), motion);
+    assert!(drain(&mut unknown).is_empty());
+}
+
+#[tokio::test]
 async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_observer() {
+    use halcyon_protocol::{BuffDefinition, BuffPrefix, HeroSpawnBody, StopActorBody};
+    use halcyon_sim::ForcedMoveInterruption;
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();
     rooms
@@ -115,6 +588,8 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
     let shared = rooms.room(id).unwrap();
     let mut r = shared.lock().unwrap();
     r.world.entities[0].type_id = halcyon_data::EntityTemplate::Lyra.as_raw();
+    r.world.entities[2].type_id = halcyon_data::EntityTemplate::Alpha.as_raw();
+    let alpha = HeroSpawnBody::new(r.world.entities[2].type_id.into(), 0, 1502, 1, 18).encode();
     let mut caster = messages::spawn(r.world.entities.view(0), &r.picks, None);
     caster.body[745] = 16;
     let mut seats = Vec::new();
@@ -136,6 +611,7 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
         let mut view = tower_aggro::View::default();
         if registered {
             view.declarations(std::slice::from_ref(&caster));
+            view.declarations(std::slice::from_ref(&alpha));
         }
         let scene = tower_aggro::ObserverScene::new(&r);
         r.observers.insert(
@@ -174,6 +650,119 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
     r.visible[1].remove(&1);
     abilities::publish_before_impacts(&mut r, &[cast]);
     assert!(seats[2].try_recv().is_err());
+    // The observer retained the caster even when the opponent lost sight.
+    assert!(
+        observers[0]
+            .try_recv()
+            .unwrap()
+            .iter()
+            .any(|m| m.is(Opcode::PlayTargetAbility))
+    );
+    assert!(observers[1].try_recv().is_err());
+
+    // ARAL 00 #6722. Only observers who know the interrupted hero get
+    // its 19, and the older interruption without a reason retains 03FB.
+    let position = r.world.entities.position(2);
+    let interruption = |reason| {
+        Event::Combat(CombatEvent::ForcedMoveInterrupted {
+            actor: 3,
+            position,
+            reason,
+        })
+    };
+    r.world.tick = 61;
+    let launch = Event::Combat(CombatEvent::ForcedMove {
+        actor: 3,
+        source: 3,
+        kind: halcyon_sim::ForcedMoveKind::Dash,
+        lock: None,
+        origin: position,
+        destination: Position {
+            x: position.x + 6.,
+            ..position
+        },
+        speed: 10.,
+        height: 0.,
+        duration_seconds: 0.6,
+    });
+    r.tick_observers(std::slice::from_ref(&launch));
+    assert!(
+        observers[0]
+            .try_recv()
+            .unwrap()
+            .iter()
+            .any(|m| m.is(Opcode::AutoMoveTo))
+    );
+    assert!(
+        !observers[1]
+            .try_recv()
+            .unwrap_or_default()
+            .iter()
+            .any(|m| m.is(Opcode::AutoMoveTo))
+    );
+    assert!(
+        r.observers
+            .values()
+            .any(|o| o.view.mirror.in_forced_move(3, r.world.tick))
+    );
+    r.world.tick += 1;
+    r.tick_observers(&[interruption(ForcedMoveInterruption::BrightBulwark)]);
+    assert!(
+        r.observers
+            .values()
+            .all(|o| !o.view.mirror.in_forced_move(3, r.world.tick))
+    );
+    let stopped = |m: &Message| {
+        m.is(Opcode::StopActor)
+            && StopActorBody::read_exact_or_padded(&m.body).unwrap().actor == 1502
+    };
+    for (index, rx) in observers.iter_mut().enumerate() {
+        let records = std::iter::from_fn(|| rx.try_recv().ok())
+            .flatten()
+            .collect::<Batch>();
+        assert!(!records.iter().any(stopped));
+        let markers = records
+            .iter()
+            .filter_map(|m| match m.fields().ok()? {
+                Fields::BuffApplication(b)
+                    if b.prefix.definition == BuffDefinition::DisplacementInterruption.as_raw() =>
+                {
+                    Some((b.prefix.source, b.prefix.target, b.prefix.duration_bits))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if index == 0 {
+            assert_eq!(
+                markers,
+                [(1502, 1502, BuffPrefix::truncated_duration_bits(0.5))]
+            );
+        } else {
+            assert!(markers.is_empty());
+        }
+    }
+    r.world.tick += 1;
+    r.tick_observers(&[launch]);
+    assert!(
+        observers[0]
+            .try_recv()
+            .unwrap()
+            .iter()
+            .any(|m| m.is(Opcode::AutoMoveTo))
+    );
+    r.world.tick += 1;
+    r.tick_observers(&[interruption(ForcedMoveInterruption::Unspecified)]);
+    assert!(observers[0].try_recv().unwrap().iter().any(stopped));
+    assert!(
+        !std::iter::from_fn(|| observers[1].try_recv().ok())
+            .flatten()
+            .any(|m| stopped(&m))
+    );
+    assert!(
+        r.observers
+            .values()
+            .all(|o| !o.view.mirror.in_forced_move(3, r.world.tick))
+    );
 }
 
 #[tokio::test]
@@ -237,19 +826,24 @@ async fn chill_winds_observers_need_declarations_for_each_referenced_actor() {
             heading: Some(1.),
         })],
     );
-    abilities::publish(
+    let mut frames = vec![crate::replication::SeatTickFrame::default(); room.seats.len()];
+    abilities::hero_wire::collect_aral(
         &mut room,
         &[Event::HeroAbility(HeroAbilityEvent::ChillWindsRoot {
             source: 1,
             target: 2,
             instance: 700,
+            duration: 1.,
+            movement_instance: 701,
         })],
+        &mut frames,
     );
 
     for index in [0, 1] {
         let release = viewers[index].try_recv().unwrap();
         assert_eq!(release[0], Message::ability_target_used(1500, u32::MAX, 1));
-        assert_eq!(release[1].play_pfx_at_location().unwrap().actor, 1500);
+        assert!(release[1].is(crate::Opcode::ApplyBuffCompact));
+        assert_eq!(release[2].play_pfx_at_location().unwrap().actor, 1500);
     }
     let root = viewers[0].try_recv().unwrap();
     let halcyon_protocol::Fields::BuffApplication(buff) = root[0].fields().unwrap() else {

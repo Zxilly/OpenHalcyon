@@ -98,27 +98,48 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
     match *event {
         // The source of the killing blow is not the owner of the reboot.
         RebootStarted { actor, .. } | RebootRecovered { actor, .. } => actor,
+        IdrisContactLockout { target } => target,
         AlphaCoreChargeStarted { source, .. }
         | AlphaCoreRecovery { source, .. }
+        | AbilityCooldownReduction { source, .. }
+        | AttackRecoveryOnGrant { source, .. }
         | AlphaCoreChargeReduction { source, .. }
+        | BloodForBloodReduction { source, .. }
+        | VanguardHit { source, .. }
+        | JuliasGift { source, .. }
+        | ArdanStrikeRecovery { source, .. }
         | AlphaDash { source, .. }
+        | AlphaScan { source, .. }
+        | AlphaThruster { source, .. }
+        | AlphaTerminationStarted { source, .. }
+        | AlphaExplosionResolved { source }
         | AlphaSelfDestruct { source } => source,
         VaryaBasicHit { source, .. }
+        | VaryaChainSpent { source, .. }
+        | VaryaArcHit { source, .. }
         | VaryaBeamRefresh { source, .. }
         | VaryaFallenPrimary { source, .. }
         | VaryaSpeed { source, .. }
         | BaptisteMojoHit { source, .. }
         | BaptisteOrdained { source, .. }
         | BaptisteShadeHit { source, .. }
+        | HellfireStarted { source, .. }
+        | HellfireSight { source, .. }
+        | VaryaSpearStarted { source, .. }
         | VaryaSpearHit { source, .. }
+        | VaryaSpearBeam { source, .. }
         | VaryaStrikeHit { source, .. }
         | VaryaStormStarted { source, .. }
         | CelesteSupernova { source, .. }
         | CelesteImpact { source, .. }
         | RonaFortified { source, .. }
         | RonaGroundSlow { source, .. }
+        | RonaRedMistLayer { source, .. }
         | GauntletContact { source, .. }
         | SkaarfPoolContact { source, .. }
+        | ReimSpellSight { source, .. }
+        | ReimFortified { source, .. }
+        | ReimFrost { source, .. }
         | ReimValkyrieSlow { source, .. }
         | VaryaDash { source, .. }
         | TakedownCooldownReset { source, .. }
@@ -129,6 +150,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | SkyeMissileHit { source, .. }
         | SkyeBarrageCooldownReduced { source, .. }
         | Skedaddle { source, .. }
+        | AmaelMeter { source, .. }
         | AmaelLunge { source, .. }
         | AmaelKick { source, .. }
         | BaronMortarSlow { source, .. }
@@ -140,9 +162,18 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | ChillWindsRoot { source, .. }
         | ChillWinds { source, .. }
         | DoubleDown { source, .. }
+        | GwenBuckshotSight { source, .. }
+        | BanishingKickSight { source, .. }
         | GwenBoomstick { source, .. }
         | RingoBasicShot { source, .. }
         | YlvaChargeShot { source, .. }
+        | YlvaFangRecovery { source, .. }
+        | YlvaMineAttack { source, .. }
+        | YlvaMineHit { source, .. }
+        | YlvaMineDetonated { source, .. }
+        | LanceWallContact { source, .. }
+        | LanceGuardImpact { source, .. }
+        | LanceStrafeLost { source }
         | BloodsongStack { source, .. }
         | BloodsongSpent { source, .. }
         | BulwarkSlow { source, .. }
@@ -151,19 +182,29 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | MobileBulwarkStart { source, .. }
         | MobileBulwarkEnd { source, .. }
         | VoxDash { source, .. }
+        | VoxPulse { source, .. }
+        | MagnusCheck { source, .. }
+        | MagnusMark { source, .. }
+        | MagnusPerk { source, .. }
+        | MagnusOblivion { source, .. }
+        | VoxResonance { source, .. }
         | DashProjectile { source, .. }
         | TwisterDash { source, .. }
         | WinterSpireProjectile { source, .. }
         | ChakramLaunch { source, .. }
         | ChakramCatch { source, .. }
         | ChakramApplied { source, .. }
+        | ChakramHit { source, .. }
         | GlaivePunt { source, .. }
         | IdrisBlink { source, .. }
         | IdrisAttach { source, .. }
         | IdrisHeal { source, .. }
+        | AbilityHeal { source, .. }
         | IdrisLeapReady { source, .. }
         | IdrisDetach { source, .. }
         | IdrisSweep { source, .. }
+        | LorelaiWaterSource { source, .. }
+        | LorelaiSplashdownContact { source, .. }
         | WaterwallApplied { source, .. } => source,
     }
 }
@@ -192,7 +233,7 @@ impl SimulationWitness {
                 }
                 return;
             }
-            Event::Combat(BuffApplied { buff }) => (buff.source, Effect::Buff(buff.kind)),
+            Event::Combat(BuffApplied { buff, .. }) => (buff.source, Effect::Buff(buff.kind)),
             Event::Combat(ForcedMove {
                 actor,
                 source,
