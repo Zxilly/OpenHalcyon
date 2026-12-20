@@ -26,7 +26,7 @@ from verify_wire_contract import (
     OP_PLAY_PT_ABILITY as POINT,
     OP_PLAY_TGT_ABILITY as TARGET,
     OP_STOP_ACTOR,
-    read_all_records,
+    live_vgr_records,
     resolve_vgr_files,
 )
 
@@ -100,7 +100,6 @@ ARAL_OPENING_LEVEL = 4
 GRANT = struct.Struct(">II")
 PADDED_GRANT_BYTES = GRANT.size + 6
 TALENT = struct.Struct(">IBB")
-VGR_HEADER = struct.Struct(">fIH")
 DEBIT_DISTANCE = {"direct": 1, "stop": 2, "stop+correction": 3}
 NO_DEBIT = "missing cast energy debit"
 RESOURCE = struct.Struct(">IfBBBB2s")
@@ -378,7 +377,14 @@ def _audit(events):
             )
         )
 
+    frame_time = None
     for index, (op, body, timestamp) in enumerate(events, 1):
+        # A live VGR flushes a cast and its payment together. Never borrow
+        # an adjacent packet from the previous step. Original previews have
+        # no frame clock, so they still use uninterrupted record adjacency.
+        if timestamp != frame_time:
+            history.clear()
+            frame_time = timestamp
         packet = op, body
         if op == MATCH_SETTINGS:
             (viewer,) = VIEWER.unpack_from(body)
@@ -511,15 +517,11 @@ def audit_path(path, *, preview=False):
                 yield op, body, None
             return
         _, chunks = resolve_vgr_files(path, include_partial=True)
+        previous = 0.0
         for chunk in chunks:
-            frames = read_all_records([chunk])
-            if (
-                not frames
-                or sum(VGR_HEADER.size + len(b) for _, _, _, b in frames)
-                != chunk.stat().st_size
-            ):
-                raise ValueError(f"incomplete reference chunk {chunk.name}")
-            for _, timestamp, op, body in frames:
+            frames = live_vgr_records(chunk.read_bytes(), chunk.name, previous)
+            previous = frames[-1][0]
+            for timestamp, op, body in frames:
                 yield op, body, timestamp
 
     def stream():

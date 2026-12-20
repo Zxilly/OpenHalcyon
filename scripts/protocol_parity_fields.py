@@ -6,11 +6,13 @@ observations, not validity: e.g. a replay can start midway through a buff.
 Never emit actor/instance IDs, coordinates, times, names, or opaque payloads.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import math
 import struct
 from typing import Iterable
+
+from protocol_inventory import ITEM_CAPACITY, ITEM_COUNT, Inventory, slots
 
 
 # Widths below exclude optional transport alignment. A zero suffix has the
@@ -157,7 +159,8 @@ _LAYOUTS = {
     ),
     0x048D: (
         1612,
-        "Player presence, team, flags, build, auxiliary words and team order",
+        "Player presence, team, flags, build, counter-jungle farm, smurf score, "
+        "outgoing impacts versus hero damage and interactions, auxiliary words and team order",
     ),
     0x048F: (0, "Item rejection marker padding"),
 }
@@ -188,8 +191,13 @@ _MAX = 0xFFFFFFFF
 _PREVIEW = 46
 _FIRST_INSTANCE = 2000
 _UINT = struct.Struct(">I")
+_U16 = struct.Struct(">H")
 _FLOAT = struct.Struct(">f")
 _HALF = struct.Struct(">e")
+_HERO_DAMAGE = 0x60
+_COUNTER_JUNGLE_FARM = 0x240
+_SMURF_SCORE = 0x280
+_INTERACTIONS_PER_MINUTE_ALIVE = 0x2C0
 
 
 def _word(b, offset=0):
@@ -262,11 +270,12 @@ def _mask(b):
 @dataclass
 class _History:
     actors: set = field(default_factory=set)
+    outgoing_damage: set = field(default_factory=set)
     death: dict = field(default_factory=dict)
     zones: dict = field(default_factory=dict)
     shots: dict = field(default_factory=dict)
     overrides: set = field(default_factory=set)
-    items: dict = field(default_factory=dict)
+    items: dict = field(default_factory=lambda: defaultdict(Inventory))
     buffs: dict = field(default_factory=dict)
 
 
@@ -274,6 +283,7 @@ def _spawn(op, b, state):
     actor = _word(b, 8)
     yield "declaration", "repeat" if actor in state.actors else "first"
     state.actors.add(actor)
+    state.items.pop(actor, None)
     hero = op == 0x03F3
     pos = 18 if hero else 12
     if hero:
@@ -289,19 +299,16 @@ def _spawn(op, b, state):
         yield "reserved_86", _reserved(b[86:98])
         yield "alt_stat_mask", _word_enum(_word(b, 326))
         yield "life/respawn", f"{_word_enum(_word(b, 330))}/{_number(b, 334)}"
-        items = _word(b, 350)
-        yield "inventory", "overflow" if items > 10 else _count(items)
+        items = _word(b, ITEM_COUNT)
+        yield "inventory", "overflow" if items > ITEM_CAPACITY else _count(items)
         handles = set()
-        for i in range(min(items, 10)):
-            item = _word(b, 354 + 4 * i)
-            handle = _word(b, 394 + 4 * i)
-            stack = _word(b, 434 + 4 * i)
+        for item, handle, stack in slots(b):
             yield "item/handle/stack", f"{_ref(item)}/{_ref(handle)}/{_count(stack)}"
             if handle in handles:
                 yield "inventory", "duplicate-handle"
             handles.add(handle)
             if handle not in (0, _MAX):
-                state.items[actor, handle] = "held"
+                state.items[actor].grant(item, handle, stack)
         yield "ability_count", _word_enum(_word(b, 593))
         # Only the talent count is little endian in this otherwise BE struct.
         talents = int.from_bytes(b[597:601], "little")
@@ -357,6 +364,7 @@ def _motion(op, b, state):
         yield "prior_spawn", "seen" if actor in state.actors else "not-seen"
         state.actors.discard(actor)
         state.death.pop(actor, None)
+        state.items.pop(actor, None)
     elif op in (0x040D, 0x040E, 0x040F):
         # ProjectileFire<N,S> carries 1, 4 or 8 BE float words before its u16.
         i = {0x040D: 12, 0x040E: 24, 0x040F: 40}[op]
@@ -423,10 +431,13 @@ def _combat(op, b, state):
         yield "resource/mode/flags/value", f"{_mask(b[8:12])}/{_number(b, 4)}"
     elif op == 0x041E:
         word, school, flag = struct.unpack_from(">HBB", b, 12)
+        source, target, delta = _word(b, 4), _word(b), _number(b, 8)
+        if target != source and delta == "negative":
+            state.outgoing_damage.add(source)
         yield "word/type/flag", f"{word}/{school}/{flag}"
         yield (
             "word/type/flag/source/delta",
-            f"{word}/{school}/{flag}/{_ref(_word(b, 4), _word(b))}/{_number(b, 8)}",
+            f"{word}/{school}/{flag}/{_ref(source, target)}/{delta}",
         )
     elif op == 0x041F:
         yield "key/value", f"{_word(b):08X}/{_word_enum(_word(b, 4))}"
@@ -503,7 +514,7 @@ def _effects(op, b, state):
             kind = "none"
         elif ref >= _FIRST_INSTANCE:
             kind = "instance"
-            yield "inventory", state.items.get((actor, ref), "not-seen")
+            yield "inventory", state.items[actor].status(ref)
         else:
             kind = "selector"
         yield "reference/flag8/flag9", f"{kind}/{b[8]}/{b[9]}"
@@ -513,8 +524,8 @@ def _effects(op, b, state):
         yield "item_width", _key(item)
         yield "instance", "stack" if instance == _MAX else _ref(instance)
         if instance not in (0, _MAX):
-            yield "prior_grant", state.items.get((actor, instance), "not-seen")
-            state.items[actor, instance] = "held"
+            yield "prior_grant", state.items[actor].status(instance)
+        state.items[actor].grant(item, instance)
     elif op in (0x043E, 0x043F):
         source, bits, instance, definition = struct.unpack_from(">IHIH", b, 4)
         duration = "infinite" if bits == 0xBC00 else _scalar(_HALF.unpack_from(b, 8)[0])
@@ -560,18 +571,19 @@ def _effects(op, b, state):
         yield "point", _vector(b, 0)
         yield "argument", _ref(_word(b, 12))
     elif op in (0x044B, 0x044C, 0x044D):
-        key = actor, _word(b, 4)
-        yield "inventory", state.items.get(key, "not-seen")
+        instance = _word(b, 4)
+        inventory = state.items[actor]
+        yield "inventory", inventory.status(instance)
         if op == 0x044C:
+            inventory.activate(b)
             target = _ref(_word(b, 8), actor)
             point = _vector(b, 12, 2)
             if not any(b[12:20]):
                 point = "zero"
             yield "mode/target/point", f"{b[20]}/{target}/{point}"
-        else:
-            if op == 0x044B:
-                yield "consume_flags", str(int.from_bytes(b[8:10], "big"))
-            state.items[key] = "removed"
+        elif op == 0x044B:
+            yield "consume_flags", str(int.from_bytes(b[8:10], "big"))
+            inventory.consume(instance)
     elif op == 0x044E:
         yield "selector/qualifier", _mask(b[20:22])
         yield "target", _ref(_word(b, 4), actor)
@@ -581,7 +593,7 @@ def _effects(op, b, state):
         yield "value/operand", f"{_number(b, 9)}/{_ref(_word(b, 13))}"
 
 
-def _lobby(op, b):
+def _lobby(op, b, state):
     preview = len(b) == _PREVIEW
     if op in (0x0000, 0x0451):
         yield (
@@ -699,12 +711,27 @@ def _lobby(op, b):
         yield "reserved", str(b[7])
     elif op == 0x048D:
         for i in range(min(16, len(b) // 4)):
-            player = _ref(_word(b, i * 4))
+            actor = _word(b, i * _UINT.size)
+            player = _ref(actor)
             yield "player", player
             if not preview:
                 yield (
                     "player/team/flag/build",
                     f"{player}/{b[64 + i]}/{b[80 + i]}/{b[0x580 + i]}",
+                )
+                if player != "present":
+                    continue
+                (farm,) = _U16.unpack_from(b, _COUNTER_JUNGLE_FARM + i * _U16.size)
+                smurf = _number(b, _SMURF_SCORE + i * _FLOAT.size)
+                yield "counter_jungle/smurf", f"{_count(farm)}/{smurf}"
+                # A player can hit only camps or lane units. Keep this
+                # comparison independent of the hero damage accumulator.
+                sent = "seen" if actor in state.outgoing_damage else "not-seen"
+                damage = _number(b, _HERO_DAMAGE + i * _FLOAT.size)
+                rate = _number(b, _INTERACTIONS_PER_MINUTE_ALIVE + i * _FLOAT.size)
+                yield (
+                    "outgoing_impact/hero_damage/interactions",
+                    f"{sent}/{damage}/{rate}",
                 )
         if not preview:
             yield "auxiliary", _refs(b, 0x590, 0x5DC)
@@ -743,7 +770,7 @@ def collect(
         elif 0x0438 <= op <= 0x044F:
             fields = _effects(op, b, state)
         else:
-            fields = _lobby(op, b)
+            fields = _lobby(op, b, state)
         for key, value in fields:
             counts[name, key, value] += 1
     return dict(counts)

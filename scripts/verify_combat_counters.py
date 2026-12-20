@@ -17,6 +17,9 @@ from verify_wire_contract import (
 )
 
 IDENTITY = struct.Struct(">I4xI")
+DEATH = struct.Struct(">II")
+ATTRIBUTE = struct.Struct(">IIfBBB7s")
+UNATTRIBUTED = 0xFFFFFFFF
 SPAWN_TOTALS = struct.Struct(">298x4f")  # kills, deaths, assists, creep score
 RESOURCE = struct.Struct(">IfBBBB2s")
 KILLS, DEATHS = 41, 42
@@ -68,11 +71,20 @@ def check(events, *, aral):
     mode_label = "ARAL" if aral else "Rise"
     shares = {wire_float(1 / n) for n in range(1, max_helpers + 1)}
     victim = killer = None
+    fallen = finisher = None
     prior = kill_gold = assist_gold = None
     death_run = kill_run = False
     last_reset = 0
 
     def finish_death():
+        # A replay may redeclare a corpse, and ARAL deaths after the
+        # crystal shatters have no scoreboard delta. Only a real 041C/42
+        # establishes that this death should have affected the scoreboard.
+        if victim is not None and finisher in result.heroes and finisher != victim:
+            if killer is None:
+                result.fail("missing hero kill credit", index, finisher)
+            elif killer != finisher:
+                result.fail("incorrect hero kill credit", index, killer)
         if (killer is not None or death_run) and not (death_run and kill_run):
             result.fail("incomplete credited kill", index, killer)
         if (killer, DEATH_RUN) in active:
@@ -134,6 +146,10 @@ def check(events, *, aral):
             continue
         if op in (SCENE_SETTINGS, OP_ACTOR_DEATH):
             finish_death()
+            if op == OP_ACTOR_DEATH:
+                fallen, finisher = DEATH.unpack_from(body)
+            else:
+                fallen = finisher = None
             victim = killer = None
             kill_gold = assist_gold = None
             death_run = kill_run = False
@@ -145,14 +161,25 @@ def check(events, *, aral):
         if op == OP_MOD_ATTR:
             # 0430 may name the finishing tower. 041C/41 identifies the
             # credited hero. Uncredited tower deaths carry 42 alone.
-            if len(body) < 15:
-                raise ValueError("truncated hero 041C")
-            if body[4:8] != b"\xff" * 4:
+            if len(body) != ATTRIBUTE.size:
+                raise ValueError("unexpected hero 041C width")
+            _, source, amount, stat, layer, mode, padding = ATTRIBUTE.unpack(body)
+            if source != UNATTRIBUTED or stat not in (KILLS, DEATHS):
                 continue
-            if body[12] == DEATHS:
+            if amount != 1 or layer or mode or any(padding):
+                result.fail("invalid hero score increment", index, actor)
+            if stat == DEATHS:
+                if actor != fallen:
+                    result.fail("incorrect death victim", index, actor)
+                if victim is not None:
+                    result.fail("duplicate death credit", index, actor)
                 victim = actor
                 totals[actor, DEATH_RUN] += 1
-            elif body[12] == KILLS:
+            elif stat == KILLS:
+                if actor == fallen:
+                    result.fail("self kill credit", index, actor)
+                if killer is not None:
+                    result.fail("duplicate kill credit", index, actor)
                 killer = actor
                 kill_gold = preceding_bounty(previous, actor)
                 if kill_gold is None:

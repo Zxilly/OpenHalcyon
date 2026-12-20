@@ -7,9 +7,11 @@ from pathlib import Path
 import struct
 
 from hero_event_report import SCENE_SETTINGS, aral_events, vgr_events
-from verify_wire_contract import OP_HERO_SPAWN, OP_MOD_ATTR, OP_MOD_RES, RISE_SOLO_MODE
+from verify_wire_contract import (
+    OP_HERO_SPAWN, OP_MOD_ATTR, OP_MOD_RES, RISE_SOLO_MODE,
+    RISE_VARYA_GOLD, RISE_VARYA_XP, VARYA_TEMPLATE,
+)
 
-VARYA_TEMPLATE = 413
 HERO_IDENTITY = struct.Struct(">I4xI")
 ACTOR = struct.Struct(">I")
 RESOURCE_SIZE = 14
@@ -31,9 +33,7 @@ RISE = (
     Payment(
         bytes.fromhex("40400000060000000000"), bytes.fromhex("3f19999a080001000000")
     ),
-    Payment(
-        bytes.fromhex("3e99999a060000000000"), bytes.fromhex("3d75c290080001000000")
-    ),
+    Payment(RISE_VARYA_GOLD, RISE_VARYA_XP),
 )
 ARAL = (
     Payment(

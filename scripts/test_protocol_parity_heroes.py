@@ -206,6 +206,65 @@ class HeroParity(unittest.TestCase):
             ("244", "buff_change_out", "cancel", "def=11", "target=self"), rows
         )
 
+    def test_shield_purchase_and_infusion_have_distinct_attribute_sources(self):
+        # ARAL 01 #2198, #36535, #36538 and 02 #25781, #25786.
+        purchase = collect(
+            [
+                hero(925, 1504, 1),
+                (0x041C, bytes.fromhex("000005e0ffffffff425c000008010000000000000000")),
+                (0x041C, bytes.fromhex("000005e0ffffffffc25c000008010000000000000000")),
+                (0x041C, bytes.fromhex("000005e0ffffffff42be000008010000000000000000")),
+            ],
+            aral=True,
+        )
+        infusion = collect(
+            [
+                hero(275, 1501, 2),
+                (0x043E, bytes.fromhex("000005dd000005dd58b000002182011b000000000000")),
+                (0x041C, bytes.fromhex("000005dd0000218240ae8ba308010000000000000000")),
+            ],
+            aral=True,
+        )
+        shield = ("attribute", "index=8", "layer=1", "mode=0")
+        self.assertEqual(purchase[("925", *shield, "positive", "source=none")], 2)
+        self.assertEqual(purchase[("925", *shield, "negative", "source=none")], 1)
+        self.assertEqual(infusion[("275", *shield, "positive", "source=buff:283")], 1)
+
+    def test_attribute_source_requires_an_unambiguous_live_instance_on_the_target(self):
+        owner = hero(925, 100, 1)
+        ally = hero(275, 200, 1)
+
+        def apply(target, instance, definition=283):
+            return 0x043E, struct.pack(
+                ">IIHIH", target, 200, 0x3C00, instance, definition
+            )
+
+        active = apply(100, 60)
+        replacement = (
+            0x043F,
+            struct.pack(">IIHIHH4I", 100, 200, 0xBC00, 60, 284, 1, 0, 0, 0, 0),
+        )
+        for source, prior, expected in [
+            (60, [], "unknown"),
+            (60, [apply(200, 60)], "unknown"),
+            (60, [active, apply(200, 60, 284)], "buff:283"),
+            (60, [active, replacement], "buff:284"),
+            (60, [active, actor_packet(0x0445, 100, 60)], "unknown"),
+            (60, [active, actor_packet(0x0446, 100, 60)], "unknown"),
+            (60, [active, owner], "unknown"),
+            (200, [active], "ally"),
+            (200, [apply(100, 200)], "ambiguous:ally:buff:283"),
+            (100, [apply(100, 100)], "ambiguous:self:buff:283"),
+            (0xFFFFFFFF, [apply(100, 0xFFFFFFFF)], "none"),
+            (0, [apply(100, 0)], "unknown"),
+        ]:
+            with self.subTest(source=source, prior=prior):
+                attribute = 0x041C, struct.pack(">IIfBBB", 100, source, 5.0, 8, 1, 0)
+                rows = collect([owner, ally, *prior, attribute])
+                self.assertEqual(
+                    [k[-1] for k in rows if k[1] == "attribute"], ["source=" + expected]
+                )
+
     def test_cancellation_scene_and_distance_bound_sequences(self):
         start = hero(915, 1501, 2, 19)
         cast = 0x0415, struct.pack(">IIB", 1501, 0xFFFFFFFF, 2)

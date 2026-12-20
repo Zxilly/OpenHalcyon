@@ -230,17 +230,22 @@ class Parity(unittest.TestCase):
         from run_protocol_parity import verify_combat_counters, verify_hero_xp
 
         with (
-            patch("hero_event_report.vgr_events", return_value=[(0x46F, b"")]),
-            patch("run_protocol_parity.replay", return_value=[frame(0x46F, b"")]),
+            TemporaryDirectory() as folder,
             patch.object(
                 verify_combat_counters, "check", side_effect=ValueError("broken")
             ),
             patch.object(verify_hero_xp, "check") as xp,
         ):
-            scan = Scan(Path("."))
-            scan.rules("live", Path("live.vgr"), live_aral=True)
+            path = Path(folder) / "live.vgr"
+            scene = b"*GameMode_Aral_Casual*".ljust(70, b"\0")
+            path.write_bytes(struct.pack(">fIH", 0.0, len(scene) + 2, 0x046F) + scene)
+            scan = Scan(path.parent)
+            scan.rules("live", path, live_aral=True)
             self.assertIn("broken", scan.checks["verify_combat_counters/live"])
-            self.assertIn("verify_cast_energy/live", scan.checks)
+            self.assertIn(
+                "expected six Casual ARAL heroes",
+                scan.checks["verify_cast_energy/live"],
+            )
             self.assertEqual(scan.checks["lane-stuns/live"], "ok")
             self.assertIn("missing result", scan.checks["outcome/live"])
             self.assertEqual(len(scan.checks), 8)

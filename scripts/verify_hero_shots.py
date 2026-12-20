@@ -21,12 +21,18 @@ from verify_wire_contract import (
 
 class Hero(IntEnum):
     RINGO = 243
+    SAW = 250
+    SKAARF = 255
+    VOX = 258
     SKYE = 265
     LYRA = 269
     IDRIS = 273
     CELESTE = 285
+    GWEN = 395
+    MAGNUS = 418
     YLVA = 436
     CAINE = 915
+    KARAS = 926
 
 
 # Numeric observations independent of the Rust attack catalog. Match the

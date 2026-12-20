@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from verify_cast_energy import CAST_COLUMNS, audit, audit_path, cast_rows
+from verify_cast_energy import CAST_COLUMNS, _audit, audit, audit_path, cast_rows
 
 
 def hero(template, actor, team=1):
@@ -321,6 +321,36 @@ class CastEnergy(unittest.TestCase):
                 self.assertEqual(sum(invalid.issues.values()), 1)
                 self.assertEqual(invalid.casts[0].evidence, "invalid")
 
+    def test_live_costs_and_auxiliary_actions_cannot_cross_ticks(self):
+        # Local b98d3255. The previous frame ends with someone else's
+        # regeneration. Inara's rank 5 A needs no debit at 347.10 s.
+        full = [hero(440, 1503), *([grant(1503, 0)] * 5)]
+        regen = 0x041D, bytes.fromhex("000005e040ec28f7020001000000")
+        action = target(1503, 0)
+
+        def report(early, late):
+            return _audit([
+                *((op, body, 347.05) for op, body in early),
+                *((op, body, 347.10) for op, body in late),
+            ])
+
+        free = report([*full, regen], [action])
+        self.assertFalse(free.issues)
+        self.assertEqual(free.casts[0].evidence, "free")
+        self.assertIsNone(free.casts[0].debit_ordinal)
+        self.assertEqual(report(full, [regen, action]).issues, {"wrong debit actor": 1})
+        for early, late in (
+            ([LYRA, DEBIT], [SIGIL]),
+            ([LYRA, DEBIT], [STOP, BULWARK]),
+            ([LYRA, DEBIT, STOP], [BULWARK]),
+        ):
+            with self.subTest(early=early):
+                bad = report(early, late)
+                self.assertEqual(bad.issues, {"missing cast energy debit": 1})
+                self.assertEqual(bad.uncovered["1502 unpaired negative energy"], 1)
+                self.assertIsNone(bad.casts[0].debit_ordinal)
+        self.assertEqual(report([LYRA], [DEBIT, STOP, BULWARK]).casts[0].debit_ordinal, 2)
+
     def test_unfiltered_live_vgr_keeps_aral_scene_and_record_indices(self):
         scene = 0x046F, b"*GameMode_Aral_Casual*".ljust(70, b"\0")
         events = [
@@ -336,7 +366,7 @@ class CastEnergy(unittest.TestCase):
             path = Path(tmp) / "live.vgr"
             path.write_bytes(
                 b"".join(
-                    struct.pack(">fIH", i / 20, len(body) + 2, op) + body
+                    struct.pack(">fIH", (9 if 7 <= i <= 9 else i) / 20, len(body) + 2, op) + body
                     for i, (op, body) in enumerate(events)
                 )
             )
@@ -347,6 +377,19 @@ class CastEnergy(unittest.TestCase):
             self.assertEqual(result.casts[0].ordinal, 10)
             self.assertAlmostEqual(result.casts[0].timestamp, 0.45)
             self.assertEqual(result.casts[1].ordinal, 12)
-            path.write_bytes(path.read_bytes()[:-1])
+            original = path.read_bytes()
+            for bad in [0.5, 0.56, float("nan")]:
+                path.write_bytes(original + struct.pack(">fIH", bad, 2, 0xFFFF))
+                with self.subTest(time=bad), self.assertRaisesRegex(ValueError, "invalid frame time"):
+                    audit_path(path)
+            path.write_bytes(original[:-1])
             with self.assertRaisesRegex(ValueError, "incomplete reference chunk"):
                 audit_path(path)
+            # Keep ordinals and the clock across physical chunk boundaries.
+            path.rename(Path(tmp) / "00000000.vgr").write_bytes(original)
+            tail = Path(tmp) / "00000001.vgr"
+            tail.write_bytes(struct.pack(">fIH", 0.55, 2, 0xFFFF))
+            self.assertEqual(audit_path(Path(tmp)).casts, result.casts)
+            tail.write_bytes(struct.pack(">fIH", 0.5, 2, 0xFFFF))
+            with self.assertRaisesRegex(ValueError, "invalid frame time"):
+                audit_path(Path(tmp))

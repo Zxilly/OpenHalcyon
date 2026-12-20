@@ -75,6 +75,44 @@ class GlobalFields(unittest.TestCase):
         self.assertEqual(full["03F2", "visibility_required", "1/1/0/0/0/0/0/0"], 1)
         self.assertEqual(full["048D", "player", "zero"], 16)
 
+    def test_interactions_include_damage_to_camps_and_exclude_untouched_slots(self):
+        # Solo c65272bb, 041E #6069, #8414 and #11393. In the report
+        # slots 1 and 3 have the same rate. Only 1 dealt hero damage.
+        impacts = [
+            (0x041E, bytes.fromhex("000005ec 000005ec 41400000 00050000")),
+            (0x041E, bytes.fromhex("000005f2 000005eb c0e66667 004a0000")),
+            (0x041E, bytes.fromhex("000023f3 000005ed c24a999a 00050000")),
+        ]
+        report = bytearray(1614)
+        report[:64] = b"\xff" * 64
+        report[4:16] = bytes.fromhex("000005eb 000005ec 000005ed")
+        report[0x64:0x68] = bytes.fromhex("44d304de")
+        report[0x2C4:0x2D0] = bytes.fromhex("419ea500 00000000 419ea500")
+        events = [*impacts, (0x048D, report)]
+        label = "outgoing_impact/hero_damage/interactions"
+        fields = collect(events)
+        self.assertEqual(fields["048D", label, "seen/positive/positive"], 1)
+        self.assertEqual(fields["048D", label, "seen/zero/positive"], 1)
+        self.assertEqual(fields["048D", label, "not-seen/zero/zero"], 1)
+        self.assertEqual(fields["048D", "counter_jungle/smurf", "zero/zero"], 3)
+        # Receiving damage or healing someone else does not supply an
+        # outgoing negative impact. Raw actor IDs stay out of the keys.
+        received = (0x041E, bytes.fromhex("000005ec 000005eb bf800000 00050000"))
+        healed = (0x041E, bytes.fromhex("000005eb 000005ec 3f800000 00050000"))
+        extra = collect([received, healed, *events])
+        self.assertEqual(extra["048D", label, "not-seen/zero/zero"], 1)
+        absent = collect([*impacts[:-1], events[-1]])
+        self.assertEqual(absent["048D", label, "not-seen/zero/positive"], 1)
+        # The current host leaves interaction rates zero. A short ARAL
+        # preview does not expose this field in either stream.
+        report[0x2CC:0x2D0] = bytes(4)
+        struct.pack_into(">H", report, 0x246, 3)
+        struct.pack_into(">f", report, 0x28C, 1.25)
+        changed = collect(events)
+        self.assertEqual(changed["048D", label, "seen/zero/zero"], 1)
+        self.assertEqual(changed["048D", "counter_jungle/smurf", "many/positive"], 1)
+        self.assertFalse(any(k[1] == label for k in collect(events, aral=True)))
+
     def test_shots_are_normalized_and_linked_by_projectile(self):
         def shots(projectile, source, target, pos):
             return [

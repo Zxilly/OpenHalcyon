@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Read-only VGR wire-contract verifier for OpenHalcyon & official Vainglory replays.
 
-Validates seven protocol contract pillars against any replay directory (self-hosted
-`replay_manifest.json` + `seat-0-*` complete chunks, official `.vgr` chunk directory,
-or a single `.vgr` file):
+Validates seven protocol contract pillars against a host manifest, a single
+connection directory, an official chunk directory or an individual VGR file.
+Directory scans include short opening and terminal chunks with `--include-partial`.
 
 1. Movement Consistency & Absolute Speed Caps:
    - Per-hero continuous normal-walk segments (excluding dashes 0x0403, teleports 0x0409,
@@ -44,7 +44,8 @@ or a single `.vgr` file):
      same-tick-before-cast count, same-tick 0ms ratio, delayed hit median (ms).
    - `0x0410 DetonateProjectile`: same-tick 0ms fire-and-detonate count and
      multi-detonated projectile IDs.
-   - Crystal damage `word=0x000A` uses official `ty=1` (`ty=0` share `<= 5.0%`).
+   - Track all `word=0x000A` hits and retain the `ty=0` cap of 5.0% after
+     excluding verified Amael dash and Idris sweep weapon components.
    - Zero premature 0ms `word=0x000A` (`>=50 dmg`) bonus bursts on ranged `0x040D` launch
      before the follow-up `word=0x0005` hit arrives (`100..650ms` later).
    - Player damage visual backing: `< 15.0%` orphan negative `0x041E` hits on player `1500`
@@ -84,27 +85,30 @@ or a single `.vgr` file):
    - `0x03F2` combat-child/pet skins: zero `skin_hash == 0` (`EMPTY_SKIN`) on `CombatChildTemplate`s.
    - Crash-buff & cleanup safety: zero child-only buffs (e.g. `def=712`) on heroes,
      Churnwalker chains (`def=775/777`) always reference a valid non-zero hero `source`,
-     expired `0x03F2` combat children emit `0x040B DestroyEntity` cleanup, and infinite-duration
+     combat children have a witnessed end (including Gauntlet formation),
+     expired warnings never reappear, and infinite-duration
      persistent visual/form/shield buffs do not accumulate uncancelled instances.
 """
 
 from __future__ import annotations
 
 import argparse
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from functools import cache
 import json
 import math
 from pathlib import Path
 import struct
-from typing import Dict, List, NamedTuple, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple
 
 from rise_entities import (
     NEUTRAL_DRAGON_SPAWN_S,
     RISE_BASE_SHOPS, RISE_RIVER_OPEN_S, RISE_RIVER_SHOPS, RISE_STATIC_ACTORS, spawn_problem,
 )
+from wire_piercing import PiercingEvidence
 
 
+OP_MATCH_SETTINGS = 0x03E9
 OP_ENTITY_SPAWN = 0x03F2
 OP_HERO_SPAWN = 0x03F3
 OP_MOVE_TO = 0x03F8
@@ -113,6 +117,8 @@ OP_MOVE_AND_FACE = 0x03FA
 OP_STOP_ACTOR = 0x03FB
 OP_FACE_DIR = 0x0401
 OP_AUTO_MOVE = 0x0403
+OP_ORBIT_START = 0x0406
+OP_ORBIT_END = 0x0407
 OP_TELEPORT_TO = 0x0409
 OP_DESTROY_ENTITY = 0x040B
 OP_FIRE_PROJ = 0x040D
@@ -174,6 +180,33 @@ MELEE_MINION_DEFENSE = 33.0
 MELEE_RANGE_LIMIT = 4.0
 HERO_ARMOR_OFFSET = 190
 HERO_LEVEL_OFFSET = 294
+HERO_DEATH_STATE_OFFSET = 330
+HERO_VISIBILITY_REQUIRED = 713
+HERO_VISIBILITY_MASK = 721
+HERO_VISIBILITY_AUX = 729
+ARAL_MODE = b"*GameMode_Aral_Casual*".ljust(64, b"\0")
+MATCH_VIEWER = struct.Struct(">I28x64s4xB")
+NORMAL_SIGHT = 1
+TEAM_SIGHT = 15
+# Exact 03F3 position words for each of the six registration pads, each
+# observed in all seven original ARAL rosters. Teams can swap actor slots.
+ARAL_PADS = {
+    1: {
+        bytes.fromhex("c29a0f5c3fa6111ebff851ec"),
+        bytes.fromhex("c2a39eb83fa6111e3ffc28f6"),
+        bytes.fromhex("c29c5c293fa6111e3f6147ae"),
+    },
+    2: {
+        bytes.fromhex("42a670a43fe381c23f3851ec"),
+        bytes.fromhex("429d33333fe381c2c0a1eb85"),
+        bytes.fromhex("429f51ec3fe381c2bf68f5c3"),
+    },
+}
+ARAL_PAD_INVALIDATIONS = {
+    OP_MOVE_TO, OP_SRV_MOVE, OP_MOVE_AND_FACE, OP_STOP_ACTOR, OP_FACE_DIR, OP_AUTO_MOVE,
+    OP_TELEPORT_TO, OP_DESTROY_ENTITY, OP_MOD_VIS, OP_MOVE_CORR,
+    OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN,
+}
 GRACE_TEMPLATE = 406
 GRACE_GUARD_OMNI = 923
 GRACE_PASSIVE_REDUCTION = 0.08
@@ -183,10 +216,10 @@ HERO_BARRIER_OFFSET = 338
 TONY_PERK_BARRIER = 858
 HERO_BARRIER = 347
 MINION_TEMPLATES = {286, 287, 288, 289, 290, 318, 335, 336, 337, 338, 364, 365, 366, 367, 368}
-# All `CombatChildTemplate` IDs (including Petal 247/248, Fortress 284, Ishtar 923)
-# that must never spawn with `skin_hash == 0` (Android `0xc567f0` EMPTY_SKIN crash).
+# All hero CombatChildTemplate IDs, plus Healing Treant's neutral root
+# field. Both use the child slot pool and need nonempty skins and cleanup.
 COMBAT_CHILD_AND_PET_TEMPLATES = {
-    247, 248, 262, 263, 264, 270, 271, 272, 277, 278, 283, 284,
+    247, 248, 262, 263, 264, 270, 271, 272, 277, 278, 283, 284, 307, 343,
     374, 375, 377, 378, 379, 380, 381, 382, 383, 384, 385, 386, 387, 394, 398,
     400, 402, 405, 407, 410, 411, 414, 415, 416, 417, 431, 433, 437, 438,
     448, 918, 920, 921, 923,
@@ -202,15 +235,19 @@ CHURNWALKER_CHAIN_BUFF_DEFS = {775, 777}
 PERSISTENT_VISUAL_BUFF_DEFS = {28, 43, 576, 579, 580, 827, 874, 880, 881, 996}
 SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
-# Client-local ActionSpeedBoost buffs that do not mutate StatBlock[18] (generic speed 55,
-# 5v5 river/lane boost 187, Skye target-lock 606).
-LOCAL_ACTION_SPEED_BUFF_DEFS = {55, 187, 606}
+# Client-local generic speed and Skye target lock. In Solo, 187 is a
+# five-second lockout. Only a signed 188 can contribute river speed.
+LOCAL_ACTION_SPEED_BUFF_DEFS = {55, 606}
 ARDAN_TEMPLATE = 257
+IDRIS_TEMPLATE = 273
+AMAEL_TEMPLATE = 925
 VANGUARD_BARRIER = 518
 VANGUARD_SPEED = 519
 WEAPON_POWER = 4
 TURRET_WINDUP_TICKS = 4
-SPEED_BUFF_DEFS = {21, 55, 187, 253, 254, 256, 278, 279, 280, 281, 282, 606}
+BLITZ_TURRET_WINDUP_TICKS = 6
+TURRET_IMPACT_TYPE = 3
+SPEED_BUFF_DEFS = {21, 55, 188, 253, 254, 256, 278, 279, 280, 281, 282, 606}
 NON_HERO_HIGH_BUFF_DEFS = {1062}
 # Official server uses 0x0441 for stack-refresh passives (Alpha 689/690, Krul 373/474,
 # SAW 445, Fortress 557, Blackfeather 641, Miho 1240) and 0x0446 strictly for
@@ -239,8 +276,9 @@ class BlitzBoosts:
     """Local action speeds omitted from StatBlock[18] in Standard Blitz."""
 
     MATCH_START = 254
-    DURATION = 20.0
-    INITIAL_SPEED = 2.45
+    # Initial speed and full duration, independent of remaining time on seek.
+    # ff8a37e1 #38368 and #6309 match Lyra's portal and sigil respectively.
+    DECAY = {MATCH_START: (2.45, 20.0), 706: (2.4, 1.0), 713: (1.5, 2.0)}
     SPRINT = {278: 2.0, 279: 2.0, 280: 2.0, 281: 3.0, 282: 3.0}
 
     def __init__(self):
@@ -251,10 +289,11 @@ class BlitzBoosts:
             self.active.pop(instance, None)
             return
         end = now + duration
-        if definition == self.MATCH_START:
-            end = min(end, now + self.DURATION)
+        if definition in self.DECAY:
+            end = min(end, now + self.DECAY[definition][1])
             # A repeated declaration at a chunk boundary cannot restart decay.
-            if instance in self.active and self.active[instance][0] == definition:
+            if (instance in self.active and self.active[instance][0] == definition
+                    and now < self.active[instance][1]):
                 end = min(end, self.active[instance][1])
         elif definition not in self.SPRINT:
             return
@@ -265,23 +304,80 @@ class BlitzBoosts:
         windows = [(d, t) for d, t in self.active.values() if t > start]
         if not windows or end <= start:
             return 0.0
-        stage_end = max((t for d, t in windows if d == self.MATCH_START), default=start)
-        slope = self.INITIAL_SPEED / self.DURATION
         result = 0.0
         for stop in sorted({min(t, end) for _, t in windows}):
-            sprint = max(
-                (self.SPRINT.get(d, 0.0) for d, t in windows if t > start), default=0.0
-            )
-            switch = max(start, min(stop, stage_end - sprint / slope))
-            result += slope * (stage_end - (switch + start) / 2) * (switch - start)
-            result += sprint * (stop - switch)
+            # Equal slopes never cross. Keep just the fastest of each kind.
+            curves = {}
+            for definition, until in windows:
+                if until <= start:
+                    continue
+                if definition in self.DECAY:
+                    speed, duration = self.DECAY[definition]
+                    loss = speed / duration
+                    initial = loss * (until - start)
+                else:
+                    loss, initial = 0.0, self.SPRINT[definition]
+                curves[loss] = max(curves.get(loss, 0.0), initial)
+            cuts = {stop - start}
+            for loss, initial in curves.items():
+                for slower, other in curves.items():
+                    if loss > slower:
+                        cross = (initial - other) / (loss - slower)
+                        if 0 < cross < stop - start:
+                            cuts.add(cross)
+            left = 0.0
+            for right in sorted(cuts):
+                # Midpoint integration is exact between crossings.
+                mid = (left + right) / 2
+                result += (right - left) * max(v - s * mid for s, v in curves.items())
+                left = right
             start = stop
         return result
 
 
+def _ordered_vgr_chunks(paths: Iterable[Path], include_partial: bool) -> List[Path]:
+    """Select one numbered stream or a standalone recording in one directory."""
+    chunks: Dict[int, Path] = {}
+    stream = None
+    skipped = None
+    for path in paths:
+        name = path.name.removesuffix(".partial")
+        if name == "header.vgr" or not name.endswith(".vgr") or not path.is_file():
+            continue
+        partial = name != path.name
+        if partial and not include_partial:
+            skipped = path.parent
+            continue
+
+        # Host files are NNNNNNNN.vgr. Native files may prefix the index
+        # with a session and match identifier. Never combine such streams.
+        stem = name.removesuffix(".vgr")
+        prefix, _, number = stem.rpartition(".")
+        if number.isascii() and number.isdecimal():
+            source, index = (prefix, True), int(number)
+        else:
+            source, index = (stem, False), 0
+        if stream is not None and source != stream:
+            raise ValueError(f"Multiple VGR streams in {path.parent}")
+        stream = source
+        previous = chunks.get(index)
+        if previous is not None:
+            if previous.name.endswith(".partial") == partial:
+                raise ValueError(f"Duplicate VGR chunk {index} in {path.parent}")
+            if partial:
+                continue
+        chunks[index] = path
+    if not chunks and skipped is not None:
+        # Falling back here could silently select an older connection.
+        raise FileNotFoundError(f"Only partial VGR chunks in {skipped}, use --include-partial")
+    return [chunks[index] for index in sorted(chunks)]
+
+
 def resolve_vgr_files(target: Path, include_partial: bool = False) -> Tuple[str, List[Path]]:
-    """Resolve ordered `.vgr` chunk paths from a self-hosted replay dir, official dir, or file."""
+    """Resolve one stream. An explicitly selected partial file is always readable."""
     if target.is_file():
+        if target.name.removesuffix(".partial") == "header.vgr":
+            raise ValueError(f"VGR header contains no gameplay records: {target}")
         return ("single-file", [target])
     if not target.is_dir():
         raise FileNotFoundError(f"Replay path not found: {target}")
@@ -289,91 +385,82 @@ def resolve_vgr_files(target: Path, include_partial: bool = False) -> Tuple[str,
     manifest_path = target / "replay_manifest.json"
     if manifest_path.is_file():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        entries = [
-            entry for entry in manifest.get("chunks", [])
+        names = {
+            entry["file_name"] for entry in manifest.get("chunks", [])
             if include_partial or entry.get("complete", False)
-        ]
+        }
+        if any(Path(name).name != name for name in names):
+            raise ValueError(f"Expected chunk filenames in {manifest_path}")
         seat_dirs = sorted(p for p in target.glob("seat-0-*") if p.is_dir())
         if not seat_dirs:
             seat_dirs = sorted(p for p in target.glob("seat-*") if p.is_dir())
-        # Support passing a single `seat-0-k-*` directory directly (it may also contain its own manifest).
-        candidate_dirs = seat_dirs if seat_dirs else [target]
-        best_dir = candidate_dirs[0]
-        best_hits = -1
-        for sd in candidate_dirs:
-            hits = sum(1 for e in entries if (sd / e["file_name"]).is_file())
-            if hits > best_hits or (hits == best_hits and sd > best_dir):
-                best_hits = hits
-                best_dir = sd
-        chunks = [
-            best_dir / entry["file_name"]
-            for entry in entries
-            if (best_dir / entry["file_name"]).is_file()
-        ]
-        if not chunks and len(candidate_dirs) > 1:
-            for entry in entries:
-                for sd in reversed(candidate_dirs):
-                    p = sd / entry["file_name"]
-                    if p.is_file():
-                        chunks.append(p)
-                        break
+        # A room and a seat may both have manifests. Use only listed names
+        # from a single connection, keeping the existing tie break.
+        candidates = (
+            _ordered_vgr_chunks((seat / name for name in names), include_partial)
+            for seat in reversed(seat_dirs or [target])
+        )
+        chunks = max(candidates, key=len)
         if not chunks:
             raise FileNotFoundError(f"No matching chunk files found via {manifest_path}")
         return (f"manifest:{manifest.get('queue', 'unknown')}", chunks)
 
-    # Check direct `.vgr` files or `candidate/` subdirectory
-    search_dir = target
-    direct_vgr = [
-        p for p in search_dir.iterdir()
-        if p.is_file() and p.name.endswith(".vgr") and p.name != "header.vgr"
-    ]
-    if not direct_vgr and (target / "candidate").is_dir():
-        search_dir = target / "candidate"
-        direct_vgr = [
-            p for p in search_dir.iterdir()
-            if p.is_file() and p.name.endswith(".vgr") and p.name != "header.vgr"
-        ]
-    if not direct_vgr:
-        for sub in sorted(p for p in target.iterdir() if p.is_dir()):
-            sub_vgr = [
-                p for p in sub.iterdir()
-                if p.is_file() and p.name.endswith(".vgr") and p.name != "header.vgr"
-            ]
-            if sub_vgr:
-                direct_vgr = sub_vgr
-                break
+    chunks = _ordered_vgr_chunks(target.iterdir(), include_partial)
+    if chunks:
+        return ("raw-vgr", chunks)
+    # Prefer candidate/ to sibling directories. A reconnect starts its
+    # own stream, even when it shares a chunk index with the previous one.
+    children = sorted(
+        (path for path in target.iterdir() if path.is_dir()),
+        key=lambda path: (path.name != "candidate", path),
+    )
+    for sub in children:
+        if (sub / "replay_manifest.json").is_file():
+            return resolve_vgr_files(sub, include_partial)
+        chunks = _ordered_vgr_chunks(sub.iterdir(), include_partial)
+        if chunks:
+            return ("raw-vgr", chunks)
+    raise FileNotFoundError(f"No `.vgr` chunk files found under {target}")
 
-    if not direct_vgr:
-        raise FileNotFoundError(f"No `.vgr` chunk files found under {target}")
 
-    def sort_key(p: Path) -> Tuple[int, int, str]:
-        parts = p.name.split(".")
-        if len(parts) >= 3 and parts[-2].isdigit():
-            return (0, int(parts[-2]), p.name)
-        if p.stem.isdigit():
-            return (0, int(p.stem), p.name)
-        return (1, 0, p.name)
+VGR_HEADER = struct.Struct(">fIH")
 
-    direct_vgr.sort(key=sort_key)
-    return ("raw-vgr", direct_vgr)
+
+def vgr_records(raw: bytes):
+    pos = 0
+    while pos + 8 <= len(raw):
+        t_sec, length = struct.unpack_from(">fI", raw, pos)
+        pos += 8
+        if length < 2 or pos + length > len(raw):
+            break
+        opcode = struct.unpack_from(">H", raw, pos)[0]
+        yield t_sec, opcode, raw[pos + 2:pos + length]
+        pos += length
+
+
+def live_vgr_records(raw: bytes, label: str, previous: float = 0.0):
+    """Validate one complete host chunk before filtering any events.
+
+    Native captures can have a different clock or a partial tail. Only a
+    continuous local recording promises exact nondecreasing simulation ticks.
+    Multiple events per tick and ticks without any events are both normal.
+    """
+    rows = list(vgr_records(raw))
+    if not rows or sum(VGR_HEADER.size + len(b) for _, _, b in rows) != len(raw):
+        raise ValueError(f"incomplete reference chunk {label}")
+    for i, (time, _, _) in enumerate(rows):
+        if time < previous or simulation_tick(time) is None:
+            raise ValueError(f"invalid frame time in {label} at record {i}")
+        previous = time
+    return rows
 
 
 def read_all_records(files: Sequence[Path]) -> List[Tuple[int, float, int, bytes]]:
-    records: List[Tuple[int, float, int, bytes]] = []
-    for ci, path in enumerate(files):
-        raw = path.read_bytes()
-        pos = 0
-        end = len(raw)
-        while pos + 8 <= end:
-            t_sec, length = struct.unpack_from(">fI", raw, pos)
-            pos += 8
-            if length < 2 or pos + length > end:
-                break
-            opcode = struct.unpack_from(">H", raw, pos)[0]
-            body = raw[pos + 2:pos + length]
-            pos += length
-            records.append((ci, t_sec, opcode, body))
-    return records
+    return [
+        (ci, t, opcode, body)
+        for ci, path in enumerate(files)
+        for t, opcode, body in vgr_records(path.read_bytes())
+    ]
 
 
 def turret_already_at_cap(first_hit, projectiles, resets, barriers):
@@ -425,6 +512,8 @@ class TurretEvidence:
         self.grace = set()
         self.guards = defaultdict(list)
         self.guard_instances = {}
+        self.barrier_at_impact = {}
+        self.weapon_impacts = set()
         self.vanguard_barriers = defaultdict(list)
         self.windups = defaultdict(dict)
         self.weapon_changes = defaultdict(list)
@@ -480,30 +569,107 @@ class TurretEvidence:
             return None
         return loss + changes[0] * 100 / (100 + armor)
 
-    def switched_opener(self, target, t, loss, hero, burst):
-        # Convert a fully absorbed shot to the *next* victim's defenses.
-        # A first HP hit at stack 1 and two later HP hits at the cap must
-        # independently reproduce the observed shield loss.
+    def reduction(self, hero, when):
+        if hero not in self.grace:
+            return 0.0
+        guarded = any(left <= when < right for left, right in self.guards[hero])
+        return GRACE_PASSIVE_REDUCTION + (GRACE_GUARD_REDUCTION if guarded else 0.0)
+
+    def guarded_peak(self, tower, hero, burst, shots, hits, resets, barriers):
+        """Undo Guard only after predicting every tower contact across hero switches."""
+        start, first = burst[0]
+        end = burst[-1][0]
+        opening = self.reduction(hero, start)
+        armor = self.armor_at(hero, start)
+        if (opening != GRACE_PASSIVE_REDUCTION or armor is None
+                or not any(self.reduction(hero, t) > opening for t, _ in burst[1:])):
+            return None
+        chain = [s for s in shots if start - 1.0 <= s[0] < end]
+        if (not chain or chain[0][2] != hero or chain[-1][2] != hero
+                or not 0 < start - chain[0][0] <= 1.0
+                or len({pid for _, pid, _ in chain}) != len(chain)
+                or any(not 0 < b[0] - a[0] <= 5.0 for a, b in zip(chain, chain[1:]))
+                or any(chain[0][0] <= t <= end for t in resets)):
+            return None
+        windups = {}
+        for fired, _, target in chain:
+            tick = simulation_tick(fired)
+            if tick is None:
+                return None
+            windups[tick - BLITZ_TURRET_WINDUP_TICKS] = target
+        left, right = min(windups), max(windups)
+        if (windups != {t: a for t, a in self.windups[tower].items() if left <= t <= right}
+                or any(left <= t <= right for t, _ in self.weapon_changes[tower])):
+            return None
+        raw = first * (100 + armor) / (100 * (1 - opening))
+        impacts = [(t, target, value) for t, target, value in hits if chain[0][0] <= t <= end]
+        if [(t, d) for t, a, d in impacts if a == hero] != burst:
+            return None
+        peak = first
+        for i, (fired, _, target) in enumerate(chain):
+            following = chain[i + 1][0] if i + 1 < len(chain) else math.inf
+            incoming = raw * (1.0, 1.625, 2.25)[min(i, 2)]
+            contacts = [(t, a, d) for t, a, d in impacts if fired <= t < following]
+            if not contacts:
+                # A fully absorbed shot has no 041E. Require a single
+                # numerical match between adjacent positive balances.
+                rows = barriers.get(target, ())
+                matches = [
+                    t for (prev, before), (t, after) in zip(rows, rows[1:])
+                    if fired < t < following and t <= end and t - fired <= 1.0
+                    and 0 < t - prev <= 1.0 and 0 < after < before
+                    and simulation_tick(t) is not None
+                    and (defense := self.armor_at(target, t)) is not None
+                    and math.isclose(before - after, incoming * 100 / (100 + defense), abs_tol=0.001)
+                ]
+                if len(matches) != 1:
+                    return None
+                continue
+            when, actor, damage = contacts[0]
+            defense = self.armor_at(target, when)
+            if (len(contacts) != 1 or actor != target or not 0 < when - fired <= 1.0
+                    or simulation_tick(when) is None or defense is None
+                    or (tower, actor, when) not in self.weapon_impacts
+                    or (tower, actor, when) in self.barrier_at_impact):
+                return None
+            fraction = 1 - self.reduction(target, when)
+            expected = incoming * 100 / (100 + defense) * fraction
+            if not math.isclose(damage, expected, abs_tol=0.001):
+                return None
+            if target == hero:
+                peak = max(peak, damage * (1 - opening) / fraction)
+        return peak
+
+    def shielded_opener(self, tower, target, t, loss, hero, burst):
+        """Use the first shield loss to predict each later impact independently."""
         start = burst[0][0]
         armor = self.armor_at(target, t)
-        if armor is None or target in self.grace or len(burst) < 3:
+        if armor is None or len(burst) < 3:
+            return None
+        same = target == hero
+        if same:
+            # A partially shielded Grace impact contains both the complete
+            # shield loss and the reduced HP loss. Require a positive
+            # remainder at contact as well as the earlier fully blocked hit.
+            if hero not in self.grace or not self.barrier_at_impact.get((tower, hero, start)):
+                return None
+        elif target in self.grace:
             return None
         raw = loss * (100 + armor) / 100
         first = None
-        for (when, damage), scale in zip(burst, (1.625, 2.25, 2.25)):
+        for when, damage in burst:
             defense = self.armor_at(hero, when)
             if defense is None:
                 return None
-            reduction = 0.0
-            if hero in self.grace:
-                reduction = GRACE_PASSIVE_REDUCTION
-                if any(left <= when < right for left, right in self.guards[hero]):
-                    reduction += GRACE_GUARD_REDUCTION
-            baseline = raw * (1 - reduction) * 100 / (100 + defense)
-            if not math.isclose(damage, baseline * scale, abs_tol=0.001):
+            reduction = self.reduction(hero, when)
+            baseline = raw * 100 / (100 + defense)
+            incoming = baseline * (1.625 if when == start else 2.25)
+            absorbed = self.barrier_at_impact.get((tower, hero, when), 0.0)
+            expected = absorbed + (incoming - absorbed) * (1 - reduction)
+            if not 0 <= absorbed < incoming or not math.isclose(damage, expected, abs_tol=0.001):
                 return None
             if when == start:
-                first = baseline
+                first = loss if same else baseline * (1 - reduction)
         return first
 
     def at_start_armor(self, hero, start, end, damage):
@@ -665,15 +831,19 @@ def confirmed_turret_barrier(
                 granted == raised and t < until for granted, until in evidence.vanguard_barriers[target]):
             continue
         loss = before - after
-        if target != hero:
-            equivalent = evidence.switched_opener(target, t, loss, hero, burst)
+        if target != hero or hero in evidence.grace:
+            # On a switch the two following cap shots confirm normalization
+            # to the new victim. For a partly shielded opener require every
+            # later shot, including changes to Grace's guard.
+            sample = burst if target == hero else burst[:3]
+            equivalent = evidence.shielded_opener(tower, target, t, loss, hero, sample)
             if equivalent is not None:
-                releases = [shot for shot in shots if first_t < shot[0] <= burst[2][0]]
-                if (len(releases) == 2 and len({pid, current_pid, *(r[1] for r in releases)}) == 4
-                        and all(r[2] == hero and 0 < when - r[0] <= 1.0
-                                for r, (when, _) in zip(releases, burst[1:]))
-                        and first_t < releases[0][0] < second_t < releases[1][0]
-                        and not any(current <= reset <= releases[1][0] for reset in resets)
+                releases = [shot for shot in shots if first_t < shot[0] <= sample[-1][0]]
+                if (len(releases) == len(sample) - 1
+                        and len({pid, current_pid, *(r[1] for r in releases)}) == len(sample) + 1
+                        and all(r[2] == hero and prev < r[0] and 0 < when - r[0] <= 1.0
+                                for r, (prev, _), (when, _) in zip(releases, sample, sample[1:]))
+                        and not any(current <= reset <= releases[-1][0] for reset in resets)
                         and sum(math.isclose(a - b, loss, abs_tol=0.001)
                                 for (ra, a), (rb, b) in zip(values, values[1:])
                                 if start < rb < current and 0 < rb - ra <= 1 and 0 < b < a) == 1):
@@ -924,7 +1094,12 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
             continue
         if op == OP_ACTOR_RESPAWN and len(body) in (16, 22) and not any(body[16:]):
             tx, _, tz = struct.unpack_from(">3f", body, 4)
-            confirmed = resumed_departure(tx, tz)
+            # A respawn may still be stationary when the checkpoint is
+            # taken. Only the very first order at that boundary counts.
+            confirmed = resumed_departure(tx, tz) or (
+                recent and simulation_tick(recall) is not None and not departures
+                and (tx, tz) == (px, pz) and len(orders) == 1 and start == pt
+            )
             break
         if op == OP_CANCEL_BUFF:
             instance = struct.unpack_from(">I", body, 4)[0]
@@ -954,6 +1129,8 @@ FORWARD_BARRAGE_HIT = 608
 FORWARD_BARRAGE_HIT_DURATION = 0x3266  # truncated binary16 0.2 s, ARAL 08 #7414
 FORWARD_BARRAGE_MAX_FLIGHT_TICKS = math.ceil(12 / 16 * REPLAY_TICK_HZ)
 FORWARD_BARRAGE_SHOT_TICKS = REPLAY_TICK_HZ // 10
+FORWARD_BARRAGE_TICKS = round(FORWARD_BARRAGE_DURATION_S * REPLAY_TICK_HZ)
+BARRAGE_DAMAGE = struct.Struct(">IIfHBB")
 
 
 class BarrageEvidence:
@@ -967,19 +1144,49 @@ class BarrageEvidence:
         self.hits = set()
         self.launches = {}
         self.contacts = defaultdict(list)
+        self.volleys = defaultdict(list)
+        self.marked_hits = set()
 
     def fire(self, actor, pid, t):
         start = self.active.get(actor)
         if start is not None and 0 <= t - start <= FORWARD_BARRAGE_DURATION_S:
             self.shots[pid] = (actor, start, t)
             tick = simulation_tick(t)
+            self.volleys[actor, start].append((tick, pid))
             if tick is not None:
                 self.launches[actor, tick] = (start, pid)
 
-    def contact(self, actor, target, t, instance):
+    def contact(self, actor, target, t, instance, previous, chunk):
         tick = simulation_tick(t)
         if actor in self.active and instance and tick is not None:
-            self.contacts[target, tick].append((actor, self.active[actor], instance))
+            start = self.active[actor]
+            self.contacts[target, tick].append((actor, start, instance))
+            if (previous and previous[:3] == (chunk, t, OP_HEALTH_IMPACT)
+                    and zero_padded(previous[3], BARRAGE_DAMAGE.size)):
+                victim, shooter, value, word, school, flag = BARRAGE_DAMAGE.unpack_from(previous[3])
+                if (math.isfinite(value) and value < 0 and (shooter, victim) == (actor, target)
+                        and (word, school, flag) == (CRYSTAL_IMPACT_WORD, 1, 0)):
+                    self.marked_hits.add((actor, target, tick, start))
+
+    def after_channel(self, actor, target, t):
+        # One of the last projectiles can reach a new target after the
+        # channel ends. With no previous hit on that target require the
+        # whole shot train and a fresh 608 immediately after this hit.
+        tick = simulation_tick(t)
+        rows = self.contacts.get((target, tick), ())
+        if len(rows) != 1:
+            return False
+        source, start, _ = rows[0]
+        first = simulation_tick(start)
+        if source != actor or first is None or (actor, target, tick, start) not in self.marked_hits:
+            return False
+        end = first + FORWARD_BARRAGE_TICKS
+        last = end - FORWARD_BARRAGE_SHOT_TICKS
+        if not end <= tick <= last + FORWARD_BARRAGE_MAX_FLIGHT_TICKS:
+            return False
+        shots = self.volleys[actor, start]
+        return ([at for at, _ in shots] == list(range(first, end, FORWARD_BARRAGE_SHOT_TICKS))
+                and len({pid for _, pid in shots if pid}) == len(shots))
 
     def native_run(self, target, times, shooter=None):
         # Directed shots in ARAL 08 have no 0410. Require distinct short
@@ -1062,6 +1269,8 @@ class BarrageEvidence:
         return drops[2] - drops[0] if drops[2] > drops[0] else None
 
     def confirms(self, actor, target, t):
+        if self.after_channel(actor, target, t):
+            return True
         before = t
         for _ in range(FORWARD_BARRAGE_SHOT_TICKS):
             before = tick_start(before)
@@ -1094,6 +1303,218 @@ def simulation_tick(t):
         return None
     tick = round(t * REPLAY_TICK_HZ)
     return tick if struct.unpack(">f", struct.pack(">f", tick / REPLAY_TICK_HZ))[0] == t else None
+
+
+def zero_padded(body, size):
+    """Accept native bodies and their 8-byte aligned VGR record forms."""
+    return len(body) in (size, (size + 9) // 8 * 8 - 2) and not any(body[size:])
+
+
+BLITZ_LANE_TEMPLATES = {287, 288, 289}
+ENTITY_SPEED_OFFSET = 52
+ENTITY_OWNER_OFFSET = 112
+ENTITY_SLOT_OFFSET = 116
+HERO_SLOT_OFFSET = 745
+MOVEMENT_ATTRIBUTE = 18
+
+
+def blitz_lane_arrival(records, start, index):
+    """Require a declared lane walk to finish on its first reachable tick.
+
+    Standard Blitz sends 03F8(slot, destination) then 042E(actor, origin).
+    Extrapolating the previous walk across that order can misclassify a
+    short turn back into a combat cell as an unexplained position jump.
+    """
+    chunk, arrival, _, end = records[index]
+    ci, departure, _, origin = records[start]
+    first, last = simulation_tick(departure), simulation_tick(arrival)
+    if start == 0 or ci != chunk or first is None or last is None or first >= last:
+        return False
+    if not zero_padded(origin, 12) or not zero_padded(end, 12) or origin[:4] != end[:4]:
+        return False
+    order_chunk, when, action, route = records[start - 1]
+    if ((order_chunk, when, action) != (chunk, departure, OP_MOVE_TO)
+            or not zero_padded(route, 9) or route[1:9] != end[4:12]):
+        return False
+    actor, slot = origin[:4], route[0]
+    # A candidate back-jump is rare. Walk only this chunk, back to the
+    # last declaration. Never infer a speed through a stat or slot change.
+    for j in range(index - 1, -1, -1):
+        ci, _, op, row = records[j]
+        if ci != chunk:
+            return False
+        if op == OP_ENTITY_SPAWN and len(row) > ENTITY_SLOT_OFFSET:
+            if row[8:12] == actor:
+                if (j >= start or row[ENTITY_SLOT_OFFSET] != slot
+                        or struct.unpack_from(">I", row)[0] not in BLITZ_LANE_TEMPLATES
+                        or struct.unpack_from(">I", row, ENTITY_OWNER_OFFSET)[0] not in (0, 0xFFFFFFFF)):
+                    return False
+                base, flat, pct = struct.unpack_from(">fff", row, ENTITY_SPEED_OFFSET)
+                speed = (base + flat) * (1 + pct)
+                distance = math.dist(struct.unpack_from(">ff", origin, 4), struct.unpack_from(">ff", end, 4))
+                return (math.isfinite(speed) and speed > 0 and math.isfinite(distance)
+                        and math.ceil(distance * REPLAY_TICK_HZ / speed) == last - first)
+            if row[ENTITY_SLOT_OFFSET] == slot:
+                return False
+        if op == OP_HERO_SPAWN and len(row) > HERO_SLOT_OFFSET and row[HERO_SLOT_OFFSET] == slot:
+            return False
+        if row[:4] == actor:
+            if op == OP_MOD_ATTR and (len(row) < 15 or row[12] == MOVEMENT_ATTRIBUTE):
+                return False
+            if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_DESTROY_ENTITY):
+                return False
+            if j > start and op in (OP_STOP_ACTOR, OP_MOVE_AND_FACE, OP_AUTO_MOVE, OP_TELEPORT_TO):
+                return False
+        if j > start and op in (OP_MOVE_TO, OP_SRV_MOVE) and row and row[0] == slot:
+            return False
+    return False
+
+
+class GauntletWarnings:
+    """ARAL 04 #22520..22709 and four more casts end 378 by forming 377."""
+
+    WARNING, ARENA = 378, 377
+    MARKERS = {WARNING: 522, ARENA: 514}
+    FORM_TICKS = 22
+
+    def __init__(self, local):
+        self.local = local
+        self.pending = {}
+        self.confirmed = set()
+        self.stale = set()
+
+    def spawn(self, records, index, actor, template, owner, owner_template):
+        ci, t, _, _ = records[index]
+        if template == self.WARNING and actor in self.confirmed:
+            self.stale.add(actor)
+            return
+        if (owner_template != ARDAN_TEMPLATE or template not in self.MARKERS
+                or index + 1 >= len(records)):
+            return
+        chunk, at, op, body = records[index + 1]
+        if (chunk != ci or at != t or op != OP_APPLY_BUFF_COMPACT
+                or not zero_padded(body, BUFF_PREFIX.size)):
+            return
+        target, source, duration, instance, definition = BUFF_PREFIX.unpack_from(body)
+        if (not instance or (target, source, duration, definition)
+                != (actor, owner, 0xBC00, self.MARKERS[template])):
+            return
+        if template == self.WARNING:
+            # An intervening checkpoint may repeat the same declaration.
+            if self.pending.get(owner, (None,))[0] != actor:
+                self.pending[owner] = (actor, t)
+        elif owner in self.pending:
+            warning, birth = self.pending.pop(owner)
+            # Local records have exact tick labels. The five original
+            # timestamps are 1.117 through 1.208 seconds apart.
+            start, end = simulation_tick(birth), simulation_tick(t)
+            formed = (start is not None and end == start + self.FORM_TICKS
+                      if self.local else 1.1 <= t - birth <= 1.21)
+            if actor != warning and formed:
+                self.confirmed.add(warning)
+
+
+class WeaponAbilityEvidence:
+    """Identify weapon components that share word 10 with crystal hits."""
+
+    # ARAL 01 #4359..4362 and ARAL 02 #6556..6559.
+    DASH_DURATION_BITS = {213: 0x38CC, 214: 0x3800}
+    TRACKED_PROFILE = 0x3E3270A0
+    SELF_PROJECTILE = 52
+    DASH_HIT_TICKS = 6
+    SWEEP_HIT_TICKS = 4
+    SHIMMER_STRIKE = 0x5DB5E8D7
+
+    def __init__(self):
+        self.orbits = {}
+        self.windows = {}
+        self.hits = Counter()
+        self.exit_corrections = 0
+
+    def reset(self, actor):
+        self.orbits.pop(actor, None)
+        self.windows.pop(actor, None)
+
+    def dash(self, records, index, actor, slots):
+        """Require the same hero, projectile definition, slots and launch tick."""
+        self.windows.pop(actor, None)
+        if index < 2 or index + 1 >= len(records):
+            return
+        ci, t, _, motion = records[index]
+        marker, fire, _, anchor = records[index - 2:index + 2]
+        if (marker[:3] != (ci, t, OP_APPLY_BUFF_EXTENDED)
+                or fire[:3] != (ci, t, OP_FIRE_PROJ) or anchor[:3] != (ci, t, OP_MOVE_CORR)
+                or not zero_padded(marker[3], 34) or not zero_padded(fire[3], 17)
+                or not zero_padded(motion, 21) or motion[20] != 0
+                or not zero_padded(anchor[3], 12) or anchor[3][:4] != motion[:4]):
+            return
+        target, owner, duration, instance, definition = BUFF_PREFIX.unpack_from(marker[3])
+        stacks, x1, x2, operand, x4 = struct.unpack_from(">H4I", marker[3], BUFF_PREFIX.size)
+        projectile, profile, param, shot, a, b, c = struct.unpack_from(">IIIHBBB", fire[3])
+        speed, x, y, z = struct.unpack_from(">4f", motion, 4)
+        ax, az = struct.unpack_from(">2f", anchor[3], 4)
+        if (target == owner == actor and instance and definition == self.SELF_PROJECTILE
+                and (stacks, x1, x2, x4) == (1, 0, 0, 0)
+                and self.DASH_DURATION_BITS.get(operand) == duration
+                and projectile and profile == self.TRACKED_PROFILE and shot == operand and not param
+                and a == b == c and slots.get(a) == actor
+                and speed > 0 and math.isfinite(speed + x + y + z + ax + az)):
+            self.windows[actor] = (t, self.DASH_HIT_TICKS, set())
+
+    def attached(self, actor, t, body, heroes):
+        self.reset(actor)
+        if (len(body) in (32, 38) and not any(body[4:12]) and not any(body[16:20])
+                and not any(body[32:])):
+            host = struct.unpack_from(">I", body, 12)[0]
+            if host in heroes and host != actor:
+                self.orbits[actor] = t
+
+    def detached(self, actor):
+        self.orbits.pop(actor, None)
+
+    def exit_anchor(self, records, index, actor):
+        # All eight ARAL 00 releases (#25553..25560 etc.) show the
+        # corrected X/Z again at 0407 before the delayed leap starts.
+        ci, t, _, correction = records[index]
+        if actor not in self.orbits or not 0 < t - self.orbits[actor] <= 2.2 or index < 1:
+            return False
+        sequence = (OP_PLAY_PT_ABILITY, OP_MOVE_CORR, OP_APPLY_BUFF_COMPACT,
+                    OP_APPLY_BUFF_COMPACT, OP_CANCEL_BUFF, OP_MOD_COOLDOWN,
+                    OP_CANCEL_BUFF, OP_ORBIT_END)
+        rows = records[index - 1:index - 1 + len(sequence)]
+        if len(rows) != len(sequence) or any(
+            row[:3] != (ci, t, op) or row[3][:4] != correction[:4]
+            for row, op in zip(rows, sequence)
+        ):
+            return False
+        play, cooldown, stop = rows[0][3], rows[5][3], rows[-1][3]
+        if (not zero_padded(play, 17) or play[16] != 5 or not zero_padded(correction, 12)
+                or not zero_padded(stop, 16) or stop[4:8] + stop[12:16] != correction[4:12]
+                or not zero_padded(cooldown, 13) or cooldown[12] != 1
+                or struct.unpack_from(">I", cooldown, 4)[0] != self.SHIMMER_STRIKE):
+            return False
+        for row, definition, duration in zip(rows[2:4], (61, 818), (0x4066, 0x3A66)):
+            marker = row[3]
+            if not zero_padded(marker, BUFF_PREFIX.size):
+                return False
+            target, source, bits, instance, kind = BUFF_PREFIX.unpack_from(marker)
+            if target != source or not instance or (kind, bits) != (definition, duration):
+                return False
+        if any(not zero_padded(rows[i][3], 8) for i in (4, 6)):
+            return False
+        self.exit_corrections += 1
+        self.windows[actor] = (t, self.SWEEP_HIT_TICKS, set())
+        return True
+
+    def hit(self, source, target, t, template):
+        if source == target or source not in self.windows:
+            return
+        start, limit, victims = self.windows[source]
+        first, now = simulation_tick(start), simulation_tick(t)
+        elapsed = now - first if None not in (first, now) else (t - start) * REPLAY_TICK_HZ
+        if 0 <= elapsed <= limit and target not in victims:
+            victims.add(target)
+            self.hits[template] += 1
 
 
 # Viola has independent two-charge notes. At overdrive, the 3 s recharge
@@ -1263,6 +1684,137 @@ class WarhawkEvidence:
 
 
 RISE_SOLO_MODE = b"*GameMode_5v5_SoloBots*"
+VARYA_TEMPLATE = 413
+RISE_VARYA_GOLD = bytes.fromhex("3e99999a060000000000")
+RISE_VARYA_XP = bytes.fromhex("3d75c290080001000000")
+VARYA_INCOME_HZ = 10
+
+
+def rise_walk_clocks(records, scene_chunks, heroes):
+    """Lower bounds on walks that resume in a batched native checkpoint."""
+    # c65272bb #11705, #11843..57, #12291..12301 and #12587..97.
+    # Two Varya gold/XP pairs arrive with the snapshot. Twelve pairs
+    # span the resumed walk through the stop's payment. Each adjacent
+    # pair of payments spans two movement ticks. Count just one step
+    # between the pre-step checkpoint and its first live payment.
+    slots = {h["slot"]: a for a, h in heroes.items() if h["template"] == VARYA_TEMPLATE}
+    if not slots:
+        return {}
+    routes = {}
+    spawned = {}
+    resumes = set()
+    live = set()
+    pulses = defaultdict(list)
+    stops = {}
+    for i, (ci, t, op, body) in enumerate(records):
+        if ci not in scene_chunks:
+            continue
+        start = scene_chunks[ci]
+        if op == OP_SCENE_LOADED_DISMISS:
+            live.add(ci)
+        elif op == OP_HERO_SPAWN and len(body) >= 746 and t == start:
+            actor = slots.get(body[745])
+            if (actor and struct.unpack_from(">I", body, 8)[0] == actor
+                    and struct.unpack_from(">I", body)[0] & 0xFFFF == VARYA_TEMPLATE):
+                spawned[ci, actor] = t
+        elif op == OP_MOVE_TO and len(body) >= 9 and body[0] in slots:
+            actor = slots[body[0]]
+            if ci in live and len(body) == 14 and not any(body[9:]):
+                routes[actor] = (ci, body[:9])
+            elif (t == start and (ci, actor) in spawned and len(body) == 9
+                  and ci not in live and routes.get(actor) == (ci - 1, body)):
+                resumes.add((ci, actor))
+            else:
+                routes.pop(actor, None)
+        elif op in (OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_AUTO_MOVE, OP_TELEPORT_TO) and len(body) >= 4:
+            actor = struct.unpack_from(">I", body)[0]
+            routes.pop(actor, None)
+            if (ci, actor) not in stops:
+                resumes.discard((ci, actor))
+        elif op == OP_STOP_ACTOR and len(body) >= 16:
+            actor = struct.unpack_from(">I", body)[0]
+            routes.pop(actor, None)
+            if (ci, actor) in resumes:
+                stops.setdefault((ci, actor), (t, i))
+        elif op == OP_MOD_RES and body[4:] == RISE_VARYA_GOLD and i + 1 < len(records):
+            actor = struct.unpack_from(">I", body)[0]
+            if ((ci, actor) in resumes and ci in live
+                    and records[i + 1] == (ci, t, OP_MOD_RES, body[:4] + RISE_VARYA_XP)):
+                pulses[ci, actor].append((t, i))
+    clocks = {}
+    for key, (end, stop) in stops.items():
+        start = spawned[key]
+        payments = [(t, i) for t, i in pulses[key] if start <= t <= end]
+        if (sum(t == start for t, _ in payments) != 2
+                or sum(t == end for t, _ in payments) != 1 or payments[-1][1] <= stop):
+            continue
+        # Reject a duplicated or missing pulse train. Arrival jitter can
+        # cover a second pulse plus one movement step, never a free clock
+        # derived from arbitrary numbers of repeated 041D pairs.
+        phases = [t - i / VARYA_INCOME_HZ for i, (t, _) in enumerate(payments)]
+        if max(phases) - min(phases) > 1 / VARYA_INCOME_HZ + 1 / REPLAY_TICK_HZ:
+            continue
+        elapsed = (len(payments) - 1) / VARYA_INCOME_HZ + 1 / REPLAY_TICK_HZ
+        if elapsed > end - start:
+            clocks[key[1], start, end] = elapsed
+    return clocks
+
+
+class RiverBoosts:
+    """c65272bb #3448..57, #8189..8411. Renewals share the first handle."""
+
+    MAX_SPEED = 1.5
+
+    def __init__(self):
+        self.checkers = set()
+        self.active = {}
+        self.lockout = {}
+        self.windows = defaultdict(list)
+
+    def end(self, actor, t, instance=None):
+        old = self.active.get(actor)
+        if old and (instance is None or instance == old[2]):
+            old[1] = min(old[1], t)
+            del self.active[actor]
+
+    def apply(self, t, op, body):
+        actor, source, duration, instance, definition = struct.unpack_from(">IIeIH", body)
+        if source != 0xFFFFFFFF or not instance:
+            return
+        if definition == 186:
+            # Original Solo uses 1500 then 1515..1523. Hosted seats use
+            # 1500..1509. The checker order is reversed in both streams.
+            seat = actor - (1514 if 1515 <= actor <= 1523 else 1500)
+            if (duration == -1 and 0 <= seat < 10 and instance == 6541 - seat
+                    and ((op == OP_APPLY_BUFF_COMPACT and body[16:] in (b"", bytes(6)))
+                         or (op == OP_APPLY_BUFF_EXTENDED and body[16:] == SINGLE_STACK_EXTRAS))):
+                self.checkers.add(actor)
+        elif definition == 187 and 0 < duration <= 5:
+            self.end(actor, t)
+            self.lockout[actor] = t + duration
+        elif (definition == 188 and actor in self.checkers and op == OP_APPLY_BUFF_EXTENDED
+              and t >= self.lockout.get(actor, 0.) and 0 < duration <= 0.5 and len(body) in (34, 38)
+              and body[16:18] == b"\x00\x01" and not any(body[22:])):
+            side = struct.unpack_from(">f", body, 18)[0]
+            if abs(side) != 1:
+                return
+            old = self.active.get(actor)
+            if old and old[1] > t and old[3] == side:
+                old[1] = max(old[1], t + duration)
+            else:
+                self.end(actor, t)
+                window = [t, t + duration, instance, side]
+                self.active[actor] = window
+                self.windows[actor].append(window)
+
+    def distance(self, actor, start, end, z0, z1):
+        # A walk may straddle a checkpoint or leave the river. Count only
+        # time under a witnessed boost on the corresponding side of the map.
+        return self.MAX_SPEED * sum(
+            max(0., min(end, hi) - max(start, lo))
+            for lo, hi, _, side in self.windows.get(actor, ())
+            if max(z0 * side, z1 * side) > 0.
+        )
 
 
 def rise_scene_check(records, scene_chunks, *, simulation_clock=False):
@@ -1397,6 +1949,74 @@ def attack_reveal_checkpoint_check(records):
     }
 
 
+def aral_pad_reveals(records):
+    """Identify a viewer's first fix for an opponent registered under fog."""
+    reveals = set()
+    hidden = set()
+    slots = {}
+    viewer_chunk = viewer = team = None
+    scene = declared = False
+    for i, (ci, t, op, body) in enumerate(records):
+        if op == OP_MATCH_SETTINGS:
+            viewer_chunk = None
+            scene = declared = False
+            hidden.clear()
+            slots.clear()
+            if len(body) >= MATCH_VIEWER.size and body[MATCH_VIEWER.size:] in (b"", b"\0"):
+                viewer, mode, team = MATCH_VIEWER.unpack_from(body)
+                if viewer and mode == ARAL_MODE and team in ARAL_PADS:
+                    viewer_chunk = ci
+            continue
+        if ci != viewer_chunk:
+            continue
+        if op == OP_SCENE_SETTINGS:
+            scene = len(body) >= 69 and body[69:] in (b"", b"\0") and body[:64] == ARAL_MODE
+            declared = False
+            hidden.clear()
+            slots.clear()
+        elif scene and op == OP_HERO_SPAWN:
+            if len(body) not in (746, 750):
+                hidden.clear()
+                continue
+            actor, side = struct.unpack_from(">II", body, 8)
+            slots[body[745]] = actor
+            hidden.discard(actor)
+            if actor == viewer:
+                declared = side == team
+            elif (
+                side == 3 - team and body[18:30] in ARAL_PADS[side]
+                and struct.unpack_from(">I", body, HERO_DEATH_STATE_OFFSET)[0] == 0
+                and body[HERO_VISIBILITY_REQUIRED + team] == NORMAL_SIGHT
+                and body[HERO_VISIBILITY_MASK + team] == 0
+                and body[HERO_VISIBILITY_AUX + team] == 0
+                and body[HERO_VISIBILITY_MASK + side] == TEAM_SIGHT
+            ):
+                hidden.add(actor)
+        elif hidden and op in ARAL_PAD_INVALIDATIONS and len(body) >= 4:
+            if op in (OP_MOVE_TO, OP_SRV_MOVE):
+                actor = slots.get(body[0])
+            else:
+                actor = struct.unpack_from(">I", body)[0]
+            if actor not in hidden:
+                continue
+            hidden.remove(actor)
+            if (
+                not declared or op != OP_MOVE_CORR or i + 1 >= len(records)
+                or len(body) < 12 or body[12:] not in (b"", bytes(2))
+            ):
+                continue
+            # Original ARAL 07 #12312-12313: an adjacent correction and
+            # normal sight gain for this actor and viewer, at the same time.
+            next_ci, when, kind, row = records[i + 1]
+            if (
+                (next_ci, when, kind) == (ci, t, OP_MOD_VIS)
+                and row[:8] == struct.pack(">I4B", actor, team, NORMAL_SIGHT, NORMAL_SIGHT, 0)
+                and row[8:] in (b"", bytes(6))
+            ):
+                reveals.add(i)
+    return reveals
+
+
 def verify_replay(target: Path, include_partial: bool = False) -> dict:
     source_kind, files = resolve_vgr_files(target, include_partial=include_partial)
     records = read_all_records(files)
@@ -1495,8 +2115,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     corr_hero = 0
     corr_nonhero = 0
     corr_large_jumps: List[dict] = []
+    aral_reveals = aral_pad_reveals(records)
+    aral_reveal_jumps: List[dict] = []
     minion_corr_per_tick: Counter = Counter()
-    minion_corr_hist: Dict[int, List[Tuple[float, float, float]]] = defaultdict(list)
+    minion_corr_hist = defaultdict(lambda: deque(maxlen=2))
     minion_corr_backjumps = 0
 
     hero_ms18_total = 0
@@ -1544,6 +2166,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     local_speed_buff_windows: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
     vanguard_windows = defaultdict(list)
     vanguard_active = {}
+    river = RiverBoosts()
+    walk_clocks = (
+        rise_walk_clocks(records, rise_scene_chunks, hero_meta)
+        if rise_scene_chunks and not source_kind.startswith("manifest:") else {}
+    )
 
     def vanguard_distance(actor, start, end):
         # ActionSpeedBoost takes the maximum, including when a seek
@@ -1658,6 +2285,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     proj_owner_fire_t: Dict[int, Tuple[int, float]] = {}
     det_prior_proj_ticks: set = set()
     barrage = BarrageEvidence()
+    piercing = PiercingEvidence(hero_meta, simulation_tick, REPLAY_TICK_HZ)
     warhawk = WarhawkEvidence()
     joule = JouleBeam()
     impact_000a_by_tick: Dict[Tuple[int, float, int, int], List[Tuple[float, int]]] = defaultdict(list)
@@ -1766,6 +2394,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     combat_child_first_ci: Dict[int, int] = {}
     combat_child_last_ci: Dict[int, int] = {}
     combat_child_tpl: Dict[int, int] = {}
+    gauntlets = GauntletWarnings(source_kind.startswith("manifest:"))
+    weapon_actions = WeaponAbilityEvidence()
     destroyed_or_dead_entities: set = set()
     pv_inf_active: Dict[Tuple[int, int], set] = defaultdict(set)
     pv_inf_inst_map: Dict[Tuple[int, int], int] = {}
@@ -1847,6 +2477,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
             barrier_balance.pop(struct.unpack_from(">I", body)[0], None)
             joule.cancel(struct.unpack_from(">I", body)[0])
+            weapon_actions.reset(struct.unpack_from(">I", body)[0])
+        if op in (OP_ORBIT_START, OP_ORBIT_END) and len(body) >= 4:
+            actor = struct.unpack_from(">I", body)[0]
+            if op == OP_ORBIT_START and entity_tpl.get(actor) == IDRIS_TEMPLATE:
+                weapon_actions.attached(actor, t, body, hero_set)
+            elif op == OP_ORBIT_END:
+                weapon_actions.detached(actor)
         if checkpoint_barriers:
             if op == OP_ACTOR_DEATH and len(body) >= 4:
                 checkpoint_barriers.pop(struct.unpack_from(">I", body)[0], None)
@@ -1854,6 +2491,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 actor, instance = struct.unpack_from(">II", body)
                 if actor in checkpoint_barriers and checkpoint_barriers[actor][0] == instance:
                     del checkpoint_barriers[actor]
+        if river.active and op == OP_ACTOR_DEATH and len(body) >= 4:
+            river.end(struct.unpack_from(">I", body)[0], t)
+        if river.active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+            actor, instance = struct.unpack_from(">II", body)
+            river.end(actor, t, instance)
         if vanguard_active and op == OP_ACTOR_DEATH and len(body) >= 4:
             victim = struct.unpack_from(">I", body)[0]
             for key in [key for key in vanguard_active if key[0] == victim]:
@@ -1889,7 +2531,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     ">IIeIH", body
                 )
                 if actor in hero_set and (
-                    definition == BlitzBoosts.MATCH_START
+                    definition in BlitzBoosts.DECAY
                     or definition in BlitzBoosts.SPRINT
                 ):
                     if actor not in forced:
@@ -1933,7 +2575,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if entity_tpl.get(a) == TONY_TEMPLATE:
                 bonus_hp = struct.unpack_from(">f", body, 50)[0]
                 tony_stats[a] = (t, level, bonus_hp)
-            death_state_03f3 = struct.unpack_from(">I", body, 330)[0]
+            death_state_03f3 = struct.unpack_from(">I", body, HERO_DEATH_STATE_OFFSET)[0]
             # Both Room::tick_inner and offline recording capture the local
             # keyframe before stepping its labelled tick. Timestamp the sample
             # on that previous f32 tick at either end of a walk segment.
@@ -2017,6 +2659,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             owner = struct.unpack_from(">I", body, 112)[0]
             if tpl_e in COMBAT_CHILD_AND_PET_TEMPLATES:
                 child_pet_spawn_total += 1
+                gauntlets.spawn(records, record_index, a, tpl_e, owner, entity_tpl.get(owner))
                 if a not in combat_child_first_ci:
                     combat_child_first_ci[a] = ci
                     combat_child_tpl[a] = tpl_e
@@ -2120,6 +2763,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     joule.point(a, t, body)
                 if sel == 0 and hero_meta[a]["template"] == SKYE_TEMPLATE:
                     barrage.active[a] = t
+                piercing.cast(a, t, sel)
                 ability_casts[a].append(t)
                 if sel <= 5:
                     hero_last_slot_cast_t[(a, sel)] = t
@@ -2278,6 +2922,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if a in hero_set:
                 specials[a].append((t, op))
                 if op == OP_AUTO_MOVE and len(body) >= 20:
+                    if entity_tpl.get(a) == AMAEL_TEMPLATE:
+                        weapon_actions.dash(records, record_index, a, dyn_slot_to_actor)
                     advance_hero_sim(a, t)
                     if a in hero_sim and hero_sim[a][5] and a not in forced:
                         dash_from_walk.add(a)
@@ -2321,12 +2967,17 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 hero_respawn_timers[a].append((t, sec))
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
+            if ci in rise_scene_chunks and tgt in hero_set and df in (186, 187, 188):
+                river.apply(t, op, body)
             buff_inst_to_def[(tgt, inst)] = df
             is_chunk_kf_buff = ci > 0 and (t - chunk_start_t[ci]) <= 0.25
+            if not is_chunk_kf_buff and op == OP_APPLY_BUFF_COMPACT:
+                piercing.marker(src, tgt, t, df)
             if (not is_chunk_kf_buff and op == OP_APPLY_BUFF_COMPACT
                     and df == FORWARD_BARRAGE_HIT and dur_b == FORWARD_BARRAGE_HIT_DURATION
                     and body[16:] in (b"", bytes(6))):
-                barrage.contact(src, tgt, t, inst)
+                previous = records[record_index - 1] if record_index else None
+                barrage.contact(src, tgt, t, inst, previous, ci)
             if (df == GRACE_GUARD_OMNI and src == tgt and tgt in turret_evidence.grace
                     and not is_chunk_kf_buff and struct.unpack_from(">e", body, 8)[0] == 3.0):
                 guard = [t, t + 3.0]
@@ -2517,11 +3168,13 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             x, z = struct.unpack_from(">2f", body, 4)
             if a in hero_set:
                 corr_hero += 1
+                reveal = record_index in aral_reveals
+                orbit_exit = weapon_actions.exit_anchor(records, record_index, a)
                 dash_landing = on_forced_path(a, t, x, z, checkpoint=False)
                 prev_ev_t = hero_sim[a][7] if a in hero_sim else -999.0
                 sim_pos = advance_hero_sim(a, t)
                 if (
-                    sim_pos is not None
+                    not reveal and sim_pos is not None
                     and (t - prev_ev_t) <= 2.5
                     and (t - hero_last_tp_death_t[a]) > 0.80
                 ):
@@ -2553,7 +3206,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     pt, px, pz, psrc = prev
                     dt = t - pt
                     dist = math.hypot(x - px, z - pz)
-                    had_sp = any(pt - 0.05 <= st <= t + 0.05 for st, _ in specials[a])
+                    had_sp = orbit_exit or any(pt - 0.05 <= st <= t + 0.05 for st, _ in specials[a])
                     if psrc == "03F3" and hero_last_dash_t[a] < pt and dash_landing:
                         had_sp = True
                     # Account for client-local ActionSpeedBoost buffs (def=253/254/256 +4.0u/s max,
@@ -2597,7 +3250,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         or (dt > 10.0 and dist > 20.0 and psrc == "03F3" and not any(pt <= mt < t - 2.0 for mt, _, _, _ in moves[a]))
                     )
                     if unexplained:
-                        corr_large_jumps.append({
+                        jumps = aral_reveal_jumps if reveal else corr_large_jumps
+                        jumps.append({
                             "actor": a,
                             "hero": hero_meta[a]["name"],
                             "t": round(t, 3),
@@ -2609,22 +3263,24 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                             "walk_budget": round(walk_budget, 2),
                         })
                 update_known_pos(a, t, x, z, "042E")
-                auth_pts[a].append((t, x, z, "042E", eff_ms(a)))
+                auth_pts[a].append((t, x, z, "042E reveal" if reveal else "042E", eff_ms(a)))
             else:
                 corr_nonhero += 1
                 minion_corr_per_tick[(ci, round(t, 4), a)] += 1
                 hist = minion_corr_hist[a]
                 if len(hist) >= 2:
-                    t1, x1, z1 = hist[-1]
-                    t0, x0, z0 = hist[-2]
+                    t1, x1, z1, start = hist[-1]
+                    t0, x0, z0, _ = hist[-2]
                     if 0.0 < (t1 - t0) <= 0.5 and 0.0 <= (t - t1) <= 0.15:
                         vx, vz = x1 - x0, z1 - z0
                         step_len = math.hypot(vx, vz)
                         dx, dz = x - x1, z - z1
                         jump_len = math.hypot(dx, dz)
                         if step_len > 0.1 and jump_len > 0.3 and (vx * dx + vz * dz) < -0.3 * step_len:
-                            minion_corr_backjumps += 1
-                hist.append((t, x, z))
+                            if not (standard_blitz and is_unowned_lane_minion(a)
+                                    and blitz_lane_arrival(records, start, record_index)):
+                                minion_corr_backjumps += 1
+                hist.append((t, x, z, record_index))
         elif op == OP_PLAY_PFX and len(body) >= 24:
             pfx_total += 1
             ek, a = struct.unpack_from(">II", body, 0)
@@ -2729,6 +3385,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             pid = struct.unpack_from(">I", body, 0)[0]
             opd = struct.unpack_from(">H", body, 40)[0]
             shooter = dyn_slot_to_actor.get(body[42])
+            piercing.fire(shooter, t, body)
             if opd == FORWARD_BARRAGE_PROJECTILE:
                 barrage.fire(shooter, pid, t)
             mark_src_visual(shooter, t)
@@ -2747,6 +3404,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             det_total += 1
             pid = struct.unpack_from(">I", body, 0)[0]
             barrage.detonate(pid, t, body[4:17])
+            piercing.detonate(pid, t, body)
             warhawk.detonate(t, body)
             det_per_pid[pid] += 1
             ft = proj_fire_t.get(pid)
@@ -2773,15 +3431,20 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 if tgt in barrier_balance:
                     # 041E already consumes a barrier. Keep the balance for
                     # later deltas, without manufacturing a second loss record.
+                    if entity_tpl.get(src) in TURRET_TEMPLATES and barrier_balance[tgt] > 0:
+                        turret_evidence.barrier_at_impact[src, tgt, t] = barrier_balance[tgt]
                     barrier_balance[tgt] = max(0.0, barrier_balance[tgt] + val)
                 if word == CRYSTAL_IMPACT_WORD:
                     impact_000a_total += 1
                     if ty == 0:
                         impact_000a_ty0 += 1
+                        weapon_actions.hit(src, tgt, t, entity_tpl.get(src))
                     if src in hero_set:
                         impact_000a_tgts_by_tick[(ci, round(t, 4), src)].add(tgt)
                         if ty == 1 and src in barrage.active:
                             barrage.hits.add((src, tgt, t))
+                        if ty == 1 and body[15] == 0:
+                            piercing.hit(src, tgt, t, val)
                         if abs(val) >= 50.0:
                             impact_000a_by_tick[(ci, round(t, 4), src, tgt)].append((val, ty))
                             impact_000a_all_hits[(src, tgt)].append((ci, t, val))
@@ -2792,6 +3455,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                     turret_evidence.lane_hits[tgt].append((t, src, -val))
                 if entity_tpl.get(src) in TURRET_TEMPLATES:
                     if tgt in hero_set:
+                        if word == BASIC_ATTACK_IMPACT_WORD and ty == TURRET_IMPACT_TYPE:
+                            turret_evidence.weapon_impacts.add((src, tgt, t))
                         turret_hero_hits_all[src].append((t, tgt, -val))
                         turret_hero_hits_pair[(src, tgt)].append((t, -val))
                     else:
@@ -2852,6 +3517,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         for i in range(len(pts) - 1):
             t0, x0, z0, op0, ms0 = pts[i]
             t1, x1, z1, op1, ms1 = pts[i + 1]
+            # The pad is public registration data. The first visible fix
+            # starts the next ordinary walk at its actual coordinates.
+            if op1 == "042E reveal":
+                continue
             seg_ms = max(ms0, ms1)
             dt = t1 - t0
             dist = math.hypot(x1 - x0, z1 - z0)
@@ -2865,7 +3534,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if any(b0 - 0.2 <= t1 and b1 + 0.2 >= t0 for b0, b1 in local_spd_list):
                 continue
             walk_t0 = t0
-            if op0 in ("03FB", "042E"):
+            if op0 in ("03FB", "042E", "042E reveal"):
                 first_move = next((mt for mt, *_ in mv_list if t0 <= mt <= t1), None)
                 if first_move is not None and first_move > t0:
                     # ReplayLocomotion::append records movement_step(tick)
@@ -2904,6 +3573,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 continue
             seg_ms_eff = avg_decl_ms(a, walk_t0, t1, seg_ms)
             seg_ms_eff += vanguard_distance(a, walk_t0, t1) / walk_dt
+            seg_ms_eff += river.distance(a, walk_t0, t1, z0, z1) / walk_dt
+            if op0 == "03F3" and op1 == "03FB":
+                walk_dt = walk_clocks.get((a, t0, t1), walk_dt)
             obs_spd = dist / walk_dt
             ratio = obs_spd / seg_ms_eff
             excess_pct = (ratio - 1.0) * 100.0
@@ -3096,6 +3768,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     impact_000a_ty0_pct = (
         impact_000a_ty0 / impact_000a_total * 100.0 if impact_000a_total else 0.0
     )
+    weapon_components = sum(weapon_actions.hits.values())
+    crystal_candidates = impact_000a_total - weapon_components
+    unexplained_ty0 = impact_000a_ty0 - weapon_components
+    unexplained_ty0_pct = (100.0 * unexplained_ty0 / crystal_candidates
+                           if crystal_candidates else 0.0)
     warhawk_backed = warhawk.confirmed()
     orphan_player_hits = [hit for hit in orphan_player_hits if hit["record"] not in warhawk_backed]
     orphan_player_dmg_pct = (
@@ -3151,6 +3828,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             hero_f9fb_stutter_max_actor = a_s
 
     spurious_stop_0409_per_min = spurious_stop_0409_total / duration_min
+    missing_destroy = {
+        actor for actor, last in combat_child_last_ci.items()
+        if actor not in destroyed_or_dead_entities and last < max_ci - 1
+    }
     leaked_combat_children = [
         {
             "actor": a_c,
@@ -3159,7 +3840,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "last_ci": last_ci_c,
         }
         for a_c, last_ci_c in sorted(combat_child_last_ci.items())
-        if a_c not in destroyed_or_dead_entities and last_ci_c < max_ci - 1
+        if a_c in gauntlets.stale or (a_c in missing_destroy and a_c not in gauntlets.confirmed)
     ]
     leaked_pv_inf_buffs = [
         {
@@ -3281,6 +3962,14 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             }
             if absorbed:
                 entry.update(shielded_target=absorbed.target, shielded_damage=round(absorbed.damage, 3))
+            elif ratio_b < 1.4:
+                peak = turret_evidence.guarded_peak(
+                    turret_a, hero_a, b, shots, all_t_hits, resets, hero_barriers
+                )
+                if peak is not None:
+                    ratio_b = peak / first_d
+                    entry.update(observed_ratio=entry["ratio"], unguarded_peak=round(peak, 3),
+                                 ratio=round(ratio_b, 3))
             if (absorbed and absorbed.already_capped) or turret_already_at_cap(
                 t0_b, [(t, pid) for t, pid, target in shots if target == hero_a], resets,
                 hero_barriers[hero_a],
@@ -3367,7 +4056,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         has_intervening_fire = any(
             tp + 0.01 < t2 <= tf_first for t2 in hero_040d_times.get((sh, tg), ())
         )
-        if not has_intervening_fire:
+        if not has_intervening_fire and not piercing.confirms(sh, tg, tp, *bonuses[0]):
             seen_premature_keys.add(key)
             premature_0ms_ranged_bonus.append({
                 "t": round(tp, 3),
@@ -3523,9 +4212,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "verified_note_cycles": verified_notes,
         },
         "impact_crystal_ty_official": {
-            "pass": impact_000a_total == 0 or impact_000a_ty0_pct <= 5.0,
-            "value": f"{impact_000a_ty0}/{impact_000a_total} ty=0 ({impact_000a_ty0_pct:.1f}%)",
-            "threshold": "<= 5.0% negative word=0x000A crystal damage with ty=0 (official uses ty=1)",
+            "pass": unexplained_ty0_pct <= 5.0,
+            "value": (f"{impact_000a_ty0}/{impact_000a_total} ty=0 ({impact_000a_ty0_pct:.1f}%), "
+                      f"{weapon_components} weapon components, "
+                      f"{unexplained_ty0}/{crystal_candidates} unexplained ({unexplained_ty0_pct:.1f}%)"),
+            "threshold": "<= 5.0% ty=0 among negative word=0x000A hits outside verified weapon components",
         },
         "no_premature_0ms_ranged_bonus": {
             "pass": len(premature_0ms_ranged_bonus) == 0,
@@ -3686,7 +4377,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 f"leaked_pv_inf={len(leaked_pv_inf_buffs)}, "
                 f"mutated_inf_no_0445={len(leaked_mutated_inf_buffs)}"
             ),
-            "threshold": "0 expired 0x03F2 combat children missing 0x040B, 0 accumulated (>=2) uncancelled persistent visual infinite buffs, 0 0x0441-mutated infinite buffs missing 0x0445",
+            "threshold": "0 combat children without a witnessed end or restored after expiry, 0 accumulated (>=2) uncancelled persistent visual infinite buffs, 0 0x0441-mutated infinite buffs missing 0x0445",
         },
         "hero_no_043c_cast_cancel_loop": {
             "pass": len(cancel_043c_loops) == 0 and cancel_043c_max_pm <= 5.0,
@@ -3746,6 +4437,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "corr_042e_nonhero": corr_nonhero,
                 "corr_042e_hz": round(corr_hz, 2),
                 "corr_042e_gt5u_jumps": len(corr_large_jumps),
+                "corr_042e_idris_exits": weapon_actions.exit_corrections,
+                "corr_042e_aral_reveals": len(aral_reveals),
+                "corr_042e_aral_reveal_jumps": len(aral_reveal_jumps),
+                "sample_aral_reveal_jumps": aral_reveal_jumps[:8],
                 "hero_rapid_042e_total": hero_rapid_042e_total,
                 "hero_rapid_042e_per_min": round(hero_rapid_042e_per_min, 2),
                 "hero_rapid_042e_avg_hero_per_min": round(hero_rapid_042e_avg_hero_pm, 2),
@@ -3842,6 +4537,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "impact_000a_total": impact_000a_total,
                 "impact_000a_ty0": impact_000a_ty0,
                 "impact_000a_ty0_pct": round(impact_000a_ty0_pct, 2),
+                "impact_000a_amael_dash": weapon_actions.hits[AMAEL_TEMPLATE],
+                "impact_000a_idris_sweep": weapon_actions.hits[IDRIS_TEMPLATE],
+                "impact_000a_unexplained_ty0": unexplained_ty0,
+                "impact_000a_unexplained_ty0_pct": round(unexplained_ty0_pct, 2),
                 "premature_0ms_ranged_bonus_count": len(premature_0ms_ranged_bonus),
                 "sample_premature_0ms_ranged_bonus": premature_0ms_ranged_bonus[:6],
                 "player_actor": player_actor,
@@ -3864,6 +4563,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "hero_spawn_gt60_with_items": hero_spawn_gt60_with_items,
                 "hero_spawn_bad_items": hero_spawn_bad_items[:6],
                 "child_pet_spawn_total": child_pet_spawn_total,
+                "combat_children_without_destroy": len(missing_destroy),
+                "gauntlet_warnings_formed": len(gauntlets.confirmed),
+                "gauntlet_warnings_restored_late": len(gauntlets.stale),
                 "child_pet_zero_skin": child_pet_zero_skin[:6],
                 "child_only_buff_on_hero": child_only_buff_on_hero[:6],
                 "churn_chain_total": churn_chain_total,
@@ -3917,6 +4619,13 @@ def print_report(result: dict) -> None:
                 f"    a={s['actor']}({s['hero']}) t={s['t0']}->{s['t1']} ({s['dt']}s) "
                 f"d={s['dist']}u obs={s['obs_speed']} vs decl={s['decl_ms']} ({s['ratio']}x, {s['excess_pct']:+.1f}%)"
             )
+    if mv["corr_042e_aral_reveals"]:
+        print(
+            f"  ARAL first visible positions after hidden pads {mv['corr_042e_aral_reveals']}, "
+            f"including {mv['corr_042e_aral_reveal_jumps']} apparent jumps"
+        )
+        for j in mv["sample_aral_reveal_jumps"][:4]:
+            print(f"    a={j['actor']}({j['hero']}) t={j['t']} {j['from']}->{j['to']} d={j['dist']}u")
     if mv["top_corr_jumps"]:
         print("  Top unexplained >5u 0x042E jumps:")
         for j in mv["top_corr_jumps"][:4]:
@@ -4008,7 +4717,7 @@ def print_report(result: dict) -> None:
         for cs in cb["churn_chain_invalid_src"][:6]:
             print(f"    t={cs['t']}s tgt={cs['target']} src={cs['source']} def={cs['def']}")
     if cb["leaked_combat_children"]:
-        print("  Expired 0x03F2 combat children missing 0x040B cleanup:")
+        print("  Combat children with no witnessed end or restored after expiry:")
         for lc in cb["leaked_combat_children"][:6]:
             print(f"    a={lc['actor']} tpl={lc['template']} chunks={lc['first_ci']}..{lc['last_ci']}")
     if cb["leaked_pv_inf_buffs"]:
@@ -4031,7 +4740,7 @@ def main() -> int:
         description="Verify VGR wire-protocol contract (movement, combat causality, VFX cleanliness)."
     )
     parser.add_argument("targets", nargs="+", type=Path, help="One or more replay directories or `.vgr` files")
-    parser.add_argument("--include-partial", action="store_true", help="Include incomplete `.vgr.partial` chunks")
+    parser.add_argument("--include-partial", action="store_true", help="Include .vgr.partial chunks when scanning directories")
     parser.add_argument("--json", type=str, default=None, help="Write JSON report to file path (or '-' for stdout)")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if any target fails any check")
     args = parser.parse_args()

@@ -6,11 +6,18 @@ import math
 from pathlib import Path
 import struct
 
-from hero_event_report import OP_LEVEL_UP, SCENE_SETTINGS, aral_events, vgr_events
+from hero_event_report import (
+    OP_CRYSTAL_SHATTERED,
+    OP_LEVEL_UP,
+    SCENE_SETTINGS,
+    aral_events,
+    vgr_events,
+)
 from verify_hero_levels import ACTOR, IDENTITY, LEVEL_INCREMENT, MAX_LEVEL
 from verify_passive_income import ARAL, RISE, VARYA_TEMPLATE
 from verify_wire_contract import (
     OP_ACTOR_DEATH,
+    OP_ACTOR_RESPAWN,
     OP_HERO_SPAWN,
     OP_MOD_ATTR,
     OP_MOD_RES,
@@ -19,6 +26,7 @@ from verify_wire_contract import (
 
 F32 = struct.Struct(">f")
 LEVEL_XP = struct.Struct(">294xf20xf")
+DEATH_STATE = struct.Struct(">330xI")
 DEATH = struct.Struct(">II")
 RESOURCE = struct.Struct(">IfBBBB2s")
 ENERGY, GOLD, XP, KILL_RUN = 2, 6, 8, 9
@@ -46,6 +54,11 @@ class Hero:
 class Totals:
     groups: int = 0
     awards: int = 0
+    post_shatter_groups: int = 0
+    post_shatter_awards: int = 0
+    fallen_awards: int = 0
+    fallen_levels: int = 0
+    npc_credits_without_xp: int = 0
     unmatched: int = 0
     levels: int = 0
     payments: int = 0
@@ -58,13 +71,32 @@ class Kill:
     credited: bool = False
     payouts: list = field(default_factory=list)
     npc_finish: bool = False
+    post_shatter: bool = False
+
+    @property
+    def expects_xp(self):
+        # ARAL 06 and 07 each have a direct hero finish after 0452.
+        # The finisher still receives 041D/8, without a 041D/9 increment.
+        return self.credited or self.post_shatter
 
     def verify(self, aral, result):
-        # Do not infer XP eligibility from assists. A dead killer or a
-        # declaration can also leave no observable killer XP for this death.
+        # All 67 ARAL hero finishers receive XP, including the two already
+        # waiting to respawn. A tower's credited hero can be out of range.
         recipients = [actor for actor, _, _ in self.payouts]
         if (
-            not self.credited
+            aral
+            and self.credited
+            and not self.npc_finish
+            and self.killer not in recipients
+        ):
+            raise ValueError(f"missing direct kill XP for actor {self.killer}")
+        # A credited nonhero finish can leave the entire team outside XP
+        # range. The public stream alone cannot establish their distances.
+        if self.npc_finish and self.credited and not recipients:
+            result.npc_credits_without_xp += 1
+            return
+        if (
+            not self.expects_xp
             or not recipients
             or (not self.npc_finish and self.killer not in recipients)
         ):
@@ -95,28 +127,37 @@ class Kill:
                 )
             if use_share:
                 shared = expected
-        result.groups += 1
-        result.awards += count
+        if self.post_shatter:
+            result.post_shatter_groups += 1
+            result.post_shatter_awards += count
+        else:
+            result.groups += 1
+            result.awards += count
 
 
 def check(events, *, aral):
     heroes = {}
+    fallen = set()
     result = Totals()
     scene = aral
     payments = ARAL if aral else RISE
     pending = due = prior = None
     npc_victim = None
     energy = False
+    shattered = False
     for op, body in events:
         previous, prior = prior, (op, body)
         if op == OP_MOD_RES and len(body) != RESOURCE.size:
             raise ValueError("incorrect 041D width")
         actor = ACTOR.unpack_from(body)[0] if op in (OP_MOD_RES, OP_LEVEL_UP) else None
         index = body[8] if op == OP_MOD_RES else None
-        if pending and (
-            (pending.payouts and index != XP)
-            or op in (OP_ACTOR_DEATH, SCENE_SETTINGS, OP_HERO_SPAWN)
-        ):
+        boundary = op in (
+            OP_ACTOR_DEATH,
+            SCENE_SETTINGS,
+            OP_HERO_SPAWN,
+            OP_CRYSTAL_SHATTERED,
+        )
+        if pending and (boundary or (pending.payouts and index != XP)):
             pending.verify(aral, result)
             pending = None
         if due is not None:
@@ -135,11 +176,16 @@ def check(events, *, aral):
             hero.xp = f32(hero.xp - threshold(hero.level, aral))
             hero.level += 1
             result.levels += 1
+            result.fallen_levels += actor in fallen
             due = None
             continue
-        if op in (SCENE_SETTINGS, OP_HERO_SPAWN, OP_ACTOR_DEATH):
+        if boundary:
             npc_victim = None
-        if op == SCENE_SETTINGS:
+        if op == OP_CRYSTAL_SHATTERED and aral:
+            if shattered or body != bytes(6):
+                raise ValueError("invalid crystal shatter")
+            shattered = True
+        elif op == SCENE_SETTINGS:
             if body[:64].rstrip(b"\0") != RISE_SOLO_MODE:
                 raise ValueError("expected Solo Rise scene")
             scene = True
@@ -160,12 +206,23 @@ def check(events, *, aral):
                 ):
                     raise ValueError(f"invalid XP declaration for actor {actor}")
                 heroes[actor] = Hero(template, int(level), xp)
+                if len(body) >= DEATH_STATE.size:
+                    (state,) = DEATH_STATE.unpack_from(body)
+                    if state in (1, 2):
+                        fallen.add(actor)
+                    elif state == 0:
+                        fallen.discard(actor)
         elif op == OP_ACTOR_DEATH:
             victim, killer = DEATH.unpack_from(body)
+            if victim in heroes:
+                fallen.add(victim)
             if victim in heroes and killer in heroes and victim != killer:
-                pending = Kill(killer, heroes[victim].level)
+                pending = Kill(killer, heroes[victim].level, post_shatter=shattered)
             elif victim in heroes and killer not in heroes:
                 npc_victim = victim
+        elif op == OP_ACTOR_RESPAWN:
+            # 0431 marks the end of the death animation. Only 0432 revives.
+            fallen.discard(ACTOR.unpack_from(body)[0])
         elif op == OP_MOD_ATTR and npc_victim is not None:
             # A tower can land the last hit. Only the explicit kill
             # attribute identifies the hero paid for the elimination.
@@ -186,8 +243,13 @@ def check(events, *, aral):
             actor, amount, index, mode, first, second, padding = RESOURCE.unpack(body)
             hero = heroes[actor]
             pair = payments[hero.template == VARYA_TEMPLATE]
-            if pending and index == KILL_RUN and actor == pending.killer and not mode:
-                pending.credited = True
+            if index == KILL_RUN and not mode:
+                if shattered:
+                    raise ValueError(
+                        f"kill streak after crystal shatter for actor {actor}"
+                    )
+                if pending and actor == pending.killer:
+                    pending.credited = True
             if pending and index == GOLD and body[ACTOR.size :] == pair.gold:
                 pending.verify(aral, result)
                 pending = None
@@ -213,8 +275,9 @@ def check(events, *, aral):
                     # level or checkpoint updates the single-precision balance.
                     hero.xp += amount
                     continue
-            elif pending and pending.credited:
+            elif pending and pending.expects_xp:
                 pending.payouts.append((actor, hero.level, amount))
+                result.fallen_awards += actor in fallen
             hero.xp = f32(hero.xp + amount)
     if pending:
         pending.verify(aral, result)
@@ -244,6 +307,9 @@ def main():
                 parser.exit(1, f"{kind} {i} failed: {error}\n")
             print(
                 f"{kind} {i}, {result.awards} XP awards in {result.groups} credited kills, "
+                f"{result.post_shatter_awards} XP awards in {result.post_shatter_groups} deaths after shatter, "
+                f"{result.fallen_awards} awards and {result.fallen_levels} levels during respawn, "
+                f"{result.npc_credits_without_xp} credited nonhero finishes without XP, "
                 f"{result.unmatched} unmatched deaths, {result.levels} levels in {result.payments} payments"
             )
 

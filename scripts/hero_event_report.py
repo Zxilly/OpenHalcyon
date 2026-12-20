@@ -11,6 +11,7 @@ import struct
 from verify_hero_campaign import load, verify
 from verify_wire_contract import (
     OP_ACTOR_DEATH,
+    OP_ACTOR_RESPAWN,
     OP_APPLY_BUFF_COMPACT,
     OP_APPLY_BUFF_EXTENDED,
     OP_FIRE_PROJ,
@@ -174,6 +175,7 @@ def vgr_events(path, *, include_partial=False):
 SCENE_SETTINGS = 0x046F
 OP_LEVEL_UP = 0x0434
 OP_MODIFY_COOLDOWN = 0x0428
+OP_CRYSTAL_SHATTERED = 0x0452
 ARAL_SCENE = b"*GameMode_Aral_Casual*"
 PREVIEW_BYTES = 48
 ARAL_FRAME_BYTES = {
@@ -181,6 +183,8 @@ ARAL_FRAME_BYTES = {
     OP_HERO_SPAWN: 752,
     OP_LEVEL_UP: 16,
     OP_ACTOR_DEATH: 16,
+    OP_ACTOR_RESPAWN: 24,
+    OP_CRYSTAL_SHATTERED: 8,
     OP_MOD_ATTR: 24,
     OP_MOD_RES: 16,
     OP_FIRE_PROJ: 24,

@@ -4,7 +4,25 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from verify_wire_contract import BlitzBoosts, HERO_TEMPLATE_NAMES, verify_replay
+from verify_wire_contract import (
+    BlitzBoosts, HERO_TEMPLATE_NAMES, RiverBoosts, live_vgr_records, verify_replay, vgr_records,
+)
+
+
+class RecordingClock(unittest.TestCase):
+    def test_only_complete_host_streams_require_ordered_tick_labels(self):
+        def raw(*times):
+            return b"".join(struct.pack(">fIH", t, 2, 0xFFFF) for t in times)
+
+        local = raw(1.25, 1.25, 7.5)
+        self.assertEqual(live_vgr_records(local, "local", 1.25), list(vgr_records(local)))
+        for partial in [b"", local[:-1], local + b"\0", local + struct.pack(">fI", 8, 1)]:
+            with self.assertRaisesRegex(ValueError, "incomplete reference chunk"):
+                live_vgr_records(partial, "local")
+        for times in [(0.55,), (1.25, 1.20), (1.25, 1.26), (float("inf"),), (float("nan"),)]:
+            with self.subTest(times=times), self.assertRaisesRegex(ValueError, "invalid frame time"):
+                live_vgr_records(raw(*times), "local", 1.0)
+            self.assertEqual(len(list(vgr_records(raw(*times) + b"\0"))), len(times))
 
 
 def hero(template, actor, team, slot):
@@ -281,6 +299,59 @@ class AttackRevealCheckpointTests(unittest.TestCase):
 
 
 class CombatChildTests(unittest.TestCase):
+    def gauntlet(self, *, owner=257, omit=None, mutate=None, delay=1.1, repeat=None, destroy=False):
+        # ARAL 04 #22520..22709. Use tick labels for the local manifest.
+        fixture = (Path(__file__).resolve().parents[1]
+                   / "crates/game/src/modes/aral/fixtures/ardan_gauntlet.tsv")
+        packets = {}
+        for line in fixture.read_text(encoding="utf8").splitlines()[1:]:
+            _, number, op, body = line.split("\t")
+            packets[int(number)] = (int(op, 16), bytes.fromhex(body))
+        first = frame(0, 0x03F3, hero(owner, 1500, 1, 14))
+        first += frame(0, 0x03F3, hero(257, 1501, 1, 15))
+        for number in (22520, 22521, 22708, 22709):
+            if number == omit:
+                continue
+            op, body = packets[number]
+            if mutate and mutate[0] == number:
+                _, offset = mutate
+                body = body[:offset] + bytes([body[offset] ^ 1]) + body[offset + 1:]
+            first += frame(1 if number < 22708 else 1 + delay, op, body)
+            if number == 22521 and repeat == "early":
+                first += frame(1.7, *packets[22520]) + frame(1.7, *packets[22521])
+        first += frame(9, 0x040B, struct.pack(">I2x", 0x1787))
+        if destroy:
+            first += frame(9, 0x040B, struct.pack(">I2x", 0x177D))
+        end = frame(30, 0x0470, b"\0")
+        if repeat == "late":
+            end = frame(30, *packets[22520]) + end
+        return replay_chunks(first, frame(10, 0x0470, b"\0"), frame(20, 0x0470, b"\0"), end)
+
+    def test_warning_can_end_silently_only_on_witnessed_arena_formation(self):
+        key = "combat_children_and_infinite_buffs_cleaned"
+        for repeat in (None, "early"):
+            replay = self.gauntlet(repeat=repeat)
+            self.assertTrue(replay["checks"][key]["pass"])
+            combat = replay["metrics"]["combat"]
+            self.assertEqual(combat["gauntlet_warnings_formed"], 1)
+            self.assertEqual(combat["combat_children_without_destroy"], 1)
+        explicit = self.gauntlet(omit=22708, destroy=True)
+        self.assertTrue(explicit["checks"][key]["pass"])
+        self.assertEqual(explicit["metrics"]["combat"]["gauntlet_warnings_formed"], 0)
+        for case in (
+            dict(owner=273), dict(omit=22521), dict(omit=22708), dict(omit=22709),
+            dict(delay=1.05), dict(delay=1.15), dict(mutate=(22521, 7)),
+            dict(mutate=(22521, 15)), dict(mutate=(22708, 115)),
+            dict(mutate=(22709, 8)), dict(mutate=(22709, 15)), dict(mutate=(22709, 21)),
+        ):
+            with self.subTest(case=case):
+                replay = self.gauntlet(**case)
+                self.assertFalse(replay["checks"][key]["pass"])
+                self.assertEqual(replay["metrics"]["combat"]["gauntlet_warnings_formed"], 0)
+        replay = self.gauntlet(repeat="late")
+        self.assertFalse(replay["checks"][key]["pass"])
+        self.assertEqual(replay["metrics"]["combat"]["gauntlet_warnings_restored_late"], 1)
+
     def test_skin_check_covers_the_full_child_catalog(self):
         import re
         from verify_wire_contract import COMBAT_CHILD_AND_PET_TEMPLATES
@@ -294,6 +365,8 @@ class CombatChildTests(unittest.TestCase):
             .split("}", 1)[0]
         )
         ids = {int(raw) for raw in re.findall(r"(?m)^\s*\w+\s*=\s*(\d+),", enum)}
+        neutral = (source.parent / "entity_template.rs").read_text(encoding="utf-8")
+        ids.add(int(re.search(r"JungleMinionTreeEntRootField\s*=\s*(\d+),", neutral)[1]))
         self.assertEqual(COMBAT_CHILD_AND_PET_TEMPLATES, ids)
         data = frame(0, 0x03F3, hero(413, 1500, 1, 14))
         for i, template in enumerate(sorted(ids)):
@@ -451,15 +524,263 @@ class RiseActorTests(unittest.TestCase):
                 self.assertIn(reason, result["value"])
 
 
-def checkpoint_metrics(first, second, source="manifest:5v5_bots_solo"):
+def replay_chunks(*chunks, source="manifest:5v5_bots_solo"):
     with TemporaryDirectory() as temp:
-        paths = [Path(temp) / name for name in ("first.vgr", "second.vgr")]
-        paths[0].write_bytes(first)
-        paths[1].write_bytes(second)
+        paths = []
+        for index, data in enumerate(chunks):
+            path = Path(temp) / f"{index}.vgr"
+            path.write_bytes(data)
+            paths.append(path)
         with patch(
             "verify_wire_contract.resolve_vgr_files", return_value=(source, paths)
         ):
-            return verify_replay(Path(temp))["metrics"]["movement"]
+            return verify_replay(Path(temp))
+
+
+def checkpoint_metrics(first, second, source="manifest:5v5_bots_solo"):
+    return replay_chunks(first, second, source=source)["metrics"]["movement"]
+
+
+class NativeWalkClockTests(unittest.TestCase):
+    # c65272bb #11705, #11843, #11857, #12291..12301 and #12587..12597.
+    ROUTE = bytes.fromhex("1241035c29c263e1480000000000")
+    STOP = bytes.fromhex("000005ee40745e3a3d75be29c2626698000000000000")
+    GOLD = bytes.fromhex("000005ee3e99999a060000000000")
+    XP = bytes.fromhex("000005ee3d75c290080001000000")
+    TIMES = (50.042, 50.042, 50.13421, 50.22446, 50.45147, 50.45147,
+             50.55335, 50.64839, 50.74569, 50.84336, 50.93708, 51.07748)
+
+    def audit(self, *, template=413, slot=18, route=ROUTE, xp=XP, times=TIMES,
+              stop=STOP, source="raw-vgr", solo=True, paid_before_stop=False):
+        mode = b"*GameMode_5v5_SoloBots*" if solo else b"*GameMode_Blitz*"
+        actor = bytearray(hero(template, 1518, 1, slot))
+        struct.pack_into(">3f", actor, 18, -.820055, .059996, -56.5314)
+        struct.pack_into(">f", actor, 74, 3.7)
+
+        def scene(t):
+            return frame(t, 0x046F, mode.ljust(70, b"\0")) + frame(t, 0x03F3, actor)
+
+        first = scene(40.) + frame(40., 0x0470, b"\0") + frame(49.62668, 0x03F8, route)
+        start, end = self.TIMES[0], self.TIMES[-1]
+        second = scene(start) + frame(start, 0x03F8, self.ROUTE[:9])
+        second += frame(start, 0x0470, b"\0")
+        for t in times:
+            if t == end and not paid_before_stop:
+                second += frame(end, 0x03FB, stop)
+            second += frame(t, 0x041D, self.GOLD) + frame(t, 0x041D, xp)
+        if paid_before_stop:
+            second += frame(end, 0x03FB, stop)
+        return checkpoint_metrics(first, second, source=source)
+
+    def test_batched_checkpoint_keeps_the_segment_and_the_ten_percent_limit(self):
+        movement = self.audit()
+        self.assertEqual(movement["walk_segments_evaluated"], 1)
+        self.assertEqual(movement["walk_max_excess_pct"], 9.)
+        self.assertEqual(movement["walk_segments_over_10pct_fast"], 0)
+        for change in (
+            dict(stop=self.STOP[:4] + struct.pack(">f", 3.95) + self.STOP[8:]),
+            dict(template=265), dict(slot=19), dict(solo=False),
+            dict(route=b"\x13" + self.ROUTE[1:]),
+            dict(route=self.ROUTE[:-1] + b"\1"),
+            dict(xp=b"\0\0\x05\xef" + self.XP[4:]),
+            dict(xp=self.XP[:-1] + b"\1"), dict(paid_before_stop=True),
+            dict(times=self.TIMES[1:]), dict(times=self.TIMES[:5] + self.TIMES[6:]),
+            dict(times=self.TIMES[:5] + self.TIMES[4:]),
+            dict(times=(self.TIMES[0], *self.TIMES)),
+            dict(source="manifest:5v5_bots_solo"),
+        ):
+            with self.subTest(change=change):
+                self.assertEqual(self.audit(**change)["walk_segments_over_10pct_fast"], 1)
+
+
+class RiverBoostTests(unittest.TestCase):
+    # c65272bb #3449, #3457, #8189, #8207 and #8410..11.
+    CHECKER = bytes.fromhex("000005f2ffffffffbc000000198500ba000000000000")
+    OWNER = bytes.fromhex("000005dcffffffffbc000000198d00ba000000000000")
+    NORTH = bytes.fromhex(
+        "000005f2ffffffff3800000021c200bc00013f80000000000000000000000000000000000000"
+    )
+    RENEW = bytes.fromhex(
+        "000005f2ffffffff3800000021c900bc00013f80000000000000000000000000000000000000"
+    )
+    INCOMING = bytes.fromhex("000005f2ffffffff45000000222600bb000000000000")
+    CANCEL = bytes.fromhex("000005f2000021c2000000000000")
+
+    def test_only_the_first_handle_cancels_renewals_and_overlaps_count_once(self):
+        r = RiverBoosts()
+        r.apply(5., 0x043E, self.CHECKER)
+        r.apply(5., 0x043E, self.OWNER)
+        r.apply(31.75, 0x043F, self.NORTH)
+        r.apply(32.05, 0x043F, self.RENEW)
+        self.assertAlmostEqual(r.distance(1522, 31., 33., 47., 52.), 1.5 * .8)
+        self.assertEqual(r.distance(1500, 31., 33., 47., 52.), 0.)
+        self.assertEqual(r.distance(1522, 31., 33., -47., -52.), 0.)
+        r.end(1522, 32.1, 8649)
+        self.assertAlmostEqual(r.distance(1522, 32., 33., 47., 52.), 1.5 * .55)
+        actor, instance = struct.unpack_from(">II", self.CANCEL)
+        r.end(actor, 32.25, instance)
+        self.assertAlmostEqual(r.distance(1522, 32., 33., 47., 52.), 1.5 * .25)
+        r.apply(34.95, 0x043F, self.NORTH)
+        r.apply(35., 0x043E, self.INCOMING)
+        r.apply(35.1, 0x043F, self.RENEW)
+        self.assertAlmostEqual(r.distance(1522, 34., 36., 47., 52.), 1.5 * .05)
+        r.apply(40., 0x043F, self.RENEW)
+        self.assertEqual(r.distance(1522, 40., 41., 47., 52.), .75)
+
+    def test_malformed_or_unregistered_pulses_never_raise_the_speed_bound(self):
+        n = self.NORTH
+        for offset, replacement in (
+            (4, bytes(4)), (8, b"\x38\x01"), (8, bytes(2)), (10, bytes(4)),
+            (16, b"\0\x02"), (18, bytes(4)), (22, b"\x01"), (37, b"\x01"),
+        ):
+            with self.subTest(offset=offset):
+                r = RiverBoosts()
+                r.apply(5., 0x043E, self.CHECKER)
+                r.apply(32., 0x043F, n[:offset] + replacement + n[offset + len(replacement):])
+                self.assertEqual(r.distance(1522, 32., 33., 47., 52.), 0.)
+        r = RiverBoosts()
+        r.apply(5., 0x043E, self.OWNER)
+        r.apply(5., 0x043E, self.CHECKER[:10] + self.OWNER[10:])
+        r.apply(32., 0x043F, n)
+        r.apply(33., 0x043F, n[:-1])
+        r.apply(34., 0x043E, n)
+        self.assertEqual(r.distance(1522, 31., 35., 47., 52.), 0.)
+
+    def test_movement_gate_still_detects_excess_during_a_real_boost_and_a_lock(self):
+        def audit(distance, boost=True, lock=False, solo=True):
+            mode = b"*GameMode_5v5_SoloBots*" if solo else b"*GameMode_Blitz*"
+            actor = bytearray(hero(265, 1522, 1, 17))
+            struct.pack_into(">3f", actor, 18, 0., 0., 48.)
+            struct.pack_into(">f", actor, 74, 4.)
+            data = frame(40., 0x046F, mode.ljust(69, b"\0")) + frame(40., 0x03F3, actor)
+            data += frame(40., 0x043E, self.CHECKER)
+            if lock:
+                data += frame(40., 0x043E, self.INCOMING)
+            if boost:
+                data += frame(40., 0x043F, self.NORTH)
+            data += frame(41., 0x042E, struct.pack(">IffH", 1522, 0., 48. + distance, 0))
+            return replay_chunks(data)["checks"]["walk_speed_excess_lt_10pct"]["pass"]
+
+        self.assertTrue(audit(4.75))
+        self.assertFalse(audit(5.3))
+        self.assertFalse(audit(4.75, boost=False))
+        self.assertFalse(audit(4.75, lock=True))
+        self.assertFalse(audit(4.75, solo=False))
+
+
+class WeaponAbilityTests(unittest.TestCase):
+    # ARAL 01 #4359..4362, #4371 and ARAL 02 #6556..6559, #6566.
+    DASH = (
+        (0x043F, "000005e0000005e038cc00001196003400010000000000000000000000d50000000000000000"),
+        (0x040D, "000011983e3270a00000000000d51414140000000000"),
+        (0x0403, "000005e042340065c0221b343d192e1f40d78f110000"),
+        (0x042E, "000005e040963be43fafcabf0000"),
+        (0x041E, "000005df000005e0c18a7d7c000a0000000000000000"),
+    )
+    RETURN = (
+        (0x043F, "000005dc000005dc380000001292003400010000000000000000000000d60000000000000000"),
+        (0x040D, "000012943e3270a00000000000d61010100000000000"),
+        (0x0403, "000005dc420555923fa9a92b3d192e1f4009aa680000"),
+        (0x042E, "000005dcc0da580040fe516b0000"),
+        (0x041E, "000005df000005dcc1cf4f73000a0000000000000000"),
+    )
+    # ARAL 00 #25338, #25553..25560, #25566. The leap's destination
+    # differs from the orbit's final anchor on 042E and 0407.
+    SWEEP = (
+        (0x0406, "000005dc0000000000000000000005dd00000000c19b40c23d192e1f40801aa2000000000000"),
+        (0x0416, "000005dcc15764f93ac26a00409a240f050000000000"),
+        (0x042E, "000005dcc19b40c240801aa20000"),
+        (0x043E, "000005dc000005dc406600001bab003d000000000000"),
+        (0x043E, "000005dc000005dc3a6600001bac0332000000000000"),
+        (0x0445, "000005dc00001b77000000000000"),
+        (0x0428, "000005dc5db5e8d741ed00000100"),
+        (0x0445, "000005dc00001b79000000000000"),
+        (0x0407, "000005dcc19b40c23d192e1f40801aa2000000000000"),
+        (0x041E, "0000182f000005dcc3160000000a0000000000000000"),
+    )
+
+    def verify(self, packets, *, template=None, slot=None, omit=None, mutate=None, delay=0.,
+               interrupt=None, late_end=False, extra=b""):
+        orbit = packets == self.SWEEP
+        actor = 1504 if packets == self.DASH else 1500
+        slot = slot if slot is not None else (20 if actor == 1504 else 16)
+        data = frame(0, 0x03F3, hero(template or (273 if orbit else 925), actor, 1, slot))
+        data += frame(0, 0x03F3, hero(257, 1501, 2, 17))
+        data += frame(0, 0x03F3, hero(397, 1503, 2, 19))
+        for index, (op, sample) in enumerate(packets):
+            if orbit and op == 0x0416:
+                data += frame(1.9, 0x042E, struct.pack(">Iff2x", actor, 0., 0.))
+            if index == omit:
+                continue
+            body = bytearray.fromhex(sample)
+            if mutate and index == mutate[0]:
+                body[mutate[1]] ^= 1
+            t = 1. if op == 0x0406 else 2.
+            if op == 0x0407 and late_end:
+                t += .05
+            if op == 0x041E:
+                if interrupt:
+                    data += frame(2., interrupt, struct.pack(">I18x", actor))
+                t += delay
+            data += frame(t, op, body)
+        return replay_chunks(data + extra)
+
+    def test_amael_requires_the_tracked_self_projectile_and_motion_anchor(self):
+        key = "impact_crystal_ty_official"
+        for packets in (self.DASH, self.RETURN):
+            for delay in (0., .3):
+                replay = self.verify(packets, delay=delay)
+                combat = replay["metrics"]["combat"]
+                self.assertEqual(combat["impact_000a_ty0_pct"], 100.)
+                self.assertEqual(combat["impact_000a_amael_dash"], 1)
+                self.assertEqual(combat["impact_000a_unexplained_ty0"], 0)
+                self.assertTrue(replay["checks"][key]["pass"])
+        for case in (
+            dict(template=273), dict(slot=21), dict(delay=.35), dict(interrupt=0x0430),
+            dict(interrupt=0x0432), *[dict(omit=i) for i in range(4)],
+            *[dict(mutate=(0, offset)) for offset in (7, 8, 15, 17, 29, 37)],
+            *[dict(mutate=(1, offset)) for offset in (4, 13, 16, 21)],
+            dict(mutate=(2, 20)), dict(mutate=(3, 3)), dict(mutate=(4, 7)),
+        ):
+            with self.subTest(case=case):
+                replay = self.verify(self.DASH, **case)
+                self.assertFalse(replay["checks"][key]["pass"])
+                self.assertEqual(replay["metrics"]["combat"]["impact_000a_amael_dash"], 0)
+
+    def test_sweep_requires_matching_attachment_release_and_correction(self):
+        for delay in (0., .2):
+            replay = self.verify(self.SWEEP, delay=delay)
+            movement = replay["metrics"]["movement"]
+            self.assertEqual(movement["corr_042e_idris_exits"], 1)
+            self.assertEqual(movement["corr_042e_gt5u_jumps"], 0)
+            self.assertEqual(replay["metrics"]["combat"]["impact_000a_idris_sweep"], 1)
+        for case in (
+            dict(template=925), dict(omit=0), dict(mutate=(0, 15)), dict(mutate=(1, 16)),
+            dict(mutate=(3, 7)), dict(mutate=(4, 15)), dict(mutate=(6, 4)), dict(omit=7),
+            dict(mutate=(8, 3)), dict(mutate=(8, 4)), dict(late_end=True, delay=.05),
+        ):
+            with self.subTest(case=case):
+                replay = self.verify(self.SWEEP, **case)
+                movement = replay["metrics"]["movement"]
+                self.assertEqual(movement["corr_042e_idris_exits"], 0)
+                self.assertEqual(movement["corr_042e_gt5u_jumps"], 1)
+                self.assertEqual(replay["metrics"]["combat"]["impact_000a_idris_sweep"], 0)
+        late = self.verify(self.SWEEP, delay=.25)
+        self.assertEqual(late["metrics"]["combat"]["impact_000a_unexplained_ty0"], 1)
+
+    def test_one_credit_per_victim_preserves_the_residual_five_percent_cap(self):
+        for packets in (self.SWEEP, self.DASH):
+            hit = bytes.fromhex(packets[-1][1])
+            duplicate = frame(2., 0x041E, hit)
+            other = frame(2., 0x041E, struct.pack(">I", 1905) + hit[4:])
+            crystal = frame(3., 0x041E, hit[:14] + b"\x01" + hit[15:])
+            for count, passed in ((18, False), (19, True)):
+                replay = self.verify(packets, extra=duplicate + other + crystal * count)
+                combat = replay["metrics"]["combat"]
+                self.assertEqual(combat["impact_000a_total"], 3 + count)
+                self.assertEqual(combat["impact_000a_ty0"], 3)
+                self.assertEqual(combat["impact_000a_unexplained_ty0"], 1)
+                self.assertEqual(replay["checks"]["impact_crystal_ty_official"]["pass"], passed)
 
 
 def inara_spawn(x, z, flat=0.0):
@@ -470,6 +791,39 @@ def inara_spawn(x, z, flat=0.0):
 
 
 class RiseRecallWalkTests(unittest.TestCase):
+    def stationary_respawn(
+        self, *, op=0x0432, start=1140., prior=False, x=101., team=2,
+        interrupt=False, correction=(55.740383, 22.084240), source="manifest:5v5_bots_solo",
+    ):
+        # Local enemy Tony, first outbound order on the checkpoint tick.
+        first = frame(1130., 0x03F3, hero(925, 1500, 1, 14))
+        first += frame(1130., 0x03F3, hero(397, 1505, team, 21))
+        first += frame(1139.8, op, bytes.fromhex("000005e142ca000000000000c0400000000000000000"))
+        order = bytes.fromhex("1542619f1441afbeec")
+        if prior:
+            first += frame(1139.9, 0x03F8, order)
+        actor = bytearray(hero(397, 1505, team, 21))
+        struct.pack_into(">fff", actor, 18, x, .06, -3.)
+        struct.pack_into(">ff", actor, 74, 3.9, 1.)
+        second = frame(1140., 0x03F3, actor)
+        if start is not None:
+            second += frame(start, 0x03F8, order)
+        if interrupt:
+            second += frame(1141., 0x041E, struct.pack(">IIfHB7x", 1500, 1505, -5., 5, 0))
+        second += frame(1148.6, 0x03F8, struct.pack(">Bff5x", 21, 48.60535, 21.96822))
+        second += frame(1148.6, 0x042E, struct.pack(">Iff2x", 1505, *correction))
+        return checkpoint_metrics(first, second, source)["corr_042e_gt5u_jumps"]
+
+    def test_stationary_respawn_requires_first_order_at_the_same_fountain_checkpoint(self):
+        self.assertEqual(self.stationary_respawn(), 0)
+        for case in (
+            dict(op=0x0409), dict(x=100.95), dict(prior=True), dict(start=None),
+            dict(start=1140.05), dict(interrupt=True), dict(team=1),
+            dict(source="raw-vgr"), dict(correction=(48., 22.084240)),
+        ):
+            with self.subTest(case=case):
+                self.assertEqual(self.stationary_respawn(**case), 1)
+
     def correction(
         self, *, early=False, team=2, viewer=1, source="manifest:5v5_bots_solo",
         omit=None, timeout_instance=0x31000C, checkpoint_pos=None, teleport=(101., -3.),
@@ -925,6 +1279,53 @@ class WalkCheckpointTests(unittest.TestCase):
                 self.assertEqual(fast["walk_segments_over_10pct_fast"], 1)
 
 
+class BlitzLaneArrivalTests(unittest.TestCase):
+    @staticmethod
+    def check(*, kind="manifest:blitz_bots_solo", slot=75, speed=3.7, owner=0xFFFFFFFF,
+              template=288, goal=(19.5, 5.5), landing=188.15, order_time=188.05, extra=b"",
+              order=True, route_slot=75, origin_time=188.05, pad=b""):
+        # Seed 20261127, chunk 18. Exact 03F8 and 042E values, minimal
+        # declaration with the native speed, owner and slot fields.
+        spawn = bytearray(122)
+        struct.pack_into(">III", spawn, 0, template, 0, 2383)
+        struct.pack_into(">f", spawn, 52, speed)
+        struct.pack_into(">IB", spawn, 112, owner, slot)
+        start = frame(180, 0x03F3, hero(275, 1500, 1, 17)) + frame(180, 0x03F2, spawn)
+        turn = frame(187.7, 0x042E, bytes.fromhex("0000094f419c41cb40ac223c"))
+        if order:
+            turn += frame(order_time, 0x03F8, struct.pack(">Bff", route_slot, *goal) + pad)
+        turn += frame(origin_time, 0x042E, bytes.fromhex("0000094f419da95a40a7640e"))
+        finish = frame(landing, 0x042E, bytes.fromhex("0000094f419c000040b00000"))
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "lane.vgr"
+            path.write_bytes(start + turn + extra + finish)
+            with patch("verify_wire_contract.resolve_vgr_files", return_value=(kind, [path])):
+                return verify_replay(path)["checks"]["minion_corr_042e_no_backjump"]
+
+    def test_ordered_turn_reaches_the_exact_combat_cell_on_the_declared_walk(self):
+        for kind in ("manifest:blitz_bots_solo", "manifest:blitz_pvp_pure"):
+            with self.subTest(kind=kind):
+                self.assertTrue(self.check(kind=kind)["pass"])
+
+    def test_wrong_actor_clock_order_or_speed_still_counts(self):
+        reused = bytearray(122)
+        struct.pack_into(">III", reused, 0, 287, 0, 2384)
+        reused[116] = 75
+        for case in (
+            dict(order=False), dict(slot=74), dict(route_slot=76), dict(owner=1500),
+            dict(goal=(19.501, 5.5)), dict(speed=3.3), dict(speed=float("nan")),
+            dict(landing=188.10), dict(landing=188.141), dict(order_time=188.0),
+            dict(kind="single-file"), dict(kind="manifest:5v5_bots_solo"),
+            dict(template=335), dict(pad=b"\x01"),
+            dict(extra=frame(188.1, 0x03F2, reused)),
+            dict(extra=frame(188.1, 0x03F8, struct.pack(">Bff", 75, 20., 0.))),
+            dict(extra=frame(188.1, 0x03FB, struct.pack(">Ifff", 2383, 19.5, 0., 5.5))),
+            dict(extra=frame(188.1, 0x041C, struct.pack(">IIfBBB", 2383, 0, -2., 18, 1, 0))),
+        ):
+            with self.subTest(**case):
+                self.assertIn("1 back-jumps", self.check(**case)["value"])
+
+
 class BlitzBoostTests(unittest.TestCase):
     def test_sprint_projection_is_scoped_to_local_blitz_and_ordinary_movement(self):
         spawn = bytearray(hero(260, 1504, 1, 21))
@@ -999,6 +1400,20 @@ class BlitzBoostTests(unittest.TestCase):
         boosts.apply(1, 256, 15, 1.5)
         boosts.apply(2, 21, 15, 10)
         self.assertEqual(boosts.distance(15, 25), 0)
+
+    def test_portal_and_sigil_decay_once_across_a_seek_and_cross_in_flight(self):
+        boosts = BlitzBoosts()
+        boosts.apply(20, 706, 15, 1)
+        boosts.apply(21, 713, 15, 2)
+        # 2.4 * (1 - t) crosses 1.5 * (1 - t / 2) after 6/11 seconds.
+        self.assertAlmostEqual(boosts.distance(15, 18), 1.5 + 0.9 * 3 / 11)
+        boosts.apply(21, 713, 16, 1)
+        self.assertAlmostEqual(boosts.distance(16, 18), 0.375)
+        self.assertEqual(boosts.distance(17, 18), 0)
+        boosts.apply(22, 706, 18, 0.5)
+        self.assertAlmostEqual(boosts.distance(18, 19), 0.3)
+        boosts.apply(22, 706, 18, 0)
+        self.assertEqual(boosts.distance(18, 19), 0)
 
 
 class TurretBarrierTests(unittest.TestCase):
@@ -1456,6 +1871,47 @@ class RangedBonusTests(unittest.TestCase):
     def test_same_frame_bonus_requires_evidence_of_prior_projectile(self):
         self.check_bonus(ranged_bonus_replay(), 1)
         self.check_bonus(ranged_bonus_replay(150, detonation_id=9999), 1)
+
+    def test_last_barrage_projectile_can_find_a_new_target_after_the_channel(self):
+        # Solo Rise medium, tick 28660. The last shots have the same
+        # origin. Retain the recorded launch ids and the contact bodies.
+        ids = [
+            0x3785, 0x3786, 0x3789, 0x378b, 0x378d, 0x378f, 0x3791, 0x3795, 0x3796, 0x3798,
+            0x379a, 0x379e, 0x37a0, 0x37a2, 0x37a4, 0x37a7, 0x37ab, 0x37ad, 0x37b0, 0x37b2,
+            0x37b7, 0x37b8, 0x37b9, 0x37bb, 0x37bd, 0x37be, 0x37c0, 0x37c1, 0x37c2, 0x37c4,
+        ]
+
+        def replay(*, omit=None, duplicate=False, extra=False, delay=0, template=265,
+                   slot=19, skew=0, moved=False, marker=1506, school=1, instance=0x3f12):
+            play = frame(1429.7, 0x0416, bytes.fromhex("000005dd4251f63600000000c0373c48000000000000"))
+            shots = bytearray()
+            for i, pid in enumerate(ids):
+                if i == omit:
+                    continue
+                body = struct.pack(">I", ids[0] if duplicate and i == 29 else pid) + bytes.fromhex(
+                    "259fd523424fa7123d75be29c029d315bf7f89a23d7611febf7f89a23d7611fe00000000006e"
+                ) + bytes([slot, slot, 0, 0])
+                shots.extend(frame((28594 + 2 * i) / 20 + (skew if i == 5 else 0), 0x040F, body))
+                if extra and i == 5:
+                    shots.extend(frame(1430.2, 0x040F, body))
+            when = 1433 + delay
+            return (
+                frame(1429, 0x03F3, hero(template, 1501, 1, 19))
+                + frame(1429, 0x03F3, hero(397, 1506, 2, 17)) + play + shots
+                + frame(when, 0x0415, bytes.fromhex("000005dd000005e20e0000000000"))
+                + frame(when, 0x040D, bytes.fromhex("000037c9b1ab298500000000006c1313110000000000"))
+                + frame(when, 0x041E, struct.pack(">IIIHB7x", 1506, 1501, 0xc282253f, 10, school))
+                + (frame(when, 0x042E, bytes(14)) if moved else b"")
+                + frame(when, 0x043E, struct.pack(">IIHIH6x", marker, 1501, 0x3266, instance, 608))
+                + frame(when + 0.4, 0x041E, bytes.fromhex("000005e2000005ddc1f5861800050000000000000000"))
+            )
+
+        self.check_bonus(replay(), 0)
+        for changes in (dict(omit=29), dict(omit=0), dict(omit=4), dict(duplicate=True),
+                        dict(extra=True), dict(skew=0.001), dict(delay=0.4), dict(template=266),
+                        dict(slot=17), dict(instance=0), dict(marker=1505), dict(school=0), dict(moved=True)):
+            with self.subTest(**changes):
+                self.check_bonus(replay(**changes), 1)
 
     def test_forward_barrage_requires_a_matching_earlier_shot_and_impact(self):
         # Same-roster Solo Rise, 444.10s. The barrage crosses the launch

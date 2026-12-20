@@ -12,6 +12,8 @@ import tempfile
 import compare_solo_replay
 import hero_event_report
 import protocol_codecs
+import verify_aral_seats
+import verify_aral_tower_rewards
 import verify_aral_stun
 import verify_cast_energy
 import verify_combat_counters
@@ -401,10 +403,15 @@ class Scan:
         aral = preview or live_aral
 
         def outcome():
-            records = preview_records(path) if preview else replay(path)
-            self.outcomes.append(
-                (label, *verify_match_outcome.verify(records, preview))
-            )
+            if live_aral:
+                result = verify_aral_seats.verify(path, single_view=replay)
+            else:
+                records = (
+                    verify_aral_tower_rewards.checked(preview_records(path))
+                    if preview else replay(path)
+                )
+                result = verify_match_outcome.verify(records, preview)
+            self.outcomes.append((label, *result))
 
         self.check(f"outcome/{label}", outcome)
 
@@ -435,8 +442,10 @@ class Scan:
                 raise ValueError(f"{dict(result.issues)} at {result.first_error}")
 
         def lane_stuns():
-            records = preview_records(path) if preview else replay(path)
-            groups = Counter(verify_aral_stun.lane_groups(records))
+            groups = Counter(
+                verify_aral_stun.lane_groups(preview_records(path))
+                if preview else verify_aral_stun.live_lane_groups(path)
+            )
             for (source, target, size), count in sorted(groups.items()):
                 self.lane_stuns.append((label, source, target, count, count * size))
 

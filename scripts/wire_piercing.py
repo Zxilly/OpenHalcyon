@@ -1,0 +1,127 @@
+"""Evidence for crystal contacts while an earlier directional shot is in flight.
+
+The Blitz recorder has no per-contact projectile ID on 041E. A cast or a
+nearby launch alone cannot explain a crystal hit at basic-attack release.
+Require the full path and a second, independently identified contact.
+"""
+
+from collections import defaultdict
+import math
+import struct
+from typing import NamedTuple
+
+
+class Flight(NamedTuple):
+    definition: int
+    delay_ticks: int
+    speed: float
+    distance: float
+    rays: int
+    legs: int
+
+
+MALENE = 281
+MAGNUS = 418
+TENDRILS = Flight(77, 7, 20.0, 8.5, 3, 1)
+BINDING = Flight(140, 5, 16.0, 10.0, 1, 2)
+PROFILES = {MALENE: TENDRILS, MAGNUS: BINDING}
+POINT_SELECTOR = 1  # Malene Shadow A and Magnus B
+STUNNED = 22
+SPELL_MARK = 1013
+LAUNCH = struct.Struct(">II8fHBB")
+END = struct.Struct(">I3fB")
+
+
+class Ray(NamedTuple):
+    pid: int
+    origin: tuple
+    direction: tuple
+
+
+class PiercingEvidence:
+    def __init__(self, heroes, tick, hz):
+        self.tick = tick
+        self.hz = hz
+        self.profiles = {
+            actor: PROFILES[meta["template"]] for actor, meta in heroes.items()
+            if meta["template"] in PROFILES
+        }
+        self.casts = set()
+        self.flights = defaultdict(list)
+        self.ends = {}
+        self.hits = defaultdict(list)
+        self.markers = set()
+
+    def cast(self, actor, time, selector):
+        if actor in self.profiles and selector == POINT_SELECTOR:
+            self.casts.add((actor, self.tick(time)))
+
+    def fire(self, actor, time, body):
+        profile = self.profiles.get(actor)
+        if not profile:
+            return
+        pid, _, x, _, z, dx, dz, aim_x, aim_z, speed, definition, owner, source = LAUNCH.unpack_from(body)
+        start = self.tick(time)
+        if (start is None or (actor, start - profile.delay_ticks) not in self.casts
+                or owner != source or definition != profile.definition or speed != profile.speed
+                or (dx, dz) != (aim_x, aim_z)
+                or not math.isclose(math.hypot(dx, dz), 1.0, abs_tol=1e-5)):
+            return
+        self.flights[actor, start].append(Ray(pid, (x, z), (dx, dz)))
+        self.ends.setdefault(pid, [])
+
+    def detonate(self, pid, time, body):
+        if pid in self.ends:
+            _, x, _, z, flag = END.unpack_from(body)
+            self.ends[pid].append((self.tick(time), (x, z), flag))
+
+    def hit(self, actor, target, time, value):
+        if actor in self.profiles and (tick := self.tick(time)) is not None:
+            self.hits[actor, target, value].append(tick)
+
+    def marker(self, actor, target, time, definition):
+        if self.profiles.get(actor) == BINDING and definition in (STUNNED, SPELL_MARK):
+            self.markers.add((actor, target, self.tick(time), definition))
+
+    def complete(self, profile, rays, end):
+        if len(rays) != profile.rays or len({r.pid for r in rays}) != len(rays):
+            return False
+        for ray in rays:
+            if ray.origin != rays[0].origin or len(self.ends[ray.pid]) != 1:
+                return False
+            tick, point, flag = self.ends[ray.pid][0]
+            # A returning shot must finish at the observed launch origin.
+            # Moving casters need additional evidence to qualify.
+            distance = profile.distance if profile.legs == 1 else 0.0
+            expected = tuple(p + d * distance for p, d in zip(ray.origin, ray.direction))
+            if tick != end or flag != 1 or not math.dist(point, expected) <= 0.001:
+                return False
+        if profile == TENDRILS:
+            # Three distinct rays at -0.22, 0, +0.22 radians.
+            angles = [math.atan2(z, x) for _, _, (x, z) in rays]
+            offsets = sorted(math.remainder(a - angles[0], math.tau) for a in angles)
+            return all(math.isclose(b - a, 0.22, abs_tol=1e-5) for a, b in zip(offsets, offsets[1:]))
+        return True
+
+    def confirms(self, actor, target, time, value, hit_type):
+        profile = self.profiles.get(actor)
+        if not profile or hit_type != 1 or (tick := self.tick(time)) is None:
+            return False
+        length = math.ceil(profile.distance * self.hz / profile.speed)
+        for start in range(tick - length * profile.legs + 1, tick):
+            rays = self.flights.get((actor, start))
+            end = start + length * profile.legs
+            if not rays or not self.complete(profile, rays, end):
+                continue
+            # The two hits must be identical f32 operands, same source and
+            # target. A coincident unrelated hit cannot substitute for one.
+            contacts = [t for t in self.hits[actor, target, value] if start < t < end]
+            if len(contacts) != 2 or tick not in contacts:
+                continue
+            first, second = contacts
+            if profile == TENDRILS:
+                return second == first + 1
+            return (first < start + length < second
+                    and (actor, target, first, STUNNED) in self.markers
+                    and (actor, target, second, SPELL_MARK) in self.markers)
+        return False

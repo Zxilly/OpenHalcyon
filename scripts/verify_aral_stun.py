@@ -11,15 +11,15 @@ import re
 import struct
 
 from hero_event_report import ARAL_FRAME_BYTES, ARAL_SCENE, aral_events
+from protocol_inventory import Inventory
 import verify_wire_contract as wire
 
 STUN = 22
-# 30 complete lane interruptions across the three original ARAL seats.
+# 41 complete lane interruptions across seven captures, 30 in the previews.
 LANE_CANCEL_COUNTS = {287: 4, 288: 4, 289: 5}
 MODIFY_COOLDOWN = 0x0428
 CONSUME_ITEM = 0x044B
 FIRST_ITEM_INSTANCE = 2000
-STACK_GRANT = 0xFFFFFFFF
 ACTOR_WORD = struct.Struct(">I")
 REFERENCE = struct.Struct(">4xI")
 BUFF_DEFINITION = struct.Struct(">14xH")
@@ -39,35 +39,152 @@ WIDTHS = {
 }
 
 
+LIVE_WIDTHS = {
+    **WIDTHS,
+    wire.OP_ACTOR_DEATH: ARAL_FRAME_BYTES[wire.OP_ACTOR_DEATH],
+    wire.OP_ACTOR_DEAD: 8,
+    wire.OP_ACTOR_RESPAWN: ARAL_FRAME_BYTES[wire.OP_ACTOR_RESPAWN],
+    wire.OP_DESTROY_ENTITY: 8,
+    wire.OP_MOD_BUFF_DURATION: 16,
+    wire.OP_TIMEOUT_BUFF: 16,
+}
+STUN_GRANT = struct.Struct(">IIeIH6s")
+CLOSE = struct.Struct(">II")
+DURATION = struct.Struct(">8xf")
+CORRECTION = struct.Struct(">Iff2s")
+
+
+def _tick(time):
+    tick = wire.simulation_tick(time)
+    if tick is None:
+        raise ValueError("invalid frame time for live stun clock")
+    return tick
+
+
+def _end(tick, seconds):
+    # Duration::precise keeps the initial fractional seconds on the wire.
+    # The control transition itself rounds to the nearest simulation step.
+    return tick + max(1, math.floor(seconds * wire.REPLAY_TICK_HZ + 0.5))
+
+
+class Locks:
+    """Independent deadlines on one actor in one continuous seat stream."""
+
+    def __init__(self):
+        self.active = defaultdict(dict)
+
+    def observe(self, tick, actor, op, body):
+        if op in (wire.OP_ENTITY_SPAWN, wire.OP_HERO_SPAWN, wire.OP_DESTROY_ENTITY,
+                  wire.OP_ACTOR_DEATH, wire.OP_ACTOR_DEAD, wire.OP_ACTOR_RESPAWN):
+            self.active.pop(actor, None)
+        elif actor in self.active:
+            grants = self.active[actor]
+            if op in (wire.OP_CANCEL_BUFF, wire.OP_TIMEOUT_BUFF):
+                grants.pop(CLOSE.unpack_from(body)[1], None)
+            elif op == wire.OP_MOD_BUFF_DURATION:
+                instance = CLOSE.unpack_from(body)[1]
+                if instance in grants:
+                    (seconds,) = DURATION.unpack_from(body)
+                    if not math.isfinite(seconds) or seconds < 0:
+                        raise ValueError("invalid stun duration update")
+                    if not seconds or tick >= grants[instance]:
+                        del grants[instance]
+                    else:
+                        grants[instance] = _end(tick, seconds)
+
+    def grant(self, tick, body):
+        actor, source, seconds, instance, _, padding = STUN_GRANT.unpack(body)
+        if (not source or not instance or any(padding)
+                or not math.isfinite(seconds) or seconds <= 0):
+            raise ValueError("invalid stun grant")
+        if tick is None:
+            return False
+        grants = self.active[actor]
+        for old in [key for key, end in grants.items() if end <= tick]:
+            del grants[old]
+        if instance in grants:
+            raise ValueError("reused live stun instance")
+        overlapping = bool(grants)
+        grants[instance] = _end(tick, seconds)
+        return overlapping
+
+
+def _correction(body, target):
+    actor, x, z, padding = CORRECTION.unpack(body)
+    return actor == target and math.isfinite(x) and math.isfinite(z) and not any(padding)
+
+
 def lane_groups(records):
-    """Verify the uninterrupted 22 -> position -> selector sequence for lane units."""
+    """Untimed previews supply no proof that a previous lock is still active."""
+    return _lane_groups((None, op, size, body) for op, size, body in records)
+
+
+def live_lane_groups(path):
+    """Retain the 20 Hz clock and require a complete live stream."""
+    rows = wire.live_vgr_records(path.read_bytes(), path.name)
+    return _lane_groups(
+        (_tick(t), op, len(b) + 2, b) for t, op, b in rows
+    )
+
+
+def _lane_groups(records):
+    """Only the first grant in a continuous lock interrupts a controller.
+
+    All 41 original lane grants start new locks. The overlap rule is
+    derived from hero grants in 00 (#46742, #53679, #76231, #87680).
+    A second application requires a witnessed, unexpired grant on this
+    very actor. Record it separately with zero controller cancellations.
+    """
     templates = {}
+    locks = Locks()
+    covered = None
     stream = iter(enumerate(records))
-    for index, (opcode, _, body) in stream:
-        if not body:
+    for index, (tick, opcode, size, body) in stream:
+        previous, covered = covered, None
+        if len(body) < ACTOR_WORD.size:
             continue
+        actor = ACTOR_WORD.unpack_from(body)[0]
+        if previous and previous[:2] == (tick, actor) and (
+            opcode == wire.OP_CANCEL_ABILITY or (previous[2] and opcode == wire.OP_MOVE_CORR)
+        ):
+            raise ValueError(f"repeated lane stun interruption at {index}")
         if opcode in (wire.OP_ENTITY_SPAWN, wire.OP_HERO_SPAWN):
             template, actor = HERO_IDENTITY.unpack_from(body)
             templates[actor] = template & 0xFFFF
         elif opcode == wire.OP_DESTROY_ENTITY:
-            templates.pop(ACTOR_WORD.unpack_from(body)[0], None)
-        elif (
+            templates.pop(actor, None)
+        locks.observe(tick, actor, opcode, body)
+        if (
             opcode == wire.OP_APPLY_BUFF_COMPACT
             and BUFF_DEFINITION.unpack_from(body)[0] == STUN
+            and templates.get(actor) in LANE_CANCEL_COUNTS
         ):
-            target, source = struct.unpack_from(">II", body)
-            template = templates.get(target)
-            if template not in LANE_CANCEL_COUNTS:
+            template = templates[actor]
+            if size != WIDTHS[opcode] or len(body) != STUN_GRANT.size:
+                raise ValueError(f"invalid lane stun grant at {index}")
+            target, source = CLOSE.unpack_from(body)
+            try:
+                overlapping = locks.grant(tick, body)
+            except ValueError as exc:
+                raise ValueError(f"invalid lane stun at {index}, {exc}") from exc
+            if tick is not None:
+                # A launch can correct the position after a complete sweep.
+                # Neither it nor a marker alone can append another cancel.
+                covered = tick, target, overlapping
+            if overlapping:
+                yield templates.get(source, 0), template, 0
                 continue
             count = LANE_CANCEL_COUNTS[template]
             for offset in range(count + 1):
                 expected = wire.OP_MOVE_CORR if offset == 0 else wire.OP_CANCEL_ABILITY
-                _, (op, size, payload) = next(stream, (None, (None, 0, b"")))
+                _, (when, op, size, payload) = next(stream, (None, (None,) * 4))
                 if (
-                    op != expected
+                    when != tick
+                    or op != expected
                     or size != WIDTHS[expected]
                     or len(payload) != size - 2
                     or ACTOR_WORD.unpack_from(payload)[0] != target
+                    or (not offset and not _correction(payload, target))
                     or (
                         offset
                         and CANCEL.unpack(payload)[1:] != (offset - 1, 0, 0, bytes(4))
@@ -169,12 +286,8 @@ def read_live(path):
     records = {}
     scene = False
     # Keep the VGR timestamp and the original server indices for diagnostics.
-    entries = wire.read_all_records([path])
-    if not entries or sum(10 + len(b) for _, _, _, b in entries) != path.stat().st_size:
-        raise ValueError(f"incomplete reference chunk {path.name}")
-    for index, (_, frame_time, op, body) in enumerate(entries):
-        if not math.isfinite(frame_time):
-            raise ValueError(f"invalid frame time at server record {index}")
+    entries = wire.live_vgr_records(path.read_bytes(), path.name)
+    for index, (frame_time, op, body) in enumerate(entries):
         if op == wire.OP_SCENE_SETTINGS:
             if (
                 scene
@@ -184,7 +297,7 @@ def read_live(path):
                 raise ValueError("expected one live ARAL scene")
             scene = True
             continue
-        if op not in WIDTHS and op != wire.OP_HERO_SPAWN:
+        if op not in LIVE_WIDTHS and op != wire.OP_HERO_SPAWN:
             continue
         if not scene:
             raise ValueError("ARAL event before scene")
@@ -197,7 +310,7 @@ def read_live(path):
             heroes[actor] = template & 0xFFFF
             declarations[actor] = index
             continue
-        if len(body) + 2 != WIDTHS[op]:
+        if len(body) + 2 != LIVE_WIDTHS[op]:
             raise ValueError(f"invalid {op:04X} frame at server record {index}")
         actor = ACTOR_WORD.unpack_from(body)[0]
         records[index] = Record(op, actor, body, frame_time)
@@ -238,9 +351,9 @@ class Audit:
     def observe(self, path, number, limits, *, reader=read_match):
         heroes, records = reader(path)
         self.roster.update(heroes.values())
-        held = defaultdict(dict)
-        granted = {}
+        inventories = defaultdict(Inventory)
         grouped = set()
+        locks = Locks()
 
         def matches(index, opcode, origin):
             candidate = records.get(index)
@@ -255,18 +368,21 @@ class Audit:
             op, actor, body = record.opcode, record.actor, record.body
             template = heroes[actor]
             where = f"match {number} record {i} template {template}"
+            tick = _tick(record.frame_time) if record.frame_time is not None else None
+            locks.observe(tick, actor, op, body)
             if op == wire.OP_ITEM_GRANT:
                 _, item, instance = struct.unpack_from(">III", body)
-                if instance != STACK_GRANT:
-                    held[actor][instance] = item
-                    granted[actor, instance] = item
+                if not inventories[actor].grant(item, instance):
+                    self.issues.append(f"{where} invalid item grant for {instance}")
             elif op == CONSUME_ITEM:
-                held[actor].pop(REFERENCE.unpack_from(body)[0], None)
-            elif op == wire.OP_ITEM_ACTIVATED:
-                # An activation can follow removal of a stacked consumable.
                 instance = REFERENCE.unpack_from(body)[0]
-                if (actor, instance) in granted:
-                    self.activated[granted[actor, instance]] += 1
+                if inventories[actor].consume(instance) is None:
+                    self.issues.append(f"{where} removal without grant for {instance}")
+            elif op == wire.OP_ITEM_ACTIVATED:
+                instance = REFERENCE.unpack_from(body)[0]
+                item = inventories[actor].activate(body)
+                if item is not None:
+                    self.activated[item] += 1
                 else:
                     self.issues.append(
                         f"{where} activation without grant for {instance}"
@@ -280,9 +396,22 @@ class Audit:
                 op == wire.OP_APPLY_BUFF_COMPACT
                 and BUFF_DEFINITION.unpack_from(body)[0] == STUN
             ):
+                try:
+                    overlapping = locks.grant(tick, body)
+                except ValueError as exc:
+                    self.issues.append(f"{where} {exc}")
+                    overlapping = False
                 if not matches(i + 1, wire.OP_MOVE_CORR, record):
                     self.unpaired[template] += 1
+                    if tick is not None and not overlapping:
+                        self.issues.append(f"{where} missing initial stun correction")
+                    elif overlapping and matches(i + 1, wire.OP_CANCEL_ABILITY, record):
+                        self.issues.append(f"{where} repeated interruption during stun")
                     continue
+                if overlapping:
+                    self.issues.append(f"{where} repeated initial stun correction")
+                if not _correction(records[i + 1].body, actor):
+                    self.issues.append(f"{where} invalid stun correction")
                 start = i + 2
                 cleanup = (wire.OP_CANCEL_BUFF, wire.OP_CANCEL_BUFF, MODIFY_COOLDOWN)
                 if all(
@@ -309,7 +438,7 @@ class Audit:
                     Block(
                         where,
                         template,
-                        held[actor].copy(),
+                        inventories[actor].held(),
                         refs[end:],
                         end,
                         start != i + 2,

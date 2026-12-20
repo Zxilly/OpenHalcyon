@@ -5,12 +5,13 @@ supply incoming and outgoing evidence. Sequences describe proximity in the
 stream, without asserting that an ability caused a later effect.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from enum import IntEnum
 import math
 import struct
 
 import verify_wire_contract as wire
+from protocol_inventory import Inventory, STACK_EXISTING, slots
 
 
 # Additional typed server actions in crates/protocol/src/packets.
@@ -44,10 +45,6 @@ class Op(IntEnum):
 HERO_SLOT = 745
 UNIT_SLOT = 116
 UNIT_OWNER = 112
-ITEM_COUNT = 350
-ITEM_IDS = 354
-ITEM_HANDLES = 394
-ITEM_CAPACITY = 10
 FIRST_ITEM_INSTANCE = 2000
 ARAL_FIRST_HERO = 1500
 ARAL_FIRST_SLOT = 16
@@ -126,7 +123,7 @@ class _Scan:
         self.slots = {}
         self.recent = {}
         self.buffs = {}
-        self.items = {}
+        self.items = defaultdict(Inventory)
         self.shots = {}
         self.orbits = {}
         self.zones = {}
@@ -154,6 +151,16 @@ class _Scan:
         if template in wire.COMBAT_CHILD_AND_PET_TEMPLATES:
             return "child"
         return "unit" if template is not None else "unknown"
+
+    def attribute_source(self, actor, source):
+        # 041C can reference an effect instance on the modified actor.
+        # Keep both interpretations if a declared entity shares the number.
+        role = self.role(actor, source)
+        active = self.buffs.get(actor, {}).get(source)
+        if source in (0, NO_ACTOR) or active is None:
+            return role
+        effect = f"buff:{active[1]}"
+        return effect if role == "unknown" else f"ambiguous:{role}:{effect}"
 
     def note(self, actor, category, *fields, follow=None):
         hero = self.heroes.get(actor)
@@ -196,15 +203,9 @@ class _Scan:
                 slot = body[HERO_SLOT]
             elif self.aral and ARAL_FIRST_HERO <= actor < ARAL_FIRST_HERO + ARAL_SEATS:
                 slot = ARAL_FIRST_SLOT + actor - ARAL_FIRST_HERO
-            if len(body) >= ITEM_HANDLES + WORD.size * ITEM_CAPACITY:
-                count = _word(body, ITEM_COUNT)
-                if 0 < count <= ITEM_CAPACITY:
-                    self.items[actor] = {
-                        _word(body, ITEM_HANDLES + i * WORD.size): _word(
-                            body, ITEM_IDS + i * WORD.size
-                        )
-                        for i in range(count)
-                    }
+            for item, instance, units in slots(body):
+                if instance != STACK_EXISTING:
+                    self.items[actor].grant(item, instance, units)
         else:
             self.units[actor] = template
             if len(body) > UNIT_SLOT:
@@ -339,20 +340,20 @@ class _Scan:
         actor, key = struct.unpack_from(">II", body)
         if actor not in self.heroes:
             return
-        items = self.items.setdefault(actor, {})
+        items = self.items[actor]
         if op == wire.OP_ITEM_GRANT and len(body) >= 12:
-            items[_word(body, 8)] = key
+            items.grant(key, _word(body, 8))
             self.note(actor, "item", "grant", f"template={key}")
         elif op == Op.BUY:
             self.note(actor, "item", "buy", f"template={key}")
         elif op == Op.SELL:
-            self.note(actor, "item", "sell", f"template={items.pop(key, 'unknown')}")
+            self.note(actor, "item", "sell", f"template={items.sale(key) or 'unknown'}")
         elif op == Op.CONSUME and len(body) >= 10:
             self.note(
                 actor,
                 "item",
                 "consume",
-                f"template={items.get(key, 'unknown')}",
+                f"template={items.consume(key) or 'unknown'}",
                 f"flags={body[8:10].hex()}",
             )
         elif op == wire.OP_ITEM_ACTIVATED and len(body) >= 21:
@@ -362,7 +363,7 @@ class _Scan:
                 actor,
                 "item",
                 "use",
-                f"template={items.get(key, 'unknown')}",
+                f"template={items.activate(body) or 'unknown'}",
                 f"mode={mode}",
                 "target=" + role,
             )
@@ -418,7 +419,7 @@ class _Scan:
                 f"layer={layer}",
                 f"mode={mode}",
                 _sign(value),
-                "source=" + self.role(actor, source),
+                "source=" + self.attribute_source(actor, source),
             )
         elif op == Op.OVERRIDE and n >= 13:
             actor, key, replacement, flag = struct.unpack_from(">IIIB", b)
@@ -438,11 +439,11 @@ class _Scan:
             actor, reference, item, shared = struct.unpack_from(">IIBB", b)
             # ARAL item cancels use 00 01 even for confirmed item grants.
             # Keep both flags as evidence independently of the identifier.
-            held = self.items.get(actor, {})
+            template = self.items[actor].template(reference)
             if reference == NO_ACTOR:
                 label = "reference=none"
-            elif item or reference in held or reference >= FIRST_ITEM_INSTANCE:
-                label = f"item={held.get(reference, 'unknown')}"
+            elif item or template is not None or reference >= FIRST_ITEM_INSTANCE:
+                label = f"item={template or 'unknown'}"
             else:
                 label = f"selector={reference}"
             self.note(

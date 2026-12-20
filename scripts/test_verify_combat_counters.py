@@ -49,6 +49,32 @@ def solo(*rows):
 
 
 class CombatCounterTests(unittest.TestCase):
+    def test_credited_death_binds_victim_and_direct_hero_finisher(self):
+        # Even a balanced payment and streak pair must refer to the
+        # correct 0430. A turret may finish on behalf of another player.
+        rows = credited(1500, 1501)
+        for source in (1501, 2009):
+            self.assertFalse(solo(death(1500, source), *rows[1:]).issues)
+        for bad, reason in (
+            ([death(1502, 1501), *rows[1:]], "incorrect death victim"),
+            ([death(1500, 1502), *rows[1:]], "incorrect hero kill credit"),
+            ([*rows[:2], *rows[1:]], "duplicate death credit"),
+            ([*rows, *rows[3:]], "duplicate kill credit"),
+            ([*rows[:2], counter(1502, 13)], "missing hero kill credit"),
+            ([*rows[1:]], "incorrect death victim"),
+            ([death(1500, 2009), *credited(1500, 1500)[1:]], "self kill credit"),
+        ):
+            with self.subTest(reason=reason):
+                self.assertIn(reason, solo(hero(1502), *bad).issues)
+        for position in (1, 4):
+            for offset in (8, 13, 14, 15):
+                mutation = list(rows)
+                op, body = mutation[position]
+                altered = bytearray(body)
+                altered[offset] ^= 1
+                mutation[position] = op, altered
+                self.assertIn("invalid hero score increment", solo(*mutation).issues)
+
     def test_aral_tower_finish_credits_hero_and_splits_assists(self):
         # ff8a37e1 #9434 counter bodies, with a tower as the final
         # damage source as in #15741. Kill credit belongs to actor 1505.
@@ -235,6 +261,7 @@ class CombatCounterTests(unittest.TestCase):
         for rows in [
             [(0x046F, b"*GameMode_Blitz*"), hero(1500), counter(1500, 13)],
             [SCENE, hero(1500), hero(1500, template=925), counter(1500, 13)],
+            [SCENE, hero(1500), (0x041C, attribute(1500, 42)[1][:-1])],
             [SCENE, hero(1500), (0x041D, counter(1500, 13)[1][:-1])],
             [SCENE, hero(1500), counter(1500, 6)],
         ]:

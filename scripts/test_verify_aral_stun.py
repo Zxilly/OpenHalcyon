@@ -6,10 +6,69 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from test_hero_event_report import Preview, frame, preview, write_preview
-from verify_aral_stun import attack_limits, lane_groups, verify, verify_live
+import verify_aral_stun as stun
+from verify_aral_stun import attack_limits, lane_groups, live_lane_groups, verify, verify_live
 
 
 class LaneStuns(unittest.TestCase):
+    def test_only_a_live_distinct_instance_allows_a_marker_without_cancels(self):
+        target = 2492
+        start = 185.30
+
+        def grant(source, duration, instance):
+            return 0x043E, struct.pack(">IIeIH6x", target, source, duration, instance, 22)
+
+        correction = (0x042E, struct.pack(">Iff2x", target, -32.8, 4.1))
+        spawn = (0x03F2, struct.pack(">I4xI", 289, target))
+        events = [
+            (0x03F3, struct.pack(">I4xI", 275, 1500)),
+            (0x03F3, struct.pack(">I4xI", 249, 1504)),
+            spawn,
+            grant(1500, 1.5, 1133),
+            correction,
+            *((0x043C, struct.pack(">II6x", target, i)) for i in range(5)),
+        ]
+        marker = grant(1504, 0.75, 1146)
+
+        def replay(path, *tail):
+            stream = [(start, e) for e in events] + list(tail)
+            path.write_bytes(b"".join(
+                struct.pack(">fIH", t, len(body) + 2, op) + body
+                for t, (op, body) in stream
+            ))
+            return list(live_lane_groups(path))
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "live.vgr"
+            opening = [(275, 289, 5)]
+            self.assertEqual(replay(path, (185.7, marker)), opening + [(249, 289, 0)])
+            self.assertEqual(replay(path, (start, marker)), opening + [(249, 289, 0)])
+            self.assertEqual(replay(path, (185.35, events[-1])), opening)
+            self.assertEqual(replay(path, (start, correction)), opening)
+            self.assertEqual(replay(path, (start, (0xFFFF, b"")), (start, events[-1])), opening)
+            with self.assertRaisesRegex(ValueError, "lane stun"):
+                replay(path, (start, events[-1]))
+            for invalid in [start - 0.05, start + 0.01, float("nan"), float("inf")]:
+                with self.subTest(time=invalid), self.assertRaisesRegex(ValueError, "frame time"):
+                    replay(path, (invalid, (0xFFFF, bytes(2))))
+            self.assertEqual(
+                replay(path, (186.70, grant(1504, 0.5, 1146)), (186.90, grant(1500, 0.5, 1147))),
+                opening + [(249, 289, 0), (275, 289, 0)],
+            )
+            for tail in (
+                [(186.8, marker)],
+                [(185.7, grant(1504, 0.75, 1133))],
+                [(185.7, marker), (185.7, correction)],
+                [(185.5, (0x0445, struct.pack(">II6x", target, 1133))), (185.7, marker)],
+                [(185.5, (0x0446, struct.pack(">II6x", target, 1133))), (185.7, marker)],
+                [(185.5, (0x0430, struct.pack(">I", target))), (185.7, marker)],
+                [(185.5, (0x040B, struct.pack(">I2x", target))), (185.6, spawn), (185.7, marker)],
+            ):
+                with self.subTest(tail=tail), self.assertRaisesRegex(ValueError, "lane stun"):
+                    replay(path, *tail)
+            with self.assertRaisesRegex(ValueError, "invalid lane stun sequence"):
+                list(lane_groups((op, len(body) + 2, body) for op, body in [*events, marker]))
+
     def test_lane_cancels_require_a_position_and_matching_ordered_slots(self):
         target = 7881
         for template, count in [(287, 4), (288, 4), (289, 5)]:
@@ -22,6 +81,10 @@ class LaneStuns(unittest.TestCase):
             ]
             self.assertEqual(list(lane_groups(records)), [(440, template, count)])
             wrong_actor = (0x043C, 16, struct.pack(">II6x", 1503, count - 1))
+            for x, padding in [(float("nan"), 0), (float("inf"), 0), (0, 1)]:
+                wrong = 0x042E, 16, struct.pack(">IffH", target, x, 3.581, padding)
+                with self.subTest(x=x, padding=padding), self.assertRaisesRegex(ValueError, "lane stun"):
+                    list(lane_groups([*records[:3], wrong, *records[4:]]))
             for bad in (
                 records[:3] + records[4:],
                 records[:-1],
@@ -97,6 +160,99 @@ def append_tick(path, seconds, entries):
 
 
 class StunTests(unittest.TestCase):
+    def test_all_seven_captures_use_current_item_handles_and_full_controllers(self):
+        path = Path(__file__).resolve().parents[1] / "crates/game/src/modes/aral/fixtures/stun_groups.tsv"
+        streams = {}
+        for row in path.read_text(encoding="ascii").splitlines()[1:]:
+            match, index, op, body = row.split("\t")
+            streams.setdefault(int(match), {})[int(index)] = int(op, 16), bytes.fromhex(body)
+
+        def excerpt(rows):
+            heroes = {}
+            records = {}
+            for i, (op, body) in rows.items():
+                if op == 0x03F3:
+                    template, actor = struct.unpack(">I4xI", body)
+                    heroes[actor] = template & 0xFFFF
+                elif op in stun.WIDTHS:
+                    (actor,) = struct.unpack_from(">I", body)
+                    if actor in heroes:
+                        records[i] = stun.Record(op, actor, body)
+            return heroes, records
+
+        self.assertEqual(set(streams), {0, 1, 2, 4, 6, 7, 8})
+        audit = stun.Audit()
+        limits = attack_limits()
+        lanes = []
+        for match, rows in streams.items():
+            audit.observe(rows, match, limits, reader=excerpt)
+            lanes.extend(lane_groups((op, len(b) + 2, b) for op, b in rows.values()))
+        audit.check_items()
+        self.assertFalse(audit.issues)
+        self.assertEqual(sum(audit.activated.values()), 218)
+        self.assertEqual(len(audit.blocks), 73)
+        self.assertEqual(audit.unpaired, {268: 2, 273: 2})
+        self.assertEqual(sum(b.cleanup for b in audit.blocks), 2)
+        self.assertEqual(sum(b.selectors for b in audit.blocks), 950)
+        self.assertEqual(sum(len(b.items) for b in audit.blocks), 202)
+        self.assertEqual(audit.proven_items(), {457, 526, 477, 478, 490, 481, 485, 487, 494, 518})
+        self.assertEqual(len(lanes), 41)
+        self.assertEqual(sum(row[2] for row in lanes), 182)
+
+    def test_live_hero_needs_an_unexpired_distinct_grant_to_skip_interruption(self):
+        def mark(actor=1500, handle=5114, duration=0.5):
+            return 0x043E, struct.pack(">IIeIH6x", actor, 1503, duration, handle, 22)
+
+        def mutation(op, handle=5113, duration=0.0):
+            return op, struct.pack(">IIf2x", 1500, handle, duration)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "live.vgr"
+
+            def replay(*tail):
+                write_live(path, live_intro() + [grant(457, 2000), activated(2000), *group(2000)])
+                for at, packets in tail:
+                    append_tick(path, at, packets)
+                return verify_live([path])
+
+            # The first expires at 2.70 s. The next two have independent
+            # clocks even after a cancellation of the first grant.
+            good = replay(
+                (2.60, [mark()]),
+                (2.65, [mutation(0x0445)]),
+                (2.70, [mark(handle=5115)]),
+                (3.20, group(2000)),
+            )
+            self.assertFalse(good.issues)
+            self.assertEqual(good.unpaired, {925: 2})
+            self.assertEqual(len(good.blocks), 2)
+            extended = replay((2.55, [mutation(0x0441, duration=0.5)]), (3.0, [mark()]))
+            self.assertFalse(extended.issues)
+            self.assertEqual(extended.unpaired, {925: 1})
+            for at, packets in (
+                (2.65, [mark(1501)]),
+                (2.65, [mark(handle=5113)]),
+                (2.65, [mark(), cancel(0)]),
+                (2.65, [mark(), *group(2000)[1:]]),
+                (2.65, [mark(duration=float("inf"))]),
+                (2.65, [mark(handle=0)]),
+                (2.70, [mark()]),
+                (2.75, [mutation(0x0441, duration=1.0), mark()]),
+                (2.55, [mutation(0x0441), mark()]),
+                (2.55, [mutation(0x0445), mark()]),
+                (2.55, [mutation(0x0446), mark()]),
+                (2.55, [(0x0430, struct.pack(">I10x", 1500)), mark()]),
+                (2.55, [(0x0431, struct.pack(">I2x", 1500)), mark()]),
+                (2.55, [(0x0432, struct.pack(">I18x", 1500)), mark()]),
+            ):
+                with self.subTest(time=at, packets=packets):
+                    self.assertTrue(replay((at, packets)).issues)
+            # A truncated group with no subsequent item references must
+            # also fail. An untimed preview still reports it separately.
+            write_live(path, live_intro() + [mark()])
+            self.assertTrue(verify_live([path]).issues)
+            self.assertFalse(check([mark()]).issues)
+
     def test_live_file_and_room_match_the_preview_rules(self):
         matches = [
             [grant(457, 2000), activated(2000), *group(2000, cleanup=True)],
@@ -182,6 +338,12 @@ class StunTests(unittest.TestCase):
             append_tick(path, float("nan"), records)
             with self.assertRaisesRegex(ValueError, "invalid frame time"):
                 verify_live([path])
+            for bad in [1.95, 2.01, -1.0]:
+                write_live(path, intro)
+                append_tick(path, bad, [(0xFFFF, b"")])
+                append_tick(path, 2.0, records)
+                with self.subTest(time=bad), self.assertRaisesRegex(ValueError, "invalid frame time"):
+                    verify_live([path])
 
     def test_live_reference_requires_granted_activation_and_held_cancel(self):
         # 487 is activated in the reference but never held during a stun.
