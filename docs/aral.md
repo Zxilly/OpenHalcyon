@@ -86,7 +86,7 @@ minions start at level two. After a 240-second delay they gain one
 level per completed 165-second interval, capped at six. The first two
 increases at 405 and 570 seconds account for the recorded higher levels.
 See [announcements and flyouts](live-captures.md#aral-announcements-and-flyout-text),
-[hero rewards and respawn timers](native-progression.md#aral-bounties)
+[hero rewards and respawn timers](native-progression.md#hero-bounties-on-aral-rise-and-fold)
 and [tower progression](aral-tower-opening.md#tower-levels).
 
 ### Ace
@@ -206,4 +206,4 @@ control:
 The four constant words sent on the first refresh in all eight recorded ARAL
 captures (`1, 5, 1, 3` with zero elsewhere) correspond directly to
 `cost = 1`, `limit = 5`, `used = 0`, `allow_override = 1`, `balance = 3`, and
-`locked = 0`. [`LiveFields::AralRerollState`](../crates/protocol/src/live.rs)
+`locked = 0`. [`LiveFields::AralRerollState`](../crates/protocol/src/spec/live.rs)

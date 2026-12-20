@@ -34,7 +34,7 @@ the hero's own platform. Of 4,613 negative hero impacts in the seven
 captures, the earliest after a 121 for the same life arrived 1.496
 seconds later (01 #30107–30269). These are receive times. The host
 uses the grant's duration and allows damage on the expiry tick.
-The [storm contacts](rule-casting.md#varyas-strike-markers-and-travel)
+The [storm contacts](game-rules.md#varyas-strike-markers-and-travel)
 and [Bulwark](aral-orbit.md#hosted-mobile-bulwark) retain hit markers
 and Travel loss even when the victim takes no damage.
 

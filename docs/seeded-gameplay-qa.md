@@ -66,7 +66,7 @@ It checks that the rosters, hero deaths, respawns and terminal messages
 agree across seats. Each team must agree on its received hero impacts and
 camera deployments. The audit reconstructs each seat’s own outcome.
 A missing impact requires a hidden target and the victim team's actual
-`041E`. The [reward and result checks](rule-rewards.md#check-all-six-hosted-views)
+`041E`. The [reward and result checks](game-rules.md#check-all-six-hosted-views)
 describe the evidence for a hit at brush entry and for later pulses.
 An unseen camera needs an activation, matching placement, aura and hidden
 sight rows on the owner's team. A later sighting counts once. Older suites

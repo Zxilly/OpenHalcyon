@@ -1,7 +1,7 @@
 # Outbound packers for ignored Android tags
 
 The Android 147219 inbound reader ignores 48 opcode values. The [outbound
-inventory](../crates/protocol/src/outbound.rs) covers the same 48 values. The
+inventory](../crates/protocol/src/spec/outbound.rs) covers the same 48 values. The
 nine local captures and 14 VGR chunks contain examples of 23 of them. Static
 Android send wrappers establish body widths for 43, and an independent Windows
 formatter establishes matching widths for 36. Eighteen of the matching
@@ -31,7 +31,7 @@ For the 43 known widths, the library accepts the native body length and the
 matching Blowfish-padded size. It reproduces opaque operands and nonzero
 padding byte-for-byte. Its separate outbound fallback leaves existing capture
 decoders in place and adds diagnostic views only. No game dispatch or replay
-emission is attached to these views. The [tests](../crates/protocol/tests/outbound.rs)
+emission is attached to these views. The [tests](../crates/protocol/tests/integration/outbound.rs)
 compare every tag against the inbound ignore inventory and exercise encrypted
 round trips for every known outbound width.
 

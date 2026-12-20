@@ -110,7 +110,7 @@ short lists of `043C` references do not represent a full controller reset.
   original 686 instance, then `0415/4` at #88857 targets `ffffffff`,
   followed by 61 and cancellations 0, 3 and 1. An enemy starts Alpha's
   reboot at #88965. The blast still hits Varya at #88997, 503 ms after
-  its play. The [rank-two blast and Serpent Mask heal](rule-equipment.md#reconstruct-the-shield-and-blast)
+  its play. The [rank-two blast and Serpent Mask heal](game-rules.md#reconstruct-the-shield-and-blast)
   reproduce the two signed operands bit for bit. The heal leaves the
   reboot pool unchanged and #89005 sets primary HP to −10000 without ending the
   reboot. This is the only observed cast in seven ARAL references.

@@ -9,7 +9,7 @@ The seven played ARAL streams contain 5,719 fire actions. Their first 32-bit wor
 | `040F` | Projectile ID, profile word, eight floats, halfword, two scene slots | 44 / 46 | 585 / 0 | 67 with flag 1 and 44 with flag 0 |
 | `0410` | Projectile ID, three floats, flag | 17 / 22 | 376 / 3 | All three Solo detonations match an earlier `040E` and use flag 1 |
 
-All trailing slot bytes in the fire forms resolve to previous declarations at the time of the packet. The first two slots agree in 4,612 of 4,751 ARAL `040D`, 382 of 383 `040E`, and all 585 `040F`. All 869 Solo fires repeat the slot. The independent reader converts the scalar operands as floats. The typed codec preserves their bits, both copies of the slot, and padding. The capture inventory verifies decode–serialize equality on all 6,095 live records. [Projectile codec](../crates/protocol/src/projectile.rs)
+All trailing slot bytes in the fire forms resolve to previous declarations at the time of the packet. The first two slots agree in 4,612 of 4,751 ARAL `040D`, 382 of 383 `040E`, and all 585 `040F`. All 869 Solo fires repeat the slot. The independent reader converts the scalar operands as floats. The typed codec preserves their bits, both copies of the slot, and padding. The capture inventory verifies decode–serialize equality on all 6,095 live records. [Projectile codec](../crates/protocol/src/packets/combat/abilities.rs)
 
 ## Tower and lane-minion attacks
 
@@ -29,7 +29,7 @@ In the seven played ARAL matches, no fire ID collided with any declared actor. T
 
 The level here is the source's compact spawn level. All 2,022 level-2 minion records match these six combinations. The codec keeps the float as an operand. For example, only 31 of 1,005 template-287 fires followed within one second by a same-pair impact had any such impact equal to that operand in magnitude. Higher-level minion records showed multiple operands for the same source template and target kind.
 
-For the supported profiles, the host sends `040D` at authoritative launch to active ARAL scenes where both participants are visible and registered. The read-only observer uses its own registered slots. A reconnect receives subsequent launches. The VGR writer retains the supported profiles within the player's delivered stream. Damage remains a separate simulation event. None of the captured tower or lane-minion fires matched a detonation, so the host emits no `0410` for these attacks. The point and directed fire variants remain outside this production path. [Network projection](../crates/game/src/npc_projectile.rs) · [Simulation attack resolution](../crates/sim/src/lib.rs)
+For the supported profiles, the host sends `040D` at authoritative launch to active ARAL scenes where both participants are visible and registered. The read-only observer uses its own registered slots. A reconnect receives subsequent launches. The VGR writer retains the supported profiles within the player's delivered stream. Damage remains a separate simulation event. None of the captured tower or lane-minion fires matched a detonation, so the host emits no `0410` for these attacks. The point and directed fire variants remain outside this production path. [Network projection](../crates/game/src/replication/npc_projectile.rs) · [Simulation attack resolution](../crates/sim/src/lib.rs)
 
 ## Solo outer towers
 

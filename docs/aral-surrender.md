@@ -37,7 +37,7 @@ bytes were a big-endian winner word, reason 2 and a zero trailing byte. Each
 of the other five games had one crystal marker, an immediate 0x048D report
 before 0x03F1, reason 0 and a zero trailing byte. These counts describe the
 seven recordings. They do not establish an exact presentation delay for
-other builds or modes. [Protocol codec and synthetic fixtures](../crates/protocol/src/surrender.rs)
+other builds or modes. [Protocol codec and synthetic fixtures](../crates/protocol/src/packets/match_ui/surrender.rs)
 
 ## Hosted ARAL rules
 

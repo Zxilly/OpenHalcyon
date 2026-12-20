@@ -1,6 +1,6 @@
 # Android CE game wire coverage
 
-The Android reader table supplies 171 opcode entries. Fixed sizes in that table include the length and opcode and precede encryption padding. Some entries have variable sizes, and recorded server messages can have multiple forms. A reader entry establishes that the client recognizes a frame shape. The typed decoder extracts the fields listed below and preserves opaque bodies for other opcodes. [Reader table](../crates/protocol/src/metadata.rs) · [Typed decoder](../crates/protocol/src/lib.rs)
+The Android reader table supplies 171 opcode entries. Fixed sizes in that table include the length and opcode and precede encryption padding. Some entries have variable sizes, and recorded server messages can have multiple forms. A reader entry establishes that the client recognizes a frame shape. The typed decoder extracts the fields listed below and preserves opaque bodies for other opcodes. [Reader table](../crates/protocol/src/spec/metadata.rs) · [Typed decoder](../crates/protocol/src/lib.rs)
 
 ## Build 147219 catalog
 
@@ -42,13 +42,13 @@ and [all 48 tags ignored by the Android receiver](outbound-actions.md).
 | 0x041D, 0x041C | Entity stat and modifier | Stat updates include entity, value and stat type. The shop also sends modifier changes when adding or replacing items. |
 | 0x0458, 0x046B, 0x046D, 0x046E, 0x0471 | Draft control traffic | The server echoes these observed messages. Their individual fields and effects need further evidence. |
 
-The local Android replay contains 43,160 records across 14 chunks. The original client also rendered a live Solo Bots battlefield and produced touchscreen movement on its draft connection. The repository records the live exchange separately from the offline evidence. [Game encoders](../crates/game/src/messages.rs) · [Client verification](protocol-coverage.md)
+The local Android replay contains 43,160 records across 14 chunks. The original client also rendered a live Solo Bots battlefield and produced touchscreen movement on its draft connection. The repository records the live exchange separately from the offline evidence. [Game encoders](../crates/game/src/replication/messages.rs) · [Client verification](protocol-coverage.md)
 An independent decoder documents actor 1505 with the same template across a roster and multiple 0x03F3 spawns. Its measured first-spawn skin differs from the later spawn and roster values. Consumers should preserve these per-record values. The decoder's separate VGReborn report concerns HTTP APIs and supplies no live draft-to-world exchange. [First-spawn evidence](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/H5672_SPAWN_SKIN_2026-10-14.md) · [VGReborn analysis](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/VGREBORN_PROTOCOL_ANALYSIS.md)
 A successful base-shop purchase records the exact price paid, the new item instance and any consumed instance in the simulation. Players receive the observed 0x0439 acknowledgement first. Bot decisions produce the same currency and equipment changes directly. The server uses signed 0x041D stat 6 for purchase debits and for each actual killer or nearby ally gold award. A visible actor's initial spawn and reconnect snapshot include its current equipment and combat stats. If a purchase coincides with first visibility, the snapshot grants each held instance once. Authorized observers receive the full view. The supported upgrades consume one Weapon Blade for Heavy Steel or Six Sins when present.
 
 The local VGR export contains 153 modifier records (0x041C) and one item removal (0x044B). The typed reader exposes the actor, source, float value, stat and trailing flag bytes for modifiers. For removal it exposes the actor, item instance and trailing 16-bit field. Tests check synthetic big-endian values and truncated records. The full wire readers also expose the 32-bit actor, attribute layer and SET/ADD mode, and the two additional resource flag bytes. The room encodes shop changes as layer-one additions and next-level thresholds as layer-zero sets. Local VGR output includes the padded bodies used on the game socket. [Attribute and resource field study](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/NATIVE_EVENT_TRACE_2026-09-06.md)
 
-The staged same-socket handoff can be tested alongside the separate game connection. The original post-lock hellos alone do not establish their role. [Solo Bots transport and regression tests](../crates/game/src/scene.rs)
+The staged same-socket handoff can be tested alongside the separate game connection. The original post-lock hellos alone do not establish their role. [Solo Bots transport and regression tests](../crates/game/src/modes/scene/mod.rs)
 ## Read-only record variants
 
 A full pass over all 43,160 local VGR records using `ReplayReader` and `Message::fields` produced 43,160 records with decoded structural fields or a confirmed header-only form and zero wholly opaque records, with zero decoding errors. A typed record may expose only a prefix. `Message::body` retains the complete body, including padding.
@@ -174,7 +174,7 @@ Android 147219's captured Solo Bots draft returns a 0x0459 roster, echoes the fi
 
 Seven archived live ARAL matches each contain exactly one 0x03F1 immediately after the 0x048D statistics report. In five games the losing side's crystal died 6.049–6.104 seconds before this pair, the reported team was the opponent, and the reason was zero. The other two had reason 2 and no crystal death. A further 8–93 world updates follow the request. Held-out 5v5 playback also shows a reason-zero request in a crystal victory. [Independent playback results](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/ENDGAME_HELDOUT_2026-10-05.md)
 
-On authoritative crystal defeat the game host sends the winning team's number (1 or 2) and reason zero to active world connections and observers in ARAL, 5v5 PvP and 5v5 Solo Bots. The Android Solo Bots recording carries the same result action with team 2 and reason 2. Reason zero for a destroyed crystal follows the verified 5v5 crystal path. ARAL waits six seconds after the death. The local 5v5 host delivers the action in the final flush. Immediately before 0x048D and 0x03F1 close the stream, `Rooms::finished` commits `finish_match` / `abort_match` on an awaited `spawn_blocking` task (without holding the `Room` mutex across `.await`) and signals `Room::settled` before player or observer sockets issue `wr.shutdown()` (TCP EOF), preserving the 1-second stalled-client flush bound. Immediately before 0x03F1, the host writes a 1,612-byte 0x048D body with player, team and objective statistics from the same completed room. The player connection and authorized observers receive the ordered pair, and the local replay writer retains it. Rust E2E integration tests verify immediate CE `update` -> `post_match` -> `notifyExitPostMatch` -> `menus` after TCP EOF (`crates/server/tests/solo_lifecycle.rs`, `crates/game/src/transport.rs`). Display of this result on an unmodified Android client still needs a complete native match.
+On authoritative crystal defeat the game host sends the winning team's number (1 or 2) and reason zero to active world connections and observers in ARAL, 5v5 PvP and 5v5 Solo Bots. The Android Solo Bots recording carries the same result action with team 2 and reason 2. Reason zero for a destroyed crystal follows the verified 5v5 crystal path. ARAL waits six seconds after the death. The local 5v5 host delivers the action in the final flush. Immediately before 0x048D and 0x03F1 close the stream, `Rooms::finished` commits `finish_match` / `abort_match` on an awaited `spawn_blocking` task (without holding the `Room` mutex across `.await`) and signals `Room::settled` before player or observer sockets issue `wr.shutdown()` (TCP EOF), preserving the 1-second stalled-client flush bound. Immediately before 0x03F1, the host writes a 1,612-byte 0x048D body with player, team and objective statistics from the same completed room. The player connection and authorized observers receive the ordered pair, and the local replay writer retains it. Rust E2E integration tests verify immediate CE `update` -> `post_match` -> `notifyExitPostMatch` -> `menus` after TCP EOF (`crates/server/tests/solo_lifecycle.rs`, `crates/game/src/transport/mod.rs`). Display of this result on an unmodified Android client still needs a complete native match.
 
 Casual ARAL keeps the world clock running at normal speed between the
 crystal shatter and the report. The five original crystal losses place
@@ -265,7 +265,7 @@ rates in seven full reports reconstruct one clock per match with less
 than 0.042 ms spread. They imply 2,507 interactions. Counting negative
 non-self hits at least one second apart before `048D` gives 2,514 on
 the same streams. Only 16 of the 34 individual counts match.
-See the [interaction rate checks](rule-rewards.md#interaction-rates-and-unresolved-statistics)
+See the [interaction rate checks](game-rules.md#interaction-rates-and-unresolved-statistics)
 for the calculation and counterexamples. The Solo report lacks the
 corresponding stream of initial timers.
 
@@ -292,7 +292,7 @@ The native report reflects the game systems and counters that this instance runs
 The protocol library can edit a caller-supplied, complete report through
 `MatchStatisticsMut`. Its checked setters update a selected occupied slot,
 team IDs or raw ratio inputs. Re-encoding retains unused slots, unidentified
-columns and the original padding. [Statistics codec](../crates/protocol/src/statistics.rs)
+columns and the original padding. [Statistics codec](../crates/protocol/src/packets/match_ui/statistics.rs)
 
 ## Solo replay and live position / actor declarations
 

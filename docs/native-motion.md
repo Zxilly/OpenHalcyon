@@ -1,6 +1,6 @@
 # Native movement actions
 
-The Android 147219 reader sizes for `03F9`, `03FA` and `03FB` are 18, 24 and 21 bytes including the four-byte action header. The Windows action readers independently consume 14, 20 and 17 body bytes and convert three big-endian floats in each case. The Rust decoder accepts both the original body and its padded transport length. The typed writer preserves the flag, float bits and any trailing bytes. [Android sizes](ce-game.tsv) · [Independent action readers](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/vg-binary-event-candidates-2026-09-09-details.md) · [Typed writer](../crates/protocol/src/native_motion.rs)
+The Android 147219 reader sizes for `03F9`, `03FA` and `03FB` are 18, 24 and 21 bytes including the four-byte action header. The Windows action readers independently consume 14, 20 and 17 body bytes and convert three big-endian floats in each case. The Rust decoder accepts both the original body and its padded transport length. The typed writer preserves the flag, float bits and any trailing bytes. [Android sizes](ce-game.tsv) · [Independent action readers](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/vg-binary-event-candidates-2026-09-09-details.md) · [Typed writer](../crates/protocol/src/packets/combat/movement.rs)
 
 | Action | Fields at body offsets | Native / padded bytes | Live / Solo records |
 |---|---|---:|---:|

@@ -159,7 +159,7 @@ The arm64 receiver dispatch and emitter prepare operands in network order. W den
 | 0456, 0461, 0462, 046B, 0472, 0485 | Each writer sends a single byte. Writer header constants at 8256B0, 825F24, 826050, 826AE8, BE92C8 and 827234. |
 | 0484 | A byte widened into a little-endian four-byte slot after a 0xff mask at BE77BC. |
 
-The independent Windows action-class study associates 03F5 with a movement request, 0411/0412 with ability requests, 0424 with attack-target selection and 0436 with learning an ability. The tables above establish field boundaries. Slot identity, coordinate meanings and server decisions require independent evidence. [Android-compatible structural views](../crates/protocol/src/live.rs) · [Independent action-class study](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/vg-binary-event-candidates-2026-09-09-details.md)
+The independent Windows action-class study associates 03F5 with a movement request, 0411/0412 with ability requests, 0424 with attack-target selection and 0436 with learning an ability. The tables above establish field boundaries. Slot identity, coordinate meanings and server decisions require independent evidence. [Android-compatible structural views](../crates/protocol/src/spec/live.rs) · [Independent action-class study](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/vg-binary-event-candidates-2026-09-09-details.md)
 
 
 ### Request and world-action pairs
@@ -266,7 +266,7 @@ Seven ARAL recordings establish the incoming network direction independently of 
 | 044A | 0 | 66 | Three vector words, one argument, six trailing bytes (22 bytes) |
 | 044C | 0 | 218 | Actor, item instance, target word, two coordinate words, mode and a trailing byte (22 bytes) |
 
-The protocol reader retains raw argument and coordinate bits and all trailing bytes. For `044C`, the independent receiver description in `REA_ITEM_ACTIVATION_2026-10-14.md` identifies a target in mode 0 and a position in mode 1. Mode 2 consumes neither. Other modes retain their raw operands. Independent documentation also describes compact outgoing request serializers. Implementing native player item use or reordering still requires a controlled client request tied to an owned item or slot and its resulting state change.
+The protocol reader retains raw argument and coordinate bits and all trailing bytes. For `044C`, the [item activation evidence](aral-item-activation.md#aral-vision-devices) identifies a target in mode 0 and a position in mode 1. Mode 2 consumes neither. Other modes retain their raw operands. Independent documentation also describes compact outgoing request serializers. Implementing native player item use or reordering still requires a controlled client request tied to an owned item or slot and its resulting state change.
 
 All 48 Vision Totem point activations in these seven games immediately
 precede a camera `03F2` (template 392) and its `043E` aura (definition
@@ -333,7 +333,7 @@ registered gameplay connections and authorized observers. First blood
 follows the victim's death counter. Streak and shutdown follow the killer's
 streak update. The team announcement follows the [Ace effects](aral.md#ace).
 Both surrenders lack GameOver. Rejoining restores current state and skips
-past announcements. The simulation owns [credit and gold](native-progression.md#aral-bounties).
+past announcements. The simulation owns [credit and gold](native-progression.md#hero-bounties-on-aral-rise-and-fold).
 The ordinary kill feed and consecutive-kill banners also appear on the
 clients without an extra announcement from the host.
 

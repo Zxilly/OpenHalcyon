@@ -111,7 +111,7 @@ The archived RPC traffic includes 15 successful `acceptMatch` calls with a secon
 
 The [protocol crate](../crates/protocol/src/lib.rs) implements length framing,
 handshake messages, fixed-width fields, encrypted blocks, replay container
-boundaries and skin name hashes. [Reader metadata](../crates/protocol/src/metadata.rs)
+boundaries and skin name hashes. [Reader metadata](../crates/protocol/src/spec/metadata.rs)
 records known payload layouts and ignored tags. The game service interprets
 evidenced commands and emits snapshots, visibility-filtered updates and purchase
 acknowledgements. Uninterpreted payloads remain available to the offline reader.

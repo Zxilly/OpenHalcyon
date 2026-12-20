@@ -53,5 +53,5 @@ Skye's hit. All three 811 steps precede the first 273 step at #9346,
 5.634 seconds after the tower hit. The [timing test](../crates/sim/src/heroes/kits/gwen/tests.rs)
 replays that separation at 20 Hz. Receive times cannot resolve the exact
 tick at the five-second boundary or how a fully absorbed hit affects 811.
-See [Buckshot and Aces High](rule-casting.md#buckshot-and-aces-high) for
+See [Buckshot and Aces High](game-rules.md#buckshot-and-aces-high) for
 the damage and projectile samples.
