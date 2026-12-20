@@ -7385,7 +7385,6 @@ mod warrior_captain_mechanics {
             .any(|buff| buff.kind == kind)
     }
 
-
     fn catherine_reflection_matchup(victim_count: usize) -> (World, usize, Vec<usize>) {
         assert!((1..=3).contains(&victim_count));
         let (mut world, caster, _, _) = matchup("Catherine");
@@ -7408,7 +7407,13 @@ mod warrior_captain_mechanics {
                 world.entities.set_max_hp(i, 4000.0);
                 world.entities.set_hp(i, 4000.0);
                 world.entities[i].stats.shield = 0.0;
-                world.entities.set_position(i, Position { x: 28.0 + n as f32, y: 0.0 });
+                world.entities.set_position(
+                    i,
+                    Position {
+                        x: 28.0 + n as f32,
+                        y: 0.0,
+                    },
+                );
             } else {
                 world.entities.set_hp(i, 0.0);
             }
@@ -8037,7 +8042,10 @@ mod warrior_captain_mechanics {
         );
         assert!((world.entities.hp(caster) - (hp_before - threshold)).abs() < 0.001);
         assert_eq!(world.entities.hp(victim), victim_before);
-        assert_eq!(world.entities.hero_kit(caster).unwrap().timers[0], timer_before);
+        assert_eq!(
+            world.entities.hero_kit(caster).unwrap().timers[0],
+            timer_before
+        );
 
         world.hurt(
             source,
