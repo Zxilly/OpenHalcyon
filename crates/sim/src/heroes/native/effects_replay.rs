@@ -22,6 +22,10 @@ pub(crate) fn field_replay_world(data: &GameData) -> World {
         world.select_hero(seat, name, data).unwrap();
     }
     world.use_aral_lane().unwrap();
+    // This checkpoint predates controller 123 and used per-tick base HP.
+    if let crate::ecs::rules::Layout::Aral { stage, .. } = &mut world.layout {
+        stage.regen_ready_at = None;
+    }
     // This pre-migration fixture predates native tower attachment allocation.
     world.next_id = 517;
     world
@@ -68,6 +72,7 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     let mut casts = 0;
     let mut travel = Vec::new();
     let mut bulwark = Vec::new();
+    let mut slow_grants = Vec::new();
     for tick in 1..=150 {
         if tick == 20 || tick == 60 {
             let y = world.entities.position(1).y;
@@ -112,6 +117,17 @@ fn overlapping_bulwark_and_fire_match_baseline() {
             .iter()
             .filter(|event| matches!(event, Event::Combat(CombatEvent::Cast { .. })))
             .count();
+        // The old checkpoint recorded the recipient in the source field.
+        // Check the actual casters separately before comparing the entire
+        // historical event stream in its original representation.
+        for event in &mut events {
+            if let Event::Combat(CombatEvent::BuffApplied { buff, .. }) = event
+                && buff.kind == crate::SimBuffKind::Slow
+            {
+                slow_grants.push((tick, buff.source, buff.target, buff.remaining_seconds));
+                buff.source = buff.target;
+            }
+        }
         serde_json::to_writer(&mut full_events, &events).unwrap();
         // Keep checking the entire historical trace as well. Only the
         // release's optional debit was added to the serialized event.
@@ -153,6 +169,17 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     }
     contacts.extend([(60, 1, 2, 2.5), (60, 3, 2, 2.5)]);
     assert_eq!(bulwark, contacts);
+    assert_eq!(
+        slow_grants,
+        [
+            (4, 2, 1, 0.9),
+            (4, 2, 3, 0.9),
+            (4, 2, 5, 0.9),
+            (8, 1, 2, 1.5),
+            (8, 1, 4, 1.5),
+            (8, 1, 6, 1.5),
+        ]
+    );
     assert_eq!(casts, 4);
     let mut expected = vec![
         (8, 2, -0.5),
@@ -183,11 +210,11 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     // Arcane Renewal changes these casters' energy while preserving the event stream.
     assert!((world.entities.energy(1) - 468.1812).abs() < 0.001);
     assert!((world.entities.energy(3) - 473.97064).abs() < 0.001);
-    // The state digest now includes ARAL travel deadlines, platform stages
-    // and per-hero item IDs. It also covers the ARAL tower stats (32 defenses).
+    // The complete checkpoint includes controls, future slows and reveal deadlines
+    // in addition to ARAL travel, stages, item IDs and tower stats.
     let actual = format!("{:x}", trace.finalize());
     assert_eq!(
         actual,
-        "87c2020a60ed456198aea68b77cd15629c62059d79581d887215636d8ca0287c"
+        "6204d7ba098700adc0f35fc837299be857447581b8ffb713ee7f404374be9463"
     );
 }

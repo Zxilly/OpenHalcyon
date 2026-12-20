@@ -1,6 +1,7 @@
 //! Goop and Fan the Flames. ARAL 07 #5510..5890 has one impact,
 //! a Flaming Sludge pool, then an ordinary cast caught in its fire.
 use crate::ecs::score::DamageSchool;
+use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
 use crate::heroes::engine::{
     HeroKitContext, KitEffect, KitEffectKind, SkaarfPool, marks, point_to_segment_dist,
     seconds_to_ticks,
@@ -25,47 +26,17 @@ pub(crate) fn burn(ctx: &mut HeroKitContext<'_, '_>, target: usize) {
     if ctx.room.entities.hp(target) <= 0. {
         return;
     }
-    let id = ctx.room.entities[target].id;
-    // The original victim keeps its half-second pulse clock. Subsequent
-    // 493 applications extend the same damage train (#5637..5951).
-    // DoT uses an exclusive end tick. ARAL 07 (#50790, #51838) also
-    // deals the eighth pulse at the four-second boundary.
-    let until = ctx.tick + seconds_to_ticks(BURN_DURATION) + 1;
-    let now = ctx.tick;
-    let previous = ctx.owned_effect_handles(|effect| {
-        matches!(effect.kind,
-        KitEffectKind::DoT{target_id,end_tick,..} if target_id==id && end_tick>=now)
-    });
-    if let Some(&handle) = previous.first() {
-        if let Some(mut effect) = ctx.room.entities.ecs.get_mut::<KitEffect>(handle)
-            && let KitEffectKind::DoT { end_tick, .. } = &mut effect.kind
-        {
-            *end_tick = until;
-        }
-    } else {
-        let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
-        let dps = 12. + 2. * (level - 1.) + 0.15 * ctx.eval_inputs().cp;
-        let pos = ctx.room.entities.position(target);
-        let multiplier = if structure(ctx.room.entities[target].kind) {
-            1. - BURN_STRUCTURE_REDUCTION
-        } else {
-            1.
-        };
-        ctx.spawn_effect(
-            KitEffectKind::DoT {
-                ability_slot: AbilitySlot::A.idx() as u8,
-                target_id: id,
-                tick_damage: dps * 0.5,
-                school: DamageSchool::Crystal,
-                ticks_interval: BURN_PERIOD,
-                next_tick: ctx.tick + BURN_PERIOD,
-                end_tick: until,
-                minion_mult: multiplier,
-            },
-            pos,
-            pos,
-        );
+    // ARAL 07 #5637..5951 keeps the original snapshotted half-second
+    // phase, and #50790, #51838 include the eighth pulse at expiry.
+    let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
+    let dps = 12. + 2. * (level - 1.) + 0.15 * ctx.eval_inputs().cp;
+    let mut burn = Damage::new(DamageSchool::Crystal).impact(crate::ImpactEffect::SkaarfBurn, 0.);
+    if structure(ctx.room.entities[target].kind) {
+        burn = burn.non_hero(1. - BURN_STRUCTURE_REDUCTION);
     }
+    Repeating::damage(AbilitySlot::A, dps * 0.5, burn, Tail::FullOnly)
+        .every(BURN_PERIOD)
+        .refresh_or_attach(ctx, target, BURN_DURATION);
     ctx.add_mark(target, marks::GOOP, 1, 1, BURN_DURATION);
 }
 

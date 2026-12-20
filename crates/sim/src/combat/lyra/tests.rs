@@ -212,7 +212,7 @@ fn lyra_cancelled_followup_does_not_pay_or_revoke_the_light_hit() {
                 w.entities.set_order(0, Command::Attack(3));
             }
             2 => {
-                w.entities.status_mut(0).stun_until = 99;
+                w.entities.status_mut(0).stun.set_unattributed(99);
             }
             3 => {
                 w.entities.set_hp(0, 0.);

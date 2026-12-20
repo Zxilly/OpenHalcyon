@@ -1,13 +1,58 @@
 //! Lorelai's native point and allied-hero casts. See lorelai.md for evidence and tuning.
 
-use crate::HeroAbilityEvent;
 use crate::ecs::score::DamageSchool;
+use crate::heroes::engine::{BuffStatKind, HeroKitContext, marks};
 use crate::{AbilitySlot, CastTarget, Command, Event, Kind, Position, Room, TICK_HZ};
+use crate::{HeroAbilityEvent, ImpactEffect};
 use halcyon_data::EntityTemplate;
 use serde::Serialize;
 
 pub(crate) const HERO: u16 = EntityTemplate::Lorelai.as_raw();
 const DURATION: u64 = 8 * TICK_HZ;
+// ARAL 04 #24806..24840 and #33983..34084. Contacts grant a fresh
+// 200 ms instance every 100 ms. The damage field has its own 200 ms clock.
+const CONTACT_INTERVAL: u64 = TICK_HZ / 10;
+const CONTACT_DURATION: u64 = TICK_HZ / 5;
+const FISH_INTERVAL: u64 = TICK_HZ / 5;
+const FISH_MINION_MULTIPLIER: f32 = 0.5;
+
+pub(crate) fn refresh_water_source(ctx: &mut HeroKitContext<'_, '_>) {
+    let source = ctx.caster_id();
+    let pos = ctx.caster_pos();
+    let tick = ctx.tick;
+    let pool = ctx
+        .room
+        .entities
+        .spells_with_handles::<Water>()
+        .find_map(|(id, water)| {
+            (water.owner == source
+                && water.follows.is_none()
+                && tick > water.start
+                && tick < water.start + DURATION
+                && pos.dist(water.position) <= water.pool.radius()
+                && ctx.room.layout.clear(pos, water.position))
+            .then_some((id.to_bits(), water.start))
+        });
+    let Some((pool, start)) = pool else { return };
+    if !(tick - start).is_multiple_of(CONTACT_INTERVAL) {
+        return;
+    }
+    let crystal = 10. * f32::from(ctx.room.entities.level(ctx.caster).max(1));
+    ctx.add_mark_ticks(ctx.caster, marks::LORELAI_IN_POOL, 1, 1, CONTACT_DURATION);
+    ctx.bind_mark_stats(
+        marks::LORELAI_IN_POOL,
+        &[(BuffStatKind::CrystalPowerFlat, crystal)],
+    );
+    ctx.events.push(
+        HeroAbilityEvent::LorelaiWaterSource {
+            source,
+            pool,
+            crystal,
+            duration: CONTACT_DURATION as f32 / TICK_HZ as f32,
+        }
+        .into(),
+    );
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 enum Pool {
@@ -147,12 +192,12 @@ impl Room<'_> {
             .entities
             .remove_spell::<Water>(|w| {
                 w.owner == owner
+                    && w.follows.is_none()
                     && w.start <= tick
                     && tick < w.start + DURATION
                     && center.dist(w.position) <= w.pool.radius()
             })
             .is_some();
-        let e = &self.entities[caster];
         let ranks = self.entities.ability_ranks(caster);
         let rules = self.state.abilities.lorelai.as_ref();
         let splash_rank = if slot == AbilitySlot::B {
@@ -161,7 +206,7 @@ impl Room<'_> {
             ranks[1].saturating_sub(1) as usize
         };
         let skip_pool = rules.is_some() && slot == AbilitySlot::C && ranks[1] == 0;
-        let crystal = e.item_stats.crystal;
+        let crystal = self.native_crystal(caster);
         let splash = Pool::Splash {
             speed: rules.map(|r| r.speed[splash_rank]),
             slow_factor: 1.
@@ -217,10 +262,7 @@ impl Room<'_> {
                 let i = self.index(id).expect("validated Waterwall target");
                 let tick = self.state.tick;
                 let s = self.entities.status_mut(i);
-                s.stun_until = 0;
-                s.root_until = 0;
-                s.silence_until = 0;
-                s.clear_slow();
+                s.cleanse_controls();
                 let strength = rules.map_or_else(
                     || {
                         (500. + rank as f32 * 250. + 0.15 * bonus_hp)
@@ -253,6 +295,9 @@ impl Room<'_> {
                 if !empowered && id != owner && self.entities.status(i).barrier <= 0. {
                     let instance = self.state.next_id;
                     self.state.next_id += 1;
+                    if self.is_aral_lane() {
+                        self.entities.status_mut(i).waterwall_until = Some(tick + duration);
+                    }
                     events.push(
                         HeroAbilityEvent::WaterwallApplied {
                             source: owner,
@@ -263,7 +308,8 @@ impl Room<'_> {
                     );
                 }
                 {
-                    let strength = strength * self.entities.recovery_multiplier(i);
+                    let strength = self.aral_ability_barrier(caster, i, strength)
+                        * self.entities.recovery_multiplier(i);
                     let s = self.entities.status_mut(i);
                     s.barrier = s.barrier.max(strength);
                     s.barrier_until = tick + duration;
@@ -295,7 +341,12 @@ impl crate::combat::persistent_spells::TimedSpell for Water {
     fn begin_impact(&mut self) -> Self {
         *self
     }
-    fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+    fn advance(
+        &mut self,
+        _: bevy_ecs::entity::Entity,
+        world: &mut Room<'_>,
+        events: &mut Vec<Event>,
+    ) -> bool {
         if world.winner.is_some() {
             return false;
         }
@@ -311,97 +362,152 @@ impl crate::combat::persistent_spells::TimedSpell for Water {
             return true;
         }
         let elapsed = world.state.tick - self.start;
-        if matches!(self.pool, Pool::Fish { .. }) && !elapsed.is_multiple_of(TICK_HZ) {
+        let aral = world.is_aral_lane();
+        let contact_time = if aral { CONTACT_DURATION } else { 1 };
+        if let Pool::Fish { rank, stun } = self.pool {
+            let interval = if aral { FISH_INTERVAL } else { TICK_HZ };
+            if elapsed.is_multiple_of(interval) {
+                self.fish_food(world, rank, stun, elapsed == 0, events);
+            }
             return true;
         }
-        let cp = world
-            .index(self.owner)
-            .map_or(0., |i| world.entities[i].item_stats.crystal);
-        let pierce = world
-            .index(self.owner)
-            .map_or(0., |i| world.entities[i].item_stats.shield_pierce);
+        if aral && (elapsed == 0 || !elapsed.is_multiple_of(CONTACT_INTERVAL)) {
+            return true;
+        }
+        let Pool::Splash { speed, slow_factor } = self.pool else {
+            unreachable!()
+        };
         for i in 0..world.entities.len() {
-            let e = &world.entities[i];
-            let e_pos = world.entities.position(i);
-            if world.entities.hp(i) <= 0.
-                || !matches!(e.kind, Kind::Hero | Kind::Minion)
-                || (e_pos.x - self.position.x).abs() > self.pool.radius()
-                || e_pos.dist(self.position) > self.pool.radius()
-                || !world.state.layout.clear(self.position, e_pos)
-            {
+            if !self.contains(world, i) {
                 continue;
             }
-            let shield = e.stats.shield;
-            let e_team = e.team;
-            match self.pool {
-                Pool::Fish { rank, stun } if e_team != self.team => {
-                    let tick = world.state.tick;
-                    if elapsed == 0 && !world.entities.status(i).blocks_movement_impairment(tick) {
-                        let rt = world.entities.ability_runtime_mut(i);
-                        rt.status.stun_from(self.owner, tick + stun);
-                        rt.status.channel = 0;
-                        rt.status.channel_until = 0;
-                        world.entities.take_cast(i, tick);
-                        world.entities.combat_clock_mut(i).winding = None;
-                    } else if elapsed == 0 {
-                        world.blocked_debuff(i, self.team, events);
+            let tick = world.state.tick;
+            let target = world.entities[i].id;
+            let ally = world.entities[i].team == self.team;
+            if ally {
+                let s = world.entities.status_mut(i);
+                s.water_speed_bonus = if s.water_speed_until > tick {
+                    match (s.water_speed_bonus, speed) {
+                        (Some(a), Some(b)) => Some(a.max(b)),
+                        (a, b) => a.or(b),
                     }
-                    let raw = if let Some(rules) = &world.state.abilities.lorelai {
-                        (if elapsed == 0 {
-                            &rules.impact
-                        } else {
-                            &rules.per_second
-                        })
-                        .at(rank, cp, 0.)
-                    } else if elapsed == 0 {
-                        80. + 35. * rank as f32
-                    } else {
-                        [55., 95., 135., 175., 255.][rank]
-                    };
-                    let damage = crate::items::shop::mitigated(raw, shield, pierce);
-                    world.hurt(
-                        self.owner,
-                        self.team,
-                        i,
-                        damage,
-                        DamageSchool::Crystal,
-                        events,
-                    );
-                }
-                Pool::Splash { speed, .. } if e_team == self.team => {
-                    let tick = world.state.tick;
-                    let s = world.entities.status_mut(i);
-                    s.water_speed_bonus = if s.water_speed_until > tick {
-                        match (s.water_speed_bonus, speed) {
-                            (Some(a), Some(b)) => Some(a.max(b)),
-                            (a, b) => a.or(b),
-                        }
-                    } else {
-                        speed
-                    };
-                    s.water_speed_until = tick + 1;
-                }
-                Pool::Splash { slow_factor, .. }
-                    if !world
-                        .entities
-                        .status(i)
-                        .blocks_movement_impairment(world.state.tick) =>
-                {
-                    let tick = world.state.tick;
-                    let s = world.entities.status_mut(i);
-                    s.water_slow_factor = if s.water_slow_until > tick {
-                        s.water_slow_factor.min(slow_factor)
-                    } else {
-                        slow_factor
-                    };
-                    s.water_slow_until = tick + 1;
-                }
-                _ => {}
+                } else {
+                    speed
+                };
+                s.water_speed_until = tick + contact_time;
+            } else if !world.entities.status(i).blocks_movement_impairment(tick) {
+                let s = world.entities.status_mut(i);
+                s.slow_from(self.owner, slow_factor, tick + contact_time, tick);
+            } else {
+                continue;
+            }
+            if aral {
+                events.push(
+                    HeroAbilityEvent::LorelaiSplashdownContact {
+                        source: self.owner,
+                        target,
+                        slow_instance: (!ally).then(|| {
+                            crate::ecs::world::sim_buff_instance(target, crate::SimBuffKind::Slow)
+                        }),
+                        duration: contact_time as f32 / TICK_HZ as f32,
+                    }
+                    .into(),
+                );
             }
         }
         true
     }
 }
+
+impl Water {
+    fn contains(&self, world: &Room<'_>, i: usize) -> bool {
+        let position = world.entities.position(i);
+        world.entities.hp(i) > 0.
+            && matches!(world.entities[i].kind, Kind::Hero | Kind::Minion)
+            && (position.x - self.position.x).abs() <= self.pool.radius()
+            && position.dist(self.position) <= self.pool.radius()
+            && world.layout.clear(self.position, position)
+    }
+
+    fn fish_food(
+        &self,
+        world: &mut Room<'_>,
+        rank: usize,
+        stun: u64,
+        snap: bool,
+        events: &mut Vec<Event>,
+    ) {
+        let aral = world.is_aral_lane();
+        let (cp, pierce) = world.index(self.owner).map_or((0., 0.), |i| {
+            (
+                world.native_crystal(i),
+                world.entities[i].item_stats.shield_pierce,
+            )
+        });
+        let tick = world.tick;
+        let targets = (0..world.entities.len())
+            .filter(|&i| world.entities[i].team != self.team && self.contains(world, i))
+            .collect::<Vec<_>>();
+        if snap {
+            for &i in &targets {
+                world.apply_interrupting_stun(i, self.owner, self.team, tick + stun, events);
+            }
+        }
+        // #70700..70733: all four stuns precede the four snap hits, then
+        // 950 arms the same child before the first four periodic hits.
+        let rules = world.state.abilities.lorelai.as_ref();
+        let impact = rules.map_or_else(|| 80. + 35. * rank as f32, |r| r.impact.at(rank, cp, 0.));
+        let per_second = rules.map_or_else(
+            || [55., 95., 135., 175., 255.][rank],
+            |r| r.per_second.at(rank, cp, 0.),
+        );
+        let mut damage = |raw: f32, snap| {
+            for &i in &targets {
+                if world.entities.hp(i) <= 0. {
+                    continue;
+                }
+                let target = &world.entities[i];
+                let factor = if aral && target.kind == Kind::Minion {
+                    FISH_MINION_MULTIPLIER
+                } else {
+                    1.
+                };
+                let amount =
+                    crate::items::shop::mitigated(raw * factor, target.stats.shield, pierce);
+                let effect = if aral {
+                    // All 23 recorded hero hits gain both directions of 62,
+                    // even the initial pulse on the same tick as the snap.
+                    let reveal = (target.kind == Kind::Hero).then(|| {
+                        let id = world.state.next_id;
+                        world.state.next_id += 2;
+                        id
+                    });
+                    ImpactEffect::LorelaiFishFood { snap, reveal }
+                } else {
+                    ImpactEffect::Standard
+                };
+                world.hurt_with_effect(
+                    self.owner,
+                    self.team,
+                    i,
+                    amount,
+                    (DamageSchool::Crystal, effect),
+                    events,
+                );
+            }
+        };
+        if snap {
+            damage(impact, true);
+        }
+        if aral || !snap {
+            let interval = if aral { FISH_INTERVAL } else { TICK_HZ };
+            damage(per_second * interval as f32 / TICK_HZ as f32, false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod aral_tests;
 
 #[cfg(test)]
 mod tests {
@@ -450,7 +556,7 @@ mod tests {
         let stuns = events
             .iter()
             .filter_map(|event| match event {
-                Event::Combat(CombatEvent::BuffApplied { buff })
+                Event::Combat(CombatEvent::BuffApplied { buff, .. })
                     if buff.kind == crate::SimBuffKind::Stun =>
                 {
                     Some((buff.source, buff.target))
@@ -496,7 +602,7 @@ mod tests {
         w.step();
         assert!(w.active_water().next().is_some());
         assert!(w.entities.status(2).water_speed_until > w.tick);
-        assert!(w.entities.status(1).water_slow_until > w.tick);
+        assert!(w.entities.status(1).generic_slow_until() > w.tick);
         assert_eq!(w.entities.status(2).haste_until, 0);
         cast(&mut w, AbilitySlot::A, CastTarget::Point(p));
         assert_eq!(w.entities.spells::<Water>().count(), 1);
@@ -577,15 +683,14 @@ mod tests {
         );
         let starting = w.entities.hp(2);
         let s = w.entities.status_mut(2);
-        s.stun_until = 40;
-        s.silence_until = 40;
-        s.bulwark_slow_until = 40;
-        s.water_slow_until = 20;
+        s.stun.set_unattributed(40);
+        s.silence.set_unattributed(40);
+        s.slow_from(2, 0.85, 40, 0);
+        s.slow_from(2, 0.65, 20, 0);
         cast(&mut w, slot, CastTarget::Entity(3));
-        assert_eq!(w.entities.status(2).stun_until, 0);
-        assert_eq!(w.entities.status(2).silence_until, 0);
-        assert_eq!(w.entities.status(2).bulwark_slow_until, 0);
-        assert_eq!(w.entities.status(2).water_slow_until, 0);
+        assert_eq!(w.entities.status(2).stun.until(), 0);
+        assert_eq!(w.entities.status(2).silence.until(), 0);
+        assert_eq!(w.entities.status(2).active_slow_remaining(w.tick), 0);
         let mut events = vec![];
         w.hurt(2, 1, 2, 490., DamageSchool::Weapon, &mut events);
         assert!(events.is_empty());

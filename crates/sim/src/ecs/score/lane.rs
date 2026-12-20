@@ -49,6 +49,28 @@ impl AmbientGold {
 }
 
 impl Room<'_> {
+    /// All 702 ARAL and 79 Solo Rise lane deaths reveal the fallen unit
+    /// once after any modifier reversals and effect cancellations.
+    pub(crate) fn reveal_lane_death(&mut self, actor: u32, events: &mut Vec<Event>) {
+        let instance = if self.is_solo_rise() {
+            // Each lane unit falls once. Keep this visual event out of the
+            // Rise actor allocator, which also determines AI scan phases.
+            const SOLO_DEATH_REVEAL_BASE: u32 = 0x3300_0000;
+            SOLO_DEATH_REVEAL_BASE + actor
+        } else {
+            let instance = self.state.next_id;
+            self.state.next_id += 1;
+            instance
+        };
+        events.push(
+            crate::CombatEvent::Feedback {
+                actor,
+                feedback: crate::CombatFeedback::DeathReveal { instance },
+            }
+            .into(),
+        );
+    }
+
     pub fn ambient_gold(&self, id: u32) -> Option<&AmbientGold> {
         self.state.ambient_gold.get(&id)
     }

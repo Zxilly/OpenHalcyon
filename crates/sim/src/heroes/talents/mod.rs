@@ -46,22 +46,20 @@ pub(crate) enum TalentRarity {
     Generic,
 }
 
-/// Compile-time modifier specification from `talents_full.json`.
-#[allow(dead_code)]
+/// A borrowed rule from either the catalog or loaded game data.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct TalentModSpec {
-    pub label: &'static str,
+pub(crate) struct TalentModSpec<'a> {
+    pub label: &'a str,
     pub base: f32,
     pub per_level: f32,
     pub cp_ratio: f32,
     pub wp_ratio: f32,
     pub clamp: f32,
-    pub is_percent_label: bool,
 }
 
-impl TalentModSpec {
+impl<'a> TalentModSpec<'a> {
     pub(crate) const fn new(
-        label: &'static str,
+        label: &'a str,
         base: f32,
         per_level: f32,
         cp_ratio: f32,
@@ -75,22 +73,34 @@ impl TalentModSpec {
             cp_ratio,
             wp_ratio,
             clamp,
-            is_percent_label: false,
+        }
+    }
+
+    fn bounded(self, raw: f64) -> f64 {
+        if self.clamp <= 0. {
+            raw
+        } else if self.per_level < 0. || self.clamp < self.base {
+            raw.max(f64::from(self.clamp))
+        } else {
+            raw.min(f64::from(self.clamp))
         }
     }
 
     pub(crate) fn value_at(self, level: NonZeroU8, cp: f32, wp: f32) -> f32 {
-        let lvl = f32::from(level.get().saturating_sub(1));
+        let lvl = f32::from(level.get() - 1);
         let raw = self.base + lvl * self.per_level + self.cp_ratio * cp + self.wp_ratio * wp;
-        if self.clamp > 0.0 {
-            if self.per_level < 0.0 || self.clamp < self.base {
-                raw.max(self.clamp)
-            } else {
-                raw.min(self.clamp)
-            }
-        } else {
-            raw
-        }
+        self.bounded(f64::from(raw)) as f32
+    }
+
+    /// When a modifier is part of the damage expression, round the product
+    /// once. ARAL 02 #7799 and #27143 distinguish this from multiplying
+    /// by a stored f32 coefficient at the same talent level.
+    pub(crate) fn scale_damage(self, level: NonZeroU8, cp: f32, wp: f32, damage: f32) -> f32 {
+        let raw = f64::from(self.base)
+            + f64::from(level.get() - 1) * f64::from(self.per_level)
+            + f64::from(cp) * f64::from(self.cp_ratio)
+            + f64::from(wp) * f64::from(self.wp_ratio);
+        (f64::from(damage) * self.bounded(raw).max(0.05)) as f32
     }
 }
 
@@ -99,9 +109,7 @@ impl TalentModSpec {
 pub(crate) enum TalentSpecial {
     None,
     /// Legacy modeled talents handled directly by dedicated combat modules.
-    ModeledLongShot,
-    ModeledMobileBulwark,
-    ModeledSpeedLoader,
+    Modeled(halcyon_data::ModeledTalent),
     /// Generic 17 ARAL bonus stat talents (`Talent_Bonus*`).
     BonusAttackRange,
     BonusAttackSpeed,
@@ -268,7 +276,7 @@ pub(crate) struct TalentSpec {
     pub hero_id: Option<&'static str>,
     pub rarity: TalentRarity,
     pub scope: TalentSlotScope,
-    pub mods: &'static [TalentModSpec],
+    pub mods: &'static [TalentModSpec<'static>],
     pub special: TalentSpecial,
 }
 
@@ -285,18 +293,15 @@ pub(crate) struct LoadedTalentMod {
 }
 
 impl LoadedTalentMod {
-    pub(crate) fn value_at(&self, level: NonZeroU8, cp: f32, wp: f32) -> f32 {
-        let lvl = f32::from(level.get().saturating_sub(1));
-        let raw = self.base + lvl * self.per_level + self.cp_ratio * cp + self.wp_ratio * wp;
-        if self.clamp > 0.0 {
-            if self.per_level < 0.0 || self.clamp < self.base {
-                raw.max(self.clamp)
-            } else {
-                raw.min(self.clamp)
-            }
-        } else {
-            raw
-        }
+    fn as_spec(&self) -> TalentModSpec<'_> {
+        TalentModSpec::new(
+            &self.label,
+            self.base,
+            self.per_level,
+            self.cp_ratio,
+            self.wp_ratio,
+            self.clamp,
+        )
     }
 }
 

@@ -328,13 +328,10 @@ impl Room<'_> {
         // Active status impairments on the hero itself increase immediate danger.
         let hero_status = self.entities.status(hero_idx);
         if probe == hero_pos {
-            if hero_status.root_until > self.tick || hero_status.silence_until > self.tick {
+            if hero_status.root.active(self.tick) || hero_status.silence.active(self.tick) {
                 out.hazard_threat += 0.30;
             }
-            if hero_status.slow_until > self.tick
-                || hero_status.bulwark_slow_until > self.tick
-                || hero_status.water_slow_until > self.tick
-            {
+            if hero_status.active_slow_remaining(self.tick) > 0 {
                 out.hazard_threat += 0.15;
             }
         }

@@ -48,16 +48,36 @@ fn rank(ctx: &HeroKitContext<'_, '_>) -> u8 {
     ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::C.idx()].max(1)
 }
 
+pub(super) fn check_host(
+    room: &crate::Room<'_>,
+    caster: usize,
+    target: CastTarget,
+) -> Result<(), &'static str> {
+    host_index(room, caster, target).map(|_| ())
+}
+
+fn host_index(
+    room: &crate::Room<'_>,
+    caster: usize,
+    target: CastTarget,
+) -> Result<usize, &'static str> {
+    let CastTarget::Entity(id) = target else {
+        return Err("another hero required");
+    };
+    let j = room.index(id).ok_or("target required")?;
+    if j == caster || room.entities[j].kind != Kind::Hero || room.is_untargetable(j) {
+        return Err("another targetable hero required");
+    }
+    Ok(j)
+}
+
 pub(super) fn cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let j = ctx.resolve_target_idx(target).ok_or("target required")?;
-    if j == ctx.caster || ctx.room.entities[j].kind != Kind::Hero || ctx.room.is_untargetable(j) {
-        return Err("another targetable hero required");
-    }
+    let j = host_index(ctx.room, ctx.caster, target)?;
     let host = ctx.room.entities[j].id;
     let hostile = ctx.room.entities[j].team != ctx.caster_team();
     let origin = ctx.caster_pos();
@@ -258,19 +278,39 @@ fn finish(ctx: &mut HeroKitContext<'_, '_>, host: u32, aim: Option<Position>) {
     crate::heroes::native::chakram::defer_catch(ctx, 0.8);
 }
 
+pub(super) fn check_leap(
+    room: &crate::Room<'_>,
+    caster: usize,
+    target: CastTarget,
+) -> Result<(), &'static str> {
+    leap_target(room, caster, target).map(|_| ())
+}
+
+fn leap_target(
+    room: &crate::Room<'_>,
+    caster: usize,
+    target: CastTarget,
+) -> Result<(u32, Position), &'static str> {
+    let CastTarget::Point(aim) = target else {
+        return Err("leap direction required");
+    };
+    let Some(ShimmerStrike::Attached { host, .. }) = room
+        .entities
+        .hero_kit(caster)
+        .and_then(|k| k.shimmer_strike)
+    else {
+        return Err("not attached");
+    };
+    Ok((host, aim))
+}
+
 pub(super) fn leap(
     ctx: &mut HeroKitContext<'_, '_>,
     _slot: AbilitySlot,
     _rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let CastTarget::Point(aim) = target else {
-        return Err("leap direction required");
-    };
-    let Some(ShimmerStrike::Attached { host, .. }) = ctx.kit().and_then(|k| k.shimmer_strike)
-    else {
-        return Err("not attached");
-    };
+    let (host, aim) = leap_target(ctx.room, ctx.caster, target)?;
     finish(ctx, host, Some(aim));
     Ok(true)
 }

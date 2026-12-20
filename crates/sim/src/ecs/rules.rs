@@ -1541,7 +1541,7 @@ mod armory_tests {
         for _ in 0..40 {
             let events = w.step();
             if fired(&events) {
-                assert_eq!(w.entities.status(0).slow_factor, 0.4);
+                assert_eq!(w.entities.status(0).active_slow_factor(w.tick), 0.4);
                 let mut post_events = events;
                 for _ in 0..10 {
                     post_events.extend(w.step());
@@ -1768,6 +1768,7 @@ mod phase_cost {
         let mut events = vec![];
         let mut costs = Vec::new();
         let mut event_count = 0u64;
+        let (mut damage, mut heals, mut hits, mut slows, mut travel) = (0, 0, 0, 0, 0);
         for block in 0..25 {
             let mut ns = 0;
             for index in 0..1200 {
@@ -1786,16 +1787,32 @@ mod phase_cost {
                 w.advance_spell_family::<crate::heroes::native::arcane_fire::Pulse>(&mut events);
                 ns += t.elapsed().as_nanos();
                 event_count += black_box(events.len()) as u64;
+                for event in &events {
+                    match event {
+                        Event::Combat(CombatEvent::Damage { .. }) => damage += 1,
+                        Event::Combat(CombatEvent::Heal { .. }) => heals += 1,
+                        Event::HeroAbility(crate::HeroAbilityEvent::BulwarkHit { .. }) => hits += 1,
+                        Event::HeroAbility(crate::HeroAbilityEvent::BulwarkSlow { .. }) => {
+                            slows += 1
+                        }
+                        Event::Progression(crate::ProgressionEvent::TravelSpeedChanged {
+                            ..
+                        }) => travel += 1,
+                        other => panic!("unexpected effect event {other:?}"),
+                    }
+                }
                 events.clear();
             }
             if block > 0 {
                 costs.push(ns / 1200);
             }
         }
-        assert_eq!(event_count, 13_200);
+        assert_eq!((damage, heals), (9_000, 4_200));
+        assert_eq!((hits, slows, travel), (1_800, 3_600, 6));
+        assert_eq!(event_count, 13_200 + hits + slows + travel);
         assert_eq!(
             w.state_digest(),
-            "ca376a3efa419bf364c4d5a2cb5ebf23d9ef1f99f74ced77908fde8fbb9f63c8"
+            "30599fd391dfc842aa69ee89408997f33cd8dbe48e71a612d7128721f232b38a"
         );
         costs.sort_unstable();
         println!(

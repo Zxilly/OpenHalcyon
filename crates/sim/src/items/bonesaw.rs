@@ -8,6 +8,57 @@ pub(super) struct Stack {
 }
 
 impl Room<'_> {
+    /// ARAL 04 #51421 and #90483 use the remaining armor in the denominator.
+    /// The first swing against Rona (#84236) is 331 / (1 + 85 * 0.8 / 100).
+    pub(crate) fn weapon_after_armor(
+        &self,
+        actor: &crate::Entity,
+        raw: f32,
+        armor: f32,
+        pierce: f32,
+    ) -> f32 {
+        // ARAL 00 #55872: the zero-armor lane unit takes the original
+        // 28.3512. Multiplying and dividing by 100 adds one ULP.
+        if armor == 0. && self.is_aral_lane() {
+            return raw;
+        }
+        if self.state.independent_bonesaw_stacks
+            && pierce > 0.
+            && actor.has_item(crate::BasicItem::Bonesaw)
+        {
+            let remaining = armor * (1. - pierce.clamp(0., 1.));
+            crate::items::shop::mitigated(raw, remaining, 0.)
+        } else {
+            crate::items::shop::mitigated(raw, armor, pierce)
+        }
+    }
+
+    /// #97411..97769: another attacker benefits from the same target
+    /// layers. Solo ARAL and other queues keep their prior skill defense.
+    pub(crate) fn ability_armor(&self, target: usize) -> f32 {
+        let victim = &self.entities[target];
+        if self.state.independent_bonesaw_stacks {
+            super::actives::armor_with_shred(victim, self.entities.item_runtime(target), self.tick)
+        } else {
+            victim.stats.armor
+        }
+    }
+
+    /// #97545..97770. A stack gained during flight counts at arrival.
+    /// A stack applied in the same update (#97640) counts from the next
+    /// one. Keep the count before the first application, including at cap.
+    pub(crate) fn shot_armor(&self, target: usize) -> f32 {
+        let actor = &self.entities[target];
+        let rt = self.entities.item_runtime(target);
+        if let Some(rt) = rt
+            && let Some((at, count)) = rt.bonesaw_opening
+            && at == self.tick
+        {
+            return actor.stats.armor * (1. - f32::from(count) * rt.armor_shred_per_stack).max(0.);
+        }
+        super::actives::armor_with_shred(actor, rt, self.tick)
+    }
+
     /// Only Casual ARAL has this observed staggered decay. The solo queue
     /// shares its map but retains the previous single expiration timer.
     pub fn enable_independent_bonesaw_stacks(&mut self) {
@@ -15,10 +66,66 @@ impl Room<'_> {
     }
 }
 
-pub(super) fn apply(room: &mut Room<'_>, source: u32, index: usize, events: &mut Vec<Event>) {
+pub(super) fn on_hit(
+    room: &mut Room<'_>,
+    source: usize,
+    hit: &super::basic::BasicHit,
+    output: &mut crate::ecs::progression::ImpactSpan<'_>,
+) {
+    let target_idx = hit.target_idx;
+    let src_id = room.entities[source].id;
+    let tick = room.state.tick;
+    let rules = room.state.shop.effect_rules.passive;
+    // ARAL 04 #90485..86 grants 265 and its armor change on a living turret.
+    if room.entities.hp(target_idx) <= 0.
+        || !(matches!(
+            hit.victim_kind,
+            crate::Kind::Hero | crate::Kind::Neutral | crate::Kind::Minion
+        ) || room.state.independent_bonesaw_stacks && hit.victim_kind == crate::Kind::Tower)
+    {
+        return;
+    }
+    if room.state.independent_bonesaw_stacks {
+        apply(room, src_id, target_idx, output);
+        return;
+    }
+    let target_id = room.entities[target_idx].id;
+    let target_armor = room.entities[target_idx].stats.armor.max(0.);
+    let t_rt = room.entities.item_runtime_or_insert(target_idx);
+    if tick >= t_rt.armor_shred_until {
+        t_rt.armor_shred_stacks = 1;
+    } else {
+        t_rt.armor_shred_stacks = (t_rt.armor_shred_stacks + 1).min(rules.bonesaw_max_stacks);
+    }
+    t_rt.armor_shred_per_stack = rules.bonesaw_shred;
+    t_rt.armor_shred_until = tick + rules.bonesaw_duration;
+    let shred_pct =
+        (f32::from(t_rt.armor_shred_stacks) * t_rt.armor_shred_per_stack).clamp(0.0, 0.9);
+    let target_applied = -(target_armor * shred_pct);
+    let delta = target_applied - t_rt.armor_shred_applied;
+    t_rt.armor_shred_applied = target_applied;
+    if delta.abs() > 1e-4 {
+        output.tail().push(
+            crate::CombatEvent::DynamicStatDelta {
+                actor: target_id,
+                source: src_id,
+                stat: crate::NativeItemStat::Armor,
+                delta,
+            }
+            .into(),
+        );
+    }
+}
+
+fn apply(
+    room: &mut Room<'_>,
+    source: u32,
+    index: usize,
+    output: &mut crate::ecs::progression::ImpactSpan<'_>,
+) {
     let rules = room.state.shop.effect_rules.passive;
     let tick = room.state.tick;
-    expire(room, index, tick, events);
+    expire(room, index, tick, output.tail());
     let instance = room.state.next_id;
     let Some(next) = instance.checked_add(1) else {
         return;
@@ -26,6 +133,9 @@ pub(super) fn apply(room: &mut Room<'_>, source: u32, index: usize, events: &mut
     room.state.next_id = next;
     let target = room.entities[index].id;
     let runtime = room.entities.item_runtime_or_insert(index);
+    if runtime.bonesaw_opening.is_none_or(|(at, _)| at != tick) {
+        runtime.bonesaw_opening = Some((tick, runtime.armor_shred_stacks));
+    }
     // Actor 1505 receives 15 applications, five negative changes, and
     // eventually five individual restorations after the final five hits.
     let replaced = (runtime.bonesaw_stacks.len() >= usize::from(rules.bonesaw_max_stacks))
@@ -35,17 +145,16 @@ pub(super) fn apply(room: &mut Room<'_>, source: u32, index: usize, events: &mut
     runtime.armor_shred_until = expires;
     runtime.armor_shred_stacks = runtime.bonesaw_stacks.len() as u8;
     runtime.armor_shred_per_stack = rules.bonesaw_shred;
-    events.push(
-        ItemEvent::BonesawApplied {
-            source,
-            target,
-            instance,
-            replaced,
-            per_stack: rules.bonesaw_shred,
-            duration_ticks: rules.bonesaw_duration,
-        }
-        .into(),
-    );
+    // #61545..48 and #84236..40 put the shred before Rona's
+    // resource change, including when the attack is Blood for Blood.
+    output.after(ItemEvent::BonesawApplied {
+        source,
+        target,
+        instance,
+        replaced,
+        per_stack: rules.bonesaw_shred,
+        duration_ticks: rules.bonesaw_duration,
+    });
 }
 
 pub(crate) fn expire(room: &mut Room<'_>, index: usize, through: u64, events: &mut Vec<Event>) {
@@ -103,7 +212,13 @@ mod tests {
 
     fn hit(w: &mut World, index: usize) -> Vec<Event> {
         let mut events = Vec::new();
-        passives::on_basic_hit(w, 0, index, 50., &mut events);
+        crate::items::basic::resolve(
+            w,
+            0,
+            index,
+            50.,
+            &mut crate::ecs::progression::ImpactSpan::new(&mut events),
+        );
         events
     }
 
@@ -182,6 +297,45 @@ mod tests {
                 ..
             })
         )));
+    }
+
+    #[test]
+    fn bonesaw_remaining_armor_and_tower_contact_are_scoped_to_casual_aral() {
+        for casual in [false, true] {
+            let mut w = aral(casual);
+            let target = w
+                .entities
+                .iter()
+                .position(|e| e.team == 1 && e.kind == Kind::Tower)
+                .unwrap();
+            let tower = hit(&mut w, target);
+            assert_eq!(
+                tower
+                    .iter()
+                    .any(|e| matches!(e, Event::Item(ItemEvent::BonesawApplied { .. }))),
+                casual
+            );
+            assert!(casual || tower.is_empty());
+            let native = w.weapon_after_armor(&w.entities[0], 331., 85., 0.2);
+            let default = crate::items::shop::mitigated(331., 85., 0.2);
+            // #84236 and #84301. Pierce without the matching equipment
+            // keeps the old equation even in a Casual ARAL room.
+            assert!((native - if casual { 197.0238 } else { default }).abs() < 0.001);
+            assert_eq!(
+                w.weapon_after_armor(&w.entities[2], 331., 85., 0.2),
+                default
+            );
+            w.entities[1].stats.armor = 85.;
+            hit(&mut w, 1);
+            let armor = w.ability_armor(1);
+            assert_eq!(armor, if casual { 76.5 } else { 85. });
+            if casual {
+                assert!(
+                    (w.weapon_after_armor(&w.entities[0], 331., armor, 0.2) - 205.335).abs()
+                        < 0.001
+                );
+            }
+        }
     }
 
     #[test]

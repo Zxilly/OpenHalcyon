@@ -152,10 +152,13 @@ pub(crate) struct ActorCombatClock {
     /// Movement sample phase for an opening exchange between Standard Blitz tanks.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) opening_tank_phase: Option<u64>,
-    /// A displaced minion resumes pursuit only when its 0403 slide lands.
+    /// Minion pursuit and controlled knockbacks resume only after landing.
     #[serde(skip)]
     pub(crate) displaced_until: u64,
     pub next_attack: u64,
+    /// The actor owns one interruptible action. Flights own themselves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) attempt: Option<crate::combat::Attempt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tank_hero_swing: Option<TankHeroSwing>,
     pub(crate) lane_assist: Option<LaneAssist>,
@@ -184,6 +187,11 @@ pub(crate) struct ActorCombatClock {
 }
 
 impl ActorCombatClock {
+    pub(crate) fn reset_attack(&mut self, tick: u64) {
+        self.next_attack = tick;
+        self.attempt = None;
+    }
+
     pub(crate) fn turret_stacks_at(&self, launch: u64) -> u8 {
         if self.turret_last_hero_shot_tick > 0
             && launch.saturating_sub(self.turret_last_hero_shot_tick) <= 5 * crate::TICK_HZ
@@ -760,7 +768,8 @@ mod tests {
         );
 
         // Suppress combat actions so assigning a target does not also move the hero.
-        world.entities.status_mut(0).stun_until = world.tick + 10;
+        let until = world.tick + 10;
+        world.entities.status_mut(0).stun.set_unattributed(until);
         assert!(world.entities.set_order(0, Command::Attack(2)));
         assert!(!world.entities.set_order(0, Command::Attack(2)));
         world.step();
@@ -994,7 +1003,11 @@ mod tests {
         b.entities.item_runtime_or_insert(0).atlas_ready = 999;
         assert_eq!(a.state_digest(), b.state_digest());
 
-        let phase = crate::heroes::native::reboot::Phase::Recharging { until: 500 };
+        let phase = crate::heroes::native::reboot::Phase::Recharging {
+            started: 0,
+            until: 500,
+            reason: crate::heroes::native::reboot::Recharge::Recovered(43),
+        };
         a.entities.set_reboot(0, Some(phase));
         b.entities.set_reboot(0, Some(phase));
         assert_eq!(a.state_digest(), b.state_digest());

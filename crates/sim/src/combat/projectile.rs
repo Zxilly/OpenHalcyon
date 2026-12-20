@@ -33,12 +33,14 @@ pub(super) enum Flight {
 impl TargetedProjectile {
     pub fn end(
         self,
+        room: &mut Room<'_>,
         source: u32,
         position: Option<Position>,
         reason: ProjectileEnd,
         events: &mut Vec<Event>,
     ) {
         if !matches!(self.flight, Flight::Bonus) {
+            room.finish_basic_reservation(source, self.target, Some(self.id));
             events.push(
                 CombatEvent::ProjectileEnded {
                     projectile: self.id,
@@ -64,6 +66,19 @@ impl TargetedProjectile {
     }
 }
 
+/// Restore the enclosing impact even if a system unwinds. One nested
+/// projectile can temporarily shadow its parent's attribution.
+struct ProjectileScope<'a, 'w> {
+    room: &'a mut Room<'w>,
+    previous: Option<ProjectileId>,
+}
+
+impl Drop for ProjectileScope<'_, '_> {
+    fn drop(&mut self) {
+        self.room.impact_projectile = self.previous;
+    }
+}
+
 impl Room<'_> {
     /// Called on natural victory and on host settlement (including surrender
     /// between simulation ticks). Drain only projectile entities, in cast order.
@@ -73,7 +88,7 @@ impl Room<'_> {
             e.projectile.is_some()
                 || matches!(
                     e.area,
-                    super::Area::HeroWindup { .. } | super::Area::LyraWindup(_)
+                    super::Area::HeroWindup(_) | super::Area::LyraWindup(_)
                 )
         }) {
             if let Some(shot) = effect.projectile {
@@ -81,9 +96,15 @@ impl Room<'_> {
                     Flight::Homing { position, .. } => Some(position),
                     _ => None,
                 };
-                shot.end(effect.src, position, ProjectileEnd::MatchEnded, &mut events);
+                shot.end(
+                    self,
+                    effect.src,
+                    position,
+                    ProjectileEnd::MatchEnded,
+                    &mut events,
+                );
             } else {
-                effect.cancel_windup(&mut events);
+                effect.cancel_windup(self, &mut events);
             }
         }
         while let Some(shot) = self
@@ -160,6 +181,7 @@ impl Room<'_> {
                 unreachable!("selected homing projectile");
             };
             shot.end(
+                self,
                 effect.src,
                 Some(position),
                 ProjectileEnd::Obstructed,
@@ -213,13 +235,11 @@ impl Room<'_> {
         events: &mut Vec<Event>,
         resolve: impl FnOnce(&mut Self, &mut Vec<Event>) -> R,
     ) -> R {
-        let start = events.len();
-        let result = resolve(self, events);
-        for event in &mut events[start..] {
-            if let Event::Combat(CombatEvent::Damage { projectile, .. }) = event {
-                projectile.get_or_insert(id);
-            }
-        }
-        result
+        let previous = self.impact_projectile.replace(id);
+        let scope = ProjectileScope {
+            room: self,
+            previous,
+        };
+        resolve(scope.room, events)
     }
 }

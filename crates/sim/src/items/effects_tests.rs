@@ -313,6 +313,54 @@ fn crucible_and_aegis_barriers_cc_immunity_and_distinct_cooldowns() {
 }
 
 #[test]
+fn aral_war_treads_accelerates_living_allied_lane_units_in_range() {
+    let mut w = aral_room(44);
+    park_away_other_heroes(&mut w, &[1]);
+    let team = w.entities[0].team;
+    let pos = w.entities.position(0);
+    let outside = Position {
+        x: pos.x + 15.,
+        ..pos
+    };
+    let boots = w.purchase(1, BasicItem::WarTreads).unwrap().granted;
+    let ally = w.spawn_with_stats(team, Kind::Minion, w.stats[4], pos, false);
+    let enemy = w.spawn_with_stats(1 - team, Kind::Minion, w.stats[4], pos, false);
+    let distant = w.spawn_with_stats(team, Kind::Minion, w.stats[4], outside, false);
+    let dead = w.spawn_with_stats(team, Kind::Minion, w.stats[4], pos, false);
+    let dead_index = w.index(dead).unwrap();
+    w.entities.set_hp(dead_index, 0.);
+    let speed = |w: &World, id| w.actor_move_speed_snapshot(w.index(id).unwrap()).effective;
+    let normal = speed(&w, ally);
+    w.command(
+        1,
+        Command::ActivateItem {
+            instance: boots.instance,
+            target: ItemTarget::SelfCast,
+        },
+    )
+    .unwrap();
+    assert!(speed(&w, ally) > normal);
+    for id in [enemy, distant, dead] {
+        assert_eq!(speed(&w, id), normal);
+    }
+    let buffs: Vec<_> = w
+        .step()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                if buff.kind == crate::SimBuffKind::WarTreadsSpeed =>
+            {
+                Some((buff.target, buff.source, buff.remaining_seconds))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(buffs, [(ally, 1, 3.), (1, 1, 3.)]);
+    w.tick = 3 * TICK_HZ;
+    assert_eq!(speed(&w, ally), normal);
+}
+
+#[test]
 fn atlas_pauldron_delays_then_slows_attack_speed_and_reduces_wp_unless_blocked() {
     let mut w = sim_room(3);
     enable_all_store(&mut w);
@@ -676,6 +724,74 @@ fn capacitor_plate_protector_contract_and_rooks_decree() {
 }
 
 #[test]
+fn attack_form_matches_all_base_profiles_including_both_spears_and_the_beam() {
+    use halcyon_data::{EntityTemplate, HERO_BASIC_ATTACKS};
+    let mut w = sim_room(6);
+    let data = GameData::builtin();
+    for profile in HERO_BASIC_ATTACKS {
+        let id = profile.template.as_raw();
+        let unit = data
+            .combat_content()
+            .units()
+            .find(|unit| unit.entity_type_id == Some(id))
+            .unwrap_or_else(|| panic!("missing range for {:?}", profile.template));
+        w.entities[0].type_id = id;
+        w.entities[0].stats.range = unit.range;
+        assert_eq!(
+            w.uses_ranged_basic(0),
+            profile.projectile.is_some() || profile.template == EntityTemplate::Varya,
+            "{:?}",
+            profile.template
+        );
+    }
+}
+
+#[test]
+fn active_and_passive_slows_share_the_attack_form_and_keep_their_source() {
+    for (name, factor) in [
+        ("Lance", 0.65),
+        ("Leo", 0.65),
+        ("Varya", 0.8),
+        ("Ringo", 0.8),
+    ] {
+        for item in [BasicItem::DragonbloodContract, BasicItem::Shiversteel] {
+            let mut w = sim_room(6);
+            enable_all_store(&mut w);
+            w.select_hero(0, name, GameData::builtin()).unwrap();
+            let instance = w.purchase(1, item).unwrap().granted.instance;
+            let origin = w.entities.position(0);
+            w.entities.set_position(
+                1,
+                Position {
+                    x: origin.x + 1.,
+                    y: origin.y,
+                },
+            );
+            let check = |w: &World| {
+                let active = w.entities.status(1).generic_slow(w.tick).unwrap();
+                assert_eq!(active.source, 1);
+                assert!((active.factor - factor).abs() < 1e-5, "{name} {item:?}");
+                assert_eq!(w.entities.status(1).generic_slow(active.until), None);
+            };
+            w.basic_hit(1, 0, 1, 10., crate::DamageSchool::Weapon, &mut Vec::new());
+            check(&w);
+            if item == BasicItem::Shiversteel {
+                w.entities.status_mut(1).clear_slow();
+                w.command(
+                    1,
+                    Command::ActivateItem {
+                        instance,
+                        target: ItemTarget::Entity(2),
+                    },
+                )
+                .unwrap();
+                check(&w);
+            }
+        }
+    }
+}
+
+#[test]
 fn shiversteel_and_dragonblood_contract_slows() {
     let mut w = sim_room(6);
     enable_all_store(&mut w);
@@ -702,11 +818,11 @@ fn shiversteel_and_dragonblood_contract_slows() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((w.entities.status(1).slow_factor - 0.65).abs() < 1e-5);
+    assert!((w.entities.status(1).active_slow_factor(w.tick) - 0.65).abs() < 1e-5);
 
     // Dragonblood Contract has 6s cooldown.
     w.tick += 2 * TICK_HZ;
-    w.entities.status_mut(1).slow_until = 0;
+    w.entities.status_mut(1).clear_slow();
     w.basic_hit(
         1,
         0,
@@ -715,7 +831,7 @@ fn shiversteel_and_dragonblood_contract_slows() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert_eq!(w.entities.status(1).slow_until, 0);
+    assert_eq!(w.entities.status(1).generic_slow_until(), 0);
 
     // Shiversteel slows on every basic hit with no cooldown + supports active slow.
     w.sell_item(1, dbc.instance).unwrap();
@@ -728,7 +844,7 @@ fn shiversteel_and_dragonblood_contract_slows() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!((w.entities.status(1).slow_factor - 0.65).abs() < 1e-5);
+    assert!((w.entities.status(1).active_slow_factor(w.tick) - 0.65).abs() < 1e-5);
     w.tick += 2 * TICK_HZ;
     w.basic_hit(
         1,
@@ -738,9 +854,9 @@ fn shiversteel_and_dragonblood_contract_slows() {
         crate::ecs::score::DamageSchool::Weapon,
         &mut Vec::new(),
     );
-    assert!(w.entities.status(1).slow_until > w.tick);
+    assert!(w.entities.status(1).generic_slow_until() > w.tick);
 
-    w.entities.status_mut(1).slow_until = 0;
+    w.entities.status_mut(1).clear_slow();
     w.command(
         1,
         Command::ActivateItem {
@@ -749,7 +865,7 @@ fn shiversteel_and_dragonblood_contract_slows() {
         },
     )
     .unwrap();
-    assert!(w.entities.status(1).slow_until > w.tick);
+    assert!(w.entities.status(1).generic_slow_until() > w.tick);
 }
 
 #[test]
@@ -936,6 +1052,97 @@ fn vision_items_flare_flaregun_contraption_pak_tuff_superscout_and_trap_damage()
 }
 
 #[test]
+fn aral_power_items_publish_grouped_decay_and_only_clear_the_last_copy_on_sale() {
+    use crate::ecs::score::DamageSchool;
+    for (kind, power, delay, drop) in [
+        (BasicItem::BreakingPoint, 5., 3, 5),
+        (BasicItem::DragonsEye, 10., 5, 3),
+    ] {
+        let mut w = aral_room(89);
+        let target = (1..6)
+            .find(|&i| w.entities[i].team != w.entities[0].team)
+            .unwrap();
+        w.entities[0].stats.range = 2.;
+        let mut hp = w.entities.vitals(target);
+        hp.max_hp = 50_000.;
+        hp.hp = hp.max_hp;
+        w.entities.set_vitals(target, hp);
+        let first = w.purchase(1, kind).unwrap().granted;
+        let second = w.purchase(1, kind).unwrap().granted;
+        let stacks = |events: &[Event]| {
+            events
+                .iter()
+                .filter_map(|ev| match *ev {
+                    Event::Item(ItemEvent::EquipmentStacks {
+                        actor: 1,
+                        kind: item,
+                        count,
+                        delta,
+                    }) if item == kind => Some((count, delta)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for k in 0..8 {
+            let mut events = vec![];
+            w.tick = u64::from(k) * TICK_HZ;
+            if kind == BasicItem::BreakingPoint {
+                w.basic_hit(
+                    1,
+                    0,
+                    target,
+                    100. + 5. * f32::from(k),
+                    DamageSchool::Weapon,
+                    &mut events,
+                );
+            } else {
+                w.hurt(1, 0, target, 50., DamageSchool::Crystal, &mut events);
+            }
+            assert_eq!(stacks(&events), [(k + 1, power)], "{kind:?}");
+        }
+        assert_eq!(w.item_power_stacks(1, kind), 8);
+        assert_eq!(
+            w.sell_item(1, first.instance).unwrap().removed_power_stacks,
+            None
+        );
+        let mut events = w.apply_true_damage(1, 1_000_000.);
+        assert_eq!(w.entities.hp(0), 0.);
+        assert_eq!(w.item_power_stacks(1, kind), 8);
+        assert!(stacks(&events).is_empty());
+        w.tick += delay * TICK_HZ - 1;
+        super::passives::advance_passives(&mut w, &mut events);
+        assert!(stacks(&events).is_empty());
+        w.tick += 1;
+        super::passives::advance_passives(&mut w, &mut events);
+        assert_eq!(stacks(&events), [(8 - drop, -f32::from(drop) * power)]);
+        w.tick += TICK_HZ - 1;
+        super::passives::advance_passives(&mut w, &mut events);
+        assert_eq!(stacks(&events).len(), 1);
+        assert_eq!(w.item_power_stacks(1, kind), 8 - drop);
+        let sale = w.sell_item(1, second.instance).unwrap();
+        assert_eq!(sale.removed_power_stacks.unwrap().get(), 8 - drop);
+        assert_eq!(w.item_power_stacks(1, kind), 0);
+    }
+}
+
+#[test]
+fn breaking_point_uses_melee_steps_for_lances_spear_and_ranged_steps_for_varyas_beam() {
+    for (name, stacks) in [("Lance", 2), ("Varya", 1)] {
+        let mut w = sim_room(6);
+        enable_all_store(&mut w);
+        w.select_hero(0, name, GameData::builtin()).unwrap();
+        w.purchase(1, BasicItem::BreakingPoint).unwrap();
+        // Two stacks cost 100 + 105 melee or 100 + 110 ranged.
+        w.basic_hit(1, 0, 1, 205., crate::DamageSchool::Weapon, &mut Vec::new());
+        assert_eq!(
+            w.entities.item_runtime(0).unwrap().bp_stacks,
+            stacks,
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn breaking_point_and_dragons_eye_stacking_decay_and_sale_cleanup() {
     let mut w = sim_room(9);
     enable_all_store(&mut w);
@@ -1060,7 +1267,7 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
 
     // Aftershock should be armed; Frostburn slow & Spellfire Mortal Wounds/burn active; Clockwork refunded 2s.
     assert!(w.entities.item_runtime(0).unwrap().aftershock_armed_until > w.tick);
-    assert!(w.entities.status(1).slow_until > w.tick);
+    assert!(w.entities.status(1).generic_slow_until() > w.tick);
     // Ringo A applies its own stronger slow; verify Frostburn's exact 25% slow (factor 0.75) on a non-slowing ability hit.
     w.entities.status_mut(1).clear_slow();
     w.hurt(
@@ -1071,8 +1278,8 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
         crate::ecs::score::DamageSchool::Crystal,
         &mut Vec::new(),
     );
-    assert!(w.entities.status(1).slow_until > w.tick);
-    assert!((w.entities.status(1).slow_factor - 0.75).abs() < 1e-4);
+    assert!(w.entities.status(1).generic_slow_until() > w.tick);
+    assert!((w.entities.status(1).active_slow_factor(w.tick) - 0.75).abs() < 1e-4);
     assert!(w.entities.item_runtime(1).unwrap().mortal_wounds_until > w.tick);
     assert!(w.entities.item_runtime(1).unwrap().spellfire_burn.is_some());
     assert!(w.entities.cooldown(0)[1] <= w.tick + 18 * TICK_HZ);
@@ -1109,6 +1316,370 @@ fn aftershock_spellfire_frostburn_and_clockwork_ability_passives() {
         &mut Vec::new(),
     );
     assert!(w.entities.item_runtime(m_idx).is_none());
+}
+
+#[test]
+fn aral_capacitor_barriers_amplify_self_and_gate_each_ally_from_the_last_speed_grant() {
+    use crate::heroes::engine::HeroKitContext;
+    let mut world = World::new(95, 6);
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+    world.use_aral_lane().unwrap();
+    enable_all_store(&mut world);
+    world.entities.set_gold(0, 50_000);
+    let plate = world
+        .purchase(1, BasicItem::CapacitorPlate)
+        .unwrap()
+        .granted;
+    let raw = 1773.92 * 0.625;
+    let shield = |world: &mut World, target| {
+        HeroKitContext::new(world, &mut vec![], 0).grant_barrier(target, raw, 2., None);
+        world.entities.status(target).barrier
+    };
+    assert!((shield(&mut world, 0) - 1275.0051).abs() < 0.001);
+    assert!(world.capacitor_barrier(1, 1).is_none());
+    // Every ally barrier in ARAL 00, timed from #11047 at 20 Hz. The
+    // failures at #26806 and #26809 do not extend either lockout.
+    let mut speeds = 0;
+    for (tick, id, expected) in [
+        (0, 5, true),
+        (0, 3, true),
+        (1233, 5, true),
+        (1233, 3, true),
+        (1433, 5, false),
+        (1433, 3, false),
+        (1699, 5, true),
+        (1699, 3, true),
+        (2314, 5, true),
+        (2314, 3, true),
+        (3375, 5, true),
+        (3766, 3, true),
+        (4058, 3, false),
+        (4252, 5, true),
+        (4442, 5, false),
+        (5890, 5, true),
+        (5890, 3, true),
+        (6063, 5, false),
+        (6063, 3, false),
+        (6364, 5, true),
+        (7319, 5, true),
+        (7319, 3, true),
+        (7524, 5, false),
+        (7524, 3, false),
+        (7741, 5, true),
+        (7741, 3, true),
+        (7913, 5, false),
+        (7913, 3, false),
+        (8263, 3, true),
+    ] {
+        world.tick = tick;
+        let index = (id - 1) as usize;
+        assert!((shield(&mut world, index) - 1275.0051).abs() < 0.001);
+        let proc = world.capacitor_barrier(1, id).unwrap();
+        assert_eq!(proc.lockout_ticks, 15 * TICK_HZ);
+        assert_eq!(proc.speed_ticks, expected.then_some(3 * TICK_HZ));
+        let active = world
+            .entities
+            .item_runtime(index)
+            .is_some_and(|rt| rt.capacitor_ms_until > tick && rt.capacitor_ms_bonus == 1.5);
+        assert_eq!(active, expected);
+        speeds += usize::from(active);
+    }
+    assert_eq!(speeds, 19);
+    world.tick += 16 * TICK_HZ;
+    world.sell_item(1, plate.instance).unwrap();
+    assert_eq!(shield(&mut world, 2), raw);
+    assert_eq!(world.capacitor_barrier(1, 3), None);
+}
+
+#[test]
+fn aral_stormcrown_upgrade_delivers_true_damage_before_marker_and_weapon_vamp() {
+    use crate::{AttackItem, AttackItemState, DamageSchool, ImpactEffect};
+    for kind in [Kind::Hero, Kind::Minion, Kind::Tower, Kind::Crystal] {
+        let mut w = aral_room(100);
+        let victim = (1..6)
+            .find(|&i| w.entities[i].team != w.entities[0].team)
+            .unwrap();
+        w.entities[victim].kind = kind;
+        w.entities.set_max_hp(victim, 5000.);
+        w.entities.set_hp(victim, 5000.);
+        w.entities.set_level(0, 12);
+        w.purchase(1, BasicItem::StormguardBanner).unwrap();
+        let mut out = Vec::new();
+        let strike = |world: &mut World, out: &mut Vec<Event>| {
+            world.basic_hit(1, 0, victim, 100., DamageSchool::Weapon, out)
+        };
+        strike(&mut w, &mut out);
+        assert_eq!(w.entities.hp(victim), 4900.);
+        assert_eq!(w.aral_attack_items(1).count(), 0);
+        let crown = w.purchase(1, BasicItem::Stormcrown).unwrap().granted;
+        w.purchase(1, BasicItem::SerpentMask).unwrap();
+        w.entities.set_hp(0, 100.);
+        out.clear();
+        strike(&mut w, &mut out);
+        let mut hits = Vec::new();
+        let mut numbers = Vec::new();
+        for ev in &out {
+            match *ev {
+                Event::Item(ItemEvent::AttackItem { change, .. })
+                    if change.item == AttackItem::Stormcrown =>
+                {
+                    hits.push(match change.state {
+                        AttackItemState::Cooldown { remaining_ticks }
+                            if remaining_ticks == 6 * TICK_HZ =>
+                        {
+                            "set"
+                        }
+                        AttackItemState::Spent {
+                            target,
+                            hit_effect: Some(id),
+                        } if id == change.instance && target == w.entities[victim].id => "334",
+                        _ => panic!("{change:?}"),
+                    });
+                }
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    effect: ImpactEffect::StormguardHit,
+                    amount,
+                    ..
+                }) => {
+                    hits.push("true");
+                    assert_eq!(amount.to_bits(), 0x433b_7fcf);
+                }
+                Event::Combat(CombatEvent::Damage { source: 1, .. }) => hits.push("weapon"),
+                Event::Combat(CombatEvent::Heal {
+                    target: 1, amount, ..
+                }) => {
+                    hits.push("heal");
+                    numbers.push(amount);
+                }
+                _ => {}
+            }
+        }
+        if matches!(kind, Kind::Hero | Kind::Minion) {
+            assert_eq!(hits, ["set", "weapon", "true", "heal", "334", "heal"]);
+            assert!((numbers[0] - 28.12489).abs() < 0.001);
+            assert!((numbers[1] - if kind == Kind::Hero { 40. } else { 15. }).abs() < 0.001);
+        } else {
+            assert_eq!(hits, ["set", "weapon", "true", "334"]);
+        }
+        let initial = w.aral_attack_items(1).next().unwrap();
+        w.tick += 6 * TICK_HZ - 1;
+        out.clear();
+        strike(&mut w, &mut out);
+        assert!(
+            !out.iter()
+                .any(|ev| matches!(ev, Event::Item(ItemEvent::AttackItem { .. })))
+        );
+        assert_eq!(
+            w.aral_attack_items(1).next().unwrap().state,
+            AttackItemState::Cooldown { remaining_ticks: 1 }
+        );
+        w.tick += 1;
+        strike(&mut w, &mut out);
+        assert_ne!(
+            w.aral_attack_items(1).next().unwrap().instance,
+            initial.instance
+        );
+        w.sell_item(1, crown.instance).unwrap();
+        assert_eq!(w.aral_attack_items(1).count(), 0);
+    }
+}
+
+#[test]
+fn aral_vamp_uses_the_highest_rate_once_and_spends_only_the_matching_hero_meter() {
+    use crate::DamageSchool::{Crystal, True, Weapon};
+    use BasicItem::{BarbedNeedle, BookOfEulogies, EveOfHarvest, PoisonedShiv, SerpentMask};
+    for (items, base) in [
+        (&[BookOfEulogies][..], 5.),
+        (&[BarbedNeedle], 10.),
+        (&[PoisonedShiv], 10.),
+        (&[EveOfHarvest], 15.),
+        (&[SerpentMask], 15.),
+        (&[EveOfHarvest, SerpentMask], 15.),
+    ] {
+        let mut w = aral_room(89);
+        let victim = (1..6)
+            .find(|&i| w.entities[i].team != w.entities[0].team)
+            .unwrap();
+        for &item in items {
+            w.purchase(1, item).unwrap();
+        }
+        for kind in [Kind::Hero, Kind::Minion, Kind::Tower, Kind::Crystal] {
+            w.entities[victim].kind = kind;
+            for (school, via_item) in [
+                (Weapon, false),
+                (Crystal, false),
+                (True, true),
+                (Crystal, true),
+            ] {
+                w.tick += 1;
+                w.entities.set_hp(0, 100.);
+                w.entities.set_hp(victim, w.entities.max_hp(victim));
+                let mut out = Vec::new();
+                if via_item {
+                    w.hurt_item(1, 0, victim, 100., school, &mut out);
+                } else {
+                    w.hurt(1, 0, victim, 100., school, &mut out);
+                }
+                let expected = match (kind, school) {
+                    (Kind::Hero, Weapon) if items.contains(&SerpentMask) => Some(SerpentMask),
+                    (Kind::Hero, Crystal) if items.contains(&EveOfHarvest) => Some(EveOfHarvest),
+                    _ => None,
+                };
+                let meters: Vec<_> = out
+                    .iter()
+                    .filter_map(|ev| match *ev {
+                        Event::Item(ItemEvent::EquipmentCapacity { actor: 1, kind, .. }) => {
+                            Some(kind)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(meters, expected.as_slice(), "{items:?} {kind:?} {school:?}");
+                let amount = if matches!(kind, Kind::Hero | Kind::Minion) {
+                    base + if expected.is_some() { 25. } else { 0. }
+                } else {
+                    0.
+                };
+                assert!(
+                    (w.entities.hp(0) - 100. - amount).abs() < 1e-3,
+                    "{items:?} {kind:?} {school:?} {out:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn aral_book_last_hit_heal_precedes_the_weapon_and_independent_vamp() {
+    for (kind, range, flat, rate) in [
+        (BasicItem::BookOfEulogies, 6., 10., 0.05),
+        (BasicItem::BarbedNeedle, 2., 30., 0.1),
+        (BasicItem::PoisonedShiv, 6., 10., 0.1),
+        (BasicItem::SerpentMask, 2., 30., 0.15),
+    ] {
+        let mut w = aral_room(85);
+        let victim = (1..6)
+            .find(|&i| w.entities[i].team != w.entities[0].team)
+            .unwrap();
+        w.purchase(1, kind).unwrap();
+        w.entities[0].stats.range = range;
+        w.entities.set_hp(0, 100.);
+        w.entities[victim].kind = Kind::Minion;
+        w.entities.set_hp(victim, 90.);
+        let mut out = Vec::new();
+        w.basic_hit(1, 0, victim, 168.3, crate::DamageSchool::Weapon, &mut out);
+        let hits: Vec<_> = out
+            .iter()
+            .filter_map(|ev| match *ev {
+                Event::Combat(CombatEvent::Damage {
+                    source: 1, amount, ..
+                }) => Some((None, amount)),
+                Event::Combat(CombatEvent::Heal {
+                    source: 1,
+                    target: 1,
+                    kind,
+                    amount,
+                    ..
+                }) => Some((Some(kind), amount)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(hits.len(), 3, "{kind:?} {out:?}");
+        assert_eq!(
+            hits[0],
+            (
+                Some(crate::HealKind::Equipment(crate::EquipmentHeal::LastHit)),
+                flat
+            )
+        );
+        assert_eq!(hits[1], (None, 90.));
+        assert_eq!(
+            hits[2].0,
+            Some(crate::HealKind::Equipment(crate::EquipmentHeal::Vampirism))
+        );
+        assert!((hits[2].1 - 90. * rate).abs() < 1e-3);
+    }
+}
+
+#[test]
+fn aral_vamp_capacity_recharges_in_whole_pulses_and_survives_only_while_equipped() {
+    use crate::ecs::score::DamageSchool;
+    for kind in [BasicItem::SerpentMask, BasicItem::EveOfHarvest] {
+        let mut w = aral_room(56);
+        let victim = (1..6)
+            .find(|&i| w.entities[i].team != w.entities[0].team)
+            .unwrap();
+        w.entities.set_level(0, 6);
+        let purchase = w.purchase(1, kind).unwrap();
+        assert_eq!(w.vamp_maximum(kind), Some(800));
+        assert_eq!(purchase.initial_vamp_capacity, Some(581));
+        let check = |events: &[Event], expected: &[u16]| {
+            let values = events
+                .iter()
+                .filter_map(|ev| match *ev {
+                    Event::Item(ItemEvent::EquipmentCapacity {
+                        actor: 1,
+                        kind: k,
+                        count,
+                        ..
+                    }) if k == kind => Some(count),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(values, expected, "{kind:?}");
+        };
+        let hit = |world: &mut World, amount: f32, events: &mut Vec<Event>| {
+            if kind == BasicItem::SerpentMask {
+                world.basic_hit(1, 0, victim, amount, DamageSchool::Weapon, events);
+            } else {
+                world.hurt(1, 0, victim, amount, DamageSchool::Crystal, events);
+            }
+        };
+        let mut events = vec![];
+        w.tick = TICK_HZ - 1;
+        super::passives::advance_passives(&mut w, &mut events);
+        check(&events, &[]);
+        w.tick += 1;
+        super::passives::advance_passives(&mut w, &mut events);
+        // ARAL 06 #21729..31, #21776. The 101.25 hit spends 101 and
+        // heals 40.5. The next second restores four points at level six.
+        w.entities.set_hp(0, 100.);
+        hit(&mut w, 101.25, &mut events);
+        assert!((w.entities.hp(0) - 140.5).abs() < 1e-3);
+        w.tick += TICK_HZ;
+        super::passives::advance_passives(&mut w, &mut events);
+        check(&events, &[581, 480, 484]);
+        w.entities.set_level(0, 7);
+        w.tick += 40 * TICK_HZ;
+        events.clear();
+        super::passives::advance_passives(&mut w, &mut events);
+        // b98d3255 #26452..65. Both results are relative to 618.
+        hit(&mut w, f32::from_bits(0x432a_1222), &mut events);
+        hit(&mut w, f32::from_bits(0x41c4_38d3), &mut events);
+        w.tick += TICK_HZ;
+        super::passives::advance_passives(&mut w, &mut events);
+        check(&events, &[618, 448, 594, 599]);
+        w.entities.set_hp(0, w.entities.max_hp(0));
+        events.clear();
+        hit(&mut w, 100., &mut events);
+        check(&events, &[599]);
+        w.apply_true_damage(1, 1_000_000.);
+        w.tick += TICK_HZ;
+        super::passives::advance_passives(&mut w, &mut events);
+        check(&events, &[599, 604]);
+        w.sell_item(1, purchase.granted.instance).unwrap();
+        assert_eq!(w.vamp_capacity(1, kind), None);
+        w.tick += TICK_HZ;
+        events.clear();
+        super::passives::advance_passives(&mut w, &mut events);
+        check(&events, &[]);
+        assert_eq!(
+            w.purchase(1, kind).unwrap().initial_vamp_capacity,
+            Some(618)
+        );
+    }
 }
 
 #[test]
@@ -1180,6 +1751,215 @@ fn poisoned_shiv_eve_of_harvest_serpent_mask_mortal_wounds_and_pools() {
     );
     assert!((w.entities.hp(0) - 540.).abs() < 1e-2);
     assert!((w.entities.item_runtime(0).unwrap().eve_pool - 300.).abs() < 1e-2);
+}
+
+#[test]
+fn aral_frostburn_refreshes_the_real_caster_and_cleanse_removes_both_slows() {
+    let mut w = World::from_data(42, 6, GameData::builtin()).unwrap();
+    w.use_six_human_roster().unwrap();
+    w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+    w.use_aral_lane().unwrap();
+    w.entities.set_gold(0, 50_000);
+    let frost = w.purchase(1, BasicItem::Frostburn).unwrap().granted;
+    let hit = |w: &mut World| {
+        let mut events = Vec::new();
+        w.hurt(1, 0, 1, 10., crate::DamageSchool::Crystal, &mut events);
+        events
+    };
+    let mut events = Vec::new();
+    w.hurt_basic(1, 0, 1, 10., crate::DamageSchool::Weapon, &mut events);
+    w.hurt_item(1, 0, 1, 10., crate::DamageSchool::Crystal, &mut events);
+    w.hurt(1, 0, 2, 10., crate::DamageSchool::Crystal, &mut events);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Item(ItemEvent::EquipmentSlow { .. })))
+    );
+    let first = hit(&mut w);
+    let slow = first
+        .iter()
+        .position(|e| {
+            matches!(
+                e,
+                Event::Item(ItemEvent::EquipmentSlow {
+                    source: 1,
+                    target: 2,
+                    item: crate::ItemSlow::Frostburn,
+                    duration_ticks: 30,
+                    ..
+                })
+            )
+        })
+        .unwrap();
+    let damage = first
+        .iter()
+        .position(|e| matches!(e, Event::Combat(CombatEvent::Damage { .. })))
+        .unwrap();
+    assert!(slow < damage);
+    assert_eq!(w.entities.status(1).active_slow_factor(0), 0.75);
+    assert!(
+        !w.active_actor_buffs(2)
+            .iter()
+            .any(|b| b.kind == crate::SimBuffKind::Slow)
+    );
+    w.tick = 6;
+    hit(&mut w);
+    assert_eq!(w.aral_item_slows(2).count(), 1);
+    assert_ne!(
+        first[slow],
+        Event::Item(w.aral_item_slows(2).next().unwrap())
+    );
+    w.entities.status_mut(1).slow_from(1, 0.4, 12, 6);
+    assert_eq!(w.entities.status(1).active_slow_factor(6), 0.4);
+    assert_eq!(w.entities.status(1).generic_slow_remaining(6), 6);
+    assert_eq!(w.entities.status(1).active_slow_factor(12), 0.75);
+    w.tick = 35;
+    assert_eq!(w.entities.status(1).active_slow_remaining(35), 1);
+    w.step();
+    assert!(w.aral_item_slows(2).next().is_none());
+    assert_eq!(w.entities.status(1).active_slow_factor(36), 1.);
+    hit(&mut w);
+    w.apply_item_slow(3, 1, crate::ItemSlow::Pulseweave, 0.45, &mut events);
+    assert_eq!(w.aral_item_slows(2).count(), 2);
+    w.sell_item(1, frost.instance).unwrap();
+    assert_eq!(w.aral_item_slows(2).count(), 2);
+    w.release_skedaddle(1, 0, &mut events);
+    assert_eq!(w.entities.status(1).active_slow_factor(36), 1.);
+    assert!(w.aral_item_slows(2).next().is_none());
+    let count = events.len();
+    w.apply_item_slow(3, 1, crate::ItemSlow::Pulseweave, 0.45, &mut events);
+    assert_eq!(events.len(), count);
+    assert!(w.aral_item_slows(2).next().is_none());
+}
+
+#[test]
+fn aral_shroud_repeated_hit_markers_share_one_immunity_window_and_cooldown() {
+    let mut w = aral_room(41);
+    let shroud = w.purchase(1, BasicItem::SeraphicShell).unwrap().granted;
+    let hit = |w: &mut World| {
+        let mut events = Vec::new();
+        let before = w.entities.hp(0);
+        let enemy = w.entities[1].team;
+        // Isolate Shroud from the platform pulse and return to the
+        // shop between probes so the sale uses a valid location.
+        let shop = w.entities.position(0);
+        w.entities.set_position(0, Position::default());
+        w.hurt(2, enemy, 0, 10., crate::DamageSchool::Crystal, &mut events);
+        w.entities.set_position(0, shop);
+        let ids: Vec<_> = events
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Item(ItemEvent::DefenseTriggered {
+                    actor: 1,
+                    item: crate::DefensiveItem::SeraphicShell,
+                    instance,
+                    cooldown_ticks,
+                    duration_ticks,
+                }) => {
+                    assert_eq!(
+                        (cooldown_ticks, duration_ticks),
+                        (35 * TICK_HZ, TICK_HZ / 2)
+                    );
+                    Some(instance)
+                }
+                _ => None,
+            })
+            .collect();
+        (before - w.entities.hp(0), ids)
+    };
+    let (delta, ids) = hit(&mut w);
+    assert_eq!((delta, ids.len()), (0., 1));
+    let (_, second) = hit(&mut w);
+    assert_eq!(second, [ids[0] + 1]);
+    w.tick = TICK_HZ / 2 - 1;
+    assert_eq!(hit(&mut w), (0., vec![]));
+    assert!(
+        matches!(w.aral_defenses(1).next(), Some(ItemEvent::DefenseTriggered {
+        duration_ticks: 1, instance, ..}) if instance == second[0])
+    );
+    w.step();
+    assert_eq!(hit(&mut w), (10., vec![]));
+    assert!(
+        matches!(w.aral_defenses(1).next(), Some(ItemEvent::DefenseTriggered {
+        duration_ticks: 0, cooldown_ticks, ..}) if cooldown_ticks == 35 * TICK_HZ - TICK_HZ / 2)
+    );
+    w.tick = 35 * TICK_HZ - 1;
+    assert_eq!(hit(&mut w), (10., vec![]));
+    w.step();
+    assert_eq!(hit(&mut w).1.len(), 1);
+    w.sell_item(1, shroud.instance).unwrap();
+    assert!(w.aral_defenses(1).next().is_none());
+    assert_eq!(hit(&mut w), (10., vec![]));
+}
+
+#[test]
+fn aral_pulseweave_emits_before_every_opening_hit_but_detonates_once() {
+    let mut w = aral_room(43);
+    let pulse = w.purchase(1, BasicItem::Pulseweave).unwrap().granted;
+    let enemy = w.entities[1].team;
+    let mut events = Vec::new();
+    for _ in 0..3 {
+        w.hurt_basic(2, enemy, 0, 10., crate::DamageSchool::Weapon, &mut events);
+    }
+    let mut previous = 0;
+    let mut count = 0;
+    for (i, e) in events.iter().enumerate() {
+        if let Event::Item(ItemEvent::DefenseTriggered {
+            actor: 1,
+            item: crate::DefensiveItem::Pulseweave,
+            instance,
+            cooldown_ticks,
+            duration_ticks,
+        }) = *e
+        {
+            assert!(instance > previous);
+            previous = instance;
+            count += 1;
+            assert_eq!(
+                (cooldown_ticks, duration_ticks),
+                (45 * TICK_HZ, 3 * TICK_HZ)
+            );
+            assert!(matches!(
+                events[i + 1],
+                Event::Combat(CombatEvent::Damage {
+                    source: 2,
+                    target: 1,
+                    ..
+                })
+            ));
+        }
+    }
+    assert_eq!(count, 3);
+    w.tick = 3 * TICK_HZ - 1;
+    events.clear();
+    w.hurt_basic(2, enemy, 0, 10., crate::DamageSchool::Weapon, &mut events);
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::Item(ItemEvent::DefenseTriggered { .. })))
+    );
+    let origin = w.entities.position(0);
+    w.entities.set_position(1, origin);
+    let bursts = step_ticks(&mut w, 2)
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Event::Combat(CombatEvent::Damage {
+                    source: 1,
+                    target: 2,
+                    ..
+                })
+            )
+        })
+        .count();
+    assert_eq!(bursts, 1);
+    assert!(
+        matches!(w.aral_defenses(1).next(), Some(ItemEvent::DefenseTriggered {
+        duration_ticks: 0, cooldown_ticks, ..}) if cooldown_ticks == 42 * TICK_HZ-1)
+    );
+    w.sell_item(1, pulse.instance).unwrap();
+    assert!(w.aral_defenses(1).next().is_none());
 }
 
 #[test]
@@ -1449,11 +2229,11 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
             w.tick
         ) >= 2.0
     );
-    w.entities.status_mut(1).slow_until = 0;
+    w.entities.status_mut(1).clear_slow();
     let hp_pre_pw = w.entities.hp(1);
     step_ticks(&mut w, 3 * TICK_HZ + 1);
     assert!(w.entities.hp(1) < hp_pre_pw - 20.);
-    assert!(w.entities.status(1).slow_until > w.tick);
+    assert!(w.entities.status(1).generic_slow_until() > w.tick);
     w.sell_item(1, pw.instance).unwrap();
 
     // Minion's Foot guarantees crit on first basic vs enemy hero after purchase.

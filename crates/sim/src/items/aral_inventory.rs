@@ -12,6 +12,22 @@ pub struct AralItem {
     pub stacks: u8,
 }
 
+impl AralItem {
+    /// A stack adds units to a single action. Passive equipment owns none.
+    /// Readiness and silence affect use, not the presence of the action.
+    pub fn has_activation(self) -> bool {
+        if matches!(self.instance, 0 | u32::MAX) || self.stacks == 0 {
+            return false;
+        }
+        match AralStarter::from_instance(self.instance) {
+            Some(starter) => self.template == starter.grant().template,
+            None => BasicItem::from_template(self.template)
+                .and_then(BasicItem::activation)
+                .is_some(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AralStarter {
     HealingFlask,
@@ -19,6 +35,12 @@ pub enum AralStarter {
 }
 
 impl AralStarter {
+    pub(super) fn from_instance(instance: u32) -> Option<Self> {
+        [Self::HealingFlask, Self::VisionTotem]
+            .into_iter()
+            .find(|starter| starter.grant().instance == instance)
+    }
+
     pub const fn grant(self) -> AralItem {
         match self {
             Self::HealingFlask => AralItem {

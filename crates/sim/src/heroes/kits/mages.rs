@@ -6,6 +6,7 @@ use super::{S, T, alt_slot, clamp_pos, has_nearby_active_zone, slot, sub, unit_d
 use crate::combat::{AbilitySlot, CastTarget};
 #[allow(unused_imports)]
 use crate::ecs::score::DamageSchool;
+use crate::heroes::engine::summon::{Formation, Group, Spec as Summon, Species};
 #[allow(unused_imports)]
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, BuffStatKind, CastGate, CastTargeting, DamageKind,
@@ -13,6 +14,8 @@ use crate::heroes::engine::{
     MarkKind, PrimitiveEffect, ProjectileImpact, ResourceKind, ValueSpec, clamp_map_pos, marks,
     seconds_to_ticks,
 };
+use crate::heroes::native::celeste::Blast;
+use crate::heroes::native::varya;
 #[allow(unused_imports)]
 use crate::heroes::talents::TalentSpecial;
 #[allow(unused_imports)]
@@ -51,6 +54,24 @@ fn celeste_a_cast(
     );
     let pos = ctx.resolve_target_pos(target, range);
     let radius = ctx.var("Ability__Celeste__A", rank, "Star AOE Range", [2.1; 5]);
+    let minion_mult = 1.
+        - ctx.var(
+            "Ability__Celeste__A",
+            rank,
+            "MINION_DAMAGE_REDUCTION",
+            [0.5; 5],
+        );
+    let structure_reduction = ctx.var(
+        "Ability__Celeste__A",
+        rank,
+        "OutOfRange Structure Reduction",
+        [0.33; 5],
+    );
+    let star = |nova| Blast::Star {
+        nova,
+        minion_mult,
+        structure_reduction,
+    };
     let tick = ctx.tick;
     let is_formed_star = |eff: &KitEffect| {
         matches!(eff.kind, KitEffectKind::GroundZone { zone_kind: CELESTE_STAR_ZONE, end_tick, .. } if end_tick > tick)
@@ -85,15 +106,12 @@ fn celeste_a_cast(
         let nova_radius = ctx.var("Ability__Celeste__A", rank, "Nova AOE Range", [3.5; 5]);
         for det_pos in stars {
             ctx.spawn_effect(
-                KitEffectKind::delayed_blast(
-                    0,
-                    ctx.tick + seconds_to_ticks(delay),
-                    nova_radius,
-                    nova,
-                    DamageSchool::Crystal,
-                )
-                .with_reveal(seconds_to_ticks(2.0))
-                .with_minion_mult(0.5),
+                KitEffectKind::CelesteBlast {
+                    release_tick: ctx.tick + seconds_to_ticks(delay),
+                    radius: nova_radius,
+                    damage: nova * ctx.talent_dmg_mult(slot),
+                    blast: star(true),
+                },
                 det_pos,
                 det_pos,
             );
@@ -133,9 +151,12 @@ fn celeste_a_cast(
             (0.0, TICK_HZ / 2)
         };
         ctx.spawn_effect(
-            KitEffectKind::delayed_blast(0, impact_tick, radius, impact_dmg, DamageSchool::Crystal)
-                .with_reveal(seconds_to_ticks(2.0))
-                .with_minion_mult(0.5),
+            KitEffectKind::CelesteBlast {
+                release_tick: impact_tick,
+                radius,
+                damage: impact_dmg,
+                blast: star(false),
+            },
             pos,
             pos,
         );
@@ -150,7 +171,7 @@ fn celeste_a_cast(
                 DamageSchool::Crystal,
             )
             .with_zone_opts(CELESTE_STAR_ZONE, 0.0, 0.0, false, (0.0, 0.0))
-            .with_minion_mult(0.5),
+            .with_minion_mult(minion_mult),
             pos,
             pos,
             Child::CelesteStar,
@@ -160,6 +181,9 @@ fn celeste_a_cast(
     }
     Ok(true)
 }
+
+// ARAL 01 #9932..9937 projects an 8.823-unit tap to exactly 8.
+const CELESTE_CORE_RANGE: f32 = 8.;
 
 fn celeste_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -173,7 +197,7 @@ fn celeste_b_cast(
     let dmg =
         v.var_cp("Damage", [100.0, 175.0, 250.0, 325.0, 475.0], 0.4) * ctx.talent_dmg_mult(slot);
     let stun = v.var("StunDuration", [1.0, 1.0, 1.0, 1.0, 1.5]);
-    let center = ctx.resolve_target_pos(target, 7.5);
+    let center = ctx.resolve_target_pos(target, CELESTE_CORE_RANGE);
     let offsets: &[(f32, f32)] = if ctx.talent_special() == TalentSpecial::CelesteFourCollapses {
         &[(1.6, 0.0), (-1.6, 0.0), (0.0, 1.6), (0.0, -1.6)]
     } else {
@@ -186,73 +210,19 @@ fn celeste_b_cast(
         });
         let release = ctx.tick + seconds_to_ticks(delay);
         ctx.spawn_child_effect(
-            KitEffectKind::delayed_blast(
-                slot.idx() as u8,
-                release,
-                rad,
-                dmg,
-                DamageSchool::Crystal,
-            )
-            .with_cc(seconds_to_ticks(stun), 0, 0)
-            .with_reveal(seconds_to_ticks(1.5)),
+            KitEffectKind::CelesteBlast {
+                release_tick: release,
+                radius: rad,
+                damage: dmg,
+                blast: Blast::Collapse {
+                    stun_ticks: seconds_to_ticks(stun),
+                },
+            },
             p,
             p,
             Child::CelesteCore,
             ctx.tick,
             release,
-        );
-    }
-    Ok(true)
-}
-
-fn celeste_c_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    const RANGE: f32 = 150.0;
-    const STAR_SPEED: f32 = 20.0;
-    const TAIL_SPACING: f32 = 2.2;
-    let v = ctx.vars("Ability__Celeste__C", rank);
-    let lead = v.dmg3_cp(0, [300., 325., 350.], 0.9);
-    let trail = v.dmg3_cp(1, [150., 160., 170.], 0.2);
-    let tail_count = v.var3("Tail Comets", [3., 5., 7.]) as i32;
-    let tail_radius = v.var3("Tail AOE Range", [2.2; 3]);
-    let (origin, (dx, dy), end) = ctx.aim_ray(target, RANGE);
-    let shot = |damage, radius| {
-        KitEffectKind::projectile(
-            slot.idx() as u8,
-            rank,
-            STAR_SPEED / TICK_HZ as f32,
-            radius,
-            damage,
-            DamageSchool::Crystal,
-        )
-        .with_minion_mult(0.65)
-        .with_impact(ProjectileImpact::CelesteSolarStar)
-    };
-    ctx.spawn_effect_with_projectile(
-        shot(lead, 1.1),
-        origin,
-        end,
-        Some(ProjectileDefinition::CelesteLeadStar),
-    );
-    for lane in -(tail_count / 2)..=(tail_count / 2) {
-        let lateral = lane as f32 * TAIL_SPACING;
-        let start = Position {
-            x: origin.x - dx * 1.1 - dy * lateral,
-            y: origin.y - dy * 1.1 + dx * lateral,
-        };
-        let end = clamp_pos(Position {
-            x: start.x + dx * RANGE,
-            y: start.y + dy * RANGE,
-        });
-        ctx.spawn_effect_with_projectile(
-            shot(trail, tail_radius),
-            start,
-            end,
-            Some(ProjectileDefinition::CelesteTrailStar),
         );
     }
     Ok(true)
@@ -271,7 +241,7 @@ pub(super) static CELESTE: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(celeste_a_cast),
     slot(T::Celeste, S::B, CastTargeting::GroundPoint)
-        .with_range(ValueSpec::constant(7.5))
+        .with_range(ValueSpec::constant(CELESTE_CORE_RANGE))
         .with_cost(ValueSpec::var(
             "Energy Cost",
             [100.0, 100.0, 100.0, 100.0, 0.0],
@@ -280,14 +250,12 @@ pub(super) static CELESTE: HeroKitSpec = HeroKitSpec::new(
     slot(T::Celeste, S::C, CastTargeting::Directional)
         .with_range(ValueSpec::constant(150.0))
         .with_cost(ValueSpec::var3("Energy Cost", [150.0, 175.0, 200.0]))
-        .with_exec(celeste_c_cast),
+        .with_exec(crate::heroes::native::celeste::solar_storm),
 );
 
 // ============================================================================
 // 20. Ishtar (tid=922)
 // ============================================================================
-
-const ISHTAR_BLADE_KIND: u8 = 2;
 
 fn ishtar_on_cast(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -330,18 +298,8 @@ fn ishtar_b_cast(
     } else {
         0.0
     };
-    let owner = ctx.caster_id();
     let centers: Vec<_> = std::iter::once(ctx.caster_pos())
-        .chain(ctx.room.entities.spells::<KitEffect>().filter_map(|blade| {
-            if blade.owner_id == owner
-                && matches!(blade.kind, KitEffectKind::SummonPet { pet_kind: ISHTAR_BLADE_KIND, actor_id, end_tick, .. }
-                    if ctx.tick < end_tick && ctx.room.index(actor_id).is_some_and(|i| ctx.room.entities.hp(i) > 0.0))
-            {
-                Some(blade.position)
-            } else {
-                None
-            }
-        }))
+        .chain(ctx.summons(Species::LivingBlade).map(|(_, point)| point))
         .collect();
     let mut hit_targets = std::collections::BTreeSet::new();
     for center in centers {
@@ -376,15 +334,15 @@ fn ishtar_a_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     const BLADE_DASH_SPEED: f32 = 24.0;
-    const SUMMON: PrimitiveEffect = PrimitiveEffect::summon_pet(
-        1,
-        4,
-        ValueSpec::constant(15.0),
-        ValueSpec::constant(300.0),
-        ValueSpec::var_cp("PET_DAMAGE", [10.; 5], 0.3),
-        DamageKind::Crystal,
-    )
-    .with_pet_opts(u8::MAX, false, ISHTAR_BLADE_KIND);
+    const SUMMON: PrimitiveEffect = PrimitiveEffect::SummonPet(Summon {
+        species: Species::LivingBlade,
+        group: Group::Add { count: 1, limit: 4 },
+        formation: Formation::Point,
+        duration: ValueSpec::constant(15.),
+        health: ValueSpec::constant(300.),
+        damage: ValueSpec::var_cp("PET_DAMAGE", [10.; 5], 0.3),
+        school: DamageKind::Crystal,
+    });
     let ability = "Ability__Ishtar__A";
     let v = ctx.vars(ability, rank);
     let dest = ctx.resolve_target_pos(target, v.var("Range", [8.; 5]));
@@ -396,24 +354,18 @@ fn ishtar_a_cast(
         CastTarget::Point(ctx.caster_pos()),
         &[SUMMON],
     );
-    let owner = ctx.caster_id();
-    let blades: Vec<_> = ctx
-        .room
-        .entities
-        .spells::<KitEffect>()
-        .filter_map(|effect| match effect.kind {
-            KitEffectKind::SummonPet {
-                pet_kind: ISHTAR_BLADE_KIND,
-                actor_id,
+    // A later order takes over from the current actor position, including
+    // when the previous sweep is still in flight.
+    ctx.remove_owned_effects(|effect| {
+        matches!(
+            effect.kind,
+            KitEffectKind::Projectile {
+                impact: ProjectileImpact::IshtarBlade { .. },
                 ..
-            } if effect.owner_id == owner => ctx
-                .room
-                .index(actor_id)
-                .filter(|&i| ctx.room.entities.hp(i) > 0.0)
-                .map(|i| (actor_id, ctx.room.entities.position(i))),
-            _ => None,
-        })
-        .collect();
+            }
+        )
+    });
+    let blades: Vec<_> = ctx.summons(Species::LivingBlade).collect();
     for (actor, position) in blades {
         ctx.spawn_effect(
             KitEffectKind::projectile(
@@ -435,15 +387,15 @@ fn ishtar_a_cast(
 }
 
 static ISHTAR_C_EFFS: &[PrimitiveEffect] = &[
-    PrimitiveEffect::summon_pet(
-        4,
-        4,
-        ValueSpec::var3("C_DURATION", [8.0, 10.0, 12.0]),
-        ValueSpec::constant(400.0),
-        ValueSpec::var_cp("PET_DAMAGE", [10.0; 5], 0.3),
-        DamageKind::Crystal,
-    )
-    .with_pet_opts(4, true, ISHTAR_BLADE_KIND),
+    PrimitiveEffect::SummonPet(Summon {
+        species: Species::LivingBlade,
+        group: Group::Replace(4),
+        formation: Formation::Ring,
+        duration: ValueSpec::var3("C_DURATION", [8., 10., 12.]),
+        health: ValueSpec::constant(400.),
+        damage: ValueSpec::var_cp("PET_DAMAGE", [10.; 5], 0.3),
+        school: DamageKind::Crystal,
+    }),
     PrimitiveEffect::self_buff(
         BuffStatKind::Lifesteal,
         ValueSpec::var3("BONUS_LIFESTEAL", [0.05, 0.1, 0.15]),
@@ -526,21 +478,29 @@ fn karas_a_cast(
             x: start.x + dx * range,
             y: start.y + dy * range,
         });
-        ctx.spawn_effect(
-            KitEffectKind::projectile(
-                slot.idx() as u8,
-                rank,
-                speed / TICK_HZ as f32,
-                1.2,
-                dmg,
-                DamageSchool::Crystal,
-            )
-            .with_piercing()
-            .with_slow(slow, seconds_to_ticks(slow_dur))
-            .with_minion_mult(0.7),
-            start,
-            end,
-        );
+        let shot = KitEffectKind::projectile(
+            slot.idx() as u8,
+            rank,
+            speed / TICK_HZ as f32,
+            1.2,
+            dmg,
+            DamageSchool::Crystal,
+        )
+        .with_piercing()
+        .with_slow(slow, seconds_to_ticks(slow_dur));
+        if ctx.room.is_aral_lane() {
+            // #5545/#5551: rank two with 15 CP deals 140 + 18 on minions.
+            crate::heroes::native::karas::launch(
+                ctx,
+                shot,
+                ProjectileDefinition::KarasGust,
+                0,
+                start,
+                end,
+            );
+        } else {
+            ctx.spawn_effect(shot.with_minion_mult(0.7), start, end);
+        }
     }
     Ok(true)
 }
@@ -596,24 +556,31 @@ fn karas_c_cast(
             0.8,
             if area { burst } else { damage },
             DamageSchool::Crystal,
-        )
-        .with_slow(slow, seconds_to_ticks(slow_duration))
-        .with_minion_mult(0.7);
+        );
+        if !ctx.room.is_aral_lane() {
+            shot = shot
+                .with_slow(slow, seconds_to_ticks(slow_duration))
+                .with_minion_mult(0.7);
+        }
         let definition = if area {
             shot = shot.with_splash(burst, radius);
             ProjectileDefinition::KarasDustBurst
         } else {
             ProjectileDefinition::KarasDustBlade
         };
-        ctx.spawn_effect(
-            KitEffectKind::ScheduledProjectile {
-                release_tick: ctx.tick + index * seconds_to_ticks(0.2),
-                shot: Box::new(shot),
-                definition,
-            },
-            origin,
-            end,
-        );
+        if ctx.room.is_aral_lane() {
+            crate::heroes::native::karas::launch(ctx, shot, definition, index, origin, end);
+        } else {
+            ctx.spawn_effect(
+                KitEffectKind::ScheduledProjectile {
+                    release_tick: ctx.tick + index * seconds_to_ticks(0.2),
+                    shot: Box::new(shot),
+                    definition,
+                },
+                origin,
+                end,
+            );
+        }
     }
     Ok(true)
 }
@@ -666,20 +633,32 @@ fn magnus_perk_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     let sp = ctx.talent_special();
+    if ctx.room.is_aral_lane()
+        && matches!(
+            ctx.room.entities[target_idx].kind,
+            Kind::Tower | Kind::Armory | Kind::Crystal
+        )
+    {
+        return (0., DamageSchool::Crystal);
+    }
     let stacks = if sp == TalentSpecial::MagnusMarkNotConsumed {
         ctx.mark_stacks(target_idx, marks::ARCANE_MARK)
     } else {
         ctx.consume_mark(target_idx, marks::ARCANE_MARK)
     };
     if stacks > 0 {
-        magnus_split(
-            ctx,
-            target_idx,
-            AbilitySlot::A,
-            ctx.room.entities.ability_ranks(ctx.caster)[0],
-        );
+        if ctx.room.is_aral_lane() {
+            crate::heroes::native::magnus::perk(ctx, target_idx);
+        } else {
+            magnus_split(
+                ctx,
+                target_idx,
+                AbilitySlot::A,
+                ctx.room.entities.ability_ranks(ctx.caster)[0],
+            );
+        }
         let lvl = f32::from(ctx.room.entities.level(ctx.caster));
-        if sp == TalentSpecial::MagnusHitReducesAllCdr {
+        if sp == TalentSpecial::MagnusHitReducesAllCdr && !ctx.room.is_aral_lane() {
             let cdr = ctx.talent_mod("COOLDOWN_ON_HIT").unwrap_or(0.15);
             for s in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
                 ctx.reduce_slot_cd(s, cdr * 5.0);
@@ -735,6 +714,10 @@ fn magnus_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    if ctx.room.is_aral_lane() {
+        crate::heroes::native::magnus::cast(ctx, slot, rank, target);
+        return Ok(true);
+    }
     let v = ctx.vars("Ability__Magnus__A", rank);
     let (origin, _, end) = ctx.aim_ray(target, v.var("RANGE", [10., 10., 10., 10., 12.]));
     let shot = KitEffectKind::projectile(
@@ -757,6 +740,9 @@ pub(crate) fn magnus_oblivion(
     end: Position,
     rank: u8,
 ) {
+    if ctx.room.is_aral_lane() {
+        return crate::heroes::native::magnus::oblivion(ctx, origin, end, rank);
+    }
     let v = ctx.vars("Ability__Magnus__C", rank);
     let damage = v.var_cp("DAMAGE", [250., 375., 500., 500., 500.], 1.2)
         * ctx.talent_dmg_mult(AbilitySlot::C);
@@ -799,7 +785,14 @@ fn magnus_oblivion_kill(
     killed: bool,
     is_hero: bool,
 ) {
-    if killed && is_hero && ctx.consume_mark(target, marks::MAGNUS_OBLIVION_HIT) > 0 {
+    // The C death checker also triggers on an assist within its 0.3 s window.
+    if is_hero
+        && (killed || ctx.room.is_aral_lane())
+        && ctx.consume_mark(target, marks::MAGNUS_OBLIVION_HIT) > 0
+    {
+        if ctx.room.is_aral_lane() {
+            return crate::heroes::native::magnus::spread(ctx, target);
+        }
         let a_rank = ctx.room.entities.ability_ranks(ctx.caster)[0];
         magnus_split(ctx, target, AbilitySlot::C, a_rank);
     }
@@ -814,6 +807,12 @@ fn magnus_c_cast(
     let v = ctx.vars("Ability__Magnus__C", rank);
     let (origin, _, end) = ctx.aim_ray(target, v.var3("RANGE", [22.; 3]));
     let delay = v.var3("CAST_DELAY", [1.; 3]);
+    // #14862..14956. The cast's first frame counts toward the delay.
+    let delay = if ctx.room.is_aral_lane() {
+        delay - 0.1
+    } else {
+        delay
+    };
     ctx.spawn_effect(
         KitEffectKind::MagnusOblivion {
             release_tick: ctx.tick + seconds_to_ticks(delay),
@@ -831,6 +830,10 @@ fn magnus_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    if ctx.room.is_aral_lane() {
+        crate::heroes::native::magnus::cast(ctx, slot, rank, target);
+        return Ok(true);
+    }
     let v = ctx.vars("Ability__Magnus__B", rank);
     let range = v.var("RANGE", [10.0; 5]);
     let dmg = v.dmg_cp(0, [60.0, 100.0, 140.0, 180.0, 220.0], 0.5);
@@ -1154,38 +1157,15 @@ pub(super) static MALENE: HeroKitSpec = HeroKitSpec::new(
 // 36. Petal (tid=246)
 // ============================================================================
 
-const PETAL_MUNION_KIND: u8 = 1;
-
 fn petal_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let tick = ctx.tick;
-    let live: std::collections::BTreeSet<_> = ctx
-        .room
-        .entities
-        .iter_views()
-        .filter(|actor| actor.owner == Some(ctx.caster_id()) && actor.hp() > 0.0)
-        .map(|actor| actor.id)
-        .collect();
-    let Some(eff) = ctx.pop_owned_effect(|eff| {
-        matches!(eff.kind, KitEffectKind::SummonPet {
-            pet_kind: PETAL_MUNION_KIND, actor_id, end_tick, ..
-        } if end_tick > tick && live.contains(&actor_id))
-    }) else {
+    let Some(center) = ctx.consume_summon(Species::Munion) else {
         return Ok(true);
     };
-    let center = eff.position;
-    if let KitEffectKind::SummonPet { actor_id, .. } = eff.kind {
-        crate::heroes::engine::effects::despawn_pet_actor(
-            ctx.room,
-            actor_id,
-            ctx.caster_id(),
-            ctx.events,
-        );
-    }
     let v = ctx.vars("Ability__Petal__C", rank);
     let dmg =
         v.var_cp("Damage", [180.0, 240.0, 300.0, 300.0, 300.0], 0.7) * ctx.talent_dmg_mult(slot);
@@ -1315,23 +1295,18 @@ pub(crate) fn petal_seed_tick(
     {
         return true;
     }
-    let owner = ctx.caster_id();
-    let active = ctx.room.entities.spells::<KitEffect>().filter(|eff| {
-        eff.owner_id == owner && matches!(eff.kind, KitEffectKind::SummonPet { actor_id, pet_kind: PETAL_MUNION_KIND, .. }
-            if ctx.room.index(actor_id).is_some_and(|idx| ctx.room.entities.hp(idx) > 0.0))
-    }).count();
-    if active >= 3 {
+    if ctx.summons(Species::Munion).count() >= 3 {
         return true;
     }
-    let summon = PrimitiveEffect::summon_pet(
-        1,
-        3,
-        ValueSpec::constant(45.0),
-        ValueSpec::var_cp("Munion Health", [100., 180., 260., 340., 500.], 0.7),
-        ValueSpec::var_cp("Munion Damage", [7., 14., 21., 28., 42.], 0.4),
-        DamageKind::Crystal,
-    )
-    .with_pet_opts(u8::MAX, false, PETAL_MUNION_KIND);
+    let summon = PrimitiveEffect::SummonPet(Summon {
+        species: Species::Munion,
+        group: Group::Add { count: 1, limit: 3 },
+        formation: Formation::Point,
+        duration: ValueSpec::constant(45.0),
+        health: ValueSpec::var_cp("Munion Health", [100., 180., 260., 340., 500.], 0.7),
+        damage: ValueSpec::var_cp("Munion Damage", [7., 14., 21., 28., 42.], 0.4),
+        school: DamageKind::Crystal,
+    });
     ctx.exec_primitives(
         "Ability__Petal__A",
         AbilitySlot::A,
@@ -1827,6 +1802,19 @@ fn skye_perk_attack(
         return (0.0, DamageSchool::Weapon);
     }
     let tid = ctx.room.entities[target_idx].id;
+    let lock_ticks = skye_basic_lock(ctx, tid);
+    ctx.add_mark_ticks(target_idx, marks::SKYE_LOCK, 1, 1, lock_ticks);
+    skye_circle_strafe(ctx);
+    (0.0, DamageSchool::Weapon)
+}
+
+pub(super) fn skye_mine_lock(ctx: &mut HeroKitContext<'_, '_>, mine: u32) -> u64 {
+    let ticks = skye_basic_lock(ctx, mine);
+    skye_circle_strafe(ctx);
+    ticks
+}
+
+fn skye_basic_lock(ctx: &mut HeroKitContext<'_, '_>, tid: u32) -> u64 {
     if let Some(previous) = ctx
         .kit()
         .map(|k| k.lock_target_id)
@@ -1853,14 +1841,12 @@ fn skye_perk_attack(
     // 4.0 / 4.5 seconds. B adds 1.0 / 1.5 to the same base window.
     let lock_ticks = seconds_to_ticks(3.0 + bonus_dur);
     k.lock_target_until = tick + lock_ticks;
-    ctx.add_mark_ticks(target_idx, marks::SKYE_LOCK, 1, 1, lock_ticks);
-    // The caster's on-hit speed belongs to Circle Strafing (604). Keep it
-    // separate from other speed sources so it does not also grant generic 21.
-    skye_circle_strafe(ctx);
-    (0.0, DamageSchool::Weapon)
+    lock_ticks
 }
 
 fn skye_circle_strafe(ctx: &mut HeroKitContext<'_, '_>) {
+    // The caster's on-hit speed belongs to Circle Strafing (604). Keep it
+    // separate from other speed sources so it does not also grant generic 21.
     ctx.add_mark(ctx.caster, marks::SKYE_CIRCLE_STRAFING, 1, 1, 1.8);
     ctx.bind_mark_stats(
         marks::SKYE_CIRCLE_STRAFING,
@@ -1975,12 +1961,17 @@ fn skye_barrage_tick(ctx: &mut HeroKitContext<'_, '_>) {
                     .var3("LockOnMaxDistanceBonus", [2.0, 3.0, 4.0])
             };
         let locked = ctx.room.index(id);
-        if ctx.tick >= until
-            || locked.is_none_or(|j| {
+        let lost = match locked {
+            Some(j) => {
                 ctx.room.entities.hp(j) <= 0.0
                     || ctx.caster_pos().dist(ctx.room.entities.position(j)) > range
-            })
-        {
+            }
+            None => ctx
+                .room
+                .attackable_ylva_mine(ctx.caster, id)
+                .is_none_or(|p| ctx.caster_pos().dist(p) > range),
+        };
+        if ctx.tick >= until || lost {
             if let Some(j) = locked {
                 ctx.consume_mark(j, marks::SKYE_LOCK);
             }
@@ -2280,8 +2271,6 @@ pub(super) static SKYE: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 const VARYA_BEAM_PULSE: f32 = 0.4;
-const VARYA_BEAM_REFRESH: f32 = 0.3;
-const RISE_VARYA_CHAIN_AFTER_REFRESH: f32 = 0.2;
 const VARYA_CHAIN_ENERGY: f32 = 170.0;
 const VARYA_CHAIN_COOLDOWN: f32 = 1.1;
 
@@ -2305,6 +2294,11 @@ fn varya_perk_attack(
     _raw: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
+    varya_beam(ctx, target_idx);
+    (0.0, DamageSchool::Crystal)
+}
+
+pub(crate) fn varya_beam(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize) {
     let origin = ctx.caster_pos();
     ctx.events.push(
         crate::HeroAbilityEvent::VaryaBasicHit {
@@ -2318,24 +2312,26 @@ fn varya_perk_attack(
     {
         // In c65272bb, 8410 dies at 58.04 s but the chain still reaches
         // 8470 and 8506. A removed minion cannot supply its position later.
-        let lethal_center = (ctx.room.is_5v5_enabled()
-            && ctx.room.entities.hp(target_idx) <= 0.
-            && matches!(
-                ctx.room.entities[target_idx].kind,
-                Kind::Hero | Kind::Minion
-            ))
+        let lethal_center = (ctx.room.entities.hp(target_idx) <= 0.
+            && (ctx.room.is_aral_lane()
+                || ctx.room.is_5v5_enabled()
+                    && matches!(
+                        ctx.room.entities[target_idx].kind,
+                        Kind::Hero | Kind::Minion
+                    )))
         .then(|| ctx.room.entities.position(target_idx));
+        let (refresh, contact) = varya::beam_schedule(ctx);
         ctx.spawn_effect(
             KitEffectKind::VaryaChain {
                 target: ctx.room.entities[target_idx].id,
-                charge_tick: ctx.tick + seconds_to_ticks(VARYA_BEAM_REFRESH),
+                charge_tick: ctx.tick + refresh,
+                contact_tick: ctx.tick + contact,
                 lethal_center,
             },
             origin,
             origin,
         );
     }
-    (0.0, DamageSchool::Crystal)
 }
 
 pub(crate) fn varya_chain_charge(
@@ -2343,23 +2339,27 @@ pub(crate) fn varya_chain_charge(
     origin: Position,
     target: u32,
     charge_tick: u64,
+    contact_tick: u64,
     lethal_center: Option<Position>,
 ) -> bool {
     // c65272bb groups an entire charge at 107.874 s. The recurring
     // 0x041D resource increments still separate its phases. In 29 Rise
     // charges with continuous 10 Hz updates, the second 962 follows
     // three increments and the 55/0428/963 group follows two more.
-    let rise = ctx.room.is_5v5_enabled();
-    if rise
-        && ctx.tick > charge_tick
-        && ctx.tick < charge_tick + seconds_to_ticks(RISE_VARYA_CHAIN_AFTER_REFRESH)
-    {
+    if ctx.tick > charge_tick && ctx.tick < contact_tick {
         return true;
     }
-    let primary = ctx
-        .room
-        .index(target)
-        .filter(|&idx| ctx.room.entities.hp(idx) > 0.0 && !ctx.room.is_untargetable(idx));
+    let victim = ctx.room.index(target);
+    // ARAL 00 #90781 and #96065. An ally can kill the target between
+    // the first beam and the discharge. Preserve the contact and bounces
+    // without damaging the fallen unit a second time.
+    let lethal_center = lethal_center.or_else(|| {
+        victim
+            .filter(|&idx| ctx.room.is_aral_lane() && ctx.room.entities.hp(idx) <= 0.)
+            .map(|idx| ctx.room.entities.position(idx))
+    });
+    let primary =
+        victim.filter(|&idx| ctx.room.entities.hp(idx) > 0.0 && !ctx.room.is_untargetable(idx));
     let energy = ctx.room.entities.energy(ctx.caster);
     if (primary.is_none() && lethal_center.is_none())
         || ctx.caster_pos().dist(origin) > 0.1
@@ -2368,7 +2368,7 @@ pub(crate) fn varya_chain_charge(
     {
         return false;
     }
-    if rise && ctx.tick == charge_tick {
+    if ctx.tick < contact_tick {
         ctx.events.push(
             crate::HeroAbilityEvent::VaryaBeamRefresh {
                 source: ctx.caster_id(),
@@ -2378,27 +2378,24 @@ pub(crate) fn varya_chain_charge(
         );
         return true;
     }
-    ctx.room
-        .entities
-        .set_energy(ctx.caster, energy - VARYA_CHAIN_ENERGY);
+    if !ctx.room.is_aral_lane() {
+        ctx.room
+            .entities
+            .set_energy(ctx.caster, energy - VARYA_CHAIN_ENERGY);
+    }
     // The level-up at 86.860s in c65272bb changes the shared cooldown
     // from 0x3f8ccccd to 0x3f8ae7e5. Only the simulation rounds to ticks.
-    let speed = ctx.room.entities[ctx.caster]
-        .base_attack_speed(ctx.room.entities.level(ctx.caster))
-        .unwrap_or(1.0);
-    let cooldown = VARYA_CHAIN_COOLDOWN / speed;
+    let cooldown = VARYA_CHAIN_COOLDOWN / varya::attack_speed(ctx);
     let ready = ctx.tick + seconds_to_ticks(cooldown);
     ctx.kit_or_insert().timers[2] = ready;
-    if rise {
+    if ctx.room.is_5v5_enabled() || ctx.room.is_aral_lane() {
         // 0428 updates the shared basic attack clock. In c65272bb the
         // next ordinary play follows the chain by about 1.1 s at level 1.
         let clock = ctx.room.entities.combat_clock_mut(ctx.caster);
         clock.next_attack = clock.next_attack.max(ready);
     }
     varya_speed(ctx, Some((target, cooldown)));
-    let cp = ctx.eval_inputs().cp;
-    let damage = 20.0 + cp * 0.25;
-    let primary_damage = Some(20.0 + cp * 0.35);
+    let (initial, damage) = varya::chain_damage(ctx);
     if let Some(pos) = lethal_center {
         ctx.events.push(
             crate::HeroAbilityEvent::VaryaFallenPrimary {
@@ -2407,9 +2404,10 @@ pub(crate) fn varya_chain_charge(
             }
             .into(),
         );
-        varya_chain_at(ctx, pos, None, damage, primary_damage);
+        ctx.room.aral_current_chain(ctx.caster, target, ctx.events);
+        varya_chain_at(ctx, pos, None, damage, initial);
     } else if let Some(primary) = primary {
-        varya_chain(ctx, primary, damage, primary_damage);
+        varya_chain(ctx, primary, damage, initial);
     }
     false
 }
@@ -2418,7 +2416,7 @@ pub(crate) fn varya_chain(
     ctx: &mut HeroKitContext<'_, '_>,
     primary: usize,
     damage: f32,
-    primary_damage: Option<f32>,
+    primary_damage: f32,
 ) {
     let pos = ctx.room.entities.position(primary);
     varya_chain_at(ctx, pos, Some(primary), damage, primary_damage);
@@ -2429,65 +2427,54 @@ fn varya_chain_at(
     pos: Position,
     primary: Option<usize>,
     damage: f32,
-    primary_damage: Option<f32>,
+    primary_damage: f32,
 ) {
-    let rank = ctx.room.entities.ability_ranks(ctx.caster)[2];
-    let bonus = if rank == 0 {
-        0
-    } else {
-        ctx.vars("Ability__Varya__C", rank)
-            .var3("PASSIVE_CHAIN_BONUS", [1., 2., 3.]) as usize
-    };
-    let level = f32::from(ctx.room.entities.level(ctx.caster).max(1));
-    let radius = 3.75 + 0.15 * (level - 1.0);
-    let mut targets = ctx.enemies_in_radius(pos, radius, false);
-    targets.retain(|&target| Some(target) != primary);
-    targets.sort_by(|&a, &b| {
-        ctx.room
-            .entities
-            .position(a)
-            .dist(pos)
-            .total_cmp(&ctx.room.entities.position(b).dist(pos))
-            .then_with(|| ctx.room.entities[a].id.cmp(&ctx.room.entities[b].id))
-    });
+    let targets = varya::chain_targets(ctx, pos, primary);
+    let paid_chain = ctx.room.is_aral_lane() && !targets.is_empty();
     // The primary beam also plays on an isolated hero. Stormforged Spear
     // shares the bounce damage calculation but has its own impact effect.
-    if let (Some(primary), Some(amount)) = (primary, primary_damage) {
+    if let Some(primary) = primary {
         ctx.add_mark(primary, marks::VARYA_CHAIN_PRIMARY, 1, 1, VARYA_BEAM_PULSE);
         ctx.deal_damage_with_effect(
             primary,
-            amount,
+            primary_damage,
             DamageSchool::Crystal,
             0.0,
             false,
             crate::ImpactEffect::VaryaChainPrimary,
         );
+        // ARAL 00 #43528..33. The primary crystal hit precedes
+        // Alternating Current. The weapon point follows both.
+        let target = ctx.room.entities[primary].id;
+        ctx.room.aral_current_chain(ctx.caster, target, ctx.events);
         // c65272bb has a weapon hit after all 27 damaging primaries,
         // never after the 31 secondary hops or the spear. One raw point
         // becomes 0.79365 against Baron's 26 armor and 0.5 on the turret.
-        if ctx.room.is_5v5_enabled() && ctx.room.entities.hp(primary) > 0. {
+        if (ctx.room.is_5v5_enabled() || ctx.room.is_aral_lane())
+            && ctx.room.entities.hp(primary) > 0.
+        {
             let weapon = match ctx.room.entities[primary].kind {
                 Kind::Hero | Kind::Minion => 1.,
+                Kind::Tower | Kind::Crystal | Kind::Armory if ctx.room.is_aral_lane() => 1.,
                 Kind::Tower => 0.5,
                 _ => 0.,
             };
             ctx.deal_damage(primary, weapon, DamageSchool::Weapon, 0., false);
         }
     }
-    for target in targets.into_iter().take(3 + bonus) {
-        if primary_damage.is_some() {
-            ctx.add_mark(target, marks::VARYA_CHAIN_SECONDARY, 1, 1, VARYA_BEAM_PULSE);
-            ctx.deal_damage_with_effect(
-                target,
-                damage,
-                DamageSchool::Crystal,
-                0.0,
-                false,
-                crate::ImpactEffect::VaryaChainSecondary,
-            );
-        } else {
-            ctx.deal_damage(target, damage, DamageSchool::Crystal, 0.0, false);
-        }
+    for target in targets {
+        ctx.add_mark(target, marks::VARYA_CHAIN_SECONDARY, 1, 1, VARYA_BEAM_PULSE);
+        ctx.deal_damage_with_effect(
+            target,
+            damage,
+            DamageSchool::Crystal,
+            0.0,
+            false,
+            crate::ImpactEffect::VaryaChainSecondary,
+        );
+    }
+    if paid_chain {
+        varya::pay_chain(ctx, VARYA_CHAIN_ENERGY);
     }
 }
 
@@ -2517,13 +2504,17 @@ fn varya_a_cast(
         1,
         [60.0, 95.0, 130.0, 165.0, 200.0],
         1.3,
-    ) * ctx.talent_dmg_mult(slot);
+    );
     let stun = if ctx.talent_special() == TalentSpecial::VaryaSpearStuns {
         ctx.talent_mod("STUN_DURATION").unwrap_or(0.12)
     } else {
         0.0
     };
-    varya_speed(ctx, None);
+    if ctx.room.is_aral_lane() {
+        ctx.kit_or_insert().timers[3] = ctx.tick + TICK_HZ / 10;
+    } else {
+        varya_speed(ctx, None);
+    }
     ctx.spawn_effect_with_projectile(
         KitEffectKind::projectile(
             slot.idx() as u8,
@@ -2536,8 +2527,8 @@ fn varya_a_cast(
         .with_impact(ProjectileImpact::VaryaSpear {
             aim: ctx.resolve_target_pos(target, range),
             chain_damage: chain_dmg,
-        })
-        .with_cc(seconds_to_ticks(stun), 0, 0),
+            stun_seconds: stun,
+        }),
         origin,
         end,
         Some(crate::ProjectileDefinition::VaryaSpear),
@@ -2580,10 +2571,8 @@ fn varya_b_dash(
         "Range",
         [4.5, 4.5, 4.5, 4.5, 6.5],
     );
-    let dest = ctx.resolve_target_pos(target, range);
-    if !ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, 30.0, 0.0) {
-        return Ok(true);
-    }
+    let aim = ctx.resolve_target_pos(target, range);
+    let origin = ctx.caster_pos();
     // The same move can come from a recast or an ordinary movement order.
     // Capture the phase before the recast window changes.
     let phase = if stage > 1 {
@@ -2593,68 +2582,87 @@ fn varya_b_dash(
     } else {
         crate::ArcRecursionPhase::Early
     };
+    if ctx.room.is_aral_lane() {
+        // 07 #43498 travels 1.5 even beyond the lane. The snap radii are
+        // estimates. #52738 snaps 0.742 to the edge but #16542 clips at
+        // 1.137. 00 #74169 snaps 0.127 to a vertex, #16542 leaves 0.229.
+        let landing = crate::nav::native_navigation::DashLanding {
+            minimum: 1.5,
+            edge_snap: 0.75,
+            corner_snap: 0.2,
+        };
+        let goal = ctx.room.directional_dash_goal(origin, aim, range, landing);
+        if ctx.room.bulwark_blocks_leap(ctx.caster, goal) {
+            return Ok(true);
+        }
+        super::launch_fixed_dash(
+            ctx,
+            goal,
+            crate::ArcRecursionPhase::DASH_SECONDS,
+            super::FixedDashKind::ArcRecursion { rank, phase },
+            None,
+        );
+    } else if !ctx.move_self_forced(aim, crate::ForcedMoveKind::Dash, 30., 0.) {
+        return Ok(true);
+    }
     ctx.events.push(
         crate::HeroAbilityEvent::VaryaDash {
             source: ctx.caster_id(),
+            origin,
             point: match target {
                 CastTarget::Point(point) => point,
-                _ => dest,
+                _ => aim,
             },
             phase,
         }
         .into(),
     );
     let v = ctx.vars("Ability__Varya__B", rank);
-    let search_radius = v.var("TARGET_SEARCH_RADIUS", [7.3, 7.3, 7.3, 7.3, 8.3]);
-    let damage = v.dmg_cp(0, [40., 70., 100., 130., 190.], 0.6) * ctx.talent_dmg_mult(slot);
-    let barrier = v.var("BARRIER_PER_STRIKE", [0.03; 5]) * ctx.talent_barrier_mult(slot);
-    let energy = v.var("ENERGY_PER_STRIKE", [0.05; 5]);
-    let barrier_duration = v.var("BARRIER_DURATION", [2.; 5]);
     let redash = v.var("REDASH_WINDOW", [1.8; 5]);
     let quick_window = v.var("QUICK_SPEAR_WINDOW", [2.5; 5]);
-    let max_targets = v.var("TARGETS_TO_DAMAGE", [3.; 5]) as usize;
-    let landed = ctx.caster_pos();
-    let mut hits = ctx.enemies_in_radius(landed, search_radius, false);
-    hits.sort_by(|&a, &b| {
-        ctx.room
-            .entities
-            .position(a)
-            .dist(landed)
-            .total_cmp(&ctx.room.entities.position(b).dist(landed))
-    });
-    hits.truncate(max_targets);
-    for &target in &hits {
-        ctx.deal_damage(target, damage, DamageSchool::Crystal, 0.0, false);
-    }
-    if !hits.is_empty() {
-        let amount = ctx.room.entities.max_hp(ctx.caster) * barrier * hits.len() as f32;
-        ctx.grant_barrier(ctx.caster, amount, barrier_duration, None);
-        let mut vitals = ctx.room.entities.vitals(ctx.caster);
-        vitals.energy =
-            (vitals.energy + vitals.max_energy * energy * hits.len() as f32).min(vitals.max_energy);
-        ctx.room.entities.set_vitals(ctx.caster, vitals);
+    if !ctx.room.is_aral_lane() {
+        let landed = ctx.caster_pos();
+        varya::arc_contacts(ctx, landed, rank, phase);
     }
     ctx.kit_or_insert().timers[1] = ctx.tick + seconds_to_ticks(quick_window);
-    if phase == crate::ArcRecursionPhase::Charged {
-        ctx.open_recast(slot, 2, 0, redash);
+    // ARAL #27047 enables redash after the first landing. #27293
+    // starts the full parent cooldown on the second landing.
+    let travel = if ctx.room.is_aral_lane() {
+        seconds_to_ticks(crate::ArcRecursionPhase::DASH_SECONDS)
     } else {
-        ctx.clear_recast(slot);
+        0
+    };
+    if phase == crate::ArcRecursionPhase::Charged {
+        ctx.open_recast_with_delay(slot, 2, 0, redash, travel);
+    } else {
+        ctx.close_recast_at(slot, ctx.tick + travel);
     }
     Ok(true)
 }
 
 fn varya_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    if ctx
+        .kit()
+        .is_some_and(|kit| kit.timers[3] != 0 && ctx.tick >= kit.timers[3])
+    {
+        ctx.kit_or_insert().timers[3] = 0;
+        varya_speed(ctx, None);
+    }
     if !ctx
         .kit()
         .is_some_and(|kit| kit.step_stage[1] > 0 && ctx.tick < kit.recast_until[1])
         || ctx.room.entities.cast(ctx.caster).is_some()
-        || ctx.room.entities.status(ctx.caster).stun_until > ctx.tick
+        || ctx.room.entities.status(ctx.caster).stun.active(ctx.tick)
     {
         return;
     }
     if let crate::Command::MoveTo(pos) = ctx.room.entities.order(ctx.caster) {
-        let rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
-        if varya_b_dash(ctx, AbilitySlot::B, rank, CastTarget::Point(pos)) == Ok(true) {
+        let target = CastTarget::Point(pos);
+        if ctx
+            .room
+            .commit_move_recast(ctx.caster, AbilitySlot::B, target, ctx.events)
+            .is_ok()
+        {
             ctx.room
                 .entities
                 .set_order(ctx.caster, crate::Command::Stop);

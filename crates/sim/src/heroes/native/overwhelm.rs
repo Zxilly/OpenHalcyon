@@ -87,7 +87,7 @@ impl Room<'_> {
             }
             let shield = e.stats.shield;
             let tick = self.state.tick;
-            self.apply_interrupting_stun(j, team, tick + charge.stun_ticks, events);
+            self.apply_interrupting_stun(j, src, team, tick + charge.stun_ticks, events);
             let damage = crate::items::shop::mitigated(charge.damage, shield, pierce);
             self.hurt(src, team, j, damage, DamageSchool::Crystal, events);
         }

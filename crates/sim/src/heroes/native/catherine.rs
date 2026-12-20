@@ -258,7 +258,7 @@ impl Room<'_> {
             let shield = t.stats.shield;
             let ability = self.entities.ability_runtime_mut(j);
             if !ability.status.blocks_debuffs(tick) {
-                ability.status.silence_until = ability.status.silence_until.max(silence);
+                ability.status.silence.apply(src, silence, tick);
                 ability.status.channel = 0;
                 ability.status.channel_until = 0;
                 self.entities.take_cast(j, tick);

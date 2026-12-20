@@ -123,8 +123,8 @@ fn iron_mandate_channels_can_cancel_and_only_affects_the_landing_circle() {
     assert_eq!(w.entities.position(0), p);
     assert_eq!(w.entities.energy(0), 800.);
     assert_eq!(w.entities.status(2).barrier, 300.);
-    assert_eq!(w.entities.status(1).slow_until, 80);
-    assert_eq!(w.entities.status(1).slow_factor, 0.7);
+    assert_eq!(w.entities.status(1).generic_slow_until(), 80);
+    assert_eq!(w.entities.status(1).active_slow_factor(w.tick), 0.7);
     assert!(w.entities.hp(1) < 2500.);
     assert_eq!(w.entities.hp(3), 2500.);
 }
@@ -161,7 +161,7 @@ fn blast_tremor_hits_only_the_forward_sector_and_silence_permits_basic_actions()
         &mut out,
     );
     assert_eq!(w.entities.hp(1), 2100.);
-    assert_eq!(w.entities.status(1).silence_until, 50);
+    assert_eq!(w.entities.status(1).silence.until(), 50);
     assert_eq!(w.entities.hp(3), 2500.);
     assert_eq!(w.entities.hp(5), 2500.);
     assert_eq!(w.entities.hp(2), 2500.);
@@ -221,7 +221,7 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
     for _ in 0..19 {
         w.step();
     }
-    assert_eq!(w.entities.status(1).stun_until, 0);
+    assert_eq!(w.entities.status(1).stun.until(), 0);
     assert_eq!(w.entities.position(0).x, 16.);
     assert!(
         w.entities
@@ -233,7 +233,7 @@ fn iron_mandate_checks_landing_ground_and_releases_overdue_overwhelm_after_landi
     );
     w.step();
     assert_eq!(w.entities.position(0), landing);
-    assert_eq!(w.entities.status(1).stun_until, 58);
+    assert_eq!(w.entities.status(1).stun.until(), 58);
     assert!(
         w.entities
             .status(0)

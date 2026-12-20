@@ -790,6 +790,12 @@ impl NativeNavigation {
     }
 }
 
+pub(crate) struct DashLanding {
+    pub minimum: f32,
+    pub edge_snap: f32,
+    pub corner_snap: f32,
+}
+
 impl Room<'_> {
     /// Heights for 0403 and its 0410 when a dash ends outside the lane.
     /// ARAL 02 #17615 and 04 #98953 use the adjacent lane surface even
@@ -808,10 +814,18 @@ impl Room<'_> {
             .or_else(|| self.ground_height(at))
     }
 
-    /// ARAL uses the lane triangles for skill endpoints. Normal walking
-    /// continues to use the mesh with spawn pads. A short directional
-    /// tap still requests full range, even when the intervening ray
-    /// leaves the lane (Rose Offensive, 08 #22258 and #34014).
+    /// Short forced displacements may stop on a neighboring lane triangle.
+    /// Normal navigation has additional geometry at the spawn platforms.
+    pub(crate) fn project_lane_endpoint(&self, goal: Position, radius: f32) -> Option<Position> {
+        let lane = self.native_navigation.as_ref()?.lane_height.as_ref()?;
+        if lane.height_at(goal.x, goal.y).is_some() {
+            Some(goal)
+        } else {
+            lane.nearest_ground(horizontal(goal), radius).map(point)
+        }
+    }
+
+    /// Projectile-backed dashes keep their own edge and minimum travel rules.
     pub(crate) fn dash_goal(
         &self,
         origin: Position,
@@ -820,6 +834,45 @@ impl Room<'_> {
         kind: crate::DashProjectile,
     ) -> Position {
         use crate::DashProjectile as Dash;
+        // 08 #40912 snaps 0.454 across the lane edge, 02 #27715
+        // snaps 0.091. Exact search radii are not on the wire.
+        let edge_snap = match kind {
+            Dash::RoseOffensive => 0.5,
+            Dash::Rollout | Dash::AmaelClothesline => 0.1,
+            _ => 0.,
+        };
+        // 02 #17614 and 04 #98952 retain short outward movements
+        // of two and one units even with no ground at the requested tip.
+        let minimum = match kind {
+            // 8033dd36 #9810 and #35106 stop at 8 units, outside the mesh.
+            Dash::AmaelForward | Dash::AmaelClothesline => 8.0_f32.min(range),
+            Dash::InaraRush => 2.0_f32.min(range),
+            Dash::Twister => 1.,
+            _ => 0.,
+        };
+        self.directional_dash_goal(
+            origin,
+            aim,
+            range,
+            DashLanding {
+                minimum,
+                edge_snap,
+                corner_snap: 0.,
+            },
+        )
+    }
+
+    /// ARAL uses the lane triangles for skill endpoints. Normal walking
+    /// continues to use the mesh with spawn pads. A short directional
+    /// tap still requests full range, even when the intervening ray
+    /// leaves the lane (Rose Offensive, 08 #22258 and #34014).
+    pub(crate) fn directional_dash_goal(
+        &self,
+        origin: Position,
+        aim: Position,
+        range: f32,
+        landing: DashLanding,
+    ) -> Position {
         let length = origin.dist(aim);
         if length <= 0.01 {
             return origin;
@@ -840,26 +893,12 @@ impl Room<'_> {
         if grounded(goal) {
             return goal;
         }
-        // 08 #40912 snaps 0.454 across the lane edge, 02 #27715
-        // snaps 0.091. The other directional dashes generally clip
-        // along their ray. Exact search radii are not on the wire.
-        let radius = match kind {
-            Dash::RoseOffensive => 0.5,
-            Dash::Rollout | Dash::AmaelClothesline => 0.1,
-            _ => 0.,
-        };
-        if radius > 0.
-            && let Some(p) = lane.nearest_ground(horizontal(goal), radius)
+        if landing.edge_snap > 0.
+            && let Some(p) = lane.nearest_ground(horizontal(goal), landing.edge_snap)
         {
             return point(p);
         }
-        // 02 #17614 and 04 #98952 retain short outward movements
-        // of two and one units even with no ground at the requested tip.
-        let min_distance = match kind {
-            Dash::InaraRush => 2.0_f32.min(range),
-            Dash::Twister => 1.,
-            _ => 0.,
-        };
+        let min_distance = landing.minimum;
         let mut hi = range;
         while hi > min_distance {
             let mut lo = (hi - 1.).max(min_distance);
@@ -873,7 +912,14 @@ impl Room<'_> {
                         hi = middle;
                     }
                 }
-                return ray(lo);
+                let clipped = ray(lo);
+                if landing.corner_snap > 0.
+                    && let Some(vertex) =
+                        lane.ground_polygon_vertex(horizontal(clipped), landing.corner_snap)
+                {
+                    return point(vertex);
+                }
+                return clipped;
             }
             // 04 #76802 ends at 4.0, just beyond the last triangle.
             if lane.nearest_ground(horizontal(p), 0.05).is_some() {

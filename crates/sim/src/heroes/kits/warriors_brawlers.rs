@@ -1,12 +1,15 @@
-//! Warrior & brawler hero kit specifications (16 heroes).
+//! Warrior & brawler hero kit specifications (15 heroes).
 
+use super::strike_damage::{Base, Weapon};
 #[allow(unused_imports)]
 use super::{
-    S, T, clamp_pos, has_nearby_active_zone, lerp_pos, move_toward_or_dash, slot,
-    spawn_single_hit_dot, sub, unit_dir, variant,
+    S, T, clamp_pos, has_nearby_active_zone, lerp_pos, move_toward_or_dash, slot, sub, unit_dir,
+    variant,
 };
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
+use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
+
 #[allow(unused_imports)]
 use crate::ecs::score::DamageSchool;
 #[allow(unused_imports)]
@@ -21,281 +24,6 @@ use crate::heroes::talents::TalentSpecial;
 use crate::{Kind, Position, TICK_HZ};
 
 // ============================================================================
-// 0. Amael (tid=925)
-// ============================================================================
-
-fn amael_bump_pump(ctx: &mut HeroKitContext<'_, '_>, hit_hero: bool) {
-    if !hit_hero {
-        return;
-    }
-    let st = ctx.kit_or_insert();
-    st.counters[0] += 1;
-    if st.counters[0] >= 2 {
-        st.counters[0] = 0;
-        ctx.add_mark(ctx.caster, marks::PUMP_IT_UP, 1, 1, 6.0);
-        ctx.add_buff(ctx.caster, BuffStatKind::WeaponPowerFlat, 30.0, 6.0);
-    }
-}
-
-fn amael_consume_pump_stun(ctx: &mut HeroKitContext<'_, '_>, targets: &[usize]) {
-    if ctx.consume_mark(ctx.caster, marks::PUMP_IT_UP) > 0 {
-        for &j in targets {
-            if ctx.room.entities[j].kind == Kind::Hero {
-                ctx.apply_stun(j, 1.5);
-            }
-        }
-    }
-}
-
-fn amael_a_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
-    rank: u8,
-    _target: CastTarget,
-) -> Result<bool, &'static str> {
-    let chg_mult = ctx.talent_mod("CHARGE_TIME").unwrap_or(1.0);
-    let (chg, dur) = {
-        let v = ctx.vars("Ability__Amael__A", rank);
-        (
-            v.var("Chargetime", [1.4; 5]) * chg_mult,
-            v.var("Duration", [5.0; 5]),
-        )
-    };
-    let until = ctx.tick + seconds_to_ticks(chg);
-    ctx.kit_or_insert().timers[0] = until;
-    ctx.open_recast(AbilitySlot::A, 1, 0, dur.max(1.5));
-    Ok(true)
-}
-
-fn amael_a_release(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    let charge_ready = ctx.kit().is_some_and(|k| ctx.tick >= k.timers[0]);
-    ctx.clear_recast(AbilitySlot::A);
-    let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
-    let (max_range, dash_time, dmg) = {
-        let v = ctx.vars("Ability__Amael__A", rank);
-        (
-            v.var("FORWARD_DASH_DISTANCE", [10.0, 10.0, 10.0, 10.0, 11.0]),
-            v.var("FORWARD_DASH_TIME", [0.3; 5]),
-            v.dmg(0, [100.0, 170.0, 240.0, 310.0, 450.0], 1.0, 1.5, 0.0) * d_mult,
-        )
-    };
-    let dash_dist = if charge_ready {
-        max_range
-    } else {
-        max_range * 0.55
-    };
-    let goal = ctx.resolve_target_pos(target, dash_dist);
-    let origin = ctx.caster_pos();
-    amael_dash(ctx, goal, dash_time);
-    if ctx.caster_pos() != origin {
-        ctx.attach_dash_projectile(crate::DashProjectile::AmaelClothesline, origin);
-    }
-    let hits = ctx.enemies_in_radius(ctx.caster_pos(), 3.5, false);
-    let mut hit_hero = false;
-    for &j in &hits {
-        if ctx.room.entities[j].kind == Kind::Hero {
-            hit_hero = true;
-        }
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-        ctx.knockback(j, ctx.caster_pos(), 8.0, 0.0);
-    }
-    amael_consume_pump_stun(ctx, &hits);
-    amael_bump_pump(ctx, hit_hero);
-    Ok(true)
-}
-
-// ARAL 8033dd36 and b98d3255 retain the movement duration on short
-// paths. The adjacent 042E gives the start point for each 0403.
-fn amael_dash(ctx: &mut HeroKitContext<'_, '_>, goal: Position, duration: f32) {
-    let start = ctx.caster_pos();
-    let mut end = goal;
-    if !ctx.room.spell_motion_clear(start, goal) {
-        let (mut lo, mut hi) = (0., 1.);
-        end = start;
-        for _ in 0..10 {
-            let mid = (lo + hi) * 0.5;
-            let candidate = lerp_pos(start, goal, mid);
-            if ctx.room.spell_motion_clear(start, candidate) {
-                lo = mid;
-                end = candidate;
-            } else {
-                hi = mid;
-            }
-        }
-    }
-    let speed = start.dist(end) / duration;
-    ctx.move_self_forced(end, crate::ForcedMoveKind::Dash, speed, 0.);
-}
-
-const AMAEL_B_FORWARD_TICK: usize = 1;
-
-fn amael_b_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    let extra_dist = if ctx.talent_special() == TalentSpecial::None {
-        ctx.talent_mod("DISTANCE").unwrap_or(0.0)
-    } else {
-        0.0
-    };
-    let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
-    let (back, back_time, forward, forward_time, dmg) = {
-        let v = ctx.vars("Ability__Amael__B", rank);
-        (
-            v.var("BACKWARDS_DASH_DISTANCE", [-2.; 5]),
-            v.var("BACKWARDS_DASH_TIME", [0.1; 5]),
-            v.var("FORWARD_DASH_DISTANCE", [9.0; 5]) + extra_dist,
-            v.var("FORWARD_DASH_TIME", [0.2; 5]),
-            v.dmg(0, [125.0, 160.0, 195.0, 230.0, 300.0], 0.6, 0.8, 0.0) * d_mult,
-        )
-    };
-    // The aim gives direction only. In all 13 observed casts, the second
-    // dash starts from the endpoint of the backstep without a second cast.
-    let origin = ctx.caster_pos();
-    let (dx, dy) = unit_dir(origin, ctx.resolve_target_pos(target, forward));
-    let retreat = clamp_pos(Position {
-        x: origin.x + dx * back,
-        y: origin.y + dy * back,
-    });
-    amael_dash(ctx, retreat, back_time);
-    let release_at = ctx.tick + seconds_to_ticks(back_time);
-    let kit = ctx.kit_or_insert();
-    kit.timers[AMAEL_B_FORWARD_TICK] = release_at;
-    kit.values = [dx * forward, dy * forward, forward_time, dmg];
-    Ok(true)
-}
-
-fn amael_b_forward(ctx: &mut HeroKitContext<'_, '_>) {
-    let Some(kit) = ctx.kit().filter(|k| {
-        k.timers[AMAEL_B_FORWARD_TICK] != 0 && k.timers[AMAEL_B_FORWARD_TICK] == ctx.tick
-    }) else {
-        return;
-    };
-    let [dx, dy, duration, dmg] = kit.values;
-    ctx.kit_or_insert().timers[AMAEL_B_FORWARD_TICK] = 0;
-    const PATH_HIT_RADIUS: f32 = 3.2;
-    let origin = ctx.caster_pos();
-    let goal = clamp_pos(Position {
-        x: origin.x + dx,
-        y: origin.y + dy,
-    });
-    amael_dash(ctx, goal, duration);
-    let landing = ctx.caster_pos();
-    if landing != origin {
-        ctx.attach_dash_projectile(crate::DashProjectile::AmaelForward, origin);
-    }
-    let hits: Vec<_> = ctx
-        .enemies_in_radius(landing, origin.dist(landing) + PATH_HIT_RADIUS, false)
-        .into_iter()
-        .filter(|&j| {
-            crate::combat::line_distance(ctx.room.entities.position(j), origin, landing)
-                <= PATH_HIT_RADIUS
-        })
-        .collect();
-    let mut hit_hero = false;
-    for &j in &hits {
-        if ctx.room.entities[j].kind == Kind::Hero {
-            hit_hero = true;
-        }
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-    }
-    amael_consume_pump_stun(ctx, &hits);
-    amael_bump_pump(ctx, hit_hero);
-}
-
-fn amael_c_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    let goal = ctx.resolve_target_pos(target, 7.0);
-    ctx.move_self(goal);
-    let tj = ctx.resolve_target_idx(target).or_else(|| {
-        ctx.enemies_in_radius(ctx.caster_pos(), 3.0, true)
-            .into_iter()
-            .next()
-    });
-    let Some(j) = tj else {
-        return Ok(true);
-    };
-    let rt = ctx.room.entities.status(j);
-    let was_cc = rt.stun_until > ctx.tick || rt.root_until > ctx.tick;
-    let d_mult = ctx.talent_dmg_mult(AbilitySlot::C);
-    if was_cc {
-        let aoe = ctx.dmg3(
-            "Ability__Amael__C",
-            rank,
-            1,
-            [400.0, 525.0, 650.0],
-            (1.8, 1.5, 0.0),
-        ) * d_mult;
-        let hits = ctx.enemies_in_radius(ctx.caster_pos(), 4.5, false);
-        for &k in &hits {
-            ctx.deal_damage(k, aoe, DamageSchool::Weapon, 0.0, false);
-            ctx.apply_stun(k, 0.8);
-        }
-        amael_consume_pump_stun(ctx, &hits);
-        let hit_hero = hits
-            .iter()
-            .any(|&k| ctx.room.entities[k].kind == Kind::Hero);
-        amael_bump_pump(ctx, hit_hero);
-    } else {
-        let dmg = ctx.dmg3(
-            "Ability__Amael__C",
-            rank,
-            0,
-            [300.0, 400.0, 500.0],
-            (1.8, 1.5, 0.0),
-        ) * d_mult;
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-        ctx.apply_stun(j, 0.8);
-        amael_consume_pump_stun(ctx, &[j]);
-        amael_bump_pump(ctx, ctx.room.entities[j].kind == Kind::Hero);
-    }
-    Ok(true)
-}
-
-static AMAEL_VARIANTS: &[AbilityVariantSpec] = &[variant(
-    HeroSlot::A2,
-    sub("Ability__Amael__A_Cancel", CastTargeting::Directional)
-        .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 11.0]))
-        .with_cd(ValueSpec::var("Cooldown", [14.0, 13.0, 12.0, 11.0, 8.0]))
-        .with_exec(amael_a_release),
-)];
-
-pub(super) static AMAEL: HeroKitSpec = HeroKitSpec::new(
-    T::Amael,
-    HeroicPerkSpec::new("Pump It Up").on_tick(amael_b_forward),
-    slot(T::Amael, S::A, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 11.0]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
-        .with_exec(amael_a_cast),
-    slot(T::Amael, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("Range", [7.0; 5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [50.0, 60.0, 70.0, 80.0, 90.0],
-        ))
-        .with_exec(amael_b_cast),
-    slot(T::Amael, S::C, CastTargeting::Directional)
-        .with_range(ValueSpec::var3("Range", [7.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [80.0, 95.0, 110.0]))
-        .with_exec(amael_c_cast),
-)
-.with_variants(AMAEL_VARIANTS);
-
-// ============================================================================
 // 2. Alpha (tid=268)
 // ============================================================================
 
@@ -303,7 +31,8 @@ const ALPHA_OVERLOAD_LIMIT: u8 = 4;
 
 /// c65272bb: the health cost is paid before the thruster and dash. Only
 /// the negative half of Core Overload increases this cost.
-pub(crate) fn alpha_start_core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
+fn alpha_start_core_charge(ctx: &mut HeroKitContext<'_, '_>, cast: crate::CastPreview) {
+    let rank = cast.rank;
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD_COST);
     let v = ctx.vars("Ability__Alpha__B", rank);
     let pct = v.var("Health Cost", [0.02; 5])
@@ -332,22 +61,71 @@ fn alpha_on_basic_attack(
             .vars("Ability__Alpha__B", rank)
             .var("-BCooldown per Default Attack", [1., 1., 1., 1., 1.2]);
         ctx.reduce_slot_cd(AbilitySlot::B, seconds);
-        ctx.events.push(
-            crate::HeroAbilityEvent::AlphaCoreChargeReduction {
-                source: ctx.caster_id(),
-                seconds,
-            }
-            .into(),
-        );
-        alpha_refresh_overload(ctx, target_idx, rank);
+        ctx.after_impact(crate::HeroAbilityEvent::AlphaCoreChargeReduction {
+            source: ctx.caster_id(),
+            seconds,
+        });
+        if !ctx.room.is_aral_lane() {
+            alpha_refresh_overload(ctx, target_idx, rank, None);
+        }
     }
     (0.0, DamageSchool::Weapon)
 }
 
-fn alpha_refresh_overload(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, r: u8) {
+pub(crate) fn aral_alpha_overload(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target_idx: usize,
+    bonus_weapon: f32,
+) {
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[1];
+    if rank > 0 {
+        alpha_refresh_overload(ctx, target_idx, rank, Some(bonus_weapon));
+    }
+}
+
+/// One mark owns the full attack speed grant. A default attack renews its
+/// deadline without adding a stack. Reboot and expiry revoke the grant.
+fn alpha_overload_mark(ctx: &mut HeroKitContext<'_, '_>, mark: u8, add: u8, duration: f32) {
+    let aral = ctx.room.is_aral_lane();
+    let previous = ctx.mark_stacks(ctx.caster, mark);
+    let stacks = if aral && add > 0 {
+        ctx.grant_mark_stack(mark, ALPHA_OVERLOAD_LIMIT, duration)
+    } else {
+        ctx.add_mark(ctx.caster, mark, add, ALPHA_OVERLOAD_LIMIT, duration)
+    };
+    if mark == marks::CORE_OVERLOAD
+        && stacks > 0
+        && (aral || add > 0)
+        && ctx.has_talent("Talent_Alpha_CoreOverclock")
+    {
+        let per_stack = ctx.talent_mod("ATTACK_SPEED_PER_STACK").unwrap_or(0.15);
+        let amount = per_stack * f32::from(stacks);
+        if aral {
+            if stacks > previous {
+                super::alpha::grant_speed(ctx, previous, per_stack);
+            }
+            ctx.bind_mark_stats(mark, &[(BuffStatKind::AttackSpeed, amount)]);
+        } else {
+            ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, amount, duration);
+        }
+    }
+}
+
+fn alpha_refresh_overload(
+    ctx: &mut HeroKitContext<'_, '_>,
+    target_idx: usize,
+    r: u8,
+    opening_bonus_weapon: Option<f32>,
+) {
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     if stacks > 0 {
-        let heal_per = ctx.eval_var(
+        // 00 #74242..45 and #88170..73 include pre-existing Breaking Point
+        // stacks but exclude this hit's grant and Core Overclock's multiplier.
+        let mut inputs = ctx.eval_inputs();
+        if let Some(bonus) = opening_bonus_weapon {
+            inputs.wp = bonus;
+        }
+        let heal_per = ctx.eval_with_inputs(
             "Ability__Alpha__B",
             r,
             ValueSpec::var_scaled(
@@ -358,6 +136,7 @@ fn alpha_refresh_overload(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, r
                 0.0,
                 0.0,
             ),
+            inputs,
         );
         let mult = if ctx.room.entities[target_idx].kind == Kind::Minion {
             ctx.eval_var(
@@ -373,22 +152,22 @@ fn alpha_refresh_overload(ctx: &mut HeroKitContext<'_, '_>, target_idx: usize, r
             r,
             ValueSpec::var("Stacks Duration", [8.0; 5]),
         );
-        ctx.heal_unit(ctx.caster, heal_per * f32::from(stacks) * mult);
-        ctx.add_mark(
-            ctx.caster,
-            marks::CORE_OVERLOAD,
-            0,
-            ALPHA_OVERLOAD_LIMIT,
-            duration,
-        );
+        // 00 #88531..34: Termination suppresses Core Overload healing.
+        // Both timers still refresh and equipment lifesteal still lands.
+        let amount = heal_per * f32::from(stacks) * mult;
+        if !ctx.room.is_aral_lane() {
+            ctx.heal_unit(ctx.caster, amount);
+        } else if ctx
+            .room
+            .alpha_detonation_deadline(ctx.caster_id())
+            .is_none()
+        {
+            // #9000 is 2.6624999 before rounding the recipient's HP.
+            ctx.heal_unit_with_kind(ctx.caster, amount, crate::HealKind::AbilityImpact);
+        }
+        alpha_overload_mark(ctx, marks::CORE_OVERLOAD, 0, duration);
         if ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD_COST) > 0 {
-            ctx.add_mark(
-                ctx.caster,
-                marks::CORE_OVERLOAD_COST,
-                0,
-                ALPHA_OVERLOAD_LIMIT,
-                duration,
-            );
+            alpha_overload_mark(ctx, marks::CORE_OVERLOAD_COST, 0, duration);
         }
     }
 }
@@ -399,6 +178,10 @@ fn alpha_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    if ctx.room.is_aral_lane() {
+        super::alpha::prime_directive(ctx, rank, target);
+        return Ok(true);
+    }
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
     let (range, base_dmg, per_stack, slow) = {
         let v = ctx.vars("Ability__Alpha__A", rank);
@@ -416,8 +199,7 @@ fn alpha_a_cast(
             v.var("Slow", [0.4, 0.5, 0.6, 0.7, 0.8]),
         )
     };
-    // Prime Directive scans for the nearest enemy along the ray. ARAL-01
-    // includes a turret (2015) among the nine hits and one scan with no dash.
+    // Other modes retain the immediate ray and leap.
     let (origin, (dx, dy), end) = ctx.aim_ray(target, range);
     let victim = ctx
         .room
@@ -474,13 +256,17 @@ fn alpha_a_cast(
         ctx.deal_damage(j, total * m, DamageSchool::Crystal, 0.0, false);
         ctx.apply_slow(j, slow, 1.5);
     }
+    prime_fortification(ctx, stacks);
+    Ok(true)
+}
+
+pub(super) fn prime_fortification(ctx: &mut HeroKitContext<'_, '_>, stacks: u8) {
     if stacks > 0 && ctx.talent_special() == TalentSpecial::AlphaPrimeTimeFortified {
         let fort_pct = ctx.talent_mod("HEALTH_FORT_PER_STACK").unwrap_or(0.15);
         let fort_dur = ctx.talent_mod("FORTIFIED_HEALTH_DURATION").unwrap_or(3.0);
         let fort = ctx.room.entities.max_hp(ctx.caster) * fort_pct * f32::from(stacks);
         ctx.grant_fortified(ctx.caster, fort, fort_dur);
     }
-    Ok(true)
 }
 
 fn alpha_b_cast(
@@ -489,6 +275,18 @@ fn alpha_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let CastTarget::Entity(target) = target else {
+        return Err("missing Core Charge target");
+    };
+    if ctx.room.is_aral_lane() {
+        super::alpha::core_charge(ctx, rank, target);
+    } else {
+        land_core_charge(ctx, rank, target);
+    }
+    Ok(true)
+}
+
+pub(crate) fn land_core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: u32) {
     // Two native camp captures independently show splash at a 2.389 m target distance.
     // The full radius is unknown; this bound covers that observed placement.
     const WITNESSED_SPLASH_RADIUS: f32 = 2.4;
@@ -496,14 +294,17 @@ fn alpha_b_cast(
     // a stationary target, including camp units of different templates.
     const TARGET_STANDOFF: f32 = 1.9;
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
-    if let Some(j) = ctx.resolve_target_idx(target)
+    if let Some(j) = ctx.resolve_target_idx(CastTarget::Entity(target))
         && ctx.room.entities.hp(j) > 0.
+        && ctx.room.entities[j].team != ctx.caster_team()
         && !ctx.room.is_untargetable(j)
+        && !ctx.room.entities.is_rebooting(ctx.caster)
+        && !ctx.room.entities.status(ctx.caster).stun.active(ctx.tick)
     {
         let goal = ctx.room.entities.position(j);
         let start = ctx.caster_pos();
         let travel = start.dist(goal) - TARGET_STANDOFF;
-        if travel > 0. {
+        if !ctx.room.is_aral_lane() && travel > 0. {
             ctx.move_self(start.advance(goal, travel));
         }
         let base_dmg = ctx.dmg(
@@ -513,82 +314,68 @@ fn alpha_b_cast(
             [20.0, 35.0, 50.0, 65.0, 80.0],
             (1.0, 0.0, 0.0),
         );
-        let stack_mult = 1.0 + f32::from(stacks) * if rank >= 5 { 0.15 } else { 0.11 };
+        let per_stack = ctx
+            .vars("Ability__Alpha__B", rank)
+            .var("Bonus Damage Per Stack", [0.11, 0.11, 0.11, 0.11, 0.15]);
+        let stack_mult = 1.0 + f32::from(stacks) * per_stack;
         let crystal = base_dmg * stack_mult * ctx.talent_dmg_mult(AbilitySlot::B);
         // The primary strike uses the weapon coefficient from the first native
         // damage block. The second block supplies the independent crystal term.
         let weapon = 1.1 * ctx.eval_inputs().wp * stack_mult;
-        ctx.deal_damage_with_effect(
-            j,
-            weapon,
-            DamageSchool::Weapon,
-            0.0,
-            true,
-            crate::ImpactEffect::AlphaCoreStrike,
-        );
-        // On a repeat charge the primary strike heals and refreshes the
-        // existing stacks before the crystal hit. It is not a default attack.
-        alpha_refresh_overload(ctx, j, rank);
-        ctx.deal_damage_with_effect(
-            j,
-            crystal,
-            DamageSchool::Crystal,
-            0.0,
-            false,
-            crate::ImpactEffect::AlphaCoreBlast,
-        );
-        let duration = ctx
-            .vars("Ability__Alpha__B", rank)
-            .var("Stacks Duration", [8.; 5]);
-        let new_stacks = ctx.add_mark(
-            ctx.caster,
-            marks::CORE_OVERLOAD,
-            1,
-            ALPHA_OVERLOAD_LIMIT,
-            duration,
-        );
-        ctx.add_mark(
-            ctx.caster,
-            marks::CORE_OVERLOAD_COST,
-            1,
-            ALPHA_OVERLOAD_LIMIT,
-            duration,
-        );
-        if ctx.talent_special() == TalentSpecial::None
-            && ctx.has_talent("Talent_Alpha_CoreOverclock")
-        {
-            let as_per_stack = ctx.talent_mod("ATTACK_SPEED_PER_STACK").unwrap_or(0.15);
-            ctx.add_buff(
-                ctx.caster,
-                BuffStatKind::AttackSpeed,
-                as_per_stack * f32::from(new_stacks),
-                duration,
+        ctx.committed_strike(j, crate::ImpactEffect::AlphaCoreBlast, |ctx| {
+            ctx.deal_damage_with_effect(
+                j,
+                weapon,
+                DamageSchool::Weapon,
+                0.0,
+                true,
+                crate::ImpactEffect::AlphaCoreStrike,
             );
-        }
-        for nearby in ctx.enemies_in_radius(goal, WITNESSED_SPLASH_RADIUS, false) {
-            if nearby != j {
-                // c65272bb 51.951 s: both adjacent lane units receive
-                // 12.2 while the primary lane unit takes the full 24.4.
-                let splash = if ctx.room.is_5v5_enabled()
-                    && ctx.room.entities[nearby].kind == crate::Kind::Minion
-                {
-                    crystal * 0.5
-                } else {
-                    crystal
-                };
-                ctx.deal_damage_with_effect(
-                    nearby,
-                    splash,
-                    DamageSchool::Crystal,
-                    0.0,
-                    false,
-                    crate::ImpactEffect::AlphaCoreSplash,
-                );
+            // On a repeat charge the primary strike heals and refreshes the
+            // existing stacks before the crystal hit. It is not a default attack.
+            if !ctx.room.is_aral_lane() {
+                alpha_refresh_overload(ctx, j, rank, None);
             }
-        }
+            ctx.deal_damage_with_effect(
+                j,
+                crystal,
+                DamageSchool::Crystal,
+                0.0,
+                false,
+                crate::ImpactEffect::AlphaCoreBlast,
+            );
+            let duration = ctx
+                .vars("Ability__Alpha__B", rank)
+                .var("Stacks Duration", [8.; 5]);
+            alpha_overload_mark(ctx, marks::CORE_OVERLOAD, 1, duration);
+            alpha_overload_mark(ctx, marks::CORE_OVERLOAD_COST, 1, duration);
+            for nearby in ctx.enemies_in_radius(goal, WITNESSED_SPLASH_RADIUS, false) {
+                if nearby != j {
+                    // c65272bb 51.951 s: both adjacent lane units receive
+                    // 12.2 while the primary lane unit takes the full 24.4.
+                    let splash = if (ctx.room.is_5v5_enabled() || ctx.room.is_aral_lane())
+                        && ctx.room.entities[nearby].kind == crate::Kind::Minion
+                    {
+                        crystal * 0.5
+                    } else {
+                        crystal
+                    };
+                    ctx.deal_damage_with_effect(
+                        nearby,
+                        splash,
+                        DamageSchool::Crystal,
+                        0.0,
+                        false,
+                        crate::ImpactEffect::AlphaCoreSplash,
+                    );
+                }
+            }
+        });
         // Every landed Core Charge in Solo c65272bb sets the shared
         // attack timer to 0.35 s, even when no dash was needed.
-        if ctx.room.is_5v5_enabled() {
+        if ctx.room.is_aral_lane() {
+            super::alpha::charge_recovery(ctx, rank);
+        } else if ctx.room.is_5v5_enabled() {
             const RECOVERY_SECONDS: f32 = 0.35;
             ctx.room.entities.combat_clock_mut(ctx.caster).next_attack =
                 ctx.tick + seconds_to_ticks(RECOVERY_SECONDS);
@@ -601,7 +388,6 @@ fn alpha_b_cast(
             );
         }
     }
-    Ok(true)
 }
 
 fn alpha_c_cast(
@@ -612,7 +398,7 @@ fn alpha_c_cast(
 ) -> Result<bool, &'static str> {
     let level = ctx.room.entities.level(ctx.caster).clamp(6, 12);
     let lvl = f32::from(level - 6) / 6.0;
-    let (barrier, delay, radius) = {
+    let (barrier, delay, radius, speed, midpoint, slow, startup) = {
         let vars = ctx.vars("Ability__Alpha__C", rank);
         let base = vars.var3("Barrier Amount Level06", [400.; 3]);
         let max = vars.var3("Barrier Amount Level12", [1000.; 3]);
@@ -620,24 +406,61 @@ fn alpha_c_cast(
             (base + (max - base) * lvl) * ctx.talent_barrier_mult(AbilitySlot::C),
             vars.var3("Explosion Delay", [3.; 3]),
             vars.var3("Explosion Radius", [4.5; 3]),
+            vars.var3("Self Speed Boost Amount", [2.; 3]),
+            vars.var3("Speed/Slow Duration Middle Point", [0.5; 3]),
+            vars.var3("Self Slow Amount", [0.5; 3]),
+            vars.var3("Explosion Startup", [0.5; 3]),
         )
     };
     let spd = if ctx.talent_special() == TalentSpecial::AlphaAccelerationMoveSpeed {
-        ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(2.0)
+        ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(speed)
     } else {
-        2.0
+        speed
     };
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, 1.5);
+    let boost = delay * midpoint;
+    let aral = if ctx.room.is_aral_lane() {
+        // 687 and 688 each last half the charge. The boost uses the
+        // movement component and leaves flat speed equipment unchanged.
+        let speed_mark = marks::ALPHA_TERMINATION_SPEED;
+        ctx.add_mark(ctx.caster, speed_mark, 1, 1, boost);
+        ctx.bind_mark_stats(speed_mark, &[(BuffStatKind::ActionSpeed, spd)]);
+        Some(crate::heroes::native::reboot::Termination {
+            midpoint: Some(ctx.tick + seconds_to_ticks(boost)),
+            slow,
+            startup: seconds_to_ticks(startup),
+        })
+    } else {
+        ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, boost);
+        None
+    };
     let dmg = ctx.dmg3_cp("Ability__Alpha__C", rank, 0, [529.0, 933.0, 1337.0], 2.5)
         * ctx.talent_dmg_mult(AbilitySlot::C);
+    let release_tick = ctx.tick + seconds_to_ticks(delay);
     ctx.room.entities.status_mut(ctx.caster).alpha_detonation =
         Some(crate::heroes::native::reboot::Detonation {
-            release_tick: ctx.tick + seconds_to_ticks(delay),
+            release_tick,
             barrier,
             radius,
             damage: dmg,
+            aral,
         });
     ctx.room.entities.sync_shield_state(ctx.caster, ctx.tick);
+    // ARAL 00 #88295. The next two Core Charges spend zero and
+    // 10% of (1 + 27.168827), independently confirming live HP.
+    if aral.is_some() {
+        let hp = 1.;
+        ctx.room.entities.set_hp(ctx.caster, hp);
+        ctx.events.push(
+            crate::HeroAbilityEvent::AlphaTerminationStarted {
+                source: ctx.caster_id(),
+                hp,
+                amount: barrier,
+                after: ctx.room.entities.shield_state(ctx.caster).barrier,
+                release_tick,
+            }
+            .into(),
+        );
+    }
     Ok(true)
 }
 
@@ -651,6 +474,7 @@ pub(super) static ALPHA: HeroKitSpec = HeroKitSpec::new(
     slot(T::Alpha, S::B, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(0.3))
         .with_range(ValueSpec::constant(5.0))
+        .with_start(alpha_start_core_charge)
         .with_exec(alpha_b_cast),
     slot(T::Alpha, S::C, CastTargeting::InstantSelf)
         .with_range(ValueSpec::constant(4.5))
@@ -1787,20 +1611,13 @@ fn leo_a_cast(
     for j in ctx.enemies_in_radius(aim, 2.8, false) {
         ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
         if emp {
-            let tid = ctx.room.entities[j].id;
-            let pos = ctx.room.entities.position(j);
-            ctx.spawn_effect(
-                KitEffectKind::dot(
-                    0,
-                    tid,
-                    dmg * 0.15,
-                    DamageSchool::Weapon,
-                    0.7,
-                    (TICK_HZ, ctx.tick + TICK_HZ, ctx.tick + TICK_HZ * 3),
-                ),
-                pos,
-                pos,
-            );
+            Repeating::damage(
+                slot,
+                dmg * 0.15,
+                Damage::new(DamageSchool::Weapon).non_hero(0.7),
+                Tail::BeforeExpiry,
+            )
+            .attach(ctx, j, 3.);
         }
     }
     Ok(true)
@@ -2143,7 +1960,7 @@ pub(super) static OZO: HeroKitSpec = HeroKitSpec::new(
         .with_range(ValueSpec::constant(7.0))
         .with_cost(ValueSpec::var("Energy Cost", [100.0; 5]))
         .with_exec(ozo_b_bounce_hop),
-    slot(T::Ozo, S::C, CastTargeting::TargetEnemy)
+    slot(T::Ozo, S::C, CastTargeting::TargetEnemyHero)
         .with_startup(ValueSpec::var3("ChargeDuration", [0.8; 3]))
         .with_range(ValueSpec::constant(OZO_BANGARANG_RANGE))
         .with_cost(ValueSpec::var3("Energy Cost", [120.0; 3]))
@@ -2175,25 +1992,29 @@ fn reim_perk_attack(
     _base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
+    if ctx.room.is_aral_lane() {
+        crate::heroes::native::reim::frost(ctx, target_idx);
+        return (0., DamageSchool::Crystal);
+    }
     let cp = ctx.eval_inputs().cp;
     let lvl = f32::from(ctx.room.entities.level(ctx.caster));
     ctx.apply_slow(target_idx, 0.35, 2.0);
     let tick_dmg = 12.0 + lvl * 3.0 + cp * 0.3;
-    spawn_single_hit_dot(
-        ctx,
+    Repeating::damage(
         AbilitySlot::A,
-        target_idx,
         tick_dmg,
-        DamageSchool::Crystal,
-        2.0,
-        1.0,
-    );
+        Damage::new(DamageSchool::Crystal),
+        Tail::BeforeExpiry,
+    )
+    .attach(ctx, target_idx, 2.);
     reim_grant_chill_fortified(ctx, tick_dmg);
     (12.0 + lvl * 2.0 + cp * 0.25, DamageSchool::Crystal)
 }
 
 fn reim_perk_ability_hit(ctx: &mut HeroKitContext<'_, '_>, _target_idx: usize, dealt: f32) {
-    reim_grant_chill_fortified(ctx, dealt);
+    if !ctx.room.is_aral_lane() {
+        reim_grant_chill_fortified(ctx, dealt);
+    }
 }
 
 // ARAL 01 #33379..33530. The 0416 is emitted on release, 400 ms
@@ -2244,7 +2065,15 @@ pub(crate) fn valkyrie_impact(ctx: &mut HeroKitContext<'_, '_>, center: Position
         let fraction = (dist / outer).clamp(0., 1.);
         let amount = damage * (1. - fraction * (1. - edge));
         let duration = max_duration - (max_duration - min_duration) * fraction;
-        ctx.deal_damage(j, amount, DamageSchool::Crystal, 0., false);
+        let effect = if ctx.room.is_aral_lane() {
+            // 01 #33524 gives 56.1375 for a rank-one cast with 41.25 CP,
+            // even though the victim is off-center (2.963 s slow).
+            ctx.room
+                .reim_spell(ctx.caster_id(), j, damage, AbilitySlot::C, ctx.events)
+        } else {
+            crate::ImpactEffect::Standard
+        };
+        ctx.deal_damage_with_effect(j, amount, DamageSchool::Crystal, 0., false, effect);
         if ctx.room.entities.hp(j) <= 0. {
             continue;
         }
@@ -2388,7 +2217,11 @@ fn rona_gain_bloodrage(ctx: &mut HeroKitContext<'_, '_>, amount: f32) {
     } else {
         1.0
     };
-    ctx.add_resource(amount * mult);
+    if ctx.room.is_aral_lane() && amount > 0. {
+        ctx.add_rona_bloodrage(amount * mult);
+    } else {
+        ctx.add_resource(amount * mult);
+    }
     if amount > 0.0 {
         rona_refresh_bloodrage_decay(ctx);
     }
@@ -2411,22 +2244,59 @@ fn rona_decay_bloodrage(ctx: &mut HeroKitContext<'_, '_>) {
 
 fn rona_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
-    _target_idx: usize,
+    target_idx: usize,
     _base_damage: f32,
     _was_crit: bool,
 ) -> (f32, DamageSchool) {
-    let basic_rage = if ctx.talent_special() == TalentSpecial::RonaMaxBloodrage {
+    rona_attack_reward(ctx, target_idx);
+    (0.0, DamageSchool::Weapon)
+}
+
+fn rona_attack_reward(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
+    // ARAL 04 #14319..14430 and #97603..97634: a wound from Rona
+    // or an ally doubles the gain. A tower with the same visual does
+    // not have the recovery penalty (#78453..78510).
+    let wounded = ctx.room.is_aral_lane()
+        && ctx.room.entities[victim].kind == Kind::Hero
+        && ctx
+            .room
+            .entities
+            .item_runtime(victim)
+            .is_some_and(|rt| ctx.tick < rt.mortal_wounds_until);
+    let basic_rage = if wounded {
+        16.
+    } else if ctx.talent_special() == TalentSpecial::RonaMaxBloodrage {
         10.0
     } else {
         8.0
     };
-    ctx.add_rona_basic_bloodrage(basic_rage);
+    ctx.add_rona_bloodrage(basic_rage);
     rona_refresh_bloodrage_decay(ctx);
     if ctx.talent_special() == TalentSpecial::RonaAttacksReduceA {
         ctx.reduce_slot_cd(AbilitySlot::A, 1.0);
     }
-    ctx.reduce_slot_cd(AbilitySlot::B, 1.0);
-    (0.0, DamageSchool::Weapon)
+    // The 62 replacement attacks (0415/3) grant rage but never reduce
+    // B. The actual second hit consumes the window before this reward.
+    if ctx.room.is_aral_lane()
+        && ctx
+            .room
+            .actor_ability_recast_stage(ctx.caster_id(), AbilitySlot::B)
+            .is_some()
+    {
+        return;
+    }
+    // ARAL 04: 267 adjustments immediately follow the attack gain,
+    // including #3350..51 before the first B and all 16 follow-ups.
+    let slot = AbilitySlot::B;
+    let seconds = 1.;
+    ctx.reduce_slot_cd(slot, seconds);
+    if ctx.room.is_aral_lane() && ctx.room.entities.ability_ranks(ctx.caster)[slot.idx()] > 0 {
+        ctx.after_impact(crate::HeroAbilityEvent::AbilityCooldownReduction {
+            source: ctx.caster_id(),
+            slot,
+            seconds,
+        });
+    }
 }
 
 fn rona_perk_damaged(
@@ -2435,8 +2305,21 @@ fn rona_perk_damaged(
     _amount: f32,
     _school: DamageSchool,
 ) -> f32 {
-    rona_gain_bloodrage(ctx, 5.0);
+    if !ctx.room.is_aral_lane() {
+        rona_gain_bloodrage(ctx, 5.0);
+    }
     1.0
+}
+
+/// ARAL 04 #1976 adds 150 HP. At level four #3530 and #3532 grant
+/// 35 * (116.5, 180) / 1414.84, before Knockout Punch's +10% or
+/// Rona's defenses. The resource is granted after the corresponding hit.
+pub(crate) fn aral_rona_damaged(ctx: &mut HeroKitContext<'_, '_>, nominal: f32) {
+    const BLOODRAGE_PER_HEALTH_BAR: f32 = 35.;
+    let max_hp = ctx.room.entities.max_hp(ctx.caster);
+    if max_hp > 0. && nominal > 0. {
+        rona_gain_bloodrage(ctx, BLOODRAGE_PER_HEALTH_BAR * nominal / max_hp);
+    }
 }
 
 fn rona_a_cast(
@@ -2472,11 +2355,19 @@ pub(crate) fn land_into_the_fray(ctx: &mut HeroKitContext<'_, '_>, origin: Posit
     let rage = v.var("RagePerHeroHit", [25., 25., 25., 25., 35.]);
     let rupture = ctx.tick + seconds_to_ticks(v.var("RupturedGroundDelay", [0.8; 5]));
     let end_tick = rupture + seconds_to_ticks(v.var("Ground_Rupture_Duration", [3.; 5]));
-    for j in ctx.enemies_in_radius(center, radius, false) {
-        if ctx.room.entities[j].kind == Kind::Hero {
+    let aral = ctx.room.is_aral_lane();
+    let effect = crate::ImpactEffect::RonaIntoTheFray;
+    for j in fray_targets(ctx, center, radius, effect) {
+        let hero = ctx.room.entities[j].kind == Kind::Hero;
+        if hero && !aral {
             rona_gain_bloodrage(ctx, rage);
         }
-        fray_hit(ctx, j, raw);
+        fray_hit(ctx, j, raw, effect);
+        // #3240..41, #6348..50 and #93434..37. A hero grants rage
+        // after its own hit and Gift, even under a spell shield.
+        if hero && aral {
+            rona_gain_bloodrage(ctx, rage);
+        }
     }
     ctx.spawn_child_effect(
         KitEffectKind::RupturedGround {
@@ -2492,21 +2383,56 @@ pub(crate) fn land_into_the_fray(ctx: &mut HeroKitContext<'_, '_>, origin: Posit
     );
 }
 
-fn fray_hit(ctx: &mut HeroKitContext<'_, '_>, victim: usize, damage: f32) {
-    // #6344 and #6458 are the 42.5 and 70 minion hits at rank two.
-    let damage = if ctx.room.entities[victim].kind == Kind::Hero {
-        damage
-    } else {
+fn fray_targets(
+    ctx: &HeroKitContext<'_, '_>,
+    center: Position,
+    radius: f32,
+    effect: crate::ImpactEffect,
+) -> Vec<usize> {
+    let mut targets = ctx.enemies_in_radius(center, radius, false);
+    if !ctx.room.is_aral_lane() {
+        return targets;
+    }
+    // #6344..50 and #61524..31 resolve lane units before heroes.
+    targets.sort_by_key(|&i| ctx.room.entities[i].kind == Kind::Hero);
+    // #50666/50862 hit at 2.84, #61353/61524 only on landing at 3.21.
+    // Neither hit reaches 4.19 (#57299/57458). The second limit is
+    // inferred from tower centers, independently of the field's slow.
+    const RUPTURE_TOWER_REACH: f32 = 3.;
+    for (i, tower) in ctx.room.entities.iter().enumerate() {
+        if tower.kind != Kind::Tower
+            || tower.team == ctx.caster_team()
+            || ctx.room.entities.hp(i) <= 0.
+            || ctx.room.structure_protected(tower)
+        {
+            continue;
+        }
+        let reach = if effect == crate::ImpactEffect::RonaRupturedGround {
+            RUPTURE_TOWER_REACH
+        } else {
+            radius + crate::ecs::world::basic_attack_collision_radius(tower)
+        };
+        if ctx.room.entities.position(i).dist(center) <= reach {
+            targets.push(i);
+        }
+    }
+    targets
+}
+
+fn fray_hit(
+    ctx: &mut HeroKitContext<'_, '_>,
+    victim: usize,
+    damage: f32,
+    effect: crate::ImpactEffect,
+) {
+    // #6344 and #6458 halve the minion hits. #50666/50862 apply
+    // both full rank-three values against the tower's 45 shield.
+    let damage = if matches!(ctx.room.entities[victim].kind, Kind::Minion | Kind::Neutral) {
         damage * 0.5
+    } else {
+        damage
     };
-    ctx.deal_damage_with_effect(
-        victim,
-        damage,
-        DamageSchool::Crystal,
-        0.,
-        false,
-        crate::ImpactEffect::RonaIntoTheFray,
-    );
+    ctx.deal_damage_with_effect(victim, damage, DamageSchool::Crystal, 0., false, effect);
 }
 
 pub(crate) fn rupture_ground(
@@ -2527,12 +2453,18 @@ pub(crate) fn rupture_ground(
     // ground refreshes a short slow every 100 ms without more damage.
     const RUPTURE_RADIUS: f32 = 2.5;
     const SLOW_SECONDS: f32 = 0.2;
-    for j in ctx.enemies_in_radius(center, RUPTURE_RADIUS, false) {
+    let effect = crate::ImpactEffect::RonaRupturedGround;
+    let targets = if initial {
+        fray_targets(ctx, center, RUPTURE_RADIUS, effect)
+    } else {
+        ctx.enemies_in_radius(center, RUPTURE_RADIUS, false)
+    };
+    for j in targets {
         if initial {
             if ctx.room.entities[j].kind == Kind::Hero {
                 heroes += 1;
             }
-            fray_hit(ctx, j, damage);
+            fray_hit(ctx, j, damage, effect);
         } else if ctx.try_slow_ticks(j, slow, seconds_to_ticks(SLOW_SECONDS)) {
             ctx.events.push(
                 crate::HeroAbilityEvent::RonaGroundSlow {
@@ -2561,36 +2493,73 @@ pub(crate) fn rupture_ground(
     }
 }
 
+// ARAL 04: all 33 completed first strikes and 16 second hits use this
+// half-period at current speed, including #5372 before the new boost.
+const FOESPLITTER_RECOVERY: f32 = 0.5;
+const FOESPLITTER: &str = "Ability__Rona__B";
+
 fn rona_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let victim = ctx.resolve_target_idx(target).ok_or("target required")?;
     ctx.end_rona_whirlwind();
-    let tj = ctx.resolve_target_idx(target);
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, rage, win) = {
-        let v = ctx.vars("Ability__Rona__B", rank);
-        (
-            v.dmg(0, [10.0, 20.0, 30.0, 40.0, 70.0], 1.0, 0.0, 0.9) * d_mult,
-            v.var("RageGainOnHit", [5.0, 10.0, 15.0, 20.0, 25.0]),
-            v.var("SecondHitWindow", [3.0; 5]),
-        )
-    };
-    if let Some(j) = tj {
+    if ctx.room.is_aral_lane() {
+        let target = ctx.room.entities[victim].id;
+        let duration = ctx.vars(FOESPLITTER, rank).var("DashDuration", [0.29; 5]);
+        super::TargetedStrike::Foesplitter { rank, target }.launch(ctx, duration);
+    } else {
         move_toward_or_dash(
             ctx,
-            ctx.caster_pos().advance(ctx.room.entities.position(j), 2.5),
+            ctx.caster_pos()
+                .advance(ctx.room.entities.position(victim), 2.5),
         );
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, true);
-        rona_gain_bloodrage(ctx, rage);
+        land_foesplitter(ctx, rank, victim);
     }
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.5, 3.0);
-    let target_id = tj.map_or(0, |j| ctx.room.entities[j].id);
-    ctx.add_mark(ctx.caster, marks::RONA_SECOND_HIT, 1, 1, win);
-    ctx.open_recast(AbilitySlot::B, 1, target_id, win);
     Ok(true)
+}
+
+pub(super) fn land_foesplitter(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim: usize) {
+    ctx.committed_strike(victim, crate::ImpactEffect::FoesplitterCrystal, |ctx| {
+        resolve_foesplitter(ctx, rank, victim);
+    });
+}
+
+fn resolve_foesplitter(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim: usize) {
+    let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
+    let v = ctx.vars(FOESPLITTER, rank);
+    let rage = v.var("RageGainOnHit", [5., 10., 15., 20., 25.]);
+    let window = v.var("SecondHitWindow", [3.; 5]);
+    let speed = v.var("SpeedBoostStrength", [1.5; 5]);
+    let target = ctx.room.entities[victim].id;
+    let ranks = [10., 20., 30., 40., 70.];
+    if ctx.room.is_aral_lane() {
+        // #5015..16: 88.74 weapon, 20 crystal. The weapon term uses all
+        // WP, including the level component even with no weapon items.
+        let formula = ValueSpec::dmg(0, ranks, 1., 0.9, 0.);
+        Base::Crystal.sample(ctx, FOESPLITTER, rank, formula).apply(
+            ctx,
+            victim,
+            d_mult,
+            Weapon::Empowered(crate::ImpactEffect::FoesplitterWeapon),
+            crate::ImpactEffect::FoesplitterCrystal,
+        );
+    } else {
+        let damage = v.dmg(0, ranks, 1., 0., 0.9) * d_mult;
+        ctx.deal_damage(victim, damage, DamageSchool::Weapon, 0., true);
+    }
+    rona_gain_bloodrage(ctx, rage);
+    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, window);
+    if ctx.room.is_aral_lane() {
+        ctx.strike_recovery_on_grant(
+            FOESPLITTER_RECOVERY,
+            crate::SimBuffKind::RonaSecondHitAvailable,
+        );
+    }
+    ctx.add_mark(ctx.caster, marks::RONA_SECOND_HIT, 1, 1, window);
+    ctx.open_recast(AbilitySlot::B, 1, target, window);
 }
 
 fn rona_b_followup(
@@ -2599,43 +2568,87 @@ fn rona_b_followup(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    let victim = ctx.resolve_target_idx(target).ok_or("target required")?;
+    ctx.committed_strike(victim, crate::ImpactEffect::FoesplitterFollowup, |ctx| {
+        resolve_foesplitter_followup(ctx, slot, rank, victim);
+    });
+    Ok(true)
+}
+
+fn resolve_foesplitter_followup(
+    ctx: &mut HeroKitContext<'_, '_>,
+    slot: AbilitySlot,
+    rank: u8,
+    victim: usize,
+) {
     ctx.end_rona_whirlwind();
-    ctx.consume_mark(ctx.caster, marks::RONA_SECOND_HIT);
+    let aral = ctx.room.is_aral_lane();
+    if !aral {
+        ctx.consume_mark(ctx.caster, marks::RONA_SECOND_HIT);
+    }
     ctx.clear_recast(AbilitySlot::B);
-    let rage_frac = if ctx.talent_special() == TalentSpecial::RonaMaxBloodrage {
-        (ctx.resource() / 100.0).clamp(0.25, 2.5)
+    // #5370..71, #9496..97, #23202..03 and #45378..79 select the
+    // primary rank table. The child has different attack speed and duration.
+    let (ability, speeds, durations) = if aral {
+        (FOESPLITTER, [0.15, 0.2, 0.25, 0.3, 0.4], [4.; 5])
     } else {
-        (ctx.resource() / ctx.resource_max().max(1.0)).clamp(0.25, 1.0)
-    };
-    let spent = ctx.resource();
-    ctx.spend_resource(spent);
-    let d_mult = ctx.talent_dmg_mult(slot);
-    let (max_dmg, aspd, adur) = {
-        let v = ctx.vars("Ability__Rona__B_FollowUp", rank);
         (
-            v.var_scaled(
-                "SecondHitMaxDamage",
-                [20.0, 40.0, 60.0, 80.0, 140.0],
-                2.0,
-                1.8,
-                0.0,
-                0.0,
-            ) * d_mult,
-            v.var("BonusASPDStrength", [0.25, 0.3, 0.35, 0.4, 0.5]),
-            v.var("Bonus_ASPD_Duration", [2.0, 2.5, 3.0, 3.5, 4.0]),
+            "Ability__Rona__B_FollowUp",
+            [0.25, 0.3, 0.35, 0.4, 0.5],
+            [2., 2.5, 3., 3.5, 4.],
         )
     };
-    if let Some(tj) = ctx.resolve_target_idx(target).or_else(|| {
-        ctx.enemies_in_radius(ctx.caster_pos(), 4.5, false)
-            .into_iter()
-            .next()
-    }) {
-        ctx.deal_damage(tj, max_dmg * rage_frac, DamageSchool::Weapon, 0.0, false);
-        ctx.apply_mortal_wound(tj, 3.0);
+    let v = ctx.vars(ability, rank);
+    let aspd = v.var("BonusASPDStrength", speeds);
+    let adur = v.var("Bonus_ASPD_Duration", durations);
+    let wound = v.var("MortalWoundDuration", [3.; 5]);
+    let maximum = ValueSpec::var_scaled(
+        "SecondHitMaxDamage",
+        [20., 40., 60., 80., 140.],
+        2.,
+        1.8,
+        0.,
+        0.,
+    );
+    let d_mult = ctx.talent_dmg_mult(slot);
+    if aral {
+        // #9426..9486: 69.7436 at release, 72.0294 at contact. Both
+        // components use the latter, before the weapon rewards another 8.
+        let rate = v.var("Rage_Spent_Multiplier", [0.01; 5]);
+        let scale = (1. + ctx.resource() * rate) * 0.5 * d_mult;
+        Base::Crystal
+            .sample(ctx, ability, rank, maximum)
+            .rounded_attack(ctx, victim, scale, crate::ImpactEffect::FoesplitterFollowup);
+    } else {
+        let rage_frac = if ctx.talent_special() == TalentSpecial::RonaMaxBloodrage {
+            (ctx.resource() / 100.0).clamp(0.25, 2.5)
+        } else {
+            (ctx.resource() / ctx.resource_max().max(1.0)).clamp(0.25, 1.0)
+        };
+        ctx.spend_resource(ctx.resource());
+        let damage = ctx.eval_var(ability, rank, maximum) * d_mult * rage_frac;
+        ctx.deal_damage(victim, damage, DamageSchool::Weapon, 0., false);
     }
-    ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, aspd, adur);
+    ctx.apply_mortal_wound(victim, wound);
+    if aral {
+        // #45373..77: the button is closed before the attack reward,
+        // but its visible replacement ends between the wound and SET.
+        ctx.consume_mark(ctx.caster, marks::RONA_SECOND_HIT);
+        ctx.clear_rona_bloodrage();
+        ctx.strike_recovery_on_grant(
+            FOESPLITTER_RECOVERY,
+            crate::SimBuffKind::RonaAttackFasterAfterSecondB,
+        );
+    } else {
+        ctx.add_buff(ctx.caster, BuffStatKind::AttackSpeed, aspd, adur);
+    }
     ctx.add_mark(ctx.caster, marks::RONA_ATTACK_FASTER, 1, 1, adur);
-    Ok(true)
+    if aral {
+        ctx.bind_mark_stats(
+            marks::RONA_ATTACK_FASTER,
+            &[(BuffStatKind::AttackSpeed, aspd)],
+        );
+    }
 }
 
 fn rona_c_cast(
@@ -2644,17 +2657,31 @@ fn rona_c_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let d_mult = ctx.talent_dmg_mult(slot);
+    use crate::heroes::engine::{RONA_WHIRLWIND_PULSE_COST, RONA_WHIRLWIND_PULSE_TICKS};
+
+    let aral = ctx.room.is_aral_lane();
+    if aral && ctx.resource() < RONA_WHIRLWIND_PULSE_COST {
+        return Err("insufficient bloodrage");
+    }
     let (dps, fort, fort_duration, rad) = {
         let v = ctx.vars("Ability__Rona__C", rank);
         (
-            v.dmg3(0, [250.0, 350.0, 450.0], 1.2, 1.7, 0.0) * d_mult,
+            if aral {
+                // Red Mist samples bonus weapon power separately for each pulse.
+                0.
+            } else {
+                v.dmg3(0, [250.0, 350.0, 450.0], 1.2, 1.7, 0.0) * ctx.talent_dmg_mult(slot)
+            },
             v.var3("FortifiedHealthStrength", [50.0, 100.0, 150.0]),
             v.var3("FortifiedHealthDuration", [1.0; 3]),
             v.var3("DamageRadius", [1.9; 3]),
         )
     };
-    ctx.start_rona_fortification(fort, fort_duration);
+    ctx.start_rona_fortification(rank, fort, fort_duration);
+    if aral {
+        ctx.spend_resource(RONA_WHIRLWIND_PULSE_COST);
+        ctx.reset_slot_cd(slot);
+    }
     ctx.set_unstoppable(ctx.caster, 3.0);
     if ctx.talent_special() == TalentSpecial::RonaWhirlwindMoveSpeed {
         let ms = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(1.2);
@@ -2665,9 +2692,13 @@ fn rona_c_cast(
     ctx.spawn_effect(
         KitEffectKind::ground_zone(
             slot.idx() as u8,
-            rad.max(2.3),
-            crate::heroes::engine::RONA_WHIRLWIND_PULSE_TICKS,
-            ctx.tick,
+            if aral { rad } else { rad.max(2.3) },
+            RONA_WHIRLWIND_PULSE_TICKS,
+            if aral {
+                ctx.tick + RONA_WHIRLWIND_PULSE_TICKS
+            } else {
+                ctx.tick
+            },
             u64::MAX,
             dps,
             DamageSchool::Weapon,
@@ -2679,7 +2710,7 @@ fn rona_c_cast(
             true,
             (0.0, 0.0),
         )
-        .with_minion_mult(0.8),
+        .with_minion_mult(if aral { 0.5 } else { 0.8 }),
         pos,
         pos,
     );
@@ -2698,11 +2729,11 @@ fn rona_cancel_whirlwind(
 static RONA_VARIANTS: &[AbilityVariantSpec] = &[
     variant(
         HeroSlot::B2,
-        sub(
-            "Ability__Rona__B_FollowUp",
-            CastTargeting::TargetLocationOrEntity,
-        )
-        .with_exec(rona_b_followup),
+        sub("Ability__Rona__B_FollowUp", CastTargeting::TargetEnemy)
+            // The attack advances the primary cooldown. A follow-up does
+            // not start a new timer or overwrite a prior attack reduction.
+            .with_cd(ValueSpec::zero())
+            .with_exec(rona_b_followup),
     ),
     variant(
         HeroSlot::C2,
@@ -3374,7 +3405,7 @@ fn tony_perk_attack(
     let goal = ctx.room.entities.position(target_idx);
     let travel = (start.dist(goal) - TARGET_STANDOFF).min(dash_distance);
     let status = ctx.room.entities.status(ctx.caster);
-    if travel > 0.01 && status.root_until <= ctx.tick && status.stun_until <= ctx.tick {
+    if travel > 0.01 && !status.root.active(ctx.tick) && !status.stun.active(ctx.tick) {
         ctx.move_self_forced(
             start.advance(goal, travel),
             crate::ForcedMoveKind::Dash,

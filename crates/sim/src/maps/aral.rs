@@ -2,6 +2,7 @@ pub(crate) mod turrets;
 use crate::Event;
 use crate::Kind;
 use crate::Position;
+use crate::ProgressionEvent;
 use crate::Room;
 use crate::TICK_HZ;
 use crate::ecs::rules::Layout;
@@ -11,6 +12,40 @@ use halcyon_data::EntityTemplate;
 use halcyon_data::GameData;
 use serde::Serialize;
 pub use turrets::TurretEffect;
+
+pub(crate) const START_LEVEL: u8 = 4;
+
+pub(crate) fn base_health(stats: &Stats, level: u8) -> f32 {
+    stats
+        .growth
+        .hp
+        .mul_add(f32::from(level.saturating_sub(1)), stats.hp)
+}
+
+/// ARAL 00 #88997 and 04 #23021. As with maximum HP, compute
+/// from the template once instead of accumulating rounded increments.
+pub(crate) fn base_shield(stats: &Stats, level: u8) -> f32 {
+    stats
+        .growth
+        .shield
+        .mul_add(f32::from(level.saturating_sub(1)), stats.base_shield)
+}
+
+/// For an unpierced hero hit the only rounding is on the final operand.
+pub(crate) fn crystal_after_shield(raw: f32, shield: f32) -> f32 {
+    (f64::from(raw) * 100. / (100. + f64::from(shield))) as f32
+}
+
+/// At the start of ARAL the maximum is evaluated from the level-one
+/// baseline. Current health grows one level at a time, capped at each
+/// step. These differ by one ULP for Vox (06, actor 1503).
+pub(crate) fn starting_health(stats: &Stats) -> (f32, f32) {
+    let growth = stats.growth.hp;
+    let hp = (2..=START_LEVEL).fold(stats.hp, |hp, level| {
+        (hp + growth).min(base_health(stats, level))
+    });
+    (hp, base_health(stats, START_LEVEL))
+}
 
 /// A hosted match keeps simulating after the outcome is decided. A standalone
 /// world terminates at the objective, as it has no client settlement phase.
@@ -30,6 +65,14 @@ pub(crate) enum Settlement {
 }
 
 impl Room<'_> {
+    /// Public registration position, including shuffled teams and team-relative slots.
+    pub fn aral_hero_pad(&self, actor: u32) -> Option<Position> {
+        let Layout::Aral { hero_starts, .. } = &self.layout else {
+            return None;
+        };
+        hero_starts.get(actor.checked_sub(1)? as usize).copied()
+    }
+
     pub fn enable_aral_settlement(&mut self) {
         if self.is_aral_lane() && matches!(self.aral_settlement, Settlement::Immediate) {
             self.aral_settlement = Settlement::Playing;
@@ -91,6 +134,13 @@ impl Room<'_> {
 pub const ARAL_PREP_TICKS: u64 = 15 * TICK_HZ;
 pub const ARAL_STAGE_SPEED_TICKS: u64 = 20 * TICK_HZ;
 pub const ARAL_STAGE_PULSE_TICKS: u64 = TICK_HZ / 2;
+// Controller 123 runs on the loading clock, one tenth of a second
+// before every ordinary income update and again half a second later.
+const REGEN_LEAD_TICKS: u64 = TICK_HZ / 10;
+const REGEN_COMBAT_DELAY: u64 = 5 * TICK_HZ;
+const REGEN_MISSING_FRACTION: f32 = 0.02;
+const MIN_REGEN_PULSE: f32 = 1.;
+const ENERGY_REGEN_BONUS: f32 = 0.35;
 pub const ARAL_PLATFORM_TICKS: u64 = 3 * TICK_HZ / 2;
 // 042E positions in ff8a37e1, 8033dd36 and b98d3255, excluding
 // purchased boots. Buff 254 decays outside StatBlock[18].
@@ -105,25 +155,184 @@ pub const ARAL_RESPAWN_PULSES: [u64; 7] = [4, 11, 17, 23, 29, 35, ARAL_RECHARGE_
 #[derive(Serialize)]
 pub(crate) struct Stage {
     last_pulse: [Option<u64>; 6],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupted_speed: Option<[u64; 6]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) regen_ready_at: Option<[u64; 6]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) income_phase_ticks: Option<u64>,
     #[serde(skip_serializing_if = "turrets::Turrets::is_empty")]
     turrets: turrets::Turrets,
     pub(crate) travel: super::travel::Travel,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) gwen_travel: Option<[Option<crate::heroes::native::skedaddle::Travel>; 6]>,
 }
 
 impl Default for Stage {
     fn default() -> Self {
         Self {
             last_pulse: [Some(0); 6],
+            interrupted_speed: None,
+            regen_ready_at: Some([0; 6]),
+            income_phase_ticks: None,
             turrets: Default::default(),
             travel: super::travel::Travel::aral(),
+            gwen_travel: None,
         }
     }
 }
 
 impl Room<'_> {
+    pub(crate) fn refresh_aral_shield(&mut self, index: usize) {
+        if !self.is_aral_lane() || self.entities[index].kind != Kind::Hero {
+            return;
+        }
+        let hero = &self.entities[index];
+        let base = base_shield(&hero.stats, self.entities.level(index));
+        let (_, bonus) = self.equipment_defenses(hero);
+        self.entities[index].stats.shield = base + bonus;
+    }
+
+    pub(crate) fn uses_aral_regen(&self) -> bool {
+        matches!(&self.layout, Layout::Aral { stage, .. } if stage.regen_ready_at.is_some())
+    }
+
+    /// Both ends of a hero hit pause 123. Towers interrupt only Item Travel.
+    pub(crate) fn interrupt_aral_regen(&mut self, attacker: usize, target: usize) {
+        let tick = self.tick;
+        if let Layout::Aral { stage, .. } = &mut self.state.layout
+            && let Some(deadlines) = &mut stage.regen_ready_at
+        {
+            for seat in [attacker, target] {
+                if let Some(deadline) = deadlines.get_mut(seat) {
+                    *deadline = tick + REGEN_COMBAT_DELAY;
+                }
+            }
+        }
+    }
+
+    fn advance_aral_regen(&mut self, events: &mut Vec<Event>) {
+        let Layout::Aral { stage, .. } = &self.state.layout else {
+            return;
+        };
+        let tick = self.tick;
+        let phase = stage.income_phase_ticks.unwrap_or_default();
+        let map_due = (tick + phase + REGEN_LEAD_TICKS).is_multiple_of(ARAL_STAGE_PULSE_TICKS);
+        let Some(ready_at) = stage.regen_ready_at else {
+            return;
+        };
+        let mut map_pulses = [0.; 6];
+        // 04 #75343..51 and #75461..65. Controller 300 generally writes
+        // before 123, but both use the deficit before either pulse.
+        for (seat, ready) in ready_at.into_iter().enumerate().rev() {
+            let Some(hero) = self.entities.get_view(seat) else {
+                continue;
+            };
+            if hero.kind != Kind::Hero || hero.id != seat as u32 + 1 {
+                continue;
+            }
+            if map_due && tick >= ready && !self.entities.is_rebooting(seat) {
+                let v = hero.vitals();
+                if v.hp > 0. || self.entities.respawn_tick(seat) > tick {
+                    map_pulses[seat] = (v.max_hp - v.hp.max(0.)) * REGEN_MISSING_FRACTION;
+                }
+            }
+            self.advance_aral_lifespring(seat, events);
+        }
+        // 06 #11523..27. Living and fallen heroes both appear in descending order.
+        for (seat, delta) in map_pulses.into_iter().enumerate().rev() {
+            if delta < MIN_REGEN_PULSE {
+                continue;
+            }
+            let v = self.entities.vitals(seat);
+            if v.hp > 0. {
+                self.entities.set_hp(seat, (v.hp + delta).min(v.max_hp));
+            }
+            events.push(
+                ProgressionEvent::HealthRegenerated {
+                    id: self.entities[seat].id,
+                    delta,
+                }
+                .into(),
+            );
+        }
+    }
+
+    /// 04 #8402..06 and 00 #12136..40 order each hero's natural updates
+    /// as HP, gold, XP, energy, then level. Varya uses tenths of a second.
+    pub(crate) fn aral_base_regen(&mut self, seat: usize, parts: u64, events: &mut Vec<Event>) {
+        let v = self.entities.vitals(seat);
+        // Vox in 06 starts one ULP below the maximum. His first natural
+        // increment is #5716, after an actual hit at #5710.
+        // ARAL 00 #88297..88862. Termination suppresses base HP regen
+        // (stat 1, layer 2) while leaving life steal independent.
+        if v.hp <= 0.
+            || v.hp.next_up() >= v.max_hp
+            || self.entities.is_rebooting(seat)
+            || self.entities.status(seat).alpha_detonation.is_some()
+        {
+            return;
+        }
+        let Some(p) = self.entities[seat].stats.physiology else {
+            return;
+        };
+        let levels = f32::from(self.entities.level(seat).saturating_sub(1));
+        let delta = p.hp_regen_growth.mul_add(levels, p.hp_regen) * (1. / parts as f32);
+        if delta > 0. {
+            self.entities.set_hp(seat, (v.hp + delta).min(v.max_hp));
+            events.push(
+                ProgressionEvent::HealthRegenerated {
+                    id: self.entities[seat].id,
+                    delta,
+                }
+                .into(),
+            );
+        }
+    }
+
+    pub(crate) fn aral_energy_regen(&mut self, seat: usize, parts: u64, events: &mut Vec<Event>) {
+        let v = self.entities.vitals(seat);
+        if v.energy >= v.max_energy
+            || self.entities.is_rebooting(seat)
+            || (v.hp <= 0. && self.entities.respawn_tick(seat) <= self.tick)
+        {
+            return;
+        }
+        let hero = &self.entities[seat];
+        let levels = f32::from(self.entities.level(seat).saturating_sub(1));
+        let base = hero.stats.physiology.map_or(2., |p| {
+            p.energy_regen_growth.mul_add(levels, p.energy_regen)
+        });
+        // All 9,088 sampled post-XP operands match when the rounded base
+        // and the flat item layer are combined before rounding the bonus.
+        let flat = f64::from(base) + f64::from(hero.item_stats.energy_regen);
+        let rate = (flat * (1. + f64::from(ENERGY_REGEN_BONUS))) as f32;
+        let amount = rate * (1. / parts as f32);
+        if amount <= 0. {
+            return;
+        }
+        // 07 #19890..23242 repeats the nominal amount throughout death.
+        // A living hero still receives the full operand on the final pulse.
+        let mut energy = v.energy;
+        if v.hp > 0. {
+            energy = (energy + amount).min(v.max_energy);
+            self.entities.set_energy(seat, energy);
+        }
+        events.push(
+            ProgressionEvent::EnergyRestored {
+                id: self.entities[seat].id,
+                amount,
+                energy,
+            }
+            .into(),
+        );
+    }
+
     pub(crate) fn advance_aral_stage(&mut self, events: &mut Vec<Event>) {
         self.advance_travel(events);
+        self.advance_gwen_travel(events);
         self.advance_aral_turret_levels();
+        self.advance_aral_regen(events);
         let tick = self.tick;
         if !tick.is_multiple_of(ARAL_STAGE_PULSE_TICKS) {
             return;
@@ -159,6 +368,21 @@ impl Room<'_> {
         self.stage_remaining(actor, ARAL_PLATFORM_TICKS)
     }
 
+    /// 07 #41659..81 covers two heroes on their own platform. In
+    /// 00 #73692..96 and 01 #29570..80, the victim has already stepped
+    /// out after a respawn, with both 121 and 253 still running. The
+    /// opening countdown sends shopping pulses for all seats regardless
+    /// of position. Those grants alone do not protect a hero in lane.
+    pub(crate) fn aral_platform_protects(&self, i: usize) -> bool {
+        if !self.is_aral_lane() || self.tick <= ARAL_PREP_TICKS {
+            return false;
+        }
+        let hero = self.entities.view(i);
+        self.aral_platform_remaining_ticks(hero.id) > 0
+            && (self.in_spawn_stage(hero.team, hero.position())
+                || self.aral_respawn_pulse(hero.id).is_some())
+    }
+
     pub fn aral_spawn_speed_remaining_ticks(&self, actor: u32) -> u64 {
         self.stage_remaining(actor, ARAL_STAGE_SPEED_TICKS)
     }
@@ -170,6 +394,9 @@ impl Room<'_> {
             return None;
         }
         let seat = actor.checked_sub(1)? as usize;
+        if seat >= 6 {
+            return None;
+        }
         let hero = self.entities.get_view(seat)?;
         if hero.id != actor || hero.kind != Kind::Hero || hero.hp() <= 0. {
             return None;
@@ -183,15 +410,56 @@ impl Room<'_> {
             .map_or(0, |age| ARAL_RECHARGE_TICKS.saturating_sub(age))
     }
 
-    pub fn aral_respawn_speed_remaining_ticks(&self, actor: u32) -> u64 {
-        let Some(age) = self.aral_return_age(actor) else {
-            return 0;
-        };
-        ARAL_RESPAWN_PULSES
+    /// Absolute tick of the most recent 253 grant, if still in its
+    /// five-second window. A later grant supersedes an interruption.
+    fn aral_respawn_pulse(&self, actor: u32) -> Option<u64> {
+        let age = self.aral_return_age(actor)?;
+        let at = ARAL_RESPAWN_PULSES
             .into_iter()
             .rev()
-            .find(|&at| age >= at)
-            .map_or(0, |at| (at + ARAL_RESPAWN_SPEED_TICKS).saturating_sub(age))
+            .find(|&at| age >= at)?;
+        let elapsed = age - at;
+        (elapsed < ARAL_RESPAWN_SPEED_TICKS).then_some(self.tick - elapsed)
+    }
+
+    pub fn aral_respawn_speed_remaining_ticks(&self, actor: u32) -> u64 {
+        let Some(pulse) = self.aral_respawn_pulse(actor) else {
+            return 0;
+        };
+        if let Layout::Aral { stage, .. } = &self.layout
+            && let Some(interrupted) = &stage.interrupted_speed
+            && interrupted[(actor - 1) as usize] >= pulse
+        {
+            return 0;
+        }
+        ARAL_RESPAWN_SPEED_TICKS - (self.tick - pulse)
+    }
+
+    /// 00 #97191 (minion), #73696 (platform) and #100665 (shroud).
+    /// Two impacts during one update cancel the same instance twice
+    /// in 07 #32201 and #32218. The next tick sees no active speed.
+    pub(crate) fn interrupt_aral_respawn_speed(
+        &mut self,
+        contact: &crate::ecs::progression::Contact,
+        before_impact: bool,
+    ) -> Option<Event> {
+        let seat = contact.target_idx;
+        let target = &self.entities[seat];
+        if seat >= 6 || target.kind != Kind::Hero || target.team == contact.team {
+            return None;
+        }
+        let id = target.id;
+        let pulse = self.aral_respawn_pulse(id)?;
+        let now = self.tick;
+        let Layout::Aral { stage, .. } = &mut self.state.layout else {
+            return None;
+        };
+        let previous = &mut stage.interrupted_speed.get_or_insert([0; 6])[seat];
+        if *previous >= pulse && *previous != now {
+            return None;
+        }
+        *previous = now;
+        Some(ProgressionEvent::AralRespawnSpeedInterrupted { id, before_impact }.into())
     }
 
     pub(crate) fn aral_stage_speed(&self, actor: u32) -> f32 {
@@ -334,7 +602,7 @@ impl Room<'_> {
     /// A tower pays the entire opposing team in descending seat order,
     /// including dead heroes. Defenders receive a countdown refresh only.
     pub(crate) fn aral_tower_loss(&mut self, i: usize, events: &mut Vec<Event>) {
-        use crate::{CombatEvent, CombatFeedback, ProgressionEvent, RewardSource};
+        use crate::{ProgressionEvent, RewardSource};
 
         let tower = &self.entities[i];
         let side = tower.team;
@@ -343,15 +611,6 @@ impl Room<'_> {
         } else {
             300
         };
-        let instance = self.state.next_id;
-        self.state.next_id += 1;
-        events.push(
-            CombatEvent::Feedback {
-                actor: self.entities[i].id,
-                feedback: CombatFeedback::DeathReveal { instance },
-            }
-            .into(),
-        );
         for j in (0..6).rev() {
             let hero = &self.entities[j];
             if hero.team == side {
@@ -425,12 +684,12 @@ impl Room<'_> {
             self.entities.set_position(idx, home);
             {
                 let mut prog = self.entities.progression(idx);
-                prog.level = 4;
-                prog.skill_points = 4;
+                prog.level = START_LEVEL;
+                prog.skill_points = START_LEVEL;
                 prog.gold = 2000;
                 self.entities.set_progression(idx, prog);
             }
-            self.entities.apply_growth(idx, 3);
+            self.entities.mut_view(idx).apply_aral_starting_levels();
             self.entities[idx].aral_inventory = Some(Box::new(crate::AralInventory::starting()));
             self.state.scores[(id - 1) as usize]
                 .gold_income
@@ -605,6 +864,211 @@ mod tests {
         w
     }
 
+    fn regen(events: &[Event]) -> Vec<(u32, f32)> {
+        events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Progression(ProgressionEvent::HealthRegenerated { id, delta }) => {
+                    Some((id, delta))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn aral_platform_protects_only_the_owner_through_the_last_tick_of_121() {
+        use crate::DamageSchool;
+
+        let mut w = lane();
+        let mut events = vec![];
+        w.tick = 30 * TICK_HZ;
+        let returned = w.tick - TICK_HZ;
+        w.entities.set_respawn(1, returned);
+        let home = w.entities.position(1);
+        let away = w.entities.position(0);
+        w.entities.set_position(3, away);
+        w.advance_aral_stage(&mut events);
+        assert_eq!(w.aral_platform_remaining_ticks(2), ARAL_PLATFORM_TICKS);
+        assert_eq!(w.aral_platform_remaining_ticks(4), 0);
+        let hp = w.entities.hp(1);
+        let other = w.entities.hp(3);
+        w.hurt(1, 1, 3, 10., DamageSchool::Crystal, &mut events);
+        assert_eq!(w.entities.hp(3), other - 10.);
+        // 00 #73368 -> #73684..96. The victim has left the triangle
+        // before Bulwark takes Travel and grants sight without a hit.
+        w.entities.set_position(1, Position { x: -68.4, y: 5.78 });
+        assert!(!w.in_spawn_stage(0, w.entities.position(1)));
+        w.tick += ARAL_PLATFORM_TICKS - 1;
+        assert_eq!(w.aral_platform_remaining_ticks(2), 1);
+        events.clear();
+        w.hurt(1, 1, 1, hp * 2., DamageSchool::Crystal, &mut events);
+        assert_eq!(w.entities.hp(1), hp);
+        assert!(matches!(
+            events.as_slice(),
+            [
+                Event::Progression(ProgressionEvent::TravelSpeedChanged { id: 2, delta: -0.5 }),
+                Event::Progression(ProgressionEvent::AralRespawnSpeedInterrupted {
+                    id: 2,
+                    before_impact: false
+                })
+            ]
+        ));
+        assert_eq!(w.aral_respawn_speed_remaining_ticks(2), 0);
+        w.tick += 1;
+        assert_eq!(w.aral_platform_remaining_ticks(2), 0);
+        assert!(w.aral_spawn_speed_remaining_ticks(2) > 0);
+        w.hurt(1, 1, 1, 10., DamageSchool::Crystal, &mut events);
+        assert_eq!(w.entities.hp(1), hp - 10.);
+        w.entities.set_position(1, home);
+        w.advance_aral_stage(&mut events);
+        assert_eq!(w.aral_platform_remaining_ticks(2), ARAL_PLATFORM_TICKS);
+        w.hurt(1, 1, 1, 10., DamageSchool::Crystal, &mut events);
+        assert_eq!(w.entities.hp(1), hp - 10.);
+    }
+
+    #[test]
+    fn aral_respawn_speed_remains_next_to_damage_after_both_gwen_travel_debits() {
+        let mut w = lane();
+        let mut events = vec![];
+        w.tick = 30 * TICK_HZ;
+        w.entities[1].type_id = halcyon_data::EntityTemplate::Gwen.as_raw();
+        w.learn_skedaddle(1);
+        w.entities.set_position(1, Position::default());
+        w.entities.set_respawn(1, w.tick - 2 * TICK_HZ);
+        w.hurt(1, 1, 1, 10., crate::DamageSchool::Weapon, &mut events);
+        assert!(
+            matches!(
+                events.as_slice(),
+                [
+                    Event::Progression(ProgressionEvent::TravelSpeedChanged { id: 2, delta: -0.5 }),
+                    Event::Progression(ProgressionEvent::TravelSpeedChanged { id: 2, delta: -0.2 }),
+                    Event::Progression(ProgressionEvent::AralRespawnSpeedInterrupted {
+                        id: 2,
+                        before_impact: true
+                    }),
+                    Event::Combat(crate::CombatEvent::Damage { target: 2, .. }),
+                    ..
+                ]
+            ),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn aral_respawn_speed_interruptions_share_one_tick_and_reset_on_a_new_grant() {
+        use crate::{CombatEvent, DamageSchool};
+        let mut w = lane();
+        let mut events = vec![];
+        w.tick = 30 * TICK_HZ;
+        let first = w.tick;
+        w.entities.set_position(1, Position::default());
+        w.entities.set_respawn(1, first);
+        for (age, active) in [
+            (4, true),
+            (5, false),
+            (11, true),
+            (40, true),
+            (40, true),
+            (41, false),
+        ] {
+            w.tick = first + age;
+            events.clear();
+            w.hurt(1, 1, 1, 10., DamageSchool::Crystal, &mut events);
+            let mut order = events.iter().rev();
+            assert!(matches!(
+                order.next(),
+                Some(Event::Combat(CombatEvent::Damage { target: 2, .. }))
+            ));
+            assert_eq!(
+                matches!(
+                    order.next(),
+                    Some(Event::Progression(
+                        ProgressionEvent::AralRespawnSpeedInterrupted {
+                            id: 2,
+                            before_impact: true
+                        }
+                    ))
+                ),
+                active,
+                "age {age}"
+            );
+            assert_eq!(w.aral_respawn_speed_remaining_ticks(2), 0);
+        }
+        let next = first + 15 * TICK_HZ;
+        w.entities.set_respawn(1, next);
+        w.tick = next + ARAL_RESPAWN_PULSES[0];
+        assert_eq!(
+            w.aral_respawn_speed_remaining_ticks(2),
+            ARAL_RESPAWN_SPEED_TICKS
+        );
+    }
+
+    #[test]
+    fn aral_regen_pauses_for_both_heroes_on_a_hit_but_not_for_a_tower() {
+        use crate::DamageSchool;
+        let mut w = lane();
+        w.tick = 20 * TICK_HZ + 1;
+        for seat in 0..3 {
+            w.entities.set_max_hp(seat, 2000.);
+            w.entities.set_hp(seat, 1500.);
+        }
+        let mut events = Vec::new();
+        w.hurt(1, 1, 1, 100., DamageSchool::True, &mut events);
+        let tower = ARAL_FIRST_STATIC_ACTOR + 7;
+        w.hurt(tower, 0, 2, 200., DamageSchool::True, &mut events);
+        w.tick = 20 * TICK_HZ + 8;
+        events.clear();
+        w.advance_aral_stage(&mut events);
+        assert_eq!(regen(&events), [(3, 14.)]);
+        // A second hit starts a full five-second interval for both actors.
+        w.tick = 21 * TICK_HZ + 7;
+        w.hurt(2, 0, 0, 100., DamageSchool::True, &mut events);
+        w.entities.set_hp(2, 2000.);
+        for tick in 21 * TICK_HZ + 8..26 * TICK_HZ + 8 {
+            w.tick = tick;
+            events.clear();
+            w.advance_aral_stage(&mut events);
+            assert!(regen(&events).is_empty(), "unexpected regen at {tick}");
+        }
+        w.tick = 26 * TICK_HZ + 8;
+        events.clear();
+        w.advance_aral_stage(&mut events);
+        assert_eq!(regen(&events), [(2, 12.), (1, 12.)]);
+        assert_eq!(w.entities.hp(0), 1412.);
+        assert_eq!(w.entities.hp(1), 1412.);
+    }
+
+    #[test]
+    fn aral_regen_uses_the_current_deficit_and_cannot_revive_a_fallen_hero() {
+        let mut w = lane();
+        w.set_aral_income_phase(4);
+        for seat in 0..3 {
+            w.entities.set_max_hp(seat, 2000.);
+        }
+        w.entities.set_hp(0, 0.);
+        w.entities.set_respawn(0, 24);
+        w.entities.set_hp(1, 1951.);
+        w.entities.set_hp(2, 1750.);
+        let mut events = Vec::new();
+        w.tick = 4;
+        w.advance_aral_stage(&mut events);
+        assert_eq!(regen(&events), [(3, 5.), (1, 40.)]);
+        assert_eq!(w.entities.hp(0), 0.);
+        assert_eq!(w.entities.hp(1), 1951.);
+        assert_eq!(w.entities.hp(2), 1755.);
+        w.entities.set_max_hp(0, 2150.);
+        events.clear();
+        w.tick = 14;
+        w.advance_aral_stage(&mut events);
+        assert_eq!(regen(&events), [(3, 245. * 0.02), (1, 43.)]);
+        w.entities.set_hp(2, 2000.);
+        w.tick = 23;
+        let events = w.step();
+        assert!(regen(&events).is_empty());
+        assert_eq!(w.entities.hp(0), 2150.);
+    }
+
     #[test]
     fn aral_respawn_refreshes_speed_seven_times_after_the_return_step() {
         let mut w = lane();
@@ -644,7 +1108,10 @@ mod tests {
 
     #[test]
     fn guarded_structures_block_damage_until_the_last_guard_falls_on_either_side() {
-        use crate::{CombatFeedback, DamageSchool, FeedbackEffect, ProgressionEvent, RewardSource};
+        use crate::{
+            CombatFeedback, DamageSchool, FeedbackEffect, HeroAbilityEvent, ProgressionEvent,
+            RewardSource,
+        };
         for side in [0, 1] {
             let mut w = lane();
             let src = w
@@ -653,6 +1120,13 @@ mod tests {
                 .find(|e| e.kind == Kind::Hero && e.team != side)
                 .unwrap()
                 .id;
+            let source_index = w.index(src).unwrap();
+            w.entities[source_index].type_id = if side == 0 {
+                EntityTemplate::Ardan
+            } else {
+                EntityTemplate::Ringo
+            }
+            .as_raw();
             let slot =
                 |local: u8| ARAL_FIRST_STATIC_ACTOR + u32::from(side * ARAL_SIDE_SLOTS + local);
             let mut events = vec![];
@@ -721,8 +1195,25 @@ mod tests {
                         .count(),
                     1
                 );
+                let (boundary, rewards) = events.split_last().unwrap();
+                assert!(matches!(boundary,
+                    Event::Progression(ProgressionEvent::AralStructureLost { id }) if *id == slot(local)
+                ));
+                // ARAL 04 #80403..80410. Only the first tower arms Ringo
+                // here, as no basic attack consumes that grant between hits.
+                let payouts = if side == 1 && local == 7 {
+                    let (perk, payouts) = rewards.split_last().unwrap();
+                    assert!(
+                        matches!(perk, Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+                        source, instance, attack_target: None,
+                    }) if *source == src && Some(*instance) == w.entities.status(source_index).double_down)
+                    );
+                    payouts
+                } else {
+                    rewards
+                };
                 assert!(matches!(
-                    events.last(),
+                    payouts.last(),
                     Some(Event::Progression(ProgressionEvent::RespawnTimer { .. }))
                 ));
                 assert!(

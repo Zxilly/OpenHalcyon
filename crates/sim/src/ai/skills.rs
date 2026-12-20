@@ -132,7 +132,7 @@ impl Room<'_> {
         let slot = AbilitySlot::A;
         if mode == MacroMode::Retreat
             || self.entities.is_rebooting(caster)
-            || self.entities.status(caster).stun_until > self.tick
+            || self.entities.status(caster).stun.active(self.tick)
             || self.entities.hp(caster) < self.entities.max_hp(caster) * 0.30
             || !self.can_cast(caster, slot, CastTarget::SelfCast)
         {
@@ -292,12 +292,10 @@ impl Room<'_> {
             let status = self.entities.status(i);
             if discord == 0 {
                 return (mode == MacroMode::Retreat && threat.nearby_enemy_heroes > 0)
-                    || status.stun_until > self.tick
-                    || status.root_until > self.tick
+                    || status.stun.active(self.tick)
+                    || status.root.active(self.tick)
                     || status.active_slow_remaining(self.tick) > 0
-                    || status.bulwark_slow_until > self.tick
-                    || status.water_slow_until > self.tick
-                    || status.silence_until > self.tick
+                    || status.silence.active(self.tick)
                     || self.entities.hero_kit(i).is_some_and(|k| {
                         k.fear_until > self.tick
                             || k.sleep_until > self.tick
@@ -306,7 +304,7 @@ impl Room<'_> {
             }
             // Tempo benefits allies inside the aura, even when their
             // opponent is outside Viola's own range.
-            if mode == MacroMode::Retreat || status.stun_until > self.tick {
+            if mode == MacroMode::Retreat || status.stun.active(self.tick) {
                 return false;
             }
             let victim = match self.entities.order(i) {
@@ -354,7 +352,7 @@ impl Room<'_> {
             || threat.in_enemy_turret_range
             || self.rise_jungler(hero.team) != Some(caster)
             || !self.bot_can_target(hero.team, enemy)
-            || self.has_pending_melee_swing(hero.id)
+            || self.entities.combat_clock(caster).swinging()
             || self.jawbreaker_active(caster)
             || self.entities.hp(enemy) <= hero.stats.weapon
         {
@@ -394,9 +392,9 @@ impl Room<'_> {
         if self.entities.is_rebooting(caster) || self.has_active_channel_beam(hero.id) {
             return None;
         }
-        if self.entities.status(caster).silence_until > self.tick
+        if self.entities.status(caster).silence.active(self.tick)
             || (hero.type_id == EntityTemplate::Viola.as_raw()
-                && self.entities.status(caster).stun_until > self.tick)
+                && self.entities.status(caster).stun.active(self.tick))
         {
             return self.fleeting_song_response(caster);
         }
@@ -412,7 +410,7 @@ impl Room<'_> {
             && self.jawbreaker_active(caster)
             && let Some(ei) = enemy
             && self.bot_can_target(hero.team, ei)
-            && (self.has_pending_melee_swing(hero.id)
+            && (self.entities.combat_clock(caster).swinging()
                 || (self.entities.combat_clock(caster).next_attack <= self.tick
                     && hero_pos.dist(self.entities.position(ei))
                         <= self.entity_attack_range(caster)
@@ -421,10 +419,11 @@ impl Room<'_> {
             return None;
         }
         let detonate = match template {
-            Some(EntityTemplate::Lyra) if recast(A).is_some() => Some(A),
-            Some(EntityTemplate::Warhawk) if recast(B).is_some() => Some(B),
+            Some(EntityTemplate::Lyra) => Some(A),
+            Some(EntityTemplate::Warhawk) => Some(B),
             _ => None,
-        };
+        }
+        .filter(|&slot| self.actor_ability_recast_stage(hero.id, slot).is_some());
         if let Some(slot) = detonate
             && let Some(order) = self.ai_detonation_order(caster, slot, enemy)
         {
@@ -529,7 +528,6 @@ impl Room<'_> {
             }
             let kit_recast = recast(slot);
             if let Some(k) = kit_recast {
-                use crate::heroes::engine::marks;
                 match (template, slot) {
                     // Legal second presses that only end the active skill.
                     (Some(EntityTemplate::Skye | EntityTemplate::Ylva), A)
@@ -544,22 +542,10 @@ impl Room<'_> {
                     // Inara can leap to any enemy marked by her kick.
                     (Some(EntityTemplate::Anka), A) | (Some(EntityTemplate::Inara), B) => {
                         let Some(ei) = enemy else { continue };
-                        let mark = if slot == A {
-                            if self.entities[ei].id != k.recast_target[slot.idx()] {
-                                continue;
-                            }
-                            marks::ANKA_MARKED
-                        } else {
-                            marks::BANISHING_MARK
-                        };
+                        // Score the intended victim. Admission verifies ownership,
+                        // expiry and stacks for every player and bot.
                         if !self.bot_can_target(hero.team, ei)
-                            || !self
-                                .entities
-                                .hero_kit(ei)
-                                .and_then(|v| v.marks.get(&mark))
-                                .is_some_and(|m| {
-                                    m.source_id == hero.id && m.until > self.tick && m.stacks > 0
-                                })
+                            || (slot == A && self.entities[ei].id != k.recast_target[slot.idx()])
                         {
                             continue;
                         }
@@ -602,7 +588,8 @@ impl Room<'_> {
             }
             // The classifier's first-rank estimate can differ from the active rank,
             // form and talent. Resolve the reach once for both aiming and scoring.
-            let eff_range = self.ai_effective_cast_range(caster, slot, Some(&classified));
+            let range = self.ai_effective_cast_range(caster, slot, Some(&classified));
+            let eff_range = enemy.map_or(range, |ei| self.bot_cast_reach(caster, slot, ei, range));
             classified.estimated_range = eff_range;
             let allow_out_of_range = matches!(
                 classified.primary_role,
@@ -661,11 +648,9 @@ impl Room<'_> {
                 let enemy_cc = enemy
                     .map(|idx| self.entities.status(idx))
                     .is_some_and(|st| {
-                        st.stun_until > self.tick
-                            || st.root_until > self.tick
-                            || st.slow_until > self.tick
-                            || st.bulwark_slow_until > self.tick
-                            || st.water_slow_until > self.tick
+                        st.stun.active(self.tick)
+                            || st.root.active(self.tick)
+                            || st.active_slow_remaining(self.tick) > 0
                     });
                 if chaining_cooldown || enemy_cc {
                     score = (score + profile.combo_chain_bonus).clamp(0.0, 1.25);
@@ -723,7 +708,7 @@ impl Room<'_> {
             if bb.mode != MacroMode::Retreat {
                 let in_range = |slot: AbilitySlot| {
                     let r = self.ai_effective_cast_range(caster, slot, None);
-                    r >= 180.0 || distance <= r + 0.5
+                    r >= 180.0 || distance <= self.bot_cast_reach(caster, slot, ei, r) + 0.5
                 };
                 return cast(
                     template != Some(EntityTemplate::Viola)
@@ -838,6 +823,26 @@ impl Room<'_> {
         }
     }
 
+    /// Gate attempts on the enemy's position. A moving enemy near maximum
+    /// range can still be aimed at along its predicted ray.
+    fn tactical_shot(
+        &self,
+        caster: usize,
+        enemy_distance: f32,
+        slot: AbilitySlot,
+        aims: impl IntoIterator<Item = Position>,
+    ) -> Option<Command> {
+        let range = self.ai_effective_cast_range(caster, slot, None);
+        if range < 180. && enemy_distance > range + 0.5 {
+            return None;
+        }
+        aims.into_iter().find_map(|p| {
+            let target = self.project_bot_target(caster, slot, CastTarget::Point(p), range);
+            self.can_cast(caster, slot, target)
+                .then_some(Command::Cast { slot, target })
+        })
+    }
+
     /// Preserves exact hero-specific combat cast rules for the 9 bespoke modeled heroes.
     fn modeled_hero_specific_cast(
         &self,
@@ -858,12 +863,11 @@ impl Room<'_> {
         let hero_pos = self.entities.position(caster);
         let distance = hero_pos.dist(enemy_pos);
         let aim_pos = self.predict_skillshot_position(caster, enemy_idx, lead_factor);
-        let point = CastTarget::Point(aim_pos);
-        let fallback_point = CastTarget::Point(enemy_pos);
         let cast = |eligible, slot, target| {
             (eligible && self.can_cast(caster, slot, target))
                 .then_some(Command::Cast { slot, target })
         };
+        let shot = |slot| self.tactical_shot(caster, distance, slot, [aim_pos, enemy_pos]);
 
         // In Retreat mode, avoid diving forward with aggressive non-escape hero signatures.
         if mode == MacroMode::Retreat {
@@ -881,36 +885,18 @@ impl Room<'_> {
             };
         }
 
-        let in_range = |slot: AbilitySlot| {
-            let r = self.ai_effective_cast_range(caster, slot, None);
-            r >= 180.0 || distance <= r + 0.5
-        };
-
         match EntityTemplate::from_raw(hero.type_id) {
             Some(EntityTemplate::Adagio) => {
                 cast(self.verse_reaches(caster, enemy_pos), C, SelfCast)
             }
-            Some(EntityTemplate::Lyra)
-                if self
-                    .entities
-                    .hero_kit(caster)
-                    .is_some_and(|k| self.tick < k.recast_until[A.idx()]) =>
-            {
+            Some(EntityTemplate::Lyra) if self.actor_ability_recast_stage(hero.id, A).is_some() => {
                 cast(self.bulwark_reaches(caster, enemy_pos), B, SelfCast)
             }
             Some(EntityTemplate::Lyra) => self
                 .sigil_order(caster, enemy_idx)
                 .or_else(|| cast(self.bulwark_reaches(caster, enemy_pos), B, SelfCast)),
             Some(EntityTemplate::Amael) => self.amael_kick_order(caster, enemy_idx),
-            Some(EntityTemplate::Karas) => {
-                cast(self.abilities.twister.is_some() && in_range(B), B, point).or_else(|| {
-                    cast(
-                        self.abilities.twister.is_some() && in_range(B),
-                        B,
-                        fallback_point,
-                    )
-                })
-            }
+            Some(EntityTemplate::Karas) if self.abilities.twister.is_some() => shot(B),
             Some(EntityTemplate::Catherine) => {
                 cast(self.pursuit_reaches(caster, enemy_pos), A, SelfCast)
                     .or_else(|| {
@@ -920,15 +906,12 @@ impl Room<'_> {
                             SelfCast,
                         )
                     })
-                    .or_else(|| cast(in_range(C), C, point))
-                    .or_else(|| cast(in_range(C), C, fallback_point))
+                    .or_else(|| shot(C))
             }
             Some(EntityTemplate::Yates) => {
                 cast(self.overwhelm_reaches(caster, enemy_pos), B, SelfCast)
-                    .or_else(|| cast(in_range(A), A, point))
-                    .or_else(|| cast(in_range(A), A, fallback_point))
-                    .or_else(|| cast(in_range(C), C, point))
-                    .or_else(|| cast(in_range(C), C, fallback_point))
+                    .or_else(|| shot(A))
+                    .or_else(|| shot(C))
             }
             Some(EntityTemplate::Lorelai) => self
                 .lorelai_action(caster, aim_pos)
@@ -939,11 +922,8 @@ impl Room<'_> {
                 B,
                 SelfCast,
             )
-            .or_else(|| cast(in_range(A), A, point))
-            .or_else(|| cast(in_range(A), A, fallback_point)),
-            Some(EntityTemplate::Idris) => {
-                cast(in_range(B), B, point).or_else(|| cast(in_range(B), B, fallback_point))
-            }
+            .or_else(|| shot(A)),
+            Some(EntityTemplate::Idris) => shot(B),
             _ => None,
         }
     }
@@ -989,6 +969,7 @@ impl Room<'_> {
         let slot = classified.slot;
         let hero_pos = self.entities.position(caster);
         let eff_range = classified.estimated_range;
+        let project = |target| self.project_bot_target(caster, slot, target, eff_range);
         let ally_target = || {
             self.lowest_ally(caster, |i| {
                 self.can_cast(caster, slot, CastTarget::Entity(self.entities[i].id))
@@ -1021,7 +1002,7 @@ impl Room<'_> {
                     let epos = self.entities.position(ei);
                     let led = self.predict_skillshot_position(caster, ei, lead_factor);
                     for aim in [led, epos] {
-                        let cand = CastTarget::Point(aim);
+                        let cand = project(CastTarget::Point(aim));
                         if self.can_cast(caster, slot, cand)
                             && !(slot == AbilitySlot::A
                                 && self.skye_barrage_blocked(caster, ei, aim))
@@ -1031,11 +1012,8 @@ impl Room<'_> {
                     }
                     return None;
                 }
-                CastTargeting::TargetEnemy => {
+                CastTargeting::TargetEnemy | CastTargeting::TargetEnemyHero => {
                     let ei = enemy?;
-                    if !enemy_in_range(ei) {
-                        return None;
-                    }
                     let cand = CastTarget::Entity(self.entities[ei].id);
                     return self.can_cast(caster, slot, cand).then_some(cand);
                 }
@@ -1112,7 +1090,7 @@ impl Room<'_> {
                 }
                 let eid = self.entities[ei].id;
                 let epos = self.entities.position(ei);
-                for cand in [CastTarget::Entity(eid), CastTarget::Point(epos)] {
+                for cand in [CastTarget::Entity(eid), project(CastTarget::Point(epos))] {
                     if self.can_cast(caster, slot, cand) {
                         return Some(cand);
                     }
@@ -1128,8 +1106,8 @@ impl Room<'_> {
                 let epos = self.entities.position(ei);
                 let led = self.predict_skillshot_position(caster, ei, lead_factor);
                 for cand in [
-                    CastTarget::Point(led),
-                    CastTarget::Point(epos),
+                    project(CastTarget::Point(led)),
+                    project(CastTarget::Point(epos)),
                     CastTarget::Entity(eid),
                 ] {
                     if self.can_cast(caster, slot, cand) {
@@ -1197,8 +1175,16 @@ impl Room<'_> {
         let distance = hero_pos.dist(enemy_pos);
         let point = CastTarget::Point(enemy_pos);
         let target = CastTarget::Entity(enemy.id);
-        let cast = |eligible, slot, target| {
-            (eligible && self.can_cast(caster, slot, target))
+        let cast = |eligible: bool, slot, target| {
+            if !eligible {
+                return None;
+            }
+            if self.is_aral_lane()
+                && let CastTarget::Point(p) = target
+            {
+                return self.tactical_shot(caster, distance, slot, [p]);
+            }
+            self.can_cast(caster, slot, target)
                 .then_some(Command::Cast { slot, target })
         };
         let specific = match EntityTemplate::from_raw(hero.type_id) {
@@ -1283,6 +1269,119 @@ mod tests {
     }
 
     #[test]
+    fn aral_targeted_bot_orders_reach_the_same_actor_edges_as_human_casts() {
+        use crate::ecs::world::basic_attack_collision_radius as radius;
+
+        let data = halcyon_data::GameData::builtin();
+        for (name, slot, distance) in [
+            ("Ringo", AbilitySlot::A, 8.88),
+            ("Ylva", AbilitySlot::B, 6.59),
+        ] {
+            let mut w = World::from_data(37, 6, data).unwrap();
+            w.use_six_human_roster().unwrap();
+            w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            w.select_hero(0, name, data).unwrap();
+            w.select_hero(1, "Gwen", data).unwrap();
+            w.enable_builtin_hero_kits();
+            w.use_aral_lane().unwrap();
+            w.set_external_bot_driver(true);
+            w.entities[0].bot = true;
+            w.tick = 30 * crate::TICK_HZ;
+            w.entities.set_position(0, Position { x: 0., y: 4. });
+            let mut ranks = [0; 3];
+            ranks[slot.idx()] = 1;
+            w.entities.set_ability_ranks(0, ranks);
+            let hero = &w.entities[0];
+            let mut ab = w.classified_kit_for(hero.type_id, hero.stats.range).primary[slot.idx()];
+            ab.estimated_range = w.ai_effective_cast_range(0, slot, Some(&ab));
+            let edge = ab.estimated_range + radius(hero) + radius(&w.entities[1]);
+            let target = CastTarget::Entity(w.entities[1].id);
+            for (x, legal) in [(distance, true), (edge, true), (edge + 0.01, false)] {
+                w.entities.set_position(1, Position { x, y: 4. });
+                assert_eq!(w.preview_cast(1, slot, target).is_ok(), legal, "{name} {x}");
+                assert_eq!(
+                    w.resolve_cast_target(0, &ab, Some(1), 1.),
+                    legal.then_some(target),
+                    "{name} {x}"
+                );
+                assert_eq!(
+                    choose(&w, Some(1)),
+                    legal.then_some(Command::Cast { slot, target }),
+                    "{name} {x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn aral_projected_aim_survives_bot_admission_release_and_native_launch() {
+        use crate::{CombatEvent, Event, HeroAbilityEvent, TICK_HZ};
+
+        let data = halcyon_data::GameData::builtin();
+        for (name, slot, distance, radius) in [
+            ("Idris", AbilitySlot::B, 9.75, 9.5),
+            ("Reim", AbilitySlot::A, 6.25, 6.),
+            ("Lance", AbilitySlot::A, 3., 4.5),
+        ] {
+            let mut w = World::from_data(37, 6, data).unwrap();
+            w.use_six_human_roster().unwrap();
+            w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            w.select_hero(0, name, data).unwrap();
+            w.enable_builtin_hero_kits();
+            w.use_aral_lane().unwrap();
+            w.set_external_bot_driver(true);
+            w.entities[0].bot = true;
+            w.tick = 30 * TICK_HZ;
+            w.entities.set_position(0, Position { x: 0., y: 4. });
+            w.entities.set_position(1, Position { x: distance, y: 4. });
+            let mut ranks = [0; 3];
+            ranks[slot.idx()] = 1;
+            w.entities.set_ability_ranks(0, ranks);
+
+            let expected = Position { x: radius, y: 4. };
+            let target = CastTarget::Point(expected);
+            let command = Command::Cast { slot, target };
+            let [x, _, y] = w
+                .project_cast_point(1, slot, Some(0.), [distance, 0., 4.])
+                .unwrap();
+            assert_eq!(Position { x, y }, expected);
+            if name == "Lance" {
+                let hero = &w.entities[0];
+                let kit = w.classified_kit_for(hero.type_id, hero.stats.range);
+                let mut ab = kit.primary[slot.idx()];
+                ab.estimated_range = w.ai_effective_cast_range(0, slot, Some(&ab));
+                assert_eq!(w.resolve_cast_target(0, &ab, Some(1), 1.), Some(target));
+            } else {
+                assert_eq!(
+                    w.modeled_hero_specific_cast(0, 1, MacroMode::LanePush, 1.),
+                    Some(command)
+                );
+                assert_eq!(w.hero_combat_order_legacy(0, 1), Some(command));
+                w.entities.set_position(1, Position { x: 24., y: 4. });
+                assert_eq!(
+                    w.modeled_hero_specific_cast(0, 1, MacroMode::LanePush, 1.),
+                    None
+                );
+                assert_eq!(w.hero_combat_order_legacy(0, 1), None);
+            }
+            assert_eq!(w.preview_cast(1, slot, target).unwrap().target, target);
+            w.command(1, command).unwrap();
+            let events: Vec<_> = (0..TICK_HZ).flat_map(|_| w.step()).collect();
+            assert!(events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::CastStarted { source: 1, target: t, .. }) if *t == target
+            )), "{name}");
+            assert!(events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::CastReleased { source: 1, target: t, .. }) if *t == target
+            )), "{name}");
+            if name == "Idris" {
+                assert!(events.iter().any(|event| matches!(event,
+                    Event::HeroAbility(HeroAbilityEvent::ChakramLaunch { source: 1, aim, .. }) if *aim == expected
+                )));
+            }
+        }
+    }
+
+    #[test]
     fn tony_prioritizes_a_ready_punch_only_while_jawbreaker_is_live() {
         let mut w = ready_hero("Tony", AbilitySlot::B);
         w.entities.set_position(1, Position { x: 26., y: 0. });
@@ -1323,8 +1422,14 @@ mod tests {
         assert!(w.plan_virtual_player_commands(1).is_empty());
         assert_eq!(choose(&w, Some(1)), None);
 
-        w.entities
-            .set_reboot(0, Some(Phase::Recharging { until: 1500 }));
+        w.entities.set_reboot(
+            0,
+            Some(Phase::Recharging {
+                started: 0,
+                until: 1500,
+                reason: crate::heroes::native::reboot::Recharge::Recovered(43),
+            }),
+        );
         assert!(!w.plan_virtual_player_commands(1).is_empty());
     }
 
@@ -1580,6 +1685,60 @@ mod tests {
     }
 
     #[test]
+    fn aral_lyra_uses_the_live_field_for_rescue_even_without_an_enemy() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(37, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Lyra", data).unwrap();
+        w.enable_builtin_hero_kits();
+        w.use_aral_lane().unwrap();
+        w.set_external_bot_driver(true);
+        w.entities[0].bot = true;
+        w.tick = 30 * crate::TICK_HZ;
+        w.entities.set_position(0, Position { x: 0., y: 4. });
+        let center = Position { x: 4., y: 4. };
+        w.entities.set_position(2, center);
+        w.entities.set_ability_ranks(0, [1, 0, 0]);
+        let slot = AbilitySlot::A;
+        w.command(
+            1,
+            Command::Cast {
+                slot,
+                target: CastTarget::Point(center),
+            },
+        )
+        .unwrap();
+        for _ in 0..crate::TICK_HZ {
+            if w.actor_ability_recast_stage(1, slot).is_some() {
+                break;
+            }
+            assert_eq!(choose(&w, None), None);
+            w.step();
+        }
+        assert!(w.active_sigil_area(1).is_some());
+        assert!(
+            w.entities
+                .hero_kit(0)
+                .is_none_or(|k| k.recast_until[slot.idx()] == 0)
+        );
+        assert_eq!(choose(&w, None), None);
+        let hp = w.entities.max_hp(2) * 0.25;
+        w.entities.set_hp(2, hp);
+        let detonate = Command::Cast {
+            slot,
+            target: CastTarget::SelfCast,
+        };
+        assert_eq!(choose(&w, None), Some(detonate));
+        w.command(1, detonate).unwrap();
+        assert_eq!(choose(&w, None), None);
+        w.step();
+        assert!(w.active_sigil_area(1).is_none());
+        assert!(w.entities.hp(2) > hp);
+        assert_eq!(choose(&w, None), None);
+    }
+
+    #[test]
     fn anka_and_inara_only_recast_onto_their_marked_target() {
         use crate::heroes::engine::{HeroKitContext, marks};
 
@@ -1609,10 +1768,26 @@ mod tests {
             // Inara can mark several victims, Anka's recast is fixed to one id.
             HeroKitContext::new(&mut w, &mut events, 0).add_mark(3, mark, 1, 1, 3.0);
             assert_eq!(choose(&w, Some(3)).is_some(), slot == AbilitySlot::B);
+            let other = CastTarget::Entity(w.entities[3].id);
+            assert_eq!(
+                w.preview_cast(1, slot, other).is_ok(),
+                slot == AbilitySlot::B
+            );
             HeroKitContext::new(&mut w, &mut events, 0).consume_mark(1, mark);
             assert_eq!(choose(&w, Some(1)), None, "{name}");
             HeroKitContext::new(&mut w, &mut events, 2).add_mark(1, mark, 1, 1, 3.0);
             assert_eq!(choose(&w, Some(1)), None, "{name} foreign mark");
+            for source in [2, 0] {
+                if source == 0 {
+                    HeroKitContext::new(&mut w, &mut events, 0).add_mark_ticks(1, mark, 1, 1, 1);
+                    w.tick += 1;
+                    assert_eq!(choose(&w, Some(1)), None, "{name} expired mark");
+                }
+                let before = w.state_digest();
+                let err = w.preview_cast(1, slot, target).unwrap_err();
+                assert_eq!(w.command(1, Command::Cast { slot, target }), Err(err));
+                assert_eq!(w.state_digest(), before, "{name} source {source}");
+            }
         }
     }
 
@@ -1745,12 +1920,12 @@ mod tests {
                 k.musical_note_count = 3;
                 let until = w.tick + 2 * crate::TICK_HZ;
                 if stun {
-                    w.entities.status_mut(0).stun_until = until;
+                    w.entities.status_mut(0).stun.set_unattributed(until);
                 } else {
-                    w.entities.status_mut(0).silence_until = until;
+                    w.entities.status_mut(0).silence.set_unattributed(until);
                 }
-                w.entities.status_mut(2).root_until = until;
-                w.entities.status_mut(4).root_until = until;
+                w.entities.status_mut(2).root.set_unattributed(until);
+                w.entities.status_mut(4).root.set_unattributed(until);
                 assert_eq!(choose(&w, None), Some(song));
                 let before = w.entities.energy(0);
                 let mut events = Vec::new();
@@ -1776,10 +1951,10 @@ mod tests {
                 assert_eq!(w.viola_song_selector(id), None, "{driver:?}, stun={stun}");
                 assert!(w.entities.energy(0) < before);
                 assert!(w.entities.cooldown(0)[AbilitySlot::C.idx()] > w.tick);
-                assert_eq!(w.entities.status(0).stun_until, 0);
-                assert_eq!(w.entities.status(0).silence_until, 0);
-                assert_eq!(w.entities.status(2).root_until, 0);
-                assert_eq!(w.entities.status(4).root_until, until);
+                assert_eq!(w.entities.status(0).stun.until(), 0);
+                assert_eq!(w.entities.status(0).silence.until(), 0);
+                assert_eq!(w.entities.status(2).root.until(), 0);
+                assert_eq!(w.entities.status(4).root.until(), until);
                 assert_eq!(events.iter().filter(|e| matches!(e,
                     crate::Event::Combat(crate::CombatEvent::CastReleased { source, slot: AbilitySlot::C, .. }) if *source == id
                 )).count(), 1);
@@ -1800,8 +1975,14 @@ mod tests {
             target: CastTarget::SelfCast,
         };
         for stun in [true, false] {
-            w.entities.status_mut(0).stun_until = if stun { until } else { 0 };
-            w.entities.status_mut(0).silence_until = if stun { 0 } else { until };
+            w.entities
+                .status_mut(0)
+                .stun
+                .set_unattributed(if stun { until } else { 0 });
+            w.entities
+                .status_mut(0)
+                .silence
+                .set_unattributed(if stun { 0 } else { until });
             for notes in [
                 [Some(Harmony), Some(Harmony), None],
                 [Some(Harmony), Some(Harmony), Some(Discord)],
@@ -1838,7 +2019,7 @@ mod tests {
             assert_ne!(choose(&w, None), Some(song));
             w.entities.set_energy(0, energy);
         }
-        w.entities.status_mut(0).stun_until = until;
+        w.entities.status_mut(0).stun.set_unattributed(until);
         assert_eq!(w.virtual_player_progression(id), (None, None));
         w.entities.hero_kit_or_insert(0).forced_move_lock_until = until;
         assert!(w.plan_virtual_player_actions(id).is_empty());
@@ -1875,7 +2056,8 @@ mod tests {
         kit.musical_notes = [Some(Harmony); 3];
         kit.musical_note_count = 3;
         assert_ne!(choose(&w, Some(1)), song);
-        w.entities.status_mut(2).root_until = w.tick + crate::TICK_HZ;
+        let until = w.tick + crate::TICK_HZ;
+        w.entities.status_mut(2).root.set_unattributed(until);
         assert_eq!(choose(&w, None), song);
         w.entities.hero_kit_or_insert(0).musical_notes = [Some(Discord); 3];
         assert_eq!(choose(&w, Some(1)), song);
@@ -2005,7 +2187,7 @@ mod tests {
         let tick = w.tick;
         w.entities.hero_kit_or_insert(4).last_damaged_tick = tick;
         assert_eq!(w.decide(0), rescue);
-        w.entities.status_mut(0).stun_until = tick + 1;
+        w.entities.status_mut(0).stun.set_unattributed(tick + 1);
         assert_ne!(w.decide(0), rescue);
     }
 

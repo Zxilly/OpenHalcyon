@@ -183,9 +183,10 @@ impl Room<'_> {
             if i == j && status.blocks_movement_impairment(self.tick) {
                 self.blocked_debuff(idx, team, events);
             } else if i == j {
-                let status = self.entities.status_mut(idx);
-                status.slow_factor = slow;
-                status.slow_until = slow_end;
+                let tick = self.tick;
+                self.entities
+                    .status_mut(idx)
+                    .slow_from(src, slow, slow_end, tick);
             }
             self.entities.refresh_fire(Pulse { target, ..burn });
         }
@@ -203,7 +204,12 @@ impl crate::combat::persistent_spells::TimedSpell for Pulse {
     fn begin_impact(&mut self) -> Self {
         *self
     }
-    fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+    fn advance(
+        &mut self,
+        _: bevy_ecs::entity::Entity,
+        world: &mut Room<'_>,
+        events: &mut Vec<Event>,
+    ) -> bool {
         let Some(j) = world.index(self.target) else {
             return false;
         };
@@ -383,7 +389,7 @@ mod tests {
         assert_eq!(w.entities.combat_clock(0).next_attack, 4);
         assert!(w.has_arcane_fire(2, 1));
         assert!(!w.has_arcane_fire(2, 3));
-        assert_eq!(w.entities.status(1).slow_until, 22);
+        assert_eq!(w.entities.status(1).generic_slow_until(), 22);
         assert!(!w.has_arcane_fire(4, 1));
         for t in 5..=64 {
             w.tick = t;

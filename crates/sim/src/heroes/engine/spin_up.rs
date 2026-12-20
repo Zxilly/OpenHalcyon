@@ -75,6 +75,17 @@ mod tests {
             if tick <= 81 && tick % 10 == 1 {
                 w.spin_up_on_release(0, &mut events);
             }
+            w.reconcile_sim_buffs(&mut events);
+            // The controller loses stacks at the decay boundary. None
+            // of these steps is a new attack (36d93919 #5778..6050).
+            let grants = events.iter().filter(|event| matches!(event,
+                Event::Combat(CombatEvent::BuffApplied { buff, .. }) if buff.kind==SimBuffKind::SawSpinUp
+            )).count();
+            assert_eq!(
+                grants,
+                usize::from(tick <= 81 && tick % 10 == 1),
+                "tick {tick}"
+            );
             for event in &events {
                 if let Event::Combat(CombatEvent::DynamicStatDelta {
                     actor: 1,
@@ -116,7 +127,7 @@ mod tests {
             w.tick = i;
             w.spin_up_on_release(0, &mut events);
             assert!(events.iter().any(
-                |event| matches!(event, Event::Combat(CombatEvent::BuffApplied{buff})
+                |event| matches!(event, Event::Combat(CombatEvent::BuffApplied{ buff, .. })
                 if buff.kind==SimBuffKind::SawSpinUp && buff.remaining_seconds==3.5)
             ));
             assert_eq!(

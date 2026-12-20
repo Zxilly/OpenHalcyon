@@ -21,17 +21,28 @@ impl<T: TimedSpell> Default for CastOrder<T> {
     }
 }
 
+/// Ordering inside one family and one update. The permanent cast order
+/// is never mutated by a one-tick dependency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Phase {
+    MeleeContact,
+    CastOrder,
+    AfterMovement,
+}
+
 pub(crate) trait TimedSpell: Component<Mutability = Mutable> {
-    // Native melee swings land before projectile impacts on the same update.
-    fn resolves_before_projectiles(&self, _tick: u64) -> bool {
-        false
+    fn phase(&self, _tick: u64) -> Phase {
+        Phase::CastOrder
     }
     fn expired_before_step(&self, tick: u64) -> bool;
     fn begin_impact(&mut self) -> Self;
-    fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool;
+    /// The executing entity is also the identity used by ActiveCombatChild.
+    /// It stays valid for the last pulse even if the effect is removed
+    /// before the consumer reads this tick's events.
+    fn advance(&mut self, id: Entity, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool;
 }
 
-type Agenda = Vec<Entity>;
+pub(crate) type Agenda = Vec<(Phase, Entity)>;
 impl crate::Actors<'_> {
     /// Simultaneous Standard Blitz gun and bow windups discharge in descending
     /// actor order. Keep other casts in their existing callback slots.
@@ -51,12 +62,7 @@ impl crate::Actors<'_> {
                         && other.basic_projectile_release_tick == start
                         && matches!(
                             other.area,
-                            super::Area::HeroWindup {
-                                projectile: super::HeroWindup::Gwen { .. }
-                                    | super::HeroWindup::Ringo
-                                    | super::HeroWindup::Kestrel,
-                                ..
-                            }
+                            super::Area::HeroWindup(attack) if attack.projectile.blitz_order()
                         )
                         && other.src < source
                     {
@@ -121,7 +127,7 @@ impl Room<'_> {
     fn resolve_spells<T: TimedSpell>(&mut self, jobs: &mut Agenda, events: &mut Vec<Event>) {
         let tick = self.state.tick;
         jobs.clear();
-        let mut has_melee_impact = false;
+        let mut ordered = true;
         // Freeze cast order before callbacks. A despawned handle can stay in
         // the index until this pass; generation-checked readers skip it.
         self.entities
@@ -135,22 +141,17 @@ impl Room<'_> {
                         ecs.despawn(id);
                         return false;
                     }
-                    has_melee_impact |= spell.resolves_before_projectiles(tick);
-                    jobs.push(id);
+                    let phase = spell.phase(tick);
+                    ordered &= jobs.last().is_none_or(|&(last, _)| last <= phase);
+                    jobs.push((phase, id));
                     true
                 });
             });
-        if has_melee_impact {
+        if !ordered {
             // Preserve cast order within each phase, including simultaneous projectiles.
-            jobs.sort_by_key(|&id| {
-                !self
-                    .entities
-                    .ecs
-                    .get::<T>(id)
-                    .is_some_and(|s| s.resolves_before_projectiles(tick))
-            });
+            jobs.sort_by_key(|&(phase, _)| phase);
         }
-        for &id in jobs.iter() {
+        for &(_, id) in jobs.iter() {
             let Some(mut spell) = self
                 .entities
                 .ecs
@@ -161,7 +162,7 @@ impl Room<'_> {
             };
             // Combat callbacks can read other spells and refresh or remove the
             // original. Write back only if this exact generational handle survives.
-            let keep = spell.advance(self, events);
+            let keep = spell.advance(id, self, events);
             let ecs = &mut self.entities.ecs;
             if keep {
                 if let Some(mut original) = ecs.get_mut::<T>(id) {
@@ -198,7 +199,12 @@ mod tests {
         let mut room = crate::World::new(1, 1);
         let shot = |src, start, due| {
             SpellEffect::basic_impact(due, src, 0, 2, 10., crate::DamageSchool::Weapon)
-                .defer_ringo_projectile(crate::ProjectileId::Hero(u64::from(src)), start, 0.)
+                .defer_hero_projectile(
+                    crate::ProjectileId::Hero(u64::from(src)),
+                    start,
+                    crate::combat::HeroWindup::Ringo,
+                    0.,
+                )
         };
         room.entities.spawn_blitz_ranged_windup(shot(1, 10, 14));
         room.entities.spawn_spell(SpellEffect::impact(
@@ -224,13 +230,25 @@ mod tests {
     #[derive(Component, Clone, Copy)]
     struct OrderedProbe(u32);
     impl TimedSpell for OrderedProbe {
+        fn phase(&self, _: u64) -> Phase {
+            match self.0 {
+                5 | 6 => Phase::AfterMovement,
+                7 | 8 => Phase::MeleeContact,
+                _ => Phase::CastOrder,
+            }
+        }
         fn expired_before_step(&self, _: u64) -> bool {
             self.0 == 2
         }
         fn begin_impact(&mut self) -> Self {
             *self
         }
-        fn advance(&mut self, room: &mut Room<'_>, _: &mut Vec<Event>) -> bool {
+        fn advance(
+            &mut self,
+            _: bevy_ecs::entity::Entity,
+            room: &mut Room<'_>,
+            _: &mut Vec<Event>,
+        ) -> bool {
             assert!(room.entities.spells::<Self>().all(|p| p.0 != 2));
             // Advance the decimal sequence to make callback order observable.
             room.next_id = room.next_id * 10 + self.0;
@@ -240,6 +258,19 @@ mod tests {
             false
         }
     }
+    #[test]
+    fn family_orders_contacts_and_moving_areas_without_reordering_peers() {
+        let mut room = crate::World::new(1, 1);
+        room.next_id = 0;
+        for n in [6, 3, 8, 7, 5, 1] {
+            room.entities.spawn_spell(OrderedProbe(n));
+        }
+        room.advance_spell_family::<OrderedProbe>(&mut Vec::new());
+        assert_eq!(room.next_id, 873165);
+        room.advance_spell_family::<OrderedProbe>(&mut Vec::new());
+        assert_eq!(room.next_id, 8731654);
+    }
+
     #[test]
     fn expiry_precedes_callbacks_and_new_casts_wait_for_the_next_pass() {
         let mut room = crate::World::new(1, 1);
@@ -270,7 +301,12 @@ mod tests {
         fn begin_impact(&mut self) -> Self {
             *self
         }
-        fn advance(&mut self, world: &mut Room<'_>, _: &mut Vec<Event>) -> bool {
+        fn advance(
+            &mut self,
+            _: bevy_ecs::entity::Entity,
+            world: &mut Room<'_>,
+            _: &mut Vec<Event>,
+        ) -> bool {
             assert_eq!(world.entities.spells::<Self>().count(), 1);
             if self.0 == 0 {
                 let ecs = &mut world.entities.ecs;

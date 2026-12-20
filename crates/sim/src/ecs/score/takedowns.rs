@@ -28,23 +28,43 @@ pub struct HeroDefeat {
 pub(crate) struct Contributors {
     last: Option<u32>,
     expires: [u64; MAX_HERO_SEATS],
+    first_contact: [u8; MAX_HERO_SEATS],
 }
 
 impl Contributors {
     pub(crate) fn hit(&mut self, hero: u32, tick: u64) {
-        if let Some(expiry) = self.expires.get_mut(hero.wrapping_sub(1) as usize) {
+        let seat = hero.wrapping_sub(1) as usize;
+        if let Some(expiry) = self.expires.get_mut(seat) {
+            if self.first_contact[seat] == 0 {
+                self.first_contact[seat] =
+                    self.first_contact.iter().max().copied().unwrap_or(0) + 1;
+            }
             *expiry = tick.saturating_add(DAMAGE_WINDOW);
             self.last = Some(hero);
         }
     }
 
-    pub(crate) fn contains(self, hero: u32, tick: u64) -> bool {
+    pub(crate) fn finish_life(&mut self) -> Self {
+        // Death clears eligibility. ARAL 00 #55265 still pays 1504
+        // before 1505 in their order of first contact (#5494, #5892),
+        // even though 1505 hit the victim first in this later life.
+        let life = *self;
+        self.last = None;
+        self.expires.fill(0);
+        life
+    }
+
+    pub(crate) fn sort_helpers(&self, seats: &mut [usize]) {
+        seats.sort_unstable_by_key(|&seat| self.first_contact[seat]);
+    }
+
+    pub(crate) fn contains(&self, hero: u32, tick: u64) -> bool {
         self.expires
             .get(hero.wrapping_sub(1) as usize)
             .is_some_and(|&end| tick < end)
     }
 
-    pub(crate) fn last_hit(self, tick: u64) -> Option<u32> {
+    pub(crate) fn last_hit(&self, tick: u64) -> Option<u32> {
         self.last.filter(|&actor| self.contains(actor, tick))
     }
 }
@@ -160,6 +180,18 @@ mod tests {
             .collect()
     }
 
+    fn xp_words(events: &[Event]) -> Vec<(u32, u32)> {
+        events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Progression(ProgressionEvent::XpGain { id, amount, .. }) => {
+                    Some((id, amount.to_bits()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     #[test]
     fn rise_tower_finish_credits_the_last_attacker_and_divides_only_between_helpers() {
         for n in 1..=4 {
@@ -186,6 +218,9 @@ mod tests {
             super::super::tally_combat_counters(&mut world.state.scores, &events, 10);
             assert_eq!(payments(&events), [(last, 375.)]);
             assert_eq!(world.player_score(2).unwrap().defeat.unwrap().killer, last);
+            assert_eq!(world.player_score(2).unwrap().turret_deaths, 1);
+            assert_eq!(world.team_scores()[0].turret_hero_kills, 1);
+            assert_eq!(world.team_scores()[0].hero_kills, 1);
             assert!(
                 events.contains(
                     &LifecycleEvent::Death {
@@ -207,6 +242,46 @@ mod tests {
                 let next = HeroBounty::for_victim(score.combat_counters, false, &world.layout);
                 assert_eq!(next.0 as f32 / 4., 250. + 75. * weight);
             }
+        }
+    }
+
+    #[test]
+    fn rise_crystal_kill_credit_does_not_bypass_the_xp_radius() {
+        use crate::Position;
+        // In a hosted Rise match the crystal finished an enemy while
+        // every living opponent was beyond 10 units. Move the same
+        // credited hero across that radius, then give it the final hit.
+        for (distance, direct, pays_xp) in [
+            (10.01, false, false),
+            (9.99, false, true),
+            (10.01, true, true),
+        ] {
+            let mut world = World::new(15, 10);
+            world.use_sovereigns_rise_5v5(None).unwrap();
+            let crystal = world
+                .entities
+                .iter()
+                .find(|a| a.kind == crate::Kind::Crystal && a.team == 0)
+                .unwrap()
+                .id;
+            world.entities.set_position(1, Position::default());
+            for seat in [0, 2, 4, 6, 8] {
+                world
+                    .entities
+                    .set_position(seat, Position { x: distance, y: 0. });
+                if seat != 0 {
+                    world.entities.set_hp(seat, 0.);
+                }
+            }
+            let mut events = Vec::new();
+            world.hurt(1, 0, 1, 1., DamageSchool::True, &mut events);
+            let finisher = if direct { 1 } else { crystal };
+            world.hurt(finisher, 0, 1, 100_000., DamageSchool::True, &mut events);
+            assert_eq!(payments(&events), [(1, 375.)]);
+            assert_eq!(
+                xp_words(&events),
+                pays_xp.then_some((1, 6f32.to_bits())).as_slice()
+            );
         }
     }
 
@@ -343,6 +418,11 @@ mod tests {
             world.player_score(6).unwrap().combat_counters.death_streak,
             0
         );
+        // The two 0430s naming tower 2009 both count in 048D +0x260
+        // for Alpha, even though neither awards a hero kill.
+        assert_eq!(world.player_score(6).unwrap().turret_deaths, 2);
+        assert_eq!(world.team_scores()[0].turret_hero_kills, 2);
+        assert_eq!(world.team_scores()[0].hero_kills, 4);
         assert_eq!(
             world.player_score(2).unwrap().combat_counters.death_streak,
             2
@@ -364,11 +444,14 @@ mod tests {
         let mut checked = [0; 3];
         let mut npc_finishes = 0;
         let mut xp_awards = 0;
+        let mut fallen_seats = 0;
+        let mut fallen_awards = 0;
+        let mut histories = [Contributors::default(); 6];
         for line in include_str!("aral_takedowns.tsv").lines().skip(1) {
             let columns = line.split_whitespace().collect::<Vec<_>>();
             let [
                 capture,
-                _,
+                frame,
                 teams,
                 victim,
                 source,
@@ -382,6 +465,7 @@ mod tests {
                 helpers,
                 victim_level,
                 xp,
+                contacts,
             ] = columns[..]
             else {
                 panic!("{line}")
@@ -396,10 +480,21 @@ mod tests {
             let mut events = Vec::new();
             let at = 60 * TICK_HZ;
             world.first_blood = previous == Some(capture);
+            if !world.first_blood {
+                histories.fill(Contributors::default());
+            }
             previous = Some(capture);
-            // The archive establishes who received XP, independently
-            // of the damage history. Reproduce that eligibility here,
-            // then check order, shares and every binary32 payment.
+            // The first negative 041E from each enemy is independent of
+            // both the latest damage ages and the observed 041D order.
+            // Replay these at an expired tick and keep only the history
+            // carried by finish_life across a respawn.
+            world.state.scores[idx].contributors = histories[idx];
+            for contact in contacts.split(',').filter(|row| *row != "-") {
+                let (hero, _) = contact.split_once(':').unwrap();
+                world.hurt(id(hero), team, idx, 1., DamageSchool::True, &mut events);
+            }
+            // Reproduce the observed eligibility of living seats. Fallen
+            // seats below use position and timer evidence independently.
             for seat in 0..6 {
                 world
                     .entities
@@ -440,7 +535,34 @@ mod tests {
                 world.hurt(id(hero), team, idx, 1., DamageSchool::True, &mut events);
             }
             world.tick = at;
+            let mut fallen = Vec::new();
+            for row in include_str!("aral_fallen.tsv").lines().skip(1) {
+                let fields = row.split_whitespace().collect::<Vec<_>>();
+                let [game, death, actor, _, _, remaining, _, from, _, to] = fields[..] else {
+                    panic!("{row}")
+                };
+                if (game, death) != (capture, frame) {
+                    continue;
+                }
+                // Translate both 042E positions so the victim is at the
+                // origin. Neither the XP amount nor its recipient is input.
+                let coord = |hex: &str| f32::from_bits(u32::from_str_radix(hex, 16).unwrap());
+                let pos = crate::Position {
+                    x: coord(&from[..8]) - coord(&to[..8]),
+                    y: coord(&from[8..]) - coord(&to[8..]),
+                };
+                let actor = id(actor);
+                let seat = world.index(actor).unwrap();
+                let until = at + (remaining.parse::<u64>().unwrap() * TICK_HZ).div_ceil(1000);
+                assert_eq!(roster[seat], team);
+                assert!(until > at);
+                world.entities.set_position(seat, pos);
+                world.entities.set_hp(seat, 0.);
+                world.entities.set_respawn(seat, until);
+                fallen.push((actor, seat, until));
+            }
             world.hurt(source, team, idx, 100_000., DamageSchool::True, &mut events);
+            histories[idx] = world.state.scores[idx].contributors;
             assert!(
                 events.contains(
                     &LifecycleEvent::Death {
@@ -451,19 +573,36 @@ mod tests {
                 ),
                 "{line}"
             );
-            let observed_xp = events
-                .iter()
-                .filter_map(|event| match *event {
-                    Event::Progression(ProgressionEvent::XpGain { id, amount, .. }) => {
-                        Some((id, amount.to_bits()))
-                    }
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
+            let observed_xp = xp_words(&events);
             assert_eq!(observed_xp, expected_xp, "{line}");
             xp_awards += observed_xp.len();
+            for (actor, seat, until) in fallen {
+                assert_eq!(world.entities.hp(seat), 0., "{line}");
+                assert_eq!(world.entities.respawn_tick(seat), until, "{line}");
+                fallen_seats += 1;
+                fallen_awards += usize::from(observed_xp.iter().any(|&(id, _)| id == actor));
+            }
             let coins = gold.parse::<f32>().unwrap();
             assert_eq!(payments(&events), [(killer, coins)], "{line}");
+            // Each of these six victims has one turret death in 048D
+            // +0x260. Game 08 #30797 has hero credit after a minion hit.
+            let turret = u32::from(matches!(
+                (capture, frame),
+                ("0", "15741")
+                    | ("1", "35862")
+                    | ("2", "19314")
+                    | ("4", "45736")
+                    | ("7", "19874")
+                    | ("8", "26972")
+            ));
+            assert_eq!(
+                world.player_score(victim).unwrap().turret_deaths,
+                turret,
+                "{line}"
+            );
+            let team_score = &world.team_scores()[usize::from(team)];
+            assert_eq!(team_score.turret_hero_kills, turret, "{line}");
+            assert_eq!(team_score.hero_kills, 1, "{line}");
             super::super::tally_combat_counters(&mut world.state.scores, &events, 6);
             let defeat = world.player_score(victim).unwrap().defeat.unwrap();
             assert_eq!(
@@ -471,7 +610,7 @@ mod tests {
                 (killer, kills.parse().unwrap()),
                 "{line}"
             );
-            let mut actual = events
+            let actual = events
                 .iter()
                 .filter_map(|e| match *e {
                     Event::Progression(ProgressionEvent::Assist { id, share, gold }) => {
@@ -480,7 +619,7 @@ mod tests {
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            let mut expected = helpers
+            let expected = helpers
                 .split(',')
                 .filter(|row| *row != "-")
                 .map(|row| {
@@ -492,8 +631,6 @@ mod tests {
                     )
                 })
                 .collect::<Vec<_>>();
-            actual.sort_by_key(|row| row.0);
-            expected.sort_by_key(|row| row.0);
             assert_eq!(actual, expected, "{line}");
             for (actor, amount) in
                 std::iter::once((killer, coins)).chain(actual.iter().map(|row| (row.0, row.1)))
@@ -507,7 +644,97 @@ mod tests {
         }
         assert_eq!(checked, [29, 26, 17]);
         assert_eq!(xp_awards, 139);
+        assert_eq!((fallen_seats, fallen_awards), (25, 10));
         assert_eq!(npc_finishes, 7);
+    }
+
+    #[test]
+    fn aral_posthumous_kill_levels_on_next_income_without_reviving_or_resetting_abilities() {
+        let mut world = world(&[0, 0, 0, 1, 1, 1]);
+        world.enable_builtin_hero_kits();
+        world.entities[3].type_id = halcyon_data::EntityTemplate::Anka.as_raw();
+        world.entities.set_position(0, crate::Position::default());
+        world.entities.set_position(3, crate::Position::default());
+        world.entities.set_xp(3, 85.);
+        world.tick = 30 * TICK_HZ;
+        let mut events = Vec::new();
+        world.hurt(1, 0, 3, 100_000., DamageSchool::True, &mut events);
+        let respawn = world.entities.respawn_tick(3);
+        assert!(respawn > 31 * TICK_HZ);
+        let cooldown = respawn + TICK_HZ;
+        world.entities.cooldown_mut(3)[0] = cooldown;
+        events.clear();
+        world.tick += TICK_HZ / 2;
+        world.hurt(4, 1, 0, 100_000., DamageSchool::True, &mut events);
+        assert_eq!(xp_words(&events), [(4, 0x4119_999a)]);
+        assert_eq!(payments(&events), [(4, 250.)]);
+        assert_eq!(world.entities.level(3), 4);
+        assert_eq!(world.entities.cooldown(3)[0], cooldown);
+        events.clear();
+        world.tick = 31 * TICK_HZ;
+        world.native_passive_income(&mut events);
+        assert!(events.contains(&ProgressionEvent::Level { id: 4, level: 5 }.into()));
+        assert_eq!(world.entities.level(3), 5);
+        assert!((world.entities.xp(3) - 6.4).abs() < 1e-5);
+        assert_eq!(world.entities.hp(3), 0.);
+        assert_eq!(world.entities.respawn_tick(3), respawn);
+    }
+
+    #[test]
+    fn aral_finishes_after_shatter_keep_experience_without_gold_or_score() {
+        // ARAL 06 #22575 and 07 #53471. The losing side deals the last
+        // hit in both cases. The only reward is the recorded 041D/8 word.
+        for (teams, victim, level, killer, killer_level, word) in [
+            ([0, 1, 0, 0, 1, 1], 0, 7, 6, 6, 0x4199_1eb9),
+            ([0, 1, 1, 0, 0, 1], 2, 9, 4, 10, 0x4109_47ae),
+        ] {
+            let mut world = world(&teams);
+            let attacker = world.index(killer).unwrap();
+            let team = teams[attacker];
+            world.enable_aral_settlement();
+            assert!(world.defer_aral_crystal(1 - team));
+            for seat in 0..teams.len() {
+                world
+                    .entities
+                    .set_position(seat, crate::Position { x: 40., y: 0. });
+            }
+            world
+                .entities
+                .set_position(victim, crate::Position::default());
+            world
+                .entities
+                .set_position(attacker, crate::Position::default());
+            world.entities.set_level(victim, level);
+            world.entities.set_level(attacker, killer_level);
+            let mut events = Vec::new();
+            world.hurt(
+                killer,
+                team,
+                victim,
+                100_000.,
+                DamageSchool::True,
+                &mut events,
+            );
+            super::super::tally_combat_counters(&mut world.state.scores, &events, 6);
+            assert_eq!(xp_words(&events), [(killer, word)]);
+            assert!(!events.iter().any(|event| matches!(
+                event,
+                Event::Progression(
+                    ProgressionEvent::GoldAward { .. } | ProgressionEvent::Assist { .. }
+                )
+            )));
+            assert!(world.state.scores[victim].death_after_crystal);
+            assert!(world.state.scores[victim].defeat.is_none());
+            assert_eq!(
+                world.state.scores[attacker].combat_counters,
+                CombatCounters::default()
+            );
+            assert_eq!(
+                world.state.scores[victim].combat_counters,
+                CombatCounters::default()
+            );
+            assert_eq!(world.team_scores()[usize::from(team)].hero_kills, 0);
+        }
     }
 
     #[test]

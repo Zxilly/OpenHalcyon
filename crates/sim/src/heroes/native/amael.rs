@@ -56,6 +56,7 @@ impl Rules {
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Flight {
     pub target: u32,
+    pub weapon_component: f32,
     pub goal: Position,
     pub range: f32,
     pub step: f32,
@@ -81,37 +82,39 @@ struct Impact {
     source: u32,
     team: u8,
     raw: f32,
-    pierce: f32,
+    caster: usize,
+    weapon_component: f32,
     kind: KickKind,
 }
 
 fn impact_victim(w: &mut Room<'_>, impact: Impact, j: usize, events: &mut Vec<Event>) {
-    let damage = crate::items::shop::mitigated(impact.raw, w.entities[j].armor(), impact.pierce);
     let tick = w.tick;
     let reveal_until = tick + 30;
-    let knockup_until = tick + ELBOW_DROP_KNOCKUP_TICKS;
     let target = w.entities[j].id;
     w.apply_true_sight_reveal(j, reveal_until);
-    let interrupt = {
-        let ability = w.entities.ability_runtime_mut(j);
-        let interrupt =
-            impact.kind == KickKind::SuperKick || !ability.status.blocks_movement_impairment(tick);
-        if interrupt && impact.kind == KickKind::ElbowDrop {
-            ability.status.stun_until = ability.status.stun_until.max(knockup_until);
-            ability.status.channel = 0;
-            ability.status.channel_until = 0;
-        }
-        interrupt
-    };
-    if interrupt {
+    if impact.kind == KickKind::SuperKick {
         w.entities.take_cast(j, tick);
         w.entities.combat_clock_mut(j).winding = None;
         w.entities.set_order(j, Command::Stop);
-    } else {
+    } else if w.entities.status(j).blocks_movement_impairment(tick) {
         w.blocked_debuff(j, impact.team, events);
+    } else {
+        use crate::ecs::control::{Duration, Response};
+        w.stun_control(
+            j,
+            impact.source,
+            Duration::ticks(ELBOW_DROP_KNOCKUP_TICKS),
+            Response::Channel,
+            events,
+        );
+        w.entities.set_order(j, Command::Stop);
     }
     let instance = w.next_id;
-    w.next_id += 1;
+    w.next_id += if impact.kind == KickKind::SuperKick {
+        2
+    } else {
+        1
+    };
     events.push(
         HeroAbilityEvent::AmaelKick {
             source: impact.source,
@@ -121,6 +124,32 @@ fn impact_victim(w: &mut Room<'_>, impact: Impact, j: usize, events: &mut Vec<Ev
         }
         .into(),
     );
+    if impact.kind == KickKind::SuperKick {
+        let mut ctx = crate::heroes::engine::HeroKitContext::new(w, events, impact.caster);
+        let mut effect = ImpactEffect::AmaelSuperKick { reveal: instance };
+        if impact.weapon_component > 0. {
+            ctx.deal_damage_with_effect(
+                j,
+                impact.weapon_component,
+                DamageSchool::Weapon,
+                0.,
+                false,
+                effect,
+            );
+            effect = ImpactEffect::AmaelDash { reveal: None };
+        }
+        if ctx.room.entities.hp(j) > 0. {
+            ctx.deal_damage_with_effect(j, impact.raw, DamageSchool::Crystal, 0., false, effect);
+        }
+        return;
+    }
+    let actor = &w.entities[impact.caster];
+    let damage = w.weapon_after_armor(
+        actor,
+        impact.raw,
+        w.ability_armor(j),
+        actor.item_stats.armor_pierce,
+    );
     w.hurt_with_effect(
         impact.source,
         impact.team,
@@ -129,6 +158,11 @@ fn impact_victim(w: &mut Room<'_>, impact: Impact, j: usize, events: &mut Vec<Ev
         (DamageSchool::Weapon, ImpactEffect::AmaelKick),
         events,
     );
+}
+
+pub(crate) fn lunge_goal(origin: Position, victim: Position) -> Position {
+    const STANDOFF: f32 = 1.8;
+    origin.advance(victim, (origin.dist(victim) - STANDOFF).max(0.))
 }
 
 impl Room<'_> {
@@ -143,7 +177,7 @@ impl Room<'_> {
             if t.kind != Kind::Hero
                 || t.team == hero_team
                 || self.entities.hp(idx) <= 0.
-                || (status.stun_until <= self.tick && status.root_until <= self.tick)
+                || (!status.stun.active(self.tick) && !status.root.active(self.tick))
                 || !self.can_cast(caster, AbilitySlot::C, CastTarget::Entity(t.id))
             {
                 continue;
@@ -197,15 +231,17 @@ impl Flight {
         };
         let c_status = w.entities.status(i);
         if w.entities.hp(i) <= 0.
-            || c_status.stun_until > w.tick
-            || c_status.root_until > w.tick
+            || c_status.stun.active(w.tick)
+            || c_status.root.active(w.tick)
             || w.entities.hp(j) <= 0.
         {
             return false;
         }
         let start = w.entities.position(i);
         let next = start.advance(self.goal, self.step);
-        if !w.spell_motion_clear(start, next) || w.bulwark_blocks_leap(i, next) {
+        if (self.kind == KickKind::ElbowDrop && !w.spell_motion_clear(start, next))
+            || w.bulwark_blocks_leap(i, next)
+        {
             return false;
         }
         self.elapsed += 1;
@@ -217,10 +253,10 @@ impl Flight {
             let t_status = w.entities.status(j);
             if !w.visible_index(team, j)
                 || next.dist(target_pos) > self.range
-                || !w.spell_motion_clear(next, target_pos)
+                || (self.kind == KickKind::ElbowDrop && !w.spell_motion_clear(next, target_pos))
                 || (self.kind == KickKind::SuperKick
-                    && (t_status.stun_until > w.tick
-                        || t_status.root_until > w.tick
+                    && (t_status.stun.active(w.tick)
+                        || t_status.root.active(w.tick)
                         || t_status.blocks_movement_impairment(w.tick)))
             {
                 return false;
@@ -229,11 +265,16 @@ impl Flight {
                 source,
                 team,
                 raw,
-                pierce: w.entities[i].item_stats.armor_pierce,
+                caster: i,
+                weapon_component: self.weapon_component,
                 kind: self.kind,
             };
+            let mut contacts = Vec::new();
             match self.kind {
-                KickKind::SuperKick => impact_victim(w, impact, j, events),
+                KickKind::SuperKick => {
+                    impact_victim(w, impact, j, events);
+                    contacts.push(j);
+                }
                 KickKind::ElbowDrop => {
                     let center = target_pos;
                     let mut victims = Vec::new();
@@ -251,9 +292,17 @@ impl Flight {
                             continue;
                         }
                         impact_victim(w, impact, idx, events);
+                        contacts.push(idx);
                     }
                 }
             }
+            // ARAL 01 #18260..64 and #35298..99: the kick credits
+            // the same meter as the two tracked abilities, once per cast.
+            crate::heroes::kits::amael::kick_hit(
+                &mut crate::heroes::engine::HeroKitContext::new(w, events, i),
+                &contacts,
+                self.kind,
+            );
         }
         self.elapsed < 6
     }
@@ -403,20 +452,21 @@ mod tests {
         assert_eq!(w.command(1, cast_c(2)), Err("unsupported kick target"));
 
         // Stunned or rooted enemy hero is accepted (including if CC immunity is also set).
-        w.entities.status_mut(1).stun_until = w.tick + 5;
+        let until = w.tick + 5;
+        w.entities.status_mut(1).stun.set_unattributed(until);
         assert!(w.command(1, cast_c(2)).is_ok());
         w.cancel_cast(1, AbilitySlot::C, CastTarget::Entity(2));
         {
             let root_until = w.tick + 5;
             let s = w.entities.status_mut(1);
-            s.stun_until = 0;
+            s.stun.clear();
             s.reflex = None;
-            s.root_until = root_until;
+            s.root.set_unattributed(root_until);
         }
         w.entities.sync_shield_state(1, w.tick);
         assert!(w.command(1, cast_c(2)).is_ok());
         w.cancel_cast(1, AbilitySlot::C, CastTarget::Entity(2));
-        w.entities.status_mut(1).root_until = 0;
+        w.entities.status_mut(1).root.clear();
 
         // Self and ally rejected.
         assert!(w.command(1, cast_c(1)).is_err());
@@ -449,12 +499,14 @@ mod tests {
         w.entities.set_position(1, Position { x: 24., y: 0. });
 
         // Silenced and stunned caster rejected.
-        w.entities.status_mut(0).silence_until = w.tick + 5;
+        let until = w.tick + 5;
+        w.entities.status_mut(0).silence.set_unattributed(until);
         assert_eq!(w.command(1, cast_c(2)), Err("silenced"));
-        w.entities.status_mut(0).silence_until = 0;
-        w.entities.status_mut(0).stun_until = w.tick + 5;
+        w.entities.status_mut(0).silence.clear();
+        let until = w.tick + 5;
+        w.entities.status_mut(0).stun.set_unattributed(until);
         assert_eq!(w.command(1, cast_c(2)), Err("stunned"));
-        w.entities.status_mut(0).stun_until = 0;
+        w.entities.status_mut(0).stun.clear();
 
         // Insufficient energy and cooldown rejected.
         w.entities.set_energy(0, 79.);
@@ -472,7 +524,8 @@ mod tests {
             for _ in 1..rank {
                 w.command(1, Command::Learn(AbilitySlot::C)).unwrap();
             }
-            w.entities.status_mut(1).root_until = w.tick + 10;
+            let until = w.tick + 10;
+            w.entities.status_mut(1).root.set_unattributed(until);
             w.entities.set_position(3, Position { x: 24., y: 2. });
             w.entities.set_position(5, Position { x: 40., y: 0. });
             let ev = run_kick_cycle(&mut w, 2);
@@ -504,7 +557,8 @@ mod tests {
             w.entities[0].item_stats.armor_pierce = 0.2;
             // Primary rooted hero id=2
             w.entities.set_position(1, Position { x: 24., y: 0. });
-            w.entities.status_mut(1).root_until = w.tick + 10;
+            let until = w.tick + 10;
+            w.entities.status_mut(1).root.set_unattributed(until);
             w.entities[1].stats.armor = 100.;
             // Secondary normal enemy hero id=4 inside ELBOW_DROP_RADIUS
             w.entities.set_position(
@@ -556,14 +610,14 @@ mod tests {
             let expected_primary = crate::items::shop::mitigated(640., 100., 0.2);
             assert!((2000. - w.entities.hp(1) - expected_primary).abs() < 0.01);
             assert_eq!(
-                w.entities.status(1).stun_until,
+                w.entities.status(1).stun.until(),
                 3 + ELBOW_DROP_KNOCKUP_TICKS
             );
             assert_eq!(w.entities.status(1).reveal_until, 33);
 
             assert!((2000. - w.entities.hp(3) - 640.).abs() < 0.01);
             assert_eq!(
-                w.entities.status(3).stun_until,
+                w.entities.status(3).stun.until(),
                 3 + ELBOW_DROP_KNOCKUP_TICKS
             );
             assert_eq!(w.entities.order(3), Command::Stop);
@@ -574,7 +628,7 @@ mod tests {
             assert!(
                 (w.entities.max_hp(5) - w.entities.hp(5) - (640. - expected_barrier)).abs() < 0.01
             );
-            assert_eq!(w.entities.status(5).stun_until, 0);
+            assert_eq!(w.entities.status(5).stun.until(), 0);
             assert_eq!(
                 w.entities.order(5),
                 Command::MoveTo(Position { x: 30., y: 1. })
@@ -585,14 +639,14 @@ mod tests {
             let m_in = w.entities.vitals(m_in_idx);
             assert!(m_in.hp < m_in.max_hp);
             assert_eq!(
-                w.entities.status(m_in_idx).stun_until,
+                w.entities.status(m_in_idx).stun.until(),
                 3 + ELBOW_DROP_KNOCKUP_TICKS
             );
 
             let m_out_idx = w.index(minion_out).unwrap();
             let m_out = w.entities.vitals(m_out_idx);
             assert_eq!(m_out.hp, m_out.max_hp);
-            assert_eq!(w.entities.status(m_out_idx).stun_until, 0);
+            assert_eq!(w.entities.status(m_out_idx).stun.until(), 0);
 
             let kicks: Vec<(u32, KickKind)> = ev
                 .iter()
@@ -625,19 +679,22 @@ mod tests {
         let mut w = setup_amael_aral_world(19, None);
         w.entities.set_position(1, Position { x: 18., y: 0. });
         w.entities.set_position(3, Position { x: 25.5, y: 0. });
-        w.entities.status_mut(3).stun_until = w.tick + 10;
+        let until = w.tick + 10;
+        w.entities.status_mut(3).stun.set_unattributed(until);
         w.entities.set_position(5, Position { x: 40., y: 0. });
         assert_eq!(w.decide(0), cast_c(4));
 
         // Two stunned/rooted heroes: id=2 (dist 2, 0 other nearby) vs id=4 (dist 5.5, +1 minion nearby)
-        w.entities.status_mut(1).root_until = w.tick + 10;
+        let until = w.tick + 10;
+        w.entities.status_mut(1).root.set_unattributed(until);
         let minion_id = w.spawn(1, Kind::Minion, 4, Position { x: 26., y: 0. }, false);
         assert_eq!(w.decide(0), cast_c(4));
 
         // Tie on nearby count (both have 1), pick shortest distance: id=6 (dist 4) beats id=4 (dist 5.5)
         w.entities.set_position(1, Position { x: 40., y: 0. });
         w.entities.set_position(5, Position { x: 24., y: 0. });
-        w.entities.status_mut(5).stun_until = w.tick + 10;
+        let until = w.tick + 10;
+        w.entities.status_mut(5).stun.set_unattributed(until);
         let minion_idx = w.index(minion_id).unwrap();
         w.entities.set_hp(minion_idx, 0.);
         assert_eq!(w.decide(0), cast_c(6));
@@ -649,8 +706,8 @@ mod tests {
         assert_eq!(w.decide(0), cast_c(2));
 
         // No stunned/rooted heroes -> fall back to hero_combat_order target (closest hero id=4 at dist 3)
-        w.entities.status_mut(1).root_until = 0;
-        w.entities.status_mut(3).stun_until = 0;
+        w.entities.status_mut(1).root.clear();
+        w.entities.status_mut(3).stun.clear();
         w.entities.set_position(3, Position { x: 23., y: 0. });
         assert_eq!(w.decide(0), cast_c(4));
     }
@@ -678,6 +735,7 @@ mod tests {
         w.entities[0].item_stats.crystal = 50.;
         w.entities.set_hp(1, 2000.);
         w.entities.set_max_hp(1, 2000.);
+        w.entities[1].stats.shield = 0.;
         let skill = AbilitySlot::C;
         w.command(1, Command::Learn(skill)).unwrap();
         let cast = |target| Command::Cast {
@@ -734,12 +792,12 @@ mod tests {
         assert!(matches!(
             ev[i + 2],
             Event::Combat(CombatEvent::Damage {
-                effect: ImpactEffect::AmaelKick, source: 1, target: 2, amount, ..
-            }) if (amount - 540.).abs() < 0.001
+                effect: ImpactEffect::AmaelSuperKick { .. }, source: 1, target: 2, amount, ..
+            }) if (amount - 390.).abs() < 0.001
         ));
-        assert_eq!(w.entities.hp(1), 1460.);
+        assert_eq!(w.entities.hp(1), 1610.);
         assert_eq!(w.entities.status(1).reveal_until, 73);
-        assert_eq!(w.entities.status(1).stun_until, 0);
+        assert_eq!(w.entities.status(1).stun.until(), 0);
         assert!((w.entities.position(0).dist(victim) - 1.8).abs() < 0.001);
         assert!(w.command(1, cast(2)).is_err());
     }
@@ -750,7 +808,8 @@ mod tests {
         let mut w = setup_amael_aral_world(31, Some(data));
         w.entities.set_position(1, Position { x: 22., y: 0. });
         w.entities.set_position(3, Position { x: 25., y: 0. });
-        w.entities.status_mut(3).stun_until = w.tick + 10;
+        let until = w.tick + 10;
+        w.entities.status_mut(3).stun.set_unattributed(until);
         w.entities.set_position(5, Position { x: 26., y: 1. });
         let minion = w.spawn(1, Kind::Minion, 4, Position { x: 25.5, y: -1. }, false);
         assert_eq!(w.decide(0), cast_c(4));

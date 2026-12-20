@@ -217,9 +217,9 @@ impl Room<'_> {
                     return Command::Stop;
                 }
                 if bb.recall_started_tick.is_some()
-                    && self.entities.status(i).stun_until <= self.tick
-                    && self.entities.status(i).root_until <= self.tick
-                    && self.entities.status(i).silence_until <= self.tick
+                    && !self.entities.status(i).stun.active(self.tick)
+                    && !self.entities.status(i).root.active(self.tick)
+                    && !self.entities.status(i).silence.active(self.tick)
                 {
                     return Command::Recall;
                 }
@@ -368,7 +368,7 @@ impl Room<'_> {
             let should_kite = is_ranged_hero
                 && profile.kite_cooldown_margin < u64::MAX
                 && t.kind == Kind::Hero
-                && !self.has_pending_melee_swing(e.id)
+                && !self.entities.combat_clock(i).swinging()
                 && if hold_active {
                     bb.last_motion_was_kite && self.entities.combat_clock(i).next_attack > self.tick
                 } else {
@@ -559,7 +559,7 @@ impl Room<'_> {
             }
             if e.kind == Kind::Hero
                 && t.kind == Kind::Hero
-                && !self.has_pending_melee_swing(e.id)
+                && !self.entities.combat_clock(i).swinging()
                 && self.entities.combat_clock(i).next_attack > self.tick + 4
                 && e_pos.dist(t_pos) < 4.
             {
@@ -763,8 +763,8 @@ mod tests {
             v0.max_energy = 400.0;
             v0.hp = v0.max_hp * 0.50;
             w.entities.set_vitals(0, v0);
-            w.entities.status_mut(0).slow_until = w.tick + 50;
-            w.entities.status_mut(0).slow_factor = 0.75;
+            let tick = w.tick;
+            w.entities.status_mut(0).slow_from(2, 0.75, tick + 50, tick);
             w.entities.set_gold(0, 5000);
             w.shop.enable_all_store_for_test();
             w.purchase(1, BasicItem::Aegis).unwrap();
@@ -1074,7 +1074,7 @@ mod tests {
             w.entities.set_gold(0, 5000);
             w.purchase(1, BasicItem::Aegis).unwrap();
             w.entities.set_hp(0, w.entities.max_hp(0) * 0.25);
-            w.entities.status_mut(0).slow_until = 200;
+            w.entities.status_mut(0).slow_from(2, 0.75, 200, 0);
             w.entities.set_position(0, Position { x: 17.0, y: 0.0 });
             w.entities.set_position(1, Position { x: 20.0, y: 0.0 });
             w.entities.set_position(3, Position { x: 20.5, y: 0.5 });

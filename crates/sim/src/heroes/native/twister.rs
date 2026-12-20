@@ -34,6 +34,8 @@ pub(crate) struct Dash {
     team: u8,
     goal: Position,
     step: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_tick: Option<u64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     announce: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,6 +69,7 @@ impl Room<'_> {
             source: e.id,
             team: e.team,
             goal,
+            start_tick: None,
             announce: aral,
             kit_heal: None,
             step: distance / (rules.duration[r] * TICK_HZ as f32),
@@ -92,12 +95,19 @@ impl crate::heroes::engine::HeroKitContext<'_, '_> {
         if goal == origin || self.room.bulwark_blocks_leap(self.caster, goal) {
             return;
         }
-        let until = self.tick + (duration * TICK_HZ as f32).ceil() as u64;
+        // ARAL 04 #6410 pays on input. The dash itself starts with
+        // projectile 229 two combat pulses later (#6432).
+        let start_tick = self
+            .room
+            .is_aral_lane()
+            .then_some(self.tick + super::karas::WINDUP);
+        let until = start_tick.unwrap_or(self.tick) + (duration * TICK_HZ as f32).ceil() as u64;
         self.kit_or_insert().forced_move_lock_until = until;
         self.room.entities.spawn_spell(Dash {
             source: self.caster_id(),
             team: self.caster_team(),
             goal,
+            start_tick,
             step: origin.dist(goal) / (duration * TICK_HZ as f32),
             announce: true,
             kit_heal: Some(heal_per_hero),
@@ -118,14 +128,22 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
             ..self.clone()
         }
     }
-    fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+    fn advance(
+        &mut self,
+        _: bevy_ecs::entity::Entity,
+        world: &mut Room<'_>,
+        events: &mut Vec<Event>,
+    ) -> bool {
         let Some(i) = world.index(self.source) else {
             return false;
         };
         let e = &world.entities[i];
         let s = world.entities.status(i);
-        if world.entities.hp(i) <= 0. || s.stun_until > world.tick || s.root_until > world.tick {
+        if world.entities.hp(i) <= 0. || s.stun.active(world.tick) || s.root.active(world.tick) {
             return false;
+        }
+        if self.start_tick.is_some_and(|tick| tick > world.tick) {
+            return true;
         }
         let start = world.entities.position(i);
         let next = start.advance(self.goal, self.step);
@@ -149,6 +167,7 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
                     origin: start,
                     destination: self.goal,
                     kind: crate::ForcedMoveKind::Dash,
+                    lock: None,
                     speed,
                     height: 0.,
                     duration_seconds: duration,
@@ -198,7 +217,11 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
             if let Some(heal) = self.kit_heal {
                 let hero = target.kind == Kind::Hero;
                 let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, i);
-                ctx.deal_damage(j, self.damage, DamageSchool::Crystal, 0., false);
+                if ctx.room.is_aral_lane() {
+                    super::karas::contact(&mut ctx, j, self.damage, 0., 0);
+                } else {
+                    ctx.deal_damage(j, self.damage, DamageSchool::Crystal, 0., false);
+                }
                 if hero && heal > 0. {
                     ctx.heal_unit(i, heal);
                 }

@@ -292,7 +292,7 @@ impl Room<'_> {
         let Some(i) = self.ready_virtual_player(actor_id) else {
             return (None, None);
         };
-        if self.entities.status(i).stun_until > self.tick {
+        if self.entities.status(i).stun.active(self.tick) {
             return (None, None);
         }
         let offset = self.tick + u64::from(actor_id);
@@ -333,11 +333,7 @@ impl Room<'_> {
             return None;
         }
         // AI controller abstains from issuing walking/re-cast orders mid-dash flight.
-        if self
-            .entities
-            .hero_kit(i)
-            .is_some_and(|k| self.tick < k.forced_move_lock_until)
-        {
+        if self.forced_motion_active(i) {
             return None;
         }
         Some(i)
@@ -349,7 +345,7 @@ impl Room<'_> {
         let Some(i) = self.virtual_player_action_due(actor_id) else {
             return out;
         };
-        if self.entities.status(i).stun_until > self.tick {
+        if self.entities.status(i).stun.active(self.tick) {
             out.extend(self.fleeting_song_response(i));
             return out;
         }

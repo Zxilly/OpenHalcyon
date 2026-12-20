@@ -1,6 +1,7 @@
 use super::{TalentModSpec, TalentRarity, TalentSlotScope, TalentSpec, TalentSpecial};
+use halcyon_data::ModeledTalent;
 
-const fn mod_s(label: &'static str, base: f32, per_level: f32) -> TalentModSpec {
+const fn mod_s(label: &'static str, base: f32, per_level: f32) -> TalentModSpec<'static> {
     TalentModSpec::new(label, base, per_level, 0.0, 0.0, 0.0)
 }
 
@@ -10,7 +11,7 @@ const fn mod_c(
     per_level: f32,
     cp_ratio: f32,
     clamp: f32,
-) -> TalentModSpec {
+) -> TalentModSpec<'static> {
     TalentModSpec::new(label, base, per_level, cp_ratio, 0.0, clamp)
 }
 
@@ -780,7 +781,7 @@ pub(crate) static ALL_TALENTS: &[TalentSpec] = &[
         special: TalentSpecial::None,
     },
     TalentSpec {
-        id: "Talent_Gwen_SpeedLoader",
+        id: ModeledTalent::SpeedLoader.as_str(),
         hero_id: Some("Gwen"),
         rarity: TalentRarity::Rare,
         scope: TalentSlotScope::SlotA,
@@ -788,7 +789,7 @@ pub(crate) static ALL_TALENTS: &[TalentSpec] = &[
             mod_s("DAMAGE_MODIFIER", 0.9, 0.025),
             mod_s("ENERGY_MODIFIER", 0.5, 0.0),
         ],
-        special: TalentSpecial::ModeledSpeedLoader,
+        special: TalentSpecial::Modeled(ModeledTalent::SpeedLoader),
     },
     TalentSpec {
         id: "Talent_Gwen_ThreeOfAKind",
@@ -1272,7 +1273,7 @@ pub(crate) static ALL_TALENTS: &[TalentSpec] = &[
         special: TalentSpecial::LyraGythianWardCleanseBarrier,
     },
     TalentSpec {
-        id: "Talent_Lyra_MobileBulwark",
+        id: ModeledTalent::MobileBulwark.as_str(),
         hero_id: Some("Lyra"),
         rarity: TalentRarity::Epic,
         scope: TalentSlotScope::SlotB,
@@ -1280,7 +1281,7 @@ pub(crate) static ALL_TALENTS: &[TalentSpec] = &[
             mod_s("BONUS_DURATION", 1.4, 0.4),
             mod_s("PASSIVE_CRYSTAL_POWER", 0.075, 0.025),
         ],
-        special: TalentSpecial::ModeledMobileBulwark,
+        special: TalentSpecial::Modeled(ModeledTalent::MobileBulwark),
     },
     TalentSpec {
         id: "Talent_Lyra_TwinMissiles",
@@ -1570,7 +1571,7 @@ pub(crate) static ALL_TALENTS: &[TalentSpec] = &[
         special: TalentSpecial::RingoSplitShotB,
     },
     TalentSpec {
-        id: "Talent_Ringo_LongShot",
+        id: ModeledTalent::LongShot.as_str(),
         hero_id: Some("Ringo"),
         rarity: TalentRarity::Rare,
         scope: TalentSlotScope::SlotA,
@@ -1579,7 +1580,7 @@ pub(crate) static ALL_TALENTS: &[TalentSpec] = &[
             mod_s("BONUS_RANGE", 4.0, 0.0),
             mod_s("COOLDOWN_MODIFIER", 1.35, -0.02),
         ],
-        special: TalentSpecial::ModeledLongShot,
+        special: TalentSpecial::Modeled(ModeledTalent::LongShot),
     },
     TalentSpec {
         id: "Talent_Ringo_SpikedBrew",

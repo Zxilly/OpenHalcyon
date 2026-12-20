@@ -15,7 +15,7 @@ use crate::heroes::talents::{
 };
 use crate::{Command, Event, Kind, Position, World};
 
-fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32) {
+pub(super) fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32) {
     let mut w = World::new(seed, 10);
     w.enable_builtin_hero_kits();
 
@@ -66,42 +66,6 @@ fn prepare_hero_matchup(spec: &HeroKitSpec, seed: u64) -> (World, u32, u32, u32)
     let aid = w.entities[ally_idx].id;
     let eid = w.entities[enemy_idx].id;
     (w, hid, aid, eid)
-}
-
-fn inara_aral_world() -> crate::World {
-    let data = GameData::builtin();
-    let mut world = World::from_data(440, 6, data).unwrap();
-    world.use_six_human_roster().unwrap();
-    world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
-    world.select_hero(0, "Inara", data).unwrap();
-    world.use_aral_lane().unwrap();
-    world.enable_builtin_hero_kits();
-    world
-}
-
-#[test]
-fn inara_aral_kick_uses_lane_minion_travel_speed() {
-    let mut world = inara_aral_world();
-    world
-        .entities
-        .set_position(0, Position { x: -42.48, y: 5.1 });
-    let victim = Position { x: -39.5, y: 4.5 };
-    world.entities.set_position(1, victim);
-    world.entities[1].kind = Kind::Minion;
-    world.entities[1].type_id = halcyon_data::EntityTemplate::RangedMinion.as_raw();
-    let mut events = Vec::new();
-    world
-        .kit_execute_release(0, AbilitySlot::B, 1, CastTarget::Point(victim), &mut events)
-        .unwrap();
-    assert!(
-        events.iter().any(|event| matches!(event,
-            Event::Combat(CombatEvent::ForcedMove {
-                actor: 2, source: 1, kind: crate::ForcedMoveKind::Knockback, speed: 30.,
-                destination, duration_seconds, ..
-            }) if (victim.dist(*destination) / 30. - duration_seconds).abs() < 1e-5
-        )),
-        "{events:?}"
-    );
 }
 
 #[test]
@@ -189,92 +153,6 @@ fn minion_pursuit_waits_for_knockback_landing() {
 }
 
 #[test]
-fn inara_kick_origin_includes_the_close_wave_and_excludes_targets_outside_the_cone() {
-    use halcyon_data::EntityTemplate;
-
-    let mut world = inara_aral_world();
-    world.install_map_data(GameData::builtin()).unwrap();
-    // b98d3255 #27454..#27486. The aim point was more than three
-    // units from both the ranged minion and the enemy hero.
-    let origin = Position {
-        x: -40.58981,
-        y: 4.85055,
-    };
-    let aim = Position {
-        x: -36.0735,
-        y: 6.26522,
-    };
-    world.entities.set_position(0, origin);
-    for (i, template, x) in [
-        (1, EntityTemplate::RangedMinion, -39.5),
-        (3, EntityTemplate::TankMinion, -38.5),
-    ] {
-        world.entities[i].kind = Kind::Minion;
-        world.entities[i].type_id = template.as_raw();
-        world.entities.set_position(i, Position { x, y: 4.5 });
-    }
-    world.entities.set_position(
-        5,
-        Position {
-            x: -39.84557,
-            y: 5.64526,
-        },
-    );
-    let mut events = vec![];
-    world
-        .kit_execute_release(0, AbilitySlot::B, 1, CastTarget::Point(aim), &mut events)
-        .unwrap();
-    for actor in [2, 4, 6] {
-        assert!(
-            events.iter().any(|e| matches!(e,
-                Event::Combat(CombatEvent::ForcedMove {
-                    actor: target, source: 1, kind: crate::ForcedMoveKind::Knockback, speed: 30., ..
-                }) if *target == actor
-            )),
-            "missed actor {actor}: {events:?}"
-        );
-    }
-    assert!(events.iter().any(|e| matches!(e,
-        Event::Combat(CombatEvent::ForcedMove {
-            actor: 1, kind: crate::ForcedMoveKind::Bounce, speed, ..
-        }) if (*speed - 22.50078).abs() < 0.001
-    )));
-
-    assert_eq!(
-        world.entities.status(1).stun_until,
-        world.tick + crate::TICK_HZ / 2,
-        "ranged minion should hit a wall: {events:?}"
-    );
-    // A short point command still specifies a direction. Do not kick
-    // actors behind the caster, off to one side, or beyond the five-unit tip.
-    let mut miss = inara_aral_world();
-    miss.entities.set_position(0, origin);
-    for (i, x, y) in [(1, -1., 0.), (3, 0., 1.), (5, 5.1, 0.)] {
-        miss.entities.set_position(
-            i,
-            Position {
-                x: origin.x + x,
-                y: origin.y + y,
-            },
-        );
-    }
-    events.clear();
-    let aim = Position {
-        x: origin.x + 1.,
-        y: origin.y,
-    };
-    miss.kit_execute_release(0, AbilitySlot::B, 1, CastTarget::Point(aim), &mut events)
-        .unwrap();
-    assert!(!events.iter().any(|e| matches!(
-        e,
-        Event::Combat(CombatEvent::ForcedMove {
-            kind: crate::ForcedMoveKind::Knockback,
-            ..
-        })
-    )));
-}
-
-#[test]
 fn aral_ringo_split_skips_a_hidden_or_untargetable_first_candidate() {
     let data = GameData::builtin();
     for hidden in [true, false] {
@@ -305,7 +183,7 @@ fn aral_ringo_split_skips_a_hidden_or_untargetable_first_candidate() {
         }
         let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
         let split = super::ringo_split_shot(&mut ctx, 1, 100.).unwrap();
-        assert_eq!(split.target, CastTarget::Entity(6));
+        assert_eq!(split.cast().target, CastTarget::Entity(6));
     }
 }
 
@@ -498,101 +376,6 @@ fn joule_heavy_plating_follows_walk_and_basic_attack_facing() {
     world.command(joule, Command::Stop).unwrap();
     hit_from(&mut world, rear, Weapon, 70.);
     hit_from(&mut world, front, Weapon, 100.);
-}
-
-#[test]
-fn inara_dance_on_rise_splits_bonus_weapon_and_crystal_before_mitigation() {
-    use crate::DamageSchool::{Crystal, Weapon};
-    use halcyon_data::EntityTemplate;
-
-    let cast = |rise: bool, kind, rank, base: f32, bonus: f32, crystal: f32| {
-        let (mut world, source, _, target) =
-            prepare_hero_matchup(kit_spec_by_hero_id("Inara").unwrap(), 440);
-        if rise {
-            world.use_sovereigns_rise_5v5(None).unwrap();
-        }
-        let victim = world.index(target).unwrap();
-        world.entities.set_position(0, Position { x: 10., y: 0. });
-        world
-            .entities
-            .set_position(victim, Position { x: 13., y: 0. });
-        world.entities[0].stats.weapon = base + bonus;
-        world.entities[0].item_stats.bonus_weapon = bonus;
-        world.entities[0].item_stats.crystal = crystal;
-        world.entities[victim].kind = kind;
-        world.entities[victim].type_id = EntityTemplate::Idris.as_raw();
-        world.entities[victim].stats.armor = if kind == Kind::Hero { 30. } else { 0. };
-        world.entities[victim].stats.shield = if kind == Kind::Hero { 20. } else { 0. };
-        let before = world.entities.hp(victim);
-        let mut events = Vec::new();
-        world
-            .kit_execute_release(0, AbilitySlot::A, rank, CastTarget::SelfCast, &mut events)
-            .unwrap();
-        let hits: Vec<_> = events
-            .iter()
-            .filter_map(|event| match *event {
-                Event::Combat(crate::CombatEvent::Damage {
-                    source: attacker,
-                    target: hit,
-                    effect: crate::ImpactEffect::InaraDanceOfLeaves,
-                    amount,
-                    presentation: Some(p),
-                    ..
-                }) if (source, target) == (attacker, hit) => Some((p.school, amount)),
-                _ => None,
-            })
-            .collect();
-        let total: f32 = hits.iter().map(|(_, amount)| amount).sum();
-        assert!((before - world.entities.hp(victim) - total).abs() < 0.001);
-        hits
-    };
-    // The recorded 10% weapon layer yields 7.8 bonus on Inara's 78 base.
-    let hero = cast(true, Kind::Hero, 1, 78., 7.8, 0.);
-    assert_eq!(hero, cast(true, Kind::Hero, 1, 200., 7.8, 0.));
-    assert!(matches!(hero.as_slice(), [(Weapon, _), (Crystal, _)]));
-    assert!((hero[0].1 - 7.2).abs() < 0.001);
-    assert!((hero[1].1 - 80. / 1.2).abs() < 0.001);
-    let lane = cast(true, Kind::Minion, 2, 84.6, 8.46, 30.);
-    assert!(matches!(lane.as_slice(), [(Weapon, _), (Crystal, _)]));
-    assert!((lane[0].1 - 5.076).abs() < 0.001);
-    assert!((lane[1].1 - 91.).abs() < 0.001);
-    assert_eq!(cast(true, Kind::Minion, 1, 78., 0., 0.), [(Crystal, 40.)]);
-    let other = cast(false, Kind::Minion, 1, 78., 0., 0.);
-    assert!(matches!(other.as_slice(), [(Weapon, _)]));
-    assert!((other[0].1 - (80. + 78. * 1.2) * 0.6).abs() < 0.001);
-}
-
-#[test]
-fn inara_dance_reaches_the_observed_rise_outer_turret_edge() {
-    let data = GameData::builtin();
-    let mut world = World::from_data(440, 10, data).unwrap();
-    world.use_sovereigns_rise_5v5(Some(data)).unwrap();
-    world.enable_builtin_hero_kits();
-    world.entities[0].type_id = halcyon_data::EntityTemplate::Inara.as_raw();
-    world.entities[0].item_stats.bonus_weapon = 7.8;
-    // c65272bb, 75.526s, near the enemy outer turret at (21.3, 57.5).
-    let tower = world.index(2013 - 1499).unwrap();
-    let pos = world.entities.position(tower);
-    let before = world.entities.hp(tower);
-    for (x, y, expected) in [(pos.x - 10., pos.y, 0), (15.201544, 58.39054, 2)] {
-        world.entities.set_position(0, Position { x, y });
-        let mut events = Vec::new();
-        world
-            .kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut events)
-            .unwrap();
-        let hits = events
-            .iter()
-            .filter(|event| {
-                matches!(event, Event::Combat(crate::CombatEvent::Damage {
-                    target,
-                    effect: crate::ImpactEffect::InaraDanceOfLeaves,
-                    ..
-                }) if *target == world.entities[tower].id)
-            })
-            .count();
-        assert_eq!(hits, expected);
-    }
-    assert!(world.entities.hp(tower) < before);
 }
 
 #[test]
@@ -827,7 +610,9 @@ fn pick_target(
 ) -> CastTarget {
     match targeting {
         CastTargeting::InstantSelf => CastTarget::SelfCast,
-        CastTargeting::TargetEnemy | CastTargeting::TargetAnyHero => CastTarget::Entity(enemy_id),
+        CastTargeting::TargetEnemy
+        | CastTargeting::TargetEnemyHero
+        | CastTargeting::TargetAnyHero => CastTarget::Entity(enemy_id),
         CastTargeting::TargetAlly => CastTarget::Entity(ally_id),
         CastTargeting::TargetAllyOrSelf => CastTarget::SelfCast,
         CastTargeting::GroundPoint
@@ -868,7 +653,7 @@ fn blackfeather_heartthrob_basic_strikes_follow_crystal_ratio_and_target_cap() {
     }
 }
 
-fn step_ticks(w: &mut World, n: usize) -> Vec<Event> {
+pub(super) fn step_ticks(w: &mut World, n: usize) -> Vec<Event> {
     let mut out = Vec::new();
     for _ in 0..n {
         out.extend(w.step());
@@ -982,23 +767,40 @@ fn amael_b_backsteps_then_hits_once_on_the_forward_dash() {
         .unwrap();
     assert_eq!(horizontal_dashes(&events, source), [(24., 22., 20., 0.1)]);
     assert_eq!(world.entities.hp(victim), before);
-    events.clear();
-    world.tick += 1;
-    world.tick_hero_kits(&mut events);
-    assert!(horizontal_dashes(&events, source).is_empty());
+    world.entities[victim].bot = false;
+    let windup = step_ticks(&mut world, 5);
+    assert!(horizontal_dashes(&windup, source).is_empty());
     assert_eq!(world.entities.hp(victim), before);
-    world.tick += 1;
-    world.tick_hero_kits(&mut events);
-    assert_eq!(horizontal_dashes(&events, source), [(22., 31., 45., 0.2)]);
-    let after = world.entities.hp(victim);
-    assert!(after < before);
-    events.clear();
-    for _ in 0..5 {
-        world.tick += 1;
-        world.tick_hero_kits(&mut events);
-    }
-    assert!(horizontal_dashes(&events, source).is_empty());
-    assert_eq!(world.entities.hp(victim), after);
+    assert_eq!(world.entities.position(0), Position { x: 22., y: 0. });
+    let release = world.step();
+    assert_eq!(horizontal_dashes(&release, source), [(22., 31., 45., 0.2)]);
+    assert_eq!(world.entities.hp(victim), before);
+    let sweep = step_ticks(&mut world, 4);
+    assert_eq!(world.entities.position(0), Position { x: 31., y: 0. });
+    assert!(world.entities.hp(victim) < before);
+    // The setup grants 120 bonus weapon power. One contact has two
+    // damage components and only the first owns a reveal pair.
+    let parts: Vec<_> = sweep
+        .iter()
+        .filter_map(|e| match e {
+            Event::Combat(CombatEvent::Damage {
+                source: caster,
+                target: hit,
+                effect: crate::ImpactEffect::AmaelDash { reveal },
+                presentation: Some(damage),
+                ..
+            }) if *caster == source && *hit == target => Some((damage.school, reveal.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        parts,
+        [
+            (crate::DamageSchool::Weapon, true),
+            (crate::DamageSchool::Crystal, false)
+        ]
+    );
+    assert!(horizontal_dashes(&sweep, source).is_empty());
 }
 
 #[test]
@@ -1062,10 +864,10 @@ fn amael_pump_it_up_boosts_weapon_and_stuns_on_the_next_ability_hit() {
     cast(&mut world, AbilitySlot::C);
     assert!((0..50).any(|_| {
         world.step();
-        world.entities.status(target_index).stun_until > world.tick
+        world.entities.status(target_index).stun.active(world.tick)
     }));
     assert_eq!(
-        world.entities.status(target_index).stun_until,
+        world.entities.status(target_index).stun.until(),
         world.tick + 3 * crate::TICK_HZ / 2
     );
     assert_eq!(world.entities.hero_kit(0).unwrap().counters[0], 1);
@@ -1451,7 +1253,7 @@ fn ardan_vanguard_applies_one_speed_and_barrier_to_the_recipient_at_landing() {
         let applied = events
             .iter()
             .filter_map(|event| match event {
-                Event::Combat(CombatEvent::BuffApplied { buff })
+                Event::Combat(CombatEvent::BuffApplied { buff, .. })
                     if buff.target == target
                         && matches!(
                             buff.kind,
@@ -1507,7 +1309,7 @@ fn ardan_vanguard_does_not_transfer_to_the_caster_when_the_recipient_dies_in_fli
     }
     assert!(!events.iter().any(|event| matches!(
         event,
-        Event::Combat(CombatEvent::BuffApplied { buff })
+        Event::Combat(CombatEvent::BuffApplied { buff, .. })
             if buff.source == source && matches!(
                 buff.kind, crate::SimBuffKind::ArdanVanguardSpeed | crate::SimBuffKind::ArdanVanguard
             )
@@ -1694,7 +1496,7 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
         .unwrap();
         step_ticks(&mut w, 25);
         assert!(
-            w.entities.status(enemy_idx).stun_until > w.tick || w.entities.hp(enemy_idx) < 4000.0
+            w.entities.status(enemy_idx).stun.active(w.tick) || w.entities.hp(enemy_idx) < 4000.0
         );
     }
 
@@ -2049,16 +1851,20 @@ fn baron_casts_succeed_during_continuous_joystick_move_and_leap_lands_cleanly() 
         }),
     )
     .unwrap();
-    let evs_b = step_ticks(&mut w, 4);
-    assert!(evs_b.iter().any(|ev| matches!(
-        ev,
-        Event::Combat(CombatEvent::Cast {
-            source,
-            slot: AbilitySlot::B,
-            ..
-        }) if *source == hid
-    )));
-    assert!(w.entities.position(0).x > b_origin.x + 3.0);
+    let mut released = false;
+    for _ in 0..2 * crate::TICK_HZ {
+        let events = w.step();
+        released |= events.iter().any(|ev| matches!(
+            ev,
+            Event::Combat(CombatEvent::Cast { source, slot: AbilitySlot::B, .. }) if *source == hid
+        ));
+        if w.is_baron_quick_attack_active(hid) {
+            break;
+        }
+    }
+    assert!(released);
+    assert_eq!(w.baron_quick_attack_charges(hid), 2);
+    assert!(w.entities.position(0).dist(b_goal) < 0.01);
 
     w.command(
         hid,
@@ -2162,9 +1968,9 @@ mod batch_b_tests {
     ) -> CastTarget {
         match targeting {
             CastTargeting::InstantSelf => CastTarget::SelfCast,
-            CastTargeting::TargetEnemy | CastTargeting::TargetAnyHero => {
-                CastTarget::Entity(enemy_id)
-            }
+            CastTargeting::TargetEnemy
+            | CastTargeting::TargetEnemyHero
+            | CastTargeting::TargetAnyHero => CastTarget::Entity(enemy_id),
             CastTargeting::TargetAlly => CastTarget::Entity(ally_id),
             CastTargeting::TargetAllyOrSelf => CastTarget::Entity(hid),
             CastTargeting::GroundPoint
@@ -2173,7 +1979,7 @@ mod batch_b_tests {
         }
     }
 
-    fn step_ticks(w: &mut World, n: usize) -> Vec<Event> {
+    pub(super) fn step_ticks(w: &mut World, n: usize) -> Vec<Event> {
         let mut out = Vec::new();
         for _ in 0..n {
             out.extend(w.step());
@@ -2640,9 +2446,9 @@ mod wave_a_hero_kit_gap_tests {
     ) -> CastTarget {
         match targeting {
             CastTargeting::InstantSelf => CastTarget::SelfCast,
-            CastTargeting::TargetEnemy | CastTargeting::TargetAnyHero => {
-                CastTarget::Entity(enemy_id)
-            }
+            CastTargeting::TargetEnemy
+            | CastTargeting::TargetEnemyHero
+            | CastTargeting::TargetAnyHero => CastTarget::Entity(enemy_id),
             CastTargeting::TargetAlly => CastTarget::Entity(ally_id),
             CastTargeting::TargetAllyOrSelf => CastTarget::Entity(hid),
             CastTargeting::GroundPoint
@@ -2715,7 +2521,7 @@ mod wave_a_hero_kit_gap_tests {
             .unwrap();
             let stunned = (0..30).any(|_| {
                 step_n(&mut w, 1);
-                w.entities.status(eidx).stun_until > w.tick
+                w.entities.status(eidx).stun.active(w.tick)
             });
             assert!(
                 stunned,
@@ -2723,7 +2529,7 @@ mod wave_a_hero_kit_gap_tests {
                 w.tick,
                 w.entities.hp(eidx),
                 w.entities.position(eidx),
-                w.entities.status(eidx).stun_until,
+                w.entities.status(eidx).stun.until(),
                 w.entities.cast(0),
                 w.entities.hero_kit(0).and_then(|k| k.talent.as_ref()),
             );
@@ -2788,7 +2594,7 @@ mod wave_a_hero_kit_gap_tests {
                     step_n(&mut w, 1);
                     w.entities
                         .spells::<KitEffect>()
-                        .filter(|eff| matches!(eff.kind, KitEffectKind::DelayedBlast { .. }))
+                        .filter(|eff| matches!(eff.kind, KitEffectKind::CelesteBlast { .. }))
                         .count()
                 })
                 .max()
@@ -2845,15 +2651,15 @@ mod wave_a_hero_kit_gap_tests {
             let rooted = (0..90).any(|_| {
                 step_n(&mut wf, 1);
                 talent_speed_applied |= wf.kit_bonus_stats(0).move_speed_flat > 0.0;
-                wf.entities.status(eidx).root_until > wf.tick
+                wf.entities.status(eidx).root.active(wf.tick)
             });
             assert!(
                 rooted,
                 "FlickerDustRootAndSpeed should root enemy (tick={}, hp={}, root_until={}, slow_until={}, cast={:?}, zones={}, ms={})",
                 wf.tick,
                 wf.entities.hp(eidx),
-                wf.entities.status(eidx).root_until,
-                wf.entities.status(eidx).slow_until,
+                wf.entities.status(eidx).root.until(),
+                wf.entities.status(eidx).generic_slow_until(),
                 wf.entities.cast(0),
                 wf.entities.spells::<KitEffect>().count(),
                 wf.kit_bonus_stats(0).move_speed_flat,
@@ -2876,7 +2682,7 @@ mod wave_a_hero_kit_gap_tests {
             let pets = wo
                 .entities
                 .spells::<KitEffect>()
-                .filter(|eff| matches!(eff.kind, KitEffectKind::SummonPet { .. }))
+                .filter(|eff| matches!(eff.kind, KitEffectKind::SummonPet(_)))
                 .count();
             assert!(pets >= 1, "Fortress A should spawn wolves with talent");
             let base_crit = wo.kit_bonus_stats(0).crit_chance;
@@ -2912,7 +2718,7 @@ mod wave_a_hero_kit_gap_tests {
                     .count(),
                 1
             );
-            assert!(wg.entities.status(eidx).stun_until > wg.tick);
+            assert!(wg.entities.status(eidx).stun.active(wg.tick));
         }
 
         // 5. Grumpjaw C eats multiple, Gwen C 3 cards, Idris B 3 chakrams, Ishtar C blade attack speed.
@@ -3744,6 +3550,81 @@ fn ishtar_c_empowered_damage_scales_with_level_and_persists_beyond_eight_attacks
 }
 
 #[test]
+fn ishtar_shadow_razor_keeps_the_four_commanded_blades_at_their_destination() {
+    use halcyon_data::CombatChildTemplate as Child;
+    let data = GameData::builtin();
+    let mut world = World::from_data(77, 2, data).unwrap();
+    world.assign_teams(&[0, 1]).unwrap();
+    world.enable_builtin_hero_kits();
+    world.select_hero(0, "Ishtar", data).unwrap();
+    world.entities[0].bot = false;
+    world.entities[1].bot = false;
+    world.entities.set_ability_ranks(0, [1, 1, 1]);
+    world.entities.set_position(0, Position { x: 24., y: 0. });
+    world.entities.set_position(1, Position { x: 40., y: 0. });
+    world.entities[1].stats.shield = 0.;
+    let owner = world.entities[0].id;
+    let enemy = world.entities[1].id;
+    let blades = |w: &World| {
+        w.entities
+            .iter_views()
+            .filter(|a| {
+                a.owner == Some(owner) && a.hp() > 0. && a.type_id == Child::IshtarMinion.as_raw()
+            })
+            .map(|a| (a.id, a.position()))
+            .collect::<Vec<_>>()
+    };
+    let cast = |slot, target| Command::Cast { slot, target };
+    world
+        .command(owner, cast(AbilitySlot::C, CastTarget::SelfCast))
+        .unwrap();
+    step_ticks(&mut world, 16);
+    let mut previous = blades(&world);
+    assert_eq!(previous.len(), 4);
+    let destination = Position { x: 31., y: 0. };
+    world
+        .command(owner, cast(AbilitySlot::A, CastTarget::Point(destination)))
+        .unwrap();
+    for _ in 0..24 {
+        world.step();
+        let current = blades(&world);
+        assert_eq!(current.len(), 4);
+        for ((id, pos), (last, from)) in current.iter().zip(&previous) {
+            assert_eq!(id, last);
+            assert!(
+                from.dist(*pos) <= 24. / crate::TICK_HZ as f32 + 0.001,
+                "blade {id} jumped from {from:?} to {pos:?}"
+            );
+        }
+        previous = current;
+    }
+    assert!(
+        previous.iter().all(|(_, p)| p.dist(destination) < 0.001),
+        "{previous:?}"
+    );
+    // Blade Whirl reads the same positions as replication. None of the
+    // four blades can return to the caster before the next command.
+    world.entities.set_position(1, destination);
+    world
+        .command(owner, cast(AbilitySlot::B, CastTarget::SelfCast))
+        .unwrap();
+    let hits = step_ticks(&mut world, 12)
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Combat(CombatEvent::Damage {
+                source,
+                target,
+                amount,
+                ..
+            }) if source == owner && target == enemy => Some(amount),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(hits, [40., 30., 30., 30.]);
+    assert_eq!(blades(&world), previous);
+}
+
+#[test]
 fn ishtar_living_blades_attack_with_their_owner() {
     let data = GameData::builtin();
     for (slot, aim, expected_blades) in [
@@ -4192,7 +4073,7 @@ fn ishtar_blade_storm_hits_around_actual_blades_and_reduces_overlap() {
             &[40.][..]
         };
         assert_eq!(damage, expected);
-        assert!(world.entities.status(1).slow_until > world.tick);
+        assert!(world.entities.status(1).generic_slow_until() > world.tick);
         assert!(world.kit_bonus_stats(0).move_speed_flat > 0.);
     }
 }
@@ -4332,7 +4213,7 @@ fn tony_perk_barrier_and_lockout_use_separate_deadlines_and_taunt_resets_only_lo
         let applied = events
             .iter()
             .filter_map(|event| match event {
-                Event::Combat(CombatEvent::BuffApplied { buff }) => {
+                Event::Combat(CombatEvent::BuffApplied { buff, .. }) => {
                     Some((buff.kind, buff.remaining_seconds))
                 }
                 _ => None,
@@ -4421,7 +4302,11 @@ fn tony_rise_punches_are_single_weapon_hits_and_only_the_live_third_is_special()
             .melee_swing(passives, 0.);
             events.clear();
             world.tick = due;
-            assert!(!swing.advance(&mut world, &mut events));
+            assert!(!swing.advance(
+                bevy_ecs::entity::Entity::PLACEHOLDER,
+                &mut world,
+                &mut events
+            ));
             let hits: Vec<_> = events
                 .iter()
                 .filter_map(|event| match *event {
@@ -4493,13 +4378,13 @@ fn tony_jawbreaker_hits_share_a_deadline_and_consume_the_speed_boost() {
             }
             w.tick += crate::TICK_HZ;
             w.kit_on_basic_attack(0, target, 100., false, &mut events);
-            assert_eq!(w.entities.status(target).stun_until > w.tick, n == 2);
+            assert_eq!(w.entities.status(target).stun.active(w.tick), n == 2);
         }
         if hits < 3 {
             w.tick = 4 * crate::TICK_HZ;
             w.reconcile_sim_buffs(&mut events);
             w.kit_on_basic_attack(0, target, 100., false, &mut events);
-            assert!(w.entities.status(target).stun_until <= w.tick);
+            assert!(!w.entities.status(target).stun.active(w.tick));
         }
         let punches = events.iter().filter(|event| matches!(event,
             Event::Combat(CombatEvent::ForcedMove { actor: id, kind: crate::ForcedMoveKind::Dash,
@@ -4644,6 +4529,28 @@ fn rona_basic_hits_one_target_and_builds_bloodrage() {
         )));
         assert_eq!(world.kit_resource_value(0), 8.0);
     }
+}
+
+#[test]
+fn aral_rona_bloodrage_emits_the_full_amount_at_cap() {
+    let data = GameData::builtin();
+    let mut world = World::from_data(260, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.select_hero(0, "Hero016", data).unwrap();
+    world.use_aral_lane().unwrap();
+    world.enable_builtin_hero_kits();
+    world
+        .purchase(1, crate::BasicItem::StormguardBanner)
+        .unwrap();
+    let mut events = Vec::new();
+    world.set_kit_resource(0, 100., 100., &mut events);
+    events.clear();
+    super::aral_rona_damaged(&mut HeroKitContext::new(&mut world, &mut events, 0), 16.);
+    // #4459 is a full level-four tank minion reward despite #4349 and #4438.
+    assert!(
+        matches!(events.as_slice(),[Event::Progression(crate::ProgressionEvent::Bloodrage{id:1,delta})] if (delta-0.3958045).abs()<0.000001)
+    );
+    assert_eq!(world.actor_bloodrage(1), Some((100., 100.)));
 }
 
 #[test]
@@ -5648,7 +5555,7 @@ mod directed_b_slots {
             let mut events = Vec::new();
             world.kit_on_basic_attack(0, index, 60.0, false, &mut events);
             assert!(events.iter().any(|event| matches!(event,
-                Event::Combat(CombatEvent::BuffApplied { buff })
+                Event::Combat(CombatEvent::BuffApplied { buff, .. })
                     if buff.kind == crate::SimBuffKind::SkyeTargetLock
                         && buff.source == source && buff.target == target
                         && buff.remaining_seconds == duration
@@ -5685,7 +5592,7 @@ mod directed_b_slots {
         assert!(world.command(actor, b(CastTarget::Point(dest))).is_err());
         world.command(actor, Command::Attack(enemy)).unwrap();
         assert!((0..80).any(|_| world.step().iter().any(|event| matches!(event,
-            Event::Combat(CombatEvent::BuffApplied { buff })
+            Event::Combat(CombatEvent::BuffApplied { buff, .. })
                 if buff.source == actor && buff.target == enemy && buff.kind == crate::SimBuffKind::SkyeTargetLock
         ))));
         world.command(actor, Command::Stop).unwrap();
@@ -5868,7 +5775,7 @@ fn vox_pulse_basic_attack_and_sonic_zoom_launch_resonance_at_impact() {
             .kit_execute_release(0, AbilitySlot::B, 5, CastTarget::SelfCast, &mut events)
             .unwrap();
         assert!(events.iter().any(|event| matches!(event,
-            Event::Combat(CombatEvent::BuffApplied { buff })
+            Event::Combat(CombatEvent::BuffApplied { buff, .. })
                 if buff.source == vox && buff.target == marked && buff.kind == SimBuffKind::VoxResonance
         )));
         events.clear();
@@ -6044,7 +5951,7 @@ fn marksman_buffs_apply_update_and_end_on_consume_expiry_and_death() {
         let instance = events
             .iter()
             .find_map(|e| match e {
-                Event::Combat(CombatEvent::BuffApplied { buff })
+                Event::Combat(CombatEvent::BuffApplied { buff, .. })
                     if buff.kind == kind
                         && buff.source == source
                         && buff.target == target
@@ -6249,7 +6156,7 @@ fn kestrel_mist_trap_requires_kestrel_damage_after_arming() {
             if *source == kestrel && *actor == target
         )
     ));
-    assert!(world.entities.status(victim).stun_until > world.tick);
+    assert!(world.entities.status(victim).stun.active(world.tick));
 }
 
 #[test]
@@ -6405,6 +6312,39 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn action_speed_grants_cross_fall_back_and_decay_from_tick_zero() {
+        use crate::heroes::engine::{BuffStatKind, marks};
+        let (mut world, _, _) = matchup("Lyra");
+        world.tick = 0;
+        let mut events = Vec::new();
+        let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        ctx.add_decaying_speed_mark(0, marks::LYRA_PORTAL_SPEED, 2.4, 1.);
+        ctx.add_decaying_speed_mark(0, marks::LYRA_SIGIL_SPEED, 1.5, 2.);
+        ctx.add_action_speed_boost(0, 0.6, 1.5);
+        ctx.add_action_speed_boost(0, 0.5, 2.25);
+        ctx.add_buff(0, BuffStatKind::MoveSpeedFlat, 0.25, 2.5);
+        for (tick, expected) in [
+            (0, 2.4),
+            (10, 1.2),
+            (11, 1.0875),
+            (20, 0.75),
+            (25, 0.6),
+            (30, 0.5),
+            (40, 0.5),
+            (45, 0.),
+        ] {
+            world.tick = tick;
+            let stats = world.kit_bonus_stats(0);
+            assert!(
+                (stats.action_speed - expected).abs() < 1e-5,
+                "{tick} {stats:?}"
+            );
+            assert_eq!(stats.move_speed_flat, 0.25);
+            assert!(stats.flat_decay.is_none());
+        }
+    }
+
+    #[test]
     fn varya_charged_speed_decays_once_and_a_killing_basic_hit_does_not_charge() {
         for killed in [false, true] {
             let (mut world, source, enemy) = matchup("Varya");
@@ -6435,17 +6375,13 @@ mod mage_mechanics {
                 !killed
             );
             assert!(!has_buff(&world, 0, SimBuffKind::MoveSpeedBoost));
-            let kit = world.entities.hero_kit(0).unwrap();
-            assert_eq!(
-                kit.active_action_speed(world.tick),
-                if killed { 0. } else { 1.1 }
-            );
-            assert_eq!(
-                kit.active_action_speed(world.tick + 22),
-                if killed { 0. } else { 0.55 }
-            );
-            assert_eq!(kit.active_action_speed(world.tick + 44), 0.);
-            assert_eq!(world.kit_bonus_stats(0).move_speed_flat, 0.);
+            let start = world.tick;
+            for (elapsed, expected) in [(0, 1.1), (22, 0.55), (44, 0.)] {
+                world.tick = start + elapsed;
+                let speed = world.kit_bonus_stats(0);
+                assert_eq!(speed.action_speed, if killed { 0. } else { expected });
+                assert_eq!(speed.move_speed_flat, 0.);
+            }
         }
     }
 
@@ -6502,7 +6438,7 @@ mod mage_mechanics {
             let hop = world.spawn_with_stats(1 - ally_team, Kind::Minion, minion, pos, false);
             let mut events = Vec::new();
             let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
-            crate::heroes::kits::varya_chain(&mut ctx, enemy, 78., Some(78.));
+            crate::heroes::kits::mages::varya_chain(&mut ctx, enemy, 78., 78.);
             let hits: Vec<_> = events
                 .iter()
                 .filter_map(|event| match *event {
@@ -6525,7 +6461,9 @@ mod mage_mechanics {
             assert_eq!(hits[1].2.to_bits(), expected);
             events.clear();
             let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
-            crate::heroes::kits::varya_chain(&mut ctx, enemy, 78., None);
+            let mut pending = crate::ecs::progression::PendingDefeats::default();
+            crate::heroes::native::varya::spear(&mut ctx, &mut pending, enemy, 78., 78., 0.);
+            pending.finish(ctx.room, ctx.events);
             assert!(!events.iter().any(|event| matches!(
                 event,
                 Event::Combat(crate::CombatEvent::Damage { presentation: Some(p), .. })
@@ -6657,7 +6595,13 @@ mod mage_mechanics {
         assert_eq!(world.entities.hp(enemy), hp);
         step_ticks(&mut world, 9);
         assert!(world.entities.hp(enemy) < hp);
-        let launch = release(&mut world, AbilitySlot::C, aim);
+        let cast = release(&mut world, AbilitySlot::C, aim);
+        assert!(
+            !cast
+                .iter()
+                .any(|e| matches!(e, Event::Combat(CombatEvent::ProjectileSpawned { .. })))
+        );
+        let launch = step_ticks(&mut world, 16);
         assert_eq!(
             launch
                 .iter()
@@ -6682,8 +6626,134 @@ mod mage_mechanics {
                     })
                 ))
                 .count(),
-            3
+            2
         );
+    }
+
+    #[test]
+    fn celeste_solar_storm_adds_one_pair_per_upgrade_and_stays_on_axis() {
+        for rank in 1..=3 {
+            let (mut world, _, _) = matchup("Celeste");
+            let origin = world.entities.position(0);
+            let target = CastTarget::Point(Position {
+                x: origin.x + 3.,
+                y: origin.y + 4.,
+            });
+            let mut cast = Vec::new();
+            world
+                .kit_execute_release(0, AbilitySlot::C, rank, target, &mut cast)
+                .unwrap();
+            let enemy = usize::from(1 - world.entities[0].team);
+            assert_eq!(
+                world.entities.status(0).attack_reveal_until[enemy],
+                world.tick + 3 * TICK_HZ / 2
+            );
+            cast.extend(step_ticks(&mut world, 15));
+            assert!(
+                !cast
+                    .iter()
+                    .any(|e| matches!(e, Event::Combat(CombatEvent::ProjectileSpawned { .. })))
+            );
+            let launch = step_ticks(&mut world, 1);
+            let lanes: Vec<_> = launch
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::Combat(CombatEvent::ProjectileSpawned {
+                        kind:
+                            crate::ProjectileLaunchKind::SolarStorm {
+                                origin: start,
+                                direction,
+                                lane,
+                            },
+                        def_override: Some(definition),
+                        ..
+                    }) => {
+                        assert_eq!(origin, start);
+                        assert!(
+                            (direction[0] - 0.6).abs() < 0.0001
+                                && (direction[1] - 0.8).abs() < 0.0001
+                        );
+                        assert_eq!(
+                            definition,
+                            if lane == 0 {
+                                ProjectileDefinition::CelesteLeadStar
+                            } else {
+                                ProjectileDefinition::CelesteTrailStar
+                            }
+                        );
+                        Some(lane)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(lanes, [0, 1, -1, 2, -2, 3, -3][..1 + 2 * usize::from(rank)]);
+        }
+    }
+
+    #[test]
+    fn celeste_solar_storm_pierces_with_the_lead_and_stops_each_trail_at_first_contact() {
+        let (mut world, _, front) = matchup("Celeste");
+        let team = world.entities[front].team;
+        let others: Vec<_> = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                (i != front && e.team == team && e.kind == Kind::Hero).then_some(i)
+            })
+            .collect();
+        let (splash, back) = (others[0], others[1]);
+        sample(&mut world, front, 36., 0.);
+        sample(&mut world, splash, 35.45, 2.8);
+        sample(&mut world, back, 52., 0.);
+        release(
+            &mut world,
+            AbilitySlot::C,
+            CastTarget::Point(Position { x: 40., y: 0. }),
+        );
+        let mut events = step_ticks(&mut world, 16);
+        let shots: Vec<_> = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Combat(CombatEvent::ProjectileSpawned {
+                    projectile,
+                    kind: crate::ProjectileLaunchKind::SolarStorm { .. },
+                    ..
+                }) => Some(projectile),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shots.len(), 3);
+        events.extend(step_ticks(&mut world, 40));
+        let impacts = |index: usize| {
+            events
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::Combat(CombatEvent::Damage {
+                        projectile: Some(id),
+                        target,
+                        effect: crate::ImpactEffect::CelesteSolarStorm { .. },
+                        ..
+                    }) if target == world.entities[index].id => Some(id),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(impacts(front), shots);
+        assert_eq!(impacts(splash), [shots[1]]);
+        assert_eq!(impacts(back), [shots[0]]);
+        let ends: Vec<_> = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Combat(CombatEvent::ProjectileEnded {
+                    projectile,
+                    target: Some(target),
+                    ..
+                }) if target == world.entities[front].id => Some(projectile),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ends, shots[1..]);
     }
 
     #[test]
@@ -6872,9 +6942,12 @@ mod mage_mechanics {
                 .active_combat_children()
                 .any(|c| c.template == Child::PetalSeed && c.position == center)
         );
-        assert!(!world.entities.spells::<KitEffect>().any(
-            |e| matches!(e.kind, KitEffectKind::SummonPet { actor_id, .. } if actor_id == id)
-        ));
+        assert!(
+            !world
+                .entities
+                .spells::<KitEffect>()
+                .any(|e| matches!(e.kind, KitEffectKind::SummonPet(ref pet) if pet.actor_id == id))
+        );
     }
 
     #[test]
@@ -7036,8 +7109,13 @@ mod mage_mechanics {
                 .iter()
                 .filter_map(|event| match event {
                     Event::HeroAbility(crate::HeroAbilityEvent::VaryaSpearHit {
-                        target, ..
-                    }) => Some(*target),
+                        target,
+                        projectile,
+                        ..
+                    }) => {
+                        assert_eq!(*projectile, Some(id));
+                        Some(*target)
+                    }
                     _ => None,
                 })
                 .collect();
@@ -7073,13 +7151,14 @@ mod mage_mechanics {
                 event,
                 Event::HeroAbility(crate::HeroAbilityEvent::VaryaSpearHit {
                     source: 1,
-                    target: 2
+                    target: 2,
+                    ..
                 })
             )));
             let stuns = events
                 .iter()
                 .filter_map(|event| match event {
-                    Event::Combat(CombatEvent::BuffApplied { buff })
+                    Event::Combat(CombatEvent::BuffApplied { buff, .. })
                         if buff.kind == SimBuffKind::Stun && buff.target == 2 =>
                     {
                         Some((buff.source, buff.remaining_seconds))
@@ -7166,9 +7245,7 @@ mod mage_mechanics {
                 world.entities.set_energy(0, cost);
                 let cast = world.kit_castable(0, slot, target).unwrap();
                 assert_eq!(cast.energy_spent, Some(cost));
-                world
-                    .kit_commit_cast(0, slot, target, cast, &mut Vec::new())
-                    .unwrap();
+                world.kit_commit_cast(cast, &mut Vec::new()).unwrap();
                 assert_eq!(world.entities.energy(0), 0.);
                 // A new B after both the recast window and cooldown is paid.
                 world.tick = world.entities.cooldown(0)[slot.idx()];
@@ -7189,9 +7266,7 @@ mod mage_mechanics {
         ] {
             let cast = world.kit_castable(0, slot, target).unwrap();
             assert_eq!(cast.energy_spent, paid);
-            world
-                .kit_commit_cast(0, slot, target, cast, &mut Vec::new())
-                .unwrap();
+            world.kit_commit_cast(cast, &mut Vec::new()).unwrap();
             assert_eq!(world.entities.energy(0), 0.);
             world.tick += TICK_HZ;
         }
@@ -7310,6 +7385,38 @@ mod warrior_captain_mechanics {
             .any(|buff| buff.kind == kind)
     }
 
+
+    fn catherine_reflection_matchup(victim_count: usize) -> (World, usize, Vec<usize>) {
+        assert!((1..=3).contains(&victim_count));
+        let (mut world, caster, _, _) = matchup("Catherine");
+        let caster = world.index(caster).unwrap();
+        let team = world.entities[caster].team;
+        let mut enemies: Vec<_> = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.kind == Kind::Hero && e.team != team)
+            .map(|(i, _)| i)
+            .collect();
+        enemies.sort_unstable();
+        let victims = enemies.into_iter().take(victim_count).collect::<Vec<_>>();
+        for i in 0..world.entities.len() {
+            if i == caster {
+                continue;
+            }
+            if let Some(n) = victims.iter().position(|&victim| victim == i) {
+                world.entities.set_max_hp(i, 4000.0);
+                world.entities.set_hp(i, 4000.0);
+                world.entities[i].stats.shield = 0.0;
+                world.entities.set_position(i, Position { x: 28.0 + n as f32, y: 0.0 });
+            } else {
+                world.entities.set_hp(i, 0.0);
+            }
+        }
+        release(&mut world, AbilitySlot::B, CastTarget::SelfCast);
+        (world, caster, victims)
+    }
+
     #[test]
     fn hellfire_burn_starts_at_impact_and_expires_after_four_seconds() {
         let (mut world, caster, _, enemy) = matchup("Ringo");
@@ -7320,7 +7427,7 @@ mod warrior_captain_mechanics {
         let burns = events
             .iter()
             .filter_map(|event| match event {
-                Event::Combat(CombatEvent::BuffApplied { buff })
+                Event::Combat(CombatEvent::BuffApplied { buff, .. })
                     if buff.kind == SimBuffKind::RingoHellfireBurn && buff.target == target =>
                 {
                     Some((buff.source, buff.remaining_seconds))
@@ -7341,7 +7448,7 @@ mod warrior_captain_mechanics {
             let target = CastTarget::Entity(world.entities[enemy].id);
             let events = release(&mut world, AbilitySlot::B, target);
             assert!(events.iter().any(|event| matches!(event,
-                Event::Combat(CombatEvent::BuffApplied{buff})
+                Event::Combat(CombatEvent::BuffApplied{ buff, .. })
                     if buff.kind == SimBuffKind::RonaSecondHitAvailable && buff.target == caster
                     && buff.source == caster && buff.remaining_seconds == 3.0)));
             assert!(has_buff(&world, 0, SimBuffKind::RonaSecondHitAvailable));
@@ -7423,7 +7530,7 @@ mod warrior_captain_mechanics {
             .set_position(enemy, Position { x: 28.0, y: 0.0 });
         let ret_events = step_ticks(&mut world, 15);
         assert!(world.entities.hp(enemy) < before);
-        assert!(world.entities.status(enemy).stun_until > world.tick);
+        assert!(world.entities.status(enemy).stun.active(world.tick));
         assert!(has_buff(
             &world,
             enemy,
@@ -7491,7 +7598,7 @@ mod warrior_captain_mechanics {
             .set_position(enemy, Position { x: 29.0, y: 0.0 });
         release(&mut world, AbilitySlot::C, CastTarget::Entity(enemy_id));
         assert!(has_buff(&world, 0, SimBuffKind::OzoBangarangRoll));
-        assert!(world.entities.status(enemy).stun_until > world.tick);
+        assert!(world.entities.status(enemy).stun.active(world.tick));
         assert!(
             world.entities.position(enemy).x < world.entities.position(0).x,
             "Bangarang should flip target behind Ozo: enemy={:?}, ozo={:?}",
@@ -7529,7 +7636,7 @@ mod warrior_captain_mechanics {
                 })
                 .count();
             assert_eq!(hits, 1, "primary damage at {distance}");
-            assert!(world.entities.status(enemy).stun_until > world.tick);
+            assert!(world.entities.status(enemy).stun.active(world.tick));
             assert_eq!(
                 world.entities.position(enemy),
                 Position {
@@ -7577,7 +7684,7 @@ mod warrior_captain_mechanics {
                     y: y + y.signum() * 2.5
                 }
             );
-            assert!(world.entities.status(i).stun_until <= world.tick);
+            assert!(!world.entities.status(i).stun.active(world.tick));
         }
         assert_eq!(world.entities.hp(others[2]), 4000.);
     }
@@ -7591,7 +7698,7 @@ mod warrior_captain_mechanics {
         release(&mut world, AbilitySlot::C, CastTarget::Entity(target));
         assert_eq!(world.entities.position(enemy), escaped);
         assert_eq!(world.entities.hp(enemy), 4000.);
-        assert!(world.entities.status(enemy).stun_until <= world.tick);
+        assert!(!world.entities.status(enemy).stun.active(world.tick));
         let origin = world.entities.position(0);
         release(&mut world, AbilitySlot::C, CastTarget::Entity(u32::MAX));
         assert_eq!(world.entities.position(0), origin);
@@ -7625,7 +7732,7 @@ mod warrior_captain_mechanics {
                 ..
             }) if *actor == joule
         )));
-        assert!(world.entities.status(inner).stun_until > world.tick);
+        assert!(world.entities.status(inner).stun.active(world.tick));
         assert!(world.entities.position(outer).x > outer_before_x + 1.0);
 
         // Thunder Strike B scales with crit chance (0% vs 100% crit).
@@ -7731,7 +7838,7 @@ mod warrior_captain_mechanics {
         let first = world.entities.hp(enemy);
         assert!(first < before);
         assert!(has_buff(&world, enemy, SimBuffKind::BaptisteOrdainedTether));
-        assert!(world.entities.status(enemy).stun_until <= world.tick);
+        assert!(!world.entities.status(enemy).stun.active(world.tick));
         // Move victim outside tether radius (4.0u) -> ring exit triggers stun and clears tether.
         world
             .entities
@@ -7740,7 +7847,7 @@ mod warrior_captain_mechanics {
         let broken = world.entities.hp(enemy);
         assert!(first - broken > before - first);
         assert_eq!(world.ordained_center(baptiste, enemy_id), None);
-        assert!(world.entities.status(enemy).stun_until > world.tick);
+        assert!(world.entities.status(enemy).stun.active(world.tick));
         assert!(!has_buff(
             &world,
             enemy,
@@ -7871,7 +7978,7 @@ mod warrior_captain_mechanics {
         assert!(!has_buff(&world, 0, SimBuffKind::SanfengCounterStance));
         assert!(has_buff(&world, 0, SimBuffKind::SanfengCounterSuccess));
         assert!(world.entities.hp(enemy) < enemy_before);
-        assert!(world.entities.status(enemy).stun_until > world.tick);
+        assert!(world.entities.status(enemy).stun.active(world.tick));
     }
 
     #[test]
@@ -7887,7 +7994,7 @@ mod warrior_captain_mechanics {
             CastTarget::Point(Position { x: 28.0, y: 0.0 }),
         );
         assert!(w_leo.entities.position(e_leo).x > before_x + 1.0);
-        assert!(w_leo.entities.status(e_leo).stun_until > w_leo.tick);
+        assert!(w_leo.entities.status(e_leo).stun.active(w_leo.tick));
         assert!(has_buff(&w_leo, 0, SimBuffKind::LeoEmpowered));
 
         let (mut w_cat, cat, _, e_cat) = matchup("Catherine");
@@ -7906,6 +8013,86 @@ mod warrior_captain_mechanics {
                 ..
             }) if *source == cat
         )));
+    }
+
+    #[test]
+    fn catherine_stormguard_uses_base_health_threshold_and_spends_one_proc_tick_loss() {
+        let (mut world, caster, victims) = catherine_reflection_matchup(1);
+        let victim = victims[0];
+        let source = world.entities[victim].id;
+        let base_max_hp = world.entities.max_hp(caster) - world.entities.bonus_hp(caster);
+        let threshold = base_max_hp * 0.075;
+        let hp_before = world.entities.hp(caster);
+        let victim_before = world.entities.hp(victim);
+        let timer_before = world.entities.hero_kit(caster).unwrap().timers[0];
+        let mut events = Vec::new();
+
+        world.hurt(
+            source,
+            world.entities[victim].team,
+            caster,
+            threshold,
+            crate::DamageSchool::Crystal,
+            &mut events,
+        );
+        assert!((world.entities.hp(caster) - (hp_before - threshold)).abs() < 0.001);
+        assert_eq!(world.entities.hp(victim), victim_before);
+        assert_eq!(world.entities.hero_kit(caster).unwrap().timers[0], timer_before);
+
+        world.hurt(
+            source,
+            world.entities[victim].team,
+            caster,
+            threshold + 20.0,
+            crate::DamageSchool::Crystal,
+            &mut events,
+        );
+        assert!((world.entities.hp(caster) - (hp_before - threshold * 2.0)).abs() < 0.001);
+        assert!(
+            (victim_before - world.entities.hp(victim) - 20.0).abs() < 0.001,
+            "single reflection loss={} hp_before={} hp_after={}",
+            victim_before - world.entities.hp(victim),
+            victim_before,
+            world.entities.hp(victim)
+        );
+        assert_eq!(
+            world.entities.hero_kit(caster).unwrap().timers[0],
+            timer_before - 4,
+        );
+    }
+
+    #[test]
+    fn catherine_stormguard_splits_reflection_across_one_to_three_targets() {
+        for victim_count in 1..=3 {
+            let (mut world, caster, victims) = catherine_reflection_matchup(victim_count);
+            let source = world.entities[victims[0]].id;
+            let team = world.entities[victims[0]].team;
+            let base_max_hp = world.entities.max_hp(caster) - world.entities.bonus_hp(caster);
+            let threshold = base_max_hp * 0.075;
+            let reflected = 300.0;
+            let mut events = Vec::new();
+            let before: Vec<_> = victims.iter().map(|&i| world.entities.hp(i)).collect();
+            world.hurt(
+                source,
+                team,
+                caster,
+                threshold + reflected,
+                crate::DamageSchool::Crystal,
+                &mut events,
+            );
+            for (before, &victim) in before.iter().zip(&victims) {
+                let loss = *before - world.entities.hp(victim);
+                assert!(
+                    (loss - reflected / victim_count as f32).abs() < 0.001,
+                    "victims={} loss={} expected={} hp_before={} hp_after={}",
+                    victim_count,
+                    loss,
+                    reflected / victim_count as f32,
+                    before,
+                    world.entities.hp(victim)
+                );
+            }
+        }
     }
 
     #[test]
@@ -8014,7 +8201,7 @@ mod warrior_captain_mechanics {
             }) if *actor == yates
         )));
         assert!(has_buff(&w_yt, y_ally, SimBuffKind::YatesLandingBarrier));
-        assert!(w_yt.entities.status(y_enemy).stun_until > w_yt.tick);
+        assert!(w_yt.entities.status(y_enemy).stun.active(w_yt.tick));
         assert!(w_yt.entities.position(y_enemy).x > enemy_x_before + 1.0);
     }
 }
@@ -8065,10 +8252,10 @@ fn lance_impale_resolves_at_landing_and_recovers_for_two_or_fourteen_ticks() {
             })
             .count();
         assert_eq!(misses, usize::from(miss));
-        assert_eq!(world.entities.status(0).stun_until, 0);
+        assert_eq!(world.entities.status(0).stun.until(), 0);
         assert_eq!(world.entities.hp(j) < hp, !miss);
         assert_eq!(
-            world.entities.status(j).root_source(),
+            world.entities.status(j).root.source(),
             (!miss).then_some(id)
         );
         let end = if miss { 28 } else { 16 };
@@ -8262,13 +8449,13 @@ fn blocked_feedback_is_per_attempt_and_does_not_imply_stun() {
             7
         ]
     );
-    assert_eq!(world.entities.status(j).stun_until, 0);
-    assert_eq!(world.entities.status(j).root_until, 0);
-    assert_eq!(world.entities.status(j).silence_until, 0);
+    assert_eq!(world.entities.status(j).stun.until(), 0);
+    assert_eq!(world.entities.status(j).root.until(), 0);
+    assert_eq!(world.entities.status(j).silence.until(), 0);
     world.entities.status_mut(j).spell_shield_up = false;
     events.clear();
     HeroKitContext::new(&mut world, &mut events, 0).apply_root_ticks(j, 10);
-    assert_eq!(world.entities.status(j).root_until, 10);
+    assert_eq!(world.entities.status(j).root.until(), 10);
     assert!(events.is_empty());
 }
 
@@ -8304,9 +8491,17 @@ fn dash_interrupted_by_a_new_bulwark_stops_once_and_never_lands() {
             world.advance_spell_family::<KitEffect>(&mut events);
             assert_eq!(world.entities.position(0), stopped);
         }
-        assert_eq!(events.iter().filter(|e| matches!(e,
-            Event::Combat(CombatEvent::ForcedMoveInterrupted{actor,position}) if *actor==id && *position==stopped
-        )).count(), 1);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e,
+                    Event::Combat(CombatEvent::ForcedMoveInterrupted {
+                        actor, position, reason: crate::ForcedMoveInterruption::BrightBulwark,
+                    }) if *actor == id && *position == stopped
+                ))
+                .count(),
+            1
+        );
         assert!(!events.iter().any(|e| matches!(e,
             Event::Combat(CombatEvent::Damage{source,..}) if *source==id
         )));

@@ -55,7 +55,7 @@ impl Room<'_> {
     pub(crate) fn activate_reflex(&mut self, i: usize, instance: u32) -> Result<(), &'static str> {
         let h = &self.entities[i];
         if self.entities.hp(i) <= 0.
-            || self.entities.status(i).silence_until > self.tick
+            || self.entities.status(i).silence.active(self.tick)
             || h.kind != Kind::Hero
             || h.item_stats.reflex_ready.is_some_and(|end| self.tick < end)
             || !h
@@ -156,7 +156,7 @@ mod tests {
                 )
                 .unwrap();
             }
-            w.entities.status_mut(0).slow_until = 2;
+            w.entities.status_mut(0).slow_from(2, 0.8, 2, 0);
             let hp = w.entities.hp(0);
             let point = w.entities.position(0);
             w.entities.set_position(1, point);
@@ -182,7 +182,10 @@ mod tests {
                 }
             }
             assert!(landed);
-            (hp - w.entities.hp(0), w.entities.status(0).slow_until)
+            (
+                hp - w.entities.hp(0),
+                w.entities.status(0).generic_slow_until(),
+            )
         }
         let (damage, until) = achilles(false);
         assert!(damage > 0. && until > 2);

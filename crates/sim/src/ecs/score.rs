@@ -1,3 +1,4 @@
+use crate::BasicItem;
 use crate::Event;
 use crate::Kind;
 use crate::ProgressionEvent;
@@ -11,7 +12,7 @@ mod lane;
 pub(super) use lane::LaneDefeat;
 pub use lane::{AmbientGold, AmbientPayout};
 mod takedowns;
-pub(super) use takedowns::HeroBounty;
+pub(super) use takedowns::{Contributors, HeroBounty};
 pub use takedowns::{FIRST_BLOOD_GOLD, HeroDefeat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -51,7 +52,7 @@ fn zero_coins(coins: &u64) -> bool {
 
 impl GoldIncome {
     const PARTS_PER_QUARTER: u64 = 24;
-    const PARTS_PER_COIN: u64 = 4 * Self::PARTS_PER_QUARTER;
+    pub(crate) const PARTS_PER_COIN: u64 = 4 * Self::PARTS_PER_QUARTER;
 
     fn assist_parts(self) -> u64 {
         (self.assist_quarter_coins % 4) * Self::PARTS_PER_QUARTER
@@ -79,7 +80,7 @@ impl GoldIncome {
             + u64::from(lane_half) * (Self::PARTS_PER_COIN / 2)
     }
 
-    fn wallet_parts(self, lane_half: bool) -> u64 {
+    pub(crate) fn wallet_parts(self, lane_half: bool) -> u64 {
         self.pending_parts(lane_half) % Self::PARTS_PER_COIN
     }
 
@@ -220,7 +221,7 @@ pub struct PlayerScore {
     #[serde(skip)]
     pub(super) contributors: takedowns::Contributors,
     #[serde(skip)]
-    pub(super) aral_death_tick: Option<u64>,
+    pub(super) death_tick: Option<u64>,
     /// After the crystal falls ARAL still reports deaths and XP, without KDA credit.
     #[serde(skip)]
     pub death_after_crystal: bool,
@@ -232,6 +233,10 @@ pub struct PlayerScore {
     #[serde(skip)]
     pub(super) pulse_balance: Option<f64>,
     pub gold_income: GoldIncome,
+    /// Ordered 048D purchase history. A sale removes equipment from the
+    /// inventory, but it cannot undo the purchase already in the report.
+    #[serde(skip)]
+    completed_items: [Option<BasicItem>; 10],
     pub turret_deaths: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub scout_cam_uses: u32,
@@ -256,10 +261,37 @@ fn is_zero(value: &u32) -> bool {
 }
 
 impl PlayerScore {
-    pub(crate) fn hit(&mut self, target: Kind, impact: f32, school: DamageSchool, lethal: bool) {
+    pub fn completed_items(&self) -> impl Iterator<Item = BasicItem> + '_ {
+        self.completed_items.iter().copied().flatten()
+    }
+
+    pub(crate) fn record_completed_item(&mut self, item: BasicItem) {
+        // ARAL 00: two Alternating Currents appear together at the first
+        // purchase position, despite three other purchases between them.
+        let Some(end) = self.completed_items.iter().position(Option::is_none) else {
+            return;
+        };
+        let slot = self.completed_items[..end]
+            .iter()
+            .position(|entry| *entry == Some(item))
+            .unwrap_or(end);
+        self.completed_items[slot..=end].rotate_right(1);
+        self.completed_items[slot] = Some(item);
+    }
+
+    pub(crate) fn hit(
+        &mut self,
+        target: Kind,
+        impact: f32,
+        school: DamageSchool,
+        effect: crate::ImpactEffect,
+    ) {
         match target {
             Kind::Hero => {
                 self.damage_to_heroes += impact;
+                if !effect.reports_damage_school() {
+                    return;
+                }
                 match school {
                     DamageSchool::Weapon => self.weapon_damage_to_heroes += impact,
                     DamageSchool::Crystal => self.crystal_damage_to_heroes += impact,
@@ -267,9 +299,15 @@ impl PlayerScore {
                 }
             }
             Kind::Armory | Kind::Tower | Kind::Crystal => self.damage_to_structures += impact,
-            Kind::Minion if lethal => self.lane_last_hits += 1,
-            Kind::Neutral if lethal => self.jungle_last_hits += 1,
             Kind::Minion | Kind::Neutral => {}
+        }
+    }
+
+    pub(crate) fn last_hit(&mut self, kind: Kind) {
+        match kind {
+            Kind::Minion => self.lane_last_hits += 1,
+            Kind::Neutral => self.jungle_last_hits += 1,
+            _ => {}
         }
     }
 }
@@ -375,6 +413,8 @@ pub(super) fn tally_combat_counters(
 // mode's regular payment, including when she is a bot.
 const INCOME_PARTS: u64 = 10;
 const PULSE_TICKS: u64 = TICK_HZ / INCOME_PARTS;
+const ARAL_INCOME_DELAY_TICKS: u64 = 30 * TICK_HZ;
+const ARAL_SCOUT_CAM_GOLD: u32 = 5;
 
 struct PassiveIncome {
     first_tick: u64,
@@ -383,6 +423,12 @@ struct PassiveIncome {
 }
 
 impl PassiveIncome {
+    // Varya starts on the first tenth after the delay, irrespective of
+    // where the regular payment lands in that second.
+    fn pulse_origin(&self) -> u64 {
+        (self.first_tick - 1) / TICK_HZ * TICK_HZ
+    }
+
     fn pulse(&self, balance: u32) -> (f32, f32) {
         (
             self.gold.min(u32::MAX - balance) as f32 / INCOME_PARTS as f32,
@@ -392,6 +438,30 @@ impl PassiveIncome {
 }
 
 impl Room<'_> {
+    /// All sixteen 0430 defeats of ARAL template 392 pay the final hitter.
+    /// This bounty does not award XP, creep score or proximity gold.
+    pub(crate) fn scout_cam_reward(
+        &mut self,
+        index: usize,
+        device: u32,
+    ) -> Option<ProgressionEvent> {
+        if !self.is_aral_lane() || self.aral_crystal_shattered() {
+            return None;
+        }
+        let balance = self.entities.gold(index);
+        let amount = ARAL_SCOUT_CAM_GOLD.min(u32::MAX - balance);
+        if amount == 0 {
+            return None;
+        }
+        self.entities.set_gold(index, balance + amount);
+        self.scores[index].gold_income.last_hit_bounties += u64::from(amount);
+        Some(ProgressionEvent::GoldAward {
+            id: self.entities[index].id,
+            amount,
+            reward: RewardSource::ScoutCam { device },
+        })
+    }
+
     pub(super) fn native_counter_seats(&self) -> usize {
         if self.is_5v5_enabled() {
             10
@@ -409,20 +479,35 @@ impl Room<'_> {
         self.native_counter_seats() != 0
     }
 
+    /// The ARAL income clock runs during loading, in tenths of a second.
+    /// Latch its phase once at 03EF. Rejoining cannot move future payments.
+    pub fn set_aral_income_phase(&mut self, loading_ticks: u64) {
+        if self.tick == 0
+            && let Layout::Aral { stage, .. } = &mut self.state.layout
+        {
+            stage
+                .income_phase_ticks
+                .get_or_insert(loading_ticks % TICK_HZ / PULSE_TICKS * PULSE_TICKS);
+        }
+    }
+
     fn passive_income(&self) -> Option<PassiveIncome> {
-        let (first_second, gold, xp) = match self.layout {
-            Layout::SoloMid { .. } => (40, 3, 0.6),
-            Layout::HalcyonFold { .. } => (35, 6, 1.0),
+        let (first_tick, gold, xp) = match &self.layout {
+            Layout::SoloMid { .. } => (40 * TICK_HZ, 3, 0.6),
+            Layout::HalcyonFold { .. } => (35 * TICK_HZ, 6, 1.0),
             Layout::Blitz {
                 variant: crate::map_blitz::BlitzVariant::Standard,
                 ..
-            } => (26, 25, 2.2),
-            Layout::Blitz { .. } => (5, 10, 1.5),
-            Layout::Aral { .. } => (30, 15, 1.8),
+            } => (26 * TICK_HZ, 25, 2.2),
+            Layout::Blitz { .. } => (5 * TICK_HZ, 10, 1.5),
+            Layout::Aral { stage, .. } => {
+                let phase = stage.income_phase_ticks.unwrap_or_default();
+                (ARAL_INCOME_DELAY_TICKS + TICK_HZ - phase, 15, 1.8)
+            }
             Layout::Validation => return None,
         };
         Some(PassiveIncome {
-            first_tick: first_second * TICK_HZ,
+            first_tick,
             gold,
             xp,
         })
@@ -446,7 +531,7 @@ impl Room<'_> {
     pub fn pending_passive_income(&self, hero: crate::ActorView<'_>) -> (f32, f32) {
         if Self::splits_passive_income(hero.type_id, self.income_source())
             && let Some(rate) = self.passive_income()
-            && self.tick > rate.first_tick - TICK_HZ
+            && self.tick > rate.pulse_origin()
         {
             let parts = (self.tick % TICK_HZ / PULSE_TICKS) as f32;
             let (gold, xp) = rate.pulse(hero.gold());
@@ -505,23 +590,37 @@ impl Room<'_> {
         let Some(rate) = self.passive_income() else {
             return;
         };
-        // The first fractional pair precedes the first regular payment in
-        // both streams. Recorder timestamps group multiple updates, so the
-        // exact phase is inferred: anchor pulse ten to the settlement tick.
-        if self.tick <= rate.first_tick - TICK_HZ {
+        let paying = self.tick > rate.pulse_origin();
+        let aral_regen = self.uses_aral_regen();
+        if !paying && !aral_regen {
             return;
         }
+        let regular = self.tick % TICK_HZ == rate.first_tick % TICK_HZ;
         // Heroes occupy the first seats. Their income continues while they await respawn.
         let count = self
             .entities
             .iter()
             .take_while(|e| e.kind == Kind::Hero)
             .count();
-        for i in 0..count {
+        // Complete 041D batches on ARAL and Rise visit seats in reverse.
+        for seat in 0..count {
+            let i = if reward == RewardSource::PeriodicIncome {
+                count - 1 - seat
+            } else {
+                seat
+            };
             let hero_id = self.entities[i].id;
             let split = Self::splits_passive_income(self.entities[i].type_id, reward);
-            if !settle && !split {
+            if !regular && !split {
                 continue;
+            }
+            if aral_regen {
+                let parts = if split { INCOME_PARTS } else { 1 };
+                self.aral_base_regen(i, parts, events);
+                if !paying {
+                    self.aral_energy_regen(i, parts, events);
+                    continue;
+                }
             }
             let cur_gold = self.entities.gold(i);
             if split {
@@ -534,10 +633,13 @@ impl Room<'_> {
                     }
                     .into(),
                 );
+                if aral_regen {
+                    self.aral_energy_regen(i, INCOME_PARTS, events);
+                }
                 self.settle_split_xp(i, &rate, events);
-            }
-            if !settle {
-                continue;
+                if !settle {
+                    continue;
+                }
             }
             let amount = rate.gold.min(u32::MAX - cur_gold);
             self.entities.set_gold(i, cur_gold + amount);
@@ -572,15 +674,26 @@ impl Room<'_> {
             .enumerate()
             .take_while(|(_, e)| e.kind == Kind::Hero)
         {
-            let equipment: u64 = hero
-                .inventory
-                .iter()
-                .map(|i| self.acquisition_value(i.kind))
-                .sum();
-            let worth = u64::from(self.entities.gold(idx)) + equipment;
+            let income = self.state.scores[idx].gold_income;
+            let lane_half = self.ambient_gold(hero.id).is_some_and(|a| a.half_coin);
+            let worth = if self.is_aral_lane() {
+                // ARAL 00 includes a spent infusion at five minutes. ARAL 04
+                // still counts all earnings after the Stormcrown sale at ten.
+                income.cumulative_coins(lane_half)
+            } else {
+                let equipment: u64 = hero
+                    .inventory
+                    .iter()
+                    .map(|i| self.acquisition_value(i.kind))
+                    .sum();
+                u64::from(self.entities.gold(idx)) + equipment
+            };
+            // The per-player 048D column truncates to whole coins. The team
+            // mean keeps both the 043F/44 half coin and the bounty remainder.
+            let remainder = income.wallet_parts(lane_half);
             let (count, net_worth, levels) = &mut totals[usize::from(hero.team)];
             *count += 1;
-            *net_worth += worth;
+            *net_worth += worth * GoldIncome::PARTS_PER_COIN + remainder;
             *levels += u32::from(self.entities.level(idx));
             if five {
                 let score = &mut self.state.scores[(hero.id - 1) as usize];
@@ -591,7 +704,8 @@ impl Room<'_> {
         }
         for (score, (count, net_worth, levels)) in self.team_scores.iter_mut().zip(totals) {
             let snapshot = TeamMilestone {
-                average_net_worth: net_worth as f64 / f64::from(count),
+                average_net_worth: net_worth as f64
+                    / (u64::from(count) * GoldIncome::PARTS_PER_COIN) as f64,
                 average_level: f64::from(levels) / f64::from(count),
                 hero_kills: score.hero_kills,
             };
@@ -673,6 +787,8 @@ mod tests {
                 .set_position(i, crate::Position { x: 0., y: 0. });
         }
         let mut events = Vec::new();
+        // 041D/6,11,12 follow the first hits on this victim. The
+        // subsequent XP awards still use descending seat order.
         for helper in [3, 5] {
             world.hurt(helper, 1, 0, 1., DamageSchool::True, &mut events);
         }
@@ -692,11 +808,19 @@ mod tests {
         assert_eq!(
             assists,
             [
-                (5, 0.5, Some(93.75)),
                 (3, 0.5, Some(93.75)),
+                (5, 0.5, Some(93.75)),
                 (3, 1., Some(125.))
             ]
         );
+        let xp = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Progression(ProgressionEvent::XpGain { id, .. }) => Some(*id),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(xp, [6, 5, 3, 6, 5, 3]);
         assert_eq!(world.entities.gold(2), 2218);
         assert_eq!(world.entities.gold(4), 2093);
         assert_eq!(
@@ -901,6 +1025,194 @@ mod tests {
     }
 
     #[test]
+    fn aral_team_averages_keep_fractional_gold_after_the_boundary_income() {
+        // ARAL 04, 048D+0x220. Player 1505 has another half coin from
+        // ambient payouts. Team 1's average at +0x5DC reads 7909.1665.
+        let mut w = World::new(1, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 1, 1, 0, 0]).unwrap();
+        w.use_aral_lane().unwrap();
+        let balances = [8610, 9170, 6800, 9085, 8540, 6577];
+        for (i, balance) in balances.into_iter().enumerate() {
+            let coins = balance - 15 - if i == 5 { 52 } else { 0 };
+            w.entities.set_gold(i, coins);
+            let income = &mut w.scores[i].gold_income;
+            income.passive_awards = 269 * 15;
+            income.last_hit_bounties = u64::from(coins) - income.cumulative_coins(false);
+        }
+        w.award_ambient_gold(5, 105);
+        w.tick = 300 * TICK_HZ - 1;
+        assert!(w.team_scores()[0].at_five.is_none());
+        w.step();
+        for (i, balance) in balances.into_iter().enumerate() {
+            assert_eq!(w.scores[i].net_worth_at_five, Some(u64::from(balance)));
+            assert_eq!(w.entities.gold(i), balance);
+        }
+        let team = &w.team_scores()[0];
+        assert_eq!(team.at_five.unwrap().average_net_worth, 23727.5 / 3.);
+        assert!(team.at_ten.is_none());
+        // Sales change the wallet and inventory but never reset earnings.
+        let held = w.purchase(1, BasicItem::Stormcrown).unwrap().granted;
+        w.sell_item(1, held.instance).unwrap();
+        assert!(w.entities.gold(0) < balances[0]);
+        w.tick = 600 * TICK_HZ - 1;
+        w.step();
+        let team = &w.team_scores()[0];
+        assert_eq!(team.at_five.unwrap().average_net_worth, 23727.5 / 3.);
+        assert_eq!(team.at_ten.unwrap().average_net_worth, 23772.5 / 3.);
+        assert_eq!(w.entities.gold(5), 6592);
+    }
+
+    #[test]
+    fn aral_milestones_include_due_kills_and_passive_income_then_freeze() {
+        let mut w = World::new(1, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        w.use_aral_lane().unwrap();
+        // Both targets must be out of the protected spawn area when
+        // the five-minute tick refreshes platform effect 121.
+        for i in [3, 4] {
+            w.entities.set_position(i, crate::Position::default());
+        }
+        let outer = w
+            .entities
+            .iter()
+            .enumerate()
+            .find(|(i, actor)| actor.team == 1 && w.is_outer_tower(*i))
+            .unwrap()
+            .1
+            .id;
+        let due = 300 * TICK_HZ;
+        for (target, tick) in [(outer, due), (4, due), (5, due + 1)] {
+            w.entities.spawn_spell(SpellEffect::impact(
+                tick,
+                1,
+                0,
+                target,
+                100_000.,
+                DamageSchool::True,
+            ));
+        }
+        w.tick = due - 1;
+        let events = w.step();
+        let income = events
+            .iter()
+            .position(|event| {
+                matches!(
+                    event,
+                    Event::Progression(ProgressionEvent::GoldAward {
+                        id: 1,
+                        amount: 15,
+                        ..
+                    })
+                )
+            })
+            .unwrap();
+        for target in [outer, 4] {
+            assert!(
+                events[..income].contains(
+                    &crate::LifecycleEvent::Death {
+                        id: target,
+                        killer: 1
+                    }
+                    .into()
+                )
+            );
+        }
+        // 2,000 starting coins, 300 team award, 375 first blood, 15 passive.
+        assert_eq!(w.scores[0].net_worth_at_five, Some(2690));
+        assert_eq!(w.entities.gold(0), 2690);
+        w.step();
+        let team = &w.team_scores()[0];
+        assert_eq!(team.hero_kills, 2);
+        assert_eq!(team.at_five.unwrap().hero_kills, 1);
+        assert_eq!(team.structure_kills_at_five.unwrap().towers, 1);
+        assert_eq!(w.scores[0].net_worth_at_five, Some(2690));
+    }
+
+    #[test]
+    fn aral_scout_trap_impact_counts_only_towards_total_hero_damage() {
+        // ARAL 01 #18519: 1504's trap 6163 hits 1503 for 0xc364556b.
+        let mut w = World::new(13, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_aral_lane().unwrap();
+        let impact = f32::from_bits(0x4364_556b);
+        let mut events = vec![];
+        w.hurt(5, 0, 3, 100., DamageSchool::Crystal, &mut events);
+        w.hurt_item_with_effect(
+            5,
+            0,
+            3,
+            impact,
+            (DamageSchool::Crystal, crate::ImpactEffect::ScoutTrap),
+            &mut events,
+        );
+        let score = w.player_score(5).unwrap();
+        assert_eq!(score.damage_to_heroes, impact + 100.);
+        assert_eq!(score.crystal_damage_to_heroes, 100.);
+        assert_eq!(score.weapon_damage_to_heroes, 0.);
+        assert_eq!(score.true_damage_to_heroes, 0.);
+    }
+
+    #[test]
+    fn rise_lethal_impacts_keep_the_reported_amount_without_spending_extra_hp() {
+        // Solo c65272bb. 1522 opens checkpoint #9060 at 287.3 HP. Three
+        // heals of 5.5 and hits of 66, 7.2, 100 and 66 leave 64.6 before
+        // #9773. Varya's #10649 likewise spends the last 81.905 of 1523.
+        for (school, left, full) in [
+            (DamageSchool::Weapon, 64.6, 66.),
+            (DamageSchool::Crystal, 81.905, f32::from_bits(0x42c0_2614)),
+        ] {
+            let mut world = World::new(13, 10);
+            world.use_sovereigns_rise_5v5(None).unwrap();
+            let source = world.entities[0].id;
+            let team = world.entities[0].team;
+            let target = world
+                .entities
+                .iter()
+                .position(|e| e.kind == Kind::Hero && e.team != team)
+                .unwrap();
+            world.entities.set_hp(target, left);
+            let mut events = Vec::new();
+            world.hurt_basic(source, team, target, full, school, &mut events);
+            let (amount, presentation) = events
+                .iter()
+                .find_map(|event| match *event {
+                    Event::Combat(crate::CombatEvent::Damage {
+                        amount,
+                        presentation: Some(p),
+                        target: id,
+                        ..
+                    }) if id == world.entities[target].id => Some((amount, p)),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(amount, left);
+            assert_eq!(world.entities.hp(target), 0.);
+            assert_eq!(world.impact_damage(presentation, amount), full);
+            let score = world.player_score(source).unwrap();
+            assert_eq!(score.damage_to_heroes, full);
+            assert_eq!(
+                score.weapon_damage_to_heroes,
+                if school == DamageSchool::Weapon {
+                    full
+                } else {
+                    0.
+                }
+            );
+            assert_eq!(
+                score.crystal_damage_to_heroes,
+                if school == DamageSchool::Crystal {
+                    full
+                } else {
+                    0.
+                }
+            );
+        }
+    }
+
+    #[test]
     fn aral_report_keeps_full_impacts_and_excludes_crystals_from_personal_turret_damage() {
         // ARAL 00, tower 2015 at #43643 and crystal 2001 at #98475.
         let mut w = World::new(13, 6);
@@ -1099,10 +1411,144 @@ mod native_income_tests {
     use super::*;
     use crate::World;
 
+    fn aral_world() -> World {
+        let mut world = World::new(11, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.use_aral_lane().unwrap();
+        for i in 0..6 {
+            world.entities[i].type_id = EntityTemplate::Ringo.as_raw();
+        }
+        world
+    }
+
+    #[test]
+    fn aral_first_payments_follow_the_loading_clock_only_after_thirty_seconds() {
+        // ARAL 00, 01, 02, 04, 06, 07, 08. Last 045A timestamp and time
+        // remaining, 03EF timestamp, first 041D/6 after 03EF for 1505
+        // and (when present) Varya. ARAL 07's 1500 has a different phase.
+        for (draft, remaining, start, ordinary, varya) in [
+            (20.03486, 0.07757, 54.21536, 30.9438, Some((4, 30.15133))),
+            (20.03768, 0.09205, 47.52502, 30.6343, None),
+            (20.04380, 0.07732, 43.17108, 30.9771, None),
+            (4.09439, 0.09257, 18.04832, 30.2425, None),
+            (4.86882, 0.06151, 26.19815, 30.8474, None),
+            (3.71187, 0.07654, 15.11693, 30.7071, Some((2, 30.112415))),
+            (9.35144, 0.06805, 39.40704, 30.1259, None),
+        ] {
+            let mut world = aral_world();
+            let loading = ((start - draft - remaining) * TICK_HZ as f64) as u64;
+            world.set_aral_income_phase(loading);
+            if let Some((seat, _)) = varya {
+                world.entities[seat].type_id = EntityTemplate::Varya.as_raw();
+            }
+            let mut payments = Vec::new();
+            let mut pulses = Vec::new();
+            let mut events = Vec::new();
+            for tick in 29 * TICK_HZ..=32 * TICK_HZ {
+                world.tick = tick;
+                events.clear();
+                world.native_passive_income(&mut events);
+                if tick <= 30 * TICK_HZ {
+                    assert!(events.is_empty());
+                    if let Some((seat, _)) = varya {
+                        assert_eq!(
+                            world.pending_passive_income(world.entities.view(seat)),
+                            (0., 0.)
+                        );
+                    }
+                }
+                let mut recipients = Vec::new();
+                for event in &events {
+                    match *event {
+                        Event::Progression(ProgressionEvent::GoldAward {
+                            id, amount: 15, ..
+                        }) => {
+                            recipients.push(id);
+                            if id == 6 {
+                                payments.push(tick);
+                            }
+                        }
+                        Event::Progression(ProgressionEvent::PassiveIncomePulse { id, .. }) => {
+                            recipients.push(id);
+                            pulses.push(tick);
+                        }
+                        _ => {}
+                    }
+                }
+                if recipients.contains(&6) {
+                    assert_eq!(recipients, [6, 5, 4, 3, 2, 1]);
+                }
+            }
+            assert_eq!(payments.len(), 2);
+            assert!((payments[0] as f64 / TICK_HZ as f64 - ordinary).abs() < 0.07);
+            assert_eq!(payments[1] - payments[0], TICK_HZ);
+            if let Some((_, first)) = varya {
+                assert_eq!(pulses.len(), 20);
+                assert!((pulses[0] as f64 / TICK_HZ as f64 - first).abs() < 0.07);
+            } else {
+                assert!(pulses.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn aral_income_phase_is_part_of_replay_state_and_latched_only_at_start() {
+        let mut world = aral_world();
+        let mut other = aral_world();
+        world.set_aral_income_phase(34 * TICK_HZ + 2);
+        assert_ne!(world.state_digest(), other.state_digest());
+        other.set_aral_income_phase(12 * TICK_HZ + 3);
+        assert_eq!(world.state_digest(), other.state_digest());
+        world.set_aral_income_phase(0);
+        assert_eq!(world.state_digest(), other.state_digest());
+        let mut running = aral_world();
+        running.tick = 1;
+        let before = running.state_digest();
+        running.set_aral_income_phase(9);
+        assert_eq!(before, running.state_digest());
+    }
+
+    #[test]
+    fn aral_milestones_include_every_due_pulse_for_both_payment_intervals() {
+        for loading in [0, 34 * TICK_HZ + 2, 29 * TICK_HZ + 19] {
+            let mut world = aral_world();
+            world.set_aral_income_phase(loading);
+            world.entities[4].type_id = EntityTemplate::Varya.as_raw();
+            // ARAL 00, 1504. 3,215 non-passive gold by the five-minute mark.
+            world.scores[4].gold_income.last_hit_bounties = 3215;
+            let mut events = Vec::new();
+            for (second, payments) in [(300, 270), (600, 570)] {
+                for tick in world.tick + 1..second * TICK_HZ {
+                    world.tick = tick;
+                    events.clear();
+                    world.native_passive_income(&mut events);
+                }
+                world.step();
+                for score in &world.scores[..6] {
+                    assert_eq!(score.gold_income.passive_awards, payments * 15);
+                }
+                assert_eq!(world.scores[4].net_worth_at_five, Some(9265));
+                assert_eq!(world.scores[5].net_worth_at_five, Some(6050));
+                let team = &world.team_scores()[1];
+                let sample = if second == 300 {
+                    team.at_five
+                } else {
+                    team.at_ten
+                }
+                .unwrap();
+                assert_eq!(
+                    sample.average_net_worth,
+                    ((2000 + payments * 15) * 3 + 3215) as f64 / 3.
+                );
+            }
+        }
+    }
+
     #[test]
     fn native_level_uses_the_balance_before_the_next_passive_pair() {
         for (aral, first, threshold, payment, level) in
-            [(false, 40, 68., 0.6, 1), (true, 30, 90., 1.8, 4)]
+            [(false, 40, 68., 0.6, 1), (true, 31, 90., 1.8, 4)]
         {
             let mut world = World::new(11, if aral { 6 } else { 10 });
             if aral {
@@ -1124,7 +1570,7 @@ mod native_income_tests {
             world.tick += TICK_HZ;
             world.native_passive_income(&mut events);
             assert!(matches!(
-                &events[..3],
+                &events[events.len() - 3..],
                 [
                     Event::Progression(ProgressionEvent::GoldAward { id: 1, .. }),
                     Event::Progression(ProgressionEvent::XpGain { id: 1, .. }),
@@ -1184,7 +1630,7 @@ mod native_income_tests {
         let delta = f64::from(f32::from_bits(0x3e38_51eb));
         assert!(500. * delta < 90.);
         for pulse in 1..=502 {
-            w.tick = 29 * TICK_HZ + pulse * PULSE_TICKS;
+            w.tick = 30 * TICK_HZ + pulse * PULSE_TICKS;
             let mut events = Vec::new();
             w.native_passive_income(&mut events);
             assert_eq!(w.entities.level(0), if pulse <= 501 { 4 } else { 5 });
@@ -1196,7 +1642,7 @@ mod native_income_tests {
 
     #[test]
     fn varya_pulses_do_not_round_or_double_settle_the_economy() {
-        for (aral, first, amount) in [(true, 30, 15), (false, 40, 3)] {
+        for (aral, first, amount) in [(true, 31, 15), (false, 40, 3)] {
             let mut world = World::new(11, if aral { 6 } else { 10 });
             if aral {
                 world.use_six_human_roster().unwrap();
@@ -1289,7 +1735,7 @@ mod native_income_tests {
     #[test]
     fn native_modes_pay_each_hero_at_the_measured_simulation_second() {
         for (aral, starting_gold, first, amount, xp) in
-            [(true, 2000, 30, 15, 1.8), (false, 600, 40, 3, 0.6)]
+            [(true, 2000, 31, 15, 1.8), (false, 600, 40, 3, 0.6)]
         {
             let mut world = World::new(11, if aral { 6 } else { 1 });
             if aral {

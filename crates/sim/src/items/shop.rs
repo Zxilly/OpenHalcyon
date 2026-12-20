@@ -1,3 +1,5 @@
+mod flask;
+
 use crate::ItemEvent;
 use crate::ecs::rules::Layout;
 use crate::items::modifiers::EffectDelta;
@@ -117,6 +119,36 @@ pub struct Purchase {
     #[serde(default, skip_serializing_if = "PurchaseDelivery::equipped")]
     pub delivery: PurchaseDelivery,
     pub consumed: Vec<HeldItem>,
+    /// Travel is removed with the component, before the replacement boots
+    /// reapply it. Preserve the old count even if another tick has run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_travel_stacks: Option<std::num::NonZeroU8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_vamp_capacity: Option<u16>,
+    /// Equipment still held after taking components but before the grant.
+    /// Later transactions in this tick may have changed the live inventory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained: Option<RemainingEquipment>,
+}
+
+/// State at removal time, independent of later same-tick transactions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemainingEquipment {
+    kinds: [Option<BasicItem>; crate::ARAL_ITEM_CAPACITY],
+    pub removed_minions_foot: bool,
+}
+
+impl RemainingEquipment {
+    fn after_removal(inventory: &[HeldItem], removed_minions_foot: bool) -> Option<Self> {
+        (!inventory.is_empty() || removed_minions_foot).then(|| Self {
+            kinds: std::array::from_fn(|i| inventory.get(i).map(|item| item.kind)),
+            removed_minions_foot,
+        })
+    }
+
+    pub fn kinds(&self) -> impl Iterator<Item = BasicItem> + '_ {
+        self.kinds.iter().flatten().copied()
+    }
 }
 
 use BasicItem::*;
@@ -1634,6 +1666,12 @@ impl Room<'_> {
         self.item_modifiers(item)
             .map(|(stat, value)| (stat.wire_index(), value))
     }
+    pub fn item_stamina_change(&self, actor: u32, energy: f32) -> Option<f32> {
+        let index = self.entities.gameplay_index(actor)?;
+        let spec = crate::heroes::kits::kit_spec(self.entities[index].type_id)?;
+        let ratio = spec.resource_energy_conversion.0;
+        (ratio != 0.).then_some(energy * ratio)
+    }
     pub fn purchase(&mut self, actor: u32, item: BasicItem) -> Result<Purchase, &'static str> {
         let i = self.index(actor).ok_or("unknown actor")?;
         self.buy(i, item)
@@ -1703,6 +1741,9 @@ impl Room<'_> {
                 granted,
                 delivery: PurchaseDelivery::UseImmediately,
                 consumed,
+                removed_travel_stacks: None,
+                initial_vamp_capacity: None,
+                retained: None,
             }));
         }
         let aral_inventory = if let Some(slots) = slots {
@@ -1721,8 +1762,17 @@ impl Room<'_> {
         if (item as usize) >= 76 {
             self.state.shop.extended_digest_active = true;
         }
+        let track_components = self.is_aral_lane() && !consumed.is_empty();
+        let foot = track_components
+            && consumed.iter().any(|h| h.kind == MinionsFoot)
+            && self.minions_foot_active(self.entities[i].id);
         let h = &mut self.entities[i];
         h.inventory.retain(|owned| !consumed.contains(owned));
+        let retained = if track_components {
+            RemainingEquipment::after_removal(&h.inventory, foot)
+        } else {
+            None
+        };
         if let Some(prepared) = aral_inventory {
             *h.aral_inventory
                 .as_deref_mut()
@@ -1739,23 +1789,32 @@ impl Room<'_> {
         for &(stat, value) in &self.state.shop.offers[item as usize].bonuses {
             delta.add(stat, value);
         }
-        apply_item_delta(&mut self.entities, i, delta);
+        if existing.is_none() {
+            self.entities[i].inventory.push(granted);
+        }
+        apply_item_delta(self, i, delta);
         let new_gold = self.entities.gold(i) - price as u32;
         self.entities.set_gold(i, new_gold);
         let h = &mut self.entities[i];
-        if existing.is_none() {
-            h.inventory.push(granted);
-        }
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
         let actor_id = h.id;
-        crate::items::passives::sync_after_inventory_change(
-            &mut self.entities,
-            i,
-            Some(item),
-            self.state.tick,
-            &self.state.shop.effect_rules.passive,
-        );
+        // In the CE shop only tier-three equipment has a crafted component.
+        // Infusions and consumables do not enter the 048D purchase history.
+        if self.state.shop.offers[item as usize]
+            .components
+            .iter()
+            .any(|part| !self.state.shop.offers[*part as usize].components.is_empty())
+        {
+            self.state.scores[i].record_completed_item(item);
+        }
+        crate::items::passives::sync_after_inventory_change(self, i, Some(item));
+        let removed_travel_stacks = match &mut self.state.layout {
+            Layout::Aral { stage, .. } if consumed.iter().any(|h| h.kind == TravelBoots) => {
+                stage.travel.take_for_upgrade(i)
+            }
+            _ => None,
+        };
         Ok(Some(Purchase {
             actor: actor_id,
             paid: price as u32,
@@ -1766,11 +1825,16 @@ impl Room<'_> {
                 PurchaseDelivery::Equip
             },
             consumed,
+            removed_travel_stacks,
+            initial_vamp_capacity: self.vamp_capacity(actor_id, item),
+            retained,
         }))
     }
 }
 
-fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, delta: EffectDelta) {
+fn apply_item_delta(room: &mut Room<'_>, index: usize, delta: EffectDelta) {
+    let aral = room.uses_aral_regen();
+    let actors = &mut room.entities;
     *actors.bonus_hp_mut(index) += delta.health;
     let mut v = actors.vitals(index);
     let alive = v.hp > 0.;
@@ -1778,8 +1842,12 @@ fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, d
     if alive {
         v.hp = (v.hp + delta.health).clamp(0., v.max_hp);
     }
+    // 00 #40709..14 and #62265..71. A full energy pool remains full
+    // across a dead hero's upgrade. A newly granted pool starts empty
+    // during respawn (Idris #57725, Lance in 02 #19962).
+    let full_energy = v.energy > 0. && v.energy == v.max_energy;
     v.max_energy += delta.energy;
-    if alive {
+    if alive || (aral && full_energy) {
         v.energy = (v.energy + delta.energy).clamp(0., v.max_energy);
     }
     actors.set_vitals(index, v);
@@ -1792,7 +1860,9 @@ fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, d
         h.item_stats.crystal += delta.energy * 0.05 + delta.energy_regen * 0.5;
     }
     h.stats.armor += delta.armor;
-    h.stats.shield += delta.shield;
+    if !aral {
+        h.stats.shield += delta.shield;
+    }
     h.item_stats.shield_pierce += delta.shield_pierce;
     h.item_stats.move_speed_amp += delta.move_speed_amplifier;
     h.item_stats.attack_speed += delta.attack_speed;
@@ -1800,12 +1870,16 @@ fn apply_item_delta(actors: &mut crate::ecs::actors::Actors<'_>, index: usize, d
     h.item_stats.crit_chance += delta.crit_chance;
     h.item_stats.crit_damage += delta.crit_damage;
     if delta.energy < 0.
-        && h.type_id == EntityTemplate::Idris.as_raw()
-        && let Some(spec) = crate::heroes::kits::kit_spec(h.type_id)
-        && let Some(kit) = actors.hero_kit_mut(index)
+        && crate::heroes::kits::kit_spec(h.type_id)
+            .is_some_and(|spec| spec.resource_energy_conversion.0 != 0.)
     {
-        let max = spec.resource_max + v.max_energy * spec.resource_energy_conversion.0;
-        kit.resource = kit.resource.min(max);
+        let max = room.kit_resource_max(index);
+        if let Some(kit) = room.entities.hero_kit_mut(index) {
+            kit.resource = kit.resource.min(max);
+        }
+    }
+    if aral && delta.shield != 0. {
+        room.refresh_aral_shield(index);
     }
 }
 
@@ -1815,8 +1889,49 @@ pub struct ItemSale {
     pub sold: HeldItem,
     pub refund: u32,
     pub balance: u32,
+    /// The absolute spendable balance includes any fractional income
+    /// already earned at sale time, even if more is earned before delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub balance_remainder_96ths: Option<std::num::NonZeroU8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_power_stacks: Option<std::num::NonZeroU8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retained: Option<RemainingEquipment>,
 }
+
+impl ItemSale {
+    pub fn spendable_balance(self) -> f32 {
+        let parts = self.balance_remainder_96ths.map_or(0, |v| v.get());
+        self.balance as f32
+            + f32::from(parts) / crate::ecs::score::GoldIncome::PARTS_PER_COIN as f32
+    }
+}
+
 impl Room<'_> {
+    pub fn item_power_stacks(&self, actor: u32, kind: BasicItem) -> u8 {
+        let Some(rt) = self
+            .index(actor)
+            .and_then(|index| self.entities.item_runtime(index))
+        else {
+            return 0;
+        };
+        match kind {
+            BasicItem::BreakingPoint => rt.bp_stacks,
+            BasicItem::DragonsEye => rt.de_stacks,
+            _ => 0,
+        }
+    }
+
+    pub fn item_stack_power(&self, kind: BasicItem, count: u8) -> f32 {
+        let rules = self.shop.effect_rules.passive;
+        f32::from(count)
+            * match kind {
+                BasicItem::BreakingPoint => rules.bp_wp_per_stack,
+                BasicItem::DragonsEye => rules.de_cp_per_stack,
+                _ => 0.,
+            }
+    }
+
     pub(crate) fn flask_available(&self, index: usize) -> bool {
         self.shop.flask.is_some() && self.tick >= self.entities[index].item_stats.flask_ready
     }
@@ -1853,8 +1968,7 @@ impl Room<'_> {
         let is_silenced =
             crate::items::actives::is_item_silenced(self.entities.item_runtime(index), tick);
         let hp = self.entities.hp(index);
-        let max_energy = self.entities.max_energy(index);
-        let h = &mut self.entities[index];
+        let h = &self.entities[index];
         if self.state.winner.is_some()
             || h.kind != Kind::Hero
             || hp <= 0.
@@ -1863,31 +1977,45 @@ impl Room<'_> {
         {
             return Err("cannot activate flask");
         }
-        h.item_stats.flask_ready = tick.saturating_add(rule.cooldown);
-        let extra_levels = f32::from(self.entities.level(index).clamp(1, 12) - 1);
-        let barrier = rule.barrier + rule.barrier_per_level * extra_levels;
-        let heal = rule.heal + rule.heal_per_level * extra_levels;
-        let recovery = self.entities.recovery_multiplier(index);
-        {
-            let status = self.entities.status_mut(index);
-            status.flask_until = tick.saturating_add(rule.duration);
-            status.flask_barrier = barrier * recovery;
-            status.flask_heal_per_tick = heal * recovery / rule.duration as f32;
-            status.flask_energy_per_tick = max_energy * rule.energy_fraction / rule.duration as f32;
-        }
-        self.entities.sync_shield_state(index, tick);
+        let effect = if self.is_aral_lane() {
+            // ActiveSimBuff stores the wire handle. Every 259 in a match
+            // has a fresh one, even when the same hero reuses slot 2000.
+            const WIRE_OFFSET: u32 = 1499;
+            let id = self
+                .state
+                .next_id
+                .checked_add(WIRE_OFFSET)
+                .ok_or("effect instance limit")?;
+            self.state.next_id += 1;
+            id
+        } else {
+            crate::ecs::world::sim_buff_instance(actor, crate::SimBuffKind::HealingFlask)
+        };
+        self.entities[index].item_stats.flask_ready = tick.saturating_add(rule.cooldown);
+        self.start_flask(index, rule);
         self.pending_item_events
             .push(ItemEvent::FlaskActivated { actor, instance }.into());
         // Activation can precede the next world step. Publish the full duration
         // now and let the status timer drive reconciliation and reconnects.
         self.record_pending_sim_buff(crate::ActiveSimBuff {
-            instance: crate::ecs::world::sim_buff_instance(actor, crate::SimBuffKind::HealingFlask),
+            instance: effect,
             target: actor,
             source: actor,
             kind: crate::SimBuffKind::HealingFlask,
             remaining_seconds: rule.duration as f32 / TICK_HZ as f32,
             stacks: 1,
         });
+        if self.uses_flask_pulses() {
+            self.state.pending_item_events.push(
+                ItemEvent::FlaskPulse {
+                    actor,
+                    energy: 0.,
+                    heal: 0.,
+                    shields: Some(self.entities.shield_state(index)),
+                }
+                .into(),
+            );
+        }
         self.pending_item_events.push(
             ItemEvent::ItemCooldownUpdated {
                 actor,
@@ -1926,6 +2054,16 @@ impl Room<'_> {
             rule.speed,
             rule.duration,
         );
+        self.pending_item_events.push(
+            ItemEvent::ItemActivated {
+                actor,
+                instance,
+                kind: SprintBoots,
+                target: crate::ItemTarget::SelfCast,
+                cooldown_ticks: rule.cooldown,
+            }
+            .into(),
+        );
         self.record_pending_sim_buff(buff);
         Ok(())
     }
@@ -1959,6 +2097,8 @@ impl Room<'_> {
             .position(|i| i.instance == instance)
             .ok_or("item not held")?;
         let sold = h.inventory[offset];
+        let before = self.item_power_stacks(actor, sold.kind);
+        let foot = sold.kind == MinionsFoot && self.minions_foot_active(actor);
         let offer = &self.shop.offers[sold.kind as usize];
         let refund = offer
             .refund
@@ -1978,19 +2118,25 @@ impl Room<'_> {
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
         self.entities.set_gold(index, balance);
-        crate::items::passives::sync_after_inventory_change(
-            &mut self.entities,
-            index,
-            None,
-            self.state.tick,
-            &self.state.shop.effect_rules.passive,
-        );
-        apply_item_delta(&mut self.entities, index, delta);
+        crate::items::passives::sync_after_inventory_change(self, index, None);
+        apply_item_delta(self, index, delta);
         let sale = ItemSale {
             actor,
             sold,
             refund,
             balance,
+            balance_remainder_96ths: self.player_score(actor).and_then(|score| {
+                let half = self.ambient_gold(actor).is_some_and(|v| v.half_coin);
+                std::num::NonZeroU8::new(score.gold_income.wallet_parts(half) as u8)
+            }),
+            removed_power_stacks: std::num::NonZeroU8::new(
+                before.saturating_sub(self.item_power_stacks(actor, sold.kind)),
+            ),
+            retained: if self.is_aral_lane() {
+                RemainingEquipment::after_removal(&self.entities[index].inventory, foot)
+            } else {
+                None
+            },
         };
         self.pending_item_events
             .push(ItemEvent::ItemSold(sale).into());
@@ -2365,7 +2511,7 @@ mod tests {
         let equipped = events
             .iter()
             .find_map(|ev| match ev {
-                Event::Combat(CombatEvent::BuffApplied { buff })
+                Event::Combat(CombatEvent::BuffApplied { buff, .. })
                     if buff.kind == SimBuffKind::StormguardBannerEquipped =>
                 {
                     Some(*buff)
@@ -2439,7 +2585,7 @@ mod tests {
         let applied = events
             .iter()
             .filter_map(|event| match event {
-                Event::Combat(crate::CombatEvent::BuffApplied { buff })
+                Event::Combat(crate::CombatEvent::BuffApplied { buff, .. })
                     if buff.kind == crate::SimBuffKind::HealingFlask =>
                 {
                     Some(*buff)
@@ -2509,7 +2655,7 @@ mod tests {
         assert!(activated < healed);
     }
     #[test]
-    fn flask_uses_current_actor_slot_absorbs_actual_damage_and_recovers_for_100_ticks() {
+    fn flask_uses_current_actor_slot_absorbs_actual_damage_and_finishes_with_a_full_pulse() {
         let mut w = World::new(9, 6);
         w.use_six_human_roster().unwrap();
         w.use_aral_lane().unwrap();
@@ -2556,7 +2702,7 @@ mod tests {
                 _ => None,
             })
             .sum();
-        assert_eq!(restored, 200.);
+        assert_eq!(restored, 17. * 12.);
         assert!(w.entities.energy(0) >= 0.3 * w.entities.max_energy(0));
         assert!(w.entities[0].item_stats.flask_ready > w.tick);
     }
@@ -2598,6 +2744,23 @@ mod tests {
         w.activate_sprint_boots(1, second.instance).unwrap();
         w.sell_item(1, second.instance).unwrap();
         assert_eq!(w.entities[0].item_stats.boot_speed, 0.);
+    }
+
+    #[test]
+    fn hourglass_sale_snapshots_earned_fractional_coins_before_further_income() {
+        // ARAL 00 #82978..82. The pre-sale balance is 1661.25, including
+        // nine half-coin lane awards and a net three-quarter bounty.
+        let mut world = World::new(5, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        let held = world.purchase(3, Hourglass).unwrap().granted;
+        world.scores[2].gold_income.assist_quarter_coins = 3;
+        world.award_ambient_gold(2, 105);
+        world.entities.set_gold(2, 1661);
+        let sale = world.sell_item(3, held.instance).unwrap();
+        assert_eq!((sale.refund, world.entities.gold(2)), (125, 1786));
+        world.award_ambient_gold(2, 105);
+        assert_eq!(sale.spendable_balance(), 1786.25);
     }
 
     #[test]

@@ -3,13 +3,24 @@
 //! Windups and skill effects remain independently modeled.
 
 use crate::{CombatEvent, HeroAbilityEvent};
+mod attempt;
+pub(crate) use attempt::Attempt;
+pub(crate) mod casting;
 mod lyra;
 pub(crate) mod native_combat;
 pub(crate) mod native_learn;
 pub(crate) mod persistent_spells;
 mod projectile;
+pub(crate) mod shot;
+use shot::HeroWindup;
+mod status;
+pub(crate) use status::Status;
+pub(crate) use status::Transition as ControlTransition;
+#[cfg(test)]
+mod status_tests;
 use projectile::{Flight, TargetedProjectile};
 
+#[cfg(test)]
 use crate::Command;
 use crate::Entity;
 use crate::Event;
@@ -117,6 +128,10 @@ pub(crate) struct Cast {
     pub(crate) verse: Option<crate::heroes::native::verse::Channel>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hero_kit_rank: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) startup_slow: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<casting::KitVariant>,
 }
 /// These controllers are only armed by Catherine and Yates. Lane units keep a single empty
 /// slot. The serialized fields stay in their original order for replay checkpoints.
@@ -162,177 +177,6 @@ pub const ATTACK_REVEAL_DURATION_BITS: u16 = 0x4066;
 /// Official attack-reveal duration at `20 Hz`: `44` ticks (`2.2s`, matching `0x4066`).
 pub const ATTACK_REVEAL_TICKS: u64 = 44;
 
-#[derive(Clone, Default, Debug, Serialize)]
-pub(crate) struct Status {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) ace: Option<crate::ecs::ace::ActiveAce>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) captain: Option<crate::maps::rise_lane::CaptainEffect>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) inspired: Option<crate::maps::rise_lane::CaptainEffect>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) feedback: Option<crate::ecs::feedback::ActiveFeedback>,
-    pub(crate) sigil_speed: f32,
-    pub(crate) sigil_speed_until: u64,
-    pub(crate) sigil_speed_duration: u64,
-    pub(crate) bulwark_slow_until: u64,
-    pub(crate) bulwark_slow_factor: f32,
-    /// Independent of the longer lock applied when a portal is traversed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) bulwark_portal_until: Option<u64>,
-    pub(crate) silence_until: u64,
-    pub(crate) reveal_until: u64,
-    #[serde(flatten)]
-    pub(crate) captain_effects: CaptainEffects,
-    pub(crate) double_down: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) alpha_detonation: Option<crate::heroes::native::reboot::Detonation>,
-    pub(crate) stamina_spent: f32,
-    pub(crate) stamina_spent_at: u64,
-    pub(crate) stun_until: u64,
-    // Bind the source to the expiry that actually won. Unattributed status
-    // writers must not inherit a previous cast's owner on the next stun.
-    #[serde(skip)]
-    stun_source: Option<(u64, u32)>,
-    pub(crate) root_until: u64,
-    #[serde(skip)]
-    root_source: Option<(u64, u32)>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) skedaddle: Option<crate::heroes::native::skedaddle::Active>,
-    #[serde(rename = "reim_heading")]
-    pub(crate) motion_heading: Option<f32>,
-    pub(crate) water_speed_until: u64,
-    pub(crate) water_speed_bonus: Option<f32>,
-    pub(crate) water_slow_until: u64,
-    pub(crate) water_slow_factor: f32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) reflex: Option<crate::heroes::native::reflex::Active>,
-    pub(crate) flask_until: u64,
-    pub(crate) flask_barrier: f32,
-    pub(crate) flask_heal_per_tick: f32,
-    pub(crate) flask_energy_per_tick: f32,
-    pub(crate) barrier: f32,
-    pub(crate) barrier_until: u64,
-    pub slow_until: u64,
-    pub slow_factor: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) slow_fallback: Option<(f32, u64)>,
-    pub haste_until: u64,
-    pub(crate) twirl_rank: Option<usize>,
-    pub empowered: u8,
-    pub empower_damage: f32,
-    pub(crate) agent_burn_bonus: f32,
-    pub(crate) agent_source: u32,
-    pub(crate) agent_crystal_until: Option<u64>,
-    #[serde(skip_serializing_if = "core::ops::Not::not")]
-    pub(crate) spell_shield_up: bool,
-    pub(crate) channel: u64,
-    pub(crate) channel_until: u64,
-    #[serde(skip)]
-    pub(crate) attack_reveal_until: [u64; 2],
-}
-
-impl Status {
-    pub(crate) fn stun_from(&mut self, source: u32, until: u64) {
-        if until > self.stun_until {
-            self.stun_until = until;
-            self.stun_source = Some((until, source));
-        }
-    }
-
-    pub(crate) fn stun_source(&self) -> Option<u32> {
-        self.stun_source
-            .filter(|(until, _)| *until == self.stun_until)
-            .map(|(_, source)| source)
-    }
-
-    pub(crate) fn root_from(&mut self, source: u32, until: u64) {
-        if until > self.root_until {
-            self.root_until = until;
-            self.root_source = Some((until, source));
-        }
-    }
-
-    pub(crate) fn root_source(&self) -> Option<u32> {
-        self.root_source
-            .filter(|(until, _)| *until == self.root_until)
-            .map(|(_, source)| source)
-    }
-
-    /// Records an independent movement-speed slow `(factor, until)` on a 2-slot
-    /// Pareto frontier so a weaker long-duration slow can never extend a
-    /// stronger short-duration slow past its own expiry.
-    pub(crate) fn push_slow(&mut self, factor: f32, until: u64, tick: u64) {
-        if until <= tick || factor <= 0.0 || factor >= 1.0 {
-            return;
-        }
-        let mut active = [(0.0_f32, 0_u64); 3];
-        let mut len = 0usize;
-        if self.slow_until > tick && self.slow_factor > 0.0 && self.slow_factor < 1.0 {
-            active[len] = (self.slow_factor, self.slow_until);
-            len += 1;
-        }
-        if let Some((fb_factor, fb_until)) = self.slow_fallback
-            && fb_until > tick
-            && fb_factor > 0.0
-            && fb_factor < 1.0
-        {
-            active[len] = (fb_factor, fb_until);
-            len += 1;
-        }
-        active[len] = (factor, until);
-        len += 1;
-
-        let slice = &mut active[..len];
-        slice.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
-
-        let primary = slice[0];
-        let fallback = slice[1..].iter().copied().find(|(_, u)| *u > primary.1);
-
-        self.slow_factor = primary.0;
-        self.slow_until = primary.1;
-        self.slow_fallback = fallback;
-    }
-
-    /// Strongest (minimum) active slow multiplier across primary and fallback slots.
-    pub(crate) fn active_slow_factor(&self, tick: u64) -> f32 {
-        let mut factor = 1.0_f32;
-        if self.slow_until > tick && self.slow_factor > 0.0 && self.slow_factor < 1.0 {
-            factor = factor.min(self.slow_factor);
-        }
-        if let Some((fb_factor, fb_until)) = self.slow_fallback
-            && fb_until > tick
-            && fb_factor > 0.0
-            && fb_factor < 1.0
-        {
-            factor = factor.min(fb_factor);
-        }
-        factor
-    }
-
-    /// Longest remaining ticks among active primary/fallback slow slots.
-    pub(crate) fn active_slow_remaining(&self, tick: u64) -> u64 {
-        let primary = if self.slow_until > tick && self.slow_factor > 0.0 {
-            self.slow_until - tick
-        } else {
-            0
-        };
-        let fallback = self
-            .slow_fallback
-            .filter(|(f, u)| *u > tick && *f > 0.0)
-            .map_or(0, |(_, u)| u - tick);
-        primary.max(fallback)
-    }
-
-    /// Clears all slow slots (primary, fallback, bulwark, and water).
-    pub(crate) fn clear_slow(&mut self) {
-        self.slow_until = 0;
-        self.slow_factor = 0.0;
-        self.slow_fallback = None;
-        self.bulwark_slow_until = 0;
-        self.water_slow_until = 0;
-    }
-}
 #[derive(Clone, Debug, Serialize)]
 #[serde(bound(serialize = "[f32; N]: Serialize"))]
 struct CastRanks<const N: usize> {
@@ -729,9 +573,18 @@ struct Rules {
     range: f32,
     cost: f32,
     windup: u64,
-    cooldown: u64,
+    cooldown_seconds: f32,
 }
 impl Room<'_> {
+    pub(crate) fn native_crystal(&self, caster: usize) -> f32 {
+        let cp = self.entities[caster].item_stats.crystal;
+        if !self.is_aral_lane() {
+            return cp;
+        }
+        let bonus = self.kit_bonus_stats(caster);
+        cp * (1. + bonus.crystal_pct) + bonus.crystal_flat
+    }
+
     pub(crate) fn yates_is_leaping(&self, i: usize) -> bool {
         self.entities[i].type_id == EntityTemplate::Yates.as_raw()
             && self
@@ -808,7 +661,7 @@ impl Room<'_> {
                 .and_then(|r| r.cost.as_ref())
                 .map_or(cost, |r| r[rank]),
             windup,
-            cooldown: (seconds * TICK_HZ as f32).ceil() as u64,
+            cooldown_seconds: seconds,
         }
     }
     fn apply_kit_talent_to_skill_rules(
@@ -837,10 +690,14 @@ impl Room<'_> {
             .max(0.0);
         }
         if !skip_cd {
-            let base_cd = r.cooldown as f32 / TICK_HZ as f32;
-            let adj_cd =
-                crate::heroes::talents::apply_cooldown_modifier(t, slot, base_cd, cp, wp, loaded);
-            r.cooldown = (adj_cd * TICK_HZ as f32).ceil() as u64;
+            r.cooldown_seconds = crate::heroes::talents::apply_cooldown_modifier(
+                t,
+                slot,
+                r.cooldown_seconds,
+                cp,
+                wp,
+                loaded,
+            );
         }
         let base_windup = r.windup as f32 / TICK_HZ as f32;
         let adj_windup =
@@ -852,36 +709,18 @@ impl Room<'_> {
     pub(crate) fn has_modeled_skill(&self, hero: u16, slot: AbilitySlot) -> bool {
         self.modeled_skill(hero, slot).is_some()
     }
-    fn modeled_skill(&self, hero: u16, slot: AbilitySlot) -> Option<Skill> {
-        // Outside ARAL replay lock (5v5/Blitz/SoloSide or builtin-only HeroKit worlds),
-        // every hero runs directly through unified HeroKit execution.
-        let in_modern_mode = matches!(
-            self.layout,
-            Layout::Blitz { .. } | Layout::SoloMid { .. } | Layout::HalcyonFold { .. }
-        );
-        let builtin_kit_only = self.abilities.pursuit.is_none() && self.abilities.ringo_a.is_none();
-        if self.hero_kit_enabled() && (in_modern_mode || builtin_kit_only) {
-            return None;
+    /// The ARAL recordings include 27 third points at level four, four
+    /// fourth points at level six, and 20 overdrives at level eight.
+    /// c65272bb grants eight second points at level two. Both native
+    /// abilities and kit abilities use the same rank gate.
+    pub(crate) fn basic_rank_level(&self, rank: u8) -> u8 {
+        if self.is_aral_lane() || self.is_5v5_enabled() {
+            (2 * rank).max(1)
+        } else {
+            1 + 2 * rank
         }
-        skill(hero, slot).filter(|s| match s {
-            Skill::SuperKick => {
-                matches!(self.layout, Layout::Aral { .. }) && self.abilities.super_kick.is_some()
-            }
-            Skill::Strike => !self.hero_kit_enabled(),
-            Skill::Verse => self.abilities.verse.is_some(),
-            Skill::Skedaddle => self.abilities.skedaddle.is_some(),
-            Skill::WinterSpire => self.abilities.winter_spire.is_some(),
-            Skill::Bulwark => self.abilities.bulwark.is_some(),
-            Skill::Stormguard => self.abilities.stormguard.is_some(),
-            Skill::BlastTremor => self.abilities.tremor.is_some(),
-            Skill::WolfMaw => self.abilities.flail.is_some(),
-            Skill::IronMandate => self.abilities.leap.is_some(),
-            Skill::Pursuit => self.abilities.pursuit.is_some(),
-            Skill::Overwhelm => self.abilities.overwhelm.is_some(),
-            Skill::ChillWinds => self.abilities.chill_winds.is_some(),
-            _ => true,
-        })
     }
+
     pub(crate) fn can_learn(&self, i: usize, slot: AbilitySlot) -> bool {
         let e = &self.entities[i];
         let prog = self.entities.progression(i);
@@ -892,7 +731,7 @@ impl Room<'_> {
             let needed = if slot == AbilitySlot::C {
                 6 + 3 * rank
             } else {
-                1 + 2 * rank
+                self.basic_rank_level(rank)
             };
             return prog.skill_points > 0
                 && rank < if slot == AbilitySlot::C { 3 } else { 5 }
@@ -908,6 +747,12 @@ impl Room<'_> {
         prog.skill_points -= 1;
         prog.ability_ranks[slot.idx()] += 1;
         self.entities.set_progression(i, prog);
+        if slot == AbilitySlot::B
+            && prog.ability_ranks[slot.idx()] == 1
+            && self.entities[i].type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
+        {
+            self.learn_skedaddle(i);
+        }
         Ok(())
     }
     pub(crate) fn chill_winds_radius(&self, i: usize) -> Option<f32> {
@@ -920,584 +765,26 @@ impl Room<'_> {
             .copied()
     }
 
-    pub fn effective_cast_range(&self, actor: u32, slot: AbilitySlot) -> Option<f32> {
-        let i = self.index(actor)?;
-        let e = &self.entities[i];
-        if let Some(skill) = self.modeled_skill(e.type_id, slot) {
-            let rank = usize::from(self.entities.ability_ranks(i)[slot.idx()].checked_sub(1)?);
-            let r = self.apply_kit_talent_to_skill_rules(i, skill, slot, self.rules(skill, rank));
-            return Some(r.range);
-        }
-        self.hero_kit_enabled()
-            .then(|| self.kit_effective_range(i, slot))
-            .flatten()
-    }
-
-    pub(crate) fn can_cast(&self, i: usize, slot: AbilitySlot, target: CastTarget) -> bool {
-        self.castable(i, slot, target).is_ok()
-            || (self.modeled_skill(self.entities[i].type_id, slot).is_none()
-                && self.kit_castable(i, slot, target).is_ok())
-    }
-    fn castable(
-        &self,
-        i: usize,
-        slot: AbilitySlot,
-        target: CastTarget,
-    ) -> Result<(Skill, usize, Rules), &'static str> {
-        let e = &self.entities[i];
-        let e_pos = self.entities.position(i);
-        let e_energy = self.entities.energy(i);
-        let e_ranks = self.entities.ability_ranks(i);
-        if self.entities.status(i).silence_until > self.tick {
-            return Err("silenced");
-        }
-        let s = self
-            .modeled_skill(e.type_id, slot)
-            .ok_or("ability unavailable")?;
-        let rank = e_ranks[slot.idx()]
-            .checked_sub(1)
-            .ok_or("ability not learned")? as usize;
-        if s == Skill::Sigil
-            && let Some(field) = self
-                .entities
-                .spells::<crate::heroes::native::sigil::Field>()
-                .find(|f| f.source == e.id)
-        {
-            if !field.can_detonate(self.tick) {
-                return Err("sigil is in flight");
-            }
-            if target != CastTarget::SelfCast {
-                return Err("a sigil is already active");
-            }
-            return Ok((
-                s,
-                rank,
-                Rules {
-                    range: 0.,
-                    cost: 0.,
-                    windup: 1,
-                    cooldown: 0,
-                },
-            ));
-        }
-        let mut r = self.rules(s, rank);
-        if s == Skill::Achilles
-            && let Some(t) = self.entities.long_shot(i)
-        {
-            r.range += t.range;
-            r.cooldown = (r.cooldown as f32 * t.cooldown).ceil() as u64;
-        }
-        r = self.apply_kit_talent_to_skill_rules(i, s, slot, r);
-        if s == Skill::Chakram && self.hero_kit_enabled() {
-            r.range = halcyon_data::ability_profiles::IDRIS_CHAKRAM_AIM
-                + halcyon_data::ability_profiles::POINT_AIM_TOLERANCE;
-        }
-        let resource = if s == Skill::Chakram && self.hero_kit_enabled() {
-            self.kit_resource_value(i)
-        } else if s == Skill::Chakram {
-            crate::heroes::native::chakram::stamina(self.entities.status(i), self.tick)
-        } else {
-            e_energy
-        };
-        if self.entities.cooldown(i)[slot.idx()] > self.tick || resource < r.cost {
-            return Err("ability not ready");
-        }
-        let point = match (s, target) {
-            (
-                Skill::Verse
-                | Skill::Skedaddle
-                | Skill::Bulwark
-                | Skill::Stormguard
-                | Skill::Pursuit
-                | Skill::Overwhelm
-                | Skill::ChillWinds
-                | Skill::Twirl
-                | Skill::Gift
-                | Skill::Agent,
-                CastTarget::SelfCast,
-            ) => e_pos,
-            (
-                Skill::Achilles
-                | Skill::Hellfire
-                | Skill::Gift
-                | Skill::Agent
-                | Skill::Waterwall
-                | Skill::SuperKick,
-                CastTarget::Entity(id),
-            ) => {
-                let ti = self.index(id).ok_or("unknown target")?;
-                let t = &self.entities[ti];
-                let t_pos = self.entities.position(ti);
-                let t_hp = self.entities.hp(ti);
-                let t_status = self.entities.status(ti);
-                let elbow_drop = t_status.stun_until > self.tick || t_status.root_until > self.tick;
-                if s == Skill::SuperKick
-                    && (t.kind != Kind::Hero
-                        || (!elbow_drop && t_status.blocks_movement_impairment(self.tick))
-                        || self.bulwark_blocks_leap(i, t_pos)
-                        || !self.spell_motion_clear(e_pos, t_pos))
-                {
-                    return Err("unsupported kick target");
-                }
-                let ally = matches!(s, Skill::Gift | Skill::Agent | Skill::Waterwall);
-                if t_hp <= 0.
-                    || (matches!(s, Skill::Waterwall | Skill::Agent) && t.kind != Kind::Hero)
-                    || (t.team == e.team) != ally
-                    || !matches!(t.kind, Kind::Hero | Kind::Minion)
-                    || !self.visible_index(e.team, ti)
-                {
-                    return Err("invalid cast target");
-                }
-                t_pos
-            }
-            (
-                Skill::BlastTremor
-                | Skill::Sigil
-                | Skill::WolfMaw
-                | Skill::Suppress
-                | Skill::Wind
-                | Skill::Strike
-                | Skill::Chakram
-                | Skill::WinterSpire
-                | Skill::FishFood
-                | Skill::Splashdown,
-                CastTarget::Point(p),
-            ) if self.layout.walkable(p) => p,
-            (Skill::IronMandate, CastTarget::Point(p))
-                if self
-                    .native_navigation
-                    .as_ref()
-                    .map_or_else(|| self.layout.walkable(p), |map| map.can_project(p)) =>
-            {
-                p
-            }
-            _ => return Err("invalid cast target"),
-        };
-        if (s == Skill::IronMandate || (s == Skill::Wind && self.abilities.twister.is_some()))
-            && self.bulwark_blocks_leap(i, point)
-        {
-            return Err("bulwark blocks leap");
-        }
-        if (matches!(s, Skill::BlastTremor | Skill::WolfMaw | Skill::Chakram)
-            && e_pos.dist(point) < 0.001)
-            || point.dist(e_pos)
-                > r.range
-                    + if s == Skill::WinterSpire {
-                        halcyon_data::ability_profiles::POINT_AIM_TOLERANCE
-                    } else {
-                        0.
-                    }
-            || (s != Skill::IronMandate && !self.layout.clear(e_pos, point))
-        {
-            return Err("cast out of range");
-        }
-        Ok((s, rank, r))
-    }
-    fn prepaid_storm(&self, i: usize, slot: AbilitySlot) -> bool {
-        slot == AbilitySlot::C && self.entities[i].type_id == EntityTemplate::Varya.as_raw()
-    }
-
-    pub(crate) fn begin_cast(
+    fn execute_legacy(
         &mut self,
         i: usize,
-        slot: AbilitySlot,
-        target: CastTarget,
-    ) -> Result<(), &'static str> {
-        if self.entities.cast(i).is_some() {
-            return Err("cast in progress");
-        }
-        if self.modeled_skill(self.entities[i].type_id, slot).is_none() {
-            let cast = self.kit_castable(i, slot, target)?;
-            let rank = cast.rank;
-            // ARAL 00 #34267..34276. Both the payment and the enemy
-            // warnings precede Varya's channel, well before the strikes.
-            if self.prepaid_storm(i, slot) {
-                self.entities
-                    .set_energy(i, self.entities.energy(i) - cast.cost);
-                self.state.pending_item_events.push(
-                    crate::HeroAbilityEvent::VaryaStormStarted {
-                        source: self.entities[i].id,
-                        cost: cast.cost,
-                    }
-                    .into(),
-                );
-            }
-            let windup = self.kit_windup_ticks(i, slot);
-            let castable_during_move = self
-                .active_ability_spec(i, slot)
-                .is_some_and(|ab| ab.castable_during_movement);
-            let tick = self.state.tick;
-            // Stock Standard Blitz Ringo continues an existing basic attack
-            // on Achilles Shot's target after the cast. The normal cast
-            // windup still suspends attacks and drops any pending windup.
-            let keeps_achilles_target = self.entities[i].type_id == EntityTemplate::Ringo.as_raw()
-                && slot == AbilitySlot::A
-                && matches!(
-                    (self.entities.order(i), target),
-                    (Command::Attack(ordered), CastTarget::Entity(aimed)) if ordered == aimed
-                )
-                && self.blitz_state().is_some_and(|blitz| {
-                    blitz.variant == crate::maps::blitz::BlitzVariant::Standard
-                });
-            if !castable_during_move && !keeps_achilles_target {
-                self.entities.set_order(i, Command::Stop);
-            }
-            self.entities.combat_clock_mut(i).winding = None;
-            let rt = self.entities.ability_runtime_mut(i);
-            rt.status.channel = 0;
-            rt.status.channel_until = 0;
-            rt.cast = Some(Cast {
-                slot,
-                target,
-                release: tick + windup,
-                verse: None,
-                hero_kit_rank: Some(rank),
-            });
-            let source = self.entities[i].id;
-            let selector_override = if slot == AbilitySlot::C
-                && self.entities[i].type_id == EntityTemplate::Viola.as_raw()
-            {
-                self.viola_song_selector(source)
-            } else {
-                None
-            };
-            self.state.pending_item_events.push(
-                CombatEvent::CastStarted {
-                    source,
-                    slot,
-                    selector_override,
-                    target,
-                    windup_ticks: windup,
-                }
-                .into(),
-            );
-            if slot == AbilitySlot::B && self.entities[i].type_id == EntityTemplate::Alpha.as_raw()
-            {
-                let mut ev = Vec::new();
-                let mut ctx = crate::heroes::engine::HeroKitContext::new(self, &mut ev, i);
-                crate::heroes::kits::alpha_start_core_charge(&mut ctx, rank);
-                self.state.pending_item_events.extend(ev);
-            }
-            if windup > 0
-                && self.entities[i].type_id == EntityTemplate::Grace.as_raw()
-                && slot == AbilitySlot::C
-            {
-                let mut ev = Vec::new();
-                {
-                    let mut ctx = crate::heroes::engine::HeroKitContext::new(self, &mut ev, i);
-                    let ally = ctx.resolve_target_idx(target).unwrap_or(i);
-                    ctx.add_buff_ticks(
-                        i,
-                        crate::heroes::engine::BuffStatKind::DamageReduction,
-                        0.4,
-                        windup,
-                    );
-                    ctx.add_mark_ticks(
-                        i,
-                        crate::heroes::engine::marks::GRACE_ULT_CHANNEL,
-                        1,
-                        1,
-                        windup,
-                    );
-                    ctx.add_buff_ticks(
-                        ally,
-                        crate::heroes::engine::BuffStatKind::DamageReduction,
-                        0.4,
-                        windup,
-                    );
-                    ctx.add_mark_ticks(
-                        ally,
-                        crate::heroes::engine::marks::GRACE_HOLY_SHIELD,
-                        1,
-                        1,
-                        windup,
-                    );
-                }
-                self.state.pending_item_events.extend(ev);
-            }
-            return Ok(());
-        }
-        let (skill, rank, rules) = self.castable(i, slot, target)?;
-        let fortification =
-            (skill == Skill::Verse).then(|| self.abilities.verse.as_ref().unwrap().fortified[rank]);
-        let tick = self.state.tick;
-        self.entities.set_order(i, Command::Stop);
-        self.entities.combat_clock_mut(i).winding = None;
-        let rt = self.entities.ability_runtime_mut(i);
-        rt.status.channel = 0;
-        rt.status.channel_until = 0;
-        crate::items::actives::cancel_teleport_channel(&mut self.entities, i);
-        // Verse grants protection immediately. A cancelled channel has already used its cast.
-        if fortification.is_some() {
-            let energy = self.entities.energy(i) - rules.cost;
-            self.entities.set_energy(i, energy);
-            let cooldown_stat = self.entities[i].item_stats.cooldown;
-            let cd = tick + apply_linear_cdr(rules.cooldown as f32, cooldown_stat).ceil() as u64;
-            self.entities.cooldown_mut(i)[slot.idx()] = cd;
-            crate::items::passives::on_ability_cast(
-                &mut self.entities,
-                i,
-                tick,
-                &self.state.shop.effect_rules.active,
-                &self.state.shop.effect_rules.passive,
-            );
-        }
-        let hp = self.entities.hp(i);
-        *self.entities.cast_mut(i) = Some(Cast {
-            verse: fortification.map(|v| crate::heroes::native::verse::Channel {
-                rank,
-                fortified: v.min(hp),
-            }),
-            slot,
-            target,
-            release: tick + rules.windup,
-            hero_kit_rank: None,
-        });
-        let source = self.entities[i].id;
-        self.state.pending_item_events.push(
-            CombatEvent::CastStarted {
-                source,
-                slot,
-                selector_override: None,
-                target,
-                windup_ticks: rules.windup,
-            }
-            .into(),
-        );
-        if fortification.is_some() {
-            self.entities.sync_shield_state(i, tick);
-        }
-        Ok(())
-    }
-    /// Cancel only the still-pending windup selected by its issuing player.
-    pub fn cancel_cast(&mut self, actor: u32, slot: AbilitySlot, target: CastTarget) -> bool {
-        let Some(i) = self.index(actor) else {
-            return false;
-        };
-        if self.entities.hp(i) > 0.
-            && let Some(c) = self.entities.cast(i)
-            && c.slot == slot
-            && c.target == target
-        {
-            self.entities.take_cast(i, self.state.tick);
-            self.state.pending_item_events.push(
-                CombatEvent::CastCancelled {
-                    source: actor,
-                    slot,
-                }
-                .into(),
-            );
-            return true;
-        }
-        false
-    }
-
-    pub(crate) fn advance_cast(&mut self, i: usize, events: &mut Vec<Event>) {
-        let start = events.len();
-        self.release_cast(i, events);
-        let cast_events = &mut events[start..];
-        if let Some(cast) = cast_events
-            .iter()
-            .position(|e| matches!(e, Event::Combat(CombatEvent::Cast { .. })))
-        {
-            let (cast, effects) = cast_events[cast..].split_first_mut().expect("cast event");
-            if let Event::Combat(CombatEvent::Cast {
-                source,
-                slot,
-                projectiles,
-                ..
-            }) = cast
-            {
-                projectiles.extend(effects.iter().filter_map(|event| match *event {
-                    Event::Combat(CombatEvent::AbilityProjectile {
-                        projectile,
-                        source: owner,
-                        slot: ability,
-                        target,
-                    }) if (owner, ability) == (*source, *slot) => Some(crate::CastProjectile {
-                        id: projectile,
-                        target,
-                    }),
-                    _ => None,
-                }));
-            }
-        }
-    }
-
-    fn release_cast(&mut self, i: usize, events: &mut Vec<Event>) {
-        let c = self.entities.cast(i).unwrap();
-        if self.tick < c.release {
-            return;
-        }
-        self.entities.take_cast(i, self.state.tick);
-        if c.hero_kit_rank.is_some() {
-            let src = self.entities[i].id;
-            // Allow movement during windup only at release. Commit the same check
-            // that authorizes the release events, including costs and cooldown.
-            const RELEASE_RANGE_LEEWAY: f32 = 1.5;
-            let Ok(validated) = self.kit_castable_with_leeway(
-                i,
-                c.slot,
-                c.target,
-                RELEASE_RANGE_LEEWAY,
-                self.prepaid_storm(i, c.slot),
-            ) else {
-                events.push(
-                    CombatEvent::CastCancelled {
-                        source: src,
-                        slot: c.slot,
-                    }
-                    .into(),
-                );
-                return;
-            };
-            events.push(
-                CombatEvent::CastReleased {
-                    source: src,
-                    slot: c.slot,
-                    target: c.target,
-                    energy_spent: validated.energy_spent,
-                }
-                .into(),
-            );
-            events.push(
-                CombatEvent::Cast {
-                    projectiles: Vec::new(),
-                    source: src,
-                    slot: c.slot,
-                    target: c.target,
-                }
-                .into(),
-            );
-            if self
-                .kit_commit_cast(i, c.slot, c.target, validated, events)
-                .unwrap_or(false)
-            {
-                let tick = self.state.tick;
-                crate::items::passives::on_ability_cast(
-                    &mut self.entities,
-                    i,
-                    tick,
-                    &self.state.shop.effect_rules.active,
-                    &self.state.shop.effect_rules.passive,
-                );
-            }
-            return;
-        }
-        if let Some(channel) = c.verse {
-            let src = self.entities[i].id;
-            events.push(
-                CombatEvent::CastReleased {
-                    source: src,
-                    slot: c.slot,
-                    target: c.target,
-                    energy_spent: None,
-                }
-                .into(),
-            );
-            self.release_verse(i, channel.rank, events);
-            if self.hero_kit_enabled() {
-                let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, i);
-                if ctx.talent_special()
-                    == crate::heroes::talents::TalentSpecial::AdagioHealingVerseAllies
-                {
-                    let ratio = ctx.talent_mod("HEAL_MAX_HEALTH_RATIO").unwrap_or(0.65);
-                    let heal_mult = ctx.talent_heal_mult(AbilitySlot::C);
-                    let origin = ctx.caster_pos();
-                    for aj in ctx.allies_in_radius(origin, 9.0, true, true) {
-                        let amt = ctx.room.entities.max_hp(aj) * ratio * heal_mult;
-                        ctx.heal_unit(aj, amt);
-                    }
-                }
-            }
-            return;
-        }
-        let Ok((s, r, rule)) = self.castable(i, c.slot, c.target) else {
-            events.push(
-                CombatEvent::CastCancelled {
-                    source: self.entities[i].id,
-                    slot: c.slot,
-                }
-                .into(),
-            );
-            return;
-        };
-        if s == Skill::Sigil && c.target == CastTarget::SelfCast {
-            let src = self.entities[i].id;
-            events.push(
-                CombatEvent::CastReleased {
-                    source: src,
-                    slot: c.slot,
-                    target: c.target,
-                    energy_spent: None,
-                }
-                .into(),
-            );
-            self.detonate_sigil(i, events);
-            return;
-        }
-        let kit_cdr = if self.hero_kit_enabled()
-            && self
-                .entities
-                .hero_kit(i)
-                .and_then(|k| k.talent.as_ref())
-                .is_some()
-        {
-            self.kit_bonus_stats(i).cooldown_accel
-        } else {
-            0.0
-        };
-        let tick = self.state.tick;
-        if s == Skill::Chakram && self.hero_kit_enabled() {
-            let next = self.kit_resource_value(i) - rule.cost;
-            self.set_kit_resource(i, next, -rule.cost, events);
-            crate::heroes::native::chakram::pause(self, i);
-        } else if s == Skill::Chakram {
-            let available = crate::heroes::native::chakram::stamina(self.entities.status(i), tick);
-            let status = self.entities.status_mut(i);
-            status.stamina_spent = 100. - available + rule.cost;
-            status.stamina_spent_at = tick;
-        } else {
-            let energy = self.entities.energy(i) - rule.cost;
-            self.entities.set_energy(i, energy);
-        }
-        if s != Skill::Sigil || self.abilities.sigil.is_none() {
-            let item_cd = self.entities[i].item_stats.cooldown;
-            self.entities.cooldown_mut(i)[c.slot.idx()] =
-                tick + apply_linear_cdr(rule.cooldown as f32, item_cd + kit_cdr).ceil() as u64;
-        }
-        crate::items::passives::on_ability_cast(
-            &mut self.entities,
-            i,
-            tick,
-            &self.state.shop.effect_rules.active,
-            &self.state.shop.effect_rules.passive,
-        );
+        c: Cast,
+        s: Skill,
+        r: usize,
+        rule: Rules,
+        events: &mut Vec<Event>,
+    ) {
         let origin = self.entities.position(i);
         let e = &self.entities[i];
         let src = e.id;
         let team = e.team;
         let bonus_hp = self.entities.bonus_hp(i);
         let weapon = e.stats.weapon;
-        let cp = e.item_stats.crystal;
-        events.push(
-            CombatEvent::CastReleased {
-                source: src,
-                slot: c.slot,
-                target: c.target,
-                energy_spent: (s != Skill::Chakram && rule.cost > 0.).then_some(rule.cost),
-            }
-            .into(),
-        );
-        events.push(
-            CombatEvent::Cast {
-                projectiles: Vec::new(),
-                source: src,
-                slot: c.slot,
-                target: c.target,
-            }
-            .into(),
-        );
+        let cp = if matches!(s, Skill::ChillWinds | Skill::WinterSpire) {
+            self.native_crystal(i)
+        } else {
+            e.item_stats.crystal
+        };
         let id = match c.target {
             CastTarget::SelfCast => src,
             CastTarget::Entity(t) => t,
@@ -1513,22 +800,30 @@ impl Room<'_> {
                 let target_idx = aimed.unwrap();
                 let victim = self.entities.position(target_idx);
                 let target_status = self.entities.status(target_idx);
-                let kind = if target_status.stun_until > self.tick
-                    || target_status.root_until > self.tick
+                let kind = if target_status.stun.active(self.tick)
+                    || target_status.root.active(self.tick)
                 {
                     crate::heroes::native::amael::KickKind::ElbowDrop
                 } else {
                     crate::heroes::native::amael::KickKind::SuperKick
                 };
-                let distance = origin.dist(victim);
-                let goal = origin.advance(victim, (distance - 1.8).max(0.));
+                let goal = crate::heroes::native::amael::lunge_goal(origin, victim);
                 let rules = self.abilities.super_kick.as_ref().unwrap();
-                let raw = match kind {
+                let (raw, weapon_component) = match kind {
                     crate::heroes::native::amael::KickKind::ElbowDrop => {
-                        rules.aoe_damage.at(r, cp, weapon)
+                        (rules.aoe_damage.at(r, cp, weapon), 0.)
                     }
                     crate::heroes::native::amael::KickKind::SuperKick => {
-                        rules.damage.at(r, cp, weapon)
+                        // 8033dd36 #18260 and #35298: 300 reduced by shield
+                        // alone. Only *bonus* weapon contributes to the WP hit.
+                        let bonus = self.kit_bonus_stats(i);
+                        let bonus_weapon = (e.item_stats.bonus_weapon
+                            + bonus.weapon_flat
+                            + weapon * bonus.weapon_pct)
+                            .max(0.);
+                        let crystal = cp * (1. + bonus.crystal_pct) + bonus.crystal_flat;
+                        let base = rules.damage.at(r, crystal, 0.);
+                        (base, rules.damage.at(r, crystal, bonus_weapon) - base)
                     }
                 };
                 let channel = self.tick.max(1);
@@ -1538,8 +833,12 @@ impl Room<'_> {
                 status.channel_until = channel_until;
                 let step = origin.dist(goal) / 6.;
                 if step > 0. {
+                    if kind == crate::heroes::native::amael::KickKind::SuperKick {
+                        self.reveal_attacker_to_team(i, 1 - team);
+                    }
                     events.push(
                         HeroAbilityEvent::AmaelLunge {
+                            kind,
                             source: src,
                             target: id,
                             goal,
@@ -1554,6 +853,7 @@ impl Room<'_> {
                     team,
                     area: Area::Kick(crate::heroes::native::amael::Flight {
                         target: id,
+                        weapon_component,
                         range: rule.range,
                         goal,
                         step,
@@ -1566,6 +866,7 @@ impl Room<'_> {
                     critical: false,
                     projectile: None,
                     basic_projectile_release_tick: None,
+                    nominal: None,
                     baron_splash: None,
                     trigger_kit_basic_hit: false,
                 });
@@ -1598,7 +899,7 @@ impl Room<'_> {
                             {
                                 continue;
                             }
-                            ctx.room.entities.status_mut(ej).silence_until = 0;
+                            ctx.room.entities.status_mut(ej).silence.clear();
                             if ctx.room.entities[ej].kind == Kind::Hero {
                                 ctx.knockback(ej, origin, kb_dist, 0.0);
                                 ctx.apply_stun(ej, kb_stun);
@@ -1634,7 +935,8 @@ impl Room<'_> {
                     .expect("validated Chill Winds");
                 let radius = b.radius[r];
                 let damage = b.damage.at(r, cp, 0.) * dmg_mult;
-                let end = self.tick + (b.root_seconds[r] * TICK_HZ as f32).round() as u64;
+                let duration = b.root_seconds[r];
+                let end = self.tick + (duration * TICK_HZ as f32).round() as u64;
                 events.push(
                     HeroAbilityEvent::ChillWinds {
                         source: src,
@@ -1661,7 +963,7 @@ impl Room<'_> {
                     let status = self.entities.status_mut(j);
                     let rooted = !status.blocks_movement_impairment(tick);
                     if rooted {
-                        status.root_until = status.root_until.max(end);
+                        status.root.apply(src, end, tick);
                     } else {
                         self.blocked_debuff(j, team, events);
                     }
@@ -1671,26 +973,36 @@ impl Room<'_> {
                         damage
                     };
                     let applied = crate::items::shop::mitigated(raw, target_shield, pierce);
+                    let effect = if self.is_aral_lane() {
+                        self.reim_spell(src, j, raw, c.slot, events)
+                    } else {
+                        ImpactEffect::ChillWinds
+                    };
                     self.hurt_with_effect(
                         src,
                         team,
                         j,
                         applied,
-                        (DamageSchool::Crystal, ImpactEffect::ChillWinds),
+                        (DamageSchool::Crystal, effect),
                         events,
                     );
                     if rooted
                         && matches!(self.layout, Layout::Aral { .. })
-                        && end - self.tick == TICK_HZ
                         && self.entities.hp(j) > 0.
                     {
                         let instance = self.next_id;
                         self.next_id += 1;
+                        let target = self.entities[j].id;
                         events.push(
                             HeroAbilityEvent::ChillWindsRoot {
                                 source: src,
-                                target: self.entities[j].id,
+                                target,
                                 instance,
+                                movement_instance: crate::ecs::world::sim_buff_instance(
+                                    target,
+                                    crate::SimBuffKind::Root,
+                                ),
+                                duration,
                             }
                             .into(),
                         );
@@ -1742,6 +1054,7 @@ impl Room<'_> {
                         critical: false,
                         projectile: None,
                         basic_projectile_release_tick: None,
+                        nominal: None,
                         baron_splash: None,
                         trigger_kit_basic_hit: false,
                     });
@@ -1830,7 +1143,7 @@ impl Room<'_> {
                     let until = self.tick + (duration * TICK_HZ as f32).ceil() as u64;
                     let tick = self.tick;
                     let s = self.entities.status_mut(j);
-                    s.push_slow(factor, until, tick);
+                    s.slow_from(src, factor, until, tick);
                 }
                 let dmg = crate::items::shop::mitigated(
                     raw * self.entities.long_shot(i).map_or(1., |t| t.damage),
@@ -1881,6 +1194,7 @@ impl Room<'_> {
                         critical: false,
                         projectile: None,
                         basic_projectile_release_tick: None,
+                        nominal: None,
                         baron_splash: None,
                         trigger_kit_basic_hit: false,
                     };
@@ -2037,6 +1351,7 @@ impl Room<'_> {
                         critical: false,
                         projectile: None,
                         basic_projectile_release_tick: None,
+                        nominal: None,
                         baron_splash: None,
                         trigger_kit_basic_hit: false,
                     });
@@ -2087,6 +1402,7 @@ impl Room<'_> {
                         critical: false,
                         projectile: None,
                         basic_projectile_release_tick: None,
+                        nominal: None,
                         baron_splash: None,
                         trigger_kit_basic_hit: false,
                     });
@@ -2145,6 +1461,7 @@ impl Room<'_> {
                     critical: false,
                     projectile: None,
                     basic_projectile_release_tick: None,
+                    nominal: None,
                     baron_splash: None,
                     trigger_kit_basic_hit: false,
                 });
@@ -2176,14 +1493,6 @@ impl Room<'_> {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Serialize)]
-enum HeroWindup {
-    Gwen { charged: bool },
-    Baron,
-    Kestrel,
-    Ringo,
-}
-
 #[derive(Clone, Copy, Debug, Serialize)]
 enum SpirePhase {
     Impact,
@@ -2231,10 +1540,10 @@ enum Area {
         target: u32,
         committed_lane_weapon: Option<f32>,
     },
-    AchillesImpact {
+    TargetedImpact {
         target: u32,
-        slow: f32,
-        duration: f32,
+        strike: crate::heroes::engine::strike::Strike,
+        effect: crate::ImpactEffect,
     },
     MeleeSwing {
         target: u32,
@@ -2242,16 +1551,9 @@ enum Area {
         attack_passives: bool,
         bonus_crystal: f32,
         lifesteal: f32,
-        require_attack_order: bool,
+        played: Option<u64>,
     },
-    HeroWindup {
-        id: crate::ProjectileId,
-        target: u32,
-        school: DamageSchool,
-        projectile: HeroWindup,
-        basic: bool,
-        bonus_crystal: f32,
-    },
+    HeroWindup(shot::Reservation),
     Hellfire(u32, f32, bool),
     WinterSpire(Position, f32, SpirePhase),
     Circle(Position, f32),
@@ -2288,6 +1590,9 @@ pub(crate) struct SpellEffect {
     critical: bool,
     #[serde(skip)]
     basic_projectile_release_tick: Option<u64>,
+    /// Keep the launch operand across both melee windup and projectile flight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nominal: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     baron_splash: Option<f32>,
     #[serde(skip)]
@@ -2325,8 +1630,9 @@ impl SpellEffect {
         self
     }
 
-    pub(crate) fn with_critical(mut self, critical: bool) -> Self {
+    pub(crate) fn with_attack_damage(mut self, critical: bool, nominal: Option<f32>) -> Self {
         self.critical = critical;
+        self.nominal = nominal;
         self
     }
 
@@ -2350,13 +1656,13 @@ impl SpellEffect {
         world: &mut Room<'_>,
         target: usize,
         live_on_arrival: bool,
-        events: &mut Vec<Event>,
+        impact: crate::ecs::progression::ImpactSpan<'_>,
     ) {
         if self.trigger_kit_basic_hit
             && live_on_arrival
             && let Some(source) = world.index(self.src)
         {
-            world.kit_on_basic_attack(source, target, self.damage, self.critical, events);
+            world.kit_on_basic_impact(source, target, self.damage, self.critical, impact);
         }
     }
 
@@ -2387,61 +1693,40 @@ impl SpellEffect {
             critical: self.critical,
             npc_source_kind: self.projectile.and_then(|shot| shot.npc_source_kind),
             basic_projectile_release_tick: self.basic_projectile_release_tick,
+            nominal: self.nominal,
+            shot: None,
+            on_contact: None,
         }
     }
-    pub(crate) fn defer_gwen_projectile(
-        self,
-        id: crate::ProjectileId,
-        release_tick: u64,
-        charged: bool,
-        bonus_crystal: f32,
-    ) -> Self {
-        self.defer_hero_projectile(
-            id,
-            release_tick,
-            HeroWindup::Gwen { charged },
-            bonus_crystal,
-        )
-    }
-
-    pub(crate) fn defer_baron_projectile(
-        self,
-        id: crate::ProjectileId,
-        release_tick: u64,
-        bonus_crystal: f32,
-    ) -> Self {
-        self.defer_hero_projectile(id, release_tick, HeroWindup::Baron, bonus_crystal)
-    }
-
-    pub(crate) fn defer_ringo_projectile(
-        self,
-        id: crate::ProjectileId,
-        release_tick: u64,
-        bonus_crystal: f32,
-    ) -> Self {
-        self.defer_hero_projectile(id, release_tick, HeroWindup::Ringo, bonus_crystal)
-    }
-
-    pub(crate) fn defer_kestrel_projectile(
-        self,
-        id: crate::ProjectileId,
-        release_tick: u64,
-        bonus_crystal: f32,
-    ) -> Self {
-        self.defer_hero_projectile(id, release_tick, HeroWindup::Kestrel, bonus_crystal)
-    }
-
     #[cfg(test)]
     pub(crate) fn melee_swing(self, attack_passives: bool, bonus_crystal: f32) -> Self {
-        self.melee_swing_with_options(attack_passives, bonus_crystal, 0., false)
+        self.melee_swing_with_options(attack_passives, bonus_crystal, 0., None)
     }
 
-    pub(crate) fn melee_swing_with_options(
+    pub(crate) fn start_melee_swing(
+        self,
+        world: &mut Room<'_>,
+        actor: usize,
+        attack_passives: bool,
+        bonus_crystal: f32,
+        lifesteal: f32,
+    ) {
+        let swing = self.melee_swing_with_options(
+            attack_passives,
+            bonus_crystal,
+            lifesteal,
+            Some(world.tick),
+        );
+        swing.reserve_attempt(world, actor);
+        world.entities.spawn_spell(swing);
+    }
+
+    fn melee_swing_with_options(
         self,
         attack_passives: bool,
         bonus_crystal: f32,
         lifesteal: f32,
-        require_attack_order: bool,
+        played: Option<u64>,
     ) -> Self {
         let Area::Target(target, school) = self.area else {
             unreachable!("a melee swing is aimed at one target");
@@ -2453,25 +1738,29 @@ impl SpellEffect {
                 attack_passives,
                 bonus_crystal,
                 lifesteal,
-                require_attack_order,
+                played,
             },
             ..self
         }
     }
 
-    pub(crate) fn achilles_impact(mut self, slow: f32, duration: f32) -> Self {
+    pub(crate) fn targeted_impact(
+        mut self,
+        strike: crate::heroes::engine::strike::Strike,
+        effect: crate::ImpactEffect,
+    ) -> Self {
         let Area::Target(target, _) = self.area else {
-            unreachable!("Achilles Shot is aimed at a target");
+            unreachable!("a targeted strike requires an actor");
         };
-        self.area = Area::AchillesImpact {
+        self.area = Area::TargetedImpact {
             target,
-            slow,
-            duration,
+            strike,
+            effect,
         };
         self
     }
 
-    fn defer_hero_projectile(
+    pub(crate) fn defer_hero_projectile(
         mut self,
         id: crate::ProjectileId,
         release_tick: u64,
@@ -2483,14 +1772,14 @@ impl SpellEffect {
             Area::Target(target, school) => (target, school, false),
             _ => unreachable!("hero projectile needs a basic target area"),
         };
-        self.area = Area::HeroWindup {
+        self.area = Area::HeroWindup(shot::Reservation {
             id,
             target,
             school,
             projectile,
             basic,
             bonus_crystal,
-        };
+        });
         self.with_basic_projectile_release(release_tick)
     }
 
@@ -2516,6 +1805,7 @@ impl SpellEffect {
             critical: false,
             projectile: None,
             basic_projectile_release_tick: None,
+            nominal: None,
             baron_splash: None,
             trigger_kit_basic_hit: false,
         }
@@ -2524,6 +1814,7 @@ impl SpellEffect {
     pub(crate) fn ringo_split(due: u64, src: u32, team: u8, target: u32, damage: f32) -> Self {
         let mut effect = Self::impact(due, src, team, target, damage, DamageSchool::Weapon);
         effect.area = Area::RingoSplit(target);
+        effect.nominal = Some(damage);
         effect
     }
 
@@ -2571,6 +1862,7 @@ impl SpellEffect {
             critical: false,
             projectile: None,
             basic_projectile_release_tick: None,
+            nominal: None,
             baron_splash: None,
             trigger_kit_basic_hit: false,
         }
@@ -2755,8 +2047,13 @@ impl Room<'_> {
 }
 
 impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
-    fn resolves_before_projectiles(&self, tick: u64) -> bool {
-        self.due == tick && matches!(self.area, Area::MeleeSwing { .. })
+    fn phase(&self, tick: u64) -> persistent_spells::Phase {
+        use persistent_spells::Phase;
+        if self.due == tick && matches!(self.area, Area::MeleeSwing { .. }) {
+            Phase::MeleeContact
+        } else {
+            Phase::CastOrder
+        }
     }
     fn expired_before_step(&self, _: u64) -> bool {
         false
@@ -2764,10 +2061,21 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
     fn begin_impact(&mut self) -> Self {
         *self
     }
-    fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+    fn advance(
+        &mut self,
+        _: bevy_ecs::entity::Entity,
+        world: &mut Room<'_>,
+        events: &mut Vec<Event>,
+    ) -> bool {
         if let Some(mut shot) = self.projectile {
             if world.winner.is_some() {
-                shot.end(self.src, None, crate::ProjectileEnd::MatchEnded, events);
+                shot.end(
+                    world,
+                    self.src,
+                    None,
+                    crate::ProjectileEnd::MatchEnded,
+                    events,
+                );
                 return false;
             }
             if let Flight::RiseRocket { aim } = &mut shot.flight
@@ -2783,6 +2091,19 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 .index(shot.target)
                 .filter(|&i| world.entities.hp(i) > 0.)
             else {
+                // ARAL 00 #98489–98501. A tower falls after the attack
+                // order but before 961. Only the beam and Current still
+                // connect, with no damage, lifesteal or other on-hit work.
+                if self.trigger_kit_basic_hit
+                    && world.is_aral_lane()
+                    && let Some(caster) = world.index(self.src)
+                    && world.entities[caster].type_id == EntityTemplate::Varya.as_raw()
+                    && let Some(victim) = world.index(shot.target)
+                {
+                    let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, caster);
+                    crate::heroes::kits::varya_beam(&mut ctx, victim);
+                    world.aral_current_chain(caster, shot.target, events);
+                }
                 // c65272bb at 124.874 s: 040D/3f96 is already in flight.
                 // Mortar kills 2d9b. The rocket only hits 2e01 with splash.
                 // Do not run item passives or the primary kit callback.
@@ -2795,12 +2116,20 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                             crate::heroes::engine::HeroKitContext::new(world, events, caster);
                         crate::heroes::kits::baron_rocket_splash_at(&mut ctx, aim, None, splash);
                     });
-                    shot.end(self.src, Some(aim), crate::ProjectileEnd::Arrived, events);
+                    shot.end(
+                        world,
+                        self.src,
+                        Some(aim),
+                        crate::ProjectileEnd::Arrived,
+                        events,
+                    );
                     return false;
                 }
+                let position = world.index(shot.target).map(|i| world.entities.position(i));
                 shot.end(
+                    world,
                     self.src,
-                    world.index(shot.target).map(|i| world.entities.position(i)),
+                    position,
                     crate::ProjectileEnd::TargetLost,
                     events,
                 );
@@ -2845,6 +2174,7 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                 }
             });
             shot.end(
+                world,
                 self.src,
                 Some(position),
                 crate::ProjectileEnd::Arrived,
@@ -2857,12 +2187,6 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
 }
 
 impl Room<'_> {
-    pub(crate) fn has_pending_melee_swing(&self, actor: u32) -> bool {
-        self.entities
-            .spells::<SpellEffect>()
-            .any(|s| s.src == actor && matches!(s.area, Area::MeleeSwing { .. }))
-    }
-
     pub(crate) fn has_active_channel_beam(&self, actor: u32) -> bool {
         let tick = self.state.tick;
         self.entities
@@ -2927,14 +2251,20 @@ impl Room<'_> {
 }
 
 impl SpellEffect {
-    fn cancel_windup(self, events: &mut Vec<Event>) {
-        if let Area::HeroWindup { id, target, .. }
+    fn cancel_windup(self, world: &mut Room<'_>, events: &mut Vec<Event>) {
+        self.retire_attempt(world);
+        if let Area::HeroWindup(attack) = self.area {
+            attack.cancel(self.src, events);
+        }
+        if let Area::HeroWindup(shot::Reservation { id, target, .. })
         | Area::LyraWindup(lyra::Windup {
-            light: Some(id),
+            first: id,
+            next: lyra::Round::Light,
             target,
             ..
         }) = self.area
         {
+            world.finish_basic_reservation(self.src, target, Some(id));
             events.push(
                 CombatEvent::ProjectileEnded {
                     projectile: id,
@@ -2948,51 +2278,16 @@ impl SpellEffect {
         }
     }
 
-    fn basic_windup_interrupted(
-        self,
-        world: &Room<'_>,
-        target: u32,
-        require_attack_order: bool,
-    ) -> bool {
-        match (world.index(self.src), world.index(target)) {
-            (Some(source), Some(victim)) => {
-                let tick = world.state.tick;
-                let status = world.entities.status(source);
-                let kit_cc = world.entities.hero_kit(source).is_some_and(|k| {
-                    // Taunt forces Attack(taunter). Cancel the old victim's
-                    // swing once, then let that forced order land.
-                    tick < k.fear_until
-                        || tick < k.sleep_until
-                        || (tick < k.taunt_until && k.taunt_target != target)
-                });
-                let recalling = self
-                    .src
-                    .checked_sub(1)
-                    .and_then(|s| usize::try_from(s).ok())
-                    .and_then(|s| world.state.recall_states.get(s))
-                    .is_some_and(Option::is_some);
-                world.entities.hp(source) <= 0.
-                    || world.entities.hp(victim) <= 0.
-                    || world.is_untargetable(victim)
-                    || world.entities.is_rebooting(source)
-                    || status.stun_until > tick
-                    || kit_cc
-                    || world.entities.cast(source).is_some()
-                    || recalling
-                    || (require_attack_order
-                        && world.entities.order(source) != crate::Command::Attack(target))
-            }
-            _ => true,
-        }
-    }
-
     fn resolve_effect(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
         if world.winner.is_some() {
-            self.cancel_windup(events);
+            self.cancel_windup(world, events);
             return false;
         }
         if let Area::LyraWindup(windup) = self.area {
             return self.advance_lyra(windup, world, events);
+        }
+        if let Area::HeroWindup(attack) = self.area {
+            return self.advance_hero_windup(attack, world, events);
         }
         if let Area::MeleeSwing {
             target,
@@ -3000,10 +2295,12 @@ impl SpellEffect {
             attack_passives,
             bonus_crystal,
             lifesteal,
-            require_attack_order,
+            ..
         } = self.area
         {
-            if self.basic_windup_interrupted(world, target, require_attack_order) {
+            if self.basic_windup_interrupted(world, target) {
+                self.retire_attempt(world);
+                world.finish_basic_reservation(self.src, target, None);
                 events.push(
                     CombatEvent::AttackSwingCancelled {
                         source: self.src,
@@ -3016,11 +2313,15 @@ impl SpellEffect {
             if self.due > world.tick {
                 return true;
             }
+            self.retire_attempt(world);
             let (Some(source), Some(victim)) = (world.index(self.src), world.index(target)) else {
                 return false;
             };
             let live_on_arrival = world.entities.hp(victim) > 0.0;
             let victim_kind = world.entities[victim].kind;
+            if let Some(raw) = self.nominal {
+                world.reim_fortified(self.src, victim, raw, events);
+            }
             let mut timing = self.attack_damage(school);
             if self.trigger_kit_basic_hit
                 && live_on_arrival
@@ -3035,7 +2336,7 @@ impl SpellEffect {
                 self.damage += bonus;
                 timing.effect = effect;
             }
-            if attack_passives {
+            let mut impact = if attack_passives {
                 world.basic_hit_with_critical(
                     self.src,
                     self.team,
@@ -3043,7 +2344,7 @@ impl SpellEffect {
                     self.damage,
                     timing,
                     events,
-                );
+                )
             } else {
                 world.hurt_basic_with_critical(
                     self.src,
@@ -3052,8 +2353,9 @@ impl SpellEffect {
                     self.damage,
                     timing,
                     events,
-                );
-            }
+                )
+            };
+            let events = impact.tail();
             if world.entities[source].kind == Kind::Hero {
                 world.on_5v5_basic_hit(self.src, victim);
             }
@@ -3090,7 +2392,7 @@ impl SpellEffect {
                     events,
                 );
             }
-            self.finish_basic_kit_hit(world, victim, live_on_arrival, events);
+            self.finish_basic_kit_hit(world, victim, live_on_arrival, impact);
             return false;
         }
         if self.due > world.tick {
@@ -3106,10 +2408,10 @@ impl SpellEffect {
         if let Area::Kick(flight) = &mut self.area {
             return flight.advance(world, self.src, self.team, self.damage, events);
         }
-        if let Area::AchillesImpact {
+        if let Area::TargetedImpact {
             target,
-            slow,
-            duration,
+            strike,
+            effect,
         } = self.area
         {
             let (Some(a), Some(b)) = (world.index(self.src), world.index(target)) else {
@@ -3117,129 +2419,9 @@ impl SpellEffect {
             };
             if world.entities.hp(b) > 0. && !world.is_untargetable(b) {
                 let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, a);
-                ctx.deal_damage_with_effect(
-                    b,
-                    self.damage,
-                    DamageSchool::Crystal,
-                    0.,
-                    false,
-                    crate::ImpactEffect::RingoAchillesShot,
-                );
-                if ctx.room.entities.hp(b) > 0. {
-                    ctx.apply_slow(b, slow, duration);
-                }
+                strike.apply(&mut ctx, b, effect, None);
             }
             return false;
-        }
-        if let Area::HeroWindup {
-            id,
-            target,
-            school,
-            projectile,
-            basic,
-            bonus_crystal,
-        } = self.area
-        {
-            let actors = world
-                .index(self.src)
-                .zip(world.index(target))
-                .filter(|&(a, b)| world.entities.hp(a) > 0. && world.entities.hp(b) > 0.);
-            let Some((a, b)) = actors else {
-                self.cancel_windup(events);
-                return false;
-            };
-            let distance = world.entities.position(a).dist(world.entities.position(b));
-            // Estimate from the stock five-unit, four-tick witness. A
-            // 6.69-unit recording is consistent with six ticks, but the exact
-            // speed is not established by the available projectile data.
-            const GWEN_PROJECTILE_SPEED: f32 = 25.;
-            let travel = match projectile {
-                HeroWindup::Gwen { .. } => {
-                    (distance * TICK_HZ as f32 / GWEN_PROJECTILE_SPEED).ceil() as u64
-                }
-                HeroWindup::Baron => crate::ecs::world::basic_attack_travel_ticks(distance),
-                // Stock Kestrel travels three world units in two simulation ticks.
-                HeroWindup::Kestrel => (distance * TICK_HZ as f32 / 30.).ceil() as u64,
-                // Stock Ringo's ordinary operand 89 takes about 0.20s at
-                // five units. Other distances do not bind an exact speed or
-                // distinguish center travel from hitbox-edge travel.
-                HeroWindup::Ringo => (distance * TICK_HZ as f32 / 25.).ceil() as u64,
-            };
-            self.due = world.tick + travel.max(1);
-            self.area = if basic {
-                Area::BasicTarget(target, school)
-            } else {
-                Area::Target(target, school)
-            };
-            *self = self.launched(id, target);
-            if matches!(projectile, HeroWindup::Baron)
-                && world.is_5v5_enabled()
-                && world.entities[b].kind == Kind::Minion
-                && let Some(shot) = &mut self.projectile
-            {
-                shot.flight = Flight::RiseRocket {
-                    aim: world.entities.position(b),
-                };
-            }
-            if bonus_crystal > 0. {
-                let impact = if basic {
-                    Self::item_impact
-                } else {
-                    Self::impact
-                };
-                world.entities.spawn_spell(
-                    impact(
-                        self.due,
-                        self.src,
-                        self.team,
-                        target,
-                        bonus_crystal,
-                        DamageSchool::Crystal,
-                    )
-                    .bonus_payload(id, target),
-                );
-            }
-            let release_tick = self
-                .basic_projectile_release_tick
-                .expect("windup retains its attack release");
-            let launch = match projectile {
-                HeroWindup::Gwen { charged } => {
-                    // Stock Buff_Gwen_PerkTimer starts on muzzle release. Its duration
-                    // across the level-nine equipment controls is 1.4 / total attack speed.
-                    let speed = world.entities.view(a).replicated_stats().attack_speed;
-                    let seconds = 1.4 / speed.max(0.05);
-                    let ready = world.tick + (seconds * TICK_HZ as f32).ceil() as u64;
-                    world.entities.hero_kit_or_insert(a).timers[0] = ready;
-                    CombatEvent::GwenProjectile {
-                        projectile: Some(id),
-                        source: self.src,
-                        target,
-                        charged,
-                        release_tick,
-                        perk_recharge_seconds: Some(seconds),
-                    }
-                }
-                HeroWindup::Ringo => CombatEvent::RingoProjectile {
-                    projectile: Some(id),
-                    source: self.src,
-                    target,
-                    release_tick,
-                },
-                HeroWindup::Kestrel => CombatEvent::KestrelProjectile {
-                    projectile: Some(id),
-                    source: self.src,
-                    target,
-                    release_tick,
-                },
-                HeroWindup::Baron => CombatEvent::BaronProjectile {
-                    projectile: Some(id),
-                    source: self.src,
-                    target,
-                    release_tick,
-                },
-            };
-            events.push(launch.into());
-            return true;
         }
         if let Area::NpcWindup {
             target,
@@ -3301,9 +2483,11 @@ impl SpellEffect {
             let Some(b) = live_target else {
                 // The client can still show the arrow against the dying actor. End the
                 // gameplay flight now so it cannot hit the target after a respawn.
+                let position = victim_index.map(|i| world.entities.position(i));
                 shot.end(
+                    world,
                     self.src,
-                    victim_index.map(|i| world.entities.position(i)),
+                    position,
                     crate::ProjectileEnd::TargetLost,
                     events,
                 );
@@ -3332,6 +2516,40 @@ impl SpellEffect {
             self.projectile = Some(shot);
             return true;
         }
+        // Only a committed basic projectile invokes an arrival rule.
+        // A split projectile shares that phase but cannot trigger another
+        // attack, reserve another item or consume an empowered attack.
+        let contact = match self.area {
+            Area::RingoSplit(id) => Some(id),
+            Area::Target(id, _) | Area::BasicTarget(id, _) | Area::LyraImpact(id, _)
+                if self.trigger_kit_basic_hit =>
+            {
+                Some(id)
+            }
+            _ => None,
+        };
+        let mut part = None;
+        if let Some(id) = contact
+            && self.nominal.is_some()
+            && world.is_aral_lane()
+            && world.hero_kit_enabled()
+            && let Some(source) = world.index(self.src)
+            && let Some(target) = world.index(id)
+            && let Some(rule) = crate::heroes::kits::kit_spec(world.entities[source].type_id)
+                .and_then(|kit| kit.perk.before_shot)
+        {
+            if world.entities[target].team == self.team || world.entities.hp(target) <= 0. {
+                return false;
+            }
+            part = self.prepare_shot(world, source, target, rule, events);
+            if world.entities.hp(target) <= 0. {
+                return false;
+            }
+        }
+        let attack = |school| crate::ecs::progression::AttackDamage {
+            shot: part,
+            ..self.attack_damage(school)
+        };
         let basic_target = match self.area {
             Area::BasicTarget(id, school) => Some((id, school)),
             Area::LyraImpact(id, _) => Some((id, DamageSchool::Crystal)),
@@ -3345,7 +2563,7 @@ impl SpellEffect {
                     self.team,
                     i,
                     self.damage,
-                    self.attack_damage(school),
+                    attack(school),
                     events,
                 );
                 if world
@@ -3355,7 +2573,12 @@ impl SpellEffect {
                     world.on_5v5_basic_hit(self.src, i);
                 }
                 self.finish_baron_rocket(world, i, live_on_arrival, events);
-                self.finish_basic_kit_hit(world, i, live_on_arrival, events);
+                self.finish_basic_kit_hit(
+                    world,
+                    i,
+                    live_on_arrival,
+                    crate::ecs::progression::ImpactSpan::new(events),
+                );
                 if let Area::LyraImpact(_, missile) = self.area
                     && world.entities.hp(i) > 0.
                 {
@@ -3365,16 +2588,17 @@ impl SpellEffect {
             return false;
         }
         if let Area::RingoSplit(id) = self.area {
-            if let Some(source) = world.index(self.src)
-                && let Some(target) = world.index(id)
+            if let Some(target) = world.index(id)
                 && world.entities[target].team != self.team
+                && !world.is_untargetable(target)
             {
-                crate::heroes::engine::HeroKitContext::new(world, events, source).deal_damage(
+                world.hurt_attack_bonus(
+                    self.src,
+                    self.team,
                     target,
                     self.damage,
-                    DamageSchool::Weapon,
-                    0.0,
-                    false,
+                    attack(DamageSchool::Weapon),
+                    events,
                 );
             }
             return false;
@@ -3406,7 +2630,7 @@ impl SpellEffect {
                         self.team,
                         i,
                         self.damage,
-                        self.attack_damage(school),
+                        attack(school),
                         events,
                     );
                 }
@@ -3414,7 +2638,12 @@ impl SpellEffect {
                     world.on_5v5_basic_hit(self.src, i);
                 }
                 self.finish_baron_rocket(world, i, live_on_arrival, events);
-                self.finish_basic_kit_hit(world, i, live_on_arrival, events);
+                self.finish_basic_kit_hit(
+                    world,
+                    i,
+                    live_on_arrival,
+                    crate::ecs::progression::ImpactSpan::new(events),
+                );
             }
             return false;
         }
@@ -3456,9 +2685,9 @@ impl SpellEffect {
                 | Area::ItemTarget(..)
                 | Area::RingoSplit(..)
                 | Area::Target(..)
-                | Area::AchillesImpact { .. }
+                | Area::TargetedImpact { .. }
                 | Area::MeleeSwing { .. }
-                | Area::HeroWindup { .. }
+                | Area::HeroWindup(_)
                 | Area::NpcWindup { .. }
                 | Area::Hellfire(..) => unreachable!(),
             };
@@ -3495,9 +2724,21 @@ impl SpellEffect {
                     let until = world.tick + ticks;
                     let tick = world.tick;
                     let s = world.entities.status_mut(i);
-                    s.push_slow(slow, until, tick);
+                    s.slow_from(self.src, slow, until, tick);
                 }
-                world.hurt(self.src, self.team, i, dmg, DamageSchool::Crystal, events)
+                if matches!(self.area, Area::WinterSpire(..)) && world.is_aral_lane() {
+                    let effect = world.reim_spell(self.src, i, raw, AbilitySlot::A, events);
+                    world.hurt_with_effect(
+                        self.src,
+                        self.team,
+                        i,
+                        dmg,
+                        (DamageSchool::Crystal, effect),
+                        events,
+                    );
+                } else {
+                    world.hurt(self.src, self.team, i, dmg, DamageSchool::Crystal, events);
+                }
             }
         }
         false
@@ -3886,7 +3127,7 @@ mod tests {
                 SpellEffect::basic_impact(launch, source, team, target, 10., DamageSchool::Weapon)
                     .with_baron_splash(Some(63.9))
                     .with_kit_basic_hit()
-                    .defer_baron_projectile(rocket, launch - 8, 0.);
+                    .defer_hero_projectile(rocket, launch - 8, HeroWindup::Baron, 0.);
             world.entities.spawn_spell(attack);
             if blast_first {
                 let primary = world.index(target).unwrap();
@@ -4043,7 +3284,7 @@ mod tests {
                     && actor == source
                     && target == cast_target
                 {
-                    assert!(world.entities.status(1).slow_until <= world.tick);
+                    assert!(world.entities.status(1).generic_slow_until() <= world.tick);
                     assert_eq!(projectiles.len(), 1);
                     assert_eq!(projectiles[0].target, cast_target);
                     achilles = Some(projectiles[0].id);
@@ -4075,7 +3316,7 @@ mod tests {
                     source: actor, target: victim, projectile: Some(id), effect: crate::ImpactEffect::RingoAchillesShot, ..
                 }) if actor == source && victim == target && Some(id) == achilles)
                 {
-                    assert!(world.entities.status(1).slow_until > world.tick);
+                    assert!(world.entities.status(1).generic_slow_until() > world.tick);
                     assert!(achilles_tick.replace(world.tick).is_none());
                 }
             }
@@ -4115,8 +3356,8 @@ mod tests {
             for (rank, (&cost, &seconds)) in costs.iter().zip(seconds).enumerate() {
                 let rule = w.rules(skill, rank);
                 assert_eq!(
-                    (rule.range, rule.cost, rule.cooldown),
-                    (range, cost, (seconds * TICK_HZ as f32) as u64)
+                    (rule.range, rule.cost, rule.cooldown_seconds),
+                    (range, cost, seconds)
                 );
             }
         }
@@ -4286,9 +3527,12 @@ mod tests {
         world
             .entities
             .spawn_spell(shot.bonus_payload(ProjectileId::Hero(1), target));
-        world
-            .entities
-            .spawn_spell(shot.defer_ringo_projectile(ProjectileId::Hero(2), 0, 0.));
+        world.entities.spawn_spell(shot.defer_hero_projectile(
+            ProjectileId::Hero(2),
+            0,
+            HeroWindup::Ringo,
+            0.,
+        ));
         let ended = world.finish_projectiles();
         assert!(matches!(
             ended.as_slice(),
@@ -4716,7 +3960,12 @@ mod tests {
             );
             world.entities.spawn_spell(
                 SpellEffect::basic_impact(1, source, team, target, 50., DamageSchool::Weapon)
-                    .defer_gwen_projectile(crate::ProjectileId::Hero(1), 0, false, 0.),
+                    .defer_hero_projectile(
+                        crate::ProjectileId::Hero(1),
+                        0,
+                        HeroWindup::Gwen { charged: false },
+                        0.,
+                    ),
             );
             if before_launch {
                 world.entities.mut_view(dead_actor).set_hp(0.);

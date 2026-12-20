@@ -41,6 +41,8 @@ struct Action {
     slot: HeroSlot,
     ability_id: &'static str,
     targeting: CastTargeting,
+    target_check: bool,
+    on_start: bool,
     custom: bool,
     effects: usize,
 }
@@ -51,6 +53,8 @@ impl Action {
             slot,
             ability_id: spec.ability_id,
             targeting: spec.targeting,
+            target_check: spec.check_target.is_some(),
+            on_start: spec.on_start.is_some(),
             custom: spec.custom_exec.is_some(),
             effects: spec.effects.len(),
         }
@@ -77,6 +81,13 @@ fn hero_special_event_inventory() {
         actions.extend(kit.variants.iter().map(|v| Action::new(v.slot, v.spec)));
         let mut seen = BTreeSet::new();
         for action in &actions {
+            assert!(
+                kit.variant(action.slot)
+                    .is_some_and(AbilityKitSpec::executable),
+                "{} {:?} lacks a registered executable action",
+                kit.hero_id,
+                action.slot
+            );
             assert!(
                 seen.insert(action.slot),
                 "{} duplicate {:?}",

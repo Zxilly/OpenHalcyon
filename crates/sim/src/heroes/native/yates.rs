@@ -267,8 +267,7 @@ impl Room<'_> {
                 let tick = self.state.tick;
                 let status = self.entities.status_mut(j);
                 if !status.blocks_movement_impairment(tick) {
-                    status.slow_until = slow_end;
-                    status.slow_factor = slow;
+                    status.slow_from(src, slow, slow_end, tick);
                 } else {
                     self.blocked_debuff(j, team, events);
                 }

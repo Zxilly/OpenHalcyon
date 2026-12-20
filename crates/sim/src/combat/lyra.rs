@@ -21,8 +21,15 @@ const HEAVY_SLOW_PER_BONUS_HP: f32 = 0.0005;
 const HEAVY_SLOW_SECONDS: f32 = 1.;
 
 #[derive(Debug, Clone, Copy, Serialize)]
+pub(super) enum Round {
+    Light,
+    Heavy,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
 pub(super) struct Windup {
-    pub(super) light: Option<ProjectileId>,
+    pub(super) first: ProjectileId,
+    pub(super) next: Round,
     pub(super) target: u32,
     origin: Position,
     heavy_due: u64,
@@ -39,30 +46,9 @@ pub(super) enum Missile {
 // muzzle and 9/6/5 from play to the second, at AS 1.099..1.198,
 // 1.631..1.697 and 1.73..1.763. Interpolate other speeds at the
 // resolution of the 10 Hz witness. The 0428 value stays unquantized.
-fn delay(seconds: f32, speed: f32) -> u64 {
-    ((seconds * 10. / speed) as u64).saturating_sub(1) * (TICK_HZ / 10)
-}
+use super::shot::Phase as AttackPhase;
 
 impl Room<'_> {
-    fn lyra_speed(&self, actor: usize) -> f32 {
-        let hero = &self.entities[actor];
-        let base = hero
-            .base_attack_speed(self.entities.level(actor))
-            .unwrap_or(1.);
-        let haste = hero.item_stats.attack_speed + self.kit_bonus_stats(actor).attack_speed;
-        let atlas = crate::items::actives::atlas_attack_speed_multiplier(
-            self.entities.item_runtime(actor),
-            self.tick,
-        );
-        (base + haste).max(1.) * atlas.max(0.05)
-    }
-
-    pub(crate) fn lyra_channeling(&self, actor: u32, target: u32) -> bool {
-        self.entities
-            .spells::<SpellEffect>()
-            .any(|s| s.src == actor && matches!(s.area, Area::LyraWindup(w) if w.target == target))
-    }
-
     pub(crate) fn start_lyra_attack(
         &mut self,
         actor: usize,
@@ -74,16 +60,21 @@ impl Room<'_> {
         let Area::BasicTarget(target, _) = attack.area else {
             unreachable!()
         };
-        let speed = self.lyra_speed(actor);
+        let speed = self.weapon_speed(actor);
         let windup = Windup {
-            light: Some(light),
+            first: light,
+            next: Round::Light,
             target,
             origin: self.entities.position(actor),
-            heavy_due: self.tick + delay(HEAVY_COOLDOWN, speed).max(1),
+            heavy_due: self.tick
+                + AttackPhase::BeforeUpdate
+                    .delay(HEAVY_COOLDOWN, speed)
+                    .max(1),
             bonus_crystal,
         };
         attack.area = Area::LyraWindup(windup);
-        attack.due = self.tick + delay(0.3, speed);
+        attack.reserve_attempt(self, actor);
+        attack.due = self.tick + AttackPhase::BeforeUpdate.delay(0.3, speed);
         if attack.due > self.tick || attack.advance_lyra(windup, self, events) {
             self.entities.spawn_spell(attack);
         }
@@ -115,13 +106,13 @@ impl SpellEffect {
         events: &mut Vec<Event>,
     ) -> bool {
         let target = windup.target;
-        if self.basic_windup_interrupted(world, target, true) {
-            self.cancel_windup(events);
+        if self.basic_windup_interrupted(world, target) {
+            self.cancel_windup(world, events);
             return false;
         }
         let source = world.index(self.src).expect("live attacker");
         if world.entities.position(source) != windup.origin {
-            self.cancel_windup(events);
+            self.cancel_windup(world, events);
             return false;
         }
         if self.due > world.tick {
@@ -129,23 +120,25 @@ impl SpellEffect {
         }
 
         let mut impact = *self;
-        let (projectile, missile, heavy) = if let Some(light) = windup.light.take() {
+        let (projectile, missile, heavy) = if let Round::Light = windup.next {
+            windup.next = Round::Heavy;
             self.area = Area::LyraWindup(windup);
             self.due = windup.heavy_due;
             (
-                light,
+                windup.first,
                 Missile::Light {
                     bonus_crystal: windup.bonus_crystal,
                 },
                 None,
             )
         } else {
+            self.retire_attempt(world);
             let victim = world.index(target).expect("live victim");
             let level = world.entities.level(source);
             let energy = world.entities.energy(source);
             let cost = 15. + 0.45 * f32::from(level.saturating_sub(1));
             let energy_spent = energy.max(0.).min(cost);
-            let cooldown_seconds = HEAVY_COOLDOWN / world.lyra_speed(source);
+            let cooldown_seconds = HEAVY_COOLDOWN / world.weapon_speed(source);
             // No minimum energy. Interruptions before this point cost nothing.
             world
                 .entities

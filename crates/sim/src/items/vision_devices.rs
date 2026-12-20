@@ -93,6 +93,19 @@ fn is_zero_u8(v: &u8) -> bool {
 fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct FlareLaunch {
+    projectile: u32,
+    origin: Position,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct FlareExposure {
+    flare: u32,
+    source: u32,
+}
+
 #[derive(Component, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VisionDevice {
     pub id: u32,
@@ -111,6 +124,10 @@ pub struct VisionDevice {
     pub revealed: bool,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     reveal_expires: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    launch: Option<FlareLaunch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exposure: Option<FlareExposure>,
 }
 impl VisionDevice {
     /// A VisionTotem loses its starting HP over its configured lifespan.
@@ -123,6 +140,26 @@ impl VisionDevice {
 
     pub fn age(&self, tick: u64) -> u64 {
         tick.saturating_sub(self.born)
+    }
+
+    pub fn flare_active(&self, tick: u64) -> bool {
+        self.kind == VisionDeviceKind::Flare && self.born <= tick && tick < self.expires_at
+    }
+
+    /// The launch position fixes the facing even if the caster moves in flight.
+    pub fn flare_launch(&self) -> Option<(u32, Position)> {
+        self.launch.map(|l| (l.projectile, l.origin))
+    }
+
+    /// The latest flare and its caster. A second landing applies a fresh
+    /// GloballyVisible instance even when the first one is still active.
+    pub fn flare_exposure(&self) -> Option<(u32, u32)> {
+        self.exposure.map(|e| (e.flare, e.source))
+    }
+
+    pub(crate) fn with_flare_launch(mut self, projectile: u32, origin: Position) -> Self {
+        self.launch = Some(FlareLaunch { projectile, origin });
+        self
     }
 
     pub fn trap_detonation_tick(&self) -> Option<u64> {
@@ -166,6 +203,8 @@ impl VisionDevice {
             expires_at: 0,
             revealed: false,
             reveal_expires: 0,
+            launch: None,
+            exposure: None,
         }
     }
     pub(crate) fn with_extras(mut self, extra_hits: u8, expires_at: u64) -> Self {
@@ -201,6 +240,44 @@ impl Charges {
     }
 }
 impl Room<'_> {
+    /// The native ARAL vector is aim input. The server resolves its range
+    /// at activation, then the ordinary deployment checks still apply.
+    pub fn native_item_point(&self, seat: usize, instance: u32, aim: Position) -> Position {
+        let Some(hero) = self.entities.get(seat) else {
+            return aim;
+        };
+        if !self.is_aral_lane() {
+            return aim;
+        }
+        let range = if instance == AralStarter::VisionTotem.grant().instance {
+            self.shop.vision.reach
+        } else {
+            let rules = &self.shop.effect_rules.active;
+            match hero
+                .inventory
+                .iter()
+                .find(|h| h.instance == instance)
+                .map(|h| h.kind)
+            {
+                Some(BasicItem::Flaregun | BasicItem::Contraption) => rules.flaregun_range,
+                Some(BasicItem::Flare) => rules.flare_range,
+                _ => return aim,
+            }
+        };
+        let origin = self.entities.position(seat);
+        if !origin.dist(aim).is_finite() {
+            return aim;
+        }
+        let point = origin.advance(aim, range);
+        if origin.dist(point) <= range {
+            return point;
+        }
+        // A rounded world-space endpoint can lie one float past the limit.
+        // Bias only this case inward, keeping the strict range test intact.
+        let epsilon = (origin.x.abs().max(origin.y.abs()) + range) * f32::EPSILON * 2.;
+        origin.advance(aim, (range - epsilon).max(0.))
+    }
+
     pub fn standard_totem_adjustment(&self) -> bool {
         matches!(
             self.layout,
@@ -279,11 +356,15 @@ impl Room<'_> {
             VisionDeviceKind::ScoutCam => self.sees_scout_cam(team, device),
             VisionDeviceKind::ScoutTrap => {
                 team == device.team
+                    || device.exposure.is_some()
                     || self.sees_stealth(team, device.point)
                     || !self.scout_device_stealthed(device)
                         && self.sees_position(team, device.point)
             }
-            VisionDeviceKind::Flare => false,
+            VisionDeviceKind::Flare => {
+                device.flare_active(self.tick)
+                    && (team == device.team || self.sees_position(team, device.point))
+            }
         }
     }
 
@@ -292,16 +373,21 @@ impl Room<'_> {
     pub fn sees_scout_cam(&self, team: u8, device: &VisionDevice) -> bool {
         device.kind == VisionDeviceKind::ScoutCam
             && (team == device.team
+                || device.exposure.is_some()
                 || self.sees_stealth(team, device.point)
                 || if self.scout_device_stealthed(device) {
-                    self.vision_devices().any(|ally| {
-                        ally.kind == VisionDeviceKind::ScoutCam
-                            && ally.team == team
-                            && self.cam_sight(ally.point, device.point)
-                    })
+                    self.has_scout_cam_sight(team, device.point)
                 } else {
                     self.sees_position(team, device.point)
                 })
+    }
+
+    pub fn has_scout_cam_sight(&self, team: u8, point: Position) -> bool {
+        self.vision_devices().any(|ally| {
+            ally.kind == VisionDeviceKind::ScoutCam
+                && ally.team == team
+                && self.cam_sight(ally.point, point)
+        })
     }
 
     fn cam_sight(&self, origin: Position, p: Position) -> bool {
@@ -336,9 +422,8 @@ impl Room<'_> {
     /// True if an active allied Flare grants true sight over `p`.
     pub fn sees_stealth(&self, team: u8, p: Position) -> bool {
         let radius = self.shop.effect_rules.active.flare_sight_radius;
-        self.vision_devices().any(|v| {
-            v.kind == VisionDeviceKind::Flare && v.team == team && v.point.dist(p) <= radius
-        })
+        self.vision_devices()
+            .any(|v| v.flare_active(self.tick) && v.team == team && v.point.dist(p) <= radius)
     }
     pub(crate) fn reveal_in_flare(&mut self, team: u8, center: Position, radius: f32, until: u64) {
         let ids: Vec<Handle> = self.vision_device_ids.clone();
@@ -379,7 +464,9 @@ impl Room<'_> {
         self.vision_devices().any(|v| {
             v.team == team
                 && match v.kind {
-                    VisionDeviceKind::Flare => v.point.dist(p) <= flare_radius,
+                    VisionDeviceKind::Flare => {
+                        v.flare_active(self.tick) && v.point.dist(p) <= flare_radius
+                    }
                     VisionDeviceKind::ScoutCam => self.cam_sight(v.point, p),
                     VisionDeviceKind::ScoutTrap => {
                         v.point.dist(p) <= self.shop.vision.sight
@@ -580,7 +667,7 @@ impl Room<'_> {
             self.walk(i, point, events);
             return;
         }
-        if self.tick < clock.next_attack || self.entities.status(i).stun_until > self.tick {
+        if self.tick < clock.next_attack || self.entities.status(i).stun.active(self.tick) {
             return;
         }
         let source = self.entities[i].id;
@@ -595,7 +682,7 @@ impl Room<'_> {
             }
             self.entities.combat_clock_mut(i).winding = None;
             if let Ok(hit) = self.resolve_cam_hit(i, id, release.saturating_sub(WINDUP_TICKS)) {
-                events.push(hit.into());
+                events.extend(hit);
             }
         } else {
             // 0415 precedes 041E by one short basic-attack windup.
@@ -614,8 +701,8 @@ impl Room<'_> {
     }
 
     pub(crate) fn hit_device(&mut self, i: usize, id: u32) -> Result<(), &'static str> {
-        let event = self.resolve_cam_hit(i, id, self.tick)?;
-        self.pending_item_events.push(event.into());
+        let hit = self.resolve_cam_hit(i, id, self.tick)?;
+        self.pending_item_events.extend(hit);
         Ok(())
     }
 
@@ -624,7 +711,7 @@ impl Room<'_> {
         i: usize,
         id: u32,
         started: u64,
-    ) -> Result<ItemEvent, &'static str> {
+    ) -> Result<impl Iterator<Item = crate::Event> + use<>, &'static str> {
         let e = &self.entities[i];
         let e_pos = self.entities.position(i);
         let Some((j, v)) = self
@@ -641,7 +728,7 @@ impl Room<'_> {
             || v.team == e.team
             || !self.sees_scout_cam(e.team, &v)
             || e_pos.dist(v.point) > self.entity_attack_range(i)
-            || self.entities.status(i).stun_until > self.tick
+            || self.entities.status(i).stun.active(self.tick)
             || clock.winding.is_some()
             || clock.next_attack > self.tick
         {
@@ -662,16 +749,32 @@ impl Room<'_> {
                 .expect("registered scout cam")
                 .hits += 1;
         }
-        Ok(ItemEvent::ScoutCamHit {
+        let charge = self.alternating_current(i, id).map(|change| {
+            crate::Event::from(ItemEvent::AttackItem {
+                change,
+                camera: Some(id),
+            })
+        });
+        let hit = ItemEvent::ScoutCamHit {
             source,
             device: id,
             killed,
-        })
+        };
+        let reward = if killed {
+            self.scout_cam_reward(i, id)
+        } else {
+            None
+        };
+        Ok(charge
+            .into_iter()
+            .chain(std::iter::once(hit.into()))
+            .chain(reward.map(crate::Event::from)))
     }
     pub(crate) fn advance_devices(&mut self) {
         if self.vision_device_ids.is_empty() {
             return;
         }
+        self.land_flares();
         let detonations = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let input = (self.tick, self.shop.vision, detonations.clone());
         self.entities
@@ -730,6 +833,41 @@ impl Room<'_> {
         }
         self.state.pending_item_events.append(&mut trap_events);
     }
+
+    fn land_flares(&mut self) {
+        let tick = self.tick;
+        let radius = self.shop.effect_rules.active.flare_sight_radius;
+        let landings: Vec<_> = self
+            .vision_devices()
+            .filter(|v| v.launch.is_some() && v.born == tick)
+            .copied()
+            .collect();
+        for flare in landings {
+            for &handle in &self.state.vision_device_ids {
+                let Some(mut target) = self.entities.ecs.get_mut::<VisionDevice>(handle) else {
+                    continue;
+                };
+                if target.team == flare.team || target.point.dist(flare.point) > radius {
+                    continue;
+                }
+                // 01 #3741 exposes a newly placed cam, which still casts its
+                // first stealth at #4007. #4846 cancels that existing stealth.
+                let conceal_after = match target.kind {
+                    VisionDeviceKind::ScoutCam => self.state.shop.vision.stealth,
+                    VisionDeviceKind::ScoutTrap => self.state.shop.vision.arm,
+                    VisionDeviceKind::Flare => continue,
+                };
+                if target.age(tick) >= conceal_after {
+                    target.revealed = true;
+                    target.reveal_expires = 0;
+                }
+                target.exposure = Some(FlareExposure {
+                    flare: flare.id,
+                    source: flare.owner,
+                });
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -754,7 +892,7 @@ fn step_devices(
     mut commands: Commands,
 ) {
     for (handle, mut device) in &mut devices {
-        if device.revealed && tick >= device.reveal_expires {
+        if device.revealed && device.exposure.is_none() && tick >= device.reveal_expires {
             device.revealed = false;
             device.reveal_expires = 0;
         }
@@ -820,6 +958,132 @@ mod tests {
         w.use_aral_lane().unwrap();
         w
     }
+
+    #[test]
+    fn flare_reserves_both_ids_before_charging_the_item() {
+        use crate::ItemTarget;
+        for kind in [BasicItem::Flare, BasicItem::Flaregun] {
+            let mut w = aral();
+            w.entities.set_gold(0, 50_000);
+            let held = w.purchase(1, kind).unwrap().granted;
+            let cast = Command::ActivateItem {
+                instance: held.instance,
+                target: ItemTarget::Point(w.entities.position(0)),
+            };
+            let next = w.next_id;
+            w.next_id = u32::MAX - 1;
+            assert_eq!(w.command(1, cast), Err("entity id exhausted"));
+            assert_eq!(w.vision_devices().len(), 0);
+            assert!(
+                w.entities[0]
+                    .inventory
+                    .iter()
+                    .any(|it| it.instance == held.instance)
+            );
+            w.next_id = next;
+            w.command(1, cast).unwrap();
+            assert_eq!(w.next_id, next + 2);
+        }
+    }
+
+    #[test]
+    fn flare_true_sight_begins_at_landing_and_follows_the_area() {
+        use crate::ItemTarget;
+        for kind in [
+            BasicItem::Flare,
+            BasicItem::Flaregun,
+            BasicItem::Contraption,
+        ] {
+            let mut w = aral();
+            w.entities.set_gold(0, 50_000);
+            let held = w.purchase(1, kind).unwrap().granted;
+            let point = Position { x: 0., y: 10. };
+            let origin = Position { x: -12., ..point };
+            let inside = Position { x: 7.3, ..point };
+            let outside = Position { x: 10.7, ..point };
+            w.entities.set_position(0, origin);
+            w.entities.set_position(1, inside);
+            let cast = Command::ActivateItem {
+                instance: held.instance,
+                target: ItemTarget::Point(point),
+            };
+            w.command(1, cast).unwrap();
+            let flare = *w.vision_devices().next().unwrap();
+            let (projectile, start) = flare.flare_launch().unwrap();
+            assert_eq!(start, origin);
+            assert_ne!(flare.id, projectile);
+            assert!(!w.sees_stealth(0, inside));
+            assert!(!w.sees_scout_device(0, &flare));
+            assert!(w.command(1, cast).is_err());
+            w.entities.set_position(0, outside);
+            for _ in 1..TICK_HZ / 2 {
+                w.step();
+                assert!(!w.sees_stealth(0, inside));
+                assert!(!w.device_sight(0, inside));
+            }
+            w.step();
+            assert_eq!(w.tick, TICK_HZ / 2);
+            assert!(w.sees_scout_device(0, &flare));
+            assert!(w.sees_stealth(0, inside));
+            assert!(!w.sees_stealth(1, inside));
+            assert!(w.device_sight(0, inside));
+            assert!(!w.device_sight(0, outside));
+            assert_ne!(w.compute_true_sight_mask(1) & 1, 0);
+            w.entities.set_position(1, outside);
+            assert_eq!(w.compute_true_sight_mask(1) & 1, 0);
+            assert_eq!(w.entities.status(1).reveal_until, 0);
+            w.tick += 5 * TICK_HZ - 1;
+            assert!(w.sees_stealth(0, inside));
+            w.step();
+            assert!(!w.sees_stealth(0, inside));
+            assert_eq!(w.vision_devices().len(), 0);
+        }
+    }
+
+    #[test]
+    fn flare_persists_on_an_enemy_camera_after_the_area_expires() {
+        use crate::ItemTarget;
+        let mut w = aral();
+        w.entities.set_gold(0, 50_000);
+        let held = w.purchase(1, BasicItem::Flaregun).unwrap().granted;
+        let point = Position { x: 0., y: 10. };
+        w.entities.set_position(0, point);
+        w.entities.set_position(1, point);
+        w.command(
+            2,
+            Command::DeployVisionTotem {
+                point,
+                instance: AralStarter::VisionTotem.grant().instance,
+            },
+        )
+        .unwrap();
+        let camera = *w.vision_devices().next().unwrap();
+        let cast = Command::ActivateItem {
+            instance: held.instance,
+            target: ItemTarget::Point(point),
+        };
+        w.command(1, cast).unwrap();
+        w.tick = TICK_HZ / 2;
+        w.advance_devices();
+        let first = w.vision_devices().next().unwrap().flare_exposure().unwrap();
+        assert_eq!(first.1, 1);
+        w.tick = 6 * TICK_HZ;
+        w.advance_devices();
+        let cam = *w.vision_devices().next().unwrap();
+        assert!(w.scout_device_stealthed(&cam));
+        assert!(w.sees_scout_cam(0, &cam));
+        w.command(1, cast).unwrap();
+        w.tick += TICK_HZ / 2;
+        w.advance_devices();
+        w.tick += 100 * TICK_HZ;
+        w.advance_devices();
+        let cam = *w.vision_devices().next().unwrap();
+        assert_eq!(cam.id, camera.id);
+        assert!(!w.scout_device_stealthed(&cam));
+        assert_ne!(cam.flare_exposure().unwrap().0, first.0);
+        assert_eq!(w.visible_enemy_cams(1), [camera.id]);
+        assert!(!w.sees_stealth(0, point));
+    }
     #[test]
     fn totem_owns_charges_and_lifetime_and_grants_only_team_vision() {
         let mut w = aral();
@@ -871,6 +1135,97 @@ mod tests {
         assert!(w.command(1, deploy).is_err());
     }
     #[test]
+    fn aral_war_treads_marks_only_the_nearby_allied_camera() {
+        let mut w = aral();
+        w.entities.set_gold(0, 50_000);
+        let boots = w.purchase(1, crate::BasicItem::WarTreads).unwrap().granted;
+        let point = w.entities.position(0);
+        let team = w.entities[0].team;
+        for i in 0..6 {
+            if i != 0 && i != 1 {
+                w.entities.set_position(
+                    i,
+                    Position {
+                        x: point.x + 30.,
+                        y: point.y,
+                    },
+                );
+            } else {
+                w.entities.set_position(i, point);
+            }
+            w.command(
+                i as u32 + 1,
+                Command::DeployVisionTotem {
+                    instance: 2001,
+                    point: w.entities.position(i),
+                },
+            )
+            .unwrap();
+        }
+        let mut expected: Vec<_> = w
+            .vision_devices()
+            .filter(|v| v.team == team && v.point == point)
+            .map(|v| v.id)
+            .collect();
+        assert!(!expected.is_empty());
+        w.command(
+            1,
+            Command::ActivateItem {
+                instance: boots.instance,
+                target: crate::ItemTarget::SelfCast,
+            },
+        )
+        .unwrap();
+        let mut actual: Vec<_> = w
+            .step()
+            .into_iter()
+            .filter_map(|e| match e {
+                crate::Event::Item(ItemEvent::WarTreadsCamera {
+                    source: 1,
+                    device,
+                    duration_ticks: 60,
+                    ..
+                }) => Some(device),
+                _ => None,
+            })
+            .collect();
+        expected.sort_unstable();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn aral_current_on_scout_camera_consumes_the_hero_payload_but_costs_one_cam_hit() {
+        let mut w = aral();
+        w.entities.set_gold(1, 50_000);
+        w.purchase(2, crate::BasicItem::AlternatingCurrent).unwrap();
+        let point = w.entities.position(0);
+        w.command(
+            1,
+            Command::DeployVisionTotem {
+                instance: 2001,
+                point,
+            },
+        )
+        .unwrap();
+        let device = w.vision_devices().next().unwrap().id;
+        w.basic_hit(2, 1, 0, 10., crate::DamageSchool::Weapon, &mut vec![]);
+        let armed = w.aral_attack_items(2).next().unwrap();
+        assert!(w.command(2, Command::HitScoutCam { device }).is_err());
+        assert_eq!(w.aral_attack_items(2).next(), Some(armed));
+        w.entities.set_position(1, point);
+        w.command(2, Command::HitScoutCam { device }).unwrap();
+        assert_eq!(w.vision_devices().next().unwrap().hits, 1);
+        assert!(w.aral_attack_items(2).next().is_none());
+        assert!(w.step().windows(2).any(|pair| matches!(pair,[
+            crate::Event::Item(ItemEvent::AttackItem { change: crate::AttackItemChange {
+                instance,state:crate::AttackItemState::Spent{target,hit_effect:Some(_)},..
+            },camera:Some(c)}),
+            crate::Event::Item(ItemEvent::ScoutCamHit{source:2,killed:false,..})
+        ] if *instance==armed.instance && *target==device && *c==device)));
+    }
+
+    #[test]
     fn visible_camera_takes_five_enemy_hits_and_rejects_hits_after_stealth() {
         let mut w = aral();
         let point = w.entities.position(0);
@@ -898,6 +1253,28 @@ mod tests {
             w.command(enemy, Command::HitScoutCam { device }).unwrap();
         }
         assert!(w.vision_devices().len() == 0);
+        for &enemy in &enemies {
+            let seat = w.index(enemy).unwrap();
+            let income = w.player_score(enemy).unwrap().gold_income;
+            let expected = if enemy == enemies[1] { 2005 } else { 2000 };
+            assert_eq!(w.entities.gold(seat), expected);
+            assert_eq!(income.cumulative_coins(false), u64::from(expected));
+        }
+        assert!(
+            w.command(enemies[2], Command::HitScoutCam { device })
+                .is_err()
+        );
+        assert_eq!(
+            w.pending_item_events.last(),
+            Some(
+                &crate::ProgressionEvent::GoldAward {
+                    id: enemies[1],
+                    amount: 5,
+                    reward: crate::RewardSource::ScoutCam { device },
+                }
+                .into()
+            )
+        );
         w.tick = 140 * TICK_HZ;
         w.command(1, deploy).unwrap();
         let second = w.vision_devices().next().unwrap().id;
@@ -979,6 +1356,10 @@ mod tests {
         }
         assert_eq!(plays, 3);
         assert_eq!(hits, [false, false, true]);
+        let score = world.player_score(2).unwrap();
+        assert_eq!(score.gold_income.last_hit_bounties, 5);
+        assert_eq!(score.combat_counters.creep_score, 0);
+        assert_eq!(score.lane_last_hits, 0);
         assert!(world.visible_enemy_cams(2).is_empty());
         assert_eq!(world.entities.order(1), Command::Stop);
         assert!(world.entities.combat_clock(1).winding.is_none());

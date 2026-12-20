@@ -4,11 +4,26 @@ use crate::Command;
 use crate::Event;
 use crate::HeroAbilityEvent;
 use crate::Kind;
+use crate::ProgressionEvent;
 use crate::TICK_HZ;
+use crate::heroes::engine::{
+    HeroKitContext, KitEffectKind, marks, seconds_to_ticks, slows::AbilitySlow,
+};
 use halcyon_data::EntityTemplate;
 use serde::Serialize;
 
 const DURATION: u64 = 7 * TICK_HZ / 2;
+const PULSE: u64 = TICK_HZ / 10;
+pub(crate) const FULL: f32 = 100.;
+const DRAIN: f32 = FULL / (DURATION / PULSE) as f32;
+
+/// The one native effect still running when a view is rebuilt. A recharge
+/// outlives death and keeps its original duration across rank and item changes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum AlphaRebootTimer {
+    Rebooting { instance: u32, remaining: f32 },
+    Recharging { instance: u32, remaining: f32 },
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Detonation {
@@ -16,9 +31,87 @@ pub(crate) struct Detonation {
     pub barrier: f32,
     pub radius: f32,
     pub damage: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aral: Option<Termination>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct Termination {
+    pub midpoint: Option<u64>,
+    pub slow: f32,
+    pub startup: u64,
+}
+
+/// A committed blast has its own lifetime. Reboot clears the caster's
+/// statuses, including the charging barrier, while this effect survives.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct Explosion {
+    source: u32,
+    impact: u64,
+    radius: f32,
+    damage: f32,
+}
+
+impl Explosion {
+    pub(crate) fn advance(self, ctx: &mut HeroKitContext<'_, '_>, center: crate::Position) -> bool {
+        if ctx.tick < self.impact {
+            return true;
+        }
+        self.resolve(ctx, center);
+        false
+    }
+
+    fn resolve(self, ctx: &mut HeroKitContext<'_, '_>, center: crate::Position) -> bool {
+        for target in ctx.enemies_in_radius(center, self.radius, false) {
+            ctx.deal_damage(target, self.damage, crate::DamageSchool::Crystal, 0., false);
+        }
+        // 00 #88965..89005. A lethal hit during startup already consumed
+        // the passive. The delayed blast must not destroy that reboot.
+        if ctx.room.is_aral_lane() {
+            ctx.events.push(
+                HeroAbilityEvent::AlphaExplosionResolved {
+                    source: ctx.caster_id(),
+                }
+                .into(),
+            );
+            if !ctx.room.alpha_reboot_ready(ctx.caster_id()) {
+                return false;
+            }
+        }
+        ctx.room
+            .try_alpha_reboot(ctx.caster, self.source, ctx.events)
+    }
 }
 
 impl crate::Room<'_> {
+    /// The passive and Termination Protocol share the same transition.
+    /// Both Core Overload instances end at reboot (c65272bb 53.826 and
+    /// ARAL 00 #88967..69), even though the actor still has positive HP.
+    pub(crate) fn try_alpha_reboot(
+        &mut self,
+        index: usize,
+        source: u32,
+        events: &mut Vec<Event>,
+    ) -> bool {
+        let tick = self.tick;
+        if !on_lethal(
+            &mut self.entities,
+            index,
+            source,
+            tick,
+            &mut self.state.next_id,
+            events,
+        ) {
+            return false;
+        }
+        let mut ctx = HeroKitContext::new(self, events, index);
+        ctx.consume_mark(index, marks::CORE_OVERLOAD);
+        ctx.consume_mark(index, marks::CORE_OVERLOAD_COST);
+        ctx.consume_mark(index, marks::ALPHA_TERMINATION_SPEED);
+        self.entities.sync_shield_state(index, tick);
+        true
+    }
+
     /// (Change in base capacity, new full pool) for one Alpha level event.
     /// One XP award can cross several levels before events are published.
     pub fn alpha_reboot_level(&self, actor_id: u32, level: u8) -> Option<(f32, f32)> {
@@ -44,16 +137,63 @@ impl crate::Room<'_> {
         Some(self.entities.status(index).alpha_detonation?.release_tick)
     }
 
+    pub fn alpha_reboot_timer(&self, actor_id: u32) -> Option<AlphaRebootTimer> {
+        let phase = self.entities.reboot(self.index(actor_id)?)?;
+        let remaining =
+            |until: u64| (until > self.tick).then(|| (until - self.tick) as f32 / TICK_HZ as f32);
+        Some(match phase {
+            Phase::Rebooting { instance, until } => AlphaRebootTimer::Rebooting {
+                instance,
+                remaining: remaining(until)?,
+            },
+            Phase::Recharging { reason, until, .. } => AlphaRebootTimer::Recharging {
+                instance: match reason {
+                    Recharge::Destroyed(id) | Recharge::Recovered(id) => id,
+                },
+                remaining: remaining(until)?,
+            },
+        })
+    }
+
+    /// The failed reboot starts its own timed effect immediately after
+    /// the kill. A later death while recharging must not restart it.
+    pub fn alpha_failed_reboot(&self, actor_id: u32) -> Option<(u32, f32)> {
+        let i = self.index(actor_id)?;
+        let Phase::Recharging {
+            started,
+            until,
+            reason: Recharge::Destroyed(instance),
+        } = self.entities.reboot(i)?
+        else {
+            return None;
+        };
+        (started == self.tick).then(|| (instance, (until - started) as f32 / TICK_HZ as f32))
+    }
+
     pub(crate) fn detonate_alpha(
         &mut self,
         index: usize,
         source: u32,
         events: &mut Vec<Event>,
     ) -> bool {
-        let Some(detonation) = self.entities.status(index).alpha_detonation else {
+        let Some(mut detonation) = self.entities.status(index).alpha_detonation else {
             return false;
         };
         if self.tick < detonation.release_tick && detonation.barrier > 0. {
+            if let Some(aral) = &mut detonation.aral
+                && aral.midpoint.is_some_and(|tick| self.tick >= tick)
+            {
+                aral.midpoint = None;
+                let slow = aral.slow;
+                let duration = (detonation.release_tick - self.tick) as f32 / TICK_HZ as f32;
+                self.entities.status_mut(index).alpha_detonation = Some(detonation);
+                AbilitySlow::Termination.apply(
+                    &mut HeroKitContext::new(self, events, index),
+                    index,
+                    slow,
+                    duration,
+                );
+            }
             return false;
         }
         self.entities.status_mut(index).alpha_detonation = None;
@@ -64,28 +204,22 @@ impl crate::Room<'_> {
             }
             .into(),
         );
-        {
-            let mut ctx = crate::heroes::engine::HeroKitContext::new(self, events, index);
-            for target in ctx.enemies_in_radius(ctx.caster_pos(), detonation.radius, false) {
-                ctx.deal_damage(
-                    target,
-                    detonation.damage,
-                    crate::DamageSchool::Crystal,
-                    0.,
-                    false,
-                );
-            }
-        }
-        let rebooting = on_lethal(
-            &mut self.entities,
-            index,
+        let mut ctx = HeroKitContext::new(self, events, index);
+        let center = ctx.caster_pos();
+        let blast = Explosion {
             source,
-            self.state.tick,
-            &mut self.state.next_id,
-            events,
-        );
-        self.entities.sync_shield_state(index, self.tick);
-        rebooting
+            impact: ctx.tick + detonation.aral.map_or(0, |aral| aral.startup),
+            radius: detonation.radius,
+            damage: detonation.damage,
+        };
+        if blast.impact > ctx.tick {
+            // ARAL 00 #88857 plays the explosion. #88997 damages its
+            // victim 503 ms later, matching the native Explosion Startup.
+            ctx.spawn_effect(KitEffectKind::AlphaExplosion(blast), center, center);
+            false
+        } else {
+            blast.resolve(&mut ctx, center)
+        }
     }
 }
 
@@ -99,10 +233,91 @@ fn cooldown(actors: &Actors<'_>, index: usize) -> f32 {
     crate::combat::apply_linear_cdr(base, actors[index].item_stats.cooldown)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Recharge {
+    Recovered(u32),
+    Destroyed(u32),
+}
+
+impl Recharge {
+    // Keep historical simulation digests. A successful recovery's reserved
+    // instance is only used by presentation after the recovery event.
+    fn serialize_digest<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Recovered(_) => serializer.serialize_none(),
+            Self::Destroyed(instance) => serializer.serialize_some(instance),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) enum Phase {
-    Rebooting { until: u64, instance: u32 },
-    Recharging { until: u64 },
+    Rebooting {
+        until: u64,
+        instance: u32,
+    },
+    Recharging {
+        started: u64,
+        until: u64,
+        #[serde(
+            rename = "failed_instance",
+            serialize_with = "Recharge::serialize_digest"
+        )]
+        reason: Recharge,
+    },
+}
+
+impl Phase {
+    fn recharge(tick: u64, seconds: f32, reason: Recharge) -> Self {
+        Self::Recharging {
+            started: tick,
+            until: tick + seconds_to_ticks(seconds),
+            reason,
+        }
+    }
+
+    /// Resource 3 is distinct from the reboot body's life. Keep the
+    /// original deadline even if equipment or C rank changes mid-charge.
+    pub(crate) fn meter(self, tick: u64) -> f32 {
+        match self {
+            Self::Rebooting { until, .. } => {
+                let elapsed = DURATION.saturating_sub(until.saturating_sub(tick));
+                (FULL - DRAIN * (elapsed / PULSE) as f32).max(0.)
+            }
+            Self::Recharging { started, until, .. } => {
+                if tick >= until {
+                    return FULL;
+                }
+                let elapsed = tick.saturating_sub(started) / PULSE * PULSE;
+                FULL * elapsed as f32 / (until - started) as f32
+            }
+        }
+    }
+
+    /// ff8a37e1 #11807..12550 and #12592..31400. The recovery event
+    /// owns the zero SET between the debit series and the recharge series.
+    pub(crate) fn pulse(self, id: u32, tick: u64, events: &mut Vec<Event>) {
+        let current = self.meter(tick);
+        let previous = self.meter(tick.saturating_sub(1));
+        if current == previous {
+            return;
+        }
+        let delta = match self {
+            Self::Rebooting { until, .. } if tick >= until => return,
+            Self::Rebooting { .. } => -DRAIN,
+            Self::Recharging { .. } => current - previous,
+        };
+        events.push(
+            ProgressionEvent::SecondaryResource {
+                origin: crate::SecondaryOrigin::Effect,
+                id,
+                current,
+                max: FULL,
+                delta,
+            }
+            .into(),
+        );
+    }
 }
 
 pub(crate) fn max_reboot_hp(actors: &Actors<'_>, index: usize) -> f32 {
@@ -123,7 +338,7 @@ fn bonus_reboot_hp(actors: &Actors<'_>, index: usize) -> f32 {
     0.65 * (max_energy - base_energy).max(0.)
 }
 
-pub(crate) fn on_lethal(
+fn on_lethal(
     actors: &mut Actors<'_>,
     index: usize,
     source: u32,
@@ -137,16 +352,18 @@ pub(crate) fn on_lethal(
     }
     let cooldown_seconds = cooldown(actors, index);
     match actors.reboot(index) {
-        Some(Phase::Rebooting { .. }) => {
+        Some(Phase::Rebooting { instance, .. }) => {
             actors.set_reboot(
                 index,
-                Some(Phase::Recharging {
-                    until: tick + cooldown_seconds as u64 * TICK_HZ,
-                }),
+                Some(Phase::recharge(
+                    tick,
+                    cooldown_seconds,
+                    Recharge::Destroyed(instance + 1),
+                )),
             );
             return false;
         }
-        Some(Phase::Recharging { until }) if tick < until => return false,
+        Some(Phase::Recharging { until, .. }) if tick < until => return false,
         _ => {}
     }
     let actor_id = actors[index].id;
@@ -194,9 +411,11 @@ pub(crate) fn advance(
             actors.set_hp(index, hp);
             actors.set_reboot(
                 index,
-                Some(Phase::Recharging {
-                    until: tick + cooldown_seconds as u64 * TICK_HZ,
-                }),
+                Some(Phase::recharge(
+                    tick,
+                    cooldown_seconds,
+                    Recharge::Recovered(instance + 1),
+                )),
             );
             let cd = actors.cooldown_mut(index);
             cd[AbilitySlot::A.idx()] = tick;
@@ -213,13 +432,16 @@ pub(crate) fn advance(
             true
         }
         Some(Phase::Rebooting { .. }) => true,
-        Some(Phase::Recharging { until }) if tick >= until => {
+        Some(Phase::Recharging { until, .. }) if tick >= until => {
             actors.set_reboot(index, None);
             false
         }
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod termination_tests;
 
 #[cfg(test)]
 mod tests {
@@ -229,6 +451,84 @@ mod tests {
 
     use crate::World;
     use crate::ecs::score::DamageSchool;
+    #[test]
+    fn aral_reboot_drains_and_recharges_against_a_frozen_deadline() {
+        let mut world = World::new(11, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.enable_builtin_hero_kits();
+        world.entities[0].type_id = EntityTemplate::Alpha.as_raw();
+        world.entities.set_level(0, 6);
+        world.entities.set_ability_ranks(0, [1, 3, 1]);
+        world.tick = 11;
+        let mut events = Vec::new();
+        assert_eq!(world.actor_secondary_resource(1), Some((100., 100.)));
+        let mut next_id = 2000;
+        assert!(on_lethal(
+            &mut world.entities,
+            0,
+            4,
+            11,
+            &mut next_id,
+            &mut events
+        ));
+        let mut debits = 0;
+        let mut sets = 0;
+        for elapsed in 1..=DURATION + 85 * TICK_HZ {
+            let tick = 11 + elapsed;
+            world.tick = tick;
+            if elapsed == DURATION + 7 {
+                world.entities.set_ability_ranks(0, [1, 3, 2]);
+                world.entities[0].item_stats.cooldown = 0.2;
+                world.entities.set_hp(0, 0.);
+            }
+            if elapsed == DURATION + 205 {
+                world.entities.set_hp(0, 400.);
+            }
+            let phase = world.entities.reboot(0).unwrap();
+            events.clear();
+            phase.pulse(1, tick, &mut events);
+            advance(&mut world.entities, 0, tick, &mut events);
+            let (snapshot, cap) = world.actor_secondary_resource(1).unwrap();
+            assert_eq!(cap, 100.);
+            for event in &events {
+                match *event {
+                    Event::Progression(ProgressionEvent::SecondaryResource {
+                        id: 1,
+                        current,
+                        delta,
+                        ..
+                    }) => {
+                        assert!(elapsed.is_multiple_of(2));
+                        assert_eq!(current, snapshot);
+                        if elapsed < DURATION {
+                            assert_eq!(delta.to_bits(), 0xc036_db6e);
+                            debits += 1;
+                        } else {
+                            assert!(delta > 0.);
+                            sets += 1;
+                            assert!((current - 100. * sets as f32 / 850.).abs() < 0.0001);
+                        }
+                    }
+                    Event::HeroAbility(HeroAbilityEvent::RebootRecovered {
+                        cooldown_seconds: 85.,
+                        ..
+                    }) => {
+                        assert_eq!((elapsed, snapshot), (DURATION, 0.));
+                    }
+                    _ => panic!("unexpected event {event:?}"),
+                }
+            }
+        }
+        assert_eq!((debits, sets), (34, 850));
+        assert!(world.entities.reboot(0).is_none());
+        assert_eq!(world.actor_secondary_resource(1), Some((100., 100.)));
+        // Level two + 10% CDR = 67.5 seconds, not 67.
+        let phase = Phase::recharge(90, 67.5, Recharge::Recovered(2001));
+        assert!(phase.meter(1439) < FULL);
+        assert_eq!(phase.meter(1440), FULL);
+    }
+
     #[test]
     fn termination_protocol_detonates_at_current_position_on_timer_or_broken_shield() {
         use crate::{CastTarget, CombatEvent, Position};
@@ -308,7 +608,9 @@ mod tests {
         world.entities.set_reboot(
             0,
             Some(Phase::Recharging {
+                started: 56 * TICK_HZ,
                 until: 141 * TICK_HZ,
+                reason: Recharge::Recovered(2001),
             }),
         );
         world.tick = 100 * TICK_HZ;
@@ -374,6 +676,11 @@ mod tests {
             if destroyed {
                 world.hurt(enemy, 1, 0, 3000., DamageSchool::True, &mut events);
                 assert_eq!(world.entities.hp(0), 0.);
+                let Some((_, 75.)) = world.alpha_failed_reboot(1) else {
+                    panic!("second lethal hit did not start the cooldown");
+                };
+                world.tick += 1;
+                assert_eq!(world.alpha_failed_reboot(1), None);
                 assert_eq!(
                     events
                         .iter()

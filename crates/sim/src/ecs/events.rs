@@ -1,7 +1,11 @@
 //! Ordered simulation events emitted during a room tick.
+mod impact;
+pub(crate) use impact::ImpactTrigger;
+pub use impact::{ImpactEffect, ImpactSight};
+
 use crate::{
-    AbilitySlot, ActorShieldState, BasicItem, CastTarget, DamageSchool, ImpactEffect, ItemSale,
-    ItemTarget, KickKind, Kind, Position, Purchase, VisionDevice,
+    AbilitySlot, ActorShieldState, BasicItem, CastTarget, DamageSchool, ItemSale, ItemTarget,
+    KickKind, Kind, Position, Purchase, VisionDevice,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,6 +83,14 @@ pub enum ForcedMoveKind {
     Blink,
     Bounce,
     Portal,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ForcedMoveInterruption {
+    /// Older event streams did not name the blocking field.
+    #[default]
+    Unspecified,
+    BrightBulwark,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -208,6 +220,22 @@ pub enum SimBuffKind {
     LyraPortalRecentlyUsed,
     LyraPortalExitAnimOverride,
     BlackfeatherMoveSpeedAfterUlt,
+    AmaelChargeControl,
+    AmaelCharging,
+    AmaelCharged,
+    AmaelPowerPoseDamage,
+    AmaelPowerReady,
+    LanceReinforcedWalls,
+    LanceGuardOverdrive,
+    ArdanVanguardSlow,
+    RingoAchillesSlow,
+    RingoTwirlingSilver,
+    AlphaTerminationSpeed,
+    AlphaTerminationSlow,
+    GwenBuckshotSlow,
+    InaraDanceSlow,
+    InaraRally,
+    InaraRallySpeed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -238,6 +266,7 @@ pub enum DashProjectile {
 #[repr(u16)]
 pub enum ProjectileDefinition {
     AdagioEmpoweredBolt = 3,
+    AlphaPrimeDirective = 4,
     BaptisteSoulFragment = 5,
     BaptisteBadMojo = 6,
     BaptisteBadMojoEmpowered = 7,
@@ -246,10 +275,12 @@ pub enum ProjectileDefinition {
     CelesteLeadStar = 18,
     CelesteTrailStar = 19,
     ChurnwalkerChainHook = 20,
+    GwenAcesHigh = 28,
     KrulHellrazor = 53,
     LyraImperialSigil = 67,
     MaleneTendril = 77,
     PhinnForcedAccord = 85,
+    RingoAchilles = 93,
     RingoHellfire = 94,
     SamuelBolt = 98,
     SamuelEmpoweredBolt = 99,
@@ -266,7 +297,9 @@ pub enum ProjectileDefinition {
     IdrisShimmerStrike = 126,
     LorelaiSplashdown = 130,
     VaryaSpear = 132,
+    MagnusMysticMissile = 138,
     MagnusSecondaryMissile = 139,
+    MagnusBinding = 140,
     KineticTracer = 143,
     KineticPlasma = 145,
     KineticChargedPlasma = 146,
@@ -284,6 +317,7 @@ pub enum ProjectileDefinition {
     CaineExecution = 195,
     WarhawkBarrage = 201,
     SkyeDeathFromAbove = 217,
+    KarasGust = 226,
     KarasDustBlade = 227,
     KarasDustBurst = 228,
     ShinFireShot = 230,
@@ -305,6 +339,20 @@ pub enum ProjectileLaunchKind {
         speed: f32,
         range: f32,
     },
+    /// Every star advertises the caster's position. Only the simulation
+    /// starts off-axis. Positive indices are the caster's left side.
+    SolarStorm {
+        origin: Position,
+        direction: [f32; 2],
+        lane: i8,
+    },
+}
+
+/// ARAL equipment displays the pre-cap heal even when the wearer is full.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EquipmentHeal {
+    LastHit,
+    Vampirism,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -314,14 +362,52 @@ pub enum HealKind {
     #[default]
     Ability,
     Lifesteal,
+    /// Actual health restored by ARAL equipment. The matching item event
+    /// carries the displayed amount, including recovery above full HP.
+    Equipment(EquipmentHeal),
     Item,
     ItemOverTime,
     Ace,
     SoulFragment,
     ShimmerStrike,
+    /// The combat ledger counts actual recovery. The native ARAL pulse
+    /// carries the full operand even when the recipient is already full.
+    FlaskPulse,
+    /// The ARAL resource write carries the pre-addition float operand.
+    LifespringPulse,
+    /// The health ledger credits Ardan. The positive 041E repeats the
+    /// incoming attacker's reference, even on a wholly absorbed hit.
+    JuliasGift {
+        attacker: u32,
+    },
+    /// A hero impact displays the adjusted heal before the HP cap. Its
+    /// matching CombatEvent::Heal records only the effective recovery.
+    AbilityImpact,
 }
 
 impl HealKind {
+    pub(crate) fn displayed_ability_heal(
+        self,
+        source: u32,
+        target: u32,
+        amount: f32,
+    ) -> Option<HeroAbilityEvent> {
+        match self {
+            // Attachment healing belongs to the corresponding launch.
+            Self::ShimmerStrike => Some(HeroAbilityEvent::IdrisHeal {
+                source,
+                target,
+                amount,
+            }),
+            Self::AbilityImpact => Some(HeroAbilityEvent::AbilityHeal {
+                source,
+                target,
+                amount,
+            }),
+            _ => None,
+        }
+    }
+
     /// Returns `true` for the default [`HealKind::Ability`] variant so legacy
     /// serialized traces remain wire-compatible.
     #[must_use]
@@ -334,7 +420,10 @@ impl HealKind {
     /// Fountain heals (`Self::Fountain`) emit official positive impact pulses.
     #[must_use]
     pub const fn is_continuous_regen(self) -> bool {
-        matches!(self, Self::PassiveRegen | Self::ItemOverTime)
+        matches!(
+            self,
+            Self::PassiveRegen | Self::ItemOverTime | Self::LifespringPulse
+        )
     }
 }
 
@@ -378,6 +467,23 @@ pub enum CombatFeedback {
         instance: u32,
         show_text: bool,
     },
+}
+
+/// The delay is the displacement's flight time. Only a successful
+/// landing can issue the hold, with a fresh identity.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DelayedStun {
+    pub instance: u32,
+    pub hold_seconds: f32,
+}
+
+/// A movement can own a controller lock independently of its trajectory
+/// or height. A ground punch and an airborne sweep both use this rule.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DisplacementLock {
+    pub instance: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stun: Option<DelayedStun>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -427,6 +533,16 @@ pub enum CombatEvent {
     AttackSwingCancelled {
         source: u32,
         target: u32,
+    },
+    /// A weapon reserved on Attack reached its muzzle. Secondary shots
+    /// are admitted here, once, under the primary's original play.
+    BasicProjectile {
+        projectile: ProjectileId,
+        source: u32,
+        target: u32,
+        release_tick: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        secondary: Option<CastProjectile>,
     },
     /// Gwen's timed homing shot has actually left the muzzle.
     GwenProjectile {
@@ -483,6 +599,22 @@ pub enum CombatEvent {
         source: u32,
         target: u32,
     },
+    /// A contact with effects on both sides of the optional HP change.
+    /// The opening follows protection, the close precedes lethal settlement.
+    ContactOpened {
+        source: u32,
+        target: u32,
+        effect: ImpactEffect,
+        /// Actual target sight granted while the victim was alive. The
+        /// death observer can clear that state in this same update.
+        #[serde(skip)]
+        revealed_to: Option<u8>,
+    },
+    ContactClosed {
+        source: u32,
+        target: u32,
+        effect: ImpactEffect,
+    },
     Damage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         projectile: Option<ProjectileId>,
@@ -531,6 +663,9 @@ pub enum CombatEvent {
         selector_override: Option<u8>,
         target: CastTarget,
         windup_ticks: u64,
+        /// Resource paid at acceptance when no dedicated start event carries it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        energy_spent: Option<f32>,
     },
     CastReleased {
         source: u32,
@@ -554,9 +689,19 @@ pub enum CombatEvent {
         speed: f32,
         height: f32,
         duration_seconds: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lock: Option<DisplacementLock>,
     },
     /// Revoke an already published 0403 when a blocking field ends its flight.
     ForcedMoveInterrupted {
+        actor: u32,
+        position: Position,
+        #[serde(default)]
+        reason: ForcedMoveInterruption,
+    },
+    /// A new walk takes over an active slide. The native route is
+    /// already in flight and must not be cancelled with a StopActor.
+    ForcedMoveRedirected {
         actor: u32,
         position: Position,
     },
@@ -572,6 +717,15 @@ pub enum CombatEvent {
         def_override: Option<ProjectileDefinition>,
     },
     BuffApplied {
+        /// The immediate launch that granted this effect. Nested contacts
+        /// retain their own projectile, even with identical endpoints.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projectile: Option<ProjectileId>,
+        buff: ActiveSimBuff,
+    },
+    /// An independent stun effect without a new controller interruption.
+    /// ARAL 00 #46742, #53679, #76231 and #87680, and 07 #15555.
+    StunMarker {
         buff: ActiveSimBuff,
     },
     BuffUpdated {
@@ -754,6 +908,9 @@ pub enum RewardSource {
         extra_quarters: u8,
     },
     LaneLastHit,
+    ScoutCam {
+        device: u32,
+    },
     TowerTeam,
     Passive,
     /// Rise and ARAL scheduled payments have distinct XP flags from gold.
@@ -772,8 +929,29 @@ impl RewardSource {
     }
 }
 
+/// A periodic stamina or focus pulse can have the same operand as a refund
+/// on contact. Only the autonomous pulse belongs with scheduled recovery.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SecondaryOrigin {
+    #[default]
+    Effect,
+    Regeneration,
+}
+
+impl SecondaryOrigin {
+    fn is_effect(&self) -> bool {
+        *self == Self::Effect
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ProgressionEvent {
+    /// End of the ARAL hero's death, award and perk group. An earlier
+    /// contact can owe a final field sample before the client retires
+    /// this life. The simulation has already settled it synchronously.
+    HeroDefeatSettled {
+        id: u32,
+    },
     /// Re-send the countdown of a fallen defender when their tower falls.
     RespawnTimer {
         id: u32,
@@ -782,6 +960,12 @@ pub enum ProgressionEvent {
     TravelSpeedChanged {
         id: u32,
         delta: f32,
+    },
+    /// A returning hero lost the current 253 effect. A displayed hit
+    /// supplies its own sight prefix before the interruption.
+    AralRespawnSpeedInterrupted {
+        id: u32,
+        before_impact: bool,
     },
     HealthRegenerated {
         id: u32,
@@ -847,10 +1031,17 @@ pub enum ProgressionEvent {
         current: f32,
         max: f32,
         delta: f32,
+        #[serde(default, skip_serializing_if = "SecondaryOrigin::is_effect")]
+        origin: SecondaryOrigin,
     },
     Learned {
         source: u32,
         slot: AbilitySlot,
+    },
+    /// Retire a structure from the ARAL guard chain after gold, defender
+    /// timers and any kill perk. The crystal is itself a guarded target.
+    AralStructureLost {
+        id: u32,
     },
 }
 
@@ -860,10 +1051,99 @@ impl From<ProgressionEvent> for Event {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum TeamItemEffect {
+    Reveal,
+    Crucible { barrier: f32, duration_ticks: u64 },
+    Fountain { duration_ticks: u64 },
+    FountainShot,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DefensiveItem {
+    SeraphicShell,
+    Pulseweave,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ItemSlow {
+    Frostburn,
+    Pulseweave,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum AttackItem {
+    AlternatingCurrent,
+    PoisonedShiv,
+    Aftershock,
+    Stormcrown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AttackItemState {
+    Armed,
+    Spent {
+        target: u32,
+        hit_effect: Option<u32>,
+    },
+    Cooldown {
+        remaining_ticks: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttackItemChange {
+    pub actor: u32,
+    pub item: AttackItem,
+    pub instance: u32,
+    pub state: AttackItemState,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ItemEvent {
+    AttackItem {
+        change: AttackItemChange,
+        /// Camera impacts have their own visibility and delivery order.
+        camera: Option<u32>,
+    },
     Purchase(Purchase),
     ItemSold(ItemSale),
+    MinionsFootConsumed {
+        actor: u32,
+    },
+    /// The native stack count is absolute and its paired stat change is additive.
+    EquipmentStacks {
+        actor: u32,
+        kind: BasicItem,
+        count: u8,
+        delta: f32,
+    },
+    /// Serpent Mask and Eve of Harvest emit a fresh absolute value on
+    /// every recharge pulse and eligible hit, even at full or zero capacity.
+    EquipmentCapacity {
+        actor: u32,
+        kind: BasicItem,
+        count: u16,
+        /// Only a landed component can share its target's feedback slot.
+        /// Recharges and blocked contacts have no health impact.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        impact_target: Option<u32>,
+    },
+    /// The positive operand before the health cap, including full-HP hits.
+    EquipmentHeal {
+        actor: u32,
+        kind: EquipmentHeal,
+        amount: f32,
+    },
+    /// A Spellfire application owns the extra burn immediately before the wound.
+    MortalWoundApplied {
+        buff: ActiveSimBuff,
+        spellfire: Option<u32>,
+        penalized: bool,
+    },
+    MortalWoundExpired {
+        target: u32,
+    },
     VisionDeployed {
         device: VisionDevice,
         instance: u32,
@@ -892,6 +1172,9 @@ pub enum ItemEvent {
         on_purchase: bool,
         item: u32,
         effect: u32,
+        /// A fresh declaration can renew an existing modifier source.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refresh_of: Option<u32>,
         kind: BasicItem,
         level: u8,
         duration_ticks: u64,
@@ -927,12 +1210,72 @@ pub enum ItemEvent {
         actor: u32,
         instance: u32,
     },
+    /// ARAL 01 #9916..10959. Energy starts before the first heal.
+    /// The barrier changes at the two ends of the five-second window.
+    FlaskPulse {
+        actor: u32,
+        energy: f32,
+        heal: f32,
+        shields: Option<ActorShieldState>,
+    },
+    /// ARAL 04 #62200..67222 includes nominal HP changes on a dead hero.
+    LifespringPulse {
+        actor: u32,
+        amount: f32,
+        during_respawn: bool,
+    },
     ItemActivated {
         actor: u32,
         instance: u32,
         kind: BasicItem,
         target: ItemTarget,
         cooldown_ticks: u64,
+    },
+    TeamEffect {
+        source: u32,
+        target: u32,
+        item: u32,
+        instance: u32,
+        effect: TeamItemEffect,
+    },
+    WarTreadsCamera {
+        source: u32,
+        device: u32,
+        instance: u32,
+        duration_ticks: u64,
+    },
+    ClockworkTriggered {
+        actor: u32,
+        instance: u32,
+        cooldown_ticks: u64,
+        /// The three actual cuts in A/B/C order. A restored timer
+        /// must not repeat the ability adjustments or the flash.
+        reductions: Option<[u64; 3]>,
+    },
+    DefenseTriggered {
+        actor: u32,
+        item: DefensiveItem,
+        instance: u32,
+        cooldown_ticks: u64,
+        duration_ticks: u64,
+    },
+    EquipmentSlow {
+        source: u32,
+        target: u32,
+        item: ItemSlow,
+        instance: u32,
+        duration_ticks: u64,
+    },
+    AtlasApplied {
+        source: u32,
+        target: u32,
+        instance: u32,
+        duration_ticks: u64,
+        speed: f32,
+        weapon: f32,
+    },
+    AtlasExpired {
+        target: u32,
     },
     ItemCooldownUpdated {
         actor: u32,
@@ -964,6 +1307,11 @@ impl From<ItemEvent> for Event {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ObjectiveEvent {
+    RiverEffect {
+        actor: u32,
+        effect: crate::map_5v5::RiverEffect,
+        cancel: Option<u32>,
+    },
     CaptainEffect {
         actor: u32,
         effect: crate::maps::rise_lane::CaptainEffect,
@@ -1030,6 +1378,25 @@ impl SkyeVolleyShape {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MagnusTrigger {
+    MysticMissile,
+    Spread,
+    Binding,
+    Oblivion,
+}
+
+/// The trigger determines whether the next resonance projectile can echo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoxResonanceTrigger {
+    Pulse,
+    Attack,
+    Zoom,
+    Bolt,
+    Echo,
+    Wave,
+}
+
 /// A charged first dash unlocks a single ordinary return dash.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ArcRecursionPhase {
@@ -1038,8 +1405,26 @@ pub enum ArcRecursionPhase {
     Redash,
 }
 
+impl ArcRecursionPhase {
+    /// From forced movement to the first beam in ARAL 00 and 07.
+    pub const DASH_SECONDS: f32 = 0.2;
+}
+
+/// Binding Mine applies control to all contacts before the first damage.
+/// A simultaneous second mine still touches a unit killed by the first.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct YlvaMineContact {
+    pub target: u32,
+    pub anchor: Option<Position>,
+    pub hero: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum HeroAbilityEvent {
+    /// Shroudstep can lose its barrier even on a contact that dealt no damage.
+    IdrisContactLockout {
+        target: u32,
+    },
     IdrisBlink {
         source: u32,
         host: u32,
@@ -1080,12 +1465,64 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
     },
+    /// Gythian Wall contacts can produce an impact without a push
+    /// (structures) or health loss (an absorbed attack).
+    LanceWallContact {
+        source: u32,
+        target: u32,
+        push_seconds: Option<f32>,
+        wall: bool,
+    },
+    /// A directional Gythian Wall block. Its visual points along the
+    /// incoming hit, even if Lance is strafing a different opponent.
+    LanceGuardImpact {
+        source: u32,
+        attacker: u32,
+        angle: f32,
+    },
+    /// The most recent basic target died or left Lance's lock range.
+    LanceStrafeLost {
+        source: u32,
+    },
     AlphaCoreChargeStarted {
         source: u32,
         health_cost: f32,
     },
+    /// Set the shared basic-attack timer after presenting this grant,
+    /// including any attack replacement or temporary attack-speed delta.
+    AttackRecoveryOnGrant {
+        source: u32,
+        grant: SimBuffKind,
+        seconds: f32,
+    },
+    /// A hit advances this slot's timer by the authored duration. The
+    /// client receives the full adjustment even when the slot was ready.
+    AbilityCooldownReduction {
+        source: u32,
+        slot: AbilitySlot,
+        seconds: f32,
+    },
     AlphaCoreChargeReduction {
         source: u32,
+        seconds: f32,
+    },
+    BloodForBloodReduction {
+        source: u32,
+        seconds: f32,
+    },
+    VanguardHit {
+        source: u32,
+        seconds: f32,
+        instance: u32,
+    },
+    JuliasGift {
+        source: u32,
+        attacker: u32,
+        amount: f32,
+    },
+    ArdanStrikeRecovery {
+        source: u32,
+        target: u32,
         seconds: f32,
     },
     AlphaCoreRecovery {
@@ -1096,7 +1533,20 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
     },
+    /// Termination Protocol writes live HP before adding its barrier.
+    AlphaTerminationStarted {
+        source: u32,
+        hp: f32,
+        amount: f32,
+        after: f32,
+        release_tick: u64,
+    },
     AlphaSelfDestruct {
+        source: u32,
+    },
+    /// The blast finished after the startup period. Its primary HP write
+    /// is independent of an already active reboot pool.
+    AlphaExplosionResolved {
         source: u32,
     },
     RebootStarted {
@@ -1119,9 +1569,18 @@ pub enum HeroAbilityEvent {
         speed_seconds: f32,
         talent_reset: bool,
     },
+    /// One per qualifying ability, even for a sweep that contacts multiple heroes.
+    AmaelMeter {
+        source: u32,
+        /// A single-target kick requires its victim to be visible. A
+        /// launch or a multi-victim activation credits only the caster.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        victim: Option<u32>,
+    },
     AmaelLunge {
         source: u32,
         target: u32,
+        kind: KickKind,
         goal: Position,
         speed: f32,
     },
@@ -1148,6 +1607,8 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
         instance: u32,
+        movement_instance: u32,
+        duration: f32,
     },
     ChillWinds {
         source: u32,
@@ -1160,6 +1621,18 @@ pub enum HeroAbilityEvent {
         instance: u32,
         attack_target: Option<u32>,
     },
+    /// The kick exposes each surviving target after its displacement.
+    BanishingKickSight {
+        source: u32,
+        target: u32,
+        duration: f32,
+    },
+    /// Buckshot reveals heroes after applying every accepted slow in its cone.
+    GwenBuckshotSight {
+        source: u32,
+        target: u32,
+        duration: f32,
+    },
     /// Gwen released a charged basic shot, with the damage folded into the projectile.
     GwenBoomstick {
         source: u32,
@@ -1171,8 +1644,34 @@ pub enum HeroAbilityEvent {
         projectile: ProjectileId,
         critical: bool,
         twirling: bool,
+        /// The specific grant reserved for this windup, still live until fire.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        double_down: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         split: Option<CastProjectile>,
+    },
+    YlvaFangRecovery {
+        source: u32,
+        target: u32,
+        attack_speed: f32,
+        seconds: f32,
+    },
+    YlvaMineAttack {
+        source: u32,
+        mine: u32,
+        face: bool,
+    },
+    YlvaMineHit {
+        source: u32,
+        mine: u32,
+        killed: bool,
+        skye_lock_ticks: Option<u64>,
+    },
+    YlvaMineDetonated {
+        source: u32,
+        center: Position,
+        root_seconds: f32,
+        contacts: Vec<YlvaMineContact>,
     },
     /// Charge Shot modifies the already committed basic projectile.
     YlvaChargeShot {
@@ -1211,6 +1710,8 @@ pub enum HeroAbilityEvent {
     },
     MobileBulwarkStart {
         source: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<u64>,
         anchor: u32,
         position: Position,
         heading: f32,
@@ -1250,10 +1751,61 @@ pub enum HeroAbilityEvent {
         source: u32,
         id: u32,
     },
+    /// One leg has resolved its target's defenses and equipment reactions.
+    ChakramHit {
+        source: u32,
+        target: u32,
+    },
+    LorelaiWaterSource {
+        source: u32,
+        pool: u64,
+        crystal: f32,
+        duration: f32,
+    },
+    LorelaiSplashdownContact {
+        source: u32,
+        target: u32,
+        slow_instance: Option<u32>,
+        duration: f32,
+    },
     WaterwallApplied {
         source: u32,
         target: u32,
         id: u32,
+    },
+    MagnusPerk {
+        source: u32,
+        target: u32,
+        consumed: bool,
+    },
+    MagnusCheck {
+        source: u32,
+        target: u32,
+        trigger: MagnusTrigger,
+    },
+    MagnusMark {
+        source: u32,
+        target: u32,
+        duration: f32,
+        after_stun: Option<u32>,
+    },
+    /// All targets of this particular Oblivion, in contact order.
+    MagnusOblivion {
+        source: u32,
+        targets: Vec<(u32, f32)>,
+    },
+    VoxPulse {
+        source: u32,
+        contacts: Vec<u32>,
+        slowed: Vec<(u32, u32)>,
+        slow: f32,
+        duration: f32,
+        remaining: f32,
+    },
+    VoxResonance {
+        source: u32,
+        target: u32,
+        trigger: VoxResonanceTrigger,
     },
     /// Sonic Zoom's successful dash, before the optional delayed pair of shots.
     VoxDash {
@@ -1265,10 +1817,21 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
     },
-    /// Rise refreshes the beam before the chain spends energy and strikes.
+    /// Refresh the beam before the chain spends energy and strikes.
     VaryaBeamRefresh {
         source: u32,
         target: u32,
+    },
+    VaryaChainSpent {
+        source: u32,
+        amount: f32,
+    },
+    VaryaArcHit {
+        source: u32,
+        target: u32,
+        energy: f32,
+        barrier: f32,
+        charges: u8,
     },
     /// A lethal opening hit leaves a beam origin, not a living buff target.
     VaryaFallenPrimary {
@@ -1304,9 +1867,33 @@ pub enum HeroAbilityEvent {
         first: bool,
         seconds: f32,
     },
+    HellfireStarted {
+        source: u32,
+        target: CastTarget,
+        cost: f32,
+    },
+    HellfireSight {
+        source: u32,
+        target: u32,
+        instance: u32,
+    },
+    VaryaSpearStarted {
+        source: u32,
+        target: CastTarget,
+        cost: f32,
+    },
     VaryaSpearHit {
         source: u32,
         target: u32,
+        /// The opening flash owns the chain even if a barrier absorbs
+        /// the primary hit and there is no matching damage event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        projectile: Option<ProjectileId>,
+    },
+    VaryaSpearBeam {
+        source: u32,
+        target: u32,
+        previous: u32,
     },
     RonaFortified {
         source: u32,
@@ -1332,6 +1919,30 @@ pub enum HeroAbilityEvent {
         movement_instance: u32,
         duration: f32,
     },
+    /// One Red Mist layer, including both separate opening grants.
+    RonaRedMistLayer {
+        source: u32,
+        stacks: u32,
+        amount: f32,
+        after: f32,
+    },
+    ReimSpellSight {
+        source: u32,
+        target: u32,
+        instance: u32,
+    },
+    ReimFortified {
+        source: u32,
+        amount: f32,
+        after: f32,
+    },
+    ReimFrost {
+        source: u32,
+        target: u32,
+        instance: u32,
+        duration: f32,
+        slow: Option<(u32, f32)>,
+    },
     ReimValkyrieSlow {
         source: u32,
         target: u32,
@@ -1346,6 +1957,8 @@ pub enum HeroAbilityEvent {
         source: u32,
         target: u32,
         slot: AbilitySlot,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nova_angle: Option<f32>,
     },
     VaryaStormStarted {
         source: u32,
@@ -1359,6 +1972,8 @@ pub enum HeroAbilityEvent {
     },
     VaryaDash {
         source: u32,
+        #[serde(default)]
+        origin: Position,
         point: Position,
         phase: ArcRecursionPhase,
     },
@@ -1403,22 +2018,47 @@ pub enum HeroAbilityEvent {
     /// the timer starts on death but the field keeps spending its charge.
     LyraSigilCooldown {
         source: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<u64>,
         seconds: f32,
         on_death: bool,
     },
     LyraSigilHeal {
         source: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<u64>,
         target: u32,
     },
     LyraSigilHarm {
         source: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<u64>,
         target: u32,
     },
     /// One 100 ms Imperial Sigil charge sample. The last sample can
     /// overshoot zero and is delivered before the field disappears.
     LyraSigilDrain {
         source: u32,
-        spent_ticks: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<u64>,
+        #[serde(flatten)]
+        debit: crate::SigilDebit,
+        #[serde(default)]
+        exhausted: bool,
+    },
+    /// Nominal 041E at the point of recovery, even for a full recipient.
+    AbilityHeal {
+        source: u32,
+        target: u32,
+        amount: f32,
+    },
+    AlphaScan {
+        source: u32,
+        seconds: f32,
+    },
+    AlphaThruster {
+        source: u32,
+        seconds: f32,
     },
 }
 

@@ -11,10 +11,7 @@ pub(crate) struct ActiveFeedback {
 impl Room<'_> {
     pub(crate) fn lance_recovering(&self, i: usize) -> bool {
         self.entities[i].type_id == halcyon_data::EntityTemplate::Lance.as_raw()
-            && self
-                .entities
-                .hero_kit(i)
-                .is_some_and(|kit| self.tick < kit.forced_move_lock_until)
+            && self.forced_motion_active(i)
     }
 
     pub(crate) fn feedback_effect(
@@ -57,6 +54,7 @@ impl Room<'_> {
     pub(crate) fn apply_interrupting_stun(
         &mut self,
         i: usize,
+        source: u32,
         team: u8,
         until: u64,
         events: &mut Vec<Event>,
@@ -66,12 +64,14 @@ impl Room<'_> {
             self.blocked_debuff(i, team, events);
             return;
         }
-        let rt = self.entities.ability_runtime_mut(i);
-        rt.status.stun_until = rt.status.stun_until.max(until);
-        rt.status.channel = 0;
-        rt.status.channel_until = 0;
-        self.entities.take_cast(i, tick);
-        self.entities.combat_clock_mut(i).winding = None;
+        use super::control::{Duration, Response};
+        self.stun_control(
+            i,
+            source,
+            Duration::ticks(until.saturating_sub(tick)),
+            Response::Channel,
+            events,
+        );
     }
 
     pub(crate) fn blocked_debuff(&self, i: usize, source_team: u8, events: &mut Vec<Event>) {

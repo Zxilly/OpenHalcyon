@@ -256,7 +256,7 @@ impl Room<'_> {
             || self.entities.hp(caster) <= 0.0
             || clock.next_attack > self.tick
             || clock.winding.is_some()
-            || status.stun_until > self.tick
+            || status.stun.active(self.tick)
             || status.channel_until >= self.tick
             || self.entities.cast(caster).is_some()
             || self.entities.hero_kit(caster).is_some_and(|kit| {
@@ -849,9 +849,9 @@ mod last_hit_tests {
         world.entities.combat_clock_mut(0).next_attack = 10_505;
         assert_eq!(world.safe_lane_last_hit(0, blackboard.mode, &threat), None);
         world.entities.combat_clock_mut(0).next_attack = 0;
-        world.entities.status_mut(0).stun_until = 10_505;
+        world.entities.status_mut(0).stun.set_unattributed(10_505);
         assert_eq!(world.safe_lane_last_hit(0, blackboard.mode, &threat), None);
-        world.entities.status_mut(0).stun_until = 0;
+        world.entities.status_mut(0).stun.clear();
         world
             .entities
             .set_position(low_index, Position { x: -10.0, y: 7.0 });

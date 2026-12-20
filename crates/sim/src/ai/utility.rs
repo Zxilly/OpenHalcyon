@@ -779,20 +779,6 @@ pub struct ActiveItemIntent {
     pub executable_now: bool,
 }
 
-pub fn classify_active_item(item: BasicItem) -> Option<ActiveItemCategory> {
-    use BasicItem::*;
-    Some(match item {
-        ReflexBlock | Aegis | Crucible => ActiveItemCategory::DefensiveBarrierCleanse,
-        FountainOfRenewal => ActiveItemCategory::TeamHeal,
-        SprintBoots | TravelBoots | JourneyBoots | HalcyonChargers | WarTreads => {
-            ActiveItemCategory::SpeedEngageEscape
-        }
-        AtlasPauldron => ActiveItemCategory::AttackSpeedSlow,
-        Shiversteel => ActiveItemCategory::TargetSlow,
-        _ => return None,
-    })
-}
-
 impl Room<'_> {
     /// Looks up the precomputed or fallback classified kit for `hero_template`.
     pub(crate) fn classified_kit_for(&self, hero_template: u16, hero_range: f32) -> HeroKitIntent {
@@ -858,14 +844,12 @@ impl Room<'_> {
         let ally_missing = 1.0 - threat.lowest_ally_hp_ratio;
         let hero_status = self.entities.status(caster);
         let hero_rt = self.entities.item_runtime(caster);
-        let has_cc_debuff = hero_status.slow_until > self.tick
-            || hero_status.bulwark_slow_until > self.tick
-            || hero_status.water_slow_until > self.tick
-            || hero_status.root_until > self.tick
-            || hero_status.silence_until > self.tick;
+        let has_cc_debuff = hero_status.active_slow_remaining(self.tick) > 0
+            || hero_status.root.active(self.tick)
+            || hero_status.silence.active(self.tick);
         let can_activate_item = !self.entities.is_rebooting(caster)
-            && hero_status.silence_until <= self.tick
-            && hero_status.stun_until <= self.tick;
+            && !hero_status.silence.active(self.tick)
+            && !hero_status.stun.active(self.tick);
 
         // 1. ARAL Healing Flask starter slot.
         if self.flask_available(caster)
@@ -890,16 +874,17 @@ impl Room<'_> {
 
         // 2. Equipped inventory items (max 6 slots).
         for held in hero.inventory.iter().take(6) {
-            let Some(category) = classify_active_item(held.kind) else {
+            let Some(action) = held.kind.activation() else {
                 continue;
             };
-            let (score, executable_now) = match held.kind {
-                BasicItem::ReflexBlock => {
+            use crate::items::actives::Activation;
+            let (category, score, executable_now) = match action {
+                Activation::ReflexBlock => {
                     let ready = hero
                         .item_stats
                         .reflex_ready
                         .is_none_or(|until| self.tick >= until)
-                        && hero_status.silence_until <= self.tick;
+                        && !hero_status.silence.active(self.tick);
                     let s = if !ready || threat.nearby_enemy_heroes == 0 {
                         0.0
                     } else {
@@ -908,9 +893,13 @@ impl Room<'_> {
                         let cc_bonus = if has_cc_debuff { 0.25 } else { 0.0 };
                         clamp01(0.35 * danger + 0.45 * urgency + cc_bonus)
                     };
-                    (s, ready && self.shop.reflex.is_some())
+                    (
+                        ActiveItemCategory::DefensiveBarrierCleanse,
+                        s,
+                        ready && self.shop.reflex.is_some(),
+                    )
                 }
-                BasicItem::Aegis => {
+                Activation::Aegis => {
                     let ready = can_activate_item
                         && hero
                             .item_stats
@@ -925,9 +914,9 @@ impl Room<'_> {
                                 + if has_cc_debuff { 0.25 } else { 0.0 },
                         )
                     };
-                    (s, ready)
+                    (ActiveItemCategory::DefensiveBarrierCleanse, s, ready)
                 }
-                BasicItem::Crucible => {
+                Activation::Crucible => {
                     let ready = can_activate_item
                         && hero_rt.is_none_or(|rt| self.tick >= rt.crucible_ready);
                     let s = if !ready || threat.nearby_enemy_heroes == 0 {
@@ -941,9 +930,9 @@ impl Room<'_> {
                                     * 0.20,
                         )
                     };
-                    (s, ready)
+                    (ActiveItemCategory::DefensiveBarrierCleanse, s, ready)
                 }
-                BasicItem::FountainOfRenewal => {
+                Activation::Fountain => {
                     let ready = can_activate_item
                         && hero_rt.is_none_or(|rt| self.tick >= rt.fountain_ready);
                     let team_need = ally_missing.max(missing_hp);
@@ -961,9 +950,9 @@ impl Room<'_> {
                                         )),
                         )
                     };
-                    (s, ready)
+                    (ActiveItemCategory::TeamHeal, s, ready)
                 }
-                BasicItem::SprintBoots => {
+                Activation::SprintBoots => {
                     let ready = self.tick >= hero.item_stats.sprint_ready;
                     let s = if !ready {
                         0.0
@@ -976,9 +965,13 @@ impl Room<'_> {
                     } else {
                         0.10
                     };
-                    (s, ready && self.shop.sprint.is_some())
+                    (
+                        ActiveItemCategory::SpeedEngageEscape,
+                        s,
+                        ready && self.shop.sprint.is_some(),
+                    )
                 }
-                BasicItem::TravelBoots | BasicItem::JourneyBoots | BasicItem::HalcyonChargers => {
+                Activation::Sprint(_) => {
                     let ready = can_activate_item && self.tick >= hero.item_stats.sprint_ready;
                     let s = if !ready {
                         0.0
@@ -993,9 +986,9 @@ impl Room<'_> {
                     } else {
                         0.10
                     };
-                    (s, ready)
+                    (ActiveItemCategory::SpeedEngageEscape, s, ready)
                 }
-                BasicItem::WarTreads => {
+                Activation::WarTreads => {
                     let ready = can_activate_item
                         && hero_rt.is_none_or(|rt| self.tick >= rt.war_treads_ready);
                     let s = if !ready {
@@ -1011,9 +1004,9 @@ impl Room<'_> {
                     } else {
                         0.10
                     };
-                    (s, ready)
+                    (ActiveItemCategory::SpeedEngageEscape, s, ready)
                 }
-                BasicItem::AtlasPauldron => {
+                Activation::Atlas => {
                     let ready =
                         can_activate_item && hero_rt.is_none_or(|rt| self.tick >= rt.atlas_ready);
                     let s = if ready && threat.enemy_heroes_in_attack_range > 0 {
@@ -1029,9 +1022,9 @@ impl Room<'_> {
                     } else {
                         0.0
                     };
-                    (s, ready)
+                    (ActiveItemCategory::AttackSpeedSlow, s, ready)
                 }
-                BasicItem::Shiversteel => {
+                Activation::Shiversteel => {
                     let ready = can_activate_item
                         && hero_rt.is_none_or(|rt| self.tick >= rt.shiversteel_ready);
                     let s = if ready
@@ -1042,9 +1035,15 @@ impl Room<'_> {
                     } else {
                         0.0
                     };
-                    (s, ready)
+                    (ActiveItemCategory::TargetSlow, s, ready)
                 }
-                _ => (0.0, false),
+                Activation::Teleport
+                | Activation::Trap
+                | Activation::Vision
+                | Activation::Infusion
+                | Activation::MinionCandy
+                | Activation::Nullwave
+                | Activation::Potion => continue,
             };
             if count < out.len() {
                 out[count] = Some(ActiveItemIntent {
@@ -1532,7 +1531,8 @@ mod tests {
             });
         }
         w.entities.set_hp(0, w.entities.max_hp(0) * 0.25);
-        w.entities.status_mut(0).slow_until = w.tick + 10;
+        let tick = w.tick;
+        w.entities.status_mut(0).slow_from(2, 0.75, tick + 10, tick);
         w.entities.set_position(1, w.entities.position(0));
 
         let threat = ThreatAssessment {

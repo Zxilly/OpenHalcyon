@@ -122,7 +122,8 @@ fn reset_defeated_actor_state(
             order.set_if_neq(ActorOrder(Command::Stop));
             attack_target.set_if_neq(ActorAttackTarget { target: None });
         }
-        clock.winding = None;
+        clock.interrupt_attack();
+        clock.displaced_until = 0;
         ability.cast = None;
         ability.status = Default::default();
         if expected_id.is_some() {
@@ -213,7 +214,7 @@ pub(crate) struct ActorMetadata {
     order: Vec<Handle>,
     gameplay_ids: Vec<u32>,
     scan: Option<(usize, bevy_ecs::query::QueryState<ActorScanTuple>)>,
-    pub(crate) spell_jobs: Vec<Handle>,
+    pub(crate) spell_jobs: crate::combat::persistent_spells::Agenda,
     pub(crate) steering: crate::nav::steering::SteeringState,
     pruned_epoch: u64,
 }
@@ -1158,6 +1159,14 @@ impl Actors<'_> {
         }
     }
 
+    pub(crate) fn set_attack_health(
+        &mut self,
+        index: usize,
+        rule: crate::heroes::engine::summon::AttackHealth,
+    ) {
+        self.insert_component(index, rule);
+    }
+
     pub(crate) fn long_shot(&self, index: usize) -> Option<crate::combat::native_combat::LongShot> {
         self.component::<LongShotComponent>(index).map(|c| c.0)
     }
@@ -1415,6 +1424,39 @@ impl MutView<'_> {
 
     pub(crate) fn apply_growth(&mut self, levels: u8) {
         self.apply_growth_with_hp_override(levels, None);
+    }
+
+    pub(crate) fn apply_aral_starting_levels(&mut self) {
+        let (hp, max_hp) = crate::maps::aral::starting_health(&self.entity.stats);
+        self.apply_growth_with_hp_override(crate::maps::aral::START_LEVEL - 1, Some(hp));
+        self.entity.stats.shield =
+            crate::maps::aral::base_shield(&self.entity.stats, crate::maps::aral::START_LEVEL);
+        self.set_vitals(ActorVitals {
+            max_hp,
+            ..self.vitals()
+        });
+    }
+
+    /// In 04 #8580..8637 the 123 and 300 pulses on either side of 0434
+    /// expose 216.814 and 240.019 missing HP. The level increment is
+    /// scaled by the fraction still alive, including equipment health.
+    pub(crate) fn apply_aral_level(&mut self, bonus: f32, rebooting: bool) {
+        let stats = &self.entity.stats;
+        let max_hp = crate::maps::aral::base_health(stats, self.level()) + bonus;
+        let v = self.vitals();
+        let hp = if rebooting || v.hp <= 0. || v.max_hp <= 0. {
+            v.hp
+        } else {
+            stats.growth.hp.mul_add(v.hp / v.max_hp, v.hp).min(max_hp)
+        };
+        // 01 #15378..80 and #17722. Reim receives his last old-level
+        // payment before scaling the whole pool, including his boots.
+        let growth = stats.growth.energy;
+        self.apply_growth_with_hp_override(1, Some(hp));
+        self.set_max_hp(max_hp);
+        if v.max_energy > 0. && v.energy < v.max_energy && growth != 0. {
+            self.set_energy(growth.mul_add(v.energy / v.max_energy, v.energy));
+        }
     }
 
     pub(crate) fn apply_growth_with_hp_override(&mut self, levels: u8, hp_override: Option<f32>) {
@@ -1945,9 +1987,9 @@ mod tests {
         assert!((0..world.entities.len()).any(|index| world.entities.last_seen(index).is_some()));
         assert_eq!(
             world.state_digest(),
-            // The shot allocator and in-flight identities are part of the authoritative state.
-            // 048D needs ordered, single-precision hits and a match-wide structure total.
-            "594fce48f77709ec2f319f529eaf7037051634fd0f47885b169d2fef8de0fc3b"
+            // Includes in-flight shot identities, ordered score totals,
+            // control deadlines with their owners and future reveals.
+            "fd2b0c08b0a7231e449df667d4906327f9bd3237398cc737df4af43df91310ca"
         );
     }
 
@@ -2084,7 +2126,9 @@ mod tests {
         let pos = Position { x: 10.0, y: 0.0 };
         world.entities.set_order(0, Command::Attack(2));
         world.entities.combat_clock_mut(0).winding = Some((10, 2));
-        world.entities.status_mut(0).slow_until = 99;
+        world.entities.status_mut(0).slow_from(2, 0.75, 99, 0);
+        world.displace(0, 2, 0.25, Some(0.5));
+        assert!(world.forced_motion_active(0));
         world.entities.remember_target(0, 2, pos, 1);
 
         // Keep an opposing attacker targeting actor 0; ActorDefeated must preserve lazy attacker timing.
@@ -2103,7 +2147,9 @@ mod tests {
         );
         assert_eq!(world.entities.order(0), Command::Stop);
         assert_eq!(world.entities.combat_clock(0).winding, None);
-        assert_eq!(world.entities.status(0).slow_until, 0);
+        assert_eq!(world.entities.status(0).generic_slow_until(), 0);
+        assert!(!world.forced_motion_active(0));
+        assert!(world.entities.status(0).displacement.is_none());
         assert_eq!(world.entities.last_seen(0), None);
         assert_eq!(world.entities.order(1), Command::Attack(1));
         assert_eq!(world.entities.combat_clock(1).winding, Some((10, 1)));

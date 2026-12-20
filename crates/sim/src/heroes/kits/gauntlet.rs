@@ -128,7 +128,7 @@ impl Field {
                 let before = ctx.events.len();
                 ctx.apply_stun(j, self.stun);
                 if ctx.events[before..].iter().any(|e| matches!(e,
-                    Event::Combat(CombatEvent::BuffApplied{buff}) if buff.target==id && buff.kind==SimBuffKind::Stun)) {
+                    Event::Combat(CombatEvent::BuffApplied{ buff, .. }) if buff.target==id && buff.kind==SimBuffKind::Stun)) {
                     ctx.events.push(HeroAbilityEvent::GauntletContact{
                         source:ctx.caster_id(),target:id,stun:self.stun,immunity
                     }.into());

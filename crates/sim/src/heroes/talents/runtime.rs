@@ -4,8 +4,8 @@ use std::num::NonZeroU8;
 use halcyon_data::GameData;
 
 use super::{
-    ALL_TALENTS, ActiveTalentState, LoadedTalent, LoadedTalentMod, TalentRarity, TalentSlotScope,
-    TalentSpec, TalentSpecial, TalentStatBonus,
+    ALL_TALENTS, ActiveTalentState, LoadedTalent, LoadedTalentMod, TalentModSpec, TalentRarity,
+    TalentSlotScope, TalentSpec, TalentSpecial, TalentStatBonus,
 };
 use crate::combat::AbilitySlot;
 
@@ -96,17 +96,24 @@ pub(crate) fn eval_talent_mod(
     wp: f32,
     loaded: Option<&BTreeMap<String, LoadedTalent>>,
 ) -> Option<f32> {
-    if let Some(t) = loaded.and_then(|map| map.get(talent_id))
-        && let Some(m) = t.mods.get(label)
-    {
-        return Some(m.value_at(level, cp, wp));
-    }
-    find_talent(talent_id).and_then(|spec| {
-        spec.mods
-            .iter()
-            .find(|m| m.label == label)
-            .map(|m| m.value_at(level, cp, wp))
-    })
+    modifier(talent_id, label, loaded).map(|m| m.value_at(level, cp, wp))
+}
+
+fn modifier<'a>(
+    talent_id: &str,
+    label: &str,
+    loaded: Option<&'a BTreeMap<String, LoadedTalent>>,
+) -> Option<TalentModSpec<'a>> {
+    loaded
+        .and_then(|data| data.get(talent_id)?.mods.get(label))
+        .map(LoadedTalentMod::as_spec)
+        .or_else(|| {
+            find_talent(talent_id)?
+                .mods
+                .iter()
+                .find(|m| m.label == label)
+                .copied()
+        })
 }
 
 /// Check whether `talent_id` is eligible for hero (`hero_id`, e.g. `"Amael"`, `"Hero009"`, `"Sayoc"`).
@@ -248,7 +255,38 @@ pub(crate) fn talent_startup_seconds(
     }
 }
 
-/// Helper computing damage multiplier from an equipped talent for `slot` (or Perk/all).
+/// Resolve one scoped modifier for both stored multipliers and direct
+/// damage calculations. Some extracted labels have historical spellings.
+pub(crate) fn damage_modifier<'a>(
+    talent: &ActiveTalentState,
+    slot: AbilitySlot,
+    loaded: Option<&'a BTreeMap<String, LoadedTalent>>,
+) -> Option<TalentModSpec<'a>> {
+    let spec = find_talent(&talent.id)?;
+    // Legacy talents that already apply their effects in combat.
+    if !spec.scope.matches(slot)
+        || matches!(
+            spec.special,
+            TalentSpecial::Modeled(
+                halcyon_data::ModeledTalent::MobileBulwark
+                    | halcyon_data::ModeledTalent::SpeedLoader
+            )
+        )
+    {
+        return None;
+    }
+    let impact =
+        (spec.special == TalentSpecial::CelesteChainSupernova).then_some("IMPACT_DAMAGE_MODIFIER");
+    [
+        "DAMAGE_MODIFIER",
+        "DAMAGE_MODIFER",
+        "ABILITY_DAMAGE_MODIFIER",
+    ]
+    .into_iter()
+    .chain(impact)
+    .find_map(|label| modifier(&talent.id, label, loaded))
+}
+
 pub(crate) fn talent_damage_multiplier(
     talent: &ActiveTalentState,
     slot: AbilitySlot,
@@ -256,51 +294,8 @@ pub(crate) fn talent_damage_multiplier(
     wp: f32,
     loaded: Option<&BTreeMap<String, LoadedTalent>>,
 ) -> f32 {
-    let Some(spec) = find_talent(&talent.id) else {
-        return 1.0;
-    };
-    // Bespoke legacy talents apply their own multipliers in combat.rs.
-    if matches!(
-        spec.special,
-        TalentSpecial::ModeledLongShot
-            | TalentSpecial::ModeledMobileBulwark
-            | TalentSpecial::ModeledSpeedLoader
-    ) {
-        return 1.0;
-    }
-    if !spec.scope.matches(slot) {
-        return 1.0;
-    }
-    if let Some(v) = eval_talent_mod(&talent.id, "DAMAGE_MODIFIER", talent.level, cp, wp, loaded)
-        .or_else(|| eval_talent_mod(&talent.id, "DAMAGE_MODIFER", talent.level, cp, wp, loaded))
-        .or_else(|| {
-            eval_talent_mod(
-                &talent.id,
-                "ABILITY_DAMAGE_MODIFIER",
-                talent.level,
-                cp,
-                wp,
-                loaded,
-            )
-        })
-        .or_else(|| {
-            (spec.special == TalentSpecial::CelesteChainSupernova)
-                .then(|| {
-                    eval_talent_mod(
-                        &talent.id,
-                        "IMPACT_DAMAGE_MODIFIER",
-                        talent.level,
-                        cp,
-                        wp,
-                        loaded,
-                    )
-                })
-                .flatten()
-        })
-    {
-        return v.max(0.05);
-    }
-    1.0
+    damage_modifier(talent, slot, loaded)
+        .map_or(1., |rule| rule.value_at(talent.level, cp, wp).max(0.05))
 }
 
 /// Helper computing barrier multiplier from an equipped talent.
@@ -476,9 +471,7 @@ pub(crate) fn talent_passive_stats(
         }
         // Exhaustively enumerated variants handled by modifier table below or runtime ability/combat hooks:
         TalentSpecial::None
-        | TalentSpecial::ModeledLongShot
-        | TalentSpecial::ModeledMobileBulwark
-        | TalentSpecial::ModeledSpeedLoader
+        | TalentSpecial::Modeled(_)
         | TalentSpecial::AdagioGiftFortified
         | TalentSpecial::AdagioHealingVerseAllies
         | TalentSpecial::AlphaAccelerationMoveSpeed
@@ -638,37 +631,73 @@ pub(crate) fn talent_passive_stats(
 }
 
 #[cfg(test)]
-const RUNTIME_TALENT_SOURCES: &[(&str, &str)] = &[
-    ("talents/runtime.rs", include_str!("runtime.rs")),
-    ("combat/lyra.rs", include_str!("../../combat/lyra.rs")),
-    ("engine/context.rs", include_str!("../engine/context.rs")),
-    ("engine/effects.rs", include_str!("../engine/effects.rs")),
-    (
-        "kits/assassins_snipers.rs",
-        include_str!("../kits/assassins_snipers.rs"),
-    ),
-    (
-        "kits/captains_supports.rs",
-        include_str!("../kits/captains_supports.rs"),
-    ),
-    ("kits/caine.rs", include_str!("../kits/caine.rs")),
-    ("kits/glaive.rs", include_str!("../kits/glaive.rs")),
-    (
-        "kits/shimmer_strike.rs",
-        include_str!("../kits/shimmer_strike.rs"),
-    ),
-    ("kits/skaarf.rs", include_str!("../kits/skaarf.rs")),
-    ("kits/mages.rs", include_str!("../kits/mages.rs")),
-    ("kits/baptiste.rs", include_str!("../kits/baptiste.rs")),
-    (
-        "kits/warriors_brawlers.rs",
-        include_str!("../kits/warriors_brawlers.rs"),
-    ),
-];
+fn runtime_talent_sources() -> impl Iterator<Item = &'static str> {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::LazyLock,
+    };
 
+    fn modules(root: &Path, paths: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(root).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
+            if matches!(name, "tests" | "event_inventory" | "effects_replay")
+                || name.ends_with("_tests")
+            {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                modules(&path, paths);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                paths.push(path);
+            }
+        }
+    }
+
+    static SOURCES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut paths = vec![src.join("heroes/talents/runtime.rs")];
+        for module in ["heroes/kits", "heroes/engine", "heroes/native", "combat"] {
+            modules(&src.join(module), &mut paths);
+        }
+        paths.sort_unstable();
+        paths
+            .into_iter()
+            .map(|path| production_items(&fs::read_to_string(path).unwrap()))
+            .collect()
+    });
+    SOURCES.iter().map(String::as_str)
+}
+
+/// This test-only source audit follows rustfmt item boundaries. Exclude
+/// one test module, method or import at a time. A mid-file test must
+/// neither satisfy the audit nor hide subsequent gameplay rules.
 #[cfg(test)]
-fn strip_test_tail(src: &str) -> &str {
-    src.split("#[cfg(test)]").next().unwrap_or(src)
+fn production_items(source: &str) -> String {
+    let mut out = String::new();
+    let mut lines = source.lines();
+    while let Some(line) = lines.next() {
+        if line.trim() == "#[cfg(test)]" {
+            let indent = &line[..line.len() - line.trim_start().len()];
+            for inner in &mut lines {
+                let Some(item) = inner.strip_prefix(indent) else {
+                    continue;
+                };
+                if item == "}" || (!item.starts_with(' ') && item.ends_with(';')) {
+                    break;
+                }
+            }
+        } else if !line.trim_start().starts_with("//") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -676,16 +705,18 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Real runtime audit confirming `sp` has at least one non-empty execution branch
-/// in non-test simulation code (rejecting variants that only appear in `=> {}` no-op arms).
+/// Static reference check. The per-kit outcome tests exercise the rule.
 #[cfg(test)]
 pub(crate) fn talent_special_is_wired(sp: TalentSpecial) -> bool {
     if sp == TalentSpecial::None {
         return true;
     }
+    if let TalentSpecial::Modeled(rule) = sp {
+        return find_talent(rule.as_str()).is_some_and(|s| s.special == sp)
+            && halcyon_data::ModeledTalent::parse(rule.as_str()) == Some(rule);
+    }
     let needle = format!("TalentSpecial::{sp:?}");
-    for &(_path, raw_src) in RUNTIME_TALENT_SOURCES {
-        let src = strip_test_tail(raw_src);
+    for src in runtime_talent_sources() {
         let bytes = src.as_bytes();
         let mut search_from = 0usize;
         while let Some(rel) = src[search_from..].find(&needle) {
@@ -696,7 +727,7 @@ pub(crate) fn talent_special_is_wired(sp: TalentSpecial) -> bool {
             if end < bytes.len() && is_ident_byte(bytes[end]) {
                 continue;
             }
-            let prefix = src[start.saturating_sub(32)..start].trim_end();
+            let prefix = src[src.floor_char_boundary(start.saturating_sub(32))..start].trim_end();
             if prefix.ends_with("==") || prefix.ends_with("!=") || prefix.contains("matches!(") {
                 return true;
             }
@@ -724,6 +755,15 @@ mod sprint8_talent_audit_tests {
     use std::collections::BTreeSet;
 
     #[test]
+    fn audit_visits_rules_after_private_tests() {
+        let source = "before\n#[cfg(test)]\nmod samples;\nafter\nimpl S {\n    #[cfg(test)]\n    fn helper() {\n        ignored();\n    }\n    fn live() {}\n}\n#[cfg(test)]\nmod tests {\n    fn ignored() {}\n}\nlast";
+        assert_eq!(
+            production_items(source),
+            "before\nafter\nimpl S {\n    fn live() {}\n}\nlast\n"
+        );
+    }
+
+    #[test]
     fn sprint8_all_catalog_talent_labels_and_specials_are_really_wired() {
         let mut all_labels = BTreeSet::new();
         let mut dead_labels = Vec::new();
@@ -738,9 +778,7 @@ mod sprint8_talent_audit_tests {
                     continue;
                 }
                 let quoted = format!("\"{}\"", m.label);
-                let used = RUNTIME_TALENT_SOURCES
-                    .iter()
-                    .any(|&(_, src)| strip_test_tail(src).contains(&quoted));
+                let used = runtime_talent_sources().any(|src| src.contains(&quoted));
                 if !used {
                     dead_labels.push((m.label, spec.id));
                 }
@@ -759,8 +797,10 @@ mod sprint8_talent_audit_tests {
             "expected >= 133 unique catalog labels, got {}",
             all_labels.len()
         );
+    }
 
-        // Behavioral verification of newly wired Sprint 8 talents:
+    #[test]
+    fn equipped_talents_modify_gameplay() {
         let data = GameData::builtin();
 
         // 1. Talent_Rona_MOARRage (`RonaMaxBloodrage`): faster Bloodrage gain (+10 vs +8 per AA).

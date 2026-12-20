@@ -94,6 +94,25 @@ pub enum CaineImpact {
     },
 }
 
+/// Triple Tap and Last Rites share the magazine. Once More is always
+/// available during a reload and can refill it.
+pub(super) fn check_ammo(
+    room: &Room<'_>,
+    caster: usize,
+    _target: crate::CastTarget,
+) -> Result<(), &'static str> {
+    let magazine = room.entities.hero_kit(caster).and_then(|kit| kit.caine);
+    if magazine.is_some_and(|clip| {
+        clip.remaining == 0
+            && clip
+                .control
+                .is_some_and(|control| room.tick < control.until)
+    }) {
+        return Err("no ammunition");
+    }
+    Ok(())
+}
+
 fn impact(ctx: &mut HeroKitContext<'_, '_>, victim: usize, effect: CaineImpact) {
     ctx.events.push(
         CombatEvent::CaineImpact {

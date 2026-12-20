@@ -27,6 +27,13 @@ use halcyon_data::NativeMaps;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+mod treant;
+pub use treant::TreantRoot;
+mod auras;
+pub use auras::OuterTurretPower;
+mod river;
+pub use river::{RiverBuff, RiverEffect, RiverSide};
+
 pub const TEMPLATE_GHOSTWING: u16 = 331;
 pub const TEMPLATE_BLACKCLAW_UNCAPTURED: u16 = 332;
 pub const TEMPLATE_BLACKCLAW_CAPTURED: u16 = 333;
@@ -36,6 +43,8 @@ pub const SOVEREIGNS_5V5_PREP_TICKS: u64 = 10 * TICK_HZ;
 
 /// Solo c65272bb: 18 declarations at 44.402 s relative to scene start at 5.116 s.
 pub const CAMP_SPAWN_TICK: u64 = 393 * TICK_HZ / 10;
+/// The 12 minimap timers expire at 44.590 s, four ticks after their units appear.
+pub const CAMP_MARKER_ACTIVE_TICK: u64 = 395 * TICK_HZ / 10;
 /// Standard non-buff camp respawn delay after final unit clears (`105s`).
 pub const NORMAL_CAMP_RESPAWN_TICKS: u64 = 105 * TICK_HZ;
 /// Weapon/Crystal Treant camp respawn delay after clear (`125s`).
@@ -362,6 +371,21 @@ const FIRST_CAMP_MARKER: u32 = ORDINARY_CAMPS[0].actor_id;
 const LAST_CAMP_MARKER: u32 = ORDINARY_CAMPS[ORDINARY_CAMPS.len() - 1].actor_id;
 const BLACKCLAW_PIT_POS: Position = Position { x: 2.85, y: -29.77 };
 const GHOSTWING_PIT_POS: Position = Position { x: -2.85, y: 29.77 };
+// The minimap timers in c65272bb #3482/3483 sit one unit in from the pit anchors.
+const BLACKCLAW_MARKER_POS: Position = Position { x: 1.85, y: -28.77 };
+const GHOSTWING_MARKER_POS: Position = Position { x: -1.85, y: 28.77 };
+
+/// Ordinary minimap icons inherit the camp placement's rotation. Both pit icons face +Z.
+pub fn camp_marker_forward(actor: u32) -> [f32; 3] {
+    if ORDINARY_CAMPS
+        .iter()
+        .any(|camp| camp.actor_id == actor && camp.yaw_180)
+    {
+        [std::f32::consts::PI.sin(), 0.0, -1.0]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
 
 fn fallback_unit_stats_raw(template: u16) -> Stats {
     if let Some(known) = EntityTemplate::from_raw(template) {
@@ -471,20 +495,23 @@ impl StatsGrowthExt for Stats {
     }
 }
 
-/// Official v7 CFF0 5v5 respawn curve: `5s` (0m) -> `32s` (22m) -> `75s` (45m).
-pub(crate) fn hero_respawn_ticks(tick: u64) -> u64 {
-    const T0: u64 = 5 * TICK_HZ;
-    const T22: u64 = 32 * TICK_HZ;
-    const T45: u64 = 75 * TICK_HZ;
-    const M22: u64 = 22 * 60 * TICK_HZ;
-    const M45: u64 = 45 * 60 * TICK_HZ;
-    if tick <= M22 {
-        T0 + tick * (T22 - T0) / M22
-    } else if tick <= M45 {
-        T22 + (tick - M22) * (T45 - T22) / (M45 - M22)
+/// Standard_5v5 has two minute breakpoints (+C4, +C8) followed
+/// by three durations in seconds (+CC, +D0, +D4). The first slope
+/// agrees with all five fallen-hero checkpoint timers in c65272bb.
+pub(crate) fn hero_respawn_seconds(tick: u64) -> f32 {
+    const FIRST: u64 = 22 * 60 * TICK_HZ;
+    const LAST: u64 = 32 * 60 * TICK_HZ;
+    if tick < FIRST {
+        5. + 40. * tick as f32 / FIRST as f32
+    } else if tick < LAST {
+        45. + 30. * (tick - FIRST) as f32 / (LAST - FIRST) as f32
     } else {
-        T45
+        75.
     }
+}
+
+pub(crate) fn hero_respawn_ticks(tick: u64) -> u64 {
+    (hero_respawn_seconds(tick) * TICK_HZ as f32).ceil() as u64
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -641,8 +668,12 @@ pub struct Map5v5State {
     jungle_roles: std::collections::BTreeSet<u16>,
     jungle_assignment: [Option<bool>; 10],
     heroes: [HeroBuffs5v5; 10],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    river: Option<river::River>,
     pending_camp_transitions: Vec<CampVisibilityTransition5v5>,
     boss_burns: Vec<BossBurnDot>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    treant_roots: Vec<TreantRoot>,
     #[serde(skip)]
     in_boss_cleave: bool,
 }
@@ -755,8 +786,10 @@ impl Map5v5State {
                 last_combat_tick: 0,
                 recall: None,
             }; 10],
+            river: None,
             pending_camp_transitions: Vec::new(),
             boss_burns: Vec::new(),
+            treant_roots: Vec::new(),
             in_boss_cleave: false,
         }
     }
@@ -898,6 +931,38 @@ impl Room<'_> {
         self.spawn_with_stats(team, kind, stats, pos, false)
     }
 
+    /// Set by the Solo opening independently of bot difficulty. Shared Rise
+    /// rooms can have bots as well, but never configure a Solo owner.
+    pub fn is_solo_rise(&self) -> bool {
+        self.map_5v5
+            .as_ref()
+            .is_some_and(|map| map.solo_camp_rewards)
+    }
+
+    /// The first 03F8 accompanies a fresh wave unit, even if its AI has
+    /// not yet run. Read the same road without consuming its route index.
+    pub fn solo_birth_corner(&self, id: u32) -> Option<Position> {
+        let index = self.entities.gameplay_index(id)?;
+        let actor = self.entities.view(index);
+        crate::maps::rise_lane::lane_template(&actor)?;
+        let side = actor.solo_side();
+        let mut nav = crate::ecs::components::ActorNavigation {
+            solo_side: side,
+            ..Default::default()
+        };
+        if side == 0 {
+            let origin = self.layout.wave(actor.team, 0);
+            Some(crate::nav::solo_route::march(
+                actor.team, origin, &mut nav, origin,
+            ))
+        } else {
+            let origin = crate::maps::solo_side::anchor(actor.team, side);
+            Some(crate::maps::solo_side::march(
+                actor.team, origin, &mut nav, origin,
+            ))
+        }
+    }
+
     /// Capture the opening player's side once. Bot takeover and reconnects
     /// must not move the assistance to another side or remove it.
     pub fn configure_solo_rise_owner(&mut self, seat: usize) {
@@ -910,6 +975,7 @@ impl Room<'_> {
             let assisted = self.bot_difficulty == Some(halcyon_data::BotDifficulty::VeryEasy);
             if let Some(map) = self.map_5v5.as_mut() {
                 map.solo_camp_rewards = true;
+                map.river.get_or_insert_with(river::River::default);
                 if assisted {
                     map.assisted_team.get_or_insert(team);
                 }
@@ -1102,8 +1168,8 @@ impl Room<'_> {
             .iter()
             .map(|c| (c.actor_id, c.kind.marker_template(), c.timer_pos))
             .collect();
-        out.push((BLACKCLAW_PIT_MARKER, 351, BLACKCLAW_PIT_POS));
-        out.push((GHOSTWING_PIT_MARKER, 352, GHOSTWING_PIT_POS));
+        out.push((BLACKCLAW_PIT_MARKER, 351, BLACKCLAW_MARKER_POS));
+        out.push((GHOSTWING_PIT_MARKER, 352, GHOSTWING_MARKER_POS));
         out
     }
 
@@ -1134,7 +1200,7 @@ impl Room<'_> {
                 38,
                 BLACKCLAW_PIT_MARKER,
                 &map.blackclaw,
-                BLACKCLAW_PIT_POS,
+                BLACKCLAW_MARKER_POS,
                 EntityTemplate::MinimapIconBlackclaw,
                 BLACKCLAW_SPAWN_TICK,
             ),
@@ -1142,7 +1208,7 @@ impl Room<'_> {
                 39,
                 GHOSTWING_PIT_MARKER,
                 &map.ghostwing,
-                GHOSTWING_PIT_POS,
+                GHOSTWING_MARKER_POS,
                 EntityTemplate::MinimapIconGhostwing,
                 GHOSTWING_SPAWN_TICK,
             ),
@@ -1216,9 +1282,9 @@ impl Room<'_> {
             let kit_cc = self.entities.hero_kit(i).is_some_and(|k| {
                 tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
             });
-            if status.stun_until > tick
-                || status.root_until > tick
-                || status.silence_until > tick
+            if status.stun.active(tick)
+                || status.root.active(tick)
+                || status.silence.active(tick)
                 || kit_cc
             {
                 return Err("crowd controlled");
@@ -1236,15 +1302,7 @@ impl Room<'_> {
         self.entities.set_order(i, Command::Stop);
         self.entities.combat_clock_mut(i).winding = None;
         self.cancel_active_channel_beams_pending(id, false);
-        if let Some(cancelled) = self.entities.take_cast(i, tick) {
-            self.state.pending_item_events.push(
-                crate::CombatEvent::CastCancelled {
-                    source: id,
-                    slot: cancelled.slot,
-                }
-                .into(),
-            );
-        }
+        self.cancel_pending_cast(i);
         let recall = RecallState {
             started_tick: tick,
             complete_at: tick + duration_ticks,
@@ -1339,9 +1397,9 @@ impl Room<'_> {
             let kit_cc = self.entities.hero_kit(idx).is_some_and(|k| {
                 tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
             });
-            let cc_blocked = status.stun_until > tick
-                || status.root_until > tick
-                || status.silence_until > tick
+            let cc_blocked = status.stun.active(tick)
+                || status.root.active(tick)
+                || status.silence.active(tick)
                 || kit_cc;
             if cc_blocked {
                 self.state.recall_states[seat] = None;
@@ -1413,7 +1471,7 @@ impl Room<'_> {
         }
     }
 
-    /// Server-authoritative 5v5 river speed bonus (synced via `StatBlock[18] L1`).
+    /// Solo sends the river effect itself. Other modes use StatBlock[18] L1.
     pub(crate) fn river_speed_5v5_bonus(&self, hero_id: u32) -> f32 {
         let Some(map) = self.map_5v5.as_ref() else {
             return 0.;
@@ -1559,7 +1617,9 @@ impl Room<'_> {
                     && seat < 10
                 {
                     map.heroes[seat].last_combat_tick = tick;
-                    map.heroes[seat].river_bonus_speed = 0.;
+                    if map.river.is_none() || id == target_id {
+                        map.heroes[seat].river_bonus_speed = 0.;
+                    }
                 }
             }
             if !map.in_boss_cleave && map.blackclaw.captured_id == Some(src_id) {
@@ -1652,7 +1712,8 @@ impl Room<'_> {
         let tick = self.state.tick;
         let status = self.entities.status_mut(target_idx);
         if !status.blocks_movement_impairment(tick) {
-            status.push_slow(
+            status.slow_from(
+                src_id,
                 WEAPON_TREANT_SLOW_FACTOR,
                 tick + WEAPON_TREANT_SLOW_TICKS,
                 tick,
@@ -1696,6 +1757,9 @@ impl Room<'_> {
         let is_blackclaw_pit = map.blackclaw.entity_id == Some(dead_id);
         let is_ghostwing = map.ghostwing.entity_id == Some(dead_id);
         let home_entry = map.neutral_homes.remove(&dead_id);
+        // The controller belongs to this camp actor. A kill after the
+        // map phase must still cancel its pending field on this tick.
+        map.treant_roots.retain(|root| root.owner != dead_id);
 
         if is_blackclaw_captured {
             map.blackclaw.captured_id = None;
@@ -1911,10 +1975,7 @@ impl Room<'_> {
         // All ten observed Solo camp kills in c65272bb use the unit bounty
         // with an unflagged gold delta. In particular #42072 pays 220 for
         // the Gold Treant. There is no second payment for the last hitter.
-        let solo_last_hit = self
-            .map_5v5
-            .as_ref()
-            .is_some_and(|map| map.solo_camp_rewards)
+        let solo_last_hit = self.is_solo_rise()
             && matches!(
                 EntityTemplate::from_raw(dead.dead_type_id),
                 Some(
@@ -2014,12 +2075,14 @@ impl Room<'_> {
             }
         }
 
-        // 0. Official 5v5 Buff_Turret_GainPowerOverTime_5v5 (#253 c65272bb):
-        // every 60s starting at t=64s (capped at 15 stacks = +150 WP), living 5v5 turrets gain +10 WP.
+        // 0. Solo uses the map's outer-turret controller. Keep the existing
+        // standalone SoloMid and non-Solo rules independent of its clock.
         const TURRET_POWER_START_TICKS: u64 = 64 * TICK_HZ;
         const TURRET_POWER_INTERVAL_TICKS: u64 = 60 * TICK_HZ;
         const TURRET_POWER_MAX_STACKS: u64 = 15;
-        if matches!(self.layout, crate::ecs::rules::Layout::SoloMid { .. })
+        if self.is_solo_rise() {
+            self.advance_outer_turret_power(events);
+        } else if matches!(self.layout, crate::ecs::rules::Layout::SoloMid { .. })
             && let Some(elapsed) = tick.checked_sub(TURRET_POWER_START_TICKS)
             && elapsed.is_multiple_of(TURRET_POWER_INTERVAL_TICKS)
             && elapsed / TURRET_POWER_INTERVAL_TICKS < TURRET_POWER_MAX_STACKS
@@ -2402,12 +2465,18 @@ impl Room<'_> {
             }
 
             // River speed boost (`Buff_GameObjectives_River5v5Bonus`).
-            let river_speed = if tick
+            let river_flow = if let Some(river) = &mut map.river {
+                river.advance(id, seat, tick, cur_pos, events)
+            } else if tick
                 >= map.heroes[seat]
                     .last_combat_tick
                     .saturating_add(COMBAT_LOCKOUT_TICKS)
-                && let Some(flow) = river_outward_flow(cur_pos)
             {
+                river_outward_flow(cur_pos)
+            } else {
+                None
+            };
+            let river_speed = if let Some(flow) = river_flow {
                 match self.entities.order(idx) {
                     Command::MoveTo(goal) => {
                         let d = cur_pos.dist(goal);
@@ -2438,6 +2507,7 @@ impl Room<'_> {
         // Restore `self.map_5v5` before visibility queries so `sees_position` honors 5v5 free-roam rules.
         let timer_positions: Vec<Position> = map.camps.iter().map(|c| c.timer_pos).collect();
         self.map_5v5 = Some(map);
+        self.advance_treant_roots(events);
         let seen_by_team: Vec<[bool; 2]> = timer_positions
             .iter()
             .map(|&timer_pos| {
@@ -2631,13 +2701,14 @@ impl Room<'_> {
                         if matches!(kind, Kind::Hero | Kind::Minion)
                             && !self.entities.status(tj).blocks_debuffs(tick)
                         {
-                            let ability = self.entities.ability_runtime_mut(tj);
-                            ability.status.stun_until = ability
-                                .status
-                                .stun_until
-                                .max(tick + BLACKCLAW_STOMP_STUN_TICKS);
-                            self.entities.take_cast(tj, tick);
-                            self.entities.combat_clock_mut(tj).winding = None;
+                            use crate::ecs::control::{Duration, Response};
+                            self.stun_control(
+                                tj,
+                                boss_id,
+                                Duration::ticks(BLACKCLAW_STOMP_STUN_TICKS),
+                                Response::Windup,
+                                events,
+                            );
                         }
                         self.apply_damage(
                             boss_id,
@@ -2819,6 +2890,7 @@ impl Room<'_> {
                                         actor: tid,
                                         source: boss_id,
                                         kind: crate::ForcedMoveKind::Knockback,
+                                        lock: None,
                                         origin: tpos,
                                         destination: pushed,
                                         speed: GHOSTWING_KNOCKBACK_SPEED,
@@ -2830,6 +2902,7 @@ impl Room<'_> {
                             }
                             crate::items::actives::apply_slow(
                                 &mut self.entities,
+                                boss_id,
                                 tj,
                                 tick,
                                 GHOSTWING_WING_BUFFET_SLOW_STRENGTH,
@@ -3644,7 +3717,7 @@ mod tests {
         for _ in 0..25 {
             world.step();
         }
-        assert!(world.entities.status(5).slow_until > world.tick);
+        assert!(world.entities.status(5).generic_slow_until() > world.tick);
 
         // 2. Crystal Treant -> crystal amp + energy regen.
         let cp = world
@@ -3664,7 +3737,7 @@ mod tests {
         let mut grants = Vec::new();
         for _ in 0..35 {
             for event in world.step() {
-                if let Event::Combat(CombatEvent::BuffApplied { buff }) = event
+                if let Event::Combat(CombatEvent::BuffApplied { buff, .. }) = event
                     && buff.kind == crate::SimBuffKind::CrystalTreantOrb
                 {
                     grants.push((world.tick, buff));
@@ -3937,13 +4010,14 @@ mod tests {
         world.entities.set_position(0, away);
         world.command(1, Command::Recall).unwrap();
         world.step();
-        world.entities.status_mut(0).stun_until = world.tick + 20;
+        let until = world.tick + 20;
+        world.entities.status_mut(0).stun.set_unattributed(until);
         let ev_cc = world.step();
         assert!(ev_cc.iter().any(|e| matches!(
             e,
             Event::Lifecycle(LifecycleEvent::RecallInterrupted { id: 1 })
         )));
-        world.entities.status_mut(0).stun_until = 0;
+        world.entities.status_mut(0).stun.clear();
 
         // Spawn stage recharge heals damaged ally, Murder laser kills enemy diving enemy spawn_stage.
         world.entities.set_position(0, home);
@@ -4112,7 +4186,7 @@ mod tests {
             .set_order(bc_idx, Command::Attack(front_hero_id));
         world.step();
         assert!(
-            world.entities.status(0).stun_until > world.tick,
+            world.entities.status(0).stun.active(world.tick),
             "Blackclaw Pit Stomp must stun heroes within 4.5m"
         );
 
@@ -4210,6 +4284,7 @@ mod tests {
             actor: hero,
             source: boss,
             kind: crate::ForcedMoveKind::Knockback,
+            lock: None,
             origin,
             destination: landing,
             speed: 12.,
@@ -4228,7 +4303,7 @@ mod tests {
             position: landing,
         })));
         assert_eq!(
-            world.entities.status(0).slow_until,
+            world.entities.status(0).generic_slow_until(),
             world.tick + 2 * TICK_HZ
         );
         events.clear();
@@ -4268,8 +4343,8 @@ mod tests {
             "Wing Buffet must knock hero back from 3.0m (got dist {dist_after})"
         );
         assert!(
-            world.entities.status(0).slow_until > world.tick
-                && world.entities.status(0).slow_factor <= 0.65,
+            world.entities.status(0).generic_slow_until() > world.tick
+                && world.entities.status(0).active_slow_factor(world.tick) <= 0.65,
             "Wing Buffet must slow hero"
         );
         assert!(world.entities.hp(0) < hp_before);

@@ -20,9 +20,15 @@ use crate::{Position, TICK_HZ};
 pub(crate) mod context;
 pub(crate) mod effects;
 pub(crate) mod eval;
+pub(crate) mod flight;
+pub(crate) mod over_time;
+pub(crate) mod slows;
 pub(crate) mod spin_up;
+pub(crate) mod strike;
+pub(crate) mod summon;
+mod tether;
 
-pub(crate) use context::HeroKitContext;
+pub(crate) use context::{HeroKitContext, ValidatedKitCast};
 pub(crate) use eval::{EvalInputs, HeroKitBook, ValueSpec};
 
 /// Canonical deterministic mark IDs used across `HeroKitState::marks` (shared with Batch B).
@@ -84,7 +90,7 @@ pub(crate) mod marks {
     pub const INARA_TREANT: u8 = 54;
     pub const VARYA_CHAIN_PRIMARY: u8 = 55;
     pub const VARYA_CHAIN_SECONDARY: u8 = 56;
-    pub const CELESTE_SOLAR_HIT: u8 = 57;
+    pub const VARYA_ARC_BARRIER: u8 = 57;
     pub const SAMUEL_IN_DARK_FIELD: u8 = 58;
     pub const LORELAI_IN_POOL: u8 = 59;
     pub const LYRA_PORTAL_USED: u8 = 60;
@@ -124,6 +130,16 @@ pub(crate) mod marks {
     pub const VANGUARD_SPEED: u8 = 95;
     pub const LYRA_PORTAL_EXIT: u8 = 96;
     pub const VARYA_STRIKE_HIT: u8 = 97;
+    pub const AMAEL_CHARGE_CONTROL: u8 = 98;
+    pub const AMAEL_CHARGING: u8 = 99;
+    pub const AMAEL_CHARGED: u8 = 100;
+    pub const AMAEL_POWER_POSE: u8 = 101;
+    pub const LANCE_REINFORCED_WALLS: u8 = 102;
+    pub const TWIRLING_SILVER: u8 = 103;
+    pub const ALPHA_TERMINATION_SPEED: u8 = 104;
+    pub const GWEN_TRAVEL: u8 = 105;
+    pub const INARA_RALLY: u8 = 106;
+    pub const INARA_RALLY_SPEED: u8 = 107;
 }
 
 pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
@@ -152,17 +168,25 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::SKYE_LOCK => SimBuffKind::SkyeTargetLock,
         marks::FORTRESS_PREY => SimBuffKind::FortressPrey,
         marks::CHARGED_KINETIC => SimBuffKind::KineticChargedPlasma,
+        marks::AMAEL_CHARGE_CONTROL => SimBuffKind::AmaelChargeControl,
+        marks::AMAEL_CHARGING => SimBuffKind::AmaelCharging,
+        marks::AMAEL_CHARGED => SimBuffKind::AmaelCharged,
+        marks::AMAEL_POWER_POSE => SimBuffKind::AmaelPowerPoseDamage,
+        marks::PUMP_IT_UP => SimBuffKind::AmaelPowerReady,
         marks::YLVA_CHARGING => SimBuffKind::YlvaChargeControl,
         marks::YLVA_WINDUP => SimBuffKind::YlvaCharging,
         marks::YLVA_CHARGED => SimBuffKind::YlvaCharged,
         marks::YLVA_ADRENALINE => SimBuffKind::YlvaAdrenaline,
         marks::BANISHING_MARK => SimBuffKind::InaraBanishMark,
         marks::INARA_TREANT => SimBuffKind::InaraTreantMarked,
+        marks::INARA_RALLY => SimBuffKind::InaraRally,
+        marks::INARA_RALLY_SPEED => SimBuffKind::InaraRallySpeed,
         marks::WEAKNESS => SimBuffKind::KrulSpectralSmiteDebuff,
         marks::FORTRESS_MARK => SimBuffKind::FortressBleeding,
         marks::KRUL_SHADOWS => SimBuffKind::KrulShadowsEmpowerMe,
         marks::CORE_OVERLOAD => SimBuffKind::AlphaCoreOverload,
         marks::CORE_OVERLOAD_COST => SimBuffKind::AlphaCoreOverloadCost,
+        marks::ALPHA_TERMINATION_SPEED => SimBuffKind::AlphaTerminationSpeed,
         marks::OZO_BOUNCE_SPEED => SimBuffKind::OzoAcrobounceSpeed,
         marks::OZO_ROLLING => SimBuffKind::OzoBangarangRoll,
         marks::KENSHO_STANCE => SimBuffKind::KenseiEmpowered,
@@ -179,6 +203,7 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::LEO_EMPOWERED => SimBuffKind::LeoEmpowered,
         marks::CATHERINE_STORMGUARD => SimBuffKind::CatherineStormguard,
         marks::VANGUARD_GUARDED => SimBuffKind::ArdanVanguard,
+        marks::LANCE_REINFORCED_WALLS => SimBuffKind::LanceReinforcedWalls,
         marks::VANGUARD_SPEED => SimBuffKind::ArdanVanguardSpeed,
         marks::ARCANE_FIRE => SimBuffKind::AdagioArcaneFire,
         marks::ADAGIO_WRATH => SimBuffKind::AdagioAgentOfWrath,
@@ -188,6 +213,7 @@ pub(crate) const fn mark_buff(mark: u8) -> Option<crate::SimBuffKind> {
         marks::YATES_LANDING_BARRIER => SimBuffKind::YatesLandingBarrier,
         marks::SANFENG_COUNTER_SUCCESS => SimBuffKind::SanfengCounterSuccess,
         marks::RINGO_HELLFIRE_BURN => SimBuffKind::RingoHellfireBurn,
+        marks::TWIRLING_SILVER => SimBuffKind::RingoTwirlingSilver,
         marks::RONA_SECOND_HIT => SimBuffKind::RonaSecondHitAvailable,
         marks::RONA_ATTACK_FASTER => SimBuffKind::RonaAttackFasterAfterSecondB,
         _ => return None,
@@ -210,8 +236,7 @@ pub(crate) enum ResourceKind {
 
 /// Logical slot including recast, secondary form, and chord variants.
 #[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(test, derive(serde::Serialize))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(crate) enum HeroSlot {
     A,
     B,
@@ -224,6 +249,22 @@ pub(crate) enum HeroSlot {
 }
 
 impl HeroSlot {
+    pub(crate) const fn primary(slot: AbilitySlot) -> Self {
+        match slot {
+            AbilitySlot::A => Self::A,
+            AbilitySlot::B => Self::B,
+            AbilitySlot::C => Self::C,
+        }
+    }
+
+    pub(crate) const fn alternate(slot: AbilitySlot) -> Self {
+        match slot {
+            AbilitySlot::A => Self::A2,
+            AbilitySlot::B => Self::B2,
+            AbilitySlot::C => Self::C2,
+        }
+    }
+
     pub(crate) const fn base_slot(self) -> AbilitySlot {
         match self {
             Self::A | Self::A2 => AbilitySlot::A,
@@ -239,6 +280,7 @@ impl HeroSlot {
 pub(crate) enum CastTargeting {
     InstantSelf,
     TargetEnemy,
+    TargetEnemyHero,
     TargetAlly,
     TargetAnyHero,
     TargetAllyOrSelf,
@@ -276,8 +318,12 @@ impl DamageKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum CastGate {
     None,
-    RequiresTetheredTarget,
+    RequiresTetheredTarget(u8),
     RequiresLockedTarget,
+    /// The first press chose the sole victim. A point is only the replay anchor.
+    RequiresStoredMark(u8),
+    /// Any live recipient marked by this caster can be selected.
+    RequiresSelectedMark(u8),
     RequiresFullResource,
     RequiresMinimumResource(u8),
     RequiresRebootReady,
@@ -306,6 +352,8 @@ impl MarkKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub(crate) enum BuffStatKind {
     MoveSpeedFlat,
+    /// The movement component applies the strongest active grant after stat layers.
+    ActionSpeed,
     RoseOffensiveSpeed,
     MoveSpeedPct,
     AttackSpeed,
@@ -332,6 +380,7 @@ pub(crate) enum BuffStatKind {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum PrimitiveEffect {
     TargetedStrike {
+        route: Option<strike::Route>,
         damage: ValueSpec,
         school: DamageKind,
         bonus_if_marked: Option<(MarkKind, ValueSpec)>,
@@ -473,18 +522,7 @@ pub(crate) enum PrimitiveEffect {
         structure_mult: f32,
         minion_mult: f32,
     },
-    SummonPet {
-        count: u8,
-        max_active: u8,
-        duration: ValueSpec,
-        pet_hp: ValueSpec,
-        pet_damage: ValueSpec,
-        school: DamageKind,
-        hit_ticks: u8,
-        applies_mark: Option<(MarkKind, u8, f32)>,
-        replace_existing: bool,
-        pet_kind: u8,
-    },
+    SummonPet(summon::Spec),
     TrapZone {
         arm_delay: ValueSpec,
         duration: ValueSpec,
@@ -573,6 +611,7 @@ pub(crate) enum PrimitiveEffect {
 impl PrimitiveEffect {
     pub(crate) const fn targeted_strike(damage: ValueSpec, school: DamageKind) -> Self {
         Self::TargetedStrike {
+            route: None,
             damage,
             school,
             bonus_if_marked: None,
@@ -785,28 +824,6 @@ impl PrimitiveEffect {
         }
     }
 
-    pub(crate) const fn summon_pet(
-        count: u8,
-        max_active: u8,
-        duration: ValueSpec,
-        pet_hp: ValueSpec,
-        pet_damage: ValueSpec,
-        school: DamageKind,
-    ) -> Self {
-        Self::SummonPet {
-            count,
-            max_active,
-            duration,
-            pet_hp,
-            pet_damage,
-            school,
-            hit_ticks: 0,
-            applies_mark: None,
-            replace_existing: false,
-            pet_kind: 0,
-        }
-    }
-
     pub(crate) const fn trap_zone(
         arm_delay: ValueSpec,
         duration: ValueSpec,
@@ -976,9 +993,16 @@ impl PrimitiveEffect {
             | Self::GroundAoE { applies_mark, .. }
             | Self::DelayedBlast { applies_mark, .. }
             | Self::ConeWave { applies_mark, .. }
-            | Self::DashBlink { applies_mark, .. }
-            | Self::SummonPet { applies_mark, .. } => *applies_mark = Some((mark, stacks, sec)),
+            | Self::DashBlink { applies_mark, .. } => *applies_mark = Some((mark, stacks, sec)),
             _ => {}
+        }
+        self
+    }
+
+    pub(crate) const fn with_route(mut self, select: strike::Route) -> Self {
+        match &mut self {
+            Self::TargetedStrike { route, .. } => *route = Some(select),
+            _ => panic!("a targeted strike is required"),
         }
         self
     }
@@ -1473,21 +1497,6 @@ impl PrimitiveEffect {
         self
     }
 
-    pub(crate) const fn with_pet_opts(mut self, hits: u8, replace: bool, kind: u8) -> Self {
-        if let Self::SummonPet {
-            hit_ticks,
-            replace_existing,
-            pet_kind,
-            ..
-        } = &mut self
-        {
-            *hit_ticks = hits;
-            *replace_existing = replace;
-            *pet_kind = kind;
-        }
-        self
-    }
-
     pub(crate) const fn with_max_traps(mut self, n: u8) -> Self {
         if let Self::TrapZone { max_traps, .. } = &mut self {
             *max_traps = n;
@@ -1596,13 +1605,26 @@ impl PrimitiveEffect {
     }
 }
 
+/// Validate a variant's extra target constraints during preview and again
+/// at release. This hook cannot modify combat state or emit events.
+pub(crate) type CheckTargetFn = fn(&crate::Room<'_>, usize, CastTarget) -> Result<(), &'static str>;
+
+/// Runs exactly once for an accepted cast, before any release-time checks.
+pub(crate) type AbilityStartFn = fn(&mut HeroKitContext<'_, '_>, crate::CastPreview);
+
 /// Ability execution callback signature for custom per-hero mechanics.
+/// A callback returning Err must do so before applying any gameplay effects.
 /// Return `Ok(true)` if handled completely, or `Ok(false)` to also execute `spec.effects`.
 pub(crate) type AbilityExecFn =
     fn(&mut HeroKitContext<'_, '_>, AbilitySlot, u8, CastTarget) -> Result<bool, &'static str>;
 
 /// Periodic 20Hz perk callback signature.
 pub(crate) type PerkTickFn = fn(&mut HeroKitContext<'_, '_>);
+
+/// Called at arrival for a primary or split basic projectile, before
+/// the weapon component. An extra component does not start a new attack.
+pub(crate) type BeforeShotFn =
+    fn(&HeroKitContext<'_, '_>, usize) -> Option<crate::combat::shot::Boost>;
 
 /// Basic-attack perk callback: returns `(bonus_damage, bonus_school)`.
 pub(crate) type PerkAttackFn =
@@ -1628,6 +1650,7 @@ pub(crate) struct AbilityKitSpec {
     pub targeting: CastTargeting,
     pub max_rank: u8,
     pub startup: ValueSpec,
+    pub distance_delay: Option<&'static DistanceDelay>,
     pub range: ValueSpec,
     pub cooldown: ValueSpec,
     pub cost: ValueSpec,
@@ -1638,7 +1661,19 @@ pub(crate) struct AbilityKitSpec {
     pub castable_during_movement: bool,
     pub effects: &'static [PrimitiveEffect],
     pub passive_bonus: Option<(BuffStatKind, ValueSpec)>,
+    pub check_target: Option<CheckTargetFn>,
+    pub on_start: Option<AbilityStartFn>,
     pub custom_exec: Option<AbilityExecFn>,
+}
+
+/// A flat startup plus a distance-dependent term. Both use the same
+/// capped power snapshot, even if the caster changes equipment later.
+#[derive(Debug)]
+pub(crate) struct DistanceDelay {
+    pub after: ValueSpec,
+    pub per_meter: ValueSpec,
+    pub power_cap: ValueSpec,
+    pub movement_slow: ValueSpec,
 }
 
 #[allow(dead_code)]
@@ -1648,6 +1683,7 @@ impl AbilityKitSpec {
         targeting: CastTargeting::Directional,
         max_rank: 5,
         startup: ValueSpec::zero(),
+        distance_delay: None,
         range: ValueSpec::constant(6.0),
         cooldown: ValueSpec::constant(8.0),
         cost: ValueSpec::zero(),
@@ -1658,6 +1694,8 @@ impl AbilityKitSpec {
         castable_during_movement: false,
         effects: &[],
         passive_bonus: None,
+        check_target: None,
+        on_start: None,
         custom_exec: None,
     };
 
@@ -1728,6 +1766,12 @@ impl AbilityKitSpec {
         self
     }
 
+    pub(crate) const fn with_distance_delay(mut self, delay: &'static DistanceDelay) -> Self {
+        self.distance_delay = Some(delay);
+        self.castable_during_movement = true;
+        self
+    }
+
     pub(crate) const fn with_charges(mut self, charges: ValueSpec, between: ValueSpec) -> Self {
         self.charges = charges;
         self.between_charges_cd = between;
@@ -1759,9 +1803,25 @@ impl AbilityKitSpec {
         self
     }
 
+    pub(crate) const fn with_target_check(mut self, check: CheckTargetFn) -> Self {
+        self.check_target = Some(check);
+        self
+    }
+
+    pub(crate) const fn with_start(mut self, start: AbilityStartFn) -> Self {
+        self.on_start = Some(start);
+        self
+    }
+
     pub(crate) const fn with_exec(mut self, exec: AbilityExecFn) -> Self {
         self.custom_exec = Some(exec);
         self
+    }
+
+    /// A registration with only targeting, cost or an admission hook has
+    /// no gameplay effect to commit.
+    pub(crate) fn executable(&self) -> bool {
+        !self.ability_id.is_empty() && (self.custom_exec.is_some() || !self.effects.is_empty())
     }
 }
 
@@ -1786,6 +1846,7 @@ pub(crate) struct HeroicPerkSpec {
     pub healing_received_mult_base: f32,
     pub healing_received_mult_per_level: f32,
     pub on_tick: Option<PerkTickFn>,
+    pub before_shot: Option<BeforeShotFn>,
     pub on_basic_attack: Option<PerkAttackFn>,
     pub on_ability_cast: Option<PerkCastFn>,
     pub on_ability_damage: Option<PerkAbilityHitFn>,
@@ -1806,6 +1867,7 @@ impl HeroicPerkSpec {
         healing_received_mult_base: 1.0,
         healing_received_mult_per_level: 0.0,
         on_tick: None,
+        before_shot: None,
         on_basic_attack: None,
         on_ability_cast: None,
         on_ability_damage: None,
@@ -1827,6 +1889,11 @@ impl HeroicPerkSpec {
 
     pub(crate) const fn on_tick(mut self, f: PerkTickFn) -> Self {
         self.on_tick = Some(f);
+        self
+    }
+
+    pub(crate) const fn before_shot(mut self, f: BeforeShotFn) -> Self {
+        self.before_shot = Some(f);
         self
     }
 
@@ -2009,8 +2076,8 @@ pub(crate) struct TimedBuff {
     /// A mark can own several stats and their single visible effect.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_mark: Option<u8>,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub decay_start: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decay_start: Option<u64>,
 }
 
 impl TimedBuff {
@@ -2019,8 +2086,8 @@ impl TimedBuff {
         if tick >= self.until {
             return 0.0;
         }
-        if self.decay_start > 0 && self.until > self.decay_start {
-            let span = (self.until - self.decay_start) as f32;
+        if let Some(start) = self.decay_start.filter(|&start| self.until > start) {
+            let span = (self.until - start) as f32;
             let rem = self.until.saturating_sub(tick) as f32;
             self.amount * (rem / span).clamp(0.0, 1.0)
         } else {
@@ -2061,6 +2128,8 @@ pub(crate) const RONA_WHIRLWIND_PULSE_COST: f32 = 12.5;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub(crate) struct RonaWhirlwindFortification {
+    pub rank: u8,
+    pub cooldown_seconds: Option<f32>,
     pub amount: f32,
     pub per_layer: f32,
     pub stacks: u32,
@@ -2105,9 +2174,20 @@ pub(crate) struct SkyeStrike {
     pub damage: f32,
 }
 
+/// Successive components of a single impact batch use the same deficit.
+/// An independently scheduled pulse can start another batch on the same tick.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub(crate) struct JuliasGiftSample {
+    pub tick: u64,
+    pub periodic: bool,
+    pub missing: f32,
+}
+
 /// Sparse boxed state on `Entity::hero_kit` (`Option<Box<HeroKitState>>`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub(crate) struct HeroKitState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overclock: Option<crate::heroes::kits::alpha::Overclock>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub packmates: Option<Packmates>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2118,6 +2198,11 @@ pub(crate) struct HeroKitState {
     pub caine_markers: Vec<crate::CaineMarker>,
     pub resource: f32,
     pub resource_initialized: bool,
+    /// Next 10 Hz sample during Blood for Blood's cooldown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blood_for_blood_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub julias_gift: Option<JuliasGiftSample>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bloodrage_decay_at: Option<u64>,
     pub form: u8,
@@ -2126,9 +2211,13 @@ pub(crate) struct HeroKitState {
     #[serde(default, skip_serializing_if = "is_zero_u64_3")]
     pub recast_ready_at: [u64; 3],
     pub recast_target: [u32; 3],
-    /// Validated, CDR-adjusted ticks to start when Charge Shot closes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ylva_cooldown: Option<u64>,
+    /// CDR-adjusted ticks to start when Charge Shot or Super Punch closes.
+    #[serde(
+        default,
+        rename = "ylva_cooldown",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub charge_cooldown: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shimmer_strike: Option<crate::heroes::kits::shimmer_strike::ShimmerStrike>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2153,12 +2242,6 @@ pub(crate) struct HeroKitState {
     pub stealth_until: u64,
     pub stealth_grace_until: u64,
     pub stealth_speed: f32,
-    #[serde(default, skip_serializing_if = "is_zero_f32")]
-    pub action_speed_bonus: f32,
-    #[serde(default, skip_serializing_if = "is_zero_u64")]
-    pub action_speed_until: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub action_speed_entries: Vec<(f32, u64)>,
     #[serde(default, skip_serializing_if = "is_zero_u64")]
     pub forced_move_lock_until: u64,
     pub fear_until: u64,
@@ -2170,6 +2253,8 @@ pub(crate) struct HeroKitState {
     pub taunt_until: u64,
     pub taunt_target: u32,
     pub mortal_wound_until: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mortal_wound_source: Option<u32>,
     pub empowered_attacks: u8,
     pub empowered_until: u64,
     pub empowered_bonus_damage: f32,
@@ -2191,10 +2276,6 @@ pub(crate) struct HeroKitState {
     pub values: [f32; 4],
 }
 
-fn is_zero_f32(v: &f32) -> bool {
-    *v == 0.0
-}
-
 fn is_zero_u32(v: &u32) -> bool {
     *v == 0
 }
@@ -2214,6 +2295,17 @@ pub(crate) enum MusicalNote {
 }
 
 impl HeroKitState {
+    /// Removing a mark ends all of its contributions, including a curve
+    /// bound to another hero. Unrelated equipment and spells keep running.
+    pub(crate) fn retain_marks(&mut self, mut keep: impl FnMut(u8, &MarkInstance) -> bool) {
+        let before = self.marks.len();
+        self.marks.retain(|&mark, state| keep(mark, state));
+        if before != self.marks.len() {
+            self.buffs
+                .retain(|b| b.owner_mark.is_none_or(|m| self.marks.contains_key(&m)));
+        }
+    }
+
     pub(crate) fn count_notes(&self, note: MusicalNote) -> usize {
         self.musical_notes
             .iter()
@@ -2223,10 +2315,13 @@ impl HeroKitState {
 
     /// True when no runtime state or talent differs from `Default::default()`, allowing pruning to `None`.
     pub(crate) fn is_inert_default(&self) -> bool {
-        self.caine.is_none()
+        self.overclock.is_none()
+            && self.caine.is_none()
             && self.caine_markers.is_empty()
             && self.shimmer_strike.is_none()
             && !self.resource_initialized
+            && self.blood_for_blood_at.is_none()
+            && self.julias_gift.is_none()
             && self.resource == 0.0
             && self.bloodrage_decay_at.is_none()
             && self.form == 0
@@ -2250,9 +2345,6 @@ impl HeroKitState {
             && self.stealth_until == 0
             && self.stealth_grace_until == 0
             && self.stealth_speed == 0.0
-            && self.action_speed_bonus == 0.0
-            && self.action_speed_until == 0
-            && self.action_speed_entries.is_empty()
             && self.forced_move_lock_until == 0
             && self.fear_until == 0
             && self.fear_source == 0
@@ -2262,6 +2354,7 @@ impl HeroKitState {
             && self.taunt_until == 0
             && self.taunt_target == 0
             && self.mortal_wound_until == 0
+            && self.mortal_wound_source.is_none()
             && self.empowered_attacks == 0
             && self.empowered_until == 0
             && self.empowered_bonus_damage == 0.0
@@ -2283,38 +2376,13 @@ impl HeroKitState {
             && self.timers == [0; 4]
             && self.values == [0.0; 4]
     }
-
-    /// Evaluates the maximum active client-local `ActionSpeedBoost` without letting
-    /// shorter/weaker overlapping boosts extend the duration of stronger ones.
-    pub(crate) fn active_action_speed(&self, tick: u64) -> f32 {
-        let mut best = if tick < self.action_speed_until {
-            self.action_speed_bonus
-        } else {
-            0.0
-        };
-        for &(spd, until) in &self.action_speed_entries {
-            if tick < until {
-                best = best.max(spd);
-            }
-        }
-        // Varya's 55 carries its own decaying movement boost. Never add
-        // the same curve again through a StatBlock[18] modifier.
-        if self.marks.contains_key(&marks::VARYA_DECAYING_SPEED)
-            && let Some(speed) = self
-                .buffs
-                .iter()
-                .find(|b| b.owner_mark == Some(marks::VARYA_DECAYING_SPEED) && tick < b.until)
-        {
-            best = best.max(speed.effective_amount(tick));
-        }
-        best
-    }
 }
 
 /// Net aggregated bonuses on an `Entity` from `HeroKitState` + learned rank passives + talents.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct KitStatBonus {
     pub move_speed_flat: f32,
+    pub action_speed: f32,
     pub flat_decay: Option<crate::FlatSpeedDecay>,
     pub move_speed_pct: f32,
     pub attack_speed: f32,
@@ -2366,6 +2434,9 @@ pub(crate) struct KitEffect {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct ChildVisual {
+    /// Targetable children share the gameplay actor namespace with wards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub actor: Option<u32>,
     pub cast_origin: Position,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub motion_heading: Option<f32>,
@@ -2377,6 +2448,19 @@ pub(crate) struct ChildVisual {
 /// Gameplay resolved when a kit's homing projectile reaches its target.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) enum HomingImpact {
+    Strike {
+        contact: strike::Strike,
+        effect: crate::ImpactEffect,
+        slow: Option<slows::AbilitySlow>,
+    },
+    VoxBolt {
+        damage: f32,
+        echo: bool,
+    },
+    VoxZoom {
+        damage: f32,
+        scale: f32,
+    },
     VoxSonicZoom {
         damage: f32,
     },
@@ -2386,6 +2470,7 @@ pub(crate) enum HomingImpact {
     MagnusSecondaryMissile {
         damage: f32,
     },
+    Brew(crate::heroes::kits::hellfire::Flight),
     RingoHellfire {
         impact: f32,
         burn: f32,
@@ -2411,9 +2496,22 @@ pub(crate) enum HomingImpact {
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub(crate) enum ProjectileImpact {
+    PrimeDirective {
+        launch_tick: u64,
+    },
+    AcesHigh {
+        launch_tick: u64,
+        crystal: f32,
+        stun_seconds: f32,
+    },
     #[default]
     Standard,
-    CelesteSolarStar,
+    CelesteSolarStar {
+        launch_tick: u64,
+        origin: Position,
+        direction: [f32; 2],
+        lane: i8,
+    },
     IshtarBlade {
         actor: u32,
     },
@@ -2424,12 +2522,19 @@ pub(crate) enum ProjectileImpact {
     ViolaDiscord,
     MagnusMissile,
     MagnusBinding,
+    MagnusAral {
+        launch_tick: u64,
+    },
+    KarasWind {
+        launch_tick: u64,
+    },
     BaptisteBadMojo {
         launch_tick: u64,
     },
     VaryaSpear {
         aim: Position,
         chain_damage: f32,
+        stun_seconds: f32,
     },
     SkaarfSpitfire {
         launch_tick: u64,
@@ -2509,14 +2614,43 @@ pub(crate) enum LanceLanding {
     },
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub(crate) enum FixedDashKind {
+    PrimeDirective,
+    CoreCharge {
+        rank: u8,
+        target: u32,
+    },
+    Backstep,
+    Amael(Box<crate::heroes::kits::amael::Sweep>),
+    ArdanStrike {
+        rank: u8,
+        target: u32,
+    },
+    ArdanVanguard {
+        rank: u8,
+        target: u32,
+    },
+    ArcRecursion {
+        rank: u8,
+        phase: crate::ArcRecursionPhase,
+    },
     OnceMore,
     ShimmerStrike,
-    IntoTheFray { rank: u8 },
-    Gauntlet { rank: u8 },
+    IntoTheFray {
+        rank: u8,
+    },
+    Gauntlet {
+        rank: u8,
+    },
     Lance(LanceLanding),
+    JumpJets {
+        rank: u8,
+    },
     Trampoline,
+    // Keep the named skill at the same level in replay state digests.
+    #[serde(untagged)]
+    Strike(crate::heroes::kits::TargetedStrike),
 }
 
 /// Keep the damage integral and the pulse count independent of the server's
@@ -2553,11 +2687,9 @@ impl ChannelCadence {
 /// Behavior payload for `KitEffect`.
 #[derive(Clone, Debug, Serialize)]
 pub(crate) enum KitEffectKind {
-    FixedDash {
-        start_tick: u64,
-        impact_tick: u64,
-        kind: FixedDashKind,
-    },
+    Alpha(crate::heroes::kits::alpha::Phase),
+    AlphaExplosion(crate::heroes::native::reboot::Explosion),
+    FixedDash(flight::Flight),
     RoseTrail {
         end_tick: u64,
         speed: f32,
@@ -2578,12 +2710,23 @@ pub(crate) enum KitEffectKind {
         targets: Vec<Position>,
     },
     SkaarfGoop(SkaarfPool),
+    CelesteBlast {
+        release_tick: u64,
+        radius: f32,
+        damage: f32,
+        blast: crate::heroes::native::celeste::Blast,
+    },
     Gauntlet(crate::heroes::kits::gauntlet::Field),
     Bloodsong(crate::heroes::kits::glaive::Bloodsong),
     TwistedStroke {
         victim: u32,
         rank: u8,
         impact: u64,
+    },
+    LanceWallStun {
+        victim: u32,
+        impact: u64,
+        stun_seconds: f32,
     },
     Valkyrie {
         rank: u8,
@@ -2628,6 +2771,7 @@ pub(crate) enum KitEffectKind {
     VaryaChain {
         target: u32,
         charge_tick: u64,
+        contact_tick: u64,
         lethal_center: Option<Position>,
     },
     VaryaStrike {
@@ -2643,6 +2787,17 @@ pub(crate) enum KitEffectKind {
     MagnusOblivion {
         release_tick: u64,
         rank: u8,
+    },
+    VoxPulse {
+        rank: u8,
+        started: u64,
+        until: u64,
+        contacts: Vec<u32>,
+    },
+    VoxZoomFollowup {
+        target: u32,
+        rank: u8,
+        due: u64,
     },
     VoxSonicZoomVolley {
         release_tick: u64,
@@ -2744,6 +2899,13 @@ pub(crate) enum KitEffectKind {
         reveals: bool,
         detonate_on_caster_damage: bool,
     },
+    YlvaDetonation {
+        impact_tick: u64,
+        end_tick: u64,
+        radius: f32,
+        damage: f32,
+        root_ticks: u64,
+    },
     SegmentBarrier {
         ability_slot: u8,
         armed_at: u64,
@@ -2796,21 +2958,7 @@ pub(crate) enum KitEffectKind {
         structure_mult: f32,
         minion_mult: f32,
     },
-    SummonPet {
-        ability_slot: u8,
-        pet_kind: u8,
-        #[serde(default)]
-        actor_id: u32,
-        hp: f32,
-        hit_ticks_remaining: u8,
-        damage: f32,
-        school: DamageSchool,
-        attack_interval: u64,
-        next_attack: u64,
-        end_tick: u64,
-        applies_mark: Option<(u8, u8, u64)>,
-        locked_target: u32,
-    },
+    SummonPet(summon::Active),
     SkyeVolley {
         shape: crate::SkyeVolleyShape,
         active_tick: u64,
@@ -2849,23 +2997,7 @@ pub(crate) enum KitEffectKind {
         next_tick: u64,
         end_tick: u64,
     },
-    DoT {
-        ability_slot: u8,
-        target_id: u32,
-        tick_damage: f32,
-        school: DamageSchool,
-        ticks_interval: u64,
-        next_tick: u64,
-        end_tick: u64,
-        minion_mult: f32,
-    },
-    HealOverTime {
-        target_id: u32,
-        tick_heal: f32,
-        ticks_interval: u64,
-        next_tick: u64,
-        end_tick: u64,
-    },
+    OverTime(over_time::OverTime),
 }
 
 #[allow(dead_code)]
@@ -3095,36 +3227,6 @@ impl KitEffectKind {
         }
     }
 
-    pub(crate) fn dot(
-        ability_slot: u8,
-        target_id: u32,
-        tick_damage: f32,
-        school: DamageSchool,
-        minion_mult: f32,
-        timing: (u64, u64, u64),
-    ) -> Self {
-        Self::DoT {
-            ability_slot,
-            target_id,
-            tick_damage,
-            school,
-            ticks_interval: timing.0,
-            next_tick: timing.1,
-            end_tick: timing.2,
-            minion_mult,
-        }
-    }
-
-    pub(crate) fn heal_over_time(target_id: u32, tick_heal: f32, timing: (u64, u64, u64)) -> Self {
-        Self::HealOverTime {
-            target_id,
-            tick_heal,
-            ticks_interval: timing.0,
-            next_tick: timing.1,
-            end_tick: timing.2,
-        }
-    }
-
     pub(crate) fn with_piercing(mut self) -> Self {
         if let Self::Projectile { piercing, .. } = &mut self {
             *piercing = true;
@@ -3237,8 +3339,7 @@ impl KitEffectKind {
             Self::Projectile { minion_mult, .. }
             | Self::DelayedBlast { minion_mult, .. }
             | Self::GroundZone { minion_mult, .. }
-            | Self::ChannelBeam { minion_mult, .. }
-            | Self::DoT { minion_mult, .. } => *minion_mult = mult,
+            | Self::ChannelBeam { minion_mult, .. } => *minion_mult = mult,
             _ => {}
         }
         self
@@ -3477,6 +3578,7 @@ pub(super) fn point_to_segment_dist(p: Position, a: Position, b: Position) -> f3
 pub(super) fn apply_stat_to_bonus(b: &mut KitStatBonus, stat: BuffStatKind, val: f32) {
     match stat {
         BuffStatKind::MoveSpeedFlat | BuffStatKind::RoseOffensiveSpeed => b.move_speed_flat += val,
+        BuffStatKind::ActionSpeed => b.action_speed = b.action_speed.max(val),
         BuffStatKind::MoveSpeedPct => b.move_speed_pct += val,
         BuffStatKind::AttackSpeed => b.attack_speed += val,
         BuffStatKind::AttackRecoverySpeed => b.attack_recovery_speed += val,

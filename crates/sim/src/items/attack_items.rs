@@ -1,5 +1,4 @@
 use super::shop::{BasicItem::*, Shop, mitigated, seconds_to_ticks};
-use crate::BasicItem;
 use crate::CombatEvent;
 use crate::Command;
 use crate::Entity;
@@ -9,8 +8,10 @@ use crate::Kind;
 use crate::NativeItemStat;
 use crate::Room;
 use crate::TICK_HZ;
+use crate::ecs::progression::ImpactSpan;
 use crate::ecs::rules::Layout;
 use crate::ecs::score::DamageSchool;
+use crate::{AttackItem, AttackItemChange, AttackItemState, BasicItem, ItemEvent};
 use halcyon_data::EntityTemplate;
 use halcyon_data::items::{ItemCatalog, ItemTuning};
 use serde::Serialize;
@@ -78,6 +79,8 @@ pub(crate) struct Equipped {
     bow_ready: u64,
     current: bool,
     alternate: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    current_instance: Option<u32>,
     vamp: f32,
     book: bool,
     // Rebuilt from the inventory. Adding a cached dispatch bit must not
@@ -127,6 +130,7 @@ pub(crate) fn refresh(hero: &mut Entity, shop: &Shop) {
             AlternatingCurrent => {
                 equipped.current = true;
                 equipped.alternate = prev.alternate;
+                equipped.current_instance = prev.current_instance;
             }
             BookOfEulogies | BarbedNeedle | SerpentMask | PoisonedShiv => {
                 equipped.book = true;
@@ -144,16 +148,496 @@ pub(crate) fn refresh(hero: &mut Entity, shop: &Shop) {
 }
 
 impl Room<'_> {
-    /// ARAL 02 #12154, #13610, #16365. The flat Book heal has its own
-    /// source and precedes the killing strike and its percentage vamp.
-    pub(crate) fn heal_glaive_last_hit(&mut self, attacker: usize, events: &mut Vec<Event>) {
-        let hero = &self.entities[attacker];
-        if hero.item_stats.attack_passives.book {
+    pub fn aral_attack_items(
+        &self,
+        actor: u32,
+    ) -> impl Iterator<Item = AttackItemChange> + Clone + '_ {
+        self.index(actor).into_iter().flat_map(move |i| {
+            let rt = self.entities.item_runtime(i);
+            let tick = self.state.tick;
+            let stormcrown = rt.filter(|rt| rt.stormguard_ready > tick).and_then(|rt| {
+                Some(AttackItemChange {
+                    actor,
+                    item: AttackItem::Stormcrown,
+                    instance: rt.stormcrown_effect?,
+                    state: AttackItemState::Cooldown {
+                        remaining_ticks: rt.stormguard_ready - tick,
+                    },
+                })
+            });
+            let aftershock = rt.and_then(|rt| {
+                let instance = rt.aftershock_effect?;
+                let state = if rt.aftershock_armed_until > tick {
+                    AttackItemState::Armed
+                } else if rt.aftershock_ready > tick {
+                    AttackItemState::Cooldown {
+                        remaining_ticks: rt.aftershock_ready - tick,
+                    }
+                } else {
+                    return None;
+                };
+                Some(AttackItemChange {
+                    actor,
+                    item: AttackItem::Aftershock,
+                    instance,
+                    state,
+                })
+            });
+            [
+                (
+                    AttackItem::AlternatingCurrent,
+                    self.entities[i].item_stats.attack_passives.current_instance,
+                ),
+                (AttackItem::PoisonedShiv, rt.and_then(|rt| rt.shiv_effect)),
+            ]
+            .into_iter()
+            .filter_map(move |(item, instance)| {
+                Some(AttackItemChange {
+                    actor,
+                    item,
+                    instance: instance?,
+                    state: AttackItemState::Armed,
+                })
+            })
+            .chain(aftershock)
+            .chain(stormcrown)
+        })
+    }
+
+    /// Both variants spend their shared cooldown before the child hit.
+    /// In ARAL #69946..51 the true hit and its heal precede 334, then
+    /// the regular attack pays its lifesteal.
+    pub(super) fn stormguard_component(
+        &mut self,
+        index: usize,
+        target: usize,
+        item: BasicItem,
+        output: &mut ImpactSpan<'_>,
+    ) {
+        let tick = self.state.tick;
+        if self.entities.hp(target) <= 0.
+            || self
+                .entities
+                .item_runtime(index)
+                .is_some_and(|rt| tick < rt.stormguard_ready)
+        {
+            return;
+        }
+        let rules = self.state.shop.effect_rules.passive;
+        let owner = &self.entities[index];
+        let (actor, team) = (owner.id, owner.team);
+        let victim = self.entities[target].id;
+        let victim_kind = self.entities[target].kind;
+        let level = f32::from(self.entities.level(index).clamp(1, 12) - 1);
+        let (base, per_lvl, cd) = if item == BasicItem::Stormcrown {
+            (
+                rules.stormcrown_base,
+                rules.stormcrown_per_level,
+                rules.stormcrown_cooldown,
+            )
+        } else {
+            (
+                rules.stormguard_base,
+                rules.stormguard_per_level,
+                rules.stormguard_cooldown,
+            )
+        };
+        let mult = if victim_kind == Kind::Neutral {
+            1.
+        } else {
+            rules.stormcrown_non_jungle_mult
+        };
+        let dmg = (base + level * per_lvl) * mult;
+
+        let marker = if self.is_aral_lane() && victim_kind != Kind::Neutral {
+            let instance = self.state.next_id;
+            let Some(next) = instance.checked_add(1) else {
+                return;
+            };
+            self.state.next_id = next;
+            let change = AttackItemChange {
+                actor,
+                item: AttackItem::Stormcrown,
+                instance,
+                state: AttackItemState::Cooldown {
+                    remaining_ticks: cd,
+                },
+            };
+            output.before(ItemEvent::AttackItem {
+                change,
+                camera: None,
+            });
+            self.entities
+                .item_runtime_or_insert(index)
+                .stormcrown_effect = Some(instance);
+            ItemEvent::AttackItem {
+                change: AttackItemChange {
+                    state: AttackItemState::Spent {
+                        target: victim,
+                        hit_effect: Some(instance),
+                    },
+                    ..change
+                },
+                camera: None,
+            }
+        } else {
+            ItemEvent::ItemCooldownUpdated {
+                actor,
+                key: super::actives::STORMGUARD_COOLDOWN_KEY,
+                remaining_seconds: cd as f32 / TICK_HZ as f32,
+            }
+        };
+        self.entities.item_runtime_or_insert(index).stormguard_ready = tick + cd;
+        self.hurt_attached_item(
+            actor,
+            team,
+            target,
+            dmg,
+            (DamageSchool::True, crate::ImpactEffect::StormguardHit),
+            output,
+        );
+        output.tail().push(marker.into());
+    }
+
+    /// ARAL 08 #34007..39. A cast that deals an immediate basic hit
+    /// grants 272 before the hit. The grant has no client-side timer.
+    pub(crate) fn arm_aral_aftershock(&mut self, index: usize) {
+        if !self.is_aral_lane()
+            || self.entities.hp(index) <= 0.
+            || !self.entities[index].has_item(Aftershock)
+            || self.entities.item_runtime(index).is_some_and(|rt| {
+                self.state.tick < rt.aftershock_ready || self.state.tick < rt.aftershock_armed_until
+            })
+        {
+            return;
+        }
+        let instance = self.state.next_id;
+        let Some(next) = instance.checked_add(1) else {
+            return;
+        };
+        self.state.next_id = next;
+        let rt = self.entities.item_runtime_or_insert(index);
+        rt.aftershock_armed_until = u64::MAX;
+        rt.aftershock_effect = Some(instance);
+        self.state.pending_item_events.push(
+            ItemEvent::AttackItem {
+                change: AttackItemChange {
+                    actor: self.entities[index].id,
+                    item: AttackItem::Aftershock,
+                    instance,
+                    state: AttackItemState::Armed,
+                },
+                camera: None,
+            }
+            .into(),
+        );
+    }
+
+    fn aftershock(
+        &mut self,
+        index: usize,
+        target: usize,
+        start: usize,
+        output: &mut ImpactSpan<'_>,
+    ) {
+        let impacted = output.has_impact();
+        let tick = self.state.tick;
+        let Some(rt) = self.entities.item_runtime(index) else {
+            return;
+        };
+        if tick >= rt.aftershock_armed_until
+            || tick < rt.aftershock_ready
+            || self.entities.hp(target) <= 0.
+            || !self.entities[index].has_item(Aftershock)
+        {
+            return;
+        }
+        let actor = self.entities[index].id;
+        let team = self.entities[index].team;
+        let victim = self.entities[target].id;
+        let rules = self.state.shop.effect_rules.passive;
+        let aral = self.is_aral_lane();
+        let pending = if aral {
+            if self.entities[target].team == team || !impacted {
+                return;
+            }
+            let Some(instance) = rt.aftershock_effect else {
+                return;
+            };
+            let hit = self.state.next_id;
+            let Some(next) = hit.checked_add(1) else {
+                return;
+            };
+            self.state.next_id = next;
+            let change = AttackItemChange {
+                actor,
+                instance,
+                item: AttackItem::Aftershock,
+                state: AttackItemState::Cooldown {
+                    remaining_ticks: rules.aftershock_cooldown,
+                },
+            };
+            // ARAL 08 #41589..96. Both sets are visible to an opposing
+            // seat. The weapon hit, bonus and cancellation fall between.
+            output.before_action(
+                start,
+                ItemEvent::AttackItem {
+                    change,
+                    camera: None,
+                },
+            );
+            Some((change, hit))
+        } else {
+            None
+        };
+        let events = output.tail();
+        let mut raw = self.entities.max_hp(target) * rules.aftershock_pct_max_hp;
+        if self.entities[target].kind != Kind::Hero {
+            raw = raw.min(rules.aftershock_non_hero_cap);
+        }
+        let shield = self.entities[target].stats.shield;
+        let pierce = self.entities[index].item_stats.shield_pierce;
+        let rt = self.entities.item_runtime_or_insert(index);
+        rt.aftershock_armed_until = 0;
+        rt.aftershock_ready = tick + rules.aftershock_cooldown;
+        let before = self.entities.hp(target);
+        let effect = if aral {
+            crate::ImpactEffect::Aftershock
+        } else {
+            crate::ImpactEffect::Standard
+        };
+        self.hurt_item_with_effect(
+            actor,
+            team,
+            target,
+            mitigated(raw, shield, pierce),
+            (DamageSchool::Crystal, effect),
+            events,
+        );
+        let dealt = (before - self.entities.hp(target)).max(0.);
+        if dealt > 0. {
+            // ARAL 08 #33527..29 and #34032..34. Both 118.477
+            // crystal hits restore exactly 29.61925 to Blackfeather.
+            const ARAL_VAMP: f32 = 0.25;
+            let vamp = if aral {
+                ARAL_VAMP
+            } else {
+                rules.aftershock_vamp
+            };
             self.heal_with_kind(
-                hero.id,
+                actor,
+                index,
+                dealt * vamp,
+                crate::HealKind::Lifesteal,
+                events,
+            );
+        }
+        if let Some((change, hit)) = pending {
+            let spent = AttackItemChange {
+                state: AttackItemState::Spent {
+                    target: victim,
+                    hit_effect: Some(hit),
+                },
+                ..change
+            };
+            for change in [spent, change] {
+                events.push(
+                    ItemEvent::AttackItem {
+                        change,
+                        camera: None,
+                    }
+                    .into(),
+                );
+            }
+        }
+    }
+
+    pub(super) fn clear_attack_items(&mut self, index: usize) {
+        if !self.is_aral_lane() {
+            return;
+        }
+        self.entities[index]
+            .item_stats
+            .attack_passives
+            .current_instance = None;
+        if let Some(rt) = self.entities.item_runtime_mut(index) {
+            rt.shiv_hits = 0;
+            rt.shiv_effect = None;
+        }
+    }
+
+    pub(super) fn shiv_payload(
+        &mut self,
+        index: usize,
+        target: usize,
+        spent: bool,
+        output: &mut ImpactSpan<'_>,
+    ) {
+        let actor = self.entities[index].id;
+        let target = self.entities[target].id;
+        let (instance, state) = if spent {
+            let Some(instance) = self
+                .entities
+                .item_runtime_or_insert(index)
+                .shiv_effect
+                .take()
+            else {
+                return;
+            };
+            (
+                instance,
+                AttackItemState::Spent {
+                    target,
+                    hit_effect: None,
+                },
+            )
+        } else {
+            let instance = self.state.next_id;
+            let Some(next) = instance.checked_add(1) else {
+                return;
+            };
+            self.state.next_id = next;
+            self.entities.item_runtime_or_insert(index).shiv_effect = Some(instance);
+            (instance, AttackItemState::Armed)
+        };
+        // 04 #91438..39 and #91476..80. The first hit arms 310
+        // immediately after weapon damage. Its matching cancellation
+        // follows 29, including both recovery changes when present.
+        output.after(ItemEvent::AttackItem {
+            change: AttackItemChange {
+                actor,
+                item: AttackItem::PoisonedShiv,
+                instance,
+                state,
+            },
+            camera: None,
+        });
+    }
+
+    /// Every one of the 50 ARAL 00 chain primaries after the purchase
+    /// advances the attack counter. Secondary beams do not count.
+    pub(crate) fn aral_current_chain(
+        &mut self,
+        index: usize,
+        target: u32,
+        events: &mut Vec<Event>,
+    ) {
+        if self.is_aral_lane() && self.entities[index].item_stats.attack_passives.current {
+            self.aral_current_contact(index, target, self.index(target), events);
+        }
+    }
+
+    fn aral_current_contact(
+        &mut self,
+        index: usize,
+        target: u32,
+        victim: Option<usize>,
+        events: &mut Vec<Event>,
+    ) {
+        let team = self.entities[index].team;
+        if self.entities.hp(index) <= 0.
+            || victim.is_some_and(|i| {
+                let e = &self.entities[i];
+                e.team == team || self.entities.hp(i) > 0. && self.structure_protected(e)
+            })
+        {
+            return;
+        }
+        let Some(change) = self.alternating_current(index, target) else {
+            return;
+        };
+        // ARAL 00 #94717, #96118 and #98578. A chain can land after
+        // the primary's death. It still spends 297 and presents 298.
+        if matches!(change.state, AttackItemState::Spent { .. })
+            && let Some(i) = victim
+            && self.entities.hp(i) > 0.
+        {
+            let hero = &self.entities[index];
+            let amount = mitigated(
+                self.state.shop.attacks.current * hero.item_stats.crystal,
+                self.entities[i].stats.shield,
+                hero.item_stats.shield_pierce,
+            );
+            if amount > 0. {
+                self.hurt_item_with_effect(
+                    change.actor,
+                    team,
+                    i,
+                    amount,
+                    (
+                        DamageSchool::Crystal,
+                        crate::ImpactEffect::AlternatingCurrent,
+                    ),
+                    events,
+                );
+            }
+        }
+        events.push(
+            ItemEvent::AttackItem {
+                change,
+                camera: None,
+            }
+            .into(),
+        );
+    }
+
+    /// First impact grants a permanent 297. The next removes that exact ID
+    /// after showing 298 on the recipient, including a one-HP camera hit.
+    pub(super) fn alternating_current(
+        &mut self,
+        index: usize,
+        target: u32,
+    ) -> Option<AttackItemChange> {
+        if !self.is_aral_lane() || !self.entities[index].item_stats.attack_passives.current {
+            return None;
+        }
+        let id = self.state.next_id;
+        self.state.next_id = id.checked_add(1)?;
+        let active = &mut self.entities[index]
+            .item_stats
+            .attack_passives
+            .current_instance;
+        let (instance, state) = if let Some(armed) = active.take() {
+            (
+                armed,
+                AttackItemState::Spent {
+                    target,
+                    hit_effect: Some(id),
+                },
+            )
+        } else {
+            *active = Some(id);
+            (id, AttackItemState::Armed)
+        };
+        Some(AttackItemChange {
+            actor: self.entities[index].id,
+            item: AttackItem::AlternatingCurrent,
+            instance,
+            state,
+        })
+    }
+
+    fn book_last_hit_amount(&self, attacker: usize) -> f32 {
+        let rules = &self.state.shop.attacks;
+        if !self.entities[attacker].item_stats.attack_passives.book {
+            0.
+        } else if self.uses_ranged_basic(attacker) {
+            rules.ranged_heal
+        } else {
+            rules.melee_heal
+        }
+    }
+
+    /// ARAL 01 #10552, 02 #12154, 04 #91473. The flat Book heal has its own
+    /// source and precedes the killing strike and its percentage vamp.
+    pub(crate) fn heal_aral_book_last_hit(&mut self, attacker: usize, events: &mut Vec<Event>) {
+        let amount = self.book_last_hit_amount(attacker);
+        if amount > 0. {
+            self.heal_with_kind(
+                self.entities[attacker].id,
                 attacker,
-                self.state.shop.attacks.melee_heal,
-                crate::HealKind::Item,
+                amount,
+                crate::HealKind::Equipment(crate::EquipmentHeal::LastHit),
                 events,
             );
         }
@@ -214,19 +698,18 @@ impl Room<'_> {
         self.basic_hit_with_critical(source, team, target, damage, (school, false), events);
     }
 
-    pub(crate) fn basic_hit_with_critical(
+    pub(crate) fn basic_hit_with_critical<'e>(
         &mut self,
         source: u32,
         team: u8,
         target: usize,
         damage: f32,
         attack: impl Into<crate::ecs::progression::AttackDamage>,
-        events: &mut Vec<Event>,
-    ) {
+        events: &'e mut Vec<Event>,
+    ) -> ImpactSpan<'e> {
         let attack = attack.into();
-        let hp = self.entities.hp(target);
-        if hp <= 0. {
-            return;
+        if self.entities.hp(target) <= 0. {
+            return ImpactSpan::new(events);
         }
         let victim = &self.entities[target];
         let kind = victim.kind;
@@ -245,8 +728,7 @@ impl Room<'_> {
                 )
         });
         let Some(i) = owner else {
-            self.hurt_basic_with_critical(source, team, target, damage, attack, events);
-            return;
+            return self.hurt_basic_with_critical(source, team, target, damage, attack, events);
         };
         let armor = crate::items::actives::armor_with_shred(
             victim,
@@ -254,6 +736,13 @@ impl Room<'_> {
             self.state.tick,
         );
         let shield = victim.stats.shield;
+        let target_id = victim.id;
+        let aral = self.is_aral_lane();
+        let heal = if !aral && matches!(kind, Kind::Neutral | Kind::Minion) {
+            self.book_last_hit_amount(i)
+        } else {
+            0.
+        };
         let hero = &mut self.entities[i];
         let r = self.state.shop.attacks;
         let passive = &mut hero.item_stats.attack_passives;
@@ -271,7 +760,7 @@ impl Room<'_> {
         } else {
             0.
         };
-        let crystal = if living_mob_or_hero && passive.current {
+        let crystal = if !aral && living_mob_or_hero && passive.current {
             passive.alternate = !passive.alternate;
             if passive.alternate {
                 0.
@@ -286,28 +775,28 @@ impl Room<'_> {
             0.
         };
         let bloodsong = hero.type_id == halcyon_data::EntityTemplate::Glaive.as_raw();
-        let vamp = passive.vamp;
-        let heal = if passive.book && matches!(kind, Kind::Neutral | Kind::Minion) {
-            if hero.stats.range >= 4. {
-                r.ranged_heal
-            } else {
-                r.melee_heal
-            }
-        } else {
-            0.
-        };
-        self.hurt_basic_with_critical(source, team, target, damage, attack, events);
-        let book_paid = bloodsong
-            && kind == Kind::Minion
-            && self.is_aral_lane()
-            && self.entities.hp(target) <= 0.;
+        let vamp = if aral { 0. } else { passive.vamp };
+        let start = events.len();
+        // ARAL 00 #37264..67. The bonus crystal hit precedes the
+        // marker/cancellation pair and the normal weapon component.
+        if aral && passive.current {
+            self.aral_current_contact(i, target_id, Some(target), events);
+        }
+        // Legacy basic vamp measures the net health change, including any
+        // Julia's Gift paid inside mitigation. ARAL samples each receipt
+        // separately in vamp::aral_impact.
+        let hp = self.entities.hp(target);
+        let mut impact =
+            self.hurt_basic_with_critical(source, team, target, damage, attack, events);
         let primary_weapon_loss = if matches!(attack.school, DamageSchool::Weapon) {
             (hp - self.entities.hp(target)).max(0.)
         } else {
             0.
         };
         let serpent_extra =
-            crate::items::passives::on_basic_hit(self, i, target, primary_weapon_loss, events);
+            super::basic::resolve(self, i, target, primary_weapon_loss, &mut impact);
+        self.aftershock(i, target, start, &mut impact);
+        let events = impact.tail();
         let mut weapon_loss = primary_weapon_loss;
         if bonus_weapon > 0. && self.entities.hp(target) > 0. {
             let before = self.entities.hp(target);
@@ -335,7 +824,7 @@ impl Room<'_> {
                 weapon_loss
             }) * vamp
                 + serpent_extra
-                + if !book_paid && self.entities.hp(target) <= 0. {
+                + if self.entities.hp(target) <= 0. {
                     heal
                 } else {
                     0.
@@ -344,13 +833,14 @@ impl Room<'_> {
             0.
         };
         if restoration > 0. {
-            let kind = if bloodsong && !book_paid && heal > 0. && self.entities.hp(target) <= 0. {
+            let kind = if bloodsong && heal > 0. && self.entities.hp(target) <= 0. {
                 crate::HealKind::Item
             } else {
                 crate::HealKind::Lifesteal
             };
             self.heal_with_kind(source, i, restoration, kind, events);
         }
+        impact
     }
 }
 
@@ -510,6 +1000,316 @@ mod tests {
             );
             assert_eq!(world.entities.attack_target(0) == Some(2), expected);
         }
+    }
+
+    #[test]
+    fn aral_aftershock_cast_binds_the_same_grant_to_blackfeathers_ability_hit() {
+        use crate::{AbilitySlot, CastTarget, ImpactEffect, Position};
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(280, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.select_hero(0, "Blackfeather", data).unwrap();
+        w.use_aral_lane().unwrap();
+        w.entities.set_gold(0, 50_000);
+        w.purchase(1, Aftershock).unwrap();
+        let pos = w.entities.position(0);
+        w.entities.set_position(
+            1,
+            Position {
+                x: pos.x + 1.,
+                y: pos.y,
+            },
+        );
+        w.entities.set_max_hp(1, 2000.);
+        w.entities.set_hp(1, 2000.);
+        w.entities[1].stats.shield = 0.;
+        w.entities.set_ability_ranks(0, [1, 0, 0]);
+        let cast = |target| Command::Cast {
+            slot: AbilitySlot::A,
+            target: CastTarget::Entity(target),
+        };
+        assert!(w.command(1, cast(1)).is_err());
+        assert_eq!(w.aral_attack_items(1).count(), 0);
+        w.command(1, cast(2)).unwrap();
+        let mut out = Vec::new();
+        for _ in 0..TICK_HZ {
+            out.extend(w.step());
+            if out.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Combat(CombatEvent::Damage {
+                        effect: ImpactEffect::Aftershock,
+                        ..
+                    })
+                )
+            }) {
+                break;
+            }
+        }
+        let rows: Vec<_> = out
+            .iter()
+            .filter_map(|ev| match *ev {
+                Event::Item(ItemEvent::AttackItem { change, .. })
+                    if change.item == AttackItem::Aftershock =>
+                {
+                    Some(change)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 4, "{out:?}");
+        assert!(
+            rows.iter()
+                .all(|r| r.actor == 1 && r.instance == rows[0].instance)
+        );
+        assert_eq!(rows[0].state, AttackItemState::Armed);
+        assert_eq!(
+            rows[1].state,
+            AttackItemState::Cooldown {
+                remaining_ticks: TICK_HZ
+            }
+        );
+        assert!(matches!(
+            rows[2].state,
+            AttackItemState::Spent {
+                target: 2,
+                hit_effect: Some(_)
+            }
+        ));
+        assert_eq!(rows[1], rows[3]);
+        assert!(out.iter().any(|event| matches!(
+            event,
+            Event::Combat(CombatEvent::Damage {
+                effect: ImpactEffect::Aftershock,
+                source: 1,
+                target: 2,
+                amount: 200.,
+                ..
+            })
+        )));
+        w.arm_aral_aftershock(0);
+        assert!(matches!(
+            w.aral_attack_items(1).next().unwrap().state,
+            AttackItemState::Cooldown { .. }
+        ));
+    }
+
+    #[test]
+    fn aral_aftershock_limits_non_heroes_and_rearms_after_cooldown_or_sale() {
+        let mut w = World::new(63, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_aral_lane().unwrap();
+        w.entities.set_gold(0, 50_000);
+        let item = w.purchase(1, Aftershock).unwrap().granted;
+        w.arm_aral_aftershock(0);
+        let first = w.aral_attack_items(1).next().unwrap();
+        w.tick += 6 * TICK_HZ;
+        w.arm_aral_aftershock(0);
+        assert_eq!(w.aral_attack_items(1).next(), Some(first));
+        w.entities.set_hp(0, 100.);
+        w.entities[1].kind = Kind::Crystal;
+        w.entities[1].stats.shield = 0.;
+        w.entities.set_max_hp(1, 5000.);
+        w.entities.set_hp(1, 5000.);
+        let mut events = Vec::new();
+        w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
+        assert_eq!(w.entities.hp(1), 4690.);
+        assert_eq!(w.entities.hp(0), 175.);
+        let changes: Vec<_> = events
+            .iter()
+            .filter(|ev| {
+                matches!(
+                    ev,
+                    Event::Item(ItemEvent::AttackItem { .. })
+                        | Event::Combat(CombatEvent::Damage { .. } | CombatEvent::Heal { .. })
+                )
+            })
+            .collect();
+        assert!(
+            matches!(changes.as_slice(),[
+            Event::Item(ItemEvent::AttackItem{change:before,..}),
+            Event::Combat(CombatEvent::Damage{amount:10.,..}),
+            Event::Combat(CombatEvent::Damage{effect:crate::ImpactEffect::Aftershock,amount:300.,..}),
+            Event::Combat(CombatEvent::Heal{amount:75.,..}),
+            Event::Item(ItemEvent::AttackItem{change:AttackItemChange{state:AttackItemState::Spent{..},..},..}),
+            Event::Item(ItemEvent::AttackItem{change:after,..}),
+        ] if before==after && before.instance==first.instance),
+            "{changes:?}"
+        );
+        w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
+        assert_eq!(w.entities.hp(1), 4680.);
+        w.tick += TICK_HZ / 2;
+        assert_eq!(
+            w.aral_attack_items(1).next().unwrap().state,
+            AttackItemState::Cooldown {
+                remaining_ticks: TICK_HZ - TICK_HZ / 2
+            }
+        );
+        w.tick += TICK_HZ;
+        assert_eq!(w.aral_attack_items(1).count(), 0);
+        w.arm_aral_aftershock(0);
+        assert_ne!(
+            w.aral_attack_items(1).next().unwrap().instance,
+            first.instance
+        );
+        w.sell_item(1, item.instance).unwrap();
+        w.arm_aral_aftershock(0);
+        assert_eq!(w.aral_attack_items(1).count(), 0);
+        w.purchase(1, Aftershock).unwrap();
+        w.arm_aral_aftershock(0);
+        crate::items::actives::clear_ephemeral_on_death(&mut w, 0, &mut events);
+        assert_eq!(w.aral_attack_items(1).count(), 0);
+    }
+
+    #[test]
+    fn aral_varya_counts_chain_primary_even_after_lethal_basic_but_not_secondary() {
+        use crate::{ImpactEffect, Position};
+        for lethal in [false, true] {
+            let data = halcyon_data::GameData::builtin();
+            let mut w = World::from_data(264, 6, data).unwrap();
+            w.use_six_human_roster().unwrap();
+            w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            w.select_hero(0, "Varya", data).unwrap();
+            w.use_aral_lane().unwrap();
+            w.entities.set_gold(0, 50_000);
+            w.purchase(1, AlternatingCurrent).unwrap();
+            w.entities[0].item_stats.crystal = 100.;
+            for (i, x) in [(0, 0.), (1, 2.), (3, 3.)] {
+                w.entities.set_position(i, Position { x, y: 4. });
+                w.entities[i].stats.shield = 0.;
+                w.entities[i].stats.armor = 0.;
+            }
+            if lethal {
+                w.entities.set_hp(1, 1.);
+            }
+            w.command(1, Command::Attack(2)).unwrap();
+            let mut events = Vec::new();
+            for _ in 0..2 * TICK_HZ {
+                let frame = w.step();
+                let contact = frame.iter().any(|event| {
+                    matches!(
+                        event,
+                        Event::Combat(CombatEvent::Damage {
+                            source: 1,
+                            effect: ImpactEffect::VaryaChainSecondary,
+                            ..
+                        })
+                    )
+                });
+                events.extend(frame);
+                if contact {
+                    break;
+                }
+            }
+            let grants: Vec<_> = events
+                .iter()
+                .enumerate()
+                .filter_map(|(at, event)| match *event {
+                    Event::Item(ItemEvent::AttackItem { change, .. })
+                        if change.item == AttackItem::AlternatingCurrent =>
+                    {
+                        Some((at, change))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(grants.len(), 2, "{lethal} {events:?}");
+            assert_eq!(grants[0].1.state, AttackItemState::Armed);
+            assert_eq!(grants[0].1.instance, grants[1].1.instance);
+            assert!(matches!(
+                grants[1].1.state,
+                AttackItemState::Spent {
+                    target: 2,
+                    hit_effect: Some(_)
+                }
+            ));
+            let damage: Vec<_> = events
+                .iter()
+                .enumerate()
+                .filter_map(|(at, event)| match *event {
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target,
+                        amount,
+                        effect,
+                        ..
+                    }) => Some((at, target, amount, effect)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(damage[0].1, 2);
+            assert_eq!(damage.last().unwrap().3, ImpactEffect::VaryaChainSecondary);
+            assert!(damage.last().unwrap().0 > grants[1].0);
+            if lethal {
+                assert_eq!(damage.len(), 2);
+            } else {
+                assert_eq!(damage[1].3, ImpactEffect::VaryaChainPrimary);
+                assert_eq!(
+                    (damage[2].2, damage[2].3),
+                    (50., ImpactEffect::AlternatingCurrent)
+                );
+                assert!(damage[2].0 < grants[1].0 && grants[1].0 < damage[3].0);
+                assert_eq!((damage[3].1, damage[3].2), (2, 1.));
+            }
+        }
+    }
+
+    #[test]
+    fn aral_current_switches_targets_and_fires_before_the_normal_weapon_component() {
+        let mut w = World::new(62, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_aral_lane().unwrap();
+        w.entities.set_gold(0, 50_000);
+        let current = w.purchase(1, AlternatingCurrent).unwrap().granted;
+        w.entities[0].item_stats.crystal = 100.;
+        w.entities[1].kind = Kind::Minion;
+        w.entities[3].kind = Kind::Crystal;
+        w.entities[3].stats.shield = 0.;
+        let mut events = vec![];
+        w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
+        let armed = w.aral_attack_items(1).next().unwrap();
+        assert_eq!(armed.state, AttackItemState::Armed);
+        assert!(events.windows(2).any(|pair|matches!(pair,
+            [Event::Item(ItemEvent::AttackItem{change,..}), Event::Combat(CombatEvent::Damage{target:2,..})]
+                if *change==armed)));
+        let before = w.entities.hp(3);
+        events.clear();
+        w.basic_hit(1, 0, 3, 10., DamageSchool::Weapon, &mut events);
+        assert_eq!(w.entities.hp(3), before - 60.);
+        let hits: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    Event::Item(ItemEvent::AttackItem { .. })
+                        | Event::Combat(CombatEvent::Damage { target: 4, .. })
+                )
+            })
+            .collect();
+        assert!(
+            matches!(hits.as_slice(),[
+            Event::Combat(CombatEvent::Damage{effect:crate::ImpactEffect::AlternatingCurrent,..}),
+            Event::Item(ItemEvent::AttackItem{change:AttackItemChange{
+                actor:1,instance,state:AttackItemState::Spent{target:4,hit_effect:Some(_)},..
+            },..}),
+            Event::Combat(CombatEvent::Damage{amount:10.,..})
+        ] if *instance == armed.instance),
+            "{hits:?}"
+        );
+        assert_eq!(w.aral_attack_items(1).count(), 0);
+        w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
+        let next = w.aral_attack_items(1).next().unwrap();
+        assert_ne!(armed.instance, next.instance);
+        w.sell_item(1, current.instance).unwrap();
+        assert_eq!(w.aral_attack_items(1).count(), 0);
+        w.purchase(1, AlternatingCurrent).unwrap();
+        w.basic_hit(1, 0, 1, 10., DamageSchool::Weapon, &mut events);
+        assert_eq!(w.aral_attack_items(1).count(), 1);
+        crate::items::actives::clear_ephemeral_on_death(&mut w, 0, &mut events);
+        assert_eq!(w.aral_attack_items(1).count(), 0);
     }
 
     #[test]

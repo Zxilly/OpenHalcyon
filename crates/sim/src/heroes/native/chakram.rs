@@ -121,6 +121,25 @@ const LEG_SECONDS: f32 = 0.85;
 const WIDTH: f32 = 1.1;
 const MINION_SCALE: f32 = 0.5;
 
+/// ARAL 00 #43298..43300 and #99023..99029. Each pass marks the
+/// victim after the tower response or vampirism, before stamina returns.
+pub(crate) fn landed(
+    _: &mut Room<'_>,
+    _: usize,
+    hit: &crate::ecs::progression::Receipt,
+    output: &mut crate::ecs::progression::ImpactSpan<'_>,
+) {
+    if hit.contact.effect == crate::ImpactEffect::IdrisChakram {
+        output.tail().push(
+            HeroAbilityEvent::ChakramHit {
+                source: hit.contact.src,
+                target: hit.target,
+            }
+            .into(),
+        );
+    }
+}
+
 pub(crate) fn throw(
     world: &mut Room<'_>,
     events: &mut Vec<Event>,
@@ -229,7 +248,12 @@ impl crate::combat::persistent_spells::TimedSpell for Chakram {
             ..self.clone()
         }
     }
-    fn advance(&mut self, world: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+    fn advance(
+        &mut self,
+        _: bevy_ecs::entity::Entity,
+        world: &mut Room<'_>,
+        events: &mut Vec<Event>,
+    ) -> bool {
         let source = self.source;
         let reason = if world.winner.is_some() {
             crate::ProjectileEnd::MatchEnded
@@ -265,7 +289,7 @@ impl Chakram {
         let kit = world.hero_kit_enabled();
         if let Some(due) = self.launch_at {
             // ARAL 00 #8866: stun before release, payment and no 040F.
-            if world.entities.status(owner).stun_until > world.tick {
+            if world.entities.status(owner).stun.active(world.tick) {
                 return Err(crate::ProjectileEnd::SourceLost);
             }
             if world.tick < due {

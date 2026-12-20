@@ -455,8 +455,8 @@ fn is_likely_mobile(
         .get::<crate::ecs::components::ActorOrder>(handle)
         .expect("live actor order");
     if actor.stats.speed <= 0.0
-        || ability.status.stun_until > tick
-        || ability.status.root_until > tick
+        || ability.status.stun.active(tick)
+        || ability.status.root.active(tick)
         || ability.status.channel_until >= tick
         || ability.cast.is_some()
         || clock.winding.is_some()

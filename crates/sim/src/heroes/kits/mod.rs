@@ -1,61 +1,78 @@
 //! Registry of hero kit specifications across all 61 heroes in `abilities.json`.
 
+pub(crate) mod alpha;
+pub(crate) mod amael;
+pub(crate) mod ardan_strike;
+pub(crate) mod ardan_vanguard;
 mod assassins_snipers;
-pub(crate) use assassins_snipers::{
-    anka_dagger_impact, baron_rocket_splash, baron_rocket_splash_at, caine_execution_impact,
-    caine_fire_basic, idris_unlocked_paths_for_room, inara_treant_leap, kinetic_plasma_impact,
-    miho_apply_keen_eye, ringo_hellfire_impact, ringo_spiked_brew_bounce, ringo_split_shot,
-    silvernail_bolt_impact, vox_resonance_bounce, vox_resonance_impact, vox_sonic_zoom_volley,
-    ylva_release_charge,
-};
 pub(crate) mod baptiste;
+mod blood_for_blood;
 pub(crate) mod caine;
 mod captains_supports;
 pub(crate) mod gauntlet;
 pub(crate) mod glaive;
+pub(crate) mod gwen;
+pub(crate) mod hellfire;
+mod inara;
+pub(crate) mod jump_jets;
+pub(crate) mod lance;
+mod mages;
+pub(crate) mod red_mist;
+pub(crate) mod shimmer_strike;
+pub(crate) mod skaarf;
+mod strike_damage;
+mod targeted_strike;
+mod warriors_brawlers;
+pub(crate) mod ylva;
+
+pub(crate) use assassins_snipers::{
+    anka_dagger_impact, baron_rocket_splash, baron_rocket_splash_at, caine_execution_impact,
+    caine_fire_basic, idris_unlocked_paths_for_room, kinetic_plasma_impact, miho_apply_keen_eye,
+    ringo_hellfire_impact, ringo_spiked_brew_bounce, ringo_split_shot, silvernail_bolt_impact,
+    vox_resonance_bounce, vox_resonance_impact, vox_sonic_zoom_volley, ylva_release_charge,
+};
 pub(crate) use captains_supports::{
     LANCE_STAMINA_PAUSE, churnwalker_hook_impact, fortress_apply_bleed_stack, land_lance_dash,
     lorelai_spawn_splash, viola_harmony, yates_hook_impact,
 };
-mod mages;
-pub(crate) mod shimmer_strike;
-pub(crate) mod skaarf;
+pub(crate) use inara::inara_treant_leap;
 pub(crate) use mages::{
     WARHAWK_GRENADE_ZONE, magnus_apply_mark, magnus_oblivion, magnus_split, petal_seed_tick,
-    skye_barrage_cooldown, skye_barrage_damage, varya_chain, varya_chain_charge,
+    skye_barrage_cooldown, skye_barrage_damage, varya_beam, varya_chain_charge,
     warhawk_fire_barrage,
 };
 #[cfg(test)]
 mod event_inventory;
 #[cfg(test)]
 mod tests;
-mod warriors_brawlers;
+pub(crate) use targeted_strike::TargetedStrike;
 pub(crate) use warriors_brawlers::{
-    alpha_start_core_charge, land_into_the_fray, rupture_ground, tony_rise_punch, valkyrie_impact,
+    aral_alpha_overload, aral_rona_damaged, land_core_charge, land_into_the_fray, rupture_ground,
+    tony_rise_punch, valkyrie_impact,
 };
 
 pub(super) use halcyon_data::{AbilitySlot as S, EntityTemplate as T};
 
-use crate::combat::AbilitySlot;
-use crate::ecs::score::DamageSchool;
+use crate::Position;
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, CastTargeting, FixedDashKind, HeroKitContext, HeroKitSpec,
-    HeroSlot, KitEffect, KitEffectKind, seconds_to_ticks,
+    HeroSlot, KitEffect, KitEffectKind, flight::Travel, seconds_to_ticks,
 };
-use crate::{Position, TICK_HZ};
 
+use amael::AMAEL;
 use assassins_snipers::{
-    ANKA, BARON, CAINE, GWEN, IDRIS, INARA, KESTREL, KINETIC, KOSHKA, MIHO, REZA, RINGO, SAW,
-    SILVERNAIL, TAKA, VOX, YLVA,
+    ANKA, BARON, CAINE, GWEN, IDRIS, KESTREL, KINETIC, KOSHKA, MIHO, REZA, RINGO, SAW, SILVERNAIL,
+    TAKA, VOX, YLVA,
 };
 use captains_supports::{
     ADAGIO, ARDAN, CATHERINE, CHURNWALKER, FLICKER, FORTRESS, GRACE, HERO057, HERO062, HERO999,
     LANCE, LANCEBALL_LANCE, LORELAI, LYRA, PHINN, VIOLA, YATES,
 };
+use inara::INARA;
 use mages::{CELESTE, ISHTAR, KARAS, MAGNUS, MALENE, PETAL, SAMUEL, SKAARF, SKYE, VARYA, WARHAWK};
 use warriors_brawlers::{
-    ALPHA, AMAEL, BAPTISTE, BLACKFEATHER, GLAIVE, GRUMPJAW, JOULE, KENSEI, KRUL, LEO, OZO, REIM,
-    RONA, SANFENG, SHIN, TONY,
+    ALPHA, BAPTISTE, BLACKFEATHER, GLAIVE, GRUMPJAW, JOULE, KENSEI, KRUL, LEO, OZO, REIM, RONA,
+    SANFENG, SHIN, TONY,
 };
 
 pub(super) fn clamp_pos(p: Position) -> Position {
@@ -181,77 +198,47 @@ fn fixed_dash(
         }
         dest = point(lo);
     }
-    let impact_tick = ctx.tick + seconds_to_ticks(travel);
-    ctx.kit_or_insert().forced_move_lock_until = impact_tick;
-    if dest != origin {
-        // Impale and Trampoline use planar distance. Combat Roll, Once
-        // More, Gauntlet and Into the Fray use the full 0403 destination vector
-        // from a zero-height origin (ARAL 04, 29/29 within 1e-6).
-        let elevation = if matches!(
-            kind,
-            FixedDashKind::Lance(crate::heroes::engine::LanceLanding::Impale { .. })
-                | FixedDashKind::Trampoline
-        ) {
-            0.
-        } else {
-            ctx.room.ground_height(dest).unwrap_or_default()
-        };
-        ctx.emit_forced_move(
-            ctx.caster_id(),
-            crate::ForcedMoveKind::Dash,
-            origin,
-            dest,
-            origin.dist(dest).hypot(elevation) / travel,
-            0.,
-            travel,
-        );
-        if rollout {
-            ctx.attach_dash_projectile(crate::DashProjectile::Rollout, origin);
+    let projectile = rollout.then_some(crate::DashProjectile::Rollout);
+    launch_fixed_dash(ctx, dest, travel, kind, projectile);
+}
+
+fn launch_fixed_dash(
+    ctx: &mut HeroKitContext<'_, '_>,
+    dest: Position,
+    travel: f32,
+    kind: FixedDashKind,
+    projectile: Option<crate::DashProjectile>,
+) {
+    let origin = ctx.caster_pos();
+    // Impale and Trampoline use planar distance. Combat Roll, Once
+    // More, Gauntlet and Into the Fray use the full 0403 destination vector
+    // from a zero-height origin (ARAL 04, 29/29 within 1e-6).
+    let elevation = if matches!(
+        kind,
+        FixedDashKind::Lance(crate::heroes::engine::LanceLanding::Impale { .. })
+            | FixedDashKind::Trampoline
+    ) {
+        0.
+    } else if matches!(
+        kind,
+        FixedDashKind::ArcRecursion { .. } | FixedDashKind::Strike(_)
+    ) {
+        ctx.room.dash_height(dest).unwrap_or_default()
+    } else {
+        ctx.room.ground_height(dest).unwrap_or_default()
+    };
+    Travel::timed(origin, dest, travel, elevation).launch_with(ctx, |ctx| {
+        if dest != origin
+            && let Some(projectile) = projectile
+        {
+            ctx.attach_dash_projectile(projectile, origin);
         }
-    }
-    ctx.spawn_effect(
-        KitEffectKind::FixedDash {
-            start_tick: ctx.tick,
-            impact_tick,
-            kind,
-        },
-        origin,
-        dest,
-    );
+        kind
+    });
 }
 
 pub(super) fn move_toward_or_dash(ctx: &mut HeroKitContext<'_, '_>, goal: Position) {
     let _ = ctx.move_self(goal);
-}
-
-pub(super) fn spawn_single_hit_dot(
-    ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
-    target_idx: usize,
-    tick_dmg: f32,
-    school: DamageSchool,
-    dur_sec: f32,
-    minion_mult: f32,
-) {
-    if target_idx >= ctx.room.entities.len() || tick_dmg <= 0.0 || dur_sec <= 0.0 {
-        return;
-    }
-    let pos = ctx.room.entities.position(target_idx);
-    let target_id = ctx.room.entities[target_idx].id;
-    ctx.spawn_effect(
-        KitEffectKind::DoT {
-            ability_slot: slot.idx() as u8,
-            target_id,
-            tick_damage: tick_dmg,
-            school,
-            ticks_interval: TICK_HZ,
-            next_tick: ctx.tick + TICK_HZ,
-            end_tick: ctx.tick + seconds_to_ticks(dur_sec),
-            minion_mult,
-        },
-        pos,
-        pos,
-    );
 }
 
 pub(super) fn has_nearby_active_zone(

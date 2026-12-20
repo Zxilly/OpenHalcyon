@@ -162,7 +162,8 @@ impl crate::Room<'_> {
             }
             return Ok(());
         };
-        if let Some(modeled) = ModeledTalent::parse(id) {
+        let spec = crate::heroes::talents::find_talent(id).ok_or("unknown talent")?;
+        if let crate::heroes::talents::TalentSpecial::Modeled(modeled) = spec.special {
             let talent = data.talent_definition(id).ok_or("unknown talent")?;
             let template = modeled.hero().as_raw();
             if template != type_id
@@ -212,7 +213,6 @@ impl crate::Room<'_> {
             return Ok(());
         }
 
-        let spec = crate::heroes::talents::find_talent(id).ok_or("unknown talent")?;
         if let Some(expected_hero) = spec.hero_id {
             let matches_data = data
                 .type_id(expected_hero)
@@ -638,7 +638,7 @@ mod tests {
         assert!(first.iter().any(
             |event| matches!(event,Event::Combat(CombatEvent::Damage{source:1,target:2,amount,..}) if *amount==75.)
         ));
-        assert_eq!(w.entities.status(1).stun_until, 16);
+        assert_eq!(w.entities.status(1).stun.until(), 16);
         assert_eq!(
             w.entities
                 .status(0)
@@ -716,9 +716,9 @@ mod tests {
         w.tick = 31;
         w.advance_overwhelm(0, &mut events);
         assert_eq!(w.entities.hp(1), old_hp - 110.);
-        assert_eq!(w.entities.status(1).stun_until, 47);
-        assert_eq!(w.entities.status(2).stun_until, 0);
-        assert_eq!(w.entities.status(3).stun_until, 0);
+        assert_eq!(w.entities.status(1).stun.until(), 47);
+        assert_eq!(w.entities.status(2).stun.until(), 0);
+        assert_eq!(w.entities.status(3).stun.until(), 0);
         w.advance_overwhelm(0, &mut events);
         assert_eq!(w.entities.hp(1), old_hp - 110.);
     }
@@ -894,13 +894,12 @@ mod tests {
             },
         )
         .unwrap();
-        w.tick = 22;
-        w.advance_cast(0, &mut Vec::new());
-        let mut events = Vec::new();
-        for _ in 0..100 {
-            w.tick += 1;
-            w.advance_spell_family::<crate::combat::SpellEffect>(&mut events);
-        }
+        // Use the running cast, homing projectile and periodic effect
+        // schedulers. A single distance-at-release timer cannot exercise
+        // the impact and the following area pulses.
+        let events = (0..8 * crate::TICK_HZ)
+            .flat_map(|_| w.step())
+            .collect::<Vec<_>>();
         for target in [2, 4] {
             let hits: Vec<_> = events
                 .iter()
@@ -978,15 +977,74 @@ mod tests {
         w.entities[0].item_stats.crystal = 20.;
         w.entities[1].stats.shield = 0.;
         let hp = w.entities.hp(1);
+        let energy = w.entities.energy(0);
         w.command(1, cast).unwrap();
-        w.tick = 4;
-        w.advance_cast(0, &mut Vec::new());
-        assert!((hp - w.entities.hp(1) - (80. + 1.25 * 20.) * 1.09).abs() < 0.001);
+        assert_eq!(w.entities.energy(0), energy - 40.);
+        let events = w.step();
+        assert!(events.iter().any(
+            |event| matches!(event, Event::Combat(CombatEvent::CastStarted {
+            source: 1, slot: AbilitySlot::A, target, energy_spent: Some(40.), ..
+        }) if *target == t)
+        ));
+        assert!(events.contains(&Event::Combat(CombatEvent::CastReleased {
+            source: 1,
+            slot: AbilitySlot::A,
+            target: t,
+            energy_spent: None,
+        })));
+        let projectile = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Combat(CombatEvent::ProjectileSpawned {
+                    projectile,
+                    source: 1,
+                    slot: Some(AbilitySlot::A),
+                    def_override: Some(crate::ProjectileDefinition::RingoAchilles),
+                    kind: crate::ProjectileLaunchKind::Tracked { target: 2 },
+                    ..
+                }) => Some(*projectile),
+                _ => None,
+            })
+            .expect("targeted shot at release");
+        assert_eq!(w.entities.hp(1), hp);
         assert_eq!(
             w.entities.cooldown(0)[0],
-            4 + (180_f32 * 1.29).ceil() as u64
+            w.tick + (180_f32 * 1.29).ceil() as u64
+        );
+        // Check the contact event. The eighth map tick can restore missing
+        // HP, so a later aggregate balance does not measure this attack.
+        let mut contacts = Vec::new();
+        for _ in 0..9 {
+            for event in w.step() {
+                if let Event::Combat(CombatEvent::Damage {
+                    projectile: Some(id),
+                    source: 1,
+                    target: 2,
+                    effect: crate::ImpactEffect::RingoAchillesShot,
+                    amount,
+                    ..
+                }) = event
+                {
+                    assert_eq!(id, projectile);
+                    contacts.push(amount);
+                }
+            }
+        }
+        assert_eq!(contacts.len(), 1);
+        assert_eq!(w.entities.energy(0), energy - 40.);
+        assert!(
+            (contacts[0] - (80. + 1.25 * 20.) * 1.09).abs() < 0.001,
+            "{contacts:?}"
         );
         w.set_named_talent(1, None, data).unwrap();
+        let deadline = w.entities.status(1).attack_reveal_until[0];
+        assert!(deadline > w.tick && deadline < 500);
+        w.entities.set_position(1, Position { x: 19.5, y: 0. });
+        w.tick = deadline - 1;
+        assert!(w.visible_index(0, 1));
+        w.tick = deadline;
+        assert!(!w.visible_index(0, 1));
+        w.entities.set_position(1, Position { x: 10., y: 0. });
         w.tick = 500;
         assert_eq!(w.command(1, cast), Err("cast out of range"));
         w.entities.set_position(1, Position { x: 19.3, y: 0. });
@@ -995,9 +1053,41 @@ mod tests {
         assert!(!w.visible_index(0, 1));
         w.entities.set_hp(0, 100.);
         w.entities.set_energy(0, 100.);
-        w.step();
-        assert!((w.entities.hp(0) - 100. - (3.15 + 3. * 0.23) / 20.).abs() < 0.001);
-        assert!((w.entities.energy(0) - 100. - (2.2 + 3. * 0.15) / 20.).abs() < 0.001);
+        // At level four the two ARAL map pulses precede the 1 Hz base
+        // update. The 35% ARAL bonus applies only to the energy rate.
+        let mut hp = 100.;
+        let mut energy = 100.;
+        let energy_rate = (2.2 + 3. * 0.15) * 1.35;
+        for age in 1..=crate::TICK_HZ {
+            let events = w.step();
+            let delta = match age {
+                8 | 18 => Some((w.entities.max_hp(0) - hp) * 0.02),
+                20 => Some(3.15 + 3. * 0.23),
+                _ => None,
+            };
+            hp += delta.unwrap_or_default();
+            if age == crate::TICK_HZ {
+                energy += energy_rate;
+            }
+            assert_eq!(w.entities.hp(0), hp, "HP after {age} ticks");
+            assert_eq!(w.entities.energy(0), energy, "energy after {age} ticks");
+            let restored = events.iter().filter_map(|event| match event {
+                Event::Progression(ProgressionEvent::HealthRegenerated { id: 1, delta }) => {
+                    Some(*delta)
+                }
+                _ => None,
+            });
+            assert!(restored.eq(delta), "HP updates after {age} ticks");
+            let mana = events.iter().filter_map(|event| match event {
+                Event::Progression(ProgressionEvent::EnergyRestored {
+                    id: 1,
+                    amount,
+                    energy,
+                }) => Some((*amount, *energy)),
+                _ => None,
+            });
+            assert!(mana.eq((age == crate::TICK_HZ).then_some((energy_rate, energy))));
+        }
     }
 
     #[test]
@@ -1027,7 +1117,8 @@ mod tests {
             if interrupt {
                 // #8866..8901. A rejected cast would not have paid 30.
                 advance(&mut w, 4);
-                w.entities.status_mut(0).stun_until = w.tick + 3;
+                let until = w.tick + 3;
+                w.entities.status_mut(0).stun.set_unattributed(until);
             } else {
                 advance(&mut w, 7);
                 w.entities.set_hp(0, 0.);

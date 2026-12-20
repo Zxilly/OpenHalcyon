@@ -172,6 +172,12 @@ fn install(ecs: &mut Ecs) {
         (spawn_tick_waves, team_upkeep)
             .chain()
             .in_set(TickPhase::SpawnersAndEconomy),
+        // Include ARAL's 270th / 570th payment, even when pulse ten
+        // settles on the boundary. A terminal impact still gets a sample.
+        milestones
+            .run_if(milestone_due::<true>)
+            .after(TickPhase::SpawnersAndEconomy)
+            .before(TickPhase::ItemsAndPassives),
         (advance_active_effects, advance_passives)
             .chain()
             .in_set(TickPhase::ItemsAndPassives),
@@ -179,7 +185,7 @@ fn install(ecs: &mut Ecs) {
         actor_turns.in_set(TickPhase::ActorTurns),
         (
             crate::ecs::actors::remove_defeated_units.run_if(contested),
-            milestones.run_if(milestone_due),
+            milestones.run_if(milestone_due::<false>),
             sync_visibility_and_shield_expirations,
         )
             .chain()
@@ -197,8 +203,9 @@ fn install(ecs: &mut Ecs) {
 fn contested(frame: Res<Frame>) -> bool {
     frame.after_effects
 }
-fn milestone_due(frame: Res<Frame>) -> bool {
+fn milestone_due<const ARAL: bool>(frame: Res<Frame>) -> bool {
     matches!(frame.state.tick,t if t==300*TICK_HZ || t==600*TICK_HZ)
+        && matches!(frame.state.layout, super::rules::Layout::Aral { .. }) == ARAL
 }
 
 fn with_room<R>(
@@ -216,6 +223,7 @@ fn with_room<R>(
             let mut room = Room {
                 entities,
                 state: StateSlot::Scoped(state),
+                impact_projectile: None,
             };
             f(&mut room, events, diagnostics.as_mut())
         })
@@ -235,6 +243,7 @@ fn spell_families(ecs: &mut Ecs) {
     let contested = with_room(ecs, |room, events, _| {
         room.advance_aral_turrets(events);
         room.advance_spell_family::<crate::combat::SpellEffect>(events);
+        room.advance_spell_family::<crate::heroes::native::reim::Frost>(events);
         room.advance_spell_family::<crate::heroes::native::chakram::Chakram>(events);
         room.advance_spell_family::<crate::heroes::native::lorelai::Water>(events);
         room.advance_spell_family::<crate::heroes::native::bulwark::Field>(events);

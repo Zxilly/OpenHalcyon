@@ -8,15 +8,18 @@ mod heroes;
 mod items;
 pub mod maps;
 mod nav;
+mod periodic;
 
 pub use ai::{
     AbilityRole, ActiveItemCategory, ActiveItemIntent, BotDiagnostics, BotHeroDiagnostics,
     ClassifiedAbility, HeroIntentCatalog, HeroKitIntent, HeroPolicyDecision, MacroMode,
     ObjectiveInfo, ObjectiveKind, TargetPattern, ThreatAssessment,
 };
+pub use combat::casting::{CancelledWindup, CastPreview, CooldownAt, DebitAt};
 pub use combat::native_learn::{
     known_native_learn_operand, native_learn_operand, native_learn_request,
 };
+pub use combat::shot::BasicLaunch;
 pub use combat::{ATTACK_REVEAL_DURATION_BITS, ATTACK_REVEAL_TICKS, AbilitySlot, CastTarget};
 pub use ecs::ace::{AceBuff, AceChange, AceEffect};
 pub use ecs::actors::{ActorView, Actors, MutView};
@@ -25,12 +28,16 @@ pub use ecs::components::{
     ActorProgression, ActorReplicatedStats, ActorShieldState, ActorTransform, ActorVisibilityState,
     ActorVitals,
 };
+pub use ecs::control::Displacement;
 pub use ecs::events::{
-    ActiveCombatChild, ActiveSimBuff, ArcRecursionPhase, AssistShare, CastProjectile, CombatEvent,
-    CombatFeedback, DamagePresentation, DashProjectile, Event, FeedbackEffect, ForcedMoveKind,
-    HealKind, HeroAbilityEvent, ItemEvent, LifecycleEvent, LyraHeavyRelease, ObjectiveEvent,
-    ProgressionEvent, ProjectileDefinition, ProjectileEnd, ProjectileId, ProjectileLaunchKind,
-    RewardSource, SimBuffKind, SkyeVolleyShape,
+    ActiveCombatChild, ActiveSimBuff, ArcRecursionPhase, AssistShare, AttackItem, AttackItemChange,
+    AttackItemState, CastProjectile, CombatEvent, CombatFeedback, DamagePresentation,
+    DashProjectile, DefensiveItem, DelayedStun, DisplacementLock, EquipmentHeal, Event,
+    FeedbackEffect, ForcedMoveInterruption, ForcedMoveKind, HealKind, HeroAbilityEvent,
+    ImpactEffect, ImpactSight, ItemEvent, ItemSlow, LifecycleEvent, LyraHeavyRelease,
+    MagnusTrigger, ObjectiveEvent, ProgressionEvent, ProjectileDefinition, ProjectileEnd,
+    ProjectileId, ProjectileLaunchKind, RewardSource, SecondaryOrigin, SimBuffKind,
+    SkyeVolleyShape, TeamItemEffect, VoxResonanceTrigger, YlvaMineContact,
 };
 pub use ecs::rules::{SOLO_CRYSTAL_START_INSTANCES, WorldRules};
 pub use ecs::score::{
@@ -38,8 +45,8 @@ pub use ecs::score::{
     PlayerScore, TeamScore,
 };
 pub use ecs::world::{
-    Command, Entity, FlatSpeedDecay, HeroStatLayers, HeroWireItemSlot, ImpactEffect, Kind,
-    MoveSpeedSnapshot, Position, Room, RoomState, TICK_HZ, World, rules_digest, rules_version,
+    Command, Entity, FlatSpeedDecay, HeroStatLayers, HeroWireItemSlot, Kind, MoveSpeedSnapshot,
+    Position, Room, RoomState, TICK_HZ, World, rules_digest, rules_version,
 };
 pub use halcyon_data::RULES_VERSION;
 pub use heroes::engine::spin_up::{SPIN_UP_ATTACK_SPEED, SPIN_UP_MOVE_SPEED};
@@ -50,13 +57,18 @@ pub use heroes::kits::caine::{
     CainePerk, CaineTimer,
 };
 pub use heroes::native::amael::KickKind;
+pub use heroes::native::reboot::AlphaRebootTimer;
+pub use heroes::native::sigil::SigilDebit;
+pub use heroes::native::skedaddle::GWEN_TRAVEL_STEP;
 pub use heroes::talents::TalentStatBonus;
+pub use items::actives::CapacitorTrigger;
 pub use items::actives::DamageOrigin;
 pub use items::actives::ItemTarget;
 pub use items::actives::STORMGUARD_COOLDOWN_KEY;
 pub use items::aral_inventory::{ARAL_ITEM_CAPACITY, AralInventory, AralItem, AralStarter};
 pub use items::shop::{
     BasicItem, HeldItem, ItemSale, ItemStats, NativeItemStat, Purchase, PurchaseDelivery,
+    RemainingEquipment,
 };
 pub use items::vision_devices::{VisionDevice, VisionDeviceKind};
 pub use maps::aral::{

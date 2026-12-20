@@ -1,9 +1,11 @@
-//! Assassin & sniper hero kit specifications (17 heroes).
+//! Assassin & sniper hero kit specifications.
 
 #[allow(unused_imports)]
-use super::{S, T, clamp_pos, slot, spawn_single_hit_dot, sub, unit_dir, variant};
+use super::{S, T, clamp_pos, slot, sub, unit_dir, variant};
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
+use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
+
 #[allow(unused_imports)]
 use crate::ecs::score::DamageSchool;
 #[allow(unused_imports)]
@@ -13,6 +15,7 @@ use crate::heroes::engine::{
     PrimitiveEffect, ResourceKind, ValueSpec, marks, seconds_to_ticks,
 };
 use crate::heroes::engine::{HomingImpact, ProjectileImpact};
+use crate::heroes::native::vox;
 #[allow(unused_imports)]
 use crate::heroes::talents::TalentSpecial;
 #[allow(unused_imports)]
@@ -55,29 +58,26 @@ fn anka_on_kill_assist(ctx: &mut HeroKitContext<'_, '_>, _v: usize, _k: bool, is
 
 fn anka_a_recast(
     ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
+    slot: AbilitySlot,
     rank: u8,
-    _target: CastTarget,
+    target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let tid = ctx.kit().map_or(0, |k| k.recast_target[0]);
-    ctx.clear_recast(AbilitySlot::A);
-    if let Some(j) = ctx.room.index(tid)
-        && ctx.room.entities.hp(j) > 0.0
-        && !ctx.room.is_untargetable(j)
-        && ctx.consume_mark(j, marks::ANKA_MARKED) > 0
-    {
-        let dest = ctx.room.entities.position(j);
-        ctx.move_self_forced(dest, crate::ForcedMoveKind::Blink, 80.0, 0.0);
-        let dmg = ctx.vars("Ability__Anka__A2", rank).var_cp(
-            "Damage",
-            [50.0, 85.0, 120.0, 155.0, 225.0],
-            0.6,
-        ) * ctx.talent_dmg_mult(AbilitySlot::A);
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        let spd = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(3.0);
-        let dur = ctx.talent_mod("BONUS_MOVESPEED_DURATION").unwrap_or(2.0);
-        ctx.add_decaying_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, dur);
+    let j = ctx.resolve_target_idx(target).ok_or("no blink target")?;
+    if ctx.consume_mark(j, marks::ANKA_MARKED) == 0 {
+        return Err("invalid marked target");
     }
+    ctx.clear_recast(slot);
+    let dest = ctx.room.entities.position(j);
+    ctx.move_self_forced(dest, crate::ForcedMoveKind::Blink, 80.0, 0.0);
+    let dmg = ctx.vars("Ability__Anka__A2", rank).var_cp(
+        "Damage",
+        [50.0, 85.0, 120.0, 155.0, 225.0],
+        0.6,
+    ) * ctx.talent_dmg_mult(AbilitySlot::A);
+    ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
+    let spd = ctx.talent_mod("BONUS_MOVESPEED_STRENGTH").unwrap_or(3.0);
+    let dur = ctx.talent_mod("BONUS_MOVESPEED_DURATION").unwrap_or(2.0);
+    ctx.add_decaying_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, dur);
     Ok(true)
 }
 
@@ -214,7 +214,8 @@ pub(super) static ANKA: HeroKitSpec = HeroKitSpec::new(
 )
 .with_variants(&[variant(
     HeroSlot::A2,
-    sub("Ability__Anka__A2", CastTargeting::Directional)
+    sub("Ability__Anka__A2", CastTargeting::TargetLocationOrEntity)
+        .with_gate(CastGate::RequiresStoredMark(marks::ANKA_MARKED))
         .with_range(ValueSpec::constant(60.0))
         .with_cd(ValueSpec::var("Cooldown", [12.0, 12.0, 12.0, 12.0, 8.0]))
         .with_exec(anka_a_recast),
@@ -292,56 +293,6 @@ pub(crate) fn baron_rocket_splash_at(
     }
 }
 
-fn baron_b_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    _slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    let origin = ctx.caster_pos();
-    let goal = ctx.resolve_target_pos(target, 10.0);
-    if rank >= 5 {
-        ctx.set_unstoppable(ctx.caster, 1.0);
-    }
-    if let Some(landing) = ctx.room.project_spell_landing(goal) {
-        ctx.room.place_spell_actor(ctx.caster, landing, ctx.events);
-        if landing != origin {
-            let dist = origin.dist(landing);
-            let speed = 20.0;
-            ctx.emit_forced_move(
-                ctx.caster_id(),
-                crate::ForcedMoveKind::Bounce,
-                origin,
-                landing,
-                speed,
-                3.5,
-                (dist / speed).max(0.25),
-            );
-        }
-    }
-    let v = ctx.vars("Ability__Baron__B", rank);
-    let spd = v.var_wp("Quick Attack Speed", [0.5, 0.6, 0.7, 0.8, 1.0], 0.003);
-    let dur = v.var("Quick Attack Duration", [2.1; 5]);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, dur);
-    // Landing from Jump Jets immediately reloads Baron's rocket launcher so his
-    // next basic attack fires a rapid 2-rocket volley (3 rockets with Talent_Baron_TurboJets).
-    ctx.reset_attack_cd();
-    let is_turbo_jets = ctx.talent_special() == TalentSpecial::BaronTurboJetsTripleShot;
-    let total_rockets: u8 = if is_turbo_jets { 3 } else { 2 };
-    let shot_mult = if is_turbo_jets {
-        ctx.talent_mod("TRIPLE_SHOT_DAMAGE").unwrap_or(0.70)
-    } else {
-        1.0
-    };
-    ctx.empower_next_attacks(total_rockets, 0.0, false, 0.0, 0.0, 0.0, 0.0, dur);
-    let kit = ctx.kit_or_insert();
-    kit.counters[0] = 0;
-    kit.counters[1] = 0;
-    kit.timers[0] = 0;
-    kit.values[0] = shot_mult;
-    Ok(true)
-}
-
 static BARON_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::delayed_blast(
     ValueSpec::var("Projectile Travel Time", [1.2; 5]),
     ValueSpec::var("AOE Radius", [3.0; 5]),
@@ -381,13 +332,21 @@ pub(super) static BARON: HeroKitSpec = HeroKitSpec::new(
         .castable_during_movement()
         .with_effects(BARON_A_EFFS),
     slot(T::Baron, S::B, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.1))
+        .with_startup(ValueSpec::var_scaled(
+            "MinDist Startup Delay",
+            [0.5; 5],
+            -0.002,
+            -0.002,
+            0.,
+            0.,
+        ))
+        .with_distance_delay(&super::jump_jets::STARTUP)
         .with_range(ValueSpec::var("Range", [10.0; 5]))
         .with_cost(ValueSpec::var(
             "Energy Cost",
             [130.0, 140.0, 150.0, 160.0, 170.0],
         ))
-        .with_exec(baron_b_cast),
+        .with_exec(super::jump_jets::cast),
     slot(T::Baron, S::C, CastTargeting::GroundPoint)
         .with_range(ValueSpec::var3("Range", [200.0; 3]))
         .with_cost(ValueSpec::var3("Energy Cost", [100.0, 125.0, 150.0]))
@@ -596,6 +555,7 @@ pub(super) static CAINE: HeroKitSpec = HeroKitSpec::new(
         .on_attack(caine_on_basic_attack),
     slot(T::Caine, S::A, CastTargeting::Directional)
         .with_range(ValueSpec::var("RANGE", [8.0, 8.0, 8.0, 8.0, 9.5]))
+        .with_target_check(super::caine::check_ammo)
         .with_exec(caine_a_cast),
     slot(T::Caine, S::B, CastTargeting::Directional)
         .with_range(ValueSpec::var(
@@ -605,6 +565,7 @@ pub(super) static CAINE: HeroKitSpec = HeroKitSpec::new(
         .with_exec(caine_b_cast),
     slot(T::Caine, S::C, CastTargeting::Directional)
         .with_range(ValueSpec::var3("RANGE", [10.0; 3]))
+        .with_target_check(super::caine::check_ammo)
         .with_exec(caine_c_cast),
 )
 .with_resource(ResourceKind::None, 0.0, 0.0, 0.0);
@@ -614,10 +575,21 @@ pub(super) static CAINE: HeroKitSpec = HeroKitSpec::new(
 // ============================================================================
 
 fn gwen_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    if ctx.room.entities.ability_ranks(ctx.caster)[1] > 0 {
+    if !ctx.room.is_aral_lane() && ctx.room.entities.ability_ranks(ctx.caster)[1] > 0 {
         let last_dmg = ctx.kit().map_or(0, |k| k.last_damaged_tick);
         if last_dmg == 0 || ctx.tick >= last_dmg + TICK_HZ * 5 {
-            ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.6, 3);
+            // In these scenes the permanent controller (812) owns the
+            // travel bonus. Its refresh must not create a flat boost (21).
+            let controller = ctx.room.is_5v5_enabled()
+                || ctx.room.blitz_state().is_some_and(|blitz| {
+                    blitz.variant == crate::maps::blitz::BlitzVariant::Standard
+                });
+            if controller {
+                ctx.add_mark_ticks(ctx.caster, marks::GWEN_TRAVEL, 1, 1, 3);
+                ctx.bind_mark_stats(marks::GWEN_TRAVEL, &[(BuffStatKind::MoveSpeedFlat, 0.6)]);
+            } else {
+                ctx.add_buff_ticks(ctx.caster, BuffStatKind::MoveSpeedFlat, 0.6, 3);
+            }
         }
     }
 }
@@ -653,7 +625,7 @@ fn gwen_legacy_basic_attack(
 
 static GWEN_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::cone_wave(
     ValueSpec::var("Range", [10.0; 5]),
-    28.0,
+    super::gwen::HALF_ANGLE,
     ValueSpec::dmg(0, [60.0, 105.0, 150.0, 195.0, 240.0], 2.0, 0.65, 0.0),
     DamageKind::Weapon,
 )
@@ -693,15 +665,13 @@ fn rotate_dir(dx: f32, dy: f32, deg: f32) -> (f32, f32) {
 
 fn gwen_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
+    _slot: AbilitySlot,
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let v = ctx.vars("Ability__Gwen__C", rank);
     let range = v.var3("Range", [14.0; 3]);
-    let speed = v.var3("Shot Speed", [18.0; 3]);
-    let dmg = v.dmg3(0, [300.0, 400.0, 500.0], 2.5, 1.0, 0.0);
-    let stun = v.var3("Stun Duration", [0.9, 1.2, 1.5]);
+    let (card, definition) = super::gwen::card(ctx, rank);
     let (origin, (dx, dy), _) = ctx.aim_ray(target, range);
     let angles: &[f32] = if ctx.talent_special() == TalentSpecial::GwenThreeCards {
         &[-15.0, 0.0, 15.0]
@@ -714,21 +684,7 @@ fn gwen_c_cast(
             x: origin.x + rx * range,
             y: origin.y + ry * range,
         });
-        ctx.spawn_effect(
-            KitEffectKind::projectile(
-                slot.idx() as u8,
-                rank,
-                speed / TICK_HZ as f32,
-                0.9,
-                dmg,
-                DamageSchool::Weapon,
-            )
-            .with_piercing()
-            .with_cc(seconds_to_ticks(stun), 0, 0)
-            .with_minion_mult(0.5),
-            origin,
-            end,
-        );
+        ctx.spawn_effect_with_projectile(card.clone(), origin, end, definition);
     }
     Ok(true)
 }
@@ -745,7 +701,8 @@ pub(super) static GWEN: HeroKitSpec = HeroKitSpec::new(
             "Energy Cost",
             [50.0, 55.0, 60.0, 65.0, 70.0],
         ))
-        .with_effects(GWEN_A_EFFS),
+        .with_effects(GWEN_A_EFFS)
+        .with_exec(super::gwen::buckshot),
     slot(T::Gwen, S::B, CastTargeting::InstantSelf)
         .with_cost(ValueSpec::var(
             "Energy Cost",
@@ -816,7 +773,7 @@ fn idris_shroudstep_dash(ctx: &mut HeroKitContext<'_, '_>, aim: Position) {
     };
     let origin = ctx.caster_pos();
     let status = ctx.room.entities.status(ctx.caster);
-    if origin.dist(aim) < 0.001 || status.root_until > ctx.tick || status.stun_until > ctx.tick {
+    if origin.dist(aim) < 0.001 || status.root.active(ctx.tick) || status.stun.active(ctx.tick) {
         return;
     }
     let (dx, dy) = unit_dir(origin, aim);
@@ -956,7 +913,11 @@ fn idris_dash_uses_direction_and_clips_at_terrain_without_extending_its_lock() {
         world.enable_builtin_hero_kits();
         world.entities[0].type_id = T::Idris.as_raw();
         world.entities.set_position(0, origin);
-        world.entities.status_mut(0).root_until = u64::from(rooted);
+        world
+            .entities
+            .status_mut(0)
+            .root
+            .set_unattributed(u64::from(rooted));
         let mut events = Vec::new();
         idris_shroudstep_dash(&mut HeroKitContext::new(&mut world, &mut events, 0), aim);
         let end = world.entities.position(0);
@@ -982,6 +943,62 @@ fn idris_dash_uses_direction_and_clips_at_terrain_without_extending_its_lock() {
             );
         }
         assert_eq!(motions.next(), None);
+    }
+}
+
+#[test]
+fn aral_idris_shroudstep_barrier_waits_for_the_last_blocked_contact() {
+    use crate::{CombatEvent, Event, HeroAbilityEvent};
+    for (age, ready) in [(139, false), (140, true)] {
+        let mut world = crate::World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_aral_lane().unwrap();
+        world.enable_builtin_hero_kits();
+        world.entities[0].type_id = T::Idris.as_raw();
+        world.entities.set_ability_ranks(0, [1, 0, 0]);
+        world.entities.clear_hero_kit(0);
+        let mut events = Vec::new();
+        let hp = world.entities.hp(0);
+        for tick in [600, 620] {
+            world.tick = tick;
+            world.advance_aral_stage(&mut events);
+            events.clear();
+            world.apply_damage(
+                2,
+                1,
+                0,
+                70.,
+                (DamageSchool::Crystal, crate::ImpactEffect::VaryaStrike),
+                &mut events,
+            );
+            assert_eq!(world.entities.hp(0), hp);
+            assert!(
+                !events
+                    .iter()
+                    .any(|e| matches!(e, Event::Combat(CombatEvent::Damage { .. })))
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(
+                        e,
+                        Event::HeroAbility(HeroAbilityEvent::IdrisContactLockout { target: 1 })
+                    ))
+                    .count(),
+                1
+            );
+        }
+        world.tick += age;
+        let pos = world.entities.position(0);
+        idris_a_cast(
+            &mut HeroKitContext::new(&mut world, &mut events, 0),
+            AbilitySlot::A,
+            1,
+            CastTarget::Point(pos),
+        )
+        .unwrap();
+        assert_eq!(world.entities.shield_state(0).barrier > 0., ready);
     }
 }
 
@@ -1075,6 +1092,7 @@ pub(super) static IDRIS: HeroKitSpec = HeroKitSpec::new(
         .with_exec(idris_b_cast),
     slot(T::Idris, S::C, CastTargeting::TargetAnyHero)
         .with_range(ValueSpec::constant(6.0))
+        .with_target_check(super::shimmer_strike::check_host)
         .with_exec(super::shimmer_strike::cast),
 )
 .with_resource(ResourceKind::Stamina, 100.0, 100.0, 7.5)
@@ -1082,7 +1100,7 @@ pub(super) static IDRIS: HeroKitSpec = HeroKitSpec::new(
 // 1.02/tenth instead of 0.75. The effective rate is from this purchase.
 .with_energy_conversion(
     halcyon_data::ability_profiles::IDRIS_ENERGY_TO_STAMINA,
-    0.675,
+    halcyon_data::ability_profiles::ITEM_ENERGY_REGEN_TO_STAMINA,
 )
 .with_variants(&[variant(
     HeroSlot::C2,
@@ -1090,316 +1108,9 @@ pub(super) static IDRIS: HeroKitSpec = HeroKitSpec::new(
         .with_max_rank(3)
         .with_range(ValueSpec::constant(6.0))
         .with_cd(ValueSpec::var3("Cooldown", [110.0, 90.0, 70.0]))
+        .with_target_check(super::shimmer_strike::check_leap)
         .with_exec(super::shimmer_strike::leap),
 )]);
-
-// ============================================================================
-// 19. Inara (tid=440)
-// ============================================================================
-
-const INARA_TREANT_LEAP_RANGE: f32 = 8.0;
-
-fn is_inara_treant(type_id: u16) -> bool {
-    matches!(
-        T::from_raw(type_id),
-        Some(
-            T::HealingTreant
-                | T::GoldTreant
-                | T::WeaponTreant
-                | T::CrystalTreant
-                | T::HfTreant
-                | T::HfElderTreant
-        )
-    )
-}
-
-fn inara_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
-    if !ctx.tick.is_multiple_of(5) {
-        return;
-    }
-    let team = ctx.caster_team();
-    for victim in ctx.enemies_in_radius(ctx.caster_pos(), INARA_TREANT_LEAP_RANGE, false) {
-        if is_inara_treant(ctx.room.entities[victim].type_id) {
-            ctx.room.reveal_attacker_to_team(victim, team);
-            ctx.add_mark(victim, marks::INARA_TREANT, 1, 1, 0.35);
-        }
-    }
-}
-
-pub(crate) fn inara_treant_leap(ctx: &mut HeroKitContext<'_, '_>, victim: usize) {
-    if ctx.mark_stacks(victim, marks::INARA_TREANT) == 0
-        || ctx.room.entities.hp(victim) <= 0.0
-        || ctx.room.is_untargetable(victim)
-        || ctx.tick < ctx.room.entities.combat_clock(ctx.caster).next_attack
-    {
-        return;
-    }
-    let origin = ctx.caster_pos();
-    let target = ctx.room.entities.position(victim);
-    let distance = origin.dist(target);
-    let reach = ctx.room.entities[ctx.caster].stats.range;
-    if distance > reach + 0.5 && distance <= INARA_TREANT_LEAP_RANGE {
-        let goal = super::lerp_pos(origin, target, (distance - reach * 0.5) / distance);
-        ctx.move_self_forced(goal, crate::ForcedMoveKind::Dash, 24.0, 0.5);
-    }
-}
-
-fn inara_on_kill_assist(
-    ctx: &mut HeroKitContext<'_, '_>,
-    victim: usize,
-    killed: bool,
-    _hero: bool,
-) {
-    if killed && is_inara_treant(ctx.room.entities[victim].type_id) {
-        ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, 1.5, 4.0);
-    }
-}
-
-const INARA_A: &str = "Ability__Inara__A";
-
-fn inara_dance_damage(ctx: &HeroKitContext<'_, '_>, rank: u8) -> (f32, f32) {
-    const RANKS: [f32; 5] = [80., 140., 200., 260., 440.];
-    if !ctx.room.is_5v5_enabled() {
-        return (ctx.dmg(INARA_A, rank, 0, RANKS, (1.4, 1.2, 0.)), 0.);
-    }
-    // The tooltip calls out CBASE, CR and BWR. In c65272bb each target
-    // receives the bonus-weapon component before the base + crystal hit.
-    // Resolve them independently so armor and shield each apply once.
-    let mut inputs = ctx.eval_inputs();
-    let bonus_wp = std::mem::take(&mut inputs.bonus_wp);
-    if let Some(ability) = ctx
-        .room
-        .abilities
-        .hero_kits
-        .as_ref()
-        .and_then(|book| book.hero_by_type(ctx.caster_type()))
-        .and_then(|hero| hero.abilities.get(INARA_A))
-        && let Some(damage) = ability.dmg_vars.first()
-    {
-        return (
-            damage.wp_ratio * bonus_wp,
-            damage.eval(rank, ability.max_rank, inputs, true),
-        );
-    }
-    let fallback = ValueSpec::dmg(0, RANKS, 1.4, 0., 1.2);
-    (
-        fallback.bonus_wp_ratio * bonus_wp,
-        fallback.eval_fallback(rank, inputs),
-    )
-}
-
-fn inara_a_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
-    rank: u8,
-    _target: CastTarget,
-) -> Result<bool, &'static str> {
-    if ctx.talent_special() == TalentSpecial::InaraDanceHealAllies {
-        let h = ctx.talent_mod("HEAL_AMOUNT").unwrap_or(125.0);
-        for aj in ctx.allies_in_radius(ctx.caster_pos(), 5.0, true, true) {
-            ctx.heal_unit(aj, h);
-        }
-    }
-    let v = ctx.vars(INARA_A, rank);
-    let (weapon, crystal) = inara_dance_damage(ctx, rank);
-    let damage_mult = ctx.talent_dmg_mult(slot);
-    let radius = v.var("RANGE", [5.; 5]);
-    let slow = v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.5]);
-    let rise = ctx.room.is_5v5_enabled();
-    let center = ctx.caster_pos();
-    let mut targets = ctx.enemies_in_radius(center, radius, false);
-    if rise {
-        // Outer turret 2013 was hit at 75.526s and 88.389s with its
-        // center 6.16 and 5.51 units away, respectively.
-        for (j, actor) in ctx.room.entities.iter().enumerate() {
-            if actor.kind == Kind::Tower
-                && actor.type_id == T::OuterTurret5v5.as_raw()
-                && actor.team != ctx.caster_team()
-                && ctx.room.entities.hp(j) > 0.
-                && ctx.room.entities.position(j).dist(center)
-                    <= radius + crate::ecs::world::basic_attack_collision_radius(actor)
-            {
-                targets.push(j);
-            }
-        }
-    }
-    for j in targets {
-        let scale = damage_mult
-            * match ctx.room.entities[j].kind {
-                Kind::Hero => 1.,
-                Kind::Minion | Kind::Tower if rise => 0.5,
-                _ => 0.6,
-            };
-        for (raw, school) in [
-            (weapon, DamageSchool::Weapon),
-            (crystal, DamageSchool::Crystal),
-        ] {
-            ctx.deal_damage_with_effect(
-                j,
-                raw * scale,
-                school,
-                0.0,
-                false,
-                crate::ImpactEffect::InaraDanceOfLeaves,
-            );
-        }
-        ctx.apply_slow(j, slow, 1.5);
-    }
-    Ok(true)
-}
-
-fn inara_b_cast(
-    ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
-    rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    if ctx.talent_special() == TalentSpecial::InaraInvulnOnDash {
-        ctx.set_untargetable(ctx.caster, ctx.talent_mod("INVULN_DURATION").unwrap_or(1.0));
-    }
-    let vars = ctx.vars("Ability__Inara__B", rank);
-    let kb =
-        vars.var("KNOCKBACK_DISTANCE", [6.0; 5]) + ctx.talent_mod("BONUS_DISTANCE").unwrap_or(0.0);
-    let distance = vars.var("DASH_DISTANCE", [-4.5; 5]);
-    let stun = vars.var("STUN_DURATION", [0.5; 5]);
-    let mark_duration = vars.var("ENEMY_MARK_DURATION", [3.0; 5]);
-    let dmg = ctx.dmg(
-        "Ability__Inara__B",
-        rank,
-        0,
-        [60.0, 120.0, 180.0, 240.0, 360.0],
-        (1.25, 1.0, 0.0),
-    ) * ctx.talent_dmg_mult(slot);
-    let range = vars.var("RANGE", [5.0; 5]);
-    let dash_time = vars.var("DASH_TIME", [0.2; 5]);
-    let aim = ctx.resolve_target_pos(target, range);
-    let origin = ctx.caster_pos();
-    let (dx, dy) = unit_dir(origin, aim);
-    // Effect_Inara_B_Cone originates at the caster. In b98d3255 #27454
-    // the near ranged minion is ~35 degrees off-axis and 3.85 units from
-    // the aim point. The exact angle is unconfirmed. Keep the silhouette
-    // of the former 3-unit disc at maximum (5-unit) range, cos = 4/5.
-    const KICK_HALF_ANGLE_COS: f32 = 0.8;
-    let mut marked = None;
-    for j in ctx.enemies_in_radius(origin, range, false) {
-        let victim = ctx.room.entities.position(j);
-        let forward = (victim.x - origin.x) * dx + (victim.y - origin.y) * dy;
-        if forward < origin.dist(victim) * KICK_HALF_ANGLE_COS {
-            continue;
-        }
-        let kind = ctx.room.entities[j].kind;
-        let minion_mult = if kind == Kind::Minion { 0.6 } else { 1.0 };
-        ctx.deal_damage(j, dmg * minion_mult, DamageSchool::Crystal, 0.0, false);
-        if ctx.room.entities.hp(j) > 0.0 {
-            // b98d3255 #27464/71/76: both minions and the hero travel at
-            // 30 units/s, including the shorter wall hit.
-            let speed = (matches!(ctx.room.layout, crate::ecs::rules::Layout::Aral { .. })
-                && (kind == Kind::Hero
-                    || (kind == Kind::Minion
-                        && T::from_raw(ctx.room.entities[j].type_id)
-                            .is_some_and(T::is_aral_lane_minion))))
-            .then_some(30.);
-            ctx.knockback_with_speed(j, origin, kb, stun, speed);
-            if matches!(kind, Kind::Hero | Kind::Neutral) {
-                ctx.add_mark(j, marks::BANISHING_MARK, 1, 1, mark_duration);
-                marked.get_or_insert(ctx.room.entities[j].id);
-            }
-        }
-    }
-    ctx.move_self_forced(
-        clamp_pos(Position {
-            x: origin.x + dx * distance,
-            y: origin.y + dy * distance,
-        }),
-        crate::ForcedMoveKind::Bounce,
-        distance.abs() / dash_time,
-        1.0,
-    );
-    if let Some(id) = marked {
-        ctx.open_recast(AbilitySlot::B, 1, id, mark_duration);
-    }
-    Ok(true)
-}
-
-fn inara_b_leap(
-    ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
-    _rank: u8,
-    target: CastTarget,
-) -> Result<bool, &'static str> {
-    let Some(victim) = ctx.resolve_target_idx(target) else {
-        return Ok(false);
-    };
-    if ctx.room.entities.hp(victim) <= 0.0 || ctx.consume_mark(victim, marks::BANISHING_MARK) == 0 {
-        return Ok(false);
-    }
-    let dest = ctx.room.entities.position(victim);
-    ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, 24.0, 0.5);
-    ctx.clear_recast(slot);
-    Ok(true)
-}
-
-fn inara_c_rally(
-    ctx: &mut HeroKitContext<'_, '_>,
-    slot: AbilitySlot,
-    rank: u8,
-    _target: CastTarget,
-) -> Result<bool, &'static str> {
-    let vars = ctx.vars("Ability__Inara__C", rank);
-    let range = vars.var3("RANGE", [14.0; 3]);
-    let speed = vars.var3("DECAYING_MSPD_STRENGTH", [2.5; 3]);
-    let duration = vars.var3("MSPD_DURATION", [7.0, 8.0, 9.0]);
-    let recast = vars.var3("DASH_AVAILABLE_DURATION", [10.0; 3]);
-    for ally in ctx.allies_in_radius(ctx.caster_pos(), range, true, true) {
-        ctx.add_decaying_buff(ally, BuffStatKind::MoveSpeedFlat, speed, duration);
-    }
-    ctx.open_recast(slot, 1, 0, recast);
-    Ok(true)
-}
-
-pub(super) static INARA: HeroKitSpec = HeroKitSpec::new(
-    T::Inara,
-    HeroicPerkSpec::new("Sacred Grove")
-        .on_tick(inara_perk_tick)
-        .on_kill(inara_on_kill_assist),
-    slot(T::Inara, S::A, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::var("RANGE", [5.0; 5]))
-        .with_cost(ValueSpec::var("ENERGY COST", [30.0, 35.0, 40.0, 45.0, 0.0]))
-        .with_exec(inara_a_cast),
-    slot(T::Inara, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("RANGE", [5.0; 5]))
-        .with_cost(ValueSpec::var("ENERGY COST", [60.0; 5]))
-        .with_exec(inara_b_cast),
-    slot(T::Inara, S::C, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::var3("RANGE", [14.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [100.0; 3]))
-        .with_exec(inara_c_rally),
-)
-.with_variants(&[
-    variant(
-        HeroSlot::B2,
-        sub("Ability__Inara__B", CastTargeting::TargetEnemy)
-            .with_range(ValueSpec::constant(15.0))
-            .with_exec(inara_b_leap),
-    ),
-    variant(
-        HeroSlot::C2,
-        sub("Ability__Inara__C2", CastTargeting::Directional)
-            .with_range(ValueSpec::constant(8.0))
-            .with_cd(ValueSpec::var3("COOLDOWN", [90.0, 75.0, 60.0]))
-            .with_effects(&[PrimitiveEffect::dash(
-                ValueSpec::constant(8.0),
-                // ARAL b98d3255, 0403 at 17615 and the following 042E.
-                ValueSpec::constant(0.2),
-                false,
-            )
-            .with_path(
-                2.2,
-                ValueSpec::dmg3(0, [200.0, 300.0, 400.0], 1.5, 1.2, 0.0),
-            )
-            .with_arrival(2.5, ValueSpec::zero())]),
-    ),
-]);
 
 // ============================================================================
 // 24. Kestrel (tid=267)
@@ -2223,53 +1934,86 @@ pub(super) static REZA: HeroKitSpec = HeroKitSpec::new(
 // 40. Ringo (tid=243)
 // ============================================================================
 
-fn ringo_split_target(
-    ctx: &HeroKitContext<'_, '_>,
-    target_idx: usize,
-    base_damage: f32,
-) -> Option<(usize, f32)> {
+fn ringo_split_target(ctx: &HeroKitContext<'_, '_>, target_idx: usize) -> Option<usize> {
     if ctx.talent_special() != TalentSpecial::RingoSplitShotB {
         return None;
     }
     let range = ctx.talent_mod("SEARCH_RANGE").unwrap_or(4.0);
-    let multiplier = ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.875);
     let target = ctx.room.entities.position(target_idx);
     let aral = matches!(ctx.room.layout, crate::ecs::rules::Layout::Aral { .. });
     let team = ctx.caster_team();
-    let secondary = ctx
-        .enemies_in_radius(target, range, false)
+    ctx.enemies_in_radius(target, range, false)
         .into_iter()
         .find(|&j| {
             j != target_idx
                 && (!aral || (!ctx.room.is_untargetable(j) && ctx.room.visible_index(team, j)))
-        })?;
-    Some((secondary, base_damage * multiplier))
+        })
 }
 
-/// ARAL b98d3255, 5582/5583. Lock the secondary at launch and let the
-/// two shots arrive independently. The secondary never triggers another basic.
+/// ARAL 02 #17078..17122. The split commits an uncritical weapon operand
+/// and its own target. It inherits neither the primary's armor nor its crit.
 pub(crate) fn ringo_split_shot(
     ctx: &mut HeroKitContext<'_, '_>,
     target_idx: usize,
-    base_damage: f32,
-) -> Option<crate::CastProjectile> {
-    let (index, damage) = ringo_split_target(ctx, target_idx, base_damage)?;
-    let team = ctx.caster_team();
-    if damage <= 0. || !damage.is_finite() {
+    weapon: f32,
+) -> Option<crate::combat::shot::Split> {
+    let index = ringo_split_target(ctx, target_idx)?;
+    if weapon <= 0. || !weapon.is_finite() {
         return None;
     }
     let target = ctx.room.entities[index].id;
-    let distance = ctx.caster_pos().dist(ctx.room.entities.position(index));
-    let due = ctx.tick + crate::ecs::world::basic_attack_travel_ticks(distance).max(1);
     let id = ctx.room.next_hero_projectile();
-    let effect =
-        crate::combat::SpellEffect::ringo_split(due, ctx.caster_id(), team, target, damage);
-    ctx.room.entities.spawn_spell(effect.launched(id, target));
-    Some(crate::CastProjectile {
-        id,
-        target: CastTarget::Entity(target),
+    Some(crate::combat::shot::Split { id, target, weapon })
+}
+
+fn twirling_silver(
+    ctx: &mut HeroKitContext<'_, '_>,
+    _: AbilitySlot,
+    rank: u8,
+    _: CastTarget,
+) -> Result<bool, &'static str> {
+    if !ctx.room.is_aral_lane() {
+        return Ok(false);
+    }
+    let vars = ctx.vars("Ability__Ringo__B", rank);
+    let duration = vars.var("SpeedBuffDuration", [4.; 5]);
+    let speed = vars.var("BonusASPDStrength", [0.3, 0.4, 0.5, 0.6, 0.8]);
+    let movement = vars.var("BonusMSPDStrength", [0.5, 0.5, 0.5, 0.5, 0.8]);
+    ctx.reset_attack_cd();
+    ctx.add_mark(ctx.caster, marks::TWIRLING_SILVER, 1, 1, duration);
+    ctx.bind_mark_stats(
+        marks::TWIRLING_SILVER,
+        &[
+            (BuffStatKind::AttackSpeed, speed),
+            (BuffStatKind::MoveSpeedFlat, movement),
+        ],
+    );
+    Ok(true)
+}
+
+// ARAL 04 #6635→6685→6709..10: an ordinary shot gains the bonus
+// in flight. #8701→8748→8763 loses it. Both split targets sample
+// independently (#5659 and #5678 in ARAL 02).
+fn twirling_contact(ctx: &HeroKitContext<'_, '_>, _: usize) -> Option<crate::combat::shot::Boost> {
+    if ctx.mark_stacks(ctx.caster, marks::TWIRLING_SILVER) == 0 {
+        return None;
+    }
+    let rank = ctx.room.entities.ability_ranks(ctx.caster)[AbilitySlot::B.idx()];
+    // 02 #4363..4431. At level 10 Bullet Split scales both components
+    // of both shots by 1.10, even when there is only one target.
+    let scale = ctx.talent_dmg_mult(AbilitySlot::B);
+    Some(crate::combat::shot::Boost {
+        scale,
+        crystal: ctx
+            .vars("Ability__Ringo__B", rank)
+            .dmg(0, [5.; 5], 0.8, 0., 0.)
+            * scale,
+        effect: crate::ImpactEffect::RingoTwirlingSilver,
     })
 }
+
+#[cfg(test)]
+mod twirling_tests;
 
 fn ringo_perk_attack(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -2287,7 +2031,8 @@ fn ringo_perk_attack(
                     .iter()
                     .any(|b| b.stat == BuffStatKind::AttackSpeed && ctx.tick < b.until)
             });
-        if b_active && let Some((sec, damage)) = ringo_split_target(ctx, target_idx, base_damage) {
+        if b_active && let Some(sec) = ringo_split_target(ctx, target_idx) {
+            let damage = base_damage * ctx.talent_mod("DAMAGE_MODIFIER").unwrap_or(0.875);
             ctx.deal_damage(sec, damage, DamageSchool::Weapon, 0.0, false);
         }
     }
@@ -2303,6 +2048,10 @@ fn ringo_c_cast(
     let Some(tj) = ctx.resolve_target_idx(target) else {
         return Err("target required");
     };
+    if ctx.room.is_aral_lane() {
+        super::hellfire::cast(ctx, rank, tj);
+        return Ok(true);
+    }
     let mult = ctx.talent_dmg_mult(slot);
     let v = ctx.vars("Ability__Ringo__C", rank);
     let impact = v.dmg3_cp(0, [250.0, 400.0, 550.0], 0.75) * mult;
@@ -2336,18 +2085,14 @@ pub(crate) fn ringo_hellfire_impact(
     let pos = ctx.room.entities.position(target);
     for victim in ctx.enemies_in_radius(pos, radius, false) {
         ctx.deal_damage(victim, impact, DamageSchool::Crystal, 1.0, false);
-        // The native burn starts on impact. Only the damage scheduler needs
-        // the extra tick to include the final damage pulse.
         ctx.add_mark(victim, marks::RINGO_HELLFIRE_BURN, 1, 1, duration);
-        spawn_single_hit_dot(
-            ctx,
+        Repeating::damage(
             AbilitySlot::C,
-            victim,
             burn,
-            DamageSchool::True,
-            duration + 1.0 / TICK_HZ as f32,
-            1.0,
-        );
+            Damage::new(DamageSchool::True),
+            Tail::FullOnly,
+        )
+        .attach(ctx, victim, duration);
     }
     ringo_spiked_brew_bounce(ctx, target, impact);
 }
@@ -2387,10 +2132,40 @@ pub(crate) fn ringo_spiked_brew_bounce(
     }
 }
 
+fn expose_cast(ctx: &mut HeroKitContext<'_, '_>, plan: crate::CastPreview) {
+    if ctx.room.is_aral_lane()
+        && let Some(index) = ctx.resolve_target_idx(plan.target)
+    {
+        ctx.room
+            .reveal_attacker_to_team(ctx.caster, ctx.room.entities[index].team);
+    }
+}
+
+fn achilles_route(room: &crate::Room<'_>) -> crate::heroes::engine::strike::Delivery {
+    use crate::heroes::engine::{slows::AbilitySlow, strike::Delivery};
+    let effect = crate::ImpactEffect::RingoAchillesShot;
+    if room.is_aral_lane() {
+        // 02/04: all 40 launches carry definition 93. Speed is an
+        // estimate from flight intervals, independent of the wire float.
+        Delivery::Homing {
+            projectile: ProjectileDefinition::RingoAchilles,
+            speed: 35.,
+            effect,
+            slow: Some(AbilitySlow::Achilles),
+        }
+    } else if room.uses_standard_blitz_basic_attack_phases() {
+        // Normal Standard Blitz: two ticks at five units.
+        Delivery::Timed { speed: 50., effect }
+    } else {
+        Delivery::Now
+    }
+}
+
 const RINGO_A_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::targeted_strike(
     ValueSpec::dmg_cp(0, [80.0, 125.0, 170.0, 215.0, 350.0], 1.25),
     DamageKind::Crystal,
 )
+.with_route(achilles_route)
 .with_slow(
     ValueSpec::var("SlowStrength", [0.3, 0.35, 0.4, 0.45, 0.5]),
     ValueSpec::var("SlowDuration", [1.5, 1.5, 1.5, 1.5, 2.5]),
@@ -2412,7 +2187,9 @@ const RINGO_B_EFFECTS: &[PrimitiveEffect] = &[
 
 pub(super) static RINGO: HeroKitSpec = HeroKitSpec::new(
     T::Ringo,
-    HeroicPerkSpec::new("Perk__Ringo").on_attack(ringo_perk_attack),
+    HeroicPerkSpec::new("Perk__Ringo")
+        .before_shot(twirling_contact)
+        .on_attack(ringo_perk_attack),
     slot(T::Ringo, S::A, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::var("Range", [8.0; 5]))
@@ -2420,6 +2197,7 @@ pub(super) static RINGO: HeroKitSpec = HeroKitSpec::new(
             "Energy Cost",
             [40.0, 45.0, 50.0, 55.0, 60.0],
         ))
+        .with_start(expose_cast)
         .with_effects(RINGO_A_EFFECTS),
     slot(T::Ringo, S::B, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::constant(0.05))
@@ -2428,6 +2206,7 @@ pub(super) static RINGO: HeroKitSpec = HeroKitSpec::new(
             "Energy Cost",
             [40.0, 45.0, 50.0, 55.0, 60.0],
         ))
+        .with_exec(twirling_silver)
         .with_effects(RINGO_B_EFFECTS),
     slot(T::Ringo, S::C, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(1.1))
@@ -3117,15 +2896,13 @@ fn taka_c_cast(
         ctx.deal_damage(j, burst, DamageSchool::Crystal, 0.0, true);
         ctx.apply_mortal_wound(j, wound);
         ctx.add_mark(j, marks::TAKA_WOUND, 1, 1, wound);
-        spawn_single_hit_dot(
-            ctx,
+        let wound_damage = Repeating::damage(
             slot,
-            j,
             dot_tick,
-            DamageSchool::Crystal,
-            wound + 1.0 / TICK_HZ as f32,
-            1.0,
+            Damage::new(DamageSchool::Crystal),
+            Tail::FullOnly,
         );
+        wound_damage.attach(ctx, j, wound);
         if ctx.talent_special() == TalentSpecial::TakaUltChainsTargets {
             let max_extra = ctx.talent_mod("DASH_TARGETS").unwrap_or(3.0).round() as usize;
             let extras: Vec<usize> = ctx
@@ -3138,15 +2915,7 @@ fn taka_c_cast(
                 ctx.deal_damage(k_idx, burst * 0.65, DamageSchool::Crystal, 0.0, false);
                 ctx.apply_mortal_wound(k_idx, wound);
                 ctx.add_mark(k_idx, marks::TAKA_WOUND, 1, 1, wound);
-                spawn_single_hit_dot(
-                    ctx,
-                    slot,
-                    k_idx,
-                    dot_tick,
-                    DamageSchool::Crystal,
-                    wound + 1.0 / TICK_HZ as f32,
-                    1.0,
-                );
+                wound_damage.attach(ctx, k_idx, wound);
             }
         }
     }
@@ -3256,14 +3025,22 @@ fn vox_perk_attack(
     _raw: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
-    vox_resonance_bounce(ctx, target_idx);
+    if ctx.room.is_aral_lane() {
+        vox::attack(ctx, target_idx, None);
+    } else {
+        vox_resonance_bounce(ctx, target_idx);
+    }
     if ctx.talent_special() == TalentSpecial::VoxBasicAttackBarrier {
         let ratio = ctx.talent_mod("MAX_HEALTH_TO_BARRIER").unwrap_or(0.05);
         let dur = ctx.talent_mod("BARRIER_DURATION").unwrap_or(4.0);
         let bar = ctx.room.entities.max_hp(ctx.caster) * ratio;
         ctx.grant_barrier(ctx.caster, bar, dur, Some((bar * 2.0, 2)));
     }
-    (10.0 + ctx.eval_inputs().cp * 0.25, DamageSchool::Crystal)
+    if ctx.room.is_aral_lane() {
+        (0., DamageSchool::Crystal)
+    } else {
+        (10.0 + ctx.eval_inputs().cp * 0.25, DamageSchool::Crystal)
+    }
 }
 
 fn vox_a_cast(
@@ -3276,13 +3053,32 @@ fn vox_a_cast(
     let distance =
         vars.var("Dash Distance", [3.8; 5]) + ctx.talent_mod("BONUS_DISTANCE").unwrap_or(0.0);
     let duration = vars.var("Dash Duration", [0.4; 5]);
-    let dest = ctx.resolve_target_pos(target, distance);
+    // ARAL 06 #15369 and #19431 dash the full distance even on short
+    // inputs. #6660..6664 completes the unmarked dash in half the time.
+    let aral = ctx.room.is_aral_lane();
+    let dest = if aral {
+        let end = ctx.aim_ray(target, distance).2;
+        // #7849 lands 0.211 from the requested tip at the closest lane edge.
+        ctx.room.project_lane_endpoint(end, 0.25).unwrap_or(end)
+    } else {
+        ctx.resolve_target_pos(target, distance)
+    };
     let travel = ctx.caster_pos().dist(dest);
-    let speed = distance / duration;
-    if ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, speed, 0.0) {
+    let marked = vox_sonic_zoom_target(ctx, rank, dest);
+    let speed = if aral {
+        travel / duration * if marked.is_none() { 2. } else { 1. }
+    } else {
+        distance / duration
+    };
+    let moved = if aral {
+        vox::dash(ctx, dest, speed)
+    } else {
+        ctx.move_self_forced(dest, crate::ForcedMoveKind::Dash, speed, 0.0)
+    };
+    if moved {
         // Select the dash animation at the landing position. The delayed volley
         // still resolves a live target when its projectiles actually launch.
-        let has_target = vox_sonic_zoom_target(ctx, rank).is_some();
+        let has_target = marked.is_some();
         ctx.events.push(
             crate::HeroAbilityEvent::VoxDash {
                 source: ctx.caster_id(),
@@ -3294,6 +3090,12 @@ fn vox_a_cast(
             }
             .into(),
         );
+        if ctx.room.is_aral_lane() {
+            if let Some(victim) = marked {
+                vox::zoom(ctx, victim, rank, true);
+            }
+            return Ok(true);
+        }
         ctx.spawn_effect(
             KitEffectKind::VoxSonicZoomVolley {
                 release_tick: ctx.tick + seconds_to_ticks(travel / speed),
@@ -3306,15 +3108,25 @@ fn vox_a_cast(
     Ok(true)
 }
 
-fn vox_sonic_zoom_target(ctx: &HeroKitContext<'_, '_>, rank: u8) -> Option<usize> {
+fn vox_sonic_zoom_target(
+    ctx: &HeroKitContext<'_, '_>,
+    rank: u8,
+    origin: Position,
+) -> Option<usize> {
     let vars = ctx.vars("Ability__Vox__A", rank);
     let range = ctx.room.entities[ctx.caster].stats.range
         + vars.var("Dash Shot Additional Range", [2.0; 5]);
-    let origin = ctx.caster_pos();
     ctx.enemies_in_radius(origin, range, false)
         .into_iter()
         .filter(|&j| ctx.mark_stacks(j, marks::RESONANCE) > 0 && !ctx.room.is_untargetable(j))
         .min_by(|&a, &b| {
+            if ctx.room.is_aral_lane() {
+                // HERO_ABILITY_VOX_A_DESC gives heroes first priority.
+                let hero = |j: usize| ctx.room.entities[j].kind == Kind::Hero;
+                if hero(a) != hero(b) {
+                    return hero(b).cmp(&hero(a));
+                }
+            }
             ctx.room
                 .entities
                 .position(a)
@@ -3324,7 +3136,7 @@ fn vox_sonic_zoom_target(ctx: &HeroKitContext<'_, '_>, rank: u8) -> Option<usize
 }
 
 pub(crate) fn vox_sonic_zoom_volley(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
-    if let Some(target) = vox_sonic_zoom_target(ctx, rank) {
+    if let Some(target) = vox_sonic_zoom_target(ctx, rank, ctx.caster_pos()) {
         let scale = ctx
             .vars("Ability__Vox__A", rank)
             .var("Damage Scaling", [0.5, 0.6, 0.7, 0.8, 1.0]);
@@ -3348,6 +3160,10 @@ fn vox_b_cast(
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
+    if ctx.room.is_aral_lane() {
+        vox::pulse(ctx, rank);
+        return Ok(true);
+    }
     let v = ctx.vars("Ability__Vox__B", rank);
     let rad = v.var("Pulse Max Range Radius", [10.0; 5]);
     let slow_center = v.var("SlowAtCenter", [0.15, 0.17, 0.19, 0.21, 0.25]);
@@ -3377,6 +3193,22 @@ fn vox_c_cast(
     let shockwave = v.var_cp("ShockwaveDamage", [200.0, 350.0, 500.0, 500.0, 500.0], 1.2);
     let silence = v.var3("Silence Duration", [0.6, 0.8, 1.0]);
     let delay = v.var3("Delay", [1.0; 3]);
+    if ctx.room.is_aral_lane() {
+        vox::wait_for_it(
+            ctx,
+            rank,
+            origin,
+            end,
+            vox::WavePair {
+                initial,
+                shockwave,
+                silence,
+                delay,
+                speed: VOX_ULT_SPEED,
+            },
+        );
+        return Ok(true);
+    }
     let mark_duration = seconds_to_ticks(VOX_RESONANCE_DURATION);
     let speed_per_tick = VOX_ULT_SPEED / TICK_HZ as f32;
     let beam = KitEffectKind::projectile(
@@ -3504,7 +3336,7 @@ fn ylva_cancel_charge(
     _rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    Ok(ctx.end_ylva_charge())
+    Ok(ctx.end_primary_charge())
 }
 
 pub(crate) fn ylva_release_charge(
@@ -3537,7 +3369,7 @@ pub(crate) fn ylva_release_charge(
         }
         .into(),
     );
-    ctx.end_ylva_charge();
+    ctx.end_primary_charge();
     Some(crate::combat::YlvaCharge {
         damage,
         stun,
@@ -3551,6 +3383,9 @@ fn ylva_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    if ctx.room.is_aral_lane() {
+        return super::ylva::launch(ctx, rank, target);
+    }
     let (range, dmg, bdur, aspd, ms) = {
         let v = ctx.vars("Ability__Ylva__B", rank);
         (
@@ -3569,7 +3404,7 @@ fn ylva_b_cast(
     };
     let dest = ctx.resolve_target_pos(target, range);
     let status = ctx.room.entities.status(victim);
-    let immobilized = status.stun_until > ctx.tick || status.root_until > ctx.tick;
+    let immobilized = status.stun.active(ctx.tick) || status.root.active(ctx.tick);
     let bonus = ctx
         .vars("Ability__Ylva__B", rank)
         .var("DamageMultiplier", [0.5; 5]);

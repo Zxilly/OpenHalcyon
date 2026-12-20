@@ -16,10 +16,21 @@ empowered effect to a longer stun. The same notes supply Splashdown energy and
 Waterwall energy, barrier strengths and six-second empowered duration.
 [Hero description](https://www.vainglorygame.com/heroes/lorelai/) · [Published 3.9 changes](https://www.vainglorygame.com/news/update-3-9-hero-item-balance-changes/)
 
-The 4.13 data pack has no complete named Lorelai rank table. Hosted rules use
-two- and three-unit circular areas, discrete one-second Fish Food damage ticks,
-a 25% ally movement bonus, health-scaled slowing and a four-second base barrier.
-Cooldowns, basic-attack crystal damage, empowered bonuses, barrier stacking
-and the damage, crystal-power and bonus-health scaling are partial local models.
-The historical requests constrain selectors and legal targets; they do not
-validate the full numeric 4.13 combat model. [Hosted implementation](src/lorelai.rs)
+The native ARAL implementation reads the 4.13 rank variables for damage, stun,
+movement and shielding. In ARAL 04 all six Fish Food casts cost 70 energy at
+rank two. The pool arms after a 0.8-second warning. A snap deals 75 base
+damage and stuns, then the pool deals one fifth of 95 per second immediately
+and at 0.2-second intervals. The four lane units at #70700–70733 each take
+37.5 and 9.5. Units entering later receive only the periodic damage.
+
+Splashdown applies its ally speed and enemy slow to heroes and lane units
+at 0.1-second intervals. Each application lasts 0.2 seconds. Standing inside
+an active pool gives the caster a crystal bonus on the same schedule. The
+level-seven caster in #33983–34191 gains 70 twice and loses it twice. The
+host uses the existing 10-per-level rule at other levels.
+
+The two- and three-unit radii remain estimates. These samples give no direct
+comparison for empowered attacks, casts while standing in the pool, concurrent
+veils or a Waterwall recipient equipped with other defenses.
+[Native simulation](src/heroes/native/lorelai.rs) ·
+[Packet observations](../../docs/native-abilities.md#lorelai-pool-registration-and-lifetime)

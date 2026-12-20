@@ -8,6 +8,8 @@ use crate::Room;
 use crate::TICK_HZ;
 use crate::combat::native_combat::{Damage, ranks};
 use crate::ecs::score::DamageSchool;
+use crate::heroes::engine::HeroKitContext;
+use crate::heroes::talents::TalentSpecial;
 use halcyon_data::GameData;
 use halcyon_data::{AbilityParameter as P, DamageOperand};
 use serde::Serialize;
@@ -102,9 +104,25 @@ impl Room<'_> {
             }
             let amount = crate::items::shop::mitigated(damage, t.stats.shield, pierce);
             if self.has_arcane_fire(t.id, source) {
-                self.apply_interrupting_stun(j, team, stun_end, events);
+                self.apply_interrupting_stun(j, source, team, stun_end, events);
             }
             self.hurt(source, team, j, amount, DamageSchool::Crystal, events);
+        }
+        if self.hero_kit_enabled() {
+            HeroKitContext::new(self, events, i).heal_verse_allies(origin, radius);
+        }
+    }
+}
+
+impl HeroKitContext<'_, '_> {
+    pub(crate) fn heal_verse_allies(&mut self, origin: Position, radius: f32) {
+        if self.talent_special() != TalentSpecial::AdagioHealingVerseAllies {
+            return;
+        }
+        let ratio = self.talent_mod("HEAL_MAX_HEALTH_RATIO").unwrap_or(0.65);
+        let heal_mult = self.talent_heal_mult(AbilitySlot::C);
+        for ally in self.allies_in_radius(origin, radius, true, true) {
+            self.heal_unit(ally, self.room.entities.max_hp(ally) * ratio * heal_mult);
         }
     }
 }
@@ -211,8 +229,8 @@ mod tests {
             })
             .collect();
         assert_eq!(impacts, [2, 4]);
-        assert_eq!(w.entities.status(1).stun_until, 76);
-        assert_eq!(w.entities.status(3).stun_until, 0);
+        assert_eq!(w.entities.status(1).stun.until(), 76);
+        assert_eq!(w.entities.status(3).stun.until(), 0);
         assert!(w.command(1, cast(AbilitySlot::C)).is_err());
 
         w.entities.cooldown_mut(0)[2] = 0;

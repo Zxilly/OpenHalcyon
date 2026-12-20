@@ -16,79 +16,26 @@ fn vamp(w: &Room<'_>, attacker: usize) -> f32 {
     w.entities[attacker].item_stats.attack_vamp() + f32::from(stacks) * LIFESTEAL
 }
 
-/// #12155..12163, #13611..13629 and #16366..16381. Twisted Stroke is
-/// one attack with two components. The physical component can take all
-/// remaining HP. The crystal component still appears and grants vamp,
-/// but cannot kill, award XP, or proc on-hit effects a second time.
-pub(crate) fn finish_minion_strike(
-    ctx: &mut HeroKitContext<'_, '_>,
-    victim: usize,
-    bonus: f32,
-    effect: ImpactEffect,
-) {
-    use crate::{CombatEvent, LifecycleEvent};
-    if !ctx.room.is_aral_lane() || ctx.room.entities[victim].kind != Kind::Minion {
-        return;
-    }
-    let target = ctx.room.entities[victim].id;
-    let source = ctx.caster_id();
-    let Some(death)=ctx.events.iter().rposition(|e|matches!(e,Event::Lifecycle(LifecycleEvent::Death{id,killer}) if (*id,*killer)==(target,source))) else { return };
-    let Some(mut hit) = ctx.events[..death]
-        .iter()
-        .rev()
-        .find_map(|event| match *event {
-            Event::Combat(CombatEvent::Damage {
-                source: caster,
-                target: id,
-                effect: ImpactEffect::GlaiveTwistedStroke | ImpactEffect::GlaiveTwistedCleave,
-                hp: 0.,
-                presentation,
-                ..
-            }) if (caster, id) == (source, target) => presentation,
-            _ => None,
-        })
-    else {
-        return;
+fn leech(w: &mut Room<'_>, attacker: usize, amount: f32, events: &mut Vec<Event>) {
+    // 02 #28434..38. Bloodsong and Barbed Needle share one display at
+    // the combined rate, before rounding the result into current HP.
+    let kind = if w.is_aral_lane() && w.entities[attacker].item_stats.attack_vamp() > 0. {
+        crate::HealKind::Equipment(crate::EquipmentHeal::Vampirism)
+    } else {
+        crate::HealKind::Lifesteal
     };
-    hit.origin = crate::DamageOrigin::Ability;
-    hit.school = DamageSchool::Crystal;
-    hit.unclamped_hp_damage = bonus;
-    hit.absorbed = 0.;
-    hit.shield_before = hit.shield_after;
-    hit.critical = false;
-    let start = ctx.events.len();
-    ctx.events.push(
-        CombatEvent::Damage {
-            projectile: None,
-            effect,
-            presentation: Some(hit),
-            source,
-            target,
-            amount: 0.,
-            hp: 0.,
-        }
-        .into(),
-    );
-    let rate = vamp(ctx.room, ctx.caster);
-    ctx.room.heal_with_kind(
-        source,
-        ctx.caster,
-        bonus * rate,
-        crate::HealKind::Lifesteal,
-        ctx.events,
-    );
-    ctx.events[death..].rotate_left(start - death);
+    w.heal_with_kind(w.entities[attacker].id, attacker, amount, kind, events);
 }
 
 pub(crate) fn on_impact(
     w: &mut Room<'_>,
     attacker: usize,
-    victim: usize,
-    damage: crate::DamagePresentation,
-    effect: ImpactEffect,
-    amount: f32,
+    hit: &crate::ecs::progression::Receipt,
     events: &mut Vec<Event>,
 ) {
+    let victim = hit.contact.target_idx;
+    let damage = hit.presentation;
+    let effect = hit.contact.effect;
     if w.entities[attacker].team == w.entities[victim].team
         || !matches!(
             w.entities[victim].kind,
@@ -114,13 +61,12 @@ pub(crate) fn on_impact(
         return;
     }
     if rate > 0. && effect != ImpactEffect::GlaiveCleave {
-        w.heal_with_kind(
-            w.entities[attacker].id,
-            attacker,
-            amount * rate,
-            crate::HealKind::Lifesteal,
-            events,
-        );
+        let amount = if w.is_aral_lane() {
+            hit.vampirism_base()
+        } else {
+            hit.hp_loss
+        };
+        leech(w, attacker, amount * rate, events);
     }
     if basic && damage.critical && effect != ImpactEffect::GlaiveTwistedStroke {
         let mut ctx = HeroKitContext::new(w, events, attacker);
@@ -138,13 +84,7 @@ pub(crate) fn on_impact(
             // The ordinary crit and its splash share one rate (#17676-17683).
             let lost = hp - ctx.room.entities.hp(idx);
             if lost > 0. && rate > 0. {
-                ctx.room.heal_with_kind(
-                    ctx.caster_id(),
-                    attacker,
-                    lost * rate,
-                    crate::HealKind::Lifesteal,
-                    ctx.events,
-                );
+                leech(ctx.room, attacker, lost * rate, ctx.events);
             }
         }
     }
@@ -227,40 +167,42 @@ pub(crate) fn twisted_stroke(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim:
         .vars(STROKE, rank)
         .var("CleaveDamage", [0.3, 0.35, 0.4, 0.45, 0.65]);
     let others = cleave_targets(ctx, victim);
-    ctx.deal_damage_with_effect(
-        victim,
-        weapon,
-        DamageSchool::Weapon,
-        0.,
-        true,
-        ImpactEffect::GlaiveTwistedStroke,
-    );
-    ctx.deal_damage_with_effect(
-        victim,
-        bonus,
-        DamageSchool::Crystal,
-        0.,
-        false,
-        ImpactEffect::GlaiveTwistedBonus,
-    );
+    // ARAL 02 #12155..63, #13611..29 and #16366..81. A lethal
+    // weapon still grants the crystal component and its own vamp.
+    let strike = |ctx: &mut HeroKitContext<'_, '_>, idx, fraction, primary| {
+        let (physical, crystal) = if primary {
+            (
+                ImpactEffect::GlaiveTwistedStroke,
+                ImpactEffect::GlaiveTwistedBonus,
+            )
+        } else {
+            (
+                ImpactEffect::GlaiveTwistedCleave,
+                ImpactEffect::GlaiveTwistedBonusCleave,
+            )
+        };
+        ctx.committed_strike(idx, crystal, |ctx| {
+            ctx.deal_damage_with_effect(
+                idx,
+                weapon * fraction,
+                DamageSchool::Weapon,
+                0.,
+                primary,
+                physical,
+            );
+            ctx.deal_damage_with_effect(
+                idx,
+                bonus * fraction,
+                DamageSchool::Crystal,
+                0.,
+                false,
+                crystal,
+            );
+        });
+    };
+    strike(ctx, victim, 1., true);
     for (idx, scale) in others {
-        let fraction = scale * cleave;
-        ctx.deal_damage_with_effect(
-            idx,
-            weapon * fraction,
-            DamageSchool::Weapon,
-            0.,
-            false,
-            ImpactEffect::GlaiveTwistedCleave,
-        );
-        ctx.deal_damage_with_effect(
-            idx,
-            bonus * fraction,
-            DamageSchool::Crystal,
-            0.,
-            false,
-            ImpactEffect::GlaiveTwistedBonusCleave,
-        );
+        strike(ctx, idx, scale * cleave, false);
     }
 }
 

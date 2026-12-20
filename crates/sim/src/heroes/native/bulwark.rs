@@ -94,11 +94,7 @@ impl Field {
             w.blocked_debuff(j, self.team, events);
             return;
         }
-        if status.bulwark_slow_until <= tick {
-            status.bulwark_slow_factor = 1.;
-        }
-        status.bulwark_slow_until = status.bulwark_slow_until.max(tick + duration);
-        status.bulwark_slow_factor = status.bulwark_slow_factor.min(self.slow);
+        status.slow_from(self.source, self.slow, tick + duration, tick);
         events.push(
             HeroAbilityEvent::BulwarkSlow {
                 source: self.source,
@@ -113,14 +109,22 @@ impl Field {
         );
     }
 
-    fn sample(&mut self, w: &mut Room<'_>, center: Position, events: &mut Vec<Event>) {
+    fn sample(
+        &mut self,
+        w: &mut Room<'_>,
+        center: Position,
+        formation: Option<HeroAbilityEvent>,
+        events: &mut Vec<Event>,
+    ) {
         let tick = w.tick;
         let opening = tick == self.start;
         let refresh = (tick - self.start).is_multiple_of(SAMPLE_INTERVAL);
         let lock = refresh
             && w.index(self.source)
                 .is_some_and(|i| w.entities.ability_ranks(i)[AbilitySlot::C as usize] > 0);
+        let mut pulse = Vec::new();
         let mut hits = Vec::new();
+        let mut edge_hits = Vec::new();
         let mut wall = Vec::new();
         let mut locks = Vec::new();
         for j in 0..w.entities.len() {
@@ -150,7 +154,11 @@ impl Field {
             // pulses between 711s. A new crossing can hit at expiry.
             if (crossed && tick >= state.ready) || (edge && refresh && tick > state.ready) {
                 state.ready = tick + self.immunity;
-                hits.push(j);
+                if formation.is_some() && !inside {
+                    edge_hits.push(j);
+                } else {
+                    hits.push(j);
+                }
             }
             if refresh && edge {
                 wall.push(j);
@@ -159,14 +167,28 @@ impl Field {
                 locks.push(j);
             }
             if opening && inside {
-                self.slow(w, j, self.linger, events);
+                pulse.push(j);
             }
         }
 
         // #6536..6546 and #23714..23726. The whole opening pulse precedes
         // damage, then each victim gets its immunity immediately before the
         // impact. Short wall and portal grants are separate passes.
-        for j in hits {
+        let caster = w
+            .index(self.source)
+            .filter(|_| w.is_aral_lane() && w.hero_kit_enabled());
+        if caster.is_some() {
+            // #6536, #10708 and #66308. Both passes visit the minions
+            // before the hero. #92234..39 rules out sorting by wire ID.
+            for group in [&mut pulse, &mut hits, &mut edge_hits, &mut wall, &mut locks] {
+                group.sort_by_key(|&j| w.entities[j].kind == crate::Kind::Hero);
+            }
+        }
+        for j in pulse {
+            self.slow(w, j, self.linger, events);
+        }
+        let mut pending = crate::ecs::progression::PendingDefeats::default();
+        let mut strike = |j: usize, w: &mut Room<'_>, events: &mut Vec<Event>| {
             events.push(
                 HeroAbilityEvent::BulwarkHit {
                     source: self.source,
@@ -177,22 +199,46 @@ impl Field {
             );
             let amount =
                 crate::items::shop::mitigated(self.damage, w.entities[j].stats.shield, self.pierce);
-            w.hurt(
-                self.source,
-                self.team,
-                j,
-                amount,
-                DamageSchool::Crystal,
-                events,
-            );
+            if let Some(caster) = caster {
+                pending.native_hit(
+                    w,
+                    caster,
+                    j,
+                    amount,
+                    (DamageSchool::Crystal, crate::ImpactEffect::LyraBulwark),
+                    events,
+                );
+            } else {
+                w.hurt(
+                    self.source,
+                    self.team,
+                    j,
+                    amount,
+                    DamageSchool::Crystal,
+                    events,
+                );
+            }
+        };
+        for j in hits {
+            strike(j, w, events);
         }
+        // #6539..65 and #66313..47. Form the mobile anchor after the
+        // interior pulse, then sample the outer edge before short grants.
+        if let Some(formation) = formation {
+            events.push(formation.into());
+        }
+        for j in edge_hits {
+            strike(j, w, events);
+        }
+        // #92246..48. The final wall and portal pass still includes
+        // minions whose HP was exhausted in this sample.
         for j in wall {
-            if w.entities.hp(j) > 0. {
+            if w.entities.hp(j) > 0. || pending.pending_for(self.source, j) {
                 self.slow(w, j, CONTACT_DURATION, events);
             }
         }
         for j in locks {
-            if w.entities.hp(j) > 0. {
+            if w.entities.hp(j) > 0. || pending.pending_for(self.source, j) {
                 w.entities.status_mut(j).bulwark_portal_until = Some(tick + CONTACT_DURATION);
                 events.push(
                     HeroAbilityEvent::BulwarkPortalLock {
@@ -204,6 +250,7 @@ impl Field {
                 );
             }
         }
+        pending.finish(w, events);
     }
 }
 impl crate::combat::persistent_spells::TimedSpell for Field {
@@ -219,7 +266,12 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
             ..self.clone()
         }
     }
-    fn advance(&mut self, w: &mut Room<'_>, events: &mut Vec<Event>) -> bool {
+    fn advance(
+        &mut self,
+        handle: bevy_ecs::entity::Entity,
+        w: &mut Room<'_>,
+        events: &mut Vec<Event>,
+    ) -> bool {
         let Some(i) = w.index(self.source) else {
             return false;
         };
@@ -256,20 +308,25 @@ impl crate::combat::persistent_spells::TimedSpell for Field {
         if w.tick < self.start {
             return true;
         }
+        let mut formation = None;
         if let Some(anchor) = self.anchor
             && w.tick == self.start
         {
-            events.push(
-                HeroAbilityEvent::MobileBulwarkStart {
-                    source: self.source,
-                    anchor: anchor.id,
-                    position: center,
-                    heading: anchor.heading,
-                }
-                .into(),
-            );
+            let field = (w.is_aral_lane() && w.hero_kit_enabled()).then(|| handle.to_bits());
+            let start = HeroAbilityEvent::MobileBulwarkStart {
+                source: self.source,
+                field,
+                anchor: anchor.id,
+                position: center,
+                heading: anchor.heading,
+            };
+            if field.is_some() {
+                formation = Some(start);
+            } else {
+                events.push(start.into());
+            }
         }
-        self.sample(w, center, events);
+        self.sample(w, center, formation, events);
         true
     }
 }
@@ -345,7 +402,7 @@ impl Room<'_> {
                 heading: heading.unwrap_or(if team == 0 { 0. } else { std::f32::consts::PI }),
             });
         } else {
-            field.sample(self, pos, events);
+            field.sample(self, pos, None, events);
         }
         self.entities.spawn_spell(field);
     }
@@ -463,8 +520,8 @@ mod tests {
         assert_eq!(w.entities.hp(1), hp - 92.);
         assert_eq!(w.entities.hp(2), ally);
         assert_eq!(w.entities.hp(3), outside);
-        assert_eq!(w.entities.status(1).bulwark_slow_factor, 0.7);
-        assert_eq!(w.entities.status(1).bulwark_slow_until, 38);
+        assert_eq!(w.entities.status(1).active_slow_factor(w.tick), 0.7);
+        assert_eq!(w.entities.status(1).generic_slow_until(), 38);
         assert!(w.command(2, leap).is_err());
         w.entities.set_position(1, Position { x: 8., y: 0. });
         w.tick = 9;

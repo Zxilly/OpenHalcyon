@@ -1,13 +1,15 @@
 //! Captain, support & event hero kit specifications (17 heroes).
 
 use super::{
-    S, T, clamp_pos, has_nearby_active_zone, move_toward_or_dash, slot, spawn_single_hit_dot, sub,
-    unit_dir, variant,
+    S, T, clamp_pos, has_nearby_active_zone, move_toward_or_dash, slot, sub, unit_dir, variant,
 };
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
+use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
+
 #[allow(unused_imports)]
 use crate::ecs::score::DamageSchool;
+use crate::heroes::engine::summon::{Formation, Group, Spec as Summon, Species};
 #[allow(unused_imports)]
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, BuffStatKind, CastGate, CastTargeting, DamageKind,
@@ -55,23 +57,9 @@ fn adagio_a_cast(
     };
     ctx.heal_unit(tj, burst);
     let tpos = ctx.room.entities.position(tj);
-    let tid = ctx.room.entities[tj].id;
-    // Apply real 3s HoT pulsing every 0.5s on the moving ally.
-    if hot_per_sec > 0.0 {
-        ctx.spawn_effect(
-            KitEffectKind::heal_over_time(
-                tid,
-                hot_per_sec * 0.5,
-                (
-                    TICK_HZ / 2,
-                    ctx.tick + TICK_HZ / 2,
-                    ctx.tick + seconds_to_ticks(3.0),
-                ),
-            ),
-            tpos,
-            tpos,
-        );
-    }
+    Repeating::heal(slot, hot_per_sec * 0.5, Tail::BeforeExpiry)
+        .every(TICK_HZ / 2)
+        .attach(ctx, tj, 3.);
     if ctx.talent_special() == TalentSpecial::AdagioGiftFortified {
         let fort_ratio = ctx.talent_mod("HEAL_TO_FORTIFIED_RATIO").unwrap_or(0.8);
         ctx.grant_fortified(tj, burst * fort_ratio, 3.0);
@@ -81,24 +69,14 @@ fn adagio_a_cast(
         if self_cast {
             ctx.apply_slow(ej, slow, slow_dur);
         }
-        let eid = ctx.room.entities[ej].id;
-        let epos = ctx.room.entities.position(ej);
-        ctx.spawn_effect(
-            KitEffectKind::dot(
-                slot.idx() as u8,
-                eid,
-                burn_tick,
-                DamageSchool::Crystal,
-                0.7,
-                (
-                    TICK_HZ / 2,
-                    ctx.tick + TICK_HZ / 2,
-                    ctx.tick + seconds_to_ticks(burn_dur),
-                ),
-            ),
-            epos,
-            epos,
-        );
+        Repeating::damage(
+            slot,
+            burn_tick,
+            Damage::new(DamageSchool::Crystal).non_hero(0.7),
+            Tail::BeforeExpiry,
+        )
+        .every(TICK_HZ / 2)
+        .attach(ctx, ej, burn_dur);
     }
     Ok(true)
 }
@@ -173,14 +151,7 @@ fn adagio_c_cast(
             ctx.apply_stun(ej, stun);
         }
     }
-    if ctx.talent_special() == TalentSpecial::AdagioHealingVerseAllies {
-        let ratio = ctx.talent_mod("HEAL_MAX_HEALTH_RATIO").unwrap_or(0.65);
-        let heal_mult = ctx.talent_heal_mult(slot);
-        for aj in ctx.allies_in_radius(origin, rad, true, true) {
-            let amt = ctx.room.entities.max_hp(aj) * ratio * heal_mult;
-            ctx.heal_unit(aj, amt);
-        }
-    }
+    ctx.heal_verse_allies(origin, rad);
     Ok(true)
 }
 
@@ -212,15 +183,59 @@ pub(super) static ADAGIO: HeroKitSpec = HeroKitSpec::new(
 // 4. Ardan (tid=257)
 // ============================================================================
 
+const JULIAS_GIFT_MISSING_HEALTH: f32 = 0.008;
+const JULIAS_GIFT_DAMAGE_CAP: f32 = 0.75;
+
+fn julias_gift_amount(missing: f32, damage: f32) -> f32 {
+    (missing * JULIAS_GIFT_MISSING_HEALTH).min(damage * JULIAS_GIFT_DAMAGE_CAP)
+}
+
+impl crate::Room<'_> {
+    pub(crate) fn julias_gift(
+        &mut self,
+        i: usize,
+        impact: f32,
+        effect: crate::ImpactEffect,
+    ) -> f32 {
+        use crate::heroes::engine::JuliasGiftSample;
+
+        // ARAL 04 #3518..3521 share one deficit. In #64909..64921
+        // the 950 activation separates the snap from the pool's damage.
+        // The same split occurs on a rupture, burn and whirlwind pulse.
+        let periodic = effect.periodic_gift_sample();
+        let tick = self.tick;
+        let vitals = self.entities.vitals(i);
+        let kit = self.entities.hero_kit_or_insert(i);
+        let missing = match kit.julias_gift {
+            Some(sample) if sample.tick == tick && sample.periodic == periodic => sample.missing,
+            _ => {
+                let missing = (vitals.max_hp - vitals.hp).max(0.);
+                kit.julias_gift = Some(JuliasGiftSample {
+                    tick,
+                    periodic,
+                    missing,
+                });
+                missing
+            }
+        };
+        julias_gift_amount(missing, impact)
+    }
+}
+
 fn ardan_on_take_damage(
     ctx: &mut HeroKitContext<'_, '_>,
     _src: Option<usize>,
     dmg: f32,
     _school: DamageSchool,
 ) -> f32 {
+    // ARAL's post-impact Julia's Gift includes absorbed damage and shares
+    // the pre-hit health sample across components of a single attack.
+    if ctx.room.is_aral_lane() {
+        return 1.;
+    }
     let v = ctx.room.entities.vitals(ctx.caster);
     let missing = (v.max_hp - v.hp).max(0.0);
-    let heal = (missing * 0.008).min(dmg * 0.75);
+    let heal = julias_gift_amount(missing, dmg);
     if heal > 0.0 {
         ctx.heal_unit(ctx.caster, heal);
     }
@@ -234,8 +249,12 @@ fn ardan_on_basic_attack(
     _base: f32,
     crit: bool,
 ) -> (f32, DamageSchool) {
-    ctx.add_resource(if crit { 15.0 } else { 10.0 });
-    ctx.reduce_slot_cd(AbilitySlot::B, if crit { 1.4 } else { 0.9 });
+    if ctx.room.uses_blood_for_blood_meter(ctx.caster) {
+        super::blood_for_blood::basic_attack(ctx, crit);
+    } else {
+        ctx.add_resource(if crit { 15.0 } else { 10.0 });
+        ctx.reduce_slot_cd(AbilitySlot::B, if crit { 1.4 } else { 0.9 });
+    }
     (0.0, DamageSchool::Weapon)
 }
 
@@ -245,6 +264,9 @@ fn ardan_a_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    if ctx.room.is_aral_lane() || ctx.room.is_5v5_enabled() {
+        return super::ardan_vanguard::cast(ctx, rank, target);
+    }
     let ally_idx = ctx.resolve_target_idx(target).unwrap_or(ctx.caster);
     if ally_idx != ctx.caster {
         let destination = ctx.room.entities.position(ally_idx);
@@ -255,8 +277,6 @@ fn ardan_a_cast(
         if ctx.move_self_forced(destination, crate::ForcedMoveKind::Dash, speed, 0.0)
             && ctx.caster_pos() != origin
         {
-            // c65272bb 121.021: 0415 and 0403 start the dash. The two
-            // recipient buffs and barrier resource delta follow on landing.
             let target_id = ctx.room.entities[ally_idx].id;
             let kit = ctx.kit_or_insert();
             kit.counters[0] = target_id;
@@ -265,7 +285,7 @@ fn ardan_a_cast(
             return Ok(true);
         }
     }
-    ardan_vanguard_landing(ctx, rank, ally_idx);
+    super::ardan_vanguard::apply(ctx, rank, ally_idx);
     Ok(true)
 }
 
@@ -285,50 +305,7 @@ fn ardan_on_tick(ctx: &mut HeroKitContext<'_, '_>) {
         && ctx.room.entities[ally].team == ctx.room.entities[ctx.caster].team
         && ctx.room.entities.hp(ally) > 0.0
     {
-        ardan_vanguard_landing(ctx, rank, ally);
-    }
-}
-
-fn ardan_vanguard_landing(ctx: &mut HeroKitContext<'_, '_>, rank: u8, ally_idx: usize) {
-    let is_self = ally_idx == ctx.caster;
-    let reduced = is_self && ctx.talent_special() != TalentSpecial::ArdanFullSelfVanguard;
-    let ally_pos = ctx.room.entities.position(ally_idx);
-    let bonus_hp = ctx.room.entities.bonus_hp(ctx.caster);
-    let b_mult = ctx.talent_barrier_mult(AbilitySlot::A);
-    let d_mult = ctx.talent_dmg_mult(AbilitySlot::A);
-    let (barrier, barrier_duration, speed, speed_duration, dmg) = {
-        let v = ctx.vars("Ability__Ardan__A", rank);
-        let self_mult = if reduced {
-            v.var("BarrierStrengthOnSelf", [0.5; 5])
-        } else {
-            1.0
-        };
-        let speed = if reduced {
-            v.var("SpeedBoostOnSelf", [1.0; 5])
-        } else {
-            v.var("SpeedBoostOnAlly", [2.0; 5])
-        };
-        (
-            (v.var("BarrierStrength", [80.0, 120.0, 160.0, 200.0, 240.0])
-                + bonus_hp * v.var("Barrier_Health_Ratio", [0.35; 5]))
-                * self_mult
-                * b_mult,
-            v.var("Barrier_Duration", [2.0; 5]),
-            speed,
-            v.var("SpeedBoostDuration", [2.0; 5]),
-            v.dmg_cp(0, [60.0, 100.0, 140.0, 180.0, 220.0], 1.2) * d_mult,
-        )
-    };
-    ctx.add_action_speed_boost(ally_idx, speed, speed_duration);
-    ctx.add_mark(ally_idx, marks::VANGUARD_SPEED, 1, 1, speed_duration);
-    ctx.grant_barrier(ally_idx, barrier, barrier_duration, None);
-    ctx.add_mark(ally_idx, marks::VANGUARD_GUARDED, 1, 1, barrier_duration);
-    for j in ctx.enemies_in_radius(ally_pos, 5.0, false) {
-        ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
-        ctx.apply_slow(j, 0.25, 2.0);
-    }
-    if rank >= 5 && !is_self {
-        ctx.add_resource(50.0);
+        super::ardan_vanguard::apply(ctx, rank, ally);
     }
 }
 
@@ -338,6 +315,9 @@ fn ardan_b_cast(
     rank: u8,
     target: CastTarget,
 ) -> Result<bool, &'static str> {
+    if ctx.room.is_aral_lane() {
+        return super::ardan_strike::cast(ctx, rank, target);
+    }
     ctx.spend_resource(100.0);
     if let Some(j) = ctx.resolve_target_idx(target) {
         let dest = ctx.room.entities.position(j);
@@ -358,6 +338,9 @@ fn ardan_b_cast(
             let dist = ctx.talent_mod("DISTANCE").unwrap_or(10.0);
             ctx.knockback(j, ctx.caster_pos(), dist, 0.0);
         }
+    }
+    if ctx.room.is_5v5_enabled() {
+        super::blood_for_blood::start(ctx, rank, 0);
     }
     Ok(true)
 }
@@ -380,6 +363,7 @@ pub(super) static ARDAN: HeroKitSpec = HeroKitSpec::new(
         .on_damaged(ardan_on_take_damage),
     slot(T::Ardan, S::A, CastTargeting::TargetAllyOrSelf)
         .with_range(ValueSpec::var("Range", [7.0, 7.0, 7.0, 7.0, 9.0]))
+        .with_target_check(super::ardan_vanguard::check_target)
         .with_exec(ardan_a_cast),
     slot(T::Ardan, S::B, CastTargeting::TargetEnemy)
         .with_range(ValueSpec::var("Range", [7.0; 5]))
@@ -517,16 +501,11 @@ fn catherine_c_cast(
     let shockwave = ctx.talent_special() == TalentSpecial::CatherineShockwaveKnockbackStun;
     let kb_dist = ctx.talent_mod("BOUNCE_DISTANCE").unwrap_or(6.0);
     let kb_stun = ctx.talent_mod("BOUNCE_TIME").unwrap_or(0.5);
+    use crate::heroes::engine::context::{Cone, Coverage};
     let origin = ctx.caster_pos();
     let aim = ctx.resolve_target_pos(target, range);
-    let (ax, ay) = unit_dir(origin, aim);
-    let cos_thresh = 45.0_f32.to_radians().cos();
-    for j in ctx.enemies_in_radius(origin, range, false) {
-        let tpos = ctx.room.entities.position(j);
-        let (tx, ty) = unit_dir(origin, tpos);
-        if origin.dist(tpos) > 0.6 && (ax * tx + ay * ty) < cos_thresh {
-            continue;
-        }
+    let wave = Cone::wave(origin, aim, range, 45.);
+    for j in wave.victims(ctx, Coverage::Units) {
         let is_hero = ctx.room.entities[j].kind == Kind::Hero;
         let mult = if is_hero { 1.0 } else { 0.7 };
         ctx.deal_damage(j, dmg * mult, DamageSchool::Crystal, 0.0, false);
@@ -657,13 +636,19 @@ fn churnwalker_a_cast(
     Ok(true)
 }
 
+/// Preserve actor order even when chains landed in a different order.
+fn churnwalker_targets(ctx: &HeroKitContext<'_, '_>) -> std::collections::BTreeSet<usize> {
+    ctx.room
+        .tethered_targets(ctx.caster, marks::CHURNWALKER_TETHER)
+        .collect()
+}
+
 fn churnwalker_b_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     _slot: AbilitySlot,
     rank: u8,
     _target: CastTarget,
 ) -> Result<bool, &'static str> {
-    let owner_id = ctx.caster_id();
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::B);
     let (dmg, pull) = {
         let v = ctx.vars("Ability__Churnwalker__B", rank);
@@ -673,16 +658,7 @@ fn churnwalker_b_cast(
         )
     };
     let origin = ctx.caster_pos();
-    let targets: Vec<usize> = (0..ctx.room.entities.len())
-        .filter(|&j| {
-            ctx.room.entities.hp(j) > 0.0
-                && ctx
-                    .kit_of(j)
-                    .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER))
-                    .is_some_and(|m| ctx.tick < m.until && m.source_id == owner_id)
-        })
-        .collect();
-    for j in targets {
+    for j in churnwalker_targets(ctx) {
         ctx.pull_toward(j, origin, pull);
         ctx.deal_damage(j, dmg, DamageSchool::Crystal, 0.0, false);
     }
@@ -721,6 +697,9 @@ fn churnwalker_c_cast(
     target: CastTarget,
 ) -> Result<bool, &'static str> {
     let owner_id = ctx.caster_id();
+    // Bind the chains at departure. Teleporting can move the anchor
+    // outside the leash before the pull is applied.
+    let targets = churnwalker_targets(ctx);
     let goal = ctx.resolve_target_pos(target, 12.0);
     ctx.move_self(goal);
     let d_mult = ctx.talent_dmg_mult(AbilitySlot::C);
@@ -731,15 +710,6 @@ fn churnwalker_c_cast(
             v.var3("Stun Duration", [1.2, 1.4, 1.6]),
         )
     };
-    let targets: Vec<usize> = (0..ctx.room.entities.len())
-        .filter(|&j| {
-            ctx.room.entities.hp(j) > 0.0
-                && ctx
-                    .kit_of(j)
-                    .and_then(|k| k.marks.get(&marks::CHURNWALKER_TETHER))
-                    .is_some_and(|m| ctx.tick < m.until && m.source_id == owner_id)
-        })
-        .collect();
     while ctx
         .room
         .entities
@@ -775,13 +745,13 @@ pub(super) static CHURNWALKER: HeroKitSpec = HeroKitSpec::new(
     slot(T::Churnwalker, S::B, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::constant(0.4))
         .with_cost(ValueSpec::var("Energy Cost", [75.0; 5]))
-        .with_gate(CastGate::RequiresTetheredTarget)
+        .with_gate(CastGate::RequiresTetheredTarget(marks::CHURNWALKER_TETHER))
         .with_exec(churnwalker_b_cast),
     slot(T::Churnwalker, S::C, CastTargeting::GroundPoint)
         .with_startup(ValueSpec::constant(0.7))
         .with_range(ValueSpec::constant(12.0))
         .with_cost(ValueSpec::var3("Energy Cost", [75.0; 3]))
-        .with_gate(CastGate::RequiresTetheredTarget)
+        .with_gate(CastGate::RequiresTetheredTarget(marks::CHURNWALKER_TETHER))
         .with_exec(churnwalker_c_cast),
 );
 
@@ -992,16 +962,15 @@ static FORTRESS_C_EFFS: &[PrimitiveEffect] = &[
         ValueSpec::var3("AttackSpeedBonus", [0.3, 0.45, 0.6]),
         ValueSpec::var3("Duration", [10.0, 12.0, 14.0]),
     ),
-    PrimitiveEffect::summon_pet(
-        3,
-        3,
-        ValueSpec::var3("Duration", [10.0, 12.0, 14.0]),
-        ValueSpec::var3("Wolf Base Health", [300.0, 450.0, 600.0]),
-        ValueSpec::var3("WolfDamage", [20.0, 40.0, 60.0]),
-        DamageKind::Weapon,
-    )
-    .with_pet_opts(3, true, 1)
-    .with_mark(MarkKind::Custom(marks::FORTRESS_MARK), 1, 5.0),
+    PrimitiveEffect::SummonPet(Summon {
+        species: Species::Wolf,
+        group: Group::Replace(3),
+        formation: Formation::Line,
+        duration: ValueSpec::var3("Duration", [10., 12., 14.]),
+        health: ValueSpec::var3("Wolf Base Health", [300., 450., 600.]),
+        damage: ValueSpec::var3("WolfDamage", [20., 40., 60.]),
+        school: DamageKind::Weapon,
+    }),
 ];
 
 fn fortress_maybe_spawn_flank_wolf(ctx: &mut HeroKitContext<'_, '_>, slot: AbilitySlot) {
@@ -1016,16 +985,15 @@ fn fortress_maybe_spawn_flank_wolf(ctx: &mut HeroKitContext<'_, '_>, slot: Abili
         "WolfDamage",
         [20.0, 40.0, 60.0],
     ) * (1.0 + bleed_scale);
-    let summon = [PrimitiveEffect::summon_pet(
-        1,
-        3,
-        ValueSpec::constant(8.0),
-        ValueSpec::var3("Wolf Base Health", [300.0, 450.0, 600.0]),
-        ValueSpec::constant(wolf_dmg),
-        DamageKind::Weapon,
-    )
-    .with_pet_opts(3, false, 1)
-    .with_mark(MarkKind::Custom(marks::FORTRESS_MARK), 1, 5.0)];
+    let summon = [PrimitiveEffect::SummonPet(Summon {
+        species: Species::Wolf,
+        group: Group::Add { count: 1, limit: 3 },
+        formation: Formation::Line,
+        duration: ValueSpec::constant(8.),
+        health: ValueSpec::var3("Wolf Base Health", [300., 450., 600.]),
+        damage: ValueSpec::constant(wolf_dmg),
+        school: DamageKind::Weapon,
+    })];
     ctx.exec_primitives(
         "Ability__Fortress__C",
         slot,
@@ -1146,6 +1114,21 @@ fn grace_a_cast(
     Ok(true)
 }
 
+fn grace_start_intervention(ctx: &mut HeroKitContext<'_, '_>, cast: crate::CastPreview) {
+    let windup = cast.release_tick.saturating_sub(ctx.tick);
+    if windup == 0 {
+        return;
+    }
+    let ally = ctx.resolve_target_idx(cast.target).unwrap_or(ctx.caster);
+    for (recipient, mark) in [
+        (ctx.caster, marks::GRACE_ULT_CHANNEL),
+        (ally, marks::GRACE_HOLY_SHIELD),
+    ] {
+        ctx.add_buff_ticks(recipient, BuffStatKind::DamageReduction, 0.4, windup);
+        ctx.add_mark_ticks(recipient, mark, 1, 1, windup);
+    }
+}
+
 fn grace_c_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -1209,6 +1192,7 @@ pub(super) static GRACE: HeroKitSpec = HeroKitSpec::new(
     slot(T::Grace, S::C, CastTargeting::TargetAllyOrSelf)
         .with_startup(ValueSpec::var3("CHANNEL_DURATION", [1.8; 3]))
         .with_range(ValueSpec::constant(9.0))
+        .with_start(grace_start_intervention)
         .with_exec(grace_c_cast),
 );
 
@@ -1362,7 +1346,12 @@ fn land_impale(
     let hit = !hits.is_empty();
     // All the damage rows precede the immobilizations for a multi-target hit.
     for &j in &hits {
-        ctx.deal_damage(j, damage, DamageSchool::Weapon, 0., false);
+        let effect = if ctx.room.is_aral_lane() {
+            crate::ImpactEffect::LanceImpale
+        } else {
+            crate::ImpactEffect::Standard
+        };
+        ctx.deal_damage_with_effect(j, damage, DamageSchool::Weapon, 0., false, effect);
     }
     for j in hits {
         if ctx.room.entities.hp(j) > 0. && !ctx.room.structure_protected(&ctx.room.entities[j]) {
@@ -1399,38 +1388,48 @@ fn lance_b_cast(
         ctx.events,
     );
     ctx.kit_or_insert().timers[LANCE_STAMINA_PAUSE] = 0;
-    let dr = (0.6 + ctx.eval_inputs().cp * 0.0015).min(0.9);
-    ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, dr, 2.0);
+    let aral = ctx.room.is_aral_lane();
+    let aim = ctx.resolve_target_pos(target, super::lance::WALL_REACH);
+    let origin = ctx.caster_pos();
+    let (dx, dy) = unit_dir(origin, aim);
+    if aral {
+        super::lance::raise_guard(ctx, dx, dy);
+    } else {
+        let dr = (0.6 + ctx.eval_inputs().cp * 0.0015).min(0.9);
+        ctx.add_buff(ctx.caster, BuffStatKind::LanceGuard, dr, 2.0);
+    }
     if ctx.talent_special() == TalentSpecial::LanceWallGrantsAllyBarrier {
         let pct = ctx.talent_mod("MAX_HEALTH_TO_BARRIER").unwrap_or(0.15);
+        let duration = ctx.talent_mod("BARRIER_DURATION").unwrap_or(2.0);
         let bar = ctx.room.entities.max_hp(ctx.caster) * pct;
-        for aj in ctx.allies_in_radius(ctx.caster_pos(), 8.0, true, true) {
-            ctx.grant_barrier(aj, bar, 2.0, None);
+        let mut allies = ctx.allies_in_radius(ctx.caster_pos(), 8.0, true, true);
+        if aral {
+            allies.sort_unstable_by_key(|&i| (i != ctx.caster, std::cmp::Reverse(i)));
+        }
+        for aj in allies {
+            if aral {
+                ctx.add_mark(aj, marks::LANCE_REINFORCED_WALLS, 1, 1, duration);
+            }
+            ctx.grant_barrier(aj, bar, duration, None);
         }
     }
     let d_mult = ctx.talent_dmg_mult(slot);
-    let (dmg, wall_stun, distance, speed) = {
-        let v = ctx.vars("Ability__Lance__B", rank);
-        (
-            v.var_scaled(
-                "Damage",
-                [80.0, 115.0, 150.0, 185.0, 220.0],
-                0.8,
-                0.6,
-                0.0,
-                0.0,
-            ) * d_mult,
-            v.var_cp("WallStunDuration", [0.6, 0.7, 0.8, 0.9, 1.2], 0.002)
-                .min(v.var("WallStunDurationCap", [1.6; 5])),
-            v.var("KnockbackDistance", [4.2; 5]),
-            v.var("KnockbackSpeed", [15.0; 5]),
-        )
+    let v = ctx.vars("Ability__Lance__B", rank);
+    let wall = super::lance::Wall {
+        stun: v
+            .var_cp("WallStunDuration", [0.6, 0.7, 0.8, 0.9, 1.2], 0.002)
+            .min(v.var("WallStunDurationCap", [1.6; 5])),
+        distance: v.var("KnockbackDistance", [4.2; 5]),
+        speed: v.var("KnockbackSpeed", [15.0; 5]),
     };
-    let aim = ctx.resolve_target_pos(target, 4.5);
-    let origin = ctx.caster_pos();
-    for j in ctx.enemies_in_radius(aim, 3.0, false) {
-        ctx.deal_damage(j, dmg, DamageSchool::Weapon, 0.0, false);
-        ctx.knockback_with_speed(j, origin, distance, wall_stun, Some(speed));
+    if aral {
+        wall.sweep(ctx, rank, d_mult, (dx, dy));
+    } else {
+        let damage = v.var_scaled("Damage", super::lance::WALL_DAMAGE, 0.8, 0.6, 0., 0.) * d_mult;
+        for j in ctx.enemies_in_radius(aim, 3.0, false) {
+            ctx.deal_damage(j, damage, DamageSchool::Weapon, 0.0, false);
+            ctx.knockback_with_speed(j, origin, wall.distance, wall.stun, Some(wall.speed));
+        }
     }
     Ok(true)
 }
@@ -1447,7 +1446,19 @@ fn lance_c_cast(
         + ctx.talent_mod("BONUS_RANGE").unwrap_or(0.0);
     let travel = v.var3("Roll Duration", [LANCE_ROLL_SECONDS; 3]);
     let window = v.var3("Empowered Attack Window", [2.; 3]);
-    let bonus = v.dmg3(0, [100., 175., 250.], 0.8, 0.3, 0.) * ctx.talent_dmg_mult(slot);
+    // CBASE, CR, BWR. In ARAL the bonus weapon portion is a separate
+    // physical hit. In particular, a naked Lance never adds base WP.
+    let mut inputs = ctx.eval_inputs();
+    if ctx.room.is_aral_lane() {
+        inputs.wp = 0.;
+        inputs.bonus_wp = 0.;
+    }
+    let bonus = ctx.eval_with_inputs(
+        "Ability__Lance__C",
+        rank,
+        ValueSpec::dmg3(0, [100., 175., 250.], 0.8, 0.3, 0.),
+        inputs,
+    ) * ctx.talent_dmg_mult(slot);
     let path_damage = (ctx.talent_special() == TalentSpecial::LanceRollDamagesPath).then(|| {
         let mult = ctx.talent_mod("BASIC_ATTACK_TO_ROLL_DAMAGE").unwrap_or(1.2);
         ctx.room.entities[ctx.caster].weapon_power() * mult
@@ -1480,7 +1491,7 @@ pub(super) static LANCE: HeroKitSpec = HeroKitSpec::new(
         .with_exec(lance_a_cast),
     slot(T::Lance, S::B, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.2))
-        .with_range(ValueSpec::constant(4.5))
+        .with_range(ValueSpec::constant(super::lance::WALL_REACH))
         .with_cost(ValueSpec::var("Alt Energy Cost", [30.0; 5]))
         .with_exec(lance_b_cast),
     slot(T::Lance, S::C, CastTargeting::Directional)
@@ -1489,7 +1500,10 @@ pub(super) static LANCE: HeroKitSpec = HeroKitSpec::new(
         .with_exec(lance_c_cast),
 )
 .with_resource(ResourceKind::Stamina, 100.0, 100.0, 25.0)
-.with_energy_conversion(0.4, 0.4);
+.with_energy_conversion(
+    halcyon_data::ability_profiles::LANCE_ENERGY_TO_STAMINA,
+    halcyon_data::ability_profiles::ITEM_ENERGY_REGEN_TO_STAMINA,
+);
 
 // ============================================================================
 // 30. Lorelai (tid=409)
@@ -1515,6 +1529,14 @@ fn lorelai_consume_pool(ctx: &mut HeroKitContext<'_, '_>) -> bool {
 }
 
 fn lorelai_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
+    if ctx.room.is_aral_lane()
+        && ctx
+            .room
+            .has_modeled_skill(crate::heroes::native::lorelai::HERO, AbilitySlot::A)
+    {
+        crate::heroes::native::lorelai::refresh_water_source(ctx);
+        return;
+    }
     if lorelai_empowered(ctx) {
         ctx.add_mark(ctx.caster, marks::LORELAI_IN_POOL, 1, 1, 0.15);
         let cp = 10.0 * f32::from(ctx.room.entities.level(ctx.caster).max(1));
@@ -1760,6 +1782,17 @@ pub(super) static LORELAI: HeroKitSpec = HeroKitSpec::new(
 // 31. Lyra (tid=269)
 // ============================================================================
 
+fn check_sigil_launch(
+    room: &crate::Room<'_>,
+    caster: usize,
+    _target: CastTarget,
+) -> Result<(), &'static str> {
+    if room.sigil_pending(room.entities[caster].id) {
+        return Err("sigil already in play");
+    }
+    Ok(())
+}
+
 fn lyra_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     _slot: AbilitySlot,
@@ -1886,6 +1919,7 @@ pub(super) static LYRA: HeroKitSpec = HeroKitSpec::new(
             "Energy Cost",
             [80.0, 100.0, 120.0, 140.0, 160.0],
         ))
+        .with_target_check(check_sigil_launch)
         .with_exec(lyra_a_cast),
     slot(T::Lyra, S::B, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::var("Startup", [0.4; 5]))
@@ -2303,15 +2337,13 @@ fn viola_c_cast(
             for j in ctx.enemies_in_radius(center, 6.5, false) {
                 ctx.deal_damage(j, burst, DamageSchool::Crystal, 0.0, false);
                 ctx.apply_mortal_wound(j, 3.0);
-                spawn_single_hit_dot(
-                    ctx,
+                Repeating::damage(
                     AbilitySlot::C,
-                    j,
                     dot_tick,
-                    DamageSchool::Crystal,
-                    3.0,
-                    1.0,
-                );
+                    Damage::new(DamageSchool::Crystal),
+                    Tail::BeforeExpiry,
+                )
+                .attach(ctx, j, 3.);
             }
         }
         _ => {

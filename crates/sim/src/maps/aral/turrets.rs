@@ -157,7 +157,7 @@ impl Room<'_> {
         &mut self,
         tower: u32,
         attacker: Option<u32>,
-        events: &mut Vec<Event>,
+        output: &mut crate::ecs::progression::ImpactSpan<'_>,
     ) {
         let live = self.index(tower).is_some_and(|i| self.entities.hp(i) > 0.);
         let room = &mut *self.state;
@@ -178,15 +178,16 @@ impl Room<'_> {
                 instance,
                 until: tick + MARK_TIME,
             });
-            contact(
-                events,
+            // 04 #78446..49 and #90532..36. The tower answers before
+            // Rona's rage, either attacker's B adjustment and Bonesaw.
+            output.target_feedback(CombatEvent::AralTurret {
                 tower,
-                TurretEffect::Attackable {
+                change: TurretEffect::Attackable {
                     attacker,
                     instance,
                     ticks: MARK_TIME,
                 },
-            );
+            });
             return;
         }
         let until = tick + RAMP_TIME;
@@ -210,7 +211,7 @@ impl Room<'_> {
             0
         };
         contact(
-            events,
+            output.tail(),
             tower,
             TurretEffect::Amplify {
                 instance,
@@ -359,11 +360,15 @@ mod tests {
     use crate::{Command, World};
 
     fn setup() -> (World, usize) {
+        setup_with("Baptiste", "Magnus")
+    }
+
+    fn setup_with(first: &str, third: &str) -> (World, usize) {
         let data = GameData::builtin();
         let mut world = World::from_data(76, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
-        for (i, k) in [(0, "Baptiste"), (2, "Magnus"), (3, "Vox")] {
+        for (i, k) in [(0, first), (2, third), (3, "Vox")] {
             world.select_hero(i, k, data).unwrap();
         }
         world.use_aral_lane().unwrap();
@@ -373,6 +378,66 @@ mod tests {
         world.tick = 30 * TICK_HZ;
         (world, tower)
     }
+
+    #[test]
+    fn aral_turret_feedback_precedes_each_attack_reward_on_repeat_hits() {
+        use crate::{AbilitySlot, BasicItem, HeroAbilityEvent, ItemEvent, ProgressionEvent};
+
+        let (mut w, victim) = setup_with("Ardan", "Hero016");
+        w.enable_independent_bonesaw_stacks();
+        w.enable_builtin_hero_kits();
+        w.shop.enable_all_store_for_test();
+        w.entities.set_gold(0, 10_000);
+        w.purchase(1, BasicItem::Bonesaw).unwrap();
+        for i in [0, 2] {
+            w.entities.set_ability_ranks(i, [1, 5, 1]);
+        }
+        let tower = w.entities[victim].id;
+        let mut events = Vec::new();
+        for i in [0, 2, 2, 0] {
+            let source = w.entities[i].id;
+            let hit = w.basic_hit_with_critical(
+                source,
+                0,
+                victim,
+                55.,
+                (DamageSchool::Weapon, false),
+                &mut events,
+            );
+            w.kit_on_basic_impact(i, victim, 55., false, hit);
+        }
+        // ARAL 04 #90532..36 (Ardan) and #78446..49 (Rona).
+        assert_eq!(events.len(), 16, "{events:?}");
+        for (hit, attacker) in events.as_chunks::<4>().0.iter().zip([1, 3, 3, 1]) {
+            assert!(matches!(hit[0], Event::Combat(CombatEvent::Damage {
+                source, target, ..
+            }) if source == attacker && target == tower));
+            assert!(matches!(hit[1], Event::Combat(CombatEvent::AralTurret {
+                tower: id, change: TurretEffect::Attackable { attacker: source, .. }
+            }) if source == attacker && id == tower));
+            if attacker == 1 {
+                assert!(matches!(&hit[2..], [
+                    Event::HeroAbility(HeroAbilityEvent::BloodForBloodReduction {
+                        source: 1, seconds: 0.8,
+                    }),
+                    Event::Item(ItemEvent::BonesawApplied { source: 1, target, .. }),
+                ] if *target == tower));
+            } else {
+                assert!(matches!(
+                    &hit[2..],
+                    [
+                        Event::Progression(ProgressionEvent::Bloodrage { id: 3, delta: 8. }),
+                        Event::HeroAbility(HeroAbilityEvent::AbilityCooldownReduction {
+                            source: 3,
+                            slot: AbilitySlot::B,
+                            seconds: 1.,
+                        }),
+                    ]
+                ));
+            }
+        }
+    }
+
     #[test]
     fn aral_turret_levels_change_weapon_and_crystal_defense_on_the_wire_tick() {
         // ARAL 00 #71309 and #93888. A bare level-ten Lance hits template
@@ -545,8 +610,10 @@ mod tests {
                 "hero {index} {got} != {expected}"
             );
         }
-        w.aral_turret_contact(tower, None, &mut vec![]);
-        w.aral_turret_contact(tower, None, &mut vec![]);
+        let mut events = Vec::new();
+        let mut impact = crate::ecs::progression::ImpactSpan::new(&mut events);
+        w.aral_turret_contact(tower, None, &mut impact);
+        w.aral_turret_contact(tower, None, &mut impact);
         for (template, hp, expected) in [
             (EntityTemplate::RangedMinion, 406., 324.8),
             (EntityTemplate::TankMinion, 496., 259.00784),

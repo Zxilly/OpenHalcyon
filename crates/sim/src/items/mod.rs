@@ -1,11 +1,20 @@
 pub(crate) mod actives;
 pub(crate) mod aral_inventory;
 pub(crate) mod attack_items;
+mod basic;
 pub(crate) mod bonesaw;
+mod clockwork;
+mod defenses;
 #[cfg(test)]
 mod effects_tests;
+pub(crate) mod hits;
 pub(crate) mod infusions;
 pub(crate) mod modifiers;
 pub(crate) mod passives;
 pub(crate) mod shop;
+pub(crate) mod slows;
+mod spellfire;
+mod team;
+mod vamp;
 pub(crate) mod vision_devices;
+pub(crate) mod wounds;
