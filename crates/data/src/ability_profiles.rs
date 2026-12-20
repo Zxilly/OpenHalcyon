@@ -14,6 +14,14 @@ use std::collections::BTreeMap;
 pub const FIELD_LAUNCH_DELAY_SECONDS: f32 = 0.1;
 /// Imperial Sigil travels to the point before granting vision or a recast.
 pub const LYRA_SIGIL_TRAVEL_SPEED: f32 = 20.0;
+/// ARAL 00 #6149, #13254 and #56389. The field spends its own HP at
+/// 10 Hz. Its remaining energy also determines detonation healing.
+pub const LYRA_SIGIL_CAPACITY: f32 = 1000.;
+
+/// Power Pose lasts six seconds (ARAL 01 #4364-66 and #5314).
+pub const AMAEL_POWER_POSE_SECONDS: f32 = 6.;
+pub const AMAEL_PUMP_HITS: u32 = 2;
+pub const AMAEL_POWER_POSE_WEAPON: f32 = 30.;
 
 /// Once More takes 0.3 seconds even when terrain shortens the dash.
 pub const CAINE_DASH_RANGE: f32 = 3.9;
@@ -44,6 +52,11 @@ pub const GLAIVE_AFTERBURN_RANGE_BONUS: f32 = 1.0;
 pub const IDRIS_CRYSTAL_RANGE_BONUS: f32 = 3.8;
 /// 041C/43 follows 041C/2 at ARAL 00 #57725.
 pub const IDRIS_ENERGY_TO_STAMINA: f32 = 0.1;
+/// ARAL 02 #19962..63. Lance's 250 added energy grants 75 stamina.
+pub const LANCE_ENERGY_TO_STAMINA: f32 = 0.3;
+/// The +4 and +3.5 energy regen grants raise Idris and Lance's ten
+/// stamina pulses per second by 0.27 and 0.23625 per pulse respectively.
+pub const ITEM_ENERGY_REGEN_TO_STAMINA: f32 = 0.675;
 /// Buff_Idris_PostAbilityBonuses, ARAL 00 #5266..67 and ARAL 08 #7619..20.
 pub const IDRIS_POST_ABILITY_RANGE: f32 = 0.6;
 pub const IDRIS_POST_ABILITY_SECONDS: f32 = 1.2;
@@ -99,6 +112,8 @@ pub enum CombatChildTemplate {
     MaleneShadowBurst = 283,
     /// `*FortressMinion*` (independent ECS summon entity; never statically spawned as a passive child).
     FortressMinion = 284,
+    /// Vox's pulse and delayed shockwave share *GenericLocator*.
+    GenericLocator = 343,
     /// `*JoulePreTarget*`.
     JoulePreTarget = 374,
     SkaarfGoop = 375,
@@ -188,6 +203,7 @@ impl CombatChildTemplate {
                 | Self::VaryaStrikeB
                 | Self::VaryaStrikeC
                 | Self::VaryaStrikeTalent
+                | Self::GenericLocator
                 | Self::LorelaiFishFood
                 | Self::LorelaiSplashdown
         )
@@ -202,6 +218,7 @@ impl CombatChildTemplate {
             // first-quadrant Lorelai children. The Sigil keeps +0.
             Self::ArdanArena
             | Self::LyraBulwark
+            | Self::GenericLocator
             | Self::LorelaiFishFood
             | Self::LorelaiSplashdown
                 if x > 0. && z > 0. =>
@@ -213,7 +230,7 @@ impl CombatChildTemplate {
     }
 
     /// Exhaustive list of all known [`CombatChildTemplate`] variants.
-    pub const ALL: [Self; 46] = [
+    pub const ALL: [Self; 47] = [
         Self::PetalMinion,
         Self::PetalSeed,
         Self::BaronAWarning,
@@ -226,6 +243,7 @@ impl CombatChildTemplate {
         Self::SamuelDarkField,
         Self::MaleneShadowBurst,
         Self::FortressMinion,
+        Self::GenericLocator,
         Self::JoulePreTarget,
         Self::SkaarfGoop,
         Self::ArdanArena,
@@ -285,6 +303,7 @@ impl CombatChildTemplate {
             Self::SamuelNightmareWarning | Self::SamuelDarkField => "Samuel_DefaultSkin",
             Self::MaleneShadowBurst => "Malene_DefaultSkin",
             Self::FortressMinion => "Fortress_DefaultSkin",
+            Self::GenericLocator => "GenericLocator",
             Self::SkaarfGoop => "Skaarf_DefaultSkin",
             Self::JoulePreTarget => "Joule_DefaultSkin",
             Self::ArdanArena | Self::ArdanArenaWarningIndicator => "Ardan_DefaultSkin",
@@ -360,6 +379,7 @@ impl CombatChildTemplate {
             278 => Some(Self::SamuelDarkField),
             283 => Some(Self::MaleneShadowBurst),
             284 => Some(Self::FortressMinion),
+            343 => Some(Self::GenericLocator),
             374 => Some(Self::JoulePreTarget),
             375 => Some(Self::SkaarfGoop),
             377 => Some(Self::ArdanArena),
@@ -1347,7 +1367,10 @@ static PROFILES: [HeroAbilityProfile; 61] = [
                 0.4,
             )])
             .recast(
+                // ARAL 02 #17612 sets all 81 s (90 s with #3561's 10% CDR)
+                // on the second press, before the dash projectile.
                 RecastWireSpec::new(4.0, 3)
+                    .cd_on_recast()
                     .motion(MotionKind::Dash, 8.0, 30.0, 0.0)
                     .zone(ZoneKind::GroundAoE, 2.2, 0.25, true),
             ),
@@ -2347,23 +2370,13 @@ static PROFILES: [HeroAbilityProfile; 61] = [
     HeroAbilityProfile::new(
         EntityTemplate::Amael,
         "Amael",
-        [Some(214), None, None],
+        // Super Punch has a self-targeted charge and a directional release.
+        // The moving caster owns both tracked attacks (214 / 213). Their
+        // movement and hits come from simulation events, not a second shot.
+        [None, None, None],
         SlotWireSpec::new("Ability__Amael__A", [14.0, 13.0, 12.0, 11.0, 8.0])
-            .buffs(&[buff_stat(
-                BuffTarget::SelfCaster,
-                BuffKind::Speed,
-                2.5,
-                StatModKind::MoveSpeedAmplifier,
-                0.2,
-            )])
-            .recast(
-                RecastWireSpec::new(2.5, 3)
-                    .motion(MotionKind::Dash, 10.0, 26.0, 0.0)
-                    .hit(hit_bounce(Some((CcKind::Stun, 1.1)), 4.5, 4.5, 0.8)),
-            ),
-        SlotWireSpec::new("Ability__Amael__B", [8.0, 7.5, 7.0, 6.5, 6.0])
-            .motion(MotionKind::Dash, 7.0, 22.0, 0.0)
-            .hit(hit_cc(CcKind::Stun, 0.8, None)),
+            .recast(RecastWireSpec::new(5.0, 3).cd_on_recast()),
+        SlotWireSpec::new("Ability__Amael__B", [8.0, 7.5, 7.0, 6.5, 6.0]),
         SlotWireSpec::new("Ability__Amael__C", cd3(80.0, 65.0, 50.0))
             .motion(MotionKind::Dash, 7.0, 24.0, 0.0)
             .hit(hit_bounce(Some((CcKind::Stun, 1.2)), 6.0, 6.0, 1.0)),
@@ -3004,6 +3017,10 @@ mod tests {
             0x45f1_9f31
         );
         assert_eq!(CombatChildTemplate::ReimA.default_skin_hash(), 0x689f_add8);
+        assert_eq!(
+            CombatChildTemplate::GenericLocator.default_skin_hash(),
+            0xbc89_7dce
+        );
         assert_eq!(CombatChildTemplate::ReimC.default_skin_hash(), 0x689f_add8);
         assert_eq!(
             hero_ability_profile_by_template(EntityTemplate::Reim)

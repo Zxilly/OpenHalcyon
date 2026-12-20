@@ -207,6 +207,43 @@ pub const CELESTE_QUEEN_T3_PROJECTILE: BasicProjectileProfile = BasicProjectileP
     operand: 16,
 };
 
+/// ARAL 06. #5093 and #5644 select the mark proc. Ordinary alternating
+/// swings (#6620/6665 and #6765/6784) change the projectile, not its muzzle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MagnusAttack {
+    Marked = 7,
+    Default = 8,
+    Alternate = 9,
+    Critical = 10,
+}
+
+impl MagnusAttack {
+    pub const ALTERNATE_PROJECTILE: BasicProjectileProfile = BasicProjectileProfile {
+        muzzle_primary: fnv1a_32_const("A_Projectile"),
+        muzzle_alt: fnv1a_32_const("A_Projectile"),
+        operand: 136,
+    };
+}
+
+/// ARAL 04. #5812 and the other 67 right-hand shots use 223.
+/// The 57 shots from the ordinary blade use 222.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum KarasAttack {
+    Default = 8,
+    Alternate = 9,
+    Critical = 10,
+}
+
+impl KarasAttack {
+    pub const ALTERNATE_PROJECTILE: BasicProjectileProfile = BasicProjectileProfile {
+        muzzle_primary: fnv1a_32_const("AltAttack_RightShot"),
+        muzzle_alt: fnv1a_32_const("AltAttack_RightShot"),
+        operand: 223,
+    };
+}
+
 /// ARAL b98d3255, actor 1505. Double Down uses the critical muzzle even
 /// when its target is a structure. Twirling Silver switches both profiles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,9 +407,9 @@ pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
     melee(EntityTemplate::Joule, 7, 8, 9),
     ranged(
         EntityTemplate::Karas,
-        8,
-        9,
-        10,
+        KarasAttack::Default as u8,
+        KarasAttack::Alternate as u8,
+        KarasAttack::Critical as u8,
         "BladeShot",
         "AltAttack_RightShot",
         222,
@@ -411,9 +448,9 @@ pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
     ),
     ranged(
         EntityTemplate::Magnus,
-        8,
-        9,
-        10,
+        MagnusAttack::Default as u8,
+        MagnusAttack::Alternate as u8,
+        MagnusAttack::Critical as u8,
         "A_Projectile",
         "A_Projectile",
         135,
@@ -566,6 +603,8 @@ pub fn is_valid_hero_basic_projectile(profile_word: u32, operand: u16) -> bool {
         || matches_proj(GWEN_BOOMSTICK_PROJECTILE)
         || matches_proj(LYRA_HEAVY_PROJECTILE)
         || matches_proj(CELESTE_QUEEN_T3_PROJECTILE)
+        || matches_proj(MagnusAttack::ALTERNATE_PROJECTILE)
+        || matches_proj(KarasAttack::ALTERNATE_PROJECTILE)
         || matches_proj(RingoAttack::Critical.projectile(false))
         || matches_proj(RingoAttack::TWIRLING)
         || matches_proj(RingoAttack::SPLIT)

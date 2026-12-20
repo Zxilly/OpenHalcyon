@@ -13,9 +13,9 @@ pub(crate) use abilities::RequestEquipTalentWire;
 pub use abilities::{
     CancelAbilityBody, ClearAbilityOverrideBody, CooldownMode, EquippedTalent, GrantAbilityBody,
     InitCooldownBody, InitCooldownPayload, LaneBasicSwing, MAX_PROJECTILE_DEF_IDX,
-    ModifyAbilityChargesBody, ModifyCooldownBody, OverrideAbilityBody, PlayPfxAtLocation,
-    PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction, ProjectileFire,
-    RequestCancelAbilityBody, RequestPointAbilityBody, RequestTargetAbilityBody,
+    ModifyAbilityChargesBody, ModifyCooldownBody, NeutralPointAbility, OverrideAbilityBody,
+    PlayPfxAtLocation, PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction,
+    ProjectileFire, RequestCancelAbilityBody, RequestPointAbilityBody, RequestTargetAbilityBody,
     RequestUpgradeAbilityBody, TalentSelection,
 };
 pub use buffs::{

@@ -298,7 +298,7 @@ pub struct HeroSpawnBody {
     pub equipped_talent_level: u32,
     /// Active declaration flag (`705..709`, `0x2c1`, `1` on initialized hero spawns).
     pub active_flag: u32,
-    /// Solo selector (`709..713`, `0x2c5`: `u32::MAX` for human, `team` for bot).
+    /// Controller selector (`709..713`, `0x2c5`): human in ARAL and Solo, team for a Solo bot.
     pub selector: u32,
     /// Per-viewer initial visibility required flags (`713..721`, `0x2c9..0x2d1`).
     pub visibility_required: [u8; 8],
@@ -442,6 +442,8 @@ impl HeroSpawnBody {
     pub const GROUND_HEIGHT_BITS: u32 = EntitySpawnBody::GROUND_HEIGHT_BITS;
     /// Active hero declaration marker written at bytes `705..709`.
     pub const ACTIVE_FLAG: u32 = 1;
+    /// Human controller in the ARAL and Solo hero declarations.
+    pub const HUMAN_SELECTOR: u32 = u32::MAX;
 
     /// Constructs a standard baseline `HeroSpawnBody` (`flags16 = 0xffff`, `forward = [1.0, 0.0, 0.0]`).
     pub fn new(template: u32, skin: u32, actor: u32, team: u32, slot: u8) -> Self {
@@ -561,9 +563,24 @@ impl HeroSpawnBody {
         self.owner_actor = owner.unwrap_or(u32::MAX);
     }
 
+    /// Register the actor for all viewers, with sight initially restricted to its own team.
+    /// The team on a hero declaration is already the one-based wire index.
+    pub fn set_team_visibility(&mut self) {
+        self.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
+        self.visibility_mask = [0; 8];
+        self.visibility_aux = [0; 8];
+        if let Some(entry) = self.visibility_mask.get_mut(self.team as usize) {
+            *entry = EntitySpawnBody::VISIBILITY_ACTIVE_MASK;
+        }
+    }
+
     /// Applies Android Solo full-declaration selectors and opening visibility flags.
     pub fn apply_solo_profile(&mut self, bot: bool, sim_team: u8, tick: u64) {
-        self.selector = if bot { u32::from(sim_team) } else { u32::MAX };
+        self.selector = if bot {
+            u32::from(sim_team)
+        } else {
+            Self::HUMAN_SELECTOR
+        };
         self.owner_actor = u32::MAX;
         self.respawn_seconds = -1.0;
         if tick == 0 {

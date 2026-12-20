@@ -272,6 +272,8 @@ impl EntitySpawnBody {
     pub const STRUCTURE_SKIN: u32 = 0xc10b_41da;
     /// All 29 archived ARAL ScoutTrap declarations use ScoutTrap_DefaultSkin.
     pub const SCOUT_TRAP_SKIN: u32 = 0x5012_b22b;
+    /// All 18 archived ARAL flare landings use the same FlareGun skin.
+    pub const FLARE_GUN_SKIN: u32 = 0x743d_24f8;
     /// Verified skin hash for 5v5 Solo armories (`VainNode`).
     pub const ARMORY_SKIN: u32 = 0x4a2e_ed42;
     /// Verified skin hash for lane minions.
@@ -289,6 +291,12 @@ impl EntitySpawnBody {
     /// ARAL 00. These eight bytes repeat on all 17 moving 272 actors.
     pub const BULWARK_VISIBILITY_REQUIRED: [u8; 8] =
         [0x59, 0x37, 0xc9, 0xff, 0x65, 0x37, 0xc9, 0xff];
+    /// ARAL 06. All ten Pulse locators (template 343), starting at #4471.
+    pub const VOX_PULSE_VISIBILITY_REQUIRED: [u8; 8] =
+        [0x29, 0xe7, 0x91, 0xff, 0x35, 0xe7, 0x91, 0xff];
+    /// Wait for It! uses the same template, with a distinct prefix (#17797).
+    pub const VOX_WAIT_VISIBILITY_REQUIRED: [u8; 8] =
+        [0xe1, 0x2f, 0xe3, 0x09, 0x05, 0x01, 0x01, 0x01];
     /// All eight viewer indices marked required (`[1; 8]`).
     pub const VISIBILITY_ALL_REQUIRED: [u8; 8] = [1; 8];
     /// Standard active visibility mask (`15`).

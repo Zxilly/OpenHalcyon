@@ -359,6 +359,28 @@ impl NavMesh {
         best.map(|(_, id, point)| (id, point))
     }
 
+    /// Closest vertex of the ground polygon at this point, within the
+    /// horizontal radius. Restrict the search to the current polygon so
+    /// a corner on the opposite side of a gap cannot pull a landing across.
+    pub fn ground_polygon_vertex(&self, point: [f32; 2], radius: f32) -> Option<[f32; 3]> {
+        if !radius.is_finite() || radius < 0. {
+            return None;
+        }
+        let (id, _) = self.closest_node(point, 0., None)?;
+        let (cell, index) = self.graph.nodes[id].key;
+        let tile = &self.tiles[&cell];
+        let polygon = &tile.polygons[index];
+        polygon.vertices[..polygon.count]
+            .iter()
+            .map(|&i| tile.vertices[usize::from(i)])
+            .filter_map(|v| {
+                let d = distance(point, [v[0], v[2]]);
+                (d <= radius).then_some((d, v))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, vertex)| vertex)
+    }
+
     /// Closest walkable X/Z within a maximum horizontal distance, and ground Y.
     pub fn nearest_ground(&self, point: [f32; 2], radius: f32) -> Option<[f32; 3]> {
         let (id, [x, z]) = self.closest_node(point, radius, None)?;

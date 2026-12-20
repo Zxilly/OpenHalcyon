@@ -67,6 +67,7 @@ entity_templates! {
     VainTurret = 301,
     NeutralJungleMinionDefaultBig = 303,
     JungleMinionTreeEnt = 304,
+    JungleMinionTreeEntRootField = 307,
     NeutralJungleMinionDefaultSmall = 308,
     JungleMinionGoldMiner = 309,
     JungleMinionCrystalMiner = 310,
@@ -115,6 +116,7 @@ entity_templates! {
     HfOuterTurret = 371,
     HfVainTurret = 372,
     ScoutTrap = 388,
+    FlareGun = 389,
     VisionTotem = 392,
     Flicker = 393,
     Gwen = 395,
@@ -438,9 +440,10 @@ impl EntityTemplate {
             | Self::HfGoldMiner
             | Self::HfKrakenJungle
             | Self::HfKrakenCaptured => TemplateRole::CombatNeutral,
-            Self::VisionTotem | Self::ScoutTrap => TemplateRole::VisionDevice,
+            Self::VisionTotem | Self::ScoutTrap | Self::FlareGun => TemplateRole::VisionDevice,
             Self::VainNode
             | Self::VisionBeacon
+            | Self::JungleMinionTreeEntRootField
             | Self::NeutralJungleMinionStore
             | Self::JungleShopCenter
             | Self::BlitzJungleShopCenter

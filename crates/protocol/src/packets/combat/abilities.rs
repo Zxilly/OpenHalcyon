@@ -81,6 +81,14 @@ impl LaneBasicSwing {
     pub const TANK: [Self; 3] = [Self::Primary, Self::Alternate, Self::TankAlternate];
 }
 
+/// Known neutral 0416 slots. Hero selectors and unknown slots stay raw in
+/// the shared point-ability packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum NeutralPointAbility {
+    HealingTreantRoot = 3,
+}
+
 /// 9-byte body of `0x0415` (`Opcode::PlayTargetAbility`), padded to 14 bytes when aligned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
