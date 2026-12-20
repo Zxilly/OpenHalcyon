@@ -93,6 +93,10 @@ The TCP codec and replay parser live in `crates/protocol`, the CE JSON-RPC and n
 - [Configure operator attestations](docs/provider-attestations.md)
 - [Chat protocol](crates/chat/README.md)
 - [Simulation and bot rules](crates/sim/README.md)
+- [Adding game rules](docs/game-rules.md)
+  covers cast admission, timed effects, combat, per-view delivery and replay tests.
+  See the worked examples for [casts](docs/rule-casting.md),
+  [equipment](docs/rule-equipment.md) and [rewards](docs/rule-rewards.md).
 - [Load test](tools/bench/README.md)
 - [CE protocol coverage and client verification](docs/protocol-coverage.md)
 - [Game messages and known fields](docs/game-wire.md)

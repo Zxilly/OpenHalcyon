@@ -25,8 +25,8 @@ The host paths are in [room dispatch](../crates/game/src/lib.rs), [transport](..
 | `03F9` | 2,548 | A | ActionMoveToServerAuthoritative · A visible Solo bot takes a new waypoint after an earlier order reached that connection. The host chooses when to replace a route. [Bot navigation](native-motion.md) |
 | `03FA` | 1,978 | A | [Ringo facing the target of a released Double Down attack](native-motion.md#ringo-empowered-attacks) |
 | `03FB` | 1,829 | A | [ActionStopActor](native-motion.md#aral-chakram-movement-interruption) for the registered teammate view of an ARAL Idris B release that interrupted walking |
-| `0402` | 25 | A | ActionAutoActorBounce · Amael’s ordinary ARAL Super Kick hits a visible enemy hero. [Recorded profile](aral-orbit.md#amaels-ordinary-super-kick) |
-| `0403` | 525 | A | ActionAutoMoveTo · Karas starts his Twister dash, or Amael releases a Super Kick with a nonzero lunge. [Karas](native-motion.md#aral-karas-twister) · [Amael](aral-orbit.md#amaels-ordinary-super-kick) |
+| `0402` | 25 | A | ActionAutoActorBounce · Amael displaces enemies with [Super Punch](aral-orbit.md#amaels-super-punch-and-lawn-mower) or bounces a [Super Kick](aral-orbit.md#amaels-ordinary-super-kick) victim. |
+| `0403` | 525 | A | ActionAutoMoveTo · Karas starts Twister or Amael uses a [tracked dash](aral-orbit.md#amaels-super-punch-and-lawn-mower) or a Super Kick lunge. [Karas](native-motion.md#aral-karas-twister) · [Amael](aral-orbit.md#amaels-ordinary-super-kick) |
 | `0406` | 25 | A | ActionAutoOrbit · A level-ten Mobile Bulwark begins orbiting Lyra. [Opening sequence](aral-orbit.md#hosted-mobile-bulwark) |
 | `0407` | 25 | A | ActionCancelAutoOrbit · A previously declared Mobile Bulwark stops orbiting. [Cleanup](aral-orbit.md#hosted-mobile-bulwark) |
 | `0409` | 67 | A | ActionTeleportTo · Six ticks before revival, a registered viewer who witnessed the death receives the fixed landing even in fog. ARAL pairs it with `042E`. Solo Rise sends the approach alone. The four ARAL flag-zero relocations have separate triggers. [Respawn sequence](game-wire.md#aral-and-solo-rise-pre-respawn-relocation) |
@@ -70,15 +70,15 @@ The host paths are in [room dispatch](../crates/game/src/lib.rs), [transport](..
 | `043F` | 17,018 | H | [Solo opening applications on visible structures](solo-lane.md). [Three initial self-sourced applications per declared ARAL tower](aral-tower-opening.md). [ActionApplyBuff opening and equipment instances](aral-item-activation.md#extended-applications-at-match-opening-and-on-purchase) |
 | `0440` | 60 | A | [Missed, Blocked, Invulnerable, Cleansed and Reloading](live-captures.md#aral-announcements-and-flyout-text) |
 | `0441` | 385 | A | ActionModifyBuffDuration · Set the duration of Alpha’s cooldown effect when Infinite Reboot succeeds. |
-| `0443` | 1,831 | A | ActionModifyBuffStack · Set an active ARAL weapon or crystal infusion instance to the hero’s current level on activation or level-up. [Infusions](aral-item-activation.md) |
+| `0443` | 1,831 | A | ActionModifyBuffStack · ARAL infusions set the level on initial use. A higher-level renewal updates the original instance. [Infusions](aral-item-activation.md#infusion-level-updates) |
 | `0445` | 1,398 | A | [Cancellation of Ringo’s previously delivered Double Down instance](aral-ability-overrides.md#definition-379) |
 | `0446` | 18 | A | Reflex Block natural timeout on an authorized connection that saw the instance. [Item activation](aral-item-activation.md) |
 | `0447` | 41 | A | [ARAL same-side structure stack decrement following a witnessed tower death](aral-tower-opening.md#tower-death-and-structure-stack-decrements) |
-| `0448` | 150 | A | ARAL Healing Flask and Scout Trap instance prefixes for eligible witnesses.  [ActionRequestActivateItem](aral-item-activation.md) |
-| `044A` | 66 | A | ARAL Scout Cam placement for eligible witnesses. [ActionRequestActivateItem](aral-item-activation.md) |
-| `044B` | 150 | A | ActionConsumeItem · Consumed recipe component instance |
-| `044C` | 218 | A | ARAL Healing Flask and Scout Trap mode 2, and Scout Cam mode 1.  [ActionItemActivated](aral-item-activation.md) · All 218 broadcasts link to a prior grant for the same actor and instance |
-| `044D` | 4 | A | ARAL completed sales of Hourglass, Blazing Salvo, Stormcrown or Scout Trap, witnessed by other visible players or an authorized observer. |
+| `0448` | 150 | A | ARAL instant presses for eligible witnesses, including Healing Flask, Scout Trap, boots, team items, Reflex Block and held infusions. [ActionRequestActivateItem](aral-item-activation.md) |
+| `044A` | 66 | A | ARAL Scout Cam and Flare aim for eligible witnesses. [ActionRequestActivateItem](aral-item-activation.md) |
+| `044B` | 150 | A | ActionConsumeItem · Remove one unit of a recipe component, consumed item or sale from an actor's inventory. [Stacks](aral-shop.md#stacks-and-consumption) |
+| `044C` | 218 | A | [ActionItemActivated](aral-item-activation.md) · 143 untargeted uses, 66 placements or shots and nine self-targeted infusion purchases. All 218 match a prior grant to the same actor. |
+| `044D` | 4 | A | ARAL completed sales of Hourglass, Blazing Salvo, Stormcrown or Scout Trap, delivered to participating streams with the hero declared and to authorized observers. |
 | `044E` | 84 | E | ActionPing · Relay an authenticated native tactical map or visible-target ping to eligible teammates. [Accepted selectors](native-pings.md) |
 | `044F` | 48 | E | ActionHUDQuickMessage · Relay supported presets from an authenticated seat. GLHF also reaches opponents. [Scope](native-pings.md) |
 | `0451` | 248 | H | Opening world clock |

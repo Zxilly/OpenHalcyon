@@ -48,8 +48,8 @@ The middle column lists the static catalog attributes. The right column describe
 | Barbed Needle | WEAPON_POWER | 10% Vampirism and the Book of Eulogies basic-hit kill heal |
 | Blazing Salvo | ATTACK_SPEED_DISPLAY | No separate handler |
 | Bonesaw | WEAPON_POWER, ATTACK_SPEED_DISPLAY | Armor pierce; stacking attack passive is catalog-only |
-| Book of Eulogies | WEAPON_POWER | 5% Vampirism on basic weapon HP loss; basic-hit minion/monster kills restore 10 HP for ranged heroes or 30 for melee |
-| Breaking Point | WEAPON_POWER, ATTACK_SPEED_DISPLAY | Catalog only |
+| Book of Eulogies | WEAPON_POWER | 5% Vampirism. A qualifying last hit restores 10 HP for ranged heroes or 30 for melee heroes. |
+| Breaking Point | WEAPON_POWER, ATTACK_SPEED_DISPLAY | Weapon damage to heroes builds stacks. Each successive stack costs 5 more damage for melee or 10 more for ranged. |
 | Broken Myth | CRYSTAL_POWER | Shield pierce |
 | Capacitor Plate | HEALTH, ARMOR, SHIELD, COOLDOWN_SPEED | Catalog only |
 | Celestial Shroud | SHIELD, HEALTH | Catalog only |
@@ -65,7 +65,7 @@ The middle column lists the static catalog attributes. The right column describe
 | Dragonheart | HEALTH | No separate handler |
 | Eclipse Prism | CRYSTAL_POWER | No separate handler |
 | Energy Battery | ENERGY, ENERGY_REGEN | No separate handler |
-| Eve of Harvest | CRYSTAL_POWER, ENERGY, ENERGY_REGEN | Catalog only |
+| Eve of Harvest | CRYSTAL_POWER, ENERGY, ENERGY_REGEN | 15% Vampirism in ARAL with a rechargeable crystal damage pool against heroes |
 | Flare | — | Catalog only |
 | Flare Gun | HEALTH | Catalog only |
 | Flare Loader | HEALTH | Catalog only |
@@ -86,7 +86,7 @@ The middle column lists the static catalog attributes. The right column describe
 | Oakheart | HEALTH | No separate handler |
 | Piercing Shard | CRYSTAL_POWER | Shield pierce |
 | Piercing Spear | WEAPON_POWER | Armor pierce |
-| Poisoned Shiv | WEAPON_POWER, ATTACK_SPEED_DISPLAY | Catalog only |
+| Poisoned Shiv | WEAPON_POWER, ATTACK_SPEED_DISPLAY | 10% Vampirism and Mortal Wounds |
 | Protector Contract | HEALTH | Catalog only |
 | Pulseweave | HEALTH | Base movement amplification; triggered effects are catalog-only |
 | Reflex Block | HEALTH | Catalog only |
@@ -94,7 +94,7 @@ The middle column lists the static catalog attributes. The right column describe
 | Scout Trap | — | Owned-instance deployment, ally sight and delayed reveal in ARAL |
 | ScoutPak | COOLDOWN_SPEED, ENERGY_REGEN | Catalog only |
 | ScoutTuff | HEALTH | Catalog only |
-| Serpent Mask | WEAPON_POWER | 15% base Vampirism and Book of Eulogies basic-hit kill heal; rechargeable hero damage pool remains catalog-only |
+| Serpent Mask | WEAPON_POWER | 15% Vampirism, Book of Eulogies last-hit healing and a rechargeable weapon damage pool against heroes |
 | Shatterglass | CRYSTAL_POWER | No separate handler |
 | Shiversteel | HEALTH, ATTACK_SPEED_DISPLAY | Catalog only |
 | Six Sins | WEAPON_POWER | No separate handler |
@@ -114,11 +114,13 @@ The middle column lists the static catalog attributes. The right column describe
 | Tyrant's Monocle | WEAPON_POWER, CRIT_CHANCE, CRIT_DAMAGE | No separate handler |
 | Void Battery | ENERGY, ENERGY_REGEN | No separate handler |
 | War Treads | HEALTH | Nonstacking boot speed; boot-specific active is catalog-only |
-| Warmail | ARMOR, SHIELD | Catalog only |
+| Warmail | ARMOR, SHIELD | [ARAL grants both defenses](aral-item-activation.md#warmail). Other modes retain retaliation. |
 | Weapon Blade | WEAPON_POWER | No separate handler |
 | Weapon Infusion | — | Owned-instance consumption; timed weapon power, attack speed, armor and shield |
 
-Tension Bow, Alternating Current and Vampirism use actual hero basic impacts against heroes, lane minions and neutral monsters. Human and bot attacks use the same path. For ranged attacks the victim must still be alive on impact. Host policy counts every second landed hit from first equipping Alternating Current and preserves Tension Bow's cooldown across resale. Bonus hits use their own defense school and do not receive a second critical roll. Vampirism uses the strongest supported rate on actual weapon HP loss, excluding absorbed damage and overkill. The separate Book heal fires once per qualifying basic-hit kill. Building interactions, spell vamp, and Serpent Mask's rechargeable pool remain outside this implementation.
+Tension Bow and Alternating Current use landed basic attacks. Human and bot attacks use the same path. For ranged attacks the victim must still be alive on impact. Host policy counts every second landed hit from first equipping Alternating Current and preserves Tension Bow's cooldown across resale. Bonus hits use their own defense school and do not receive a second critical roll.
+
+In ARAL, Vampirism applies the strongest equipped rate to each eligible weapon, crystal or true damage component. [Barrier and health records](aral-item-activation.md#barriers-and-vampirism) distinguish the base rate, pool spending, displayed amount and health restored. The separate Book heal precedes a qualifying last hit. Other modes continue to measure basic weapon Vampirism from the victim's net health loss.
 
 ## Boots
 

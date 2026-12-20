@@ -23,12 +23,58 @@ Eight of the fourteen Solo replay chunks record 248 `0x042C` (`CampVisibility`) 
 - Camp clear (12 frames across 6 camps): when the last living monster in a camp dies (`0x0430`), `0x042C` emits `3 -> 1` (`EmptyVisible`) to `index = 0` and the clearing team's index (`1` four times, `2` twice). Partial kills in two-monster camps emit no `0x042C`.
 - Fog-of-war toggles (44 frames on `index = 1, 2`): `0 <-> 1` (`0 -> 1` x13, `1 -> 0` x19) and `2 <-> 3` (`2 -> 3` x10, `3 -> 2` x2) co-occur with `0x042B` visibility bitmasks; unvisited enemies retain `2` (`PopulatedHidden`) until observing the cleared camp.
 
+The [paired marker records](../crates/game/src/replication/camp_markers/rise_visibility.tsv) retain both frame numbers from c65272bb. A visible populated camp updates `0x042C` before the marker's own `0x042B` on all ten reveals. All 34 other sight toggles reverse that order. The six clears emit no marker sight change and no immediate respawn timer. The 20 Hz server starts the initial countdown at tick 390 and activates icons at tick 790, four ticks after neutral birth. Each live connection receives only its viewer index. The recording ends before any subsequent countdown, so using the same 20-second window for later generations is a server policy.
+
+The 13 subsequent checkpoints carry 182 full marker declarations in descending slot order. Each `0x03F2` has 5000/5000 health, stat level 1, global mask 15 and the current sight bit for each team. Checkpoints contain no repeated `0x042C` or `0x0478`. A rejoining player receives their current state and any outstanding countdown. The Blackclaw and Ghostwing icons occupy (1.85, −28.77) and (−1.85, 28.77), respectively, offset from the spawn anchors.
+
 Android 147219 receiver disassembly corroborates this encoding: `0x82d1e0 -> 0x82aee0` extracts only the low two state bits via `bfxil w3, w21, #0, #2`, and `vt[3]` (`0x8844dc`) filters strictly on `index == GetLocalTeamId()` (`0xbedf10`, `[local_player + 0xc2] & 0xf`) before writing `[minimap_entry + 0x6c]` across the 200-entry minimap icon pool at `[0x2b0a360]` via `0x820a7c`.
 
 Snapshots use the observed neutral full-state compact shape, with the world position and current/max health and the room's stable actor slot. A recipient sees the corresponding snapshot when the room can disclose that actor. The current compact profile uses a project-default facing, and the server does not synthesize any unresolved neutral attack animation variants.
 
+## Dragon declarations on seek
+
+In the hosted Medium replay, a return to the Ghostwing or neutral
+Blackclaw pit updates a previously declared actor with `042B`. The
+live stream does not repeat `03F2` on that reveal. A checkpoint taken
+in fog therefore retains the slot, last published position, HP and
+visibility rows. It drops the declaration when the viewer releases
+the slot. A visible dragon keeps the regular `03F2`, `042B` sequence.
+The [seek test](../crates/game/src/transport/recording/keyframe.rs)
+changes a hidden dragon’s position and HP without sending either
+change, then checks that both stay out of the checkpoint. These are
+hosted observations. The original Solo sample ends before either
+dragon appears.
+
+## Inara's Treant observers
+
+The recording links ten template-442 observers to ten Treants through
+`0406`. Four Treants die. Their observers receive `043E/38` from Inara
+and then die with source `ffffffff`. Three pairs reach the end of their
+death animation in the recording. The fourth observer dies 2.803 seconds
+before the recording ends.
+
+| Observer / Treant | Observer `0430` | Both `0431` | Both `040B` | Seconds from observer death |
+|---|---:|---:|---:|---:|
+| 9244 / 9205 | 23545 | 24790–24791 | 24841–24842 | 3.787 |
+| 9254 / 9208 | 28700 | 29813–29814 | 29849–29850 | 3.818 |
+| 9240 / 9204 | 35418 | 36278–36279 | 36317–36318 | 3.915 |
+
+Each pair shares one cleanup timestamp. The observer precedes its
+Treant in both groups. The host schedules the observer's death four
+ticks after its Treant and keeps both slots for another 76 ticks. A
+receiver without the observer declaration gets only the Treant records.
+A replacement connection does not inherit the old seat's pending cleanup.
+The [Inara tests](../crates/game/src/abilities/hero_wire/inara.rs) check
+the original bytes. A [room test](../crates/game/src/transport/observer_tests.rs)
+kills a Treant while two spectators are subscribed and replaces one
+connection before cleanup. The other spectator stops receiving
+actor-specific updates on the same tick as `040B`, before a later
+spawn can reuse the slot.
+
+## Checks
+
 ```powershell
-cargo test -p halcyon-sim solo_camps
-cargo test -p halcyon-game solo_camp_snapshot
-cargo run --release -p halcyon-sim --example solo_sides -- --native-map-diagnostics
+cargo test --locked -p halcyon-sim solo_camps
+cargo test --locked -p halcyon-game --lib -- solo_camp_snapshot inara:: solo_treant_kill_retires
+cargo run --locked --release -p halcyon-sim --example solo_sides -- --native-map-diagnostics
 ```

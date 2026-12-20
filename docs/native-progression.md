@@ -94,6 +94,16 @@ within ten seconds. Other eligible heroes share the assist pool, even
 if they have died. The sample includes 29 solo kills, 26 with one helper
 and 17 with two.
 
+All 17 ARAL double assists follow the order in which each enemy first
+damaged that victim during the match. The ledger records these first
+0x041E frame numbers separately from the latest hit ages. For example,
+1504 hit 1500 at frame 5494 of ARAL 00 and 1505 first hit 1500 at 5892.
+After two revivals 1505 hit first in the new fight, yet 1504 received
+the first 100-gold payment at the defeat in frame 55265. A death clears
+the ten-second eligibility window and preserves the order. Each helper's
+0x041D sequence is gold, assist count and assist streak. XP follows its
+own recipient order. The other modes lack a matching multi-assist sample.
+
 Android 147219 (`0xc9f0c4`) and Windows 102405 (`0x93903c`) read
 the same four streaks. Start with 250 gold. Add 125 per kill after the
 first and 75 per weighted assist. Deduct 75 per consecutive death.
@@ -138,15 +148,37 @@ on the first tick at or after expiry. A lost tower updates the defenders'
 remaining time without resetting it. The [timer ledger](../crates/sim/src/ecs/score/aral_respawns.tsv)
 covers the 74 initial timers and 29 tower updates separately.
 
+## Rise respawn timers
+
+In `Standard_5v5`, +0xc4 and +0xc8 are the minute breakpoints 22 and
+32. The next three floats give delays of 5, 45 and 75 seconds at match
+start and those two breakpoints. The host interpolates linearly and
+caps the delay at 75 seconds. In Solo Rise `c65272bb` five 03F3 records
+have a fallen hero and a positive remaining time at +334. Adding the
+elapsed time since that hero's 0430 gives 6.248, 6.582, 7.475, 7.878
+and 7.877 seconds. All five agree with the first segment within 0.03
+seconds of replay time. The later segment comes from the mode settings
+and has no checkpoint in this short recording.
+
+Each of the six Rise hero deaths includes a self-targeted 043E/61 after
+0430 and before 041C/42. Reconnecting restores the remaining death
+timer without generating another reveal. In the nine ARAL deaths with
+active Bonesaw stacks, 041C/7 restores the witnessed armor reduction
+before the reveal, timer and death count.
+
 ## Kill experience and level timing
 
 Run `python -B scripts/verify_hero_xp.py --solo D:/Temp/c65272bb --aral D:/Temp/ff8a37e1.jsonl`
 with additional `--aral` arguments for `8033dd36` and `b98d3255`.
 The reader checks 72 single-precision payments for 36 credited kills
 and the timing of 102 level increases across the four recordings.
-The seven ARAL streams separately yielded 139 XP payments for 72
-paid kills. The Rust fixture preserves the exact words and recipient
-order. Two deaths after crystal destruction have no payment.
+The seven ARAL streams yielded 139 XP payments for 72 credited
+kills. Two more deaths after the 0452 crystal shatter still pay XP
+without gold or a kill streak increment. In capture 6, record 22575,
+actor 1505 receives 19.14 XP (`41991eb9`). In capture 7, record 53471,
+actor 1503 receives 8.58 XP (`410947ae`). The reader reports these
+two payments separately. The Rust fixtures check all 141 XP words
+and their recipient order.
 
 The base award is 6 XP plus 1.2 for each victim level above one. With
 one recipient the pool stays at 100%. For a shared ARAL award the
@@ -174,9 +206,39 @@ The Solo sample contains only same-level single recipients. Rise and
 Fold use the same pool sizes and apply each recipient's multiplier
 independently pending a shared payout sample.
 
-The check uses the observed XP recipients. Gold assists and XP recipients
-can differ in the same kill. Their precise eligibility radii remain open.
-The server still selects nearby living recipients.
+Every direct hero finisher in the seven ARAL streams receives XP
+(67 of 67), including two who had already died. In capture 0, actor
+1502 dies at frame 55185 and kills 1500 at 55265, 0.297 seconds later.
+Actor 1502 receives 13.572 XP and levels during the respawn countdown.
+In capture 1, frame 18785, actor 1502 still receives the first share
+even though the closest 042E samples put the finisher over 15 units
+from the victim. A turret's credited hero has no such range exception.
+
+The [fallen recipients](../crates/sim/src/ecs/score/aral_fallen.tsv)
+record the last 042E positions of each fallen opponent and the victim
+before 22 pre-shatter deaths. All 25 observations have an earlier
+0430, a positive remaining 0433 timer and no intervening 0432. Ten
+received XP, including two direct finishers, three credited after
+nonhero finishes, two assistants and three with no kill or assist.
+All ten were within 10 units by those positions and all fifteen unpaid
+seats were farther away. Position samples can lag, so the observations
+support the existing 10-unit radius without resolving its exact edge.
+The host includes fallen ARAL heroes in XP shares. Ability refreshes
+still require a living hero. Across all seven recordings 19 of 209
+levels occur between death and respawn.
+
+The original Solo Rise recording has four paid direct hero finishes.
+Two turret finishes have no preceding hero damage in the ten-second
+window and no kill bounty or XP. There is no fallen XP recipient in
+these four kills. A periodic payment does trigger a level during
+respawn. Actor 1520 dies at 99.435 seconds, levels at 101.166 and
+respawns at 107.874. Rise keeps its living-recipient rule for kill XP.
+
+After a nonhero final hit, a credited hero can receive gold while
+everyone is outside XP range. The XP reader counts such credits
+separately when both 041C/41 and 041D/9 identify the same hero and
+there are no XP payments. Public movement updates can lag behind the
+death tick, so the reader makes no claim about the actual distance.
 
 In both scenes, crossing an XP threshold arms a level increase for the next
 passive payment. The check uses the balance before that payment, and expects
@@ -193,33 +255,50 @@ about 30 seconds after the start marker and total 15 gold and 1.8 XP per
 second per seat. Among 42 seats in the seven captures, two receive 0.18 XP
 approximately every tenth of a second.
 
-In the four recordings with independently readable resource rows, only
-Varya (template 413) receives the small pairs. Neither Varya is the viewing
-seat. The Solo Varya is a bot. The two ARAL previews without Varya have
-only ordinary payments. Each gold delta on resource 6 has flags `00 00`.
+Only Varya (template 413) receives the small pairs. The Solo Varya is a
+bot. Each gold delta on resource 6 has flags `00 00`.
 The next resource row is an XP delta on resource 8 for the same actor,
-with flags `01 00`.
+with flags `01 00`. In all 1,575 ARAL and 53 Solo timestamp groups with
+exactly one payment per seat, the pairs appear in descending actor order.
 
 | Recording | Varya pairs | Ordinary pairs |
 | --- | ---: | ---: |
 | Solo `c65272bb` | 885 | 810 |
-| ARAL `ff8a37e1` | 4,499 | 2,245 |
-| ARAL `8033dd36` | 0 | 1,542 |
-| ARAL `b98d3255` | 0 | 1,007 |
+| ARAL 00 / `ff8a37e1` | 4,499 | 2,245 |
+| ARAL 01 / `8033dd36` | 0 | 1,542 |
+| ARAL 02 / `b98d3255` | 0 | 1,007 |
+| ARAL 04 | 0 | 3,744 |
+| ARAL 06 | 0 | 750 |
+| ARAL 07 | 2,548 | 1,296 |
+| ARAL 08 | 0 | 1,296 |
 
-The host settles income once per second from 40 seconds in Solo and 30
-seconds in ARAL, including during respawn. For Varya it sends ten smaller
-pairs, two simulation ticks apart. Dividing the single-precision XP rate by
-ten gives the observed words `3D75C290` and `3E3851EB`. Rounding the
+ARAL's first ordinary payment falls 30.126 to 30.977 seconds after
+`03EF`. The host estimates the phase from the loading clock. In a recording,
+loading starts at the final `045A` timestamp plus that packet's remaining
+draft time. At `03EF` the host keeps the elapsed whole tenths of the current
+loading second. Payments start at the first whole loading second strictly
+after 30 seconds of play and continue through respawn. For example, ARAL
+00 took 34.103 seconds to load. The model pays at 30.9 seconds and the
+recording shows 30.944. This estimate is within 0.07 seconds for 39 of
+40 ordinary seats. ARAL 07's actor 1500 receives its first payment at
+30.310 seconds, ahead of the other ordinary actors at 30.707. The reason
+for the different phase remains unknown.
+
+Varya first receives 1.5 gold and 0.18 XP at 30.151 seconds in ARAL 00
+and 30.112 in ARAL 07. The host begins at 30.1, emits a pair every two
+ticks and settles every tenth pair. In Solo the host retains its 40-second
+first ordinary payment and 39.1-second first pulse. Solo's first recorded
+pairs arrive at 39.981 and 39.474 seconds respectively. The recording
+does not establish Solo's entire first pulse interval.
+
+Dividing the single-precision XP rate by ten gives the observed words
+`3D75C290` and `3E3851EB`. Rounding the
 decimal literals 0.06 and 0.18 directly would change the last bit.
 The host accumulates the transmitted XP amounts at double precision.
 Five hundred payments of `3E3851EB` total just below 90 XP. The next
 eligible pulse crosses the level boundary.
 
-The tenth payment coincides with settlement by design. The recordings do
-not establish the exact starting phase. Before the first ordinary payment
-to one reference seat, Solo contains seven small pairs and ARAL contains
-eight. Visible hero declarations include the fractions already sent since
+Visible hero declarations include the fractions already sent since
 the last settlement in spendable gold, cumulative gold and XP. Solo and
 ARAL use the full 32-bit snapshot restoration flag for gold.
 

@@ -52,6 +52,29 @@ immediate correction backwards into the previous contact cell. The replay
 check keeps a forced movement's original start time across unrelated
 attribute updates. A real interruption closes the movement at the stop.
 
+## Projecting a displacement
+
+The [movement change](../crates/game/src/replication/motion.rs) is
+prepared once at its original event index. A seat processes it in the
+movement phase. A native spectator processes it in event order. Only a
+connection that knows the actor can acquire its route. The launch can
+include a decoration and a correction to the start, as in ARAL 00
+#27957–27959, 04 #3513–3516 and #7101–7105, and 08 #8229–8234.
+Suppressing a duplicate launch also suppresses those additions.
+
+On a redirect, end the witnessed slide with a correction and keep any
+new walk. An interruption clears the old route. Bright Bulwark presents
+the victim's own half-second effect 19 in ARAL 00 #6722 and #99804.
+The same route must close when that effect replaces the stop. Check
+that a new dash to the same point is admitted. During a seek the
+[mirror](../crates/game/src/replication/mirror.rs) can restore the
+remaining route only if it retained the corresponding delivered
+`0403`, including its speed, mode and elevation.
+
+The spectator tests reproduce these host transitions with a declared
+actor, a missing actor and a connection that joined after launch.
+The original recordings each cover a single player.
+
 ## Solo stop timing
 
 All 34 Solo stop records are immediately followed by an ability play for the same actor at the same replay timestamp. There are 33 entity-targeted plays (`0415`) and one point play (`0416`). Seven bot heroes account for every stop. The human actor 1500 has no stops in this recording.
@@ -83,7 +106,15 @@ ARAL has 29,434 lane-minion `042E` position corrections. Among 20,061 orders wit
 
 Solo has 4,102 lane orders for templates 335–338, respectively 1,259, 1,870, 786 and 187. All 130 minions had an order within 250 ms of first declaration, including 129 at the same timestamp. No first order equaled the spawn position. This replay had 327 distinct destinations, 1,180 repeats and zero `042E` records.
 
-The host records the waypoint actually used by a moving lane minion each simulation tick. Each native scene receives that waypoint using its own registered minion slot. A pursuit requires that the pursued actor is also registered and visible to the recipient. Hidden or newly registered actors and recycled slots have independent state. For continuous visibility, the host suppresses unchanged destinations and limits changes per minion to five per second. This cadence is a host policy. Authorized observer streams resolve slots independently. [Simulation movement](../crates/sim/src/lib.rs) · [Per-recipient projection](../crates/game/src/tower_aggro.rs)
+In `c65272bb`, 124 first orders immediately follow the corresponding `03F2`. The remaining six have a single intervening record. The mid-lane destinations are (−69, 0) and (69, 0). Side lanes use X ±72.61 and Z ±6.63. All 130 first orders precede an owner-only `042B` reset from 1 to 0 and a refresh to 15. The host reads the first corner from the same road as the simulator, clears the owner row after declaring the wave and restores it on the next sight pass. [Solo opening corners](../crates/sim/src/maps/sovereigns_5v5.rs)
+
+The host records the waypoint actually used by a moving lane minion each simulation tick. Each native scene receives that waypoint using its own registered minion slot. A pursuit requires that the pursued actor is also registered and visible to the recipient. Hidden or newly registered actors and recycled slots have independent state. For continuous visibility, the host suppresses unchanged destinations and limits changes per minion to five per second. This cadence is a host policy. Authorized observer streams resolve slots independently. [Simulation movement](../crates/sim/src/lib.rs) · [Per-recipient projection](../crates/game/src/replication/slots/tower_aggro.rs)
+
+## Solo Rise checkpoint visibility
+
+All 13 non-opening checkpoints in `c65272bb` contain 26 structures, including the opposing armories and crystal. Across 338 structure, 457 lane and 122 ordinary jungle declarations, the three eight-byte visibility arrays always match the last live `03F2` plus subsequent `042B` updates for that actor. There are no standalone `042B` or `0415` messages in these headers. The recording includes 33 defeated lane units and one defeated jungle unit awaiting removal, all with zero HP and life state 1.
+
+The host restores only registered slots. A hidden unit follows its last published corner at its declared speed until arrival. A correction changes its starting point, and a stop, placement or death ends the route. A defeated unit survives in the receiving seat's table until the delayed `0431` and `040B` release it. [Seat state](../crates/game/src/replication/mirror/rise.rs) · [Replay checkpoints](../crates/game/src/transport/recording/keyframe.rs)
 
 ## ARAL Chakram movement interruption
 

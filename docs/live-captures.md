@@ -166,6 +166,44 @@ The independent Windows action-class study associates 03F5 with a movement reque
 
 All 22 client 03F5 two-float movement requests recurred at offsets +1 and +5 in subsequent server 03F8 movement records. All 22 server records carried selector 19. All 15 client 0412 requests had their complete three-word vector and selector reproduced in a server 0416 at offsets +4 through +16, 35–142 ms later. The local spawn manifest identified Lorelai for selectors 0 and 1 and Idris for selector 3. Lorelai's single client 0411 entity-target request with selector 2 recurred in 0415 at +4 through +8 after 55 ms. All four client 0424 requests named a spawned actor and carried flag zero. The 24 client 0436 learning requests used 0, 1 or 2; nearby server 043A grant operands could differ by hero. These correlations do not establish a universal mapping from network selectors to the simulator's ability slots.
 
+### ARAL opening movement
+
+Across seven original ARAL recordings, the six heroes in each match lose
+their opening shopping delay (buff 255) together, 15.177–15.281 seconds
+after 03EF. The first 03F8 using a declared hero slot follows the cancellation
+in every match, 15.292–18.065 seconds after 03EF. No hero 03FB or 042E
+shows an earlier departure. The distinction between hero and lane slots
+matters. In game 08, the first two minion routes (#3720 and #3728) precede
+the six 0445 cancellations at #3737–3747.
+
+The three unpaired 03F4 requests in the inventory above are consistent with
+the three unpaired client segments in game 08 at +5.634, +5.801 and +8.000
+seconds. Those times come from segment lengths and distinct matching
+server responses. The segment headers alone cannot identify an opcode.
+The local hero (1505) loses its delay at +15.177 seconds. Its first 03F8
+is at +28.542 seconds and its first displaced 042E is at +28.833 seconds.
+Casual ARAL silently drops new movement requests before the 15-second
+simulation boundary. Applying the same rule to 03F5 and 03F6 is a host
+assumption. All 22 observed point requests had a matching route and the
+archives contain no 03F6. A fresh request on the cancellation tick is
+eligible immediately.
+
+Between 03EF and the first cancellation in each of those seven matches,
+the server sent 77 purchase acknowledgements (0439) and 41 ability
+grants (043A). No hero received a move-and-face (03FA) or auto-move
+(0403) action, and none released an ability (0415 or 0416). No
+attack-target confirmation (0424) or impact (041E) appeared either.
+The earliest point release was at +26.020 seconds in game 01. Game 04
+had the earliest attack-target confirmation at +26.330 and move-and-face
+action at +26.790, with hero 1501 facing hero 1500. No paired request
+shows how the original server handles these inputs during the delay.
+
+Of 42 heroes, 39 have a 03FB or 042E outside their own spawn-stage triangles.
+For 38 of those heroes no self refresh of buffs 121 and 254 follows in the
+next four seconds. The other hero (game 07, 1500) leaves at +40.123 seconds,
+returns at +40.317 and receives the next refresh at +40.810. The last
+20-second speed grant can remain active after departure.
+
 ### Authoritative hero respawn
 
 All 63 live ARAL 0x0432 records and all six Android Solo 0x0432 records
@@ -229,6 +267,16 @@ Seven ARAL recordings establish the incoming network direction independently of 
 | 044C | 0 | 218 | Actor, item instance, target word, two coordinate words, mode and a trailing byte (22 bytes) |
 
 The protocol reader retains raw argument and coordinate bits and all trailing bytes. For `044C`, the independent receiver description in `REA_ITEM_ACTIVATION_2026-10-14.md` identifies a target in mode 0 and a position in mode 1. Mode 2 consumes neither. Other modes retain their raw operands. Independent documentation also describes compact outgoing request serializers. Implementing native player item use or reordering still requires a controlled client request tied to an owned item or slot and its resulting state change.
+
+All 48 Vision Totem point activations in these seven games immediately
+precede a camera `03F2` (template 392) and its `043E` aura (definition
+287). The owner at spawn offset 112 and the aura source match the
+activating hero. The two coordinate words in `044C` differ from the
+camera's spawned X/Z in 18 cases. In game 01, for example, hero 1502
+activates instance 2001 at #3351 and camera 4357 follows at #3352.
+This observation supports matching by owner and stream order. It does
+not establish how the position is adjusted or how a hidden placement
+would appear on an opponent's connection.
 
 ### Item sales
 

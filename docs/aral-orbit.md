@@ -30,7 +30,7 @@ For bounce, the first word names the affected actor. The 25 records affected 8 R
 
 All 22 ARAL `0421` records name a fresh zone in the first word. The next two words refer to declared actors. Seventeen pairs are Lyra (269) and her Bulwark (272). The other five are Ardan (257) and his arena (377). The first three parameter words follow at offsets 12, 16 and 20. Interpreted as floats, the first is 5.5 for Bulwark and 7 for the arena, the second is −1 for both and the third varies. The flag is 1 and all five alignment bytes are zero. The codec preserves all parameter bits and returns the original suffix.
 
-Each zone has exactly one subsequent `0423` naming its ID, with two zero alignment bytes. Bulwark lifetimes range from about 7.8 to 8.1 seconds. Four arenas persist for about six seconds and one for 2.4 seconds. The capture reader verifies all 44 records by rebuilding them from the typed representation. The host models the three-second combat field of Lyra B separately from the eight-second presentation actor. [Wire codec](../crates/protocol/src/zone.rs)
+Each zone has exactly one subsequent `0423` naming its ID, with two zero alignment bytes. Bulwark lifetimes range from about 7.8 to 8.1 seconds. Four arenas persist for about six seconds and one for 2.4 seconds. The capture reader verifies all 44 records by rebuilding them from the typed representation. The level-ten Mobile Bulwark talent extends both the ordinary three-second field and its actor to eight seconds. [Wire codec](../crates/protocol/src/zone.rs)
 
 
 All 17 observed Lyra no-target releases with selector 2 preceded a distinct Bulwark declaration by 0.193–0.367 seconds. The opening order was always actor declaration (03F2), orbit (0406), zone (0421). All 17 endings sent 0407 followed by 0423 at the same timestamp. The initial orbit X/Z equaled Lyra's last 042E position in every case. Ten zone orientations at +20 agreed with her last distinct movement direction to within 0.0001 radians. The other seven differed by 0.029–1.552 radians. The final orbit coordinates and the zone orientation during those unobserved turns still lack a reproducible source. All these releases came from one remote witness. The recorded presentation lifetime does not determine the damage or slow duration.
@@ -77,6 +77,68 @@ cooldown after a portal transit. These measurements come from the
 level-ten talent. Other mobile levels use the same protocol with their
 own duration. The base field stays at the cast position.
 
+The [ARAL 00 contacts](../crates/game/src/modes/aral/fixtures/lyra_bulwark.tsv)
+cover all three target classes. The original stream has 104 applications
+of 711. All 39 hero contacts include reciprocal 62s, even the three
+without a health change. At #23716–20 the target loses Travel between
+711 and those two grants. At #53397–53402 the shroud also starts its
+cooldown and grants 342 before both 62s. At #73692–96 the target has
+left the platform while [121 still protects it](aral-respawn.md#platform-protection-and-speed).
+The order is 711, Travel, both 62s and the cancellation of the first
+253 from #73213. There is no health change. All six turret hits have
+just one 62, from Lyra to the turret. The other 59 contacts have none.
+
+The six multi-target openings keep the same target order for long 710s
+and interior 711s. All three mixed groups visit minions before heroes
+(#6536, #10708 and #66308). The host keeps simulation order within each
+class. The recordings do not determine the order among minions.
+The [field sampler](../crates/sim/src/heroes/native/bulwark.rs)
+finishes the inner hits, forms the mobile anchor, handles any extra hits
+on the outer edge, then sends the short 710s and 704s. At #92234–48
+two minions still receive these grants after their lethal hits.
+Their deaths follow at #92276 and #92289. The
+[room tests](../crates/game/src/abilities/aral_input_tests/fields/bulwark.rs)
+also check a late witness and a replacement connection. A replacement
+restores one current orbit with the same actor and zone IDs.
+
+## Amael's Super Punch and Lawn Mower
+
+The two ARAL recordings contain 15 Super Punch launches (tracked operand
+214) and 13 Lawn Mower launches (213). The sample numbers below refer to
+[the dash records](../crates/game/src/modes/aral/fixtures/dash_projectiles.tsv)
+and [the contact records](../crates/game/src/modes/aral/fixtures/amael.tsv).
+The local tests remap the controlled actor to seat zero. They submit the
+client command before comparing emitted records with the server samples.
+
+* A opens charge control 1363 and windup 1364. Full charge replaces the
+  windup with 1365. The second action starts cooldown before the tracked
+  launch. In game 02 #9391–9406 a stun interrupts charge. After the stun
+  anchor, the host cancels both charge instances and starts A's 12-second
+  cooldown before cancelling selectors 0 through 10. Game 01 #6306–6324
+  shows the same interruption of Ylva's Charge Shot with a 7.5-second
+  cooldown and selectors 0 through 13.
+* B begins with a two-unit backstep. Its second slide starts from the
+  corrected position. The forward phase of each ability emits a 52 marker,
+  a tracked fire, a slide and an origin correction. In ten A launches a
+  new move order takes over at about 200 ms. The correction anchors the
+  new walk and the eventual projectile end follows the caster.
+* An intersecting enemy hero can advance the meter at launch. Game 01
+  #31356 and #35105 later hit a moving enemy without adding a stack.
+  The second stack grants 1366, adds 30 weapon power and grants 1372.
+  The damage bonus lasts six seconds. Readiness can survive its expiry.
+  A reconnect retains the current stacks, active bonus and readiness.
+  A respawn clears a partial meter after the respawn record.
+* Game 01 #19603–19643 shows the empowered activation stunning four
+  minions and one hero. Only two of those minions and the hero take
+  damage. Game 02 #6557–6627 shows three consecutive contacts about
+  100 ms apart. Each displaced target receives its own slide, correction,
+  bounce, correction and timed 34. Speed is 24 and the bounce operands
+  are 10 and ten times the travel duration.
+
+The exact collision boundary, the knock-away cone and the handling of
+partially obstructed landing points remain estimates. The original
+recordings constrain these parameters only for the sampled trajectories.
+
 ## Amael's ordinary Super Kick
 
 Two ARAL records distinguish the ordinary targeted kick against Reim and
@@ -86,18 +148,23 @@ revealed the victim for 1.5 seconds and the following damage used family
 74, fields 1/0. The preceding caster 0403 destinations were each 1.8 units
 short of the selected hero. Distance from Amael's correction to that
 destination divided by the transmitted speed gives 0.30 seconds in both.
-Both caster displacements used height bits 3d192e1f and dash flag zero. The host appends 0403 to the 0415 release for a nonzero lunge, using the simulation’s destination and speed. One victim also had a separate short horizontal displacement.
+Both caster displacements used height bits 3d192e1f and dash flag zero.
+The release interrupts a walk with 03FB. The target play, origin
+correction and caster reveals 61 and 66 precede the slide and its anchor.
+The victim receives a bounce and correction, then two directed reveals
+and the hit. The meter advances after damage.
 
-The hosted ordinary branch requires a living, visible enemy hero within
-seven units and a clear route. The Bevy effect advances the caster for six
-ticks and impacts once on tick two, interrupts the victim's pending action,
-and reveals them for 30 ticks. Physical damage uses the named DAMAGE block
-(300/400/500, 1.8 CP and 1.5 WP), the victim's armor and the caster's armor
-pierce. The ranked cost is 80/95/110 and the base cooldown 80/65/50
-seconds. The bounce operands supply the native presentation. They provide
-no measured duration for a five-second status lock. An already rooted,
-stunned or movement-immune victim is outside this branch. The elbow drop
-and its area damage require a separate trigger.
+The hosted ordinary branch checks a living visible enemy hero within
+seven units and a clear route to the lunge destination. The caster advances
+for six simulation ticks and hits on tick two. The victim's pending
+action is interrupted and the reveal lasts 30 ticks. Base and crystal
+damage use shield mitigation. At rank one the two recorded damage values
+are 226.0262 against level-five Ylva and 206.2437 against level-eight Reim.
+Both match a raw value of 300. The separate bonus-weapon component
+uses the ability data and still lacks an ordinary-kick sample with
+bonus weapon power. Ranked costs are 80/95/110 and cooldowns are 80/65/50
+seconds. The bounce operands do not establish a five-second stun.
+A rooted or stunned target can instead trigger Elbow Drop.
 
 The hosted controller uses the build's targeted cast request with selector
 2 and ultimate learn index 2. Two remote perspectives include Amael's

@@ -22,26 +22,100 @@ Across 12 target templates, 721 ability references cover every selector from zer
 
 For each block the item references exactly match the actor's `043D` grants still present after `044B` removals, restricted to templates independently seen in `044C` activations across the previews. These are Healing Flask (457), Vision Totem (526), Sprint Boots (477), Travel Boots (478), Halcyon Chargers (490), Crystal Infusion (494) and Flare (481). A stacked grant with instance `ffffffff` adds no cancellation. The observed instance IDs increase throughout each block. The samples cannot distinguish ascending IDs from inventory slot order or establish remaining stack counts.
 
-The ARAL host emits the block on the first stun application for a visible
-hero and keeps the current inventory slot order. A refresh of the same
-instance updates the duration only for streams that saw the initial stun.
-It skips the extra position correction during a forced move or when the
-movement phase already supplied one. The four applications without a block
-arrive about 0.6, 0.5, 1.3 and 0.1 seconds after a longer stun on the same
-hero, estimated from fractional gold updates. The original records use
-separate instances. The simulator tracks a single expiry per stunned hero.
+### Controller evidence from all seven streams
+
+The [controller excerpts](../crates/game/src/modes/aral/fixtures/stun_groups.tsv)
+preserve the server indices and packet bodies. Only the template, skin and
+actor words are retained for declarations. They include all 136 applications
+of definition 22, all 1,351 cancellations, the equipment transactions and
+the next impact for the 22 marker-only applications.
+
+| Target | Grants with correction | Marker only | Ability cancellations | Item cancellations |
+| --- | ---: | ---: | ---: | ---: |
+| Heroes | 73 | 4 | 950 | 202 |
+| Ranged and lead minions (287, 288) | 23 | 0 | 92 | 0 |
+| Tank minions (289) | 18 | 0 | 90 | 0 |
+| Turrets and crystal (300, 301, 292) | 0 | 18 | 0 | 0 |
+
+The 73 hero blocks cover 18 templates. Each corrected grant interrupts
+the controller once. Two blocks insert the charge cleanup described
+above. The other 17 cancellations in the seven streams fall outside
+stun groups. Varya accounts for all 22 markers followed by damage.
+The four hero cases are #46742, #53679, #76231 and #87680 in ARAL 00.
+Each starts during a longer Lance stun on the same hero. Each has its
+own instance and clock. A structure has no controller to interrupt.
+
+A live view must have received the first grant to receive a later update
+to its instance. A fresh grant while the hero is already locked carries
+the marker alone. Removing one instance leaves other clocks intact.
+The [live check](../scripts/verify_aral_stun.py) requires an unexpired
+grant on the same actor to accept that omission. It clears history on
+death, respawn or destruction. Untimed previews report unpaired grants
+separately because they cannot establish elapsed simulation ticks.
+
+A correction already selected for ordinary movement moves into the
+interruption group. During an earlier dash the correction anchors the
+distance reached on that view. A timed dash can publish its exact planar
+position even when the wire speed includes a height difference.
+A new knockback has its own origin. For Lance in 00 at #46617 and
+#75887 the movement precedes the interruption. For Glaive in 02 at
+#15369 and #28023 the interruption precedes the movement. In 04 at
+#70700–70733 all four Lorelai interruptions precede the first snap hit.
+
+For Inara in 02 #27464–27521, the first correction repeats the launch
+point. The correction in the ranged minion's stun repeats the destination.
+The host associates the delayed group with its own launch, including
+the starting tick, endpoints, kind and deadline. A superseding route
+can have the same destination and deadline. The
+[connection tests](../crates/game/src/modes/aral/stun_tests.rs) also
+exercise a missing source, overlapping grants and canceled charges.
+The interrupted charge belongs to that tick and that grant. A visible
+victim can still need its own cleanup when the attacker is hidden.
+
+Continuous host streams use the [20 Hz clock check](../scripts/verify_wire_contract.py)
+before filtering events. A group cannot borrow a correction or an item
+cancellation from the next tick. A second grant during the same tick
+must have a distinct instance. The original untimed previews and
+native capture timestamps are checked separately.
+
+The [item ledger](../scripts/protocol_inventory.py) resolves all 218
+activations and all 202 cancellation references to live handles. The
+seven captures add Reflex Block (485), Fountain of Renewal (487) and
+Flaregun (518) to the seven templates observed in the previews.
+At #19027 in 08, Flaregun instance 2004 is still held after two uses.
+In 07, Flare instance 2004 survives partial consumption and appears
+in four interruptions. A targeted self-use of an infusion with a full
+inventory retires its handle immediately. A `044D` sale notice can
+refer to a past grant. A `044B` removes one physical unit.
+
+The host emits a single reference per held active item in ascending
+instance order. It applies that rule to active items with no observed
+interruption as well. The sample cannot determine whether a different
+shop slot order would change the native sort.
 
 ## Hero-specific cancellations
 
 The following paths have independent evidence in ARAL `ff8a37e1`. Their
 short lists of `043C` references do not represent a full controller reset.
 
-- Alpha's `0415/2` activation at server record 88291 precedes self effects
-  61, 686 and 687. When the remaining barrier breaks, `0441` sets the
-  original 686 instance's duration to zero. At record 88857, `0415/4`
-  targets `ffffffff`, followed by 61 and cancellations 0, 3 and 1.
-  This sample covers one detonation. The later slow, definition 688,
-  still lacks a corresponding simulated transition.
+- Alpha's [Termination Protocol](../crates/game/src/modes/aral/fixtures/alpha_termination.tsv)
+  starts at #88291 with `0415/2`, effects 61, 686 and 687, a primary HP
+  assignment of 1 and a barrier grant of 1000. The first Core Charge
+  cannot spend any HP. After a 27.168827 heal, #88726 spends exactly 10%
+  of 28.168827 with four Core Overload stacks. The paired `041C` changes
+  at #88297 and #88862 suppress and restore base HP regeneration. The
+  movement boost 687 and the slow 688 at #88583 each last 1.5 seconds.
+  On reconnect the client receives the remaining effect durations.
+- The barrier breaks at #88852. A duration change to zero names the
+  original 686 instance, then `0415/4` at #88857 targets `ffffffff`,
+  followed by 61 and cancellations 0, 3 and 1. An enemy starts Alpha's
+  reboot at #88965. The blast still hits Varya at #88997, 503 ms after
+  its play. The [rank-two blast and Serpent Mask heal](rule-equipment.md#reconstruct-the-shield-and-blast)
+  reproduce the two signed operands bit for bit. The heal leaves the
+  reboot pool unchanged and #89005 sets primary HP to −10000 without ending the
+  reboot. This is the only observed cast in seven ARAL references.
+  For an uninterrupted cast, the host uses the content's three-second
+  charge and half-second explosion startup before triggering reboot.
 - All seven charged Arc Recursion sequences use `0415/4`, the point
   plays 5 and 7, then point play 6. Varya's initial 969 and 973 share
   a start time. The dashes add distinct 968 and 969 instances.
@@ -71,9 +145,20 @@ The latest client `0424` before each record names a different actor. The lead mi
 
 All 60 override blocks follow a death credited to Ringo. Each contains three `041A` actions on the killer with selectors 8, 9 and 10 replaced by selector 3. A definition-379 buff accompanies the blocks. Two more last hits while already primed produced no second block. All 59 matching clear blocks follow Ringo's selector-3 targeted `0415` within 215 ms. They clear selectors 3, 8, 9 and 10 in that order. The receiver saw 47 grants and 46 clears for allied Ringos, and 13 of each for enemy Ringos. The archive has no first-person Ringo stream.
 
-The Android strings `Buff_Ringo_DoubleDown_CritNext` and `Ability__Ringo__CritAttack_DoubleDown` identify the perk and the attack. The ARAL simulation primes a living Ringo once on an enemy last hit. A canceled windup preserves it. The next released basic attack consumes it, including a shot at a structure. The guaranteed critical multiplier applies to the weapon component against heroes and minions. Eight consumed attacks targeted towers, but the structure damage multiplier is unresolved. Death resets the simulated perk.
+The Android strings `Buff_Ringo_DoubleDown_CritNext` and `Ability__Ringo__CritAttack_DoubleDown` identify the perk and the attack. The ARAL simulation primes a living Ringo once on an enemy last hit. A canceled windup preserves it. The next released basic attack consumes it, including a shot at a structure. Death resets the simulated perk.
+
+The critical multiplier applies to the weapon component against heroes, minions and towers. In ARAL 02, selector 3 at #10283 clears the override at #10317–20, then the tower takes 138.5606 at #10345. With 118 weapon power, a 1.55 critical multiplier and 32 armor, the expected value is `118 × 1.55 / 1.32`. The next critical shot uses selector 10 at #10487, with Twirling Silver active. Its 4.1667 crystal and 152.4167 weapon at #10528–30 match the level-10 Bullet Split multiplier of 1.10 on both components. No second target was required for that multiplier. These contacts do not establish a crystal objective's critical-hit rule.
 
 The room emits the observed override and clear transitions to other registered, scene-ready ARAL players who see Ringo. The targeted release additionally requires sight and registration of the victim. The filtered frames are eligible for that recipient's recording. First-person override projection, dedicated observer projection and restoration of an already-active override at reconnect remain unverified. The authoritative combat result applies independently of presentation.
+
+### Twirling Silver and Bullet Split
+
+The [original packet excerpts](../crates/sim/src/heroes/kits/assassins_snipers/twirling.tsv) cover two ARAL recordings. The Ringo examples and this fixture count server packets from one. Subtract one to compare them with the zero-based equipment excerpts. The [simulation tests](../crates/sim/src/heroes/kits/assassins_snipers/twirling_tests.rs) compare the ordered signed `041E` amounts, damage types, critical flags and healing sources. Individual examples reconstruct the opening health, defenses or power from adjacent impacts. They do not replay all six players.
+
+* At release Ringo commits each target, projectile and weapon operand. The Bullet Split projectile uses the uncritical weapon value. At #17095–17123 in 02 the primary deals 211.42 weapon and the split deals 136.4. Each also deals 5.5 crystal. Both components of a projectile retain its identity.
+* At arrival each projectile checks the live Twirling Silver grant. In 04 the ordinary shot at #6635 gains crystal damage after #6686. The buffed shot at #8701 loses it after the speed removal at #8748. In 02 the closer shot at #17210–13 retains both components while the farther one at #17245–46 deals only 124 weapon.
+* In 04, shots at #97545 and #97597 both land for 101.41175 weapon. The third Bonesaw layer arrives during flight at #97574. The fourth at #97640 shares an update with the second impact and first affects later shots. The fifth at #97706 brings the next hit to 119.44113. This matches 215 weapon against 160.01 armor with three, three and five active layers. The simulation samples the count before the first new layer in each update.
+* Each component can pay base vamp through a barrier (#66407–21 in 04). A lethal opening component still leaves the committed weapon, with each heal capped independently by the target's opening health. In 04 #91474–89 the weapon triggers Poisoned Shiv before the sole death. In 02 #14542–49 a split projectile also finishes both components. It cannot start another basic attack.
 
 ## Definition 379
 

@@ -59,14 +59,27 @@ Both ARAL sources run the same scene checks. Before scene setup, the ARAL
 preview reader keeps opcodes, widths and only the receiving actor from
 `03E9`. The constant-byte scan skips known identity fields.
 
+The offline ARAL recorder saves the five other receivers under
+`outcome-seats/`. Its index binds all six VGR files to their receiving
+actors and SHA-256 digests. Only the outcome check uses these files.
+It checks that the rosters, hero deaths, respawns and terminal messages
+agree across seats. Each team must agree on its received hero impacts and
+camera deployments. The audit reconstructs each seat’s own outcome.
+A missing impact requires a hidden target and the victim team's actual
+`041E`. The [reward and result checks](rule-rewards.md#check-all-six-hosted-views)
+describe the evidence for a hit at brush entry and for later pulses.
+An unseen camera needs an activation, matching placement, aura and hidden
+sight rows on the owner's team. A later sighting counts once. Older suites
+without this directory still check only the recorded receiver.
+
 Start with `summary.md` and use the following reports together.
 
 | Report | How to read it |
 | --- | --- |
 | `checks.json` | Independent validation outcomes, including wire rules, checkpoint recovery and progression. |
-| `aral-stun.txt`, `stun-items.tsv` | Stun order, missing grants and incorrect cancellations. The table counts locally cancelled items without both activation and cancellation evidence in the original matches. |
+| `aral-stun.txt`, `stun-items.tsv` | The first live stun of each lock needs a correction and a full interruption. A marker alone requires a different, unexpired instance on the same actor. Item handles survive partial consumption. The table counts local cancellations without both activation and cancellation evidence in the paired previews. |
 | `lane-stuns.tsv` | ARAL lane minion stun groups by source and target template. Each group requires a position and the original four or five cancellation slots in order. No rows means no observed trigger. |
-| `cast-energy.tsv` | Per-actor skill coverage. `paired` counts plays with a matching debit on a known cast form. It splits into `reference_cost` and `unseen_cost` by amount. `no_reference_cast` counts payments with no original cast for comparison. Neither an unseen fee nor a matching amount establishes the correct rank or talent. |
+| `cast-energy.tsv` | Per-actor skill coverage. `paired` counts plays with a matching debit on a known cast form. A live debit and release must share the frame timestamp. Untimed previews use record adjacency. The count splits into `reference_cost` and `unseen_cost` by amount. `no_reference_cast` counts payments with no original cast for comparison. Neither an unseen fee nor a matching amount establishes the correct rank or talent. |
 | `cast-fees.tsv` | Each eligible play, preceding debit, ordered grants and selected talent. `same_rank_in_replay` requires the template, opcode, selector, rank, talent, talent level and price in a pinned recording. `windows_status` independently compares the [PC price table](windows-client.md#check-a-skills-energy-cost). An empty debit ordinal with `free` records an observed zero-cost release. |
 | `outcomes.tsv` | One row per stream. Check crystal death and shatter against the winner and reason, then sum negative `041E` impacts by structure and source. Blank report fields indicate a truncated preview. The nineteen auxiliary words are preserved as observations. |
 | `contrasts.tsv` | Comparable contexts with observations on both sides and no common encoding. Rows are ordered by the smaller sample count. A skin or a different ability variant can explain a contrast. |
@@ -112,6 +125,26 @@ gold, XP, a level and the next XP threshold. The three local receiving seats
 check this progression independently of sight. Newly declared heroes already
 have the updated balance in their declaration.
 
+In the seven original ARAL captures, each of the six starting positions
+appears seven times. Capture 07 records 12312–12313 show a position
+correction immediately before normal sight returns for the same actor.
+The originals also contain movement while hidden. In a recording from one
+seat, the host can register an unseen opponent at a starting position.
+`verify_wire_contract.py` counts the first `042E` separately only when
+the ARAL viewer, opposing team and hidden `03F3` position are known and
+the next record at that timestamp is the viewer's `042B` sight gain.
+Intervening movement, life changes or visibility rows invalidate this
+classification. See `corr_042e_aral_reveals` and `sample_aral_reveal_jumps`.
+The next walk starts at the revealed position.
+
+The opening 8.1 units/s check is a limit for hosted replay QA. Original
+TCP segment arrival timestamps include delivery jitter. Applying the same
+short-interval calculation to the seven original ARAL streams with 03EF at
+time zero yields maxima of 8.512–10.422 units/s. Those maxima do not
+establish an authoritative speed limit. Compare the first hero route with
+the [opening delay and platform refreshes](live-captures.md#aral-opening-movement)
+before attributing an early departure to a speed modifier.
+
 The three original streams contain 295 paid casts across 27 forms. The debit
 comes immediately before play, or before the same caster's stop. Amael A can
 also have a position correction after that stop. Keep the movement records
@@ -130,6 +163,32 @@ The live stun check can reuse an item template only after the pinned
 originals show both its activation and a cancellation while held. Grant
 instances, consumption, and the order of references come from each local
 recording. Inspect `stun-items.tsv` even when the check passes.
+
+### Blitz projectile overlap and turret barriers
+
+The [local Blitz samples](../scripts/fixtures/blitz_contact_overlap.tsv)
+come from hosted matches. They exercise the verifier separately from the
+original client references. Malene's Tendrils and Magnus's Binding can
+cross a ranged basic attack in the same update. The verifier associates
+each such contact with a prior ability release, a directed projectile,
+matching launch and destination data, and the corresponding crystal
+impact. Unmatched contacts still count toward the zero-delay check.
+
+A turret's first shot can spend only barrier. For a same-target sequence
+on Grace, the verifier requires a live barrier, known armor and distinct
+projectiles in order. It then checks the remaining barrier and Grace's
+passive and active reductions against each subsequent impact. The
+recorded sequence in the local sample reaches a 2.25 multiplier with a
+2.07 observed damage ratio after the passive reduction.
+
+In a [second hosted sequence](../scripts/fixtures/blitz_guard_switch.tsv),
+the turret opens on Grace, hits Baron twice, then switches back to Grace
+during her guard. The second hit on Baron reduces his barrier from 690
+to 349.105 without touching his HP. All five launches must match their
+windups, armor samples and observed damage or barrier loss. Only then
+does the verifier remove the active guard's effect on the peak. The
+report retains the observed 1.272 ratio alongside the verified 2.25
+ratio. Both sequences use the same 1.4 threshold.
 
 ## Generate and verify
 
@@ -343,6 +402,13 @@ python -B scripts/verify_wire_contract.py --strict --include-partial $match
 
 Run both readers after the recorder closes. A short last chunk retains its
 `.vgr.partial` extension even when it contains the statistics and end messages.
+For reconnects, run `verify_wire_contract.py --include-partial` on each
+`seat-*` directory separately. A connection can start in a partial chunk too.
+Directory scans skip partial chunks by default. An explicit partial file
+remains readable. The reader follows the manifest when present, skips
+`header.vgr`, orders numbered chunks numerically and prefers a complete
+copy of the same index. Keep separate native matches in separate directories.
+
 The strict checkpoint check rebuilds each viewer's published visibility rows
 and death phase from live events. All 130 hero declarations at the 13 original
 seek points match, including five for dead heroes. It also checks for omitted
@@ -427,6 +493,11 @@ coverage. The separate strict checks cover timing and cross-message invariants.
   next incremental update has the same starting point after a seek.
   Ghostwing's knockback uses the host's short push timing. The reference
   ends before that encounter, so the animation speed remains unverified.
+- In the original Solo VGR, the checkpoint at 50.042 s resumes Varya's
+  previous route. Two adjacent gold and XP pairs arrive with the snapshot.
+  Twelve pairs through the stop at 51.077 s imply eleven 100 ms intervals
+  plus at least one movement step. The check retains the segment and its
+  10 percent speed limit. Hosted VGRs use their simulation timestamps.
 
 ## Export a completed host match for the replay QA mod
 

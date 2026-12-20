@@ -176,6 +176,15 @@ Seven archived live ARAL matches each contain exactly one 0x03F1 immediately aft
 
 On authoritative crystal defeat the game host sends the winning team's number (1 or 2) and reason zero to active world connections and observers in ARAL, 5v5 PvP and 5v5 Solo Bots. The Android Solo Bots recording carries the same result action with team 2 and reason 2. Reason zero for a destroyed crystal follows the verified 5v5 crystal path. ARAL waits six seconds after the death. The local 5v5 host delivers the action in the final flush. Immediately before 0x048D and 0x03F1 close the stream, `Rooms::finished` commits `finish_match` / `abort_match` on an awaited `spawn_blocking` task (without holding the `Room` mutex across `.await`) and signals `Room::settled` before player or observer sockets issue `wr.shutdown()` (TCP EOF), preserving the 1-second stalled-client flush bound. Immediately before 0x03F1, the host writes a 1,612-byte 0x048D body with player, team and objective statistics from the same completed room. The player connection and authorized observers receive the ordered pair, and the local replay writer retains it. Rust E2E integration tests verify immediate CE `update` -> `post_match` -> `notifyExitPostMatch` -> `menus` after TCP EOF (`crates/server/tests/solo_lifecycle.rs`, `crates/game/src/transport.rs`). Display of this result on an unmodified Android client still needs a complete native match.
 
+Casual ARAL keeps the world clock running at normal speed between the
+crystal shatter and the report. The five original crystal losses place
+`0452` before the crystal's `0430`. Four pairs are adjacent. Game 00
+records an unrelated `042E` between them at #98494. There is no `0476`
+in any of the seven ARAL recordings. A hero receiving ordinary income
+continues to receive 15 gold per second during the six-second interval.
+The host omits the speed command on player and live observer connections
+in this mode. Spectator playback controls remain available separately.
+
 ### Android 147219 Solo verification
 
 On 2026-11-20 the locally configured Android 4.13.4 client (147219) entered 5v5 Solo Bots on the dedicated SwiftShader emulator. The server was built from `b09ef3082bde15c80954e533f7892d610ae846f5` with the base and supplemental delivery, using the generated manifests. It logged `046E` and `0471` on the original control connection before entering Running at 14:43:09.961 UTC+08. The client rendered the ten-hero loading page, the build picker, and Adagio with the live HUD. Joystick input moved the hero at game clocks 0:55 and 2:17, and the server received `03F4` and `03F5`.
@@ -190,7 +199,7 @@ menu. This run used eight scripted participants. It also exposed
 missing bounty streaks on the returning seat. The current host
 [restores them separately](native-progression.md#combat-counters).
 
-**Final statistics coverage.** All seven archived ARAL endings and the Android Solo ending contain one 1,614-byte report body immediately before 0x03F1. The native reader consumes the first 1,612 bytes. Across these eight reports the 52 occupied player slots have team 1 or 2 and byte 255 at +0x50 plus the slot index. The 76 unused slots have player ID 0xffffffff, team 255 and byte zero in that column. Both report team IDs at +0x62c are present in all eight. Android's analytics consumer divides +0x640 by the sum at +0x63c and +0x640 for minion damage to structures. It divides +0x648 by the sum at +0x644 and +0x648 for minion damage to crystals. Both calculations require a positive sum. The structure category's coverage of crystals remains unresolved. [Consumer analysis](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/evidence/2026-09-08-endgame/native-static-analysis.md)
+**Final statistics coverage.** All seven archived ARAL endings and the Android Solo ending contain one 1,614-byte report body immediately before 0x03F1. The native reader consumes the first 1,612 bytes. Across these eight reports the 52 occupied player slots have team 1 or 2 and byte 255 at +0x50 plus the slot index. The 76 unused slots have player ID 0xffffffff, team 255 and byte zero in that column. Both report team IDs at +0x62c are present in all eight. Android's analytics consumer divides +0x640 by the sum at +0x63c and +0x640 for minion damage to structures. It divides +0x648 by the sum at +0x644 and +0x648 for minion damage to crystals. Both calculations require a positive sum. Across seven ARAL matches the two structure inputs reproduce the sums of negative 0x041E hits on turrets alone. The crystal inputs reproduce the corresponding hits on crystals. [Consumer analysis](https://github.com/TurnaboutHero/vainglory-replay-decoder/blob/f4743be743564e3aadef1566499fe25d9d0f9ffc/vg/docs/evidence/2026-09-08-endgame/native-static-analysis.md)
 
 The public `StatisticsReport::encode` constructor initializes the observed inactive slots, including ten 0x0000ffff empty item IDs, and writes the caller's player and team measurements. The local audit decoded all eight reports into numeric inputs and rebuilt each 1,612-byte body exactly, excluding transport padding. The Android reader at 0x81DFC0 supplies the wire layout. The Android analytics consumers at 0x81c1a8–0x81ca0c and 0x81d324–0x81d628 identify the following additional inputs.
 
@@ -198,28 +207,86 @@ The public `StatisticsReport::encode` constructor initializes the observed inact
 | --- | --- |
 | 0x240, 0x260, 0x270 | Counter-jungle farm (BE16), deaths by turret and scout camera uses (bytes). |
 | 0x280, 0x2c0, 0x580 | Smurf score, average interactions per minute alive (BE floats), and item build. Android maps build values 0–4 to unknown, weapon, crystal, support and hybrid. |
+| 0x300–0x57f | Ten BE32 completed purchases per player, padded with 0x0000ffff. |
 | 0x590 | Nineteen BE32 auxiliary words. The reader copies these to a separate array. The constructor requires explicit values. Several are nonzero in each observed match and their field names remain unresolved. |
 | 0x5dc–0x5fb | Per-team five-minute average net worth and level, then the corresponding ten-minute averages. |
 | 0x5fc–0x62b | First Blackclaw capture, first Ghostwing capture, and first outer, mezzanine, inner turret and armory kills, in that order. All six time columns were zero for both teams in the eight reports. The sample does not establish nonzero units. |
-| 0x62c–0x63b | Eight two-team byte columns in order: team ID, five-minute hero kills, unresolved byte at 0x630, ten-minute hero kills, ten-minute structure kills, Blackclaw captures, Ghostwing captures and total structure kills. |
+| 0x62c–0x63b | Team ID, hero kills at five minutes, turret kills at five minutes, hero kills at ten minutes, turret kills at ten minutes, Blackclaw captures, Ghostwing captures and final turret kills. Each column contains two bytes in team order. |
 
-The native report constructor takes one value for each of these inputs. A byte-exact reconstruction checks serialization; only measurements from the match being reported can establish its gameplay counters.
+The game snapshot uses the same actor IDs and teams as player info, including bot seats. [The outcome audit](../scripts/verify_match_outcome.py) checks the statistics against earlier events. All eight turret deaths at +0x260 follow the final attacker in 0x0430, including cases where a hero received the bounty and the 0x041C/41 credit. The final turret columns account for all 35 ARAL turret losses. All five crystal victories end with exactly five turret kills for the winner. Crystal destruction adds no kill here. ARAL leaves the first outer turret time at zero.
 
-The game snapshot takes each occupied actor ID and team from the same world roster as the player-info messages, including bots. Empty equipment positions use 0x0000ffff. The lane simulation reports earned proximity and passive awards as its ambient-gold input, counts tower and crystal kills as structure kills, and expresses its first outer-tower kill in simulation seconds. Its ratio inputs accumulate applied tower and crystal damage separately across both teams. These are local producer conventions where the official server's measurement policy remains unverified. Missing milestones produce zero in the fixed-width wire record and remain absent from the JSON result; narrow integer fields saturate at their wire maximum. Jungle farm at five minutes counts neutral units killed by the hero through the boundary tick. The host records lane and jungle kills separately and freezes both counts at the milestone. Counter-jungle farm, dragon captures, absent structures, smurf and interaction analytics, the item build classifier, byte 0x630 and the nineteen extension words use zero for unimplemented gameplay or unavailable analytics. These local values do not establish official defaults. The snapshot is generated directly from the authoritative world. In the seven ARAL reports, all 42 occupied `+0x270` bytes agree with the corresponding actor's mode-1 `044C` activations joined by actor and instance to a preceding `043D` Vision Totem grant (template 526). The 48 matched placements exclude Scout Traps. The local producer counts successful camera deployments for their owning seat and saturates at 255.
+All six ARAL turret finishes awarded a hero the kill. In game 01 at
+record #35862, turret 2012 finished hero 1504, hero 1503 earned 400 gold
+and hero 1505 earned 200 for the assist. In Solo Rise, turret 2009 killed
+1520 twice. Both deaths carried 041C/42 without hero credit or bounty.
+The [combat audit](../scripts/verify_combat_counters.py) checks the scored
+victim against 0430 and requires a direct hero finisher to receive the
+kill. The outcome audit checks each team's final +0x63a count against
+enemy turret deaths in both modes. The Rise crystal exclusion has been
+tested on hosted victories. The original Rise match ended by surrender.
+
+In Solo Rise `c65272bb`, the five damage columns for all ten players agree with the negative 041E operands. A lethal hit retains the full impact. At 43.044 seconds, actor 1522 has about 64.6 HP left when 1515 hits for 66. At 45.403 seconds, Varya hits actor 1523 for 96.074 with about 81.905 HP remaining. The host limits HP loss and lifesteal to the remaining HP. All 67 recorded outer turret hits, including 54 against minions, use presentation word 0, type 3 and flag 0. Solo ends by surrender before a hero hits an armory or crystal, so the personal structure column for these targets is only verified against local Rise replays.
+
+Two ARAL matches reached five minutes and one reached ten. The 048D averages include 270 and 570 seconds of passive income respectively, plus other positive 041D gold deltas before the boundary. In ARAL 00, actor 1504's five-minute total of 9,265 includes 2,000 starting gold, 3,215 in other awards and 2,700 payments of 1.5 gold. The host samples after pending impacts and any [income due on that tick](native-progression.md#passive-income), before actor turns. This includes a last hit between seconds 299 and 300. The captures do not resolve two events at precisely the same instant. The personal net worth column drops the fractional coin. Team averages retain it. For example, ARAL 04 has 8,610, 8,540 and 6,577.5 on one team, with a reported average of 7,909.1665. Earlier results leave milestone columns zero. The ambient column at +0x1a0 sums the original 043F/44 amounts once per instance, excluding passive income.
+
+Hosted live streams send an exact 0451 clock after income at 300 and 600 seconds. The outcome audit checks that all six seats have received the expected payments before using this marker. In the original recordings the 0451 messages miss the exact boundaries. The audit then uses the next passive payment as an upper bound. Events in the intervening fraction of a second can be ambiguous without a matching clock.
+
+All 83 occupied item entries across the 52 players match tier-three equipment purchases. The records exclude infusions and components. ARAL 00 groups two Alternating Currents at their first purchase position despite three other purchases between them. ARAL 04 retains a sold Stormcrown and lists seven completed purchases. The host keeps up to ten entries. The recordings do not cover an eleventh purchase. The build classifier reproduces all 52 labels using weapon, crystal and other completed items. Both offensive categories together select hybrid in the single mixed example. Otherwise a strict majority of utility items selects support, ties favor the offensive type, and empty histories have label 1. Further mixed examples are needed to verify this rule generally.
+
+In the seven ARAL reports, all 42 occupied `+0x270` bytes agree with the corresponding actor's mode-1 `044C` activations joined by actor and instance to a preceding `043D` Vision Totem grant (template 526). The [48 matched placements](live-captures.md#item-reorder-and-activation) exclude Scout Traps. The local producer counts successful camera deployments for their owning seat and saturates at 255. All 16 observed camera deaths separately paid the hero in 0430 five gold via 041D/6 without the bounty flag. No creep credit or XP accompanied these payments. A type-3 Scout Trap hit on a hero contributes to the owner's total damage to heroes and leaves the three damage school columns unchanged.
+
+The local host filters placement coordinates by sight. In one hosted
+`b98d3255` replay, player 1502 received two camera activations from
+enemy 1503. A third camera, 3178, first appeared at 398.500 s with the
+owner's `043E` aura and an initial enemy `042B` row of `03 03 07`
+(required, available and auxiliary masks). Its first one-second health
+drain arrived at 398.800 s. The camera was already in the brush when
+the viewer gained sight of it. For such cases the outcome check counts
+a distinct enemy camera on first sight only if its owner had a totem
+grant, no activation remains to pair with it, and the aura and initial
+visibility row confirm an existing device. New placements start with
+zero auxiliary sight. Repeated declarations do not add uses. A camera
+that stays hidden for the entire game cannot be verified from this view.
+
+Across the eight full reports, all 42 players who dealt a negative 041E
+impact to another actor have a positive interaction rate at +0x2c0.
+The other ten have zero. In Solo, 1517 and 1521 each hit only jungle
+monsters 75 times, yet their rates are 19.830566 and 24.442326. Actor
+1516 has 17 self-heals and a zero rate. The [field comparison](../scripts/protocol_parity_fields.py)
+groups outgoing hits, hero damage and interaction rates by player. Short
+ARAL previews omit these columns. In two hosted Solo victories and
+three hosted ARAL victories, all 38 seats dealt damage and reported
+zero interactions. The counting rule remains unverified.
+
+For ARAL, subtract the full duration of the first `0433` after each
+`0430` from match time. Later countdowns repeat the same death.
+This includes a final timer extending past settlement. The 34 positive
+rates in seven full reports reconstruct one clock per match with less
+than 0.042 ms spread. They imply 2,507 interactions. Counting negative
+non-self hits at least one second apart before `048D` gives 2,514 on
+the same streams. Only 16 of the 34 individual counts match.
+See the [interaction rate checks](rule-rewards.md#interaction-rates-and-unresolved-statistics)
+for the calculation and counterexamples. The Solo report lacks the
+corresponding stream of initial timers.
+
+Counter-jungle farm and smurf scores are zero in all 52 original slots.
+All ten observed Solo jungle kills were on the killer's own side. Of
+the nineteen words at +0x590, indices 0–5 and 7 are nonzero in every
+report, and 16–18 only in Solo. The host leaves these analytics zero.
 
 
 | Result field | Meaning in the hosted simulation |
 | --- | --- |
-| `damageToHeroes`, `damageToStructures` | Enemy hero damage and damage to enemy towers or crystals, respectively. The existing `damage` total also includes damage to minions. |
-| `weaponDamageToHeroes`, `crystalDamageToHeroes`, `trueDamageToHeroes` | Hero HP removed by armor-mitigated attacks, shield-mitigated abilities, and unmitigated Hellfire impacts or burns, respectively. These classifications describe the modeled damage paths. |
+| `damageToHeroes`, `damageToStructures` | Enemy hero impacts and personal structure impacts. ARAL counts only turrets in the personal structure column. Hosted Rise includes armories and crystals. The separate `damage` total also includes damage to minions. |
+| `weaponDamageToHeroes`, `crystalDamageToHeroes`, `trueDamageToHeroes` | Impact values by weapon, crystal and true damage school. ARAL and Rise include the full lethal operand. Scout Trap hits only contribute to the all-school total. |
 | `laneLastHits` | Enemy lane minions killed by that hero. Nearby heroes can receive gold or XP independently. |
-| `laneLastHitsAtFive`, `netWorthAtFive` | Captured once at the end of tick 6,000 (20 Hz), including actions on that tick. Both fields are omitted for shorter games. Net worth adds carried gold to the full acquisition value of equipped items. A tier-two item includes its component price exactly once whether purchased directly or upgraded from an equipped Weapon Blade. |
+| `laneLastHitsAtFive`, `netWorthAtFive` | Captured once at tick 6,000 (20 Hz). Both fields are omitted for shorter games. ARAL uses lifetime earnings, including money spent on items that were later sold or consumed. Other modes add carried gold to the acquisition value of equipped items, counting each component once. |
 
-The `goldIncome` object separates `startingBalance`, `lastHitBounties` (the killing hero's actual bounty from a hero, tower or lane minion), `laneProximityAwards` (gold credited to nearby allied heroes on a lane minion death), and `passiveAwards` (periodic income applied to each hero in native Solo and ARAL rooms). Purchases spend carried gold without reducing lifetime income. The numerical correspondence between these categories and the official ambient-gold column remains unknown.
+The `goldIncome` object separates `startingBalance`, `lastHitBounties`, `laneProximityAwards` and `passiveAwards`. The lane proximity ledger carries half coins between awards. The native ambient column includes each original fractional payout. Purchases spend carried gold without reducing lifetime income.
 
 The result's `teams` array uses the simulation's team numbers 0 and 1 as array indices. Each team's `structureKills` records the number of enemy towers and crystals its units destroyed, including minion kills. `structureKillsAtFive` and `structureKillsAtTen` freeze these totals after tick 6,000 and tick 12,000 respectively. A match ending exactly on the milestone includes that tick's kills. Earlier endings omit the unreached snapshot. The `atFive` and `atTen` objects also capture team-average net worth and level, and cumulative enemy hero kills credited to allied heroes. Each average includes the actual team roster, including dead or computer-controlled heroes (three seats in ARAL, five in 5v5), and retains fractional values. The final `heroKills` counts hero-attributed enemy hero deaths. `turretHeroKills` counts enemy hero deaths caused by the team's towers, and each victim's `turretDeaths` counts the corresponding deaths. Player `itemTemplates` lists equipped shop template IDs in inventory order.
 
-Each team's `firstEnemyOuterTowerKillSeconds` is the simulation tick of its first enemy outer tower kill divided by 20. The field is omitted until that kill occurs. The native first-objective fields are floats, but all eight reference reports have zero values for both teams across the six time columns, leaving their nonzero time unit unverified. `structureDamage.towers` and `structureDamage.crystals` independently total enemy HP removed by `minions` and `others`. These are raw, overkill-capped amounts. The native ratios distinguish minion and other sources, but whether their structure category includes crystals remains unresolved. The simulation has no jungle objectives.
+Each team's `firstEnemyOuterTowerKillSeconds` is the simulation tick of its first enemy outer tower kill divided by 20. The field is omitted until that kill occurs. The native first-objective fields are floats, but all eight reference reports have zero values for both teams across the six time columns, leaving their nonzero time unit unverified. `structureDamage.towers` and `structureDamage.crystals` independently sum enemy structure impacts from `minions` and `others`. ARAL and Rise use the same full operands as 041E for these sums.
 
 The native report reflects the game systems and counters that this instance runs. Its zero values for absent jungle objectives and unavailable analytics describe this implementation. The original analytics values and nonzero objective time units still require independent comparison.
 The protocol library can edit a caller-supplied, complete report through
@@ -278,18 +345,24 @@ assignment. The restart trace establishes that the client calls
 exitLobby after reauthentication. In the later emulator test the client
 recovered its active assignment and sent 046E and 0471 again.
 
-Rise and Fold rejoin snapshots preserve the roster, including fallen
+Rise, Fold and ARAL rejoin snapshots preserve the roster, including fallen
 heroes. After the 03F3 declaration of a fallen actor, the connection
 receives 0430 with source `0xffffffff`, 0431 and the remaining 0433
 timer. This sequence restores presentation without crediting a second
-death. The existing slot receives one 0432 on revival. Legacy ARAL still
-omits fallen actors from the opening and declares them at respawn.
-Finishing the scene write for a fallen owner allows the host to mark
-the world connected even when the opening omitted that actor.
+death. The existing slot receives one 0432 on revival. A running ARAL
+scene restores all six hero slots and declares destroyed towers with
+zero HP. A hidden opponent starts at its public pad. The host clears
+the returning owner's AFK flag after the scene write, even if that
+owner is still dead. The ARAL rejoin sequence is covered by local
+tests. The seven played recordings show other seats' reconnect flags
+but do not include a returning seat's own snapshot.
 
 On a shared control connection the queue receives the running snapshot
 under the room lock. Subsequent ticks include deltas while the returning
-player loads the map. Scene confirmation gates input. At initial start
+player loads the map. The [ARAL rejoin test](../crates/game/src/replication/aral_tests.rs)
+checks that a returning seat receives the pad relocation and revival
+after 0471 while 046D is pending. A seat that sent only 046E receives
+neither. Scene confirmation gates input. At initial start
 all human seats must confirm before the host releases the game clock.
 The first shared snapshot and a reconnect on tick zero are distinguished
 by the room phase.
@@ -330,6 +403,16 @@ Every duration change (0441), cancellation (0445) and timeout (0446) above match
 
 The longer archive forms have six and four bytes beyond the respective native formatter layouts. All those suffixes in these two corpora were zero. The reader and checked constructor preserve any suffix bytes supplied for the observed lengths, including nonzero bytes. The archive producer build remains unmatched; no equivalence between the long records and the shorter formatter's runtime behavior follows from the common prefix. Repeated VGR chunk snapshots can carry the same instance.
 
+
+The 13 non-opening Solo checkpoints in c65272bb use 34-byte `043F`
+for all 3,111 applications. Each target and instance occurs at most
+once per checkpoint. The host applies this layout to
+[camera controllers](aral-item-activation.md#restoring-a-camera) and
+[Ace](aral.md#ace) regeneration. Live control messages remain compact.
+The [Ace test](../crates/game/src/transport/recording/keyframe.rs)
+checks that a seek seven ticks after the team wipe preserves the
+grant's instance and encodes 9.65 remaining seconds at binary16
+precision. A matching compact rejoin grant adds no second copy.
 
 ## ARAL peer scene entry
 

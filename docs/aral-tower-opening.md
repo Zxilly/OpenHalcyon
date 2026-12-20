@@ -47,4 +47,15 @@ heroes. Slots 5, 6 and 7 paid 300 gold each. Slots 3 and 4 paid 100. The
 105 payments follow descending hero ID with no corresponding XP.
 For dead defenders the host also sends the remaining respawn delay in
 `0433` before the guard stack changes. All 29 of these updates continue
-the original countdown.
+the original countdown. In 31 falls the next record after the last payment
+or timer was `0447`. In the other four, Ringo's last hit first granted
+`043E/379` and three `041A` replacements for keys 8, 9 and 10 with selector
+3. ARAL 04 #80399–80411 includes both defender timers, that grant and
+two guard decrements. Slot 5 always releases slots 3 and 4 in that order.
+
+`scripts/verify_aral_tower_rewards.py` follows each recipient's own
+declarations, deaths, timers and applications through the first crystal
+shatter. The original 46-byte previews support checking packet order and
+nonincreasing countdowns. A complete hosted stream also supplies the
+structure team and timestamps for checking an unchanged respawn deadline
+and a single tick for the whole reward sequence.
