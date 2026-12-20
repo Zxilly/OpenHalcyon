@@ -270,6 +270,11 @@ fn blitz_lane_birth(template: u16, actor: u32, slot: u8, team: u8, level: u8) ->
     body.position = [point.x, 0., point.y];
     body.forward = [0., 0., 1.];
     body.set_stat_mask(EntityStatMask::Pristine);
+    // Standard Blitz declares lane minions through the full visibility
+    // contract, then sends their initial 0x042B row separately. Keeping the
+    // pristine team mask while requiring all rows matches the official
+    // `03F2 -> 042B` birth sequence seen by every viewer.
+    body.visibility_required = EntitySpawnBody::VISIBILITY_ALL_REQUIRED;
     body.set_team_visibility(0, EntitySpawnBody::VISIBILITY_PRISTINE_MASK);
     body.level = level;
     body.lane_index = team;
@@ -813,6 +818,10 @@ mod tests {
                 let frame = entity_spawn(&world, 52, minion, true).unwrap();
                 let birth = EntitySpawnBody::read_body(&frame.body).unwrap();
                 assert_eq!((birth.team_index, birth.lane_index), (team + 1, team));
+                assert_eq!(
+                    birth.visibility_required,
+                    EntitySpawnBody::VISIBILITY_ALL_REQUIRED
+                );
                 assert_eq!((birth.flag117, birth.level, birth.word84), (1, level, 0.));
                 let anchor = blitz_lane_spawn_position(team);
                 assert_eq!(birth.position, [anchor.x, 0., anchor.y]);
