@@ -9795,7 +9795,8 @@ mod tests {
                 "chasing hero (bot={is_bot}) on recovery must keep closing inside eff_range - 0.55u"
             );
 
-            // Once attack is ready (`tick >= next_attack`), hero attacks immediately at exact `eff_range`.
+            // Once attack is ready (`tick >= next_attack`), the repeated Standard Blitz swing
+            // releases after its three-tick pre-animation at exact `eff_range`.
             let cur_x = w.entities.position(1).x;
             w.entities.set_position(
                 0,
@@ -9805,7 +9806,10 @@ mod tests {
                 },
             );
             w.entities.combat_clock_mut(1).next_attack = w.tick;
-            let evs = w.step();
+            let mut evs = Vec::new();
+            for _ in 0..=BASIC_ATTACK_WINDUP_TICKS {
+                evs.extend(w.step());
+            }
             assert!(
                 evs.iter().any(|ev| matches!(
                     ev,
@@ -9815,7 +9819,7 @@ mod tests {
                         ..
                     })
                 )),
-                "ready hero (bot={is_bot}) must fire immediately at exact eff_range"
+                "ready hero (bot={is_bot}) must fire after repeated windup at exact eff_range"
             );
         }
         w.entities[1].bot = true;
@@ -10163,7 +10167,10 @@ mod tests {
         w.entities.set_position(1, Position { x: -4.5, y: 4.5 });
         w.entities.combat_clock_mut(0).next_attack = w.tick;
         w.command(1, Command::Attack(2)).unwrap();
-        let atk_events = w.step();
+        let mut atk_events = Vec::new();
+        for _ in 0..=BASIC_ATTACK_WINDUP_TICKS {
+            atk_events.extend(w.step());
+        }
         assert_eq!(
             w.entities.position(0),
             origin,
@@ -10178,7 +10185,7 @@ mod tests {
                     projectile: Some(_),
                 })
             )),
-            "CP-path Idris basic attack must emit a ranged projectile immediately on tick+1, got {atk_events:?}"
+            "CP-path Idris basic attack must emit a ranged projectile after repeated windup, got {atk_events:?}"
         );
     }
 
