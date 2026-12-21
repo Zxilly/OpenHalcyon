@@ -4372,10 +4372,12 @@ impl Room<'_> {
                             .movement_step(i, self.tick - 1)
                             .is_some_and(|(_, target)| target == Some(id));
                     // Heroes on real match layouts emit `CombatEvent::Attack`
-                    // immediately when ready (`tick >= next_attack`) instead of
-                    // sitting through a silent 150ms pre-animation `winding` wait.
-                    let skip_hero_pre_windup =
-                        e.kind == Kind::Hero && !matches!(self.layout, Layout::Validation);
+                    // The opening hero swing is published immediately when ready
+                    // (`next_attack == 0`). Repeated swings retain the silent 150ms
+                    // pre-animation `winding` phase observed by the stock server.
+                    let skip_hero_pre_windup = e.kind == Kind::Hero
+                        && !matches!(self.layout, Layout::Validation)
+                        && e_clock.next_attack == 0;
                     if e_clock.winding.is_none()
                         && !entering_catherine_hero_range
                         && !skip_hero_pre_windup
@@ -6247,9 +6249,8 @@ mod tests {
                 matches!(event, Event::Combat(CombatEvent::Attack { source: 1, target: actual, .. }) if *actual == target)
             })
         };
-        // Sprint 10 removes the silent pre-0x0415 `winding` stall for heroes in Blitz:
-        // attacking in range emits `CombatEvent::Attack` immediately on tick+1, moving
-        // stops subsequent swings, and repeated swings fire on exact `next_attack` (no +3t tax).
+        // The opening Blitz swing emits `CombatEvent::Attack` immediately. Moving cancels
+        // a pending swing, while repeated swings retain the three-tick pre-animation phase.
         world.command(1, attack).unwrap();
         assert!(released(world.step()));
         let first_recovery = world.entities.combat_clock(0).next_attack;
@@ -6262,10 +6263,10 @@ mod tests {
         assert!(world.entities.combat_clock(0).winding.is_none());
         assert!(!released(world.step()));
 
-        // Wait for recovery to finish, then attack twice in a row and verify exact spacing.
+        // Wait for recovery to finish, then verify the repeated swing's three-tick windup.
         world.entities.set_position(0, Position { x: 0., y: 0. });
         world.tick = first_recovery;
-        let first_release = world.tick + 1;
+        let first_release = world.tick + BASIC_ATTACK_WINDUP_TICKS + 1;
         let mut releases = Vec::new();
         let mut second_release = None;
         for _ in 0..(3 * TICK_HZ) {
@@ -6277,7 +6278,11 @@ mod tests {
         }
         assert!(releases.len() >= 2);
         assert_eq!(releases[0], first_release);
-        assert_eq!(Some(releases[1]), second_release);
+        assert_eq!(
+            Some(releases[1]),
+            second_release.map(|tick| tick + BASIC_ATTACK_WINDUP_TICKS),
+            "releases={releases:?} second_recovery={second_release:?}"
+        );
     }
 
     #[test]
