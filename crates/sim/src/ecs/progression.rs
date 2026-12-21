@@ -1164,15 +1164,35 @@ mod double_down_tests {
         world.command(1, Command::Stop).unwrap();
         world.step();
         assert!(world.entities.status(0).double_down.is_some());
-        world.entities.combat_clock_mut(0).next_attack = world.tick;
+        let tick = world.tick;
+        world.entities.combat_clock_mut(0).record_release(tick);
         world.command(1, Command::Attack(target)).unwrap();
         let armed = world.entities.status(0).double_down.unwrap();
         // 02 #21684, #21761 and #21799 use the same grant. Only the
         // last attack fires. Cancelling a windup leaves the crit armed.
         for _ in 0..2 {
-            world.entities.combat_clock_mut(0).next_attack = world.tick;
+            let tick = world.tick;
+            world.entities.combat_clock_mut(0).record_release(tick);
             world.command(1, Command::Attack(target)).unwrap();
-            let start = world.step();
+            let mut start = Vec::new();
+            for _ in 0..=crate::ecs::world::BASIC_ATTACK_WINDUP_TICKS {
+                let events = world.step();
+                let released = events.iter().any(|e| {
+                    matches!(
+                        e,
+                        Event::HeroAbility(HeroAbilityEvent::RingoBasicShot {
+                            source: 1,
+                            double_down: Some(instance),
+                            critical: true,
+                            ..
+                        }) if *instance == armed
+                    )
+                });
+                start.extend(events);
+                if released {
+                    break;
+                }
+            }
             assert!(start.iter().any(|e| matches!(
                 e, Event::HeroAbility(HeroAbilityEvent::RingoBasicShot {
                     source: 1, double_down: Some(instance), critical: true, ..
@@ -1190,7 +1210,8 @@ mod double_down_tests {
             )));
             assert_eq!(world.entities.status(0).double_down, Some(armed));
         }
-        world.entities.combat_clock_mut(0).next_attack = world.tick;
+        let tick = world.tick;
+        world.entities.combat_clock_mut(0).record_release(tick);
         world.command(1, Command::Attack(target)).unwrap();
         let mut releases = 0;
         let mut fired = false;

@@ -15,7 +15,50 @@ pub(crate) struct Cadence {
     pub(crate) interval: u64,
 }
 
+/// Basic-attack phase timing selected by the active mode and actor class.
+///
+/// The attack resolver consumes this profile as state-machine input. It does
+/// not inspect a map variant while deciding whether a ready swing enters a
+/// silent pre-play phase.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BasicAttackProfile {
+    pub(crate) opening_pre_windup: u64,
+    pub(crate) repeat_pre_windup: u64,
+}
+
+impl BasicAttackProfile {
+    pub(crate) const fn new(opening_pre_windup: u64, repeat_pre_windup: u64) -> Self {
+        Self {
+            opening_pre_windup,
+            repeat_pre_windup,
+        }
+    }
+
+    pub(crate) fn pre_windup(self, opening: bool) -> u64 {
+        if opening {
+            self.opening_pre_windup
+        } else {
+            self.repeat_pre_windup
+        }
+    }
+}
+
 impl Room<'_> {
+    /// Resolve the phase profile once per attack attempt. The live rule is
+    /// expressed as an opening phase followed by a repeated pre-windup phase.
+    /// Validation keeps the explicit windup used by deterministic unit tests.
+    /// No live map variant is consulted by the attack state machine.
+    pub(crate) fn basic_attack_profile(&self, index: usize) -> BasicAttackProfile {
+        if self.entities[index].kind != Kind::Hero {
+            return BasicAttackProfile::new(BASIC_ATTACK_WINDUP_TICKS, BASIC_ATTACK_WINDUP_TICKS);
+        }
+        if matches!(self.layout, Layout::Validation) {
+            BasicAttackProfile::new(BASIC_ATTACK_WINDUP_TICKS, BASIC_ATTACK_WINDUP_TICKS)
+        } else {
+            BasicAttackProfile::new(0, BASIC_ATTACK_WINDUP_TICKS)
+        }
+    }
+
     pub(crate) fn basic_attack_interval(&self, index: usize, extra_attack_speed: f32) -> u64 {
         self.attack_cadence(index, extra_attack_speed, 0.).interval
     }

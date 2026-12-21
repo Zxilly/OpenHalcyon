@@ -173,6 +173,11 @@ pub(crate) struct ActorCombatClock {
     pub(crate) lane_peer_challenger: Option<(u32, u32, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) baron_followup_target: Option<u32>,
+    /// Whether this actor has already published its first basic attack in the
+    /// current life. The opening phase is explicit instead of inferring it
+    /// from the recovery deadline.
+    #[serde(default)]
+    pub(crate) opening_consumed: bool,
     pub winding: Option<(u64, u32)>,
     pub visibility_grace: Option<u64>,
     /// Consecutive hero shots fired by this turret (`0..=2` -> `1.00x / 1.625x / 2.250x`).
@@ -187,6 +192,37 @@ pub(crate) struct ActorCombatClock {
 }
 
 impl ActorCombatClock {
+    pub(crate) fn is_opening(&self) -> bool {
+        !self.opening_consumed
+    }
+
+    pub(crate) fn record_release(&mut self, next_attack: u64) {
+        self.next_attack = next_attack;
+        self.opening_consumed = true;
+        self.winding = None;
+    }
+
+    /// Make a previously active attack ready without creating a new opening.
+    /// Ability effects and test fixtures use this when they shorten recovery.
+    pub(crate) fn force_ready(&mut self, tick: u64) {
+        self.next_attack = tick;
+        self.attempt = None;
+    }
+
+    pub(crate) fn reset_for_spawn(&mut self) {
+        self.next_attack = 0;
+        self.opening_consumed = false;
+        self.opening_contact = None;
+        self.opening_path_refresh = None;
+        self.opening_tank_phase = None;
+        self.tank_hero_swing = None;
+        self.winding = None;
+        self.attempt = None;
+        self.interrupted_contact = None;
+        self.visibility_grace = None;
+        self.baron_followup_target = None;
+    }
+
     pub(crate) fn reset_attack(&mut self, tick: u64) {
         self.next_attack = tick;
         self.attempt = None;
@@ -652,6 +688,24 @@ pub(crate) fn collect_actor_replication_deltas(
 mod tests {
     use super::*;
     use crate::ecs::world::World;
+
+    #[test]
+    fn combat_clock_phase_transitions_are_independent_of_ready_tick() {
+        let mut clock = ActorCombatClock::default();
+        assert!(clock.is_opening());
+
+        clock.force_ready(40);
+        assert!(clock.is_opening());
+        clock.record_release(57);
+        assert!(!clock.is_opening());
+        assert_eq!(clock.next_attack, 57);
+
+        clock.force_ready(60);
+        assert!(!clock.is_opening());
+        clock.reset_for_spawn();
+        assert!(clock.is_opening());
+        assert_eq!(clock.next_attack, 0);
+    }
 
     fn idle_two_hero_room() -> World {
         let mut world = World::new(11, 2);

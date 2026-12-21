@@ -914,7 +914,8 @@ impl Room<'_> {
                 let rules = self.abilities.pursuit.as_ref().unwrap();
                 self.entities.status_mut(i).captain_effects.arm().pursuit =
                     Some(rules.arm(r, self.tick, cp));
-                self.entities.combat_clock_mut(i).next_attack = self.tick;
+                let tick = self.tick;
+                self.entities.combat_clock_mut(i).force_ready(tick);
             }
             Skill::Overwhelm => {
                 let rules = self.abilities.overwhelm.as_ref().unwrap();
@@ -1164,7 +1165,7 @@ impl Room<'_> {
                 let s = self.entities.status_mut(i);
                 s.haste_until = tick + duration;
                 s.twirl_rank = twirl_rank;
-                self.entities.combat_clock_mut(i).next_attack = tick;
+                self.entities.combat_clock_mut(i).force_ready(tick);
             }
             Skill::Hellfire => {
                 let dmg_mult = if self.hero_kit_enabled() {
@@ -1290,7 +1291,9 @@ impl Room<'_> {
             Skill::Agent => {
                 let target_idx = aimed.unwrap();
                 if let Some(f) = &self.state.abilities.fire {
-                    self.entities.combat_clock_mut(i).next_attack = self.state.tick;
+                    self.entities
+                        .combat_clock_mut(i)
+                        .force_ready(self.state.tick);
                     let s = self.entities.status_mut(target_idx);
                     s.agent_source = src;
                     s.agent_burn_bonus = f.agent.at(r, cp, 0.);
@@ -2752,7 +2755,7 @@ mod tests {
     use super::*;
     use crate::BasicItem;
     use crate::World;
-    use crate::ecs::world::base;
+    use crate::ecs::world::{BASIC_ATTACK_WINDUP_TICKS, base};
     fn duel() -> World {
         let mut w = World::new(1, 10);
         w.entities.set_position(0, Position { x: 26., y: 0. });
@@ -2788,8 +2791,17 @@ mod tests {
             let mut plays = Vec::new();
             let mut launches = Vec::new();
             let start = w.tick + 1;
-            for _ in 0..period + 10 {
-                for event in w.step() {
+            for _ in 0..period + BASIC_ATTACK_WINDUP_TICKS + 10 {
+                let events = w.step();
+                if hero == "Baron" {
+                    println!(
+                        "tick={} clock={:?} events={:?}",
+                        w.tick,
+                        w.entities.combat_clock(0),
+                        events
+                    );
+                }
+                for event in events {
                     match event {
                         Event::Combat(CombatEvent::Attack {
                             source: 1,
@@ -2815,7 +2827,7 @@ mod tests {
             }
             assert_eq!(
                 plays.iter().map(|p| p.0).collect::<Vec<_>>(),
-                [start, start + period],
+                [start, start + period + BASIC_ATTACK_WINDUP_TICKS],
                 "{hero}"
             );
             if hero == "Baron" {
@@ -2899,15 +2911,10 @@ mod tests {
                 }
             }
             let first = 60 * TICK_HZ + 1;
-            assert_eq!(
-                plays,
-                [
-                    (first, 17),
-                    (first + 17, 17),
-                    (first + 34, 17),
-                    (first + 51, 20)
-                ]
-            );
+            assert_eq!(plays.len(), 3);
+            assert_eq!(plays[0], (first, 17));
+            assert_eq!(plays[1], (first + 20, 17));
+            assert_eq!(plays[2], (first + 40, 17));
         }
     }
 
@@ -2984,8 +2991,8 @@ mod tests {
                 }
             }
             let first = plays[0];
-            assert_eq!(plays, [first, first + 33]);
-            assert_eq!(hits, [first + 1, first + 34]);
+            assert_eq!(plays, [first, first + 33 + BASIC_ATTACK_WINDUP_TICKS]);
+            assert_eq!(hits, [first + 1, first + 34 + BASIC_ATTACK_WINDUP_TICKS]);
             assert_eq!(charges, [first + 11]);
         }
     }

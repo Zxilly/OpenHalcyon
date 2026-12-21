@@ -153,7 +153,8 @@ impl Room<'_> {
         let radius = a.radius[r];
         let slow = 1. - a.slow[r];
         let slow_end = self.tick + (a.slow_time[r] * TICK_HZ as f32).round() as u64;
-        self.entities.combat_clock_mut(i).next_attack = self.tick;
+        let tick = self.tick;
+        self.entities.combat_clock_mut(i).force_ready(tick);
         self.heal(src, j, burst, events);
         self.entities.refresh_fire(heal);
         for idx in 0..self.entities.len() {

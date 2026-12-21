@@ -2085,7 +2085,12 @@ mod tests {
             let source = world.entities.len() - 1;
             world.order(source, crate::Command::Attack(peer)).unwrap();
             if !opening {
-                world.entities.combat_clock_mut(source).next_attack = world.tick;
+                let ready = world.tick;
+                let clock = world.entities.combat_clock_mut(source);
+                clock.force_ready(ready);
+                // `force_ready` preserves the actor's opening phase. This
+                // fixture is explicitly exercising the repeated swing path.
+                clock.opening_consumed = true;
             }
             world.entities.navigation_mut(source).walked = Some(crate::ecs::components::WalkStep {
                 tick: world.tick,

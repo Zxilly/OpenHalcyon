@@ -3706,6 +3706,7 @@ impl Room<'_> {
                         view.set_position(home);
                     }
                     self.entities.ability_runtime_mut(i).status = Default::default();
+                    self.entities.combat_clock_mut(i).reset_for_spawn();
                     if let Some(seat) = id
                         .checked_sub(1)
                         .and_then(|s| usize::try_from(s).ok())
@@ -4371,20 +4372,18 @@ impl Room<'_> {
                             .entities
                             .movement_step(i, self.tick - 1)
                             .is_some_and(|(_, target)| target == Some(id));
-                    // Heroes on real match layouts emit `CombatEvent::Attack`
-                    // The opening hero swing is published immediately when ready
-                    // (`next_attack == 0`). Repeated swings retain the silent 150ms
-                    // pre-animation `winding` phase observed by the stock server.
-                    let skip_hero_pre_windup = e.kind == Kind::Hero
-                        && !matches!(self.layout, Layout::Validation)
-                        && (!self.uses_standard_blitz_basic_attack_phases()
-                            || e_clock.next_attack == 0);
+                    // The attack profile owns opening and repeated pre-play phases.
+                    // The resolver consumes that profile instead of inferring the
+                    // phase from a map variant or the recovery deadline.
+                    let opening_swing = e_clock.is_opening();
+                    let pre_windup = self.basic_attack_profile(i).pre_windup(opening_swing);
+                    let skip_hero_pre_windup = e.kind == Kind::Hero && pre_windup == 0;
                     if e_clock.winding.is_none()
                         && !entering_catherine_hero_range
                         && !skip_hero_pre_windup
                     {
-                        let reacquiring_tank = e.type_id == EntityTemplate::TankMinion.as_raw()
-                            && e_clock.next_attack != 0;
+                        let reacquiring_tank =
+                            e.type_id == EntityTemplate::TankMinion.as_raw() && !opening_swing;
                         let lane_hero_contact = contact_goal.is_some() && t.kind == Kind::Hero;
                         let stationary_tank_repeat = lane_hero_contact
                             && e_clock.tank_hero_swing.is_some_and(|swing| {
@@ -4411,7 +4410,7 @@ impl Room<'_> {
                             // uses the same preparation as a lane unit attacking a hero.
                             TICK_HZ / 5
                         } else {
-                            BASIC_ATTACK_WINDUP_TICKS
+                            pre_windup.max(BASIC_ATTACK_WINDUP_TICKS)
                         };
                         self.entities.combat_clock_mut(i).winding = Some((self.tick + windup, id));
                         continue;
@@ -4776,7 +4775,6 @@ impl Room<'_> {
                     };
                     let launch = if ranged { launch } else { Launch::OnPlay };
                     let standard_blitz = self.uses_standard_blitz_basic_attack_phases();
-                    let opening_swing = e_clock.next_attack == 0;
                     let hero_windup = if opening_swing {
                         TICK_HZ / 10
                     } else {
@@ -4873,8 +4871,7 @@ impl Room<'_> {
                         let now_tick = self.tick;
                         let clock = self.entities.combat_clock_mut(i);
                         clock.tank_hero_swing = tank_hero_swing;
-                        clock.winding = None;
-                        clock.next_attack = next_attack;
+                        clock.record_release(next_attack);
                         clock.opening_tank_phase = None;
                         if is_tower_ramp && npc_windup.is_none() {
                             clock.record_turret_shot(target_kind, now_tick);
@@ -6287,7 +6284,7 @@ mod tests {
     }
 
     #[test]
-    fn aral_repeated_hero_attack_keeps_immediate_release() {
+    fn aral_repeated_hero_attack_uses_the_shared_phase_profile() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
@@ -6309,12 +6306,19 @@ mod tests {
         let recovery = world.entities.combat_clock(0).next_attack;
         world.tick = recovery;
         world.command(1, attack).unwrap();
-        assert!(released(world.step()));
-        assert_eq!(world.tick, recovery + 1);
+        assert!(!released(world.step()));
+        for _ in 0..BASIC_ATTACK_WINDUP_TICKS {
+            world.command(1, attack).unwrap();
+            if released(world.step()) {
+                assert_eq!(world.tick, recovery + BASIC_ATTACK_WINDUP_TICKS + 1);
+                return;
+            }
+        }
+        panic!("ARAL repeated hero attack did not release after shared pre-windup");
     }
 
     #[test]
-    fn rise_repeated_hero_attack_keeps_immediate_release() {
+    fn rise_repeated_hero_attack_uses_the_shared_phase_profile() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 10, data).unwrap();
         world.select_hero(0, "Alpha", data).unwrap();
@@ -6335,8 +6339,51 @@ mod tests {
         let recovery = world.entities.combat_clock(0).next_attack;
         world.tick = recovery;
         world.command(1, attack).unwrap();
-        assert!(released(world.step()));
-        assert_eq!(world.tick, recovery + 1);
+        assert!(!released(world.step()));
+        for _ in 0..BASIC_ATTACK_WINDUP_TICKS {
+            world.command(1, attack).unwrap();
+            if released(world.step()) {
+                assert_eq!(world.tick, recovery + BASIC_ATTACK_WINDUP_TICKS + 1);
+                return;
+            }
+        }
+        panic!("Rise repeated hero attack did not release after shared pre-windup");
+    }
+
+    #[test]
+    fn native_layouts_share_the_same_hero_attack_phase_profile() {
+        let data = halcyon_data::GameData::builtin();
+        let expected = crate::ecs::cadence::BasicAttackProfile::new(0, BASIC_ATTACK_WINDUP_TICKS);
+        let mut rooms = Vec::new();
+
+        let mut aral = World::from_data(11, 6, data).unwrap();
+        aral.use_six_human_roster().unwrap();
+        aral.select_hero(0, "Alpha", data).unwrap();
+        aral.use_aral_lane().unwrap();
+        rooms.push(aral);
+
+        let mut rise = World::from_data(12, 10, data).unwrap();
+        rise.select_hero(0, "Alpha", data).unwrap();
+        rise.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        rooms.push(rise);
+
+        let mut blitz = World::from_data(13, 6, data).unwrap();
+        blitz.use_six_human_roster().unwrap();
+        blitz.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        blitz.select_hero(0, "Alpha", data).unwrap();
+        blitz.use_blitz().unwrap();
+        rooms.push(blitz);
+
+        let mut fold = World::from_data(14, 6, data).unwrap();
+        fold.use_six_human_roster().unwrap();
+        fold.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        fold.select_hero(0, "Alpha", data).unwrap();
+        fold.use_halcyon_fold().unwrap();
+        rooms.push(fold);
+
+        for room in rooms {
+            assert_eq!(room.basic_attack_profile(0), expected);
+        }
     }
 
     #[test]
