@@ -4377,7 +4377,8 @@ impl Room<'_> {
                     // pre-animation `winding` phase observed by the stock server.
                     let skip_hero_pre_windup = e.kind == Kind::Hero
                         && !matches!(self.layout, Layout::Validation)
-                        && e_clock.next_attack == 0;
+                        && (!self.uses_standard_blitz_basic_attack_phases()
+                            || e_clock.next_attack == 0);
                     if e_clock.winding.is_none()
                         && !entering_catherine_hero_range
                         && !skip_hero_pre_windup
@@ -6283,6 +6284,59 @@ mod tests {
             second_release.map(|tick| tick + BASIC_ATTACK_WINDUP_TICKS),
             "releases={releases:?} second_recovery={second_release:?}"
         );
+    }
+
+    #[test]
+    fn aral_repeated_hero_attack_keeps_immediate_release() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 0, 1, 1]).unwrap();
+        world.select_hero(0, "Alpha", data).unwrap();
+        world.use_aral_lane().unwrap();
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.entities.set_position(1, Position { x: 0.5, y: 0. });
+        let target = world.entities[1].id;
+        let attack = Command::Attack(target);
+        let released = |events: Vec<Event>| {
+            events.iter().any(|event| {
+                matches!(event, Event::Combat(CombatEvent::Attack { source: 1, target: actual, .. }) if *actual == target)
+            })
+        };
+
+        world.command(1, attack).unwrap();
+        assert!(released(world.step()));
+        let recovery = world.entities.combat_clock(0).next_attack;
+        world.tick = recovery;
+        world.command(1, attack).unwrap();
+        assert!(released(world.step()));
+        assert_eq!(world.tick, recovery + 1);
+    }
+
+    #[test]
+    fn rise_repeated_hero_attack_keeps_immediate_release() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 10, data).unwrap();
+        world.select_hero(0, "Alpha", data).unwrap();
+        world.select_hero(5, "Alpha", data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.entities.set_position(5, Position { x: 0.5, y: 0. });
+        let target = world.entities[5].id;
+        let attack = Command::Attack(target);
+        let released = |events: Vec<Event>| {
+            events.iter().any(|event| {
+                matches!(event, Event::Combat(CombatEvent::Attack { source: 1, target: actual, .. }) if *actual == target)
+            })
+        };
+
+        world.command(1, attack).unwrap();
+        assert!(released(world.step()));
+        let recovery = world.entities.combat_clock(0).next_attack;
+        world.tick = recovery;
+        world.command(1, attack).unwrap();
+        assert!(released(world.step()));
+        assert_eq!(world.tick, recovery + 1);
     }
 
     #[test]
