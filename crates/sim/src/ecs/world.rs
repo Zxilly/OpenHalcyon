@@ -5810,8 +5810,8 @@ mod tests {
             let target = world.entities[1].id;
             world.command(source, Command::Attack(target)).unwrap();
             let sent = world.tick;
-            // Sprint 10 eliminates the silent 3-tick pre-0x0415 hero windup, so
-            // consecutive swings space by the exact `basic_attack_interval`.
+            // The opening swing is immediate after the chase stop. Repeated swings
+            // retain the three-tick pre-animation phase.
             let interval = world.basic_attack_interval(0, 0.);
             let mut moved = None;
             let mut releases = Vec::new();
@@ -5846,7 +5846,7 @@ mod tests {
             }
             assert_eq!(
                 releases[1] - releases[0],
-                interval + u64::from(moved.is_some())
+                interval + BASIC_ATTACK_WINDUP_TICKS + u64::from(moved.is_some())
             );
             assert_eq!(damage[0] - releases[0], 4);
         }
