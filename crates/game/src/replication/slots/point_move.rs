@@ -221,6 +221,11 @@ pub(crate) fn append_movement(
         let unowned_minion = actor.kind == Kind::Minion && actor.owner.is_none();
         let solo_bot =
             native_lane_routes && world.is_5v5_enabled() && actor.kind == Kind::Hero && actor.bot;
+        let solo_lane_minion = native_lane_routes
+            && world.is_5v5_enabled()
+            && unowned_minion
+            && halcyon_data::EntityTemplate::from_raw(actor.type_id)
+                .is_some_and(halcyon_data::EntityTemplate::is_solo_lane_minion);
         let route = |point, target: Option<u32>| {
             // In c65272bb 29 of 34 bot cast interruptions follow a planar
             // route. Use that route for a fixed goal, reserving the forced
@@ -407,6 +412,7 @@ pub(crate) fn append_movement(
             let suppress_minion_stop =
                 unowned_minion || (lane_minion && world.uses_standard_blitz_basic_attack_phases());
             let send_correction = !solo_bot
+                && !solo_lane_minion
                 && !corr_emitted_this_tick
                 && !view.mirror.recent_non_hero_corr(id, tick)
                 && !view.mirror.recent_hero_corr(id, tick);
@@ -704,6 +710,7 @@ pub(crate) fn full_spawn_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use halcyon_data::EntityTemplate;
     use halcyon_protocol::Opcode;
 
     fn point(x: u32, z: u32) -> Position {
@@ -848,6 +855,94 @@ mod tests {
             assert!(out.contains(&expected), "moving={moving}: {out:?}");
             assert_eq!(view.movement.active[&6].target, Some(1));
         }
+    }
+
+    fn stop_lane_minion(template: EntityTemplate) -> (World, View, u32, Vec<Message>) {
+        let mut world = World::new(3, 6);
+        if template.is_solo_lane_minion() {
+            world.use_sovereigns_rise_5v5(None).unwrap();
+        } else {
+            world.use_six_human_roster().unwrap();
+            world.use_aral_lane().unwrap();
+        }
+        world.tick = TICK_HZ;
+        let actor = &mut world.entities[0];
+        actor.kind = Kind::Minion;
+        actor.type_id = template.as_raw();
+        let id = actor.id;
+        let goal = Position { x: 1., y: 0. };
+        world.entities.set_position(0, goal);
+        let spawn = halcyon_protocol::EntitySpawnBody::new(
+            u32::from(template.as_raw()),
+            0,
+            u32::from(messages::wire_id(id)),
+            22,
+            0,
+        );
+        let mut view = View::default();
+        view.declarations(&[spawn.encode()]);
+        view.movement
+            .record_move_request(id, goal, world.tick - 1, false);
+        view.mirror
+            .record_move_issued(id, goal, None, 4., world.tick - 1);
+        let tracked = HashSet::from([id]);
+        let mut out = Vec::new();
+        append_movement(&world, None, &mut view, &tracked, true, &mut out);
+        (world, view, id, out)
+    }
+
+    #[test]
+    fn solo_rise_lane_minion_walk_stop_omits_redundant_042e() {
+        for template in [
+            EntityTemplate::MinionRange5v5,
+            EntityTemplate::MinionMelee5v5,
+            EntityTemplate::MinionSiege5v5,
+            EntityTemplate::MinionCaptain5v5,
+        ] {
+            let (world, view, id, out) = stop_lane_minion(template);
+            assert!(out.is_empty(), "{template:?}: {out:?}");
+            assert!(!view.movement.active.contains_key(&id));
+            let mirror = view.mirror.get(id).unwrap();
+            assert!(mirror.active_move.is_none());
+            assert_eq!(mirror.last_known_pos, world.entities.position(0));
+            assert_eq!(mirror.predicted_pos, mirror.last_known_pos);
+            assert_eq!(mirror.predicted_tick, world.tick);
+        }
+    }
+
+    #[test]
+    fn aral_lane_minion_stop_preserves_existing_042e_contract() {
+        let (world, _, id, out) = stop_lane_minion(EntityTemplate::LeadMinion);
+        let pos = world.entities.position(0);
+        assert_eq!(
+            out,
+            [Message::position(messages::wire_id(id), pos.x, pos.y)]
+        );
+    }
+
+    #[test]
+    fn solo_rise_lane_minion_forced_displacement_still_emits_042e() {
+        use halcyon_sim::ForcedMoveKind::Bounce;
+        let (world, mut view, id, mut out) = stop_lane_minion(EntityTemplate::MinionMelee5v5);
+        let origin = world.entities.position(0);
+        let dest = Position { x: 5., y: 0. };
+        let tick = world.tick + 1;
+        crate::replication::mirror::encode_forced_move(
+            &world, id, Bounce, origin, dest, 8., 2., 0.5, &mut out,
+        );
+        view.mirror
+            .mark_forced_move(id, Bounce, origin, dest, 8., 0.5, tick);
+        // The actual landing fell one unit short of the advertised endpoint.
+        let landing = Position { x: 4., y: 0. };
+        assert!(
+            view.mirror
+                .protective_position_sync(id, landing, tick + TICK_HZ / 2, &mut out)
+        );
+        let wire = messages::wire_id(id);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], Message::actor_bounce(u32::from(wire), 2., 0.5));
+        assert!(out[1].is(Opcode::AutoMoveTo));
+        assert_eq!(out[2], Message::position(wire, landing.x, landing.y));
     }
 
     #[test]
