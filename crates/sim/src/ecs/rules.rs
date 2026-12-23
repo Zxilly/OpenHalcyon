@@ -514,6 +514,7 @@ impl Room<'_> {
         }
         if let Some(kit) = self.entities.hero_kit_mut(idx) {
             kit.recast_until = [0; 3];
+            kit.effect_cooldown = None;
             kit.charge_regen_at = [0; 3];
         }
         Ok(())

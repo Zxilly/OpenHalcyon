@@ -163,6 +163,27 @@ async fn idris_shroudstep_emits_set_cooldown_after_828_cancel_on_melee_attack() 
 }
 
 #[tokio::test]
+async fn idris_dash_admission_and_resume_follow_the_expiry_cooldown() {
+    let Dash {
+        peers: (shared, mut owner, _ally, _enemy),
+        ..
+    } = dash(1, false, 0.);
+    let mut room = shared.lock().unwrap();
+    let target = CastTarget::Point(Position { x: 12., y: 0. });
+    let slot = AbilitySlot::A;
+    for _ in 1..4 * TICK_HZ {
+        step(&mut room, &mut owner);
+    }
+    assert_eq!(room.world.preview_cast(1, slot, target), Err("cooldown"));
+    let mut resumed = Vec::new();
+    resume_owner(&room.world, 0, room.world.tick - 1, &mut resumed);
+    assert!(cooldowns(&resumed).is_empty());
+    let live = cooldowns(&step(&mut room, &mut owner));
+    assert_eq!(live, [13.]);
+    assert_effect_clock(&mut room, slot, target, SHROUDSTEP, live[0]);
+}
+
+#[tokio::test]
 async fn idris_shroudstep_emits_set_cooldown_once_on_4s_natural_expiry() {
     for (rank, crystal, recorded) in [
         // #48881

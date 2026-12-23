@@ -102,6 +102,8 @@ fn policy_uses_actual_mode_and_available_catalog() {
         (Hero::Amael, A, CooldownAt::ChargeEnd),
         (Hero::Skye, A, CooldownAt::ControllerEnd),
         (Hero::Idris, C, CooldownAt::ControllerEnd),
+        (Hero::Idris, A, CooldownAt::EffectEnd),
+        (Hero::Varya, C, CooldownAt::EffectEnd),
         (Hero::Lyra, A, CooldownAt::ControllerEnd),
         (Hero::Varya, A, CooldownAt::Release),
         (Hero::Varya, B, CooldownAt::RecastEnd),
@@ -206,7 +208,15 @@ fn prepaid_casts_have_one_debit_and_keep_start_cue_order() {
         let plan = w.preview_cast(1, slot, target).unwrap();
         assert!(plan.cost > 0.);
         assert_eq!(plan.debit_at, DebitAt::Start);
-        assert_eq!(plan.cooldown_at, CooldownAt::Release);
+        let storm = cue == StartCue::VaryaStorm;
+        assert_eq!(
+            plan.cooldown_at,
+            if storm {
+                CooldownAt::EffectEnd
+            } else {
+                CooldownAt::Release
+            }
+        );
         w.entities.set_energy(0, plan.cost);
         w.command(1, Command::Cast { slot, target }).unwrap();
         assert_eq!(w.entities.energy(0), 0.);
@@ -255,7 +265,11 @@ fn prepaid_casts_have_one_debit_and_keep_start_cue_order() {
         assert_eq!(w.entities.energy(0), 0.);
         assert_eq!(
             w.entities.cooldown(0)[slot.idx()],
-            w.tick + plan.cooldown_ticks
+            if storm {
+                0
+            } else {
+                w.tick + plan.cooldown_ticks
+            }
         );
     }
 }

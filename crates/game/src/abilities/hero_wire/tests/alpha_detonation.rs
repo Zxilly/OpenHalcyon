@@ -3,6 +3,79 @@ use super::*;
 use halcyon_protocol::CancelAbilityBody;
 
 #[tokio::test]
+async fn alpha_recharge_cooldown_follows_human_and_bot_upgrades_in_rise() {
+    use halcyon_protocol::BuffChange;
+    use halcyon_sim::{AlphaRebootTimer, ProgressionEvent};
+    let (shared, mut owner, mut ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.tick = halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS;
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::SelfCast);
+    tick_peers(&mut room, &mut owner, &mut ally, 8 * TICK_HZ as usize);
+    let grant = Message::ability_learned(
+        1500,
+        catalog::learn_operand(EntityTemplate::Alpha.as_raw(), AbilitySlot::C)
+            .unwrap()
+            .into(),
+    );
+    let check = |room: &Room, rows: &[Message]| {
+        let Some(AlphaRebootTimer::Recharging {
+            instance,
+            remaining,
+        }) = room.world.alpha_reboot_timer(1)
+        else {
+            panic!("Alpha should be recharging")
+        };
+        let at = rows.iter().position(|m| *m == grant).unwrap();
+        assert!(rows[at + 1].is(Opcode::ModifyCooldown));
+        let timer = ModifyCooldownBody::read_exact_or_padded(&rows[at + 1].body).unwrap();
+        assert_eq!(
+            (timer.owner, timer.key, timer.value, timer.cooldown_mode()),
+            (1500, 0xb3dc_27c4, remaining, Some(CooldownMode::Set))
+        );
+        let update = rows[at + 2].buff_mutation().unwrap();
+        assert_eq!(
+            (update.target, update.instance, update.change),
+            (
+                1500,
+                instance + u32::from(wire_id(0)),
+                BuffChange::Duration(remaining)
+            )
+        );
+    };
+    let request = RequestUpgradeAbilityBody {
+        ability_slot: AbilitySlot::C as u8,
+    }
+    .encode_padded();
+    let reply = room.receive(0, 1, request.clone()).unwrap();
+    assert_eq!(reply[0], request);
+    check(&room, &reply[1..]);
+    assert_eq!(drain_deliveries(&mut ally), reply[1..]);
+    assert_eq!(room.world.entities.ability_ranks(0)[2], 2);
+
+    room.world.entities[0].bot = true;
+    for _ in 0..=5 {
+        let events = room.tick_capturing_events();
+        let seen = drain_deliveries(&mut ally);
+        if events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Progression(ProgressionEvent::Learned {
+                    source: 1,
+                    slot: AbilitySlot::C
+                })
+            )
+        }) {
+            assert_eq!(room.world.entities.ability_ranks(0)[2], 3);
+            check(&room, &seen);
+            return;
+        }
+    }
+    panic!("bot did not upgrade C");
+}
+
+#[tokio::test]
 async fn alpha_detonation_matches_aral_01_without_a_passive_reboot_or_stun() {
     // ff8a37e1 i=88857..88861. 0415 and 043E are unpadded at this layer,
     // while the cancel encoder retains the alignment bytes.

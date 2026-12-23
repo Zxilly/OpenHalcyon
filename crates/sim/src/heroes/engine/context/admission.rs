@@ -392,7 +392,11 @@ impl Room<'_> {
             }
             None
         } else {
-            if self.tick < rt.cooldown[slot.idx()] {
+            if self.tick < rt.cooldown[slot.idx()]
+                || kit
+                    .and_then(|k| k.effect_cooldown)
+                    .is_some_and(|effect| effect.slot() == slot)
+            {
                 return Err("cooldown");
             }
             let capacity = self.charge_capacity(i, slot, ab, eval_rank);

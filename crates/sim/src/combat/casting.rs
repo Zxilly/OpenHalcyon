@@ -17,7 +17,7 @@ mod tests;
 use aim::AimPolicy;
 pub use cancel::CancelledWindup;
 use cancel::NativeCancel;
-pub(crate) use cooldown::CooldownClock;
+pub(crate) use cooldown::{CooldownClock, EffectCooldown};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DebitAt {
@@ -33,6 +33,8 @@ pub enum CooldownAt {
     /// The primary owns the timer. A successful follow-up, a timeout or
     /// death determines when the full cooldown begins.
     RecastEnd,
+    /// A successful release locks the button until the effect ends.
+    EffectEnd,
     ControllerEnd,
 }
 
@@ -252,8 +254,10 @@ impl Room<'_> {
                 // ARAL 00 #34267..34276 and #5282..5290 pay before the warnings or windup.
                 (Some(Hero::Varya), C) => {
                     policy.debit = DebitAt::Start;
+                    policy.cooldown = CooldownAt::EffectEnd;
                     policy.start_cue = StartCue::VaryaStorm;
                 }
+                (Some(Hero::Idris), A) => policy.cooldown = CooldownAt::EffectEnd,
                 (Some(Hero::Varya), A) if aral => {
                     policy.debit = DebitAt::Start;
                     policy.start_cue = StartCue::VaryaSpear;
@@ -305,6 +309,23 @@ impl Room<'_> {
         policy
     }
 
+    fn actor_cast_policy(&self, i: usize, slot: AbilitySlot) -> CastPolicy {
+        let hero = self.entities[i].type_id;
+        let mut policy = self.cast_policy(hero, slot);
+        if hero == Hero::Idris.as_raw()
+            && slot == AbilitySlot::A
+            && self.idris_unlocked_paths_index(i).0
+        {
+            policy.cooldown = CooldownAt::Release;
+        }
+        policy
+    }
+
+    /// Release projection uses the same path selection as cast admission.
+    pub fn cooldown_follows_effect(&self, index: usize, slot: AbilitySlot) -> bool {
+        self.actor_cast_policy(index, slot).cooldown == CooldownAt::EffectEnd
+    }
+
     #[cfg(test)]
     pub(crate) fn kit_castable(
         &self,
@@ -312,7 +333,7 @@ impl Room<'_> {
         slot: AbilitySlot,
         target: CastTarget,
     ) -> Result<ValidatedKitCast, &'static str> {
-        let policy = self.cast_policy(self.entities[i].type_id, slot);
+        let policy = self.actor_cast_policy(i, slot);
         self.validate_kit_cast(
             i,
             slot,
@@ -407,7 +428,7 @@ impl Room<'_> {
         if matches!(target, CastTarget::Point(p) if !p.x.is_finite() || !p.y.is_finite()) {
             return Err("invalid cast target");
         }
-        let policy = self.cast_policy(self.entities[i].type_id, slot);
+        let policy = self.actor_cast_policy(i, slot);
         if pending.is_some_and(|cast| cast.hero_kit_rank.is_some() != (policy.route == Route::Kit))
         {
             return Err("cast route changed");
@@ -567,8 +588,13 @@ impl Room<'_> {
         } else {
             None
         };
+        // The ten seconds include windup. Taking an interrupted cast drops
+        // its deadline even when no cancellation event is produced.
+        let storm_until = (policy.start_cue == StartCue::VaryaStorm)
+            .then(|| self.state.pending_event_tick() + 10 * crate::TICK_HZ);
         *self.entities.cast_mut(i) = Some(Cast {
             slot,
+            storm_until,
             target,
             release: release_tick,
             verse,
@@ -704,6 +730,13 @@ impl Room<'_> {
                 // the historical event order for projectile and wire consumers.
                 let start = events.len();
                 self.kit_commit_cast(validated, events)?;
+                if plan.policy.cooldown == CooldownAt::EffectEnd {
+                    self.entities.hero_kit_or_insert(i).effect_cooldown =
+                        Some(match c.storm_until {
+                            Some(until) => EffectCooldown::Storm { until },
+                            None => EffectCooldown::Shroudstep,
+                        });
+                }
                 events.extend([released(energy), cast]);
                 events[start..].rotate_right(2);
                 on_ability_cast(self, i, CastTrigger::Committed);

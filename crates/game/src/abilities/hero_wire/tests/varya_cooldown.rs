@@ -89,6 +89,64 @@ async fn varya_storm_expiry_scales_by_rank_and_cdr() {
 }
 
 #[tokio::test]
+async fn varya_storm_admission_and_resume_follow_the_expiry_cooldown() {
+    let (shared, mut owner, mut ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    room.receive(0, 1, button(storm_selector())).unwrap();
+    let during = tick_peers(&mut room, &mut owner, &mut ally, STORM_TICKS as usize);
+    assert!(storm_started(&during[0]));
+    assert!(cooldowns(&during[0]).is_empty());
+    let slot = AbilitySlot::C;
+    let target = CastTarget::SelfCast;
+    assert_eq!(room.world.preview_cast(1, slot, target), Err("cooldown"));
+    let mut resumed = Vec::new();
+    resume_owner(&room.world, 0, room.world.tick - 1, &mut resumed);
+    assert!(cooldowns(&resumed).is_empty());
+    let sent = tick_peers(&mut room, &mut owner, &mut ally, 1);
+    let live = cooldowns(&sent[0]);
+    assert_eq!(live.len(), 1);
+    let row = ModifyCooldownBody::read_exact_or_padded(&live[0].body).unwrap();
+    assert_eq!(row.value, 90.);
+    assert_effect_clock(&mut room, slot, target, STORM, row.value);
+}
+
+#[tokio::test]
+async fn blackclaw_windup_stun_leaves_no_deferred_storm_cooldown() {
+    use halcyon_sim::{Command, map_5v5::BLACKCLAW_SPAWN_TICK};
+    let (shared, mut owner, mut ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.tick = BLACKCLAW_SPAWN_TICK - 1;
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    tick_peers(&mut room, &mut owner, &mut ally, 1);
+    let boss = room.world.blackclaw_status().unwrap().0.unwrap();
+    let index = room.world.entities.gameplay_index(boss).unwrap();
+    room.receive(0, 1, button(storm_selector())).unwrap();
+    let start = tick_peers(&mut room, &mut owner, &mut ally, 1);
+    assert!(storm_started(&start[0]));
+    let original = room.world.entities.position(0);
+    let pit = room.world.entities.position(index);
+    room.world.entities.set_position(0, pit);
+    room.world.entities.set_order(index, Command::Attack(1));
+    let events = room.tick_capturing_events();
+    let slot = AbilitySlot::C;
+    let target = CastTarget::SelfCast;
+    assert_eq!(room.world.preview_cast(1, slot, target), Err("stunned"));
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        Event::Combat(CombatEvent::CastCancelled { source: 1, .. })
+    )));
+    room.world.entities.set_position(0, original);
+    for messages in tick_peers(&mut room, &mut owner, &mut ally, STORM_TICKS as usize) {
+        assert!(cooldowns(&messages).is_empty());
+    }
+    assert!(room.world.actor_cooldowns(1).unwrap()[slot as usize] <= room.world.tick);
+    room.world.preview_cast(1, slot, target).unwrap();
+}
+
+#[tokio::test]
 async fn varya_cancelled_storm_does_not_emit_deferred_expiry_cooldown() {
     let (shared, mut owner, mut ally, _enemy) =
         setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);

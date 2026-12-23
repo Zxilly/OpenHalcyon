@@ -519,6 +519,7 @@ impl Room {
                         u32::from(wire_id(source)),
                         u32::from(operand),
                     );
+                    let sync = abilities::recharge_sync(&self.world, source, slot);
                     for (idx, (seat, actor)) in
                         self.seats.iter().zip(&self.world.entities).enumerate()
                     {
@@ -534,9 +535,11 @@ impl Room {
                             && let Some(frame) = seat_frames.get_mut(idx)
                         {
                             frame.phase1_declare_aoi.push(grant.clone());
+                            frame.phase1_declare_aoi.extend_from_slice(&sync);
                         }
                     }
                     learned_grants.push(grant);
+                    learned_grants.extend(sync);
                 }
                 Event::Combat(CombatEvent::BasicTargetChanged { actor, target }) => {
                     if let Some(i) = actor.checked_sub(1).map(|n| n as usize)

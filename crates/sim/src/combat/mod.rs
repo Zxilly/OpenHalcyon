@@ -122,6 +122,8 @@ fn skill(hero: u16, slot: AbilitySlot) -> Option<Skill> {
 #[derive(Debug, Clone, Copy, Serialize)]
 pub(crate) struct Cast {
     pub(crate) slot: AbilitySlot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    storm_until: Option<u64>,
     target: CastTarget,
     pub(crate) release: u64,
     #[serde(skip_serializing_if = "Option::is_none")]

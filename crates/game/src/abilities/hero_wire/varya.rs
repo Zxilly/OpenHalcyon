@@ -68,7 +68,7 @@ enum Effect {
     Watch { quick: bool },
     Impact,
     StormCast { started: u64 },
-    Storm,
+    Storm { committed: bool },
     EnemyWarning,
     Windup,
     StrikeHit(Def),
@@ -109,7 +109,7 @@ impl Pulse {
             ),
             Effect::Impact => (Def::VaryaSpearImpact, 0x34cc),
             Effect::StormCast { .. } => (Def::VaryaStormCast, 0x40cc),
-            Effect::Storm => (Def::VaryaStorm, 0x4900),
+            Effect::Storm { .. } => (Def::VaryaStorm, 0x4900),
             Effect::EnemyWarning => (Def::VaryaStormWarning, 0x4633),
             Effect::Windup => (Def::VaryaStormWindup, 0x4000),
             Effect::StrikeHit(def) => (def, 0x4000),
@@ -166,7 +166,7 @@ impl Pulse {
             Effect::Impact => Def::VaryaSpearImpact,
             Effect::StrikeHit(def) => def,
             Effect::StormCast { .. }
-            | Effect::Storm
+            | Effect::Storm { .. }
             | Effect::Windup
             | Effect::EnemyWarning
             | Effect::Watch { .. }
@@ -296,7 +296,10 @@ pub(super) fn storm(
         selector,
     ));
     super::field::reveal_cast(source, actor.position(), state, &mut out);
-    for effect in [Effect::StormCast { started }, Effect::Storm] {
+    for effect in [
+        Effect::StormCast { started },
+        Effect::Storm { committed: false },
+    ] {
         out.push(Pulse::start(state, started, source, source, effect).live());
     }
     frames.cast_and_launch.push((
@@ -341,25 +344,46 @@ pub(super) fn advance_storm(
                 vec![windup.live()],
             ));
         }
-        // The cooldown starts when 979 runs out, 10 s after the cast
-        // (ff8a37e1 #36651 and #66840). A cancelled storm has no pulse left.
-        if matches!(pulse.effect, Effect::Storm)
-            && pulse.expires == tick
-            && let Some(cooldown) = super::full_cooldown(
-                world,
-                pulse.source,
-                halcyon_sim::AbilitySlot::C,
+    }
+}
+
+/// A windup stun may leave an older, uncommitted 979 on the same actor.
+pub(super) fn commit_storm(state: &mut AbilityWireState, source: u32) {
+    if let Some(pulse) = state
+        .varya_pulses
+        .iter_mut()
+        .rev()
+        .find(|p| p.source == source && matches!(p.effect, Effect::Storm { .. }))
+    {
+        pulse.effect = Effect::Storm { committed: true };
+    }
+}
+
+/// ff8a37e1 #36651 and #66840. Only the released storm owns this timer.
+pub(super) fn finish_storm(
+    state: &AbilityWireState,
+    source: u32,
+    tick: u64,
+    seconds: f32,
+    frames: &mut AbilityTickFrames,
+) {
+    if state.varya_pulses.iter().any(|p| {
+        p.source == source
+            && p.expires == tick
+            && matches!(p.effect, Effect::Storm { committed: true })
+    }) {
+        frames.impact_and_cleanup.push((
+            TargetedDelivery::VisibleTo {
+                source,
+                target: None,
+            },
+            vec![super::packets::modify_cooldown(
+                wire_id(source).into(),
                 STORM_COOLDOWN_KEY,
-            )
-        {
-            frames.impact_and_cleanup.push((
-                TargetedDelivery::VisibleTo {
-                    source: pulse.source,
-                    target: None,
-                },
-                vec![cooldown],
-            ));
-        }
+                seconds,
+                halcyon_protocol::CooldownMode::Set,
+            )],
+        ));
     }
 }
 
@@ -372,7 +396,10 @@ pub(super) fn cancel_storm(
         if p.source != source
             || !matches!(
                 p.effect,
-                Effect::StormCast { .. } | Effect::Storm | Effect::Windup | Effect::EnemyWarning
+                Effect::StormCast { .. }
+                    | Effect::Storm { .. }
+                    | Effect::Windup
+                    | Effect::EnemyWarning
             )
         {
             return true;
@@ -392,7 +419,10 @@ pub(in crate::abilities) fn expire(state: &mut AbilityWireState, tick: u64) {
     state.varya_pulses.retain(|pulse| {
         pulse.expires > tick
             || pulse.expires == tick
-                && matches!(pulse.effect, Effect::Barrier { .. } | Effect::Storm)
+                && matches!(
+                    pulse.effect,
+                    Effect::Barrier { .. } | Effect::Storm { committed: true }
+                )
     });
 }
 

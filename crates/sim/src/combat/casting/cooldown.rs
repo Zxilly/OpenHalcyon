@@ -2,7 +2,22 @@
 //! Only the final simulation deadline uses a discrete clock. Animation and
 //! movement have their own timing rules.
 use super::{AbilitySlot, CooldownAt, Hero, Room, Route};
-use crate::TICK_HZ;
+use crate::{Event, HeroAbilityEvent, TICK_HZ};
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub(crate) enum EffectCooldown {
+    Shroudstep,
+    Storm { until: u64 },
+}
+
+impl EffectCooldown {
+    pub(crate) fn slot(self) -> AbilitySlot {
+        match self {
+            Self::Shroudstep => AbilitySlot::A,
+            Self::Storm { .. } => AbilitySlot::C,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CooldownClock {
@@ -58,16 +73,39 @@ impl Room<'_> {
         }
     }
 
-    /// Full cooldown of a learned ability at the actor's current rank, after
-    /// linear cooldown reduction. Some moves only start the client's timer
-    /// once their effect window ends, so no cast is available to read it from.
-    pub fn reduced_rank_cooldown(&self, actor: u32, slot: AbilitySlot) -> Option<f32> {
-        let index = self.index(actor)?;
-        let rank = self.entities.ability_ranks(index)[slot as usize];
-        let cooldowns = self.kit_wire_cooldowns(self.entities[index].type_id, slot, 0);
-        let base = *cooldowns.get(usize::from(rank.checked_sub(1)?))?;
-        let reduction = self.hero_stat_layers(index).cdr;
-        Some(crate::combat::apply_linear_cdr(base, reduction))
+    /// After all hits and deaths, Shroudstep has either expired or lost its
+    /// empowered attack. A released storm runs to completion even on death.
+    pub(crate) fn finish_effect_cooldown(&mut self, i: usize, events: &mut Vec<Event>) {
+        let Some(kit) = self.entities.hero_kit(i) else {
+            return;
+        };
+        let Some(effect) = kit.effect_cooldown else {
+            return;
+        };
+        let active = match effect {
+            EffectCooldown::Shroudstep => {
+                kit.empowered_attacks > 0 && self.tick < kit.empowered_until
+            }
+            EffectCooldown::Storm { until } => self.tick < until,
+        };
+        if active {
+            return;
+        }
+        let slot = effect.slot();
+        self.entities.hero_kit_or_insert(i).effect_cooldown = None;
+        let Some(seconds) = self.kit_cooldown_seconds(i, slot, &self.kit_bonus_stats(i)) else {
+            return;
+        };
+        let deadline = self.tick + self.cooldown_clock(i, slot).ticks(seconds);
+        self.entities.cooldown_mut(i)[slot.idx()] = deadline;
+        events.push(
+            HeroAbilityEvent::EffectCooldownStarted {
+                source: self.entities[i].id,
+                slot,
+                seconds,
+            }
+            .into(),
+        );
     }
 
     /// ARAL 0428 carries the unrounded duration. Only a fresh, unchanged

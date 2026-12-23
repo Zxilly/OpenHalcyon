@@ -5739,6 +5739,41 @@ mod shin_recasts;
 mod varya_cooldown;
 mod ylva_attacks;
 
+fn assert_effect_clock(
+    room: &mut Room,
+    slot: AbilitySlot,
+    target: CastTarget,
+    key: u32,
+    live_seconds: f32,
+) {
+    let world = &mut room.world;
+    let actor = world.entities[0].id;
+    let start = world.tick;
+    let ready = start + seconds_to_ticks(live_seconds);
+    assert_eq!(world.actor_cooldowns(actor).unwrap()[slot as usize], ready);
+    for _ in 0..TICK_HZ {
+        world.step();
+    }
+    let mut resumed = Vec::new();
+    resume_owner(world, 0, start, &mut resumed);
+    let remaining: Vec<_> = resumed
+        .iter()
+        .filter(|m| m.is(Opcode::ModifyCooldown))
+        .map(|m| ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap())
+        .filter(|row| row.owner == u32::from(wire_id(actor)) && row.key == key)
+        .map(|row| row.value)
+        .collect();
+    assert_eq!(remaining, [live_seconds - 1.]);
+    let cast = halcyon_sim::Command::Cast { slot, target };
+    // Let stamina recover naturally while the button is on cooldown.
+    for _ in world.tick..ready - 1 {
+        world.step();
+    }
+    assert_eq!(world.command(actor, cast), Err("cooldown"));
+    world.step();
+    world.command(actor, cast).unwrap();
+}
+
 #[tokio::test]
 async fn sprint10_idris_path_of_the_seeker_unlocks_blink_ranged_and_reconnect_snapshot() {
     use EntityTemplate as Hero;

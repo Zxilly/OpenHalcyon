@@ -2219,6 +2219,8 @@ pub(crate) struct HeroKitState {
     )]
     pub charge_cooldown: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect_cooldown: Option<crate::combat::casting::EffectCooldown>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shimmer_strike: Option<crate::heroes::kits::shimmer_strike::ShimmerStrike>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skye_strike: Option<SkyeStrike>,
@@ -2319,6 +2321,7 @@ impl HeroKitState {
             && self.caine.is_none()
             && self.caine_markers.is_empty()
             && self.shimmer_strike.is_none()
+            && self.effect_cooldown.is_none()
             && !self.resource_initialized
             && self.blood_for_blood_at.is_none()
             && self.julias_gift.is_none()

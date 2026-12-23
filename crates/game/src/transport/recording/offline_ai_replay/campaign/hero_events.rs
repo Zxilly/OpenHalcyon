@@ -145,6 +145,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | ReimValkyrieSlow { source, .. }
         | VaryaDash { source, .. }
         | TakedownCooldownReset { source, .. }
+        | EffectCooldownStarted { source, .. }
         | SkyeVolleyStarted { source, .. }
         | SkyeVolleyHit { source, .. }
         | SkyeStrikeStarted { source, .. }

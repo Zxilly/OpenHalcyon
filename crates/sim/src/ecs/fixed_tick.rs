@@ -15,6 +15,12 @@ pub(crate) enum StateSlot<'a> {
     Scoped(&'a mut RoomState),
 }
 impl StateSlot<'_> {
+    /// Commands between steps publish on the next tick. Orders from actor
+    /// turns publish in the frame already being simulated.
+    pub(crate) fn pending_event_tick(&self) -> u64 {
+        self.tick + u64::from(matches!(self, Self::Owned(_)))
+    }
+
     pub fn owned(state: RoomState) -> Self {
         Self::Owned(Some(Box::new(state)))
     }
@@ -186,7 +192,7 @@ fn install(ecs: &mut Ecs) {
         (
             crate::ecs::actors::remove_defeated_units.run_if(contested),
             milestones.run_if(milestone_due::<false>),
-            sync_visibility_and_shield_expirations,
+            finish_effects_and_sync_visibility,
         )
             .chain()
             .in_set(TickPhase::CleanupAndMilestones),
@@ -291,8 +297,14 @@ fn milestones(ecs: &mut Ecs) {
         room.record_milestone(room.tick == 300 * TICK_HZ)
     });
 }
-fn sync_visibility_and_shield_expirations(ecs: &mut Ecs) {
+fn finish_effects_and_sync_visibility(ecs: &mut Ecs) {
     with_room(ecs, |room, events, _| {
+        for i in 0..room.entities.len() {
+            if room.entities[i].kind != Kind::Hero {
+                break;
+            }
+            room.finish_effect_cooldown(i, events);
+        }
         room.sync_expirations_and_map_visibility();
         if room.winner.is_none() {
             room.reconcile_sim_buffs(events);

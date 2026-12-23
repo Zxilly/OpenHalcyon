@@ -2024,6 +2024,12 @@ pub enum HeroAbilityEvent {
         point: Position,
         phase: ArcRecursionPhase,
     },
+    /// The effect ended and the simulation started the full adjusted timer.
+    EffectCooldownStarted {
+        source: u32,
+        slot: AbilitySlot,
+        seconds: f32,
+    },
     /// A kill or assist cleared an active ability timer.
     TakedownCooldownReset {
         source: u32,

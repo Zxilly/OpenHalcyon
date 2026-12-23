@@ -1726,28 +1726,6 @@ fn rank_cooldown(cooldowns: &[f32; 5], rank: u8) -> f32 {
     cooldowns[idx]
 }
 
-/// `0x0428` Set for a move whose client timer starts when its effect ends.
-fn full_cooldown(world: &World, actor: u32, slot: AbilitySlot, key: u32) -> Option<Message> {
-    let seconds = world.reduced_rank_cooldown(actor, slot)?;
-    Some(packets::modify_cooldown(
-        u32::from(wire_id(actor)),
-        key,
-        seconds,
-        halcyon_protocol::CooldownMode::Set,
-    ))
-}
-
-/// These moves send [`full_cooldown`] when their effect ends, not on release
-/// (ff8a37e1 #9435 and #36651). The recording has no Weapon Path
-/// blink, so that one still starts its timer on release.
-fn cooldown_follows_effect(world: &World, actor: u32, type_id: u16, slot: AbilitySlot) -> bool {
-    match (EntityTemplate::from_raw(type_id), slot) {
-        (Some(EntityTemplate::Idris), AbilitySlot::A) => !world.idris_unlocked_paths(actor).0,
-        (Some(EntityTemplate::Varya), AbilitySlot::C) => true,
-        _ => false,
-    }
-}
-
 fn multiple_charges(world: &World, actor: u32, slot: AbilitySlot) -> bool {
     world
         .ability_charge_capacity(actor, slot)
@@ -3928,7 +3906,7 @@ fn collect_cast_release_followup(
                 CooldownMode::Set,
             ));
         }
-    } else if !cooldown_follows_effect(world, source, actor.type_id, slot) {
+    } else if !world.cooldown_follows_effect(idx, slot) {
         batch.push(packets::modify_cooldown(
             caster_wire,
             fnv1a_32(ability_id),
@@ -4699,6 +4677,7 @@ fn collect_event_frames(
     let mut fang_recoveries = BTreeMap::new();
     let mut combat_roll_resets = Vec::new();
     let mut cast_projectiles = BTreeMap::new();
+    let mut shroudstep_cooldowns = BTreeMap::new();
 
     // Pre-scan which `(source, slot)` emitted authoritative `ProjectileSpawned` or Churnwalker
     // cast releases this tick so legacy `Cast` never double-fires and Churnwalker A/B/C chain
@@ -4717,6 +4696,15 @@ fn collect_event_frames(
             cast_projectiles.insert((*source, data_slot(*slot)), projectiles.as_slice());
         }
         match *event {
+            Event::HeroAbility(HeroAbilityEvent::EffectCooldownStarted {
+                source,
+                slot: AbilitySlot::A,
+                seconds,
+            }) => {
+                // The timer belongs between the two Crystal Path cancels,
+                // or after the death row if the client drops the buffs.
+                shroudstep_cooldowns.insert(source, idris::cooldown(source, seconds));
+            }
             Event::Combat(CombatEvent::CaineImpact {
                 target,
                 effect:
@@ -5043,6 +5031,13 @@ fn collect_event_frames(
             }
             Event::HeroAbility(HeroAbilityEvent::VaryaStormStarted { source, cost }) => {
                 varya::storm(world, state, source, cost, &mut frames);
+            }
+            Event::HeroAbility(HeroAbilityEvent::EffectCooldownStarted {
+                source,
+                slot: AbilitySlot::C,
+                seconds,
+            }) => {
+                varya::finish_storm(state, source, world.tick, seconds, &mut frames);
             }
             Event::HeroAbility(HeroAbilityEvent::VaryaChainSpent { source, amount }) => {
                 frames.impact_and_cleanup.push((
@@ -5549,6 +5544,9 @@ fn collect_event_frames(
                 target,
                 ..
             }) => {
+                if slot == AbilitySlot::C {
+                    varya::commit_storm(state, source);
+                }
                 let dslot = data_slot(slot);
                 if cast_released_slots.insert((source, dslot)) {
                     let emit_play = state.cast_started.remove(&(source, dslot)).is_none();
@@ -6090,14 +6088,15 @@ fn collect_event_frames(
                         continue;
                     }
                     let mut batch = Vec::new();
-                    let mut shroudstep = idris::is_attack_window(active.definition)
-                        .then(|| state.idris_shroudsteps.get_mut(&target))
-                        .flatten();
                     let consumed_pair = active.definition
                         == BuffDefinition::IdrisRangedEmpoweredAttackAvailable
-                        && shroudstep
-                            .as_mut()
+                        && state
+                            .idris_shroudsteps
+                            .get_mut(&target)
                             .is_some_and(|step| step.finish_attack(world, target, &mut batch));
+                    if consumed_pair {
+                        batch.extend(shroudstep_cooldowns.remove(&target));
+                    }
                     if !(timed_out
                         && (active.expires_with_attribute()
                             || scope == ProjectileScope::Aral
@@ -6123,8 +6122,8 @@ fn collect_event_frames(
                     {
                         batch.push(m);
                     }
-                    if let Some(step) = shroudstep {
-                        step.start_cooldown(world, target, &mut batch);
+                    if !consumed_pair && idris::is_attack_window(active.definition) {
+                        batch.extend(shroudstep_cooldowns.remove(&target));
                     }
                     if active.definition == BuffDefinition::AmaelPowerPoseDamage {
                         batch.push(amael::power_delta(active.target_wire, false));
@@ -6421,9 +6420,8 @@ fn collect_event_frames(
             }
             Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
                 let mut batch = Vec::new();
-                if let Some(step) = state.idris_shroudsteps.remove(&id) {
-                    step.finish_death(world, id, &mut batch);
-                }
+                state.idris_shroudsteps.remove(&id);
+                batch.extend(shroudstep_cooldowns.remove(&id));
                 state.idris_swings.remove(&id);
                 state.alpha_terminations.remove(&id);
                 state.alpha_scans.remove(&id);

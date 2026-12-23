@@ -10,7 +10,6 @@ use halcyon_data::IdrisBasicAttack;
 use halcyon_protocol::{
     BuffApplication, BuffExtras, BuffPrefix, Fields, ImpactBody, Opcode, PlayPointAbilityBody,
 };
-use halcyon_sim::AbilitySlot;
 
 // ARAL 01 (ff8a37e1). All nine Shroudstep dashes carry these two
 // independent timers. The observed 0.6 s field is 0x38cc.
@@ -101,7 +100,6 @@ pub(super) struct Shroudstep {
     dont_catch: u32,
     stamina: u32,
     melee: Option<u32>,
-    cooldown_pending: bool,
 }
 
 impl Shroudstep {
@@ -162,30 +160,18 @@ impl Shroudstep {
         if consumed {
             let wire = u32::from(wire_id(actor));
             batch.extend(super::packets::end_buff(wire, instance, false));
-            self.start_cooldown(world, actor, batch);
         }
         consumed
     }
+}
 
-    /// Shroudstep recharges once its attack window ends, not on the dash.
-    pub(super) fn start_cooldown(&mut self, world: &World, actor: u32, batch: &mut Vec<Message>) {
-        if std::mem::take(&mut self.cooldown_pending) {
-            batch.extend(super::full_cooldown(
-                world,
-                actor,
-                AbilitySlot::A,
-                SHROUDSTEP_COOLDOWN,
-            ));
-        }
-    }
-
-    /// Death ends a window that is still open. The client drops 828 itself,
-    /// so only the cooldown follows 0430 (ff8a37e1 #9434..9435).
-    pub(super) fn finish_death(mut self, world: &World, actor: u32, batch: &mut Vec<Message>) {
-        if world.tick <= self.window_end() {
-            self.start_cooldown(world, actor, batch);
-        }
-    }
+pub(super) fn cooldown(actor: u32, seconds: f32) -> Message {
+    super::packets::modify_cooldown(
+        wire_id(actor).into(),
+        SHROUDSTEP_COOLDOWN,
+        seconds,
+        halcyon_protocol::CooldownMode::Set,
+    )
 }
 
 pub(super) fn shroudstep(
@@ -205,7 +191,6 @@ pub(super) fn shroudstep(
             .then(|| state.alloc_buff()),
         dont_catch: state.alloc_buff(),
         stamina: state.alloc_buff(),
-        cooldown_pending: true,
     };
     if let Some(instance) = step.melee {
         batch.extend(super::packets::apply_buff(
