@@ -39,18 +39,6 @@ pub(in crate::abilities) fn append_effects(
         crate::modes::scene::hero_passives::learn_skedaddle(hero.id, grant);
         return;
     }
-    if slot == AbilitySlot::C
-        && hero.type_id == halcyon_data::EntityTemplate::Alpha.as_raw()
-        && (world.is_aral_lane() || world.is_5v5_enabled())
-        && let Some(AlphaRebootTimer::Recharging {
-            instance,
-            remaining,
-        }) = world.alpha_reboot_timer(hero.id)
-        && let Some(instance) = instance.checked_add(u32::from(wire_id(0)))
-    {
-        sync_reboot_recharge(u32::from(wire_id(hero.id)), instance, remaining, grant);
-        return;
-    }
     if slot != AbilitySlot::B
         || hero.type_id != halcyon_data::EntityTemplate::Ardan.as_raw()
         || !(world.is_aral_lane() || world.is_5v5_enabled())
@@ -92,6 +80,25 @@ pub(in crate::abilities) fn append_effects(
 /// Learning C during a recharge restates the button's cooldown and the 684
 /// effect with the time left (ff8a37e1 #24836..24840). Learning it while the
 /// reboot is ready sends neither (#63296).
+pub(crate) fn recharge_sync(
+    world: &halcyon_sim::World,
+    source: u32,
+    slot: AbilitySlot,
+) -> Vec<Message> {
+    let mut sync = Vec::new();
+    if slot == AbilitySlot::C
+        && (world.is_aral_lane() || world.is_5v5_enabled())
+        && let Some(AlphaRebootTimer::Recharging {
+            instance,
+            remaining,
+        }) = world.alpha_reboot_timer(source)
+        && let Some(instance) = instance.checked_add(u32::from(wire_id(0)))
+    {
+        sync_reboot_recharge(wire_id(source).into(), instance, remaining, &mut sync);
+    }
+    sync
+}
+
 fn sync_reboot_recharge(owner: u32, instance: u32, remaining: f32, grant: &mut Vec<Message>) {
     grant.push(
         ModifyCooldownBody::from_mode(owner, ALPHA_C_COOLDOWN_KEY, remaining, CooldownMode::Set)
@@ -130,7 +137,7 @@ pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
             selector.into(),
         )];
         append_effects(room, index, slot, &mut grant);
-        publish_grant(room, source, None, &grant);
+        publish_grant(room, source, slot, None, &mut grant);
     }
 }
 
@@ -141,16 +148,23 @@ pub(in crate::abilities) fn publish(room: &mut Room, events: &[Event]) {
 pub(in crate::abilities) fn publish_grant(
     room: &mut Room,
     source: u32,
-    request: Option<(usize, &Message)>,
-    grant: &[Message],
+    slot: AbilitySlot,
+    requester: Option<usize>,
+    batch: &mut Vec<Message>,
 ) {
-    let mut shared = None;
+    let public_len = batch.len();
+    batch.extend(recharge_sync(&room.world, source, slot));
+    // Echoes are player-only. Reboot state follows the same sight gate as
+    // publish_visible, while the rank remains public through fog.
+    let grant = &batch[usize::from(requester.is_some())..];
+    let mut public = None;
+    let mut visible = None;
     let travel = grant.iter().find(|m| {
         AttributeChange::read(m)
             .is_some_and(|a| a.index == halcyon_sim::NativeItemStat::MoveSpeedFlat.wire_index())
     });
     for (index, (seat, view)) in room.seats.iter().zip(&mut room.scene_views).enumerate() {
-        let owner = request.is_some_and(|(owner, _)| owner == index);
+        let owner = requester == Some(index);
         if !view.knows(source) || (!owner && !seat.scene_events_ready()) {
             continue;
         }
@@ -158,16 +172,13 @@ pub(in crate::abilities) fn publish_grant(
             let Some(peer) = seat.gameplay_peer() else {
                 continue;
             };
-            let batch = shared.get_or_insert_with(|| {
-                let records = request
-                    .into_iter()
-                    .map(|(_, echo)| echo)
-                    .chain(grant)
-                    .cloned()
-                    .collect();
-                TeamBatch::new(records)
-            });
-            peer.send(Delivery::Team(batch.clone()));
+            let team = usize::from(room.world.entities[index].team);
+            let records = if public_len < batch.len() && room.visible[team].contains(&source) {
+                visible.get_or_insert_with(|| TeamBatch::new(batch.clone()))
+            } else {
+                public.get_or_insert_with(|| TeamBatch::new(batch[..public_len].to_vec()))
+            };
+            peer.send(Delivery::Team(records.clone()));
         }
         if let Some(delta) = travel {
             view.mirror.observe_sent(delta, room.world.tick);

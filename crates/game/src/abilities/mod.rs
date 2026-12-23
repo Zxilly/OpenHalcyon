@@ -24,6 +24,7 @@ pub(crate) use hero_wire::{
 
 pub(crate) use legacy::amael::recordable as recordable_amael;
 pub(crate) use legacy::chakram_motion::recordable_stop;
+pub(crate) use legacy::learned::recharge_sync;
 pub(crate) use legacy::projectile::recordable as recordable_spell_projectile;
 pub(crate) use legacy::reboot::recordable as recordable_reboot;
 pub(crate) fn recordable_skedaddle(m: &Message) -> bool {
@@ -163,7 +164,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, channel: usize, m: Message) 
             let grant = Message::ability_learned(u32::from(wire_id(id)), u32::from(operand));
             let mut batch = vec![m, grant];
             legacy::learned::append_effects(room, seat, slot, &mut batch);
-            legacy::learned::publish_grant(room, id, Some((seat, &batch[0])), &batch[1..]);
+            legacy::learned::publish_grant(room, id, slot, Some(seat), &mut batch);
             batch
         }
         Some(crate::Opcode::RequestPointAbility)

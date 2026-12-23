@@ -193,7 +193,10 @@ fn learn_c(room: &mut Room) -> Vec<Message> {
     room.receive(
         0,
         0,
-        Message::known(Opcode::RequestUpgradeAbility, [2, 0, 0, 0, 0, 0]),
+        RequestUpgradeAbilityBody {
+            ability_slot: AbilitySlot::C as u8,
+        }
+        .encode_padded(),
     )
     .unwrap()
 }
@@ -260,14 +263,20 @@ async fn alpha_learn_c_while_reboot_recharging_syncs_c_cooldown_and_684_duration
                 ]
             };
 
+            let mut opponent = fields::watch_from(room, 1);
+            let mut teammate = fields::watch_from(room, 2);
+            room.visible[1].remove(&1);
             let reply = learn_c(room);
             assert_eq!(reply.len(), 4);
             assert!(reply[1].is(Opcode::GrantAbility));
             assert_eq!(recharge_sync(&reply[2..]), expected(recharging(room)));
             assert_eq!(room.world.entities.ability_ranks(0)[2], 2);
+            assert_eq!(drain(&mut teammate), reply);
+            assert_eq!(drain(&mut opponent), reply[..2]);
 
             // An AI player's level-up takes the event path.
             drain(rx);
+            room.visible[1].insert(1);
             crate::abilities::legacy::learned::publish(
                 room,
                 &[ProgressionEvent::Learned {
@@ -277,6 +286,8 @@ async fn alpha_learn_c_while_reboot_recharging_syncs_c_cooldown_and_684_duration
                 .into()],
             );
             assert_eq!(recharge_sync(&drain(rx)), expected(recharging(room)));
+            assert_eq!(drain(&mut teammate), reply[1..]);
+            assert_eq!(drain(&mut opponent), reply[1..]);
         },
     );
 }
