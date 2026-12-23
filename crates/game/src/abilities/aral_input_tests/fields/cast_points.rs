@@ -2,8 +2,9 @@
 //! supplies the actual rank before each request. The room maps the caster
 //! to local actor 1500; all scene and packet ordinals remain independent.
 use super::*;
+use crate::replication::messages::surface_point;
 use halcyon_protocol::{ActorResource, GrantAbilityBody, StopActorBody};
-use halcyon_sim::{AbilitySlot, CastTarget};
+use halcyon_sim::{AbilitySlot, CastTarget, World};
 
 fn recorded_slot(game: u8, play: PlayPointAbilityBody) -> (EntityTemplate, AbilitySlot) {
     use AbilitySlot::{A, B, C};
@@ -106,6 +107,72 @@ async fn a_server_chosen_point_lies_on_the_walkable_surface() {
             Message::ability_point_used(1500, [5., height, 4.], 0)
         );
     });
+}
+
+/// c65272bb: 20 of 21 bot and camp 0416 and 14 of 15 Varya 040E name
+/// height zero. None of them repeats Rise's 0x3d75be29 ground elevation.
+#[test]
+fn a_server_chosen_point_lies_on_the_ground_plane_on_rise() {
+    let data = halcyon_data::GameData::builtin();
+    let mut world = World::from_data(0, 10, data).unwrap();
+    world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+    for point in [world.entities.position(0), Position { x: 0., y: 0. }] {
+        let elevation = world
+            .placement_height(point)
+            .or_else(|| world.ground_height(point));
+        assert_eq!(elevation.map(f32::to_bits), Some(0x3d75_be29));
+        assert_eq!(surface_point(&world, point), [point.x, 0., point.y]);
+    }
+}
+
+#[tokio::test]
+async fn a_rise_bot_spear_plays_and_launches_on_the_ground_plane() {
+    let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+        "5v5_bots_solo",
+        Some(&["Varya"]),
+        None,
+        None,
+    );
+    let mut r = shared.lock().unwrap();
+    r.world.entities[0].bot = true;
+    r.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    let origin = r.world.entities.position(0);
+    let point = Position {
+        x: origin.x + 3.,
+        ..origin
+    };
+    let target = CastTarget::Point(point);
+    let slot = AbilitySlot::A;
+    r.submit_hero_command(0, Command::Cast { slot, target })
+        .unwrap();
+    let mut sent = Vec::new();
+    for _ in 0..2 * TICK_HZ {
+        r.tick();
+        while let Ok(batch) = rx.try_recv() {
+            sent.extend(batch.into_records());
+        }
+    }
+    let varya = u32::from(wire_id(r.world.entities[0].id));
+    let aim = [point.x, 0., point.y];
+    let plays = sent
+        .iter()
+        .filter(|m| m.is(Opcode::PlayPointAbility))
+        .map(|m| PlayPointAbilityBody::read_exact_or_padded(&m.body).unwrap())
+        .filter(|play| play.actor == varya)
+        .map(|play| play.coordinates)
+        .collect::<Vec<_>>();
+    let launches = sent
+        .iter()
+        .filter_map(|m| match m.fields().ok()? {
+            Fields::Projectile(ProjectileAction::FirePoint(shot)) if shot.operand == 132 => {
+                Some([shot.values[0], shot.values[1], shot.values[2]])
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    // The cast and its A_Default child each send one play.
+    assert_eq!(plays, [aim; 2]);
+    assert_eq!(launches, [aim]);
 }
 
 #[tokio::test]

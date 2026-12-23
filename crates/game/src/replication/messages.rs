@@ -276,9 +276,13 @@ pub(crate) fn snapshot(world: &World, players: &[Uuid], picks: &[Pick]) -> Messa
     )
 }
 
-/// A play point the server picks itself, on the walkable surface. A player's own
-/// `0412` keeps its three coordinates verbatim and never passes through here.
+/// A play point the server picks itself. ARAL places it on the walkable surface.
+/// Rise sends the flat ground plane (c65272bb), not the elevation its heroes stand
+/// at. A player's own `0412` keeps its three coordinates and never passes through here.
 pub(crate) fn surface_point(world: &World, p: halcyon_sim::Position) -> [f32; 3] {
+    if world.is_5v5_enabled() {
+        return [p.x, 0.0, p.y];
+    }
     let height = world
         .placement_height(p)
         .or_else(|| world.ground_height(p))
