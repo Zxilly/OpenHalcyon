@@ -50,7 +50,7 @@ pub enum TreantRewardChange {
         recovery: u32,
         barrier: Option<TreantBarrier>,
     },
-    /// Nominal amounts, including recovery above the hero's maximum.
+    /// Adjusted amounts before capping at the hero's maximum.
     Pulse {
         hp: f32,
         energy: f32,
@@ -144,11 +144,20 @@ impl Room<'_> {
         }
     }
 
+    fn treant_recipient(&self, target: u32) -> Option<usize> {
+        self.index(target).filter(|&hero| {
+            self.entities.hp(hero) > 0.
+                && self.entities.lifecycle(hero).alive
+                && !self.entities.is_rebooting(hero)
+        })
+    }
+
     /// Landed rewards of one hero, each recovery before its barrier.
     pub fn active_treant_buffs(&self, target: u32) -> impl Iterator<Item = ActiveTreantBuff> + '_ {
         let tick = self.tick;
         self.map_5v5
             .iter()
+            .filter(move |_| self.treant_recipient(target).is_some())
             .flat_map(|map| &map.treant_rewards)
             .filter(move |reward| reward.target == target)
             .filter_map(move |reward| {
@@ -199,22 +208,26 @@ impl Room<'_> {
             }
             return true;
         }
-        let Some(hero) = self
-            .index(reward.target)
-            .filter(|&hero| self.entities.hp(hero) > 0. && self.entities.lifecycle(hero).alive)
-        else {
+        let Some(hero) = self.treant_recipient(reward.target) else {
             return false;
         };
         let age = tick - landing;
         if age >= TreantReward::DURATION {
             return false;
         }
+        if reward.grant.is_some() && !age.is_multiple_of(TICK_HZ) {
+            return true;
+        }
         let level = self.entities.level(hero);
+        let wounds =
+            crate::items::actives::mortal_wounds_multiplier(self.entities.item_runtime(hero), tick);
+        let recovery_multiplier = self.entities.recovery_multiplier(hero);
+        let adjusted = |amount: f32| amount * wounds * recovery_multiplier;
         if reward.grant.is_none() {
             let recovery = self.next_effect_instance();
             let barrier = (reward.orb == TreantOrb::HealingBarrier).then(|| TreantBarrier {
                 instance: self.next_effect_instance(),
-                shields: self.grant_treant_barrier(hero, TreantReward::barrier(level)),
+                shields: self.grant_treant_barrier(hero, adjusted(TreantReward::barrier(level))),
             });
             reward.grant = Some(Grant {
                 recovery,
@@ -224,6 +237,7 @@ impl Room<'_> {
         }
         if age.is_multiple_of(TICK_HZ) {
             let (hp, energy) = TreantReward::pulse(level);
+            let hp = adjusted(hp);
             let mut vitals = self.entities.vitals(hero);
             let before = vitals.hp;
             vitals.hp = (before + hp).min(vitals.max_hp);

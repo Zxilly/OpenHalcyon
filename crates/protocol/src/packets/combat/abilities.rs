@@ -297,6 +297,14 @@ fixed_packet!(RequestTargetAbilityBody, Opcode::RequestTargetAbility, 5);
 /// Android `0xc84924` jumps via `[0x2aed728 + operand * 8]` without bounds checking.
 pub const MAX_PROJECTILE_DEF_IDX: u16 = 237;
 
+/// Tracked projectile operands for Solo Rise treant rewards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, strum::FromRepr)]
+#[repr(u16)]
+pub enum TreantOrbSelector {
+    HealingBarrier = 45,
+    Recovery = 46,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct ProjectileFire<'a, const N: usize, const S: usize> {
     pub projectile: u32,

@@ -6,11 +6,13 @@ use halcyon_data::{BotDifficulty, GameData};
 const HERO: usize = 0;
 
 fn killed(template: EntityTemplate) -> (World, u32, Vec<Event>) {
+    killed_by(template, "Tony")
+}
+
+fn killed_by(template: EntityTemplate, hero: &str) -> (World, u32, Vec<Event>) {
     let mut world = World::new(42, 10);
     world.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
-    world
-        .select_hero(HERO, "Tony", GameData::builtin())
-        .unwrap();
+    world.select_hero(HERO, hero, GameData::builtin()).unwrap();
     world
         .use_sovereigns_rise_5v5(Some(GameData::builtin()))
         .unwrap();
@@ -220,6 +222,116 @@ fn a_dead_hero_receives_no_orb_and_keeps_no_recovery() {
     world.entities.set_hp(HERO, 1000.);
     assert_eq!(world.active_treant_buffs(1).count(), 0);
     assert!((0..40).all(|_| changes(&step(&mut world), source).is_empty()));
+}
+
+#[test]
+fn alpha_reboot_rejects_both_landing_and_an_active_recovery_pulse() {
+    for already_active in [false, true] {
+        let (mut world, source, _) = killed_by(EntityTemplate::HealingTreant, "Alpha");
+        world.tick += 41;
+        if already_active {
+            step(&mut world);
+            assert_eq!(world.active_treant_buffs(1).count(), 2);
+        }
+        let mut vitals = world.entities.vitals(HERO);
+        vitals.max_hp = 600.;
+        world.entities.set_vitals(HERO, vitals);
+        assert!(world.try_alpha_reboot(HERO, 6, &mut Vec::new()));
+        let reboot = world.entities.vitals(HERO);
+        assert!(reboot.hp > reboot.max_hp);
+        assert_eq!(world.active_treant_buffs(1).count(), 0);
+        for _ in 0..TICK_HZ {
+            assert!(changes(&step(&mut world), source).is_empty());
+        }
+        let after = world.entities.vitals(HERO);
+        assert_eq!((after.hp, after.energy), (reboot.hp, reboot.energy));
+        assert_eq!(world.entities.shield_state(HERO).barrier, 0.);
+    }
+}
+
+#[test]
+fn ozo_amplifies_the_barrier_and_displays_the_uncapped_heal() {
+    let (mut world, source, _) = killed_by(EntityTemplate::HealingTreant, "Ozo");
+    world.entities.set_level(HERO, 1);
+    world.entities.set_hp(HERO, 4998.);
+    world.tick += 41;
+    let events = step(&mut world);
+    let [
+        TreantRewardChange::Granted {
+            barrier: Some(barrier),
+            ..
+        },
+        TreantRewardChange::Pulse { hp, energy },
+    ] = changes(&events, source)[..]
+    else {
+        panic!("missing Ozo reward")
+    };
+    assert!((barrier.shields.barrier - 117.).abs() < 1e-5);
+    assert_eq!(world.entities.shield_state(HERO), barrier.shields);
+    assert!((hp - 7.8).abs() < 1e-5);
+    assert_eq!(energy, 5.);
+    assert_eq!(world.entities.hp(HERO), 5000.);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Combat(CombatEvent::Heal {
+            amount: 2.,
+            kind: crate::HealKind::TreantRecovery,
+            ..
+        })
+    )));
+}
+
+#[test]
+fn mortal_wounds_reduce_the_barrier_and_only_the_affected_pulses() {
+    let (mut world, source, _) = killed(EntityTemplate::HealingTreant);
+    world.entities.set_level(HERO, 1);
+    world.tick += 41;
+    world
+        .entities
+        .item_runtime_or_insert(HERO)
+        .mortal_wounds_until = world.tick + 2;
+    let events = step(&mut world);
+    let Some(TreantRewardChange::Pulse { hp, energy }) = changes(&events, source).pop() else {
+        panic!("missing wounded pulse")
+    };
+    assert_eq!(world.entities.shield_state(HERO).barrier, 67.);
+    assert!((hp - 67. / 15.).abs() < 1e-5);
+    assert_eq!(world.entities.hp(HERO), 1000. + hp);
+    assert_eq!(energy, 5.);
+    world.tick += TICK_HZ - 1;
+    assert_eq!(
+        changes(&step(&mut world), source),
+        [TreantRewardChange::Pulse {
+            hp: 100. / 15.,
+            energy: 5.,
+        }]
+    );
+}
+
+#[test]
+fn defeat_after_the_map_phase_immediately_hides_both_grants() {
+    let (mut world, _, _) = killed(EntityTemplate::HealingTreant);
+    world.tick += 41;
+    step(&mut world);
+    assert_eq!(world.active_treant_buffs(1).count(), 2);
+    world.entities.set_hp(HERO, 0.);
+    assert_eq!(world.active_treant_buffs(1).count(), 0);
+}
+
+#[test]
+fn only_the_treant_owned_barrier_is_excluded_from_generic_buffs() {
+    let (mut world, _, _) = killed(EntityTemplate::HealingTreant);
+    world.tick += 41;
+    step(&mut world);
+    let generic = |world: &World| {
+        world
+            .active_actor_buffs(1)
+            .iter()
+            .any(|buff| buff.kind == crate::SimBuffKind::Barrier)
+    };
+    assert!(!generic(&world));
+    world.entities.status_mut(HERO).barrier_until += 1;
+    assert!(generic(&world));
 }
 
 #[test]

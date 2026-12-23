@@ -5,23 +5,28 @@
 
 use super::{Message, Room, View};
 use crate::replication::{SeatTickFrame, messages::wire_id};
-use halcyon_protocol::{DeathBody, Opcode, ProjectileAction, ProjectileFire, ce::KnownQueue};
+use halcyon_protocol::{
+    DeathBody, Opcode, ProjectileAction, ProjectileFire, TreantOrbSelector, ce::KnownQueue,
+};
 use halcyon_sim::{
     Event, ObjectiveEvent,
     map_5v5::{TreantOrb, TreantRewardChange},
 };
 
 pub(super) const PROFILE: u32 = 0x164b_2635;
-pub(super) const OPERAND: u16 = 46;
-/// Orb of the Healing Treant, which also carries a barrier.
-pub(super) const HEALING_OPERAND: u16 = 45;
 
 pub(super) fn valid_slots(source: u8, target: u8) -> bool {
     // Solo dynamic actors and the two five-hero slot ranges.
     (52..200).contains(&source) && (14..24).contains(&target)
 }
 
-fn fire(view: &View, source: u32, target: u32, projectile: u32, operand: u16) -> Option<Message> {
+fn fire(
+    view: &View,
+    source: u32,
+    target: u32,
+    projectile: u32,
+    selector: TreantOrbSelector,
+) -> Option<Message> {
     let from = view.slot(source)?;
     let to = view.slot(target)?;
     if !valid_slots(from, to) {
@@ -31,7 +36,7 @@ fn fire(view: &View, source: u32, target: u32, projectile: u32, operand: u16) ->
         projectile,
         profile_word: PROFILE,
         values: [0.],
-        operand,
+        operand: selector as u16,
         slots: [from, from, to],
         padding: &[0; 5],
     })
@@ -71,18 +76,26 @@ fn launch_on_death(room: &mut Room, id: u32, killer: u32, frames: &mut [SeatTick
         }) else {
             continue;
         };
-        if let Some(message) = fire(view, id, killer, projectile, OPERAND) {
+        if let Some(message) = fire(view, id, killer, projectile, TreantOrbSelector::Recovery) {
             batch.insert(index + 1, message);
         }
     }
     room.project_observer_scenes(|view| {
-        fire(view, id, killer, projectile, OPERAND).map(|msg| vec![msg])
+        fire(view, id, killer, projectile, TreantOrbSelector::Recovery).map(|msg| vec![msg])
     });
 }
 
 fn launch_from_corpse(room: &mut Room, id: u32, killer: u32, frames: &mut [SeatTickFrame]) {
     let projectile = room.ability_wire.projectile_ids.allocate();
-    let shot = |view: &View| fire(view, id, killer, projectile, HEALING_OPERAND);
+    let shot = |view: &View| {
+        fire(
+            view,
+            id,
+            killer,
+            projectile,
+            TreantOrbSelector::HealingBarrier,
+        )
+    };
     for (view, frame) in room.scene_views.iter().zip(frames.iter_mut()) {
         frame.phase4_impacts_health.extend(shot(view));
     }
@@ -102,9 +115,9 @@ mod tests {
         let mut view = View::default();
         let camp = |actor| EntitySpawnBody::new(326, 0, actor, 91, 0).encode();
         view.declarations(&[camp(9205)]);
-        assert!(fire(&view, 7706, 18, 12194, OPERAND).is_none());
+        assert!(fire(&view, 7706, 18, 12194, TreantOrbSelector::Recovery).is_none());
         view.declarations(&[HeroSpawnBody::new(397, 0, 1517, 1, 17).encode()]);
-        let message = fire(&view, 7706, 18, 12194, OPERAND).unwrap();
+        let message = fire(&view, 7706, 18, 12194, TreantOrbSelector::Recovery).unwrap();
         assert!(message.is(Opcode::FireProjectile));
         // c65272bb #23487, including the five trailing zero bytes.
         assert_eq!(
@@ -116,8 +129,8 @@ mod tests {
         );
         assert!(super::super::recordable(&message));
         view.declarations(&[camp(9206)]);
-        assert!(fire(&view, 7706, 18, 12194, OPERAND).is_none());
-        assert!(fire(&view, 18, 7707, 12194, OPERAND).is_none());
+        assert!(fire(&view, 7706, 18, 12194, TreantOrbSelector::Recovery).is_none());
+        assert!(fire(&view, 18, 7707, 12194, TreantOrbSelector::Recovery).is_none());
     }
 
     #[tokio::test]
@@ -249,7 +262,7 @@ mod tests {
             EntitySpawnBody::new(323, 0, 9208, 94, 0).encode(),
             HeroSpawnBody::new(397, 0, 1517, 1, 17).encode(),
         ]);
-        let message = fire(&view, 7709, 18, 0x3514, HEALING_OPERAND).unwrap();
+        let message = fire(&view, 7709, 18, 0x3514, TreantOrbSelector::HealingBarrier).unwrap();
         assert!(message.is(Opcode::FireProjectile));
         // c65272bb #42188.
         assert_eq!(
@@ -265,7 +278,7 @@ mod tests {
     #[tokio::test]
     async fn healing_treant_orb_lands_and_survives_a_seek_and_a_rejoin() {
         use crate::transport::recording::keyframe::Snapshot;
-        use halcyon_protocol::{BuffExtras, Fields};
+        use halcyon_protocol::{BuffDefinition, BuffExtras, Fields};
         let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
             "5v5_bots_solo",
             None,
@@ -314,8 +327,7 @@ mod tests {
             let Fields::BuffApplication(app) = m.fields().ok()? else {
                 return None;
             };
-            (app.prefix.target == hero && matches!(app.prefix.definition, 220 | 221))
-                .then_some((app.prefix, app.extras))
+            (app.prefix.target == hero).then_some((app.prefix, app.extras))
         };
         assert!(live.iter().all(|m| shot(m).is_none()));
 
@@ -329,7 +341,7 @@ mod tests {
         let launch = records();
         assert_eq!(
             launch.iter().filter_map(shot).collect::<Vec<_>>(),
-            [(HEALING_OPERAND, [camp_slot, camp_slot, hero_slot])]
+            [(45, [camp_slot, camp_slot, hero_slot])]
         );
         live.extend(launch);
         for _ in 0..13 {
@@ -383,8 +395,16 @@ mod tests {
             )
         });
         let seek = Snapshot::capture(&room, 0, room.world.tick).render_observed(&live);
-        assert_eq!(seek.iter().filter_map(buff).collect::<Vec<_>>(), expected);
         let rejoin = crate::modes::scene::solo_opening(&mut room, 0).unwrap();
-        assert_eq!(rejoin.iter().filter_map(buff).collect::<Vec<_>>(), expected);
+        for batch in [&seek, &rejoin] {
+            let mut grants: Vec<_> = batch.iter().filter_map(buff).collect();
+            // The opening also restores permanent map buffs. Any other
+            // grant, including a self-sourced Protector Contract, is extra.
+            grants.retain(|(prefix, _)| {
+                prefix.definition != BuffDefinition::Standard5v5HeroTuning.as_raw()
+                    && prefix.definition != BuffDefinition::RiverAuraChecker.as_raw()
+            });
+            assert_eq!(grants, expected);
+        }
     }
 }

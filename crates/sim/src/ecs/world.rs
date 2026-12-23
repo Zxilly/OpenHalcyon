@@ -1507,11 +1507,15 @@ impl Room<'_> {
             .saturating_sub(tick);
         push_timed(&mut out, SimBuffKind::Revealed, actor_id, reveal_rem, 1);
         // Waterwall (ARAL 04 #22193), Vanguard, Arc Recursion and Reinforced
-        // Walls own their barrier marks. Keep independent, longer-lived
+        // Walls and Healing Treants own their barrier marks. Keep independent, longer-lived
         // barriers in the ordinary status stream.
         if status.barrier_until > tick
             && status.barrier > 0.0
             && status.waterwall_until != Some(status.barrier_until)
+            && !self.active_treant_buffs(actor_id).any(|grant| {
+                grant.buff == crate::map_5v5::TreantBuff::Barrier
+                    && tick + grant.remaining_ticks == status.barrier_until
+            })
             && !self.entities.hero_kit(index).is_some_and(|kit| {
                 use crate::heroes::engine::marks;
                 [

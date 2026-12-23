@@ -439,6 +439,18 @@ async fn client(
         r.wire_buff_instances.set_tick(tick);
         r.wire_buff_instances.reserve(&b);
         r.wire_buff_instances.rewrite(&mut b)?;
+        // No observer frames were prepared while the room was unwatched.
+        // Resume deltas from the same shield values append_inventory just sent.
+        if !r.observers.values().any(|o| o.live.is_some()) {
+            r.observer_shields = r
+                .world
+                .entities
+                .iter_views()
+                .filter(|actor| view.knows(actor.id))
+                .map(|actor| (actor.id, actor.shield_state()))
+                .filter(|(_, shields)| *shields != halcyon_sim::ActorShieldState::default())
+                .collect();
+        }
         let o = r.observers.get_mut(&grant).unwrap();
         o.live = Some(tx);
         o.scene = scene;

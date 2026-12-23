@@ -16,7 +16,7 @@ pub use abilities::{
     ModifyAbilityChargesBody, ModifyCooldownBody, NeutralPointAbility, OverrideAbilityBody,
     PlayPfxAtLocation, PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction,
     ProjectileFire, RequestCancelAbilityBody, RequestPointAbilityBody, RequestTargetAbilityBody,
-    RequestUpgradeAbilityBody, TalentSelection,
+    RequestUpgradeAbilityBody, TalentSelection, TreantOrbSelector,
 };
 pub use buffs::{
     BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffMutation, BuffPrefix, BuffStack,

@@ -1364,6 +1364,69 @@ async fn read_next(rd: &mut tokio::net::tcp::OwnedReadHalf, cipher: &MatchCipher
 }
 
 #[tokio::test]
+async fn first_observer_gets_only_the_treant_increase_over_the_opening_barrier() {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    use halcyon_sim::{
+        ActorShieldState, ObjectiveEvent,
+        map_5v5::{TreantBarrier, TreantRewardChange},
+    };
+
+    let (rooms, id, shared, _player, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+    let shield = |barrier| ActorShieldState {
+        barrier,
+        ..Default::default()
+    };
+    let actor = {
+        let mut room = shared.lock().unwrap();
+        room.tutorial_paused = true;
+        room.world.entities.set_shield_state(0, shield(50.));
+        room.world.entities[0].id
+    };
+    let (_, socket, cipher) = connect_spectator(&rooms, id).await;
+    let (mut rd, _wr) = socket.into_split();
+    assert!(
+        read_next(&mut rd, &cipher)
+            .await
+            .is(Opcode::DraftRosterFull)
+    );
+    {
+        let mut room = shared.lock().unwrap();
+        room.world.tick += 1;
+        let shields = shield(100.);
+        room.world.entities.set_shield_state(0, shields);
+        room.tick_observers(&[ObjectiveEvent::TreantReward {
+            actor,
+            source: 7709,
+            change: TreantRewardChange::Granted {
+                recovery: 410,
+                barrier: Some(TreantBarrier {
+                    instance: 411,
+                    shields,
+                }),
+            },
+        }
+        .into()]);
+        let tick = room.world.tick;
+        room.publish_observers(&[messages::world_clock(tick)]);
+    }
+    let mut barriers = Vec::new();
+    loop {
+        let message = read_next(&mut rd, &cipher).await;
+        if message.is(Opcode::SyncWorldClock) {
+            break;
+        }
+        if let Some(change) = ResourceChange::read(&message)
+            && change.actor == u32::from(wire_id(actor))
+            && change.resource() == ActorResource::Barrier
+        {
+            barriers.push((change.set_mode, change.value));
+        }
+    }
+    assert_eq!(barriers, [(1, 50.), (0, 50.)]);
+}
+
+#[tokio::test]
 async fn late_rise_observer_receives_the_active_tower_ramp_before_its_reset() {
     use crate::replication::aral_towers::tests::{active_rise_ramp, ramp_changes};
     use halcyon_protocol::{BuffDefinition, EntitySpawnBody};

@@ -48,8 +48,9 @@ pub use packets::combat::{
     RequestRecommendedBuildPathBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody,
     ResourceChange, RespawnTimerBody, SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody,
     SetRecommendedBuildPathBody, StatModifierPrefix, StopActorBody, TalentSelection,
-    TeleportToBody, TowerAggro, VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_DEEP_STEALTH,
-    VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, VisibilityBody, ZoneAction, reconcile_inventory,
+    TeleportToBody, TowerAggro, TreantOrbSelector, VISIBILITY_BIT_BRUSH,
+    VISIBILITY_BIT_DEEP_STEALTH, VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, VisibilityBody,
+    ZoneAction, reconcile_inventory,
 };
 pub use packets::lobby::draft_5v5 as draft;
 pub use packets::lobby::draft_5v5::{

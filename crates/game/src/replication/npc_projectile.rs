@@ -584,7 +584,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
         return false;
     }
     match (f.profile_word, f.operand) {
-        (treant::PROFILE, treant::OPERAND | treant::HEALING_OPERAND) => {
+        (treant::PROFILE, raw) if halcyon_protocol::TreantOrbSelector::from_repr(raw).is_some() => {
             treant::valid_slots(a, b) && f.values[0].to_bits() == 0
         }
         (TOWER_PROFILE, 113) => {
