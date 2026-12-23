@@ -174,6 +174,11 @@ each such contact with a prior ability release, a directed projectile,
 matching launch and destination data, and the corresponding crystal
 impact. Unmatched contacts still count toward the zero-delay check.
 
+Two contacts with equal damage identify a Tendrils or Binding volley. A
+target near the end of the Tendrils fan can meet only one ray. The
+verifier accepts that single contact when the walked position puts the
+target on exactly one ray, first reached on the tick of the hit.
+
 A turret's first shot can spend only barrier. For a same-target sequence
 on Grace, the verifier requires a live barrier, known armor and distinct
 projectiles in order. It then checks the remaining barrier and Grace's

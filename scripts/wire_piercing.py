@@ -3,6 +3,10 @@
 The Blitz recorder has no per-contact projectile ID on 041E. A cast or a
 nearby launch alone cannot explain a crystal hit at basic-attack release.
 Require the full path and a second, independently identified contact.
+
+A target near the end of the tendril fan can only meet one ray, so there is no
+second contact. In that case the recorded position must put the target on that
+ray alone, and the ray must first reach it on the tick of the hit.
 """
 
 from collections import defaultdict
@@ -25,6 +29,8 @@ MAGNUS = 418
 TENDRILS = Flight(77, 7, 20.0, 8.5, 3, 1)
 BINDING = Flight(140, 5, 16.0, 10.0, 1, 2)
 PROFILES = {MALENE: TENDRILS, MAGNUS: BINDING}
+# Contact distance on the ground: the tendril's own radius plus a hero's.
+TENDRIL_REACH = 0.65 + 0.7
 POINT_SELECTOR = 1  # Malene Shadow A and Magnus B
 STUNNED = 22
 SPELL_MARK = 1013
@@ -51,6 +57,7 @@ class PiercingEvidence:
         self.ends = {}
         self.hits = defaultdict(list)
         self.markers = set()
+        self.positions = {}
 
     def cast(self, actor, time, selector):
         if actor in self.profiles and selector == POINT_SELECTOR:
@@ -75,9 +82,10 @@ class PiercingEvidence:
             _, x, _, z, flag = END.unpack_from(body)
             self.ends[pid].append((self.tick(time), (x, z), flag))
 
-    def hit(self, actor, target, time, value):
+    def hit(self, actor, target, time, value, position=None):
         if actor in self.profiles and (tick := self.tick(time)) is not None:
             self.hits[actor, target, value].append(tick)
+            self.positions[target, tick] = position
 
     def marker(self, actor, target, time, definition):
         if self.profiles.get(actor) == BINDING and definition in (STUNNED, SPELL_MARK):
@@ -103,6 +111,24 @@ class PiercingEvidence:
             return all(math.isclose(b - a, 0.22, abs_tol=1e-5) for a, b in zip(offsets, offsets[1:]))
         return True
 
+    def lone_ray(self, profile, rays, start, tick, position):
+        """Whether one ray, and no other, first reaches `position` at `tick`."""
+        if position is None:
+            return False
+
+        def touches(ray, length):
+            offset = (position[0] - ray.origin[0], position[1] - ray.origin[1])
+            along = offset[0] * ray.direction[0] + offset[1] * ray.direction[1]
+            along = min(max(along, 0.0), length)
+            closest = tuple(p + d * along for p, d in zip(ray.origin, ray.direction))
+            return math.dist(closest, position) <= TENDRIL_REACH
+
+        step = profile.speed / self.hz
+        front = step * (tick - start)
+        crossed = [ray for ray in rays if touches(ray, profile.distance)]
+        return (len(crossed) == 1 and touches(crossed[0], front)
+                and not touches(crossed[0], front - step))
+
     def confirms(self, actor, target, time, value, hit_type):
         profile = self.profiles.get(actor)
         if not profile or hit_type != 1 or (tick := self.tick(time)) is None:
@@ -116,6 +142,8 @@ class PiercingEvidence:
             # The two hits must be identical f32 operands, same source and
             # target. A coincident unrelated hit cannot substitute for one.
             contacts = [t for t in self.hits[actor, target, value] if start < t < end]
+            if profile == TENDRILS and contacts == [tick]:
+                return self.lone_ray(profile, rays, start, tick, self.positions[target, tick])
             if len(contacts) != 2 or tick not in contacts:
                 continue
             first, second = contacts

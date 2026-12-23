@@ -36,6 +36,10 @@ def declarations(case):
         struct.pack_into(">3f", grace, 190, 94.1, 40, 0)
         struct.pack_into(">f", grace, 294, 11)
         return frame(90, 0x03F2, tower) + frame(90, 0x03F3, grace)
+    if case == "lone_tendril":
+        grace = bytearray(hero(406, 1502, 1, 19))
+        struct.pack_into(">f", grace, 74, 4.1)
+        return frame(80, 0x03F3, hero(281, 1503, 2, 20)) + frame(80, 0x03F3, grace)
     if case == "tendrils":
         return frame(50, 0x03F3, hero(281, 1503, 2, 20)) + frame(50, 0x03F3, hero(266, 1504, 1, 21))
     return frame(130, 0x03F3, hero(418, 1503, 2, 20)) + frame(130, 0x03F3, hero(926, 1500, 1, 17))
@@ -87,6 +91,22 @@ class PiercingContactTests(unittest.TestCase):
             self.check("tendrils", 1, edits=(edit,))
         self.check("tendrils", 1, shifted=(7095, 0.001))
         self.check("tendrils", 1, shifted=(7159, 0.05))
+
+    def test_malene_single_contact_needs_a_target_on_one_ray(self):
+        # Malene's basic departs at 89.05. Tendrils launched at 88.70 have
+        # travelled seven units. Grace left 18.9 at 88.90 and is 7.5 units
+        # out, where the outer rays pass 1.6 units to either side.
+        self.check("lone_tendril", 0)
+        for missing in (10959, 10986, 10987, 10988, 11058, 11059, 11060):
+            self.check("lone_tendril", 1, omit=(missing,))
+        # A stop that puts Grace nearer or farther makes the hit late or
+        # early. Beside the fan no ray arrives, and between two both do.
+        for offset, value in ((4, 20.5), (4, 17.5), (12, 1.0), (12, 5.1)):
+            self.check("lone_tendril", 1, edits=((10731, offset, ">f", value),))
+        # Without the recorded stop Grace is still at the declared origin.
+        self.check("lone_tendril", 1, omit=(10731, 11010))
+        for shift in (-0.05, 0.05):
+            self.check("lone_tendril", 1, shifted=(10988, shift))
 
     def test_magnus_requires_both_legs_and_matching_per_target_status(self):
         # The two independent 0005 bullets each land six ticks after

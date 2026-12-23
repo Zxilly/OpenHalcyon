@@ -2511,6 +2511,16 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         st[0], st[1], st[2], st[5] = sx, sz, ts, mv_s
         return (sx, sz)
 
+    def walking_position(actor_id: int, ts: float) -> Optional[Tuple[float, float]]:
+        """Where an unforced hero has walked to, without advancing the audit."""
+        if actor_id not in hero_sim or actor_id in forced:
+            return None
+        saved = list(hero_sim[actor_id])
+        try:
+            return advance_hero_sim(actor_id, ts)
+        finally:
+            hero_sim[actor_id][:] = saved
+
     for record_index, (ci, t, op, body) in enumerate(records):
         if op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
             barrier_balance.pop(struct.unpack_from(">I", body)[0], None)
@@ -3486,7 +3496,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         if ty == 1 and src in barrage.active:
                             barrage.hits.add((src, tgt, t))
                         if ty == 1 and body[15] == 0:
-                            piercing.hit(src, tgt, t, val)
+                            piercing.hit(src, tgt, t, val, walking_position(tgt, t))
                         if abs(val) >= 50.0:
                             impact_000a_by_tick[(ci, round(t, 4), src, tgt)].append((val, ty))
                             impact_000a_all_hits[(src, tgt)].append((ci, t, val))
