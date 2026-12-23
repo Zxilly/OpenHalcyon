@@ -96,6 +96,10 @@ pub(crate) fn effect(
             return;
         }
     };
+    damage_modifiers(out, actor, delta);
+}
+
+pub(crate) fn damage_modifiers(out: &mut Batch, actor: u32, delta: f32) {
     if delta != 0. {
         out.extend(DAMAGE_MODIFIERS.map(|index| {
             AttributeChange {
@@ -125,11 +129,12 @@ pub(crate) fn resume(world: &World, view: &View, visible: &impl Fn(u32) -> bool,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::modes::aral;
     use crate::protocol_invariants_tests::confirm_solo_room;
     use crate::transport::recording::is_recordable_message;
+    use halcyon_data::EntityTemplate;
     use halcyon_protocol::{EntitySpawnBody, Message, Opcode};
 
     const TOWERS: [u32; 10] = [2011, 2012, 2013, 2014, 2015, 2003, 2004, 2005, 2006, 2007];
@@ -189,6 +194,70 @@ mod tests {
         assert!(hit(703, &|id| id != hero).is_empty());
     }
 
+    fn rise_tower(world: &mut World) -> (u32, halcyon_sim::Position, halcyon_sim::Position) {
+        world.tick = halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS + 1;
+        let team = world.entities[0].team;
+        let index = world
+            .entities
+            .iter()
+            .position(|e| {
+                e.kind == Kind::Tower
+                    && e.team != team
+                    && e.type_id == EntityTemplate::OuterTurret5v5.as_raw()
+            })
+            .unwrap();
+        let tower = world.entities[index].id;
+        let lane = world.entities.position(0);
+        let mut near = world.entities.position(index);
+        near.x += 3. * (lane.x - near.x).signum();
+
+        (tower, lane, near)
+    }
+
+    /// Stop one tick after the second hit, with the hero back out of range.
+    pub(crate) fn active_rise_ramp(
+        world: &mut World,
+        mut observe: impl FnMut(u64, &[Message]),
+    ) -> u32 {
+        let (tower, home, near) = rise_tower(world);
+        let mut hits = 0;
+        for _ in 0..10 * TICK_HZ {
+            let full = world.entities.max_hp(0);
+            world.entities.set_position(0, near);
+            world.entities.set_hp(0, full);
+            for event in world.step() {
+                if let halcyon_sim::Event::Combat(halcyon_sim::CombatEvent::AralTurret {
+                    tower: id,
+                    change: TurretEffect::Amplify { .. },
+                }) = event
+                    && id == tower
+                {
+                    let mut batch = Batch::new();
+                    crate::replication::messages::append_combat(&mut batch, world, &event, |_| {
+                        true
+                    });
+                    observe(world.tick, &batch);
+                    hits += 1;
+                }
+            }
+            if hits == 2 {
+                world.entities.set_position(0, home);
+                world.step();
+                return u32::from(wire_id(tower));
+            }
+        }
+        panic!("expected two hits from tower {tower}, saw {hits}");
+    }
+
+    pub(crate) fn ramp_changes(batch: &[Message], tower: u32) -> Vec<(u8, f32)> {
+        batch
+            .iter()
+            .filter_map(AttributeChange::read)
+            .filter(|c| c.actor == tower && DAMAGE_MODIFIERS.contains(&c.index))
+            .map(|c| (c.index, c.value))
+            .collect()
+    }
+
     #[test]
     fn rise_tower_shots_on_heroes_publish_and_resume_the_recorded_ramp() {
         // Solo #12579..12581, #13127..13129 and #16038..16039, tower 2009.
@@ -214,18 +283,8 @@ mod tests {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(2, 10, data).unwrap();
         world.use_sovereigns_rise_5v5(Some(data)).unwrap();
-        world.tick = halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS + 1;
-        let team = world.entities[0].team;
-        let index = world
-            .entities
-            .iter()
-            .position(|e| e.kind == Kind::Tower && e.team != team && e.type_id == 340)
-            .unwrap();
-        let tower = world.entities[index].id;
+        let (tower, lane, near) = rise_tower(&mut world);
         let wire = u32::from(wire_id(tower));
-        let lane = world.entities.position(0);
-        let mut near = world.entities.position(index);
-        near.x += 3. * (lane.x - near.x).signum();
 
         // Any registered slot will do: borrow an ARAL declaration.
         let aral = aral_world();

@@ -407,6 +407,14 @@ async fn client(
             view.observer_guard_links(&r.world, &mut b);
         } else {
             r.solo_structure_snapshot.append(&mut b);
+            if r.world.is_5v5_enabled() {
+                crate::replication::aral_towers::resume(
+                    &r.world,
+                    &view,
+                    &|id| view.knows(id),
+                    &mut b,
+                );
+            }
             if let Some(tower_aggro::ObserverScene::Solo(slots)) = &mut scene {
                 scene::rise_shop::declare(
                     r.known_queue,

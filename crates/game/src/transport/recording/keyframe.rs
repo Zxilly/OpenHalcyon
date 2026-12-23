@@ -364,6 +364,18 @@ impl Snapshot {
                 true,
             );
         }
+        if room.world.is_5v5_enabled() {
+            // Effects retains the individual buff applications. Restore the
+            // additive attributes once per declared tower, even after refreshes.
+            for (tower, effect) in room.world.active_turret_effects() {
+                let actor = u32::from(messages::wire_id(tower));
+                if visible.contains(&actor)
+                    && let halcyon_sim::TurretEffect::Amplify { delta, .. } = effect
+                {
+                    replication::aral_towers::damage_modifiers(&mut actors, actor, delta);
+                }
+            }
+        }
         if solo_rise {
             room.ability_wire.append_inara_keyframe(
                 &room.world,
@@ -1778,6 +1790,39 @@ mod tests {
             checkpoint - 1,
         );
         assert!(motions(&Snapshot::capture(&room, 0, checkpoint)).is_empty());
+    }
+
+    #[tokio::test]
+    async fn rise_seek_restores_tower_damage_once_and_balances_the_live_reset() {
+        use crate::replication::aral_towers::tests::{active_rise_ramp, ramp_changes};
+
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.tick();
+        let mut effects = Effects::default();
+        let tower = active_rise_ramp(&mut room.world, |tick, batch| effects.observe(tick, batch));
+        let seek = Snapshot::capture(&room, 0, room.world.tick).render(&effects);
+        assert!(seek.iter().any(|m| m.is(Opcode::EntitySpawn)
+            && EntitySpawnBody::read_padded(&m.body).is_ok_and(|(b, _)| b.actor == tower)));
+        assert!(seek.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+            if b.prefix.target == tower && b.prefix.definition == BuffDefinition::TurretDamageAmp.as_raw())));
+        let restored = ramp_changes(&seek, tower);
+        assert_eq!(restored, [(13, 1.25), (14, 1.25)]);
+
+        let mut live = Batch::new();
+        for _ in 1..4 * TICK_HZ {
+            for event in room.world.step() {
+                messages::append_combat(&mut live, &room.world, &event, |_| true);
+            }
+        }
+        let reset = ramp_changes(&live, tower);
+        assert_eq!(reset, [(13, -1.25), (14, -1.25)]);
+        for ((_, bonus), (_, delta)) in restored.into_iter().zip(reset) {
+            assert_eq!(bonus + delta, 0.);
+        }
+        let expired = Snapshot::capture(&room, 0, room.world.tick).render(&effects);
+        assert!(ramp_changes(&expired, tower).is_empty());
     }
 
     #[tokio::test]

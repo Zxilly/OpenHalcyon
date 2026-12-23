@@ -1364,6 +1364,71 @@ async fn read_next(rd: &mut tokio::net::tcp::OwnedReadHalf, cipher: &MatchCipher
 }
 
 #[tokio::test]
+async fn late_rise_observer_receives_the_active_tower_ramp_before_its_reset() {
+    use crate::replication::aral_towers::tests::{active_rise_ramp, ramp_changes};
+    use halcyon_protocol::{BuffDefinition, EntitySpawnBody};
+    use halcyon_sim::TICK_HZ;
+
+    let (rooms, id, shared, _player, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+    let tower = {
+        let mut room = shared.lock().unwrap();
+        room.tutorial_paused = true;
+        active_rise_ramp(&mut room.world, |_, _| {})
+    };
+    let (_, socket, cipher) = connect_spectator(&rooms, id).await;
+    let (mut rd, _wr) = socket.into_split();
+    assert!(
+        read_next(&mut rd, &cipher)
+            .await
+            .is(Opcode::DraftRosterFull)
+    );
+    {
+        let mut room = shared.lock().unwrap();
+        for _ in 1..4 * TICK_HZ {
+            let events = room.world.step();
+            room.tick_observers(&events);
+        }
+        let tick = room.world.tick;
+        room.publish_observers(&[messages::world_clock(tick)]);
+    }
+    let mut batch = Batch::new();
+    loop {
+        let message = read_next(&mut rd, &cipher).await;
+        if message.is(Opcode::SyncWorldClock) {
+            break;
+        }
+        batch.push(message);
+    }
+    let declaration = batch
+        .iter()
+        .position(|m| {
+            m.is(Opcode::EntitySpawn)
+                && EntitySpawnBody::read_padded(&m.body).is_ok_and(|(b, _)| b.actor == tower)
+        })
+        .unwrap();
+    let grants = batch
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| match m.fields() {
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.target == tower
+                    && b.prefix.definition == BuffDefinition::TurretDamageAmp.as_raw() =>
+            {
+                Some(i)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(grants.len(), 1);
+    assert!(declaration < grants[0]);
+    assert_eq!(
+        ramp_changes(&batch, tower),
+        [(13, 1.25), (14, 1.25), (13, -1.25), (14, -1.25)]
+    );
+}
+
+#[tokio::test]
 async fn solo_aral_observers_keep_declared_towers_across_both_level_batches() {
     use halcyon_protocol::{EntitySpawnBody, HeroSpawnBody, LevelUpBody};
     use std::collections::BTreeMap;
