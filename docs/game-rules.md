@@ -1161,6 +1161,12 @@ bounds do not recover a shared server clock.
   this variant covers all 34 counts, but still has only 16 exact
   matches at the recorded times.
 
+The Solo recording argues further against one-second spacing. Actors 1515,
+1517, 1518, 1519 and 1521 never die there. Their rates agree on a single
+match clock of 130.1 seconds, which implies 43, 43, 34, 65 and 53
+interactions. The rule counts 42, 41, 34, 58 and 47. That clock is about
+0.9 seconds longer than the arrival time from `03EF` to `048D`.
+
 The counting rule remains unresolved, so the host leaves this field
 zero. The audit lists players with a zero rate and excludes them from
 the comparison. Pass one or more complete, timed ARAL deliveries.
