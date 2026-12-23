@@ -669,6 +669,7 @@ class RiverBoostTests(unittest.TestCase):
 
 
 class WeaponAbilityTests(unittest.TestCase):
+    DRIFT = "hero_no_oscillation_or_large_042e_drift"
     # ARAL 01 #4359..4362, #4371 and ARAL 02 #6556..6559, #6566.
     DASH = (
         (0x043F, "000005e0000005e038cc00001196003400010000000000000000000000d50000000000000000"),
@@ -753,6 +754,7 @@ class WeaponAbilityTests(unittest.TestCase):
             movement = replay["metrics"]["movement"]
             self.assertEqual(movement["corr_042e_idris_exits"], 1)
             self.assertEqual(movement["corr_042e_gt5u_jumps"], 0)
+            self.assertIn("042e_err>1u_max=0.0/m", replay["checks"][self.DRIFT]["value"])
             self.assertEqual(replay["metrics"]["combat"]["impact_000a_idris_sweep"], 1)
         for case in (
             dict(template=925), dict(omit=0), dict(mutate=(0, 15)), dict(mutate=(1, 16)),
@@ -764,6 +766,7 @@ class WeaponAbilityTests(unittest.TestCase):
                 movement = replay["metrics"]["movement"]
                 self.assertEqual(movement["corr_042e_idris_exits"], 0)
                 self.assertEqual(movement["corr_042e_gt5u_jumps"], 1)
+                self.assertNotIn("042e_err>1u_max=0.0/m", replay["checks"][self.DRIFT]["value"])
                 self.assertEqual(replay["metrics"]["combat"]["impact_000a_idris_sweep"], 0)
         late = self.verify(self.SWEEP, delay=.25)
         self.assertEqual(late["metrics"]["combat"]["impact_000a_unexplained_ty0"], 1)
@@ -781,6 +784,61 @@ class WeaponAbilityTests(unittest.TestCase):
                 self.assertEqual(combat["impact_000a_ty0"], 3)
                 self.assertEqual(combat["impact_000a_unexplained_ty0"], 1)
                 self.assertEqual(replay["checks"]["impact_crystal_ty_official"]["pass"], passed)
+
+
+def checks(data):
+    with TemporaryDirectory() as temp:
+        path = Path(temp) / "live.vgr"
+        path.write_bytes(data)
+        return verify_replay(path)["checks"]
+
+
+class ForcedMinionTests(unittest.TestCase):
+    @staticmethod
+    def replay(forced_at):
+        # Local Blitz d4ffff7e, minion 2517: pulled forward, then walks back.
+        def at(t, x):
+            return frame(t, 0x042E, struct.pack(">Iff2x", 2517, x, 1.5))
+
+        data = frame(0, 0x03F3, hero(273, 1500, 1, 16))
+        for t, x in ((1., -8.), (1.05, -5.33), (1.1, -5.7)):
+            if t == forced_at:
+                data += frame(t, 0x0403, struct.pack(">I4fB3x", 2517, 15., -5.33, 0., 1.5, 1))
+            data += at(t, x)
+        return checks(data)["minion_corr_042e_no_backjump"]["pass"]
+
+    def test_only_the_anchor_beside_a_forced_move_is_not_a_walking_step(self):
+        self.assertTrue(self.replay(1.))
+        self.assertFalse(self.replay(None))
+
+
+class SkaarfBurnTests(unittest.TestCase):
+    CONTACT = "000a0100"
+    BURN = "00100100"
+
+    def passes(self, *hits, template=255):
+        data = frame(0, 0x03F3, hero(template, 1504, 1, 20))
+        data += frame(0, 0x03F3, hero(257, 1501, 2, 17))
+        data += frame(10., 0x0430, struct.pack(">II6x", 1504, 1501))
+        for t, target, word in hits:
+            data += frame(t, 0x041E, struct.pack(">IIf", target, 1504, -20.) + bytes.fromhex(word) + bytes(6))
+        return checks(data)["no_dead_hero_actions"]["pass"]
+
+    def test_a_dead_skaarfs_burn_lasts_four_seconds_from_a_timely_contact(self):
+        contact = (13.5, 1501, self.CONTACT)
+        self.assertTrue(self.passes(contact, (17.5, 1501, self.BURN)))
+        # Contacts from before the death bound the burn as well.
+        self.assertTrue(self.passes((13.5, 1501, self.BURN)))
+        self.assertFalse(self.passes((14.5, 1501, self.BURN)))
+        for late in (
+            [contact, (17.6, 1501, self.BURN)],
+            [contact, (14.5, 1505, self.BURN)],
+            [contact, (14.5, 1501, self.CONTACT)],
+            [contact, (14.5, 1501, self.CONTACT), (18.2, 1501, self.BURN)],
+        ):
+            with self.subTest(late=late):
+                self.assertFalse(self.passes(*late))
+        self.assertFalse(self.passes(contact, (14.5, 1501, self.BURN), template=259))
 
 
 def inara_spawn(x, z, flat=0.0):

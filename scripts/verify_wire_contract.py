@@ -117,6 +117,8 @@ OP_MOVE_AND_FACE = 0x03FA
 OP_STOP_ACTOR = 0x03FB
 OP_FACE_DIR = 0x0401
 OP_AUTO_MOVE = 0x0403
+DEAD_HERO_HIT_WINDOW = 4.0
+TICK_SLACK = 0.05
 OP_ORBIT_START = 0x0406
 OP_ORBIT_END = 0x0407
 OP_TELEPORT_TO = 0x0409
@@ -453,6 +455,40 @@ def live_vgr_records(raw: bytes, label: str, previous: float = 0.0):
             raise ValueError(f"invalid frame time in {label} at record {i}")
         previous = time
     return rows
+
+
+class SkaarfBurns:
+    """Follow the burn a dead Skaarf leaves on a target.
+
+    A caster's death does not cancel effects it already released. In official
+    ARAL 8033dd36, actor 1503 dies at record 6876 and its ability still hits five
+    targets at records 8567-8585, before the respawn at 8947. Skaarf is not in
+    an official capture, so only his own timing bounds this rule: goop that
+    outlives him may touch a target within the usual window, and that contact
+    burns for four more seconds.
+    """
+
+    TEMPLATE = 255
+    BURN = bytes.fromhex("00100100")
+    SECONDS = 4.0
+
+    def __init__(self, heroes):
+        self.heroes = heroes
+        self.contacts = {}
+
+    def observe(self, source, target, t, body, died):
+        if body[12:16] == self.BURN or struct.unpack_from(">f", body, 8)[0] >= 0.0:
+            return
+        if died is None or t - died <= DEAD_HERO_HIT_WINDOW:
+            self.contacts[source, target] = t
+
+    def lingers(self, source, target, t, body):
+        contact = self.contacts.get((source, target))
+        return (
+            body[12:16] == self.BURN and contact is not None
+            and self.heroes.get(source, {}).get("template") == self.TEMPLATE
+            and t - contact <= self.SECONDS + TICK_SLACK
+        )
 
 
 def read_all_records(files: Sequence[Path]) -> List[Tuple[int, float, int, bytes]]:
@@ -2119,6 +2155,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     aral_reveal_jumps: List[dict] = []
     minion_corr_per_tick: Counter = Counter()
     minion_corr_hist = defaultdict(lambda: deque(maxlen=2))
+    minion_forced_t = {}
     minion_corr_backjumps = 0
 
     hero_ms18_total = 0
@@ -2134,6 +2171,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     hero_respawn_timers: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
     dead_hero_casts: List[dict] = []
     dead_hero_impacts: List[dict] = []
+    burns = SkaarfBurns(hero_meta)
     dead_hero_acted_after_death: set = set()
 
     # Rapid ability recast & per-team real effects tracking
@@ -2961,6 +2999,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                         hero_sim[a] = [rx, rz, t, rx, rz, False, eff_ms(a), t]
             elif op == OP_AUTO_MOVE:
                 minion_corr_hist.pop(a, None)
+                minion_forced_t[a] = t
         elif op == OP_RESPAWN_TIMER and len(body) >= 8:
             a, sec = struct.unpack_from(">If", body, 0)
             if a in hero_set and math.isfinite(sec) and sec > 0.0:
@@ -3174,7 +3213,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 prev_ev_t = hero_sim[a][7] if a in hero_sim else -999.0
                 sim_pos = advance_hero_sim(a, t)
                 if (
-                    not reveal and sim_pos is not None
+                    not reveal and not orbit_exit and sim_pos is not None
                     and (t - prev_ev_t) <= 2.5
                     and (t - hero_last_tp_death_t[a]) > 0.80
                 ):
@@ -3280,7 +3319,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                             if not (standard_blitz and is_unowned_lane_minion(a)
                                     and blitz_lane_arrival(records, start, record_index)):
                                 minion_corr_backjumps += 1
-                hist.append((t, x, z, record_index))
+                # The 042E beside a 0403 anchors the start of the slide. The next
+                # one reports its far end, so the pair is not a walking step.
+                if minion_forced_t.get(a) != t:
+                    hist.append((t, x, z, record_index))
         elif op == OP_PLAY_PFX and len(body) >= 24:
             pfx_total += 1
             ek, a = struct.unpack_from(">II", body, 0)
@@ -3490,9 +3532,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                             "hits_since_vis": src_hits_since_vis[src],
                             "reason": "no_vis_2s" if no_vis_2s else "unbacked_channel",
                         })
+            burns.observe(src, tgt, t, body, hero_dead_since.get(src))
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]
-                if dt_d > 4.0:
+                if dt_d > DEAD_HERO_HIT_WINDOW and not burns.lingers(src, tgt, t, body):
                     dead_hero_impacts.append({
                         "actor": src,
                         "hero": hero_meta[src]["name"],
