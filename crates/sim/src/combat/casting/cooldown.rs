@@ -58,6 +58,18 @@ impl Room<'_> {
         }
     }
 
+    /// Full cooldown of a learned ability at the actor's current rank, after
+    /// linear cooldown reduction. Some moves only start the client's timer
+    /// once their effect window ends, so no cast is available to read it from.
+    pub fn reduced_rank_cooldown(&self, actor: u32, slot: AbilitySlot) -> Option<f32> {
+        let index = self.index(actor)?;
+        let rank = self.entities.ability_ranks(index)[slot as usize];
+        let cooldowns = self.kit_wire_cooldowns(self.entities[index].type_id, slot, 0);
+        let base = *cooldowns.get(usize::from(rank.checked_sub(1)?))?;
+        let reduction = self.hero_stat_layers(index).cdr;
+        Some(crate::combat::apply_linear_cdr(base, reduction))
+    }
+
     /// ARAL 0428 carries the unrounded duration. Only a fresh, unchanged
     /// deadline can be identified this way. A recast, refund, snapshot or
     /// controller-owned timer must keep its actual remaining duration.

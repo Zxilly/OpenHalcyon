@@ -1726,6 +1726,27 @@ fn rank_cooldown(cooldowns: &[f32; 5], rank: u8) -> f32 {
     cooldowns[idx]
 }
 
+/// `0x0428` Set for a move whose client timer starts when its effect ends.
+fn full_cooldown(world: &World, actor: u32, slot: AbilitySlot, key: u32) -> Option<Message> {
+    let seconds = world.reduced_rank_cooldown(actor, slot)?;
+    Some(packets::modify_cooldown(
+        u32::from(wire_id(actor)),
+        key,
+        seconds,
+        halcyon_protocol::CooldownMode::Set,
+    ))
+}
+
+/// These moves send [`full_cooldown`] when their effect ends, not on release
+/// (ff8a37e1 #9435). The recording has no Weapon Path
+/// blink, so that one still starts its timer on release.
+fn cooldown_follows_effect(world: &World, actor: u32, type_id: u16, slot: AbilitySlot) -> bool {
+    match (EntityTemplate::from_raw(type_id), slot) {
+        (Some(EntityTemplate::Idris), AbilitySlot::A) => !world.idris_unlocked_paths(actor).0,
+        _ => false,
+    }
+}
+
 fn multiple_charges(world: &World, actor: u32, slot: AbilitySlot) -> bool {
     world
         .ability_charge_capacity(actor, slot)
@@ -3906,7 +3927,7 @@ fn collect_cast_release_followup(
                 CooldownMode::Set,
             ));
         }
-    } else {
+    } else if !cooldown_follows_effect(world, source, actor.type_id, slot) {
         batch.push(packets::modify_cooldown(
             caster_wire,
             fnv1a_32(ability_id),
@@ -6056,7 +6077,9 @@ fn collect_event_frames(
                     }
                     // Ordinary death at 99.435s clears both effects locally.
                     // Reboot at 53.826s leaves Alpha alive and sends both 0445s.
+                    // Idris's attack window also ends without a 0445 on death.
                     if (alpha::is_overload(active.definition)
+                        || idris::is_attack_window(active.definition)
                         || active.definition == BuffDefinition::GlaiveAfterburnKnockbackWindUp)
                         && world
                             .entities
@@ -6066,14 +6089,14 @@ fn collect_event_frames(
                         continue;
                     }
                     let mut batch = Vec::new();
+                    let mut shroudstep = idris::is_attack_window(active.definition)
+                        .then(|| state.idris_shroudsteps.get_mut(&target))
+                        .flatten();
                     let consumed_pair = active.definition
                         == BuffDefinition::IdrisRangedEmpoweredAttackAvailable
-                        && state
-                            .idris_shroudsteps
-                            .get_mut(&target)
-                            .is_some_and(|step| {
-                                step.finish_attack(active.target_wire, world.tick, &mut batch)
-                            });
+                        && shroudstep
+                            .as_mut()
+                            .is_some_and(|step| step.finish_attack(world, target, &mut batch));
                     if !(timed_out
                         && (active.expires_with_attribute()
                             || scope == ProjectileScope::Aral
@@ -6098,6 +6121,9 @@ fn collect_event_frames(
                         )
                     {
                         batch.push(m);
+                    }
+                    if let Some(step) = shroudstep {
+                        step.start_cooldown(world, target, &mut batch);
                     }
                     if active.definition == BuffDefinition::AmaelPowerPoseDamage {
                         batch.push(amael::power_delta(active.target_wire, false));
@@ -6394,7 +6420,9 @@ fn collect_event_frames(
             }
             Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
                 let mut batch = Vec::new();
-                state.idris_shroudsteps.remove(&id);
+                if let Some(step) = state.idris_shroudsteps.remove(&id) {
+                    step.finish_death(world, id, &mut batch);
+                }
                 state.idris_swings.remove(&id);
                 state.alpha_terminations.remove(&id);
                 state.alpha_scans.remove(&id);
@@ -6483,8 +6511,9 @@ fn collect_event_frames(
                     .collect();
                 for key in dead_sim_buff_keys {
                     if let Some(active) = state.sim_buffs.remove(&key) {
-                        if let Some(m) =
-                            packets::end_buff(active.target_wire, active.wire_instance, false)
+                        if !idris::is_attack_window(active.definition)
+                            && let Some(m) =
+                                packets::end_buff(active.target_wire, active.wire_instance, false)
                         {
                             batch.push(m);
                         }

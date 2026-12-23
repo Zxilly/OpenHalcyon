@@ -10,12 +10,14 @@ use halcyon_data::IdrisBasicAttack;
 use halcyon_protocol::{
     BuffApplication, BuffExtras, BuffPrefix, Fields, ImpactBody, Opcode, PlayPointAbilityBody,
 };
+use halcyon_sim::AbilitySlot;
 
 // ARAL 01 (ff8a37e1). All nine Shroudstep dashes carry these two
 // independent timers. The observed 0.6 s field is 0x38cc.
 const DONT_CATCH_SECONDS: f32 = 0.599_609_4;
 const STAMINA_PAUSE_SECONDS: f32 = 2.2;
 const EMPOWERED_SECONDS: f32 = 4.;
+const SHROUDSTEP_COOLDOWN: u32 = halcyon_data::fnv1a_32_const("Ability__Idris__A");
 
 /// The two path flags describe inventory or talent state. A temporary
 /// effect or another actor's buff must never restore a path on seek.
@@ -85,11 +87,21 @@ impl AbilityWireState {
     }
 }
 
+/// 828 alone, or both 828 and 829 on the Crystal Path.
+pub(super) const fn is_attack_window(definition: BuffDefinition) -> bool {
+    matches!(
+        definition,
+        BuffDefinition::IdrisAEmpoweredAttackAvailable
+            | BuffDefinition::IdrisRangedEmpoweredAttackAvailable
+    )
+}
+
 pub(super) struct Shroudstep {
     started: u64,
     dont_catch: u32,
     stamina: u32,
     melee: Option<u32>,
+    cooldown_pending: bool,
 }
 
 impl Shroudstep {
@@ -131,15 +143,48 @@ impl Shroudstep {
         }
     }
 
-    pub(super) fn finish_attack(&mut self, wire: u32, tick: u64, batch: &mut Vec<Message>) -> bool {
+    fn window_end(&self) -> u64 {
+        self.started + super::seconds_to_ticks(EMPOWERED_SECONDS)
+    }
+
+    /// An attack ends both halves of the Crystal Path pair. The cooldown
+    /// goes between them (ff8a37e1 #27465..27468 and #72208..72210).
+    pub(super) fn finish_attack(
+        &mut self,
+        world: &World,
+        actor: u32,
+        batch: &mut Vec<Message>,
+    ) -> bool {
         let Some(instance) = self.melee.take() else {
             return false;
         };
-        let consumed = tick < self.started + super::seconds_to_ticks(EMPOWERED_SECONDS);
+        let consumed = world.tick < self.window_end();
         if consumed {
+            let wire = u32::from(wire_id(actor));
             batch.extend(super::packets::end_buff(wire, instance, false));
+            self.start_cooldown(world, actor, batch);
         }
         consumed
+    }
+
+    /// Shroudstep recharges once its attack window ends, not on the dash.
+    pub(super) fn start_cooldown(&mut self, world: &World, actor: u32, batch: &mut Vec<Message>) {
+        if std::mem::take(&mut self.cooldown_pending) {
+            batch.extend(super::full_cooldown(
+                world,
+                actor,
+                AbilitySlot::A,
+                SHROUDSTEP_COOLDOWN,
+            ));
+        }
+    }
+
+    /// Death ends a window that is still open. The client drops 828 itself,
+    /// so only the cooldown follows 0430 (ff8a37e1 #9434..9435).
+    pub(super) fn finish_death(mut self, world: &World, actor: u32, batch: &mut Vec<Message>) {
+        if world.tick <= self.window_end() {
+            self.start_cooldown(world, actor, batch);
+        }
     }
 }
 
@@ -160,6 +205,7 @@ pub(super) fn shroudstep(
             .then(|| state.alloc_buff()),
         dont_catch: state.alloc_buff(),
         stamina: state.alloc_buff(),
+        cooldown_pending: true,
     };
     if let Some(instance) = step.melee {
         batch.extend(super::packets::apply_buff(
