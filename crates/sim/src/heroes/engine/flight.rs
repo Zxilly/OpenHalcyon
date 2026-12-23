@@ -252,12 +252,13 @@ impl Room<'_> {
                 .is_some_and(|kit| self.tick < kit.forced_move_lock_until)
     }
 
-    fn release_dash(&mut self, i: usize, landing_tick: u64) {
+    pub(super) fn release_dash(&mut self, i: usize, landing_tick: u64) {
         let tick = self.tick;
         let kit = self.entities.hero_kit_or_insert(i);
         if kit.forced_move_lock_until == landing_tick {
             kit.forced_move_lock_until = tick;
         }
+        self.entities.combat_clock_mut(i).dashing_until = 0;
     }
 
     pub(super) fn interrupt_at_bulwark(

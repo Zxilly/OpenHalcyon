@@ -2117,6 +2117,10 @@ impl Room<'_> {
                 hash.update(b"displaced until");
                 hash.update(clock.displaced_until.to_be_bytes());
             }
+            if clock.dashing_until > self.tick {
+                hash.update(b"dashing until");
+                hash.update(clock.dashing_until.to_be_bytes());
+            }
             if let Some(peer) = clock.tank_peer {
                 hash.update(b"tank peer");
                 hash.update(peer.id.to_be_bytes());

@@ -754,7 +754,7 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
         }
     }
     r.world.tick += 1;
-    r.tick_observers(&[launch]);
+    r.tick_observers(std::slice::from_ref(&launch));
     assert!(
         observers[0]
             .try_recv()
@@ -775,6 +775,77 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
             .values()
             .all(|o| !o.view.mirror.in_forced_move(3, r.world.tick))
     );
+
+    // ff8a37e1 #9297..9299: the knockback, where it caught the hero, then 19.
+    // The 25 knockbacks of heroes that were not dashing send no marker.
+    for dashing in [true, false] {
+        r.world.tick += 40;
+        if dashing {
+            r.tick_observers(std::slice::from_ref(&launch));
+            r.world.tick += 1;
+        }
+        for rx in &mut observers {
+            while rx.try_recv().is_ok() {}
+        }
+        let mut events = vec![Event::Combat(CombatEvent::ForcedMove {
+            actor: 3,
+            source: 1,
+            kind: halcyon_sim::ForcedMoveKind::Knockback,
+            lock: None,
+            origin: position,
+            destination: Position {
+                x: position.x - 3.,
+                ..position
+            },
+            speed: 20.,
+            height: 0.,
+            duration_seconds: 0.15,
+        })];
+        if dashing {
+            events.push(interruption(ForcedMoveInterruption::Knockback));
+        }
+        r.tick_observers(&events);
+        let records = std::iter::from_fn(|| observers[0].try_recv().ok())
+            .flatten()
+            .collect::<Batch>();
+        let push = records
+            .iter()
+            .position(|m| m.is(Opcode::AutoMoveTo))
+            .unwrap();
+        assert!(!records.iter().any(stopped));
+        let located = Message::position(1502, position.x, position.y);
+        let marked = |m: &Message| {
+            m.is(Opcode::ApplyBuffCompact)
+                && m.body[14..16]
+                    == BuffDefinition::DisplacementInterruption
+                        .as_raw()
+                        .to_be_bytes()
+        };
+        if dashing {
+            assert_eq!(records[push + 1], located);
+            // The capture's 043E without its padding, actor and buff instance.
+            let mut expected = [
+                0, 0, 5, 0xdc, 0, 0, 5, 0xdc, 0x38, 0, 0, 0, 0x13, 0xe2, 0, 0x13,
+            ];
+            let marker = &records[push + 2];
+            assert!(marked(marker));
+            for actor in [0, 4] {
+                expected[actor..actor + 4].copy_from_slice(&1502_u32.to_be_bytes());
+            }
+            expected[10..14].copy_from_slice(&marker.body[10..14]);
+            assert_eq!(marker.body.as_slice(), expected);
+            assert_eq!(records.iter().filter(|m| **m == located).count(), 1);
+        }
+        assert_eq!(
+            records.iter().filter(|m| marked(m)).count(),
+            usize::from(dashing)
+        );
+        assert!(
+            !std::iter::from_fn(|| observers[1].try_recv().ok())
+                .flatten()
+                .any(|m| marked(&m))
+        );
+    }
 }
 
 #[tokio::test]

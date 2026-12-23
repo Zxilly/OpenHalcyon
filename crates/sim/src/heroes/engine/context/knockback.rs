@@ -167,6 +167,7 @@ impl Knockback {
                         _ => None,
                     };
                     let source = ctx.caster_id();
+                    let broke_dash = ctx.break_dash(target);
                     let lock = ctx.room.displace(target, source, duration, hold);
                     ctx.events.push(
                         crate::CombatEvent::ForcedMove {
@@ -182,6 +183,9 @@ impl Knockback {
                         }
                         .into(),
                     );
+                    if broke_dash {
+                        ctx.report_broken_dash(actor, start);
+                    }
                 }
             }
         }

@@ -155,6 +155,9 @@ pub(crate) struct ActorCombatClock {
     /// Minion pursuit and controlled knockbacks resume only after landing.
     #[serde(skip)]
     pub(crate) displaced_until: u64,
+    /// Landing tick of the actor's own dash. Zero once any other motion owns it.
+    #[serde(skip)]
+    pub(crate) dashing_until: u64,
     pub next_attack: u64,
     /// The actor owns one interruptible action. Flights own themselves.
     #[serde(skip_serializing_if = "Option::is_none")]

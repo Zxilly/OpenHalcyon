@@ -124,6 +124,7 @@ fn reset_defeated_actor_state(
         }
         clock.interrupt_attack();
         clock.displaced_until = 0;
+        clock.dashing_until = 0;
         ability.cast = None;
         ability.status = Default::default();
         if expected_id.is_some() {

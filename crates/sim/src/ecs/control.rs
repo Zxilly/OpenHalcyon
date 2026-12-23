@@ -57,11 +57,14 @@ impl Room<'_> {
     /// the next motion happens to share the destination and deadline.
     pub(crate) fn replace_motion(&mut self, index: usize, ticks: u64) {
         self.entities.status_mut(index).displacement = None;
-        self.entities.combat_clock_mut(index).displaced_until = if ticks > 0 {
+        let displaced_until = if ticks > 0 {
             self.tick.saturating_add(ticks)
         } else {
             0
         };
+        let clock = self.entities.combat_clock_mut(index);
+        clock.displaced_until = displaced_until;
+        clock.dashing_until = 0;
     }
 
     pub(crate) fn displace(

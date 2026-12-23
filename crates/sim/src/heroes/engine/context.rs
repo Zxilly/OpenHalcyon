@@ -2047,7 +2047,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         duration_seconds: f32,
     ) {
         let source = self.caster_id();
+        let mut broke_dash = false;
         if let Some(index) = self.room.index(actor) {
+            broke_dash = kind == crate::ForcedMoveKind::Knockback && self.break_dash(index);
             // A pull owns its target until the announced slide ends. A hero
             // walking out of it would leave the path every client draws.
             let slides = match kind {
@@ -2061,6 +2063,10 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 0
             };
             self.room.replace_motion(index, ticks);
+            if kind == crate::ForcedMoveKind::Dash {
+                self.room.entities.combat_clock_mut(index).dashing_until =
+                    self.tick + seconds_to_ticks(duration_seconds);
+            }
         }
         // Fearsome Shade starts fear and a knockback on the same impact.
         // Walking the victim during the slide would move it past the
@@ -2084,6 +2090,33 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 height,
                 duration_seconds,
                 lock: None,
+            }
+            .into(),
+        );
+        if broke_dash {
+            self.report_broken_dash(actor, origin);
+        }
+    }
+
+    /// Takes an unfinished dash away from an actor that is being knocked back.
+    /// The old path may neither drag the actor along nor keep its order locked.
+    fn break_dash(&mut self, index: usize) -> bool {
+        let landing = self.room.entities.combat_clock(index).dashing_until;
+        if landing <= self.tick {
+            return false;
+        }
+        self.supersede_flights(index);
+        self.room.release_dash(index, landing);
+        true
+    }
+
+    /// ff8a37e1 #9297..9299 and #23959..23961: this follows the knockback.
+    fn report_broken_dash(&mut self, actor: u32, position: Position) {
+        self.events.push(
+            crate::CombatEvent::ForcedMoveInterrupted {
+                actor,
+                position,
+                reason: crate::ForcedMoveInterruption::Knockback,
             }
             .into(),
         );

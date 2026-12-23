@@ -8563,6 +8563,91 @@ fn dash_interrupted_by_a_new_bulwark_stops_once_and_never_lands() {
     }
 }
 
+// ff8a37e1 #9297..9299 (Idris) and #23959..23961 (Alpha). None of the other 25
+// knockbacks in that match hit a dashing hero, and none carries the marker.
+#[test]
+fn knockback_reports_the_dash_it_breaks_and_nothing_else() {
+    use crate::heroes::engine::KitEffect;
+    use crate::{ForcedMoveInterruption, ForcedMoveKind};
+    let interrupted =
+        |e: &Event| matches!(e, Event::Combat(CombatEvent::ForcedMoveInterrupted { .. }));
+    for (hero, slot) in [("Idris", AbilitySlot::A), ("Alpha", AbilitySlot::B)] {
+        // Knocked back in flight, after landing, and without any dash.
+        for (dashes, waited, broken) in [(true, 1, true), (true, 60, false), (false, 1, false)] {
+            let (mut world, id, _, enemy) =
+                prepare_hero_matchup(kit_spec_by_hero_id(hero).unwrap(), 516);
+            let lance = world.index(enemy).unwrap();
+            world.entities[lance].type_id = kit_spec_by_hero_id("Lance").unwrap().type_id;
+            // The weapon path would turn Shroudstep into a blink.
+            world.entities[0].item_stats.bonus_weapon = 0.;
+            let mut events = vec![];
+            if dashes {
+                let far = Position { x: 29.5, y: 0. };
+                world.entities.set_position(lance, far);
+                let aim = match slot {
+                    AbilitySlot::B => CastTarget::Entity(enemy),
+                    _ => CastTarget::Point(far),
+                };
+                world
+                    .kit_execute_release(0, slot, 1, aim, &mut events)
+                    .unwrap();
+                assert!(events.iter().any(|e| matches!(e,
+                    Event::Combat(CombatEvent::ForcedMove { actor, kind: ForcedMoveKind::Dash, .. })
+                        if *actor == id
+                )), "{hero}: {events:?}");
+            }
+            for tick in 1..=waited {
+                world.tick = tick;
+                world.advance_spell_family::<KitEffect>(&mut events);
+            }
+            assert!(!events.iter().any(interrupted));
+            events.clear();
+            let origin = world.entities.position(0);
+            let from = Position {
+                x: origin.x + 1.,
+                ..origin
+            };
+            HeroKitContext::new(&mut world, &mut events, lance).knockback_with_speed(
+                0,
+                from,
+                3.,
+                0.,
+                Some(20.),
+            );
+            let push = events
+                .iter()
+                .position(|e| {
+                    matches!(e,
+                        Event::Combat(CombatEvent::ForcedMove {
+                            actor, kind: ForcedMoveKind::Knockback, ..
+                        }) if *actor == id
+                    )
+                })
+                .expect("knockback");
+            assert_eq!(
+                matches!(events.get(push + 1),
+                    Some(Event::Combat(CombatEvent::ForcedMoveInterrupted {
+                        actor, position, reason: ForcedMoveInterruption::Knockback,
+                    })) if *actor == id && *position == origin
+                ),
+                broken,
+                "{hero} dashes={dashes} after {waited}"
+            );
+            // The broken dash neither reports again nor drags the hero back.
+            let pushed = world.entities.position(0);
+            for tick in waited + 1..=waited + 20 {
+                world.tick = tick;
+                world.advance_spell_family::<KitEffect>(&mut events);
+                assert_eq!(world.entities.position(0), pushed, "{hero}");
+            }
+            assert_eq!(
+                events.iter().filter(|e| interrupted(e)).count(),
+                usize::from(broken)
+            );
+        }
+    }
+}
+
 #[test]
 fn caine_triple_tap_spends_at_launch_and_reduces_once_more_only_on_hit() {
     use crate::heroes::engine::KitEffect;

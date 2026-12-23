@@ -291,22 +291,38 @@ impl<'a> Plan<'a> {
                 }) => {
                     // ARAL 00 #6722 and #99804. The interrupting field is
                     // separate from the actor's own half-second marker.
-                    let replaced =
-                        legacy && *reason == halcyon_sim::ForcedMoveInterruption::BrightBulwark;
+                    use halcyon_sim::ForcedMoveInterruption as Reason;
+                    let replaced = match reason {
+                        Reason::Unspecified => false,
+                        Reason::BrightBulwark => legacy,
+                        Reason::Knockback => true,
+                    };
                     if replaced {
-                        let wire = u32::from(super::wire_id(*actor));
+                        let wire = super::wire_id(*actor);
                         let marker = super::packets::apply_buff(
-                            wire,
-                            wire,
+                            wire.into(),
+                            wire.into(),
                             state.alloc_buff(),
                             halcyon_protocol::BuffDefinition::DisplacementInterruption,
                             0.5,
                         )
-                        .expect("Bulwark interruption");
-                        at.pair(*actor, *actor, vec![marker]);
+                        .expect("dash interruption");
+                        // ff8a37e1 #9297..9299: 0403, 042E, 043E. A locked
+                        // launch has already sent the same origin.
+                        let anchored = !matches!(reason, Reason::Knockback)
+                            || matches!(
+                                index.checked_sub(1).and_then(|before| events.get(before)),
+                                Some(Event::Combat(CombatEvent::ForcedMove { lock: Some(_), .. }))
+                            );
+                        let anchor =
+                            (!anchored).then(|| Message::position(wire, position.x, position.y));
+                        at.pair(*actor, *actor, anchor.into_iter().chain([marker]).collect());
                     }
-                    let stop = motion::Change::interrupt(world, *actor, *position, replaced);
-                    plan.movements.push((index, stop));
+                    // The knockback's own 0403 already owns the movement.
+                    if *reason != Reason::Knockback {
+                        let stop = motion::Change::interrupt(world, *actor, *position, replaced);
+                        plan.movements.push((index, stop));
+                    }
                 }
                 Event::Item(_) if aral => {
                     if let Some(item) = item_debuffs::event(event) {

@@ -91,6 +91,8 @@ pub enum ForcedMoveInterruption {
     #[default]
     Unspecified,
     BrightBulwark,
+    /// The knockback announced just before this event owns the movement.
+    Knockback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
