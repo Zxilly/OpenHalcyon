@@ -428,6 +428,29 @@ flag-1 scene entry to the other ARAL seats whose own hero registration has
 been written. The encrypted six-seat test checks the order, handle, seat
 and registered actor for five successive arrivals.
 
+### Bytes that vary with match state
+
+The parity report flags body offsets that change in only one of two matches.
+These follow the match and are not constants:
+
+- 0x043F +22..25 is the second raw word. Locally it is nonzero only for
+  definition 610, where it carries one axis of Skye's landing line. The Solo
+  reference never applies definition 610.
+- 0x041E +12 is the high byte of the 16-bit presentation word. Local values
+  above 255 include 394 (Skye) and 458 (Lorelai). The official 8033dd36 stream
+  contains 1034, so the high byte is in use. No official stream here contains
+  458, so that particular value has no independent confirmation.
+- 0x042B +7 is the second mask byte. In the local Solo match it is nonzero only
+  on template 392 devices, which the Solo reference never spawns.
+
+0x043E and 0x043F +10..11 are a real difference. They are the high half of the
+buff instance. Official instances stay below 17,400 and never move to another
+target or definition. Local ranges encode their owner in the high bits, reach
+`0x7000_0000`, and reused 61 instances for a different target or definition in
+one Solo recording and 33 in one ARAL recording. That match also applied over
+97,000 instances, mostly definitions 61, 187 and 217, so renumbering alone
+would still pass 65,535. This is not corrected yet.
+
 ### ARAL and Solo Rise pre-respawn relocation
 
 All 63 flag-1 `0409` actions in seven recordings pair one-to-one with the next `0432` of the same hero, including the first and last occurrences. Each immediately precedes a same-timestamp `042E` with identical actor and X/Z. The coordinates exactly match that hero's opening pad. Relocation height is 1.3 on team 0 and 1.5 on team 1. The later respawn followed in 0.177–0.423 seconds (median 0.304). Resource, visibility and some inventory updates can intervene before the respawn. The traces include eight relocations of the recording player's hero, 29 of allies and 26 of opponents.
