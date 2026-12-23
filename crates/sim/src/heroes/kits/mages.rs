@@ -3057,3 +3057,41 @@ pub(super) static WARHAWK: HeroKitSpec = HeroKitSpec::new(
         .with_exec(warhawk_c_cast),
 )
 .with_variants(WARHAWK_VARIANTS);
+
+#[test]
+fn malene_shadow_dash_announces_the_point_terrain_lets_it_reach() {
+    // Local Blitz d4777f7f at 248.65. A wall stopped the dash after 0.35
+    // seconds while every client slid on to the unreachable goal.
+    let mut world = crate::World::new(3, 2);
+    world.enable_builtin_hero_kits();
+    world.entities[0].type_id = T::Malene.as_raw();
+    // The validation lane has a rock starting at (18, 2).
+    let origin = Position { x: 14., y: 3. };
+    world.entities.set_position(0, origin);
+    let mut events = Vec::new();
+    malene_b2_cast(
+        &mut HeroKitContext::new(&mut world, &mut events, 0),
+        AbilitySlot::B,
+        3,
+        CastTarget::Point(Position { x: 24., y: 3. }),
+    )
+    .unwrap();
+    let (destination, speed) = events
+        .iter()
+        .find_map(|event| match event {
+            crate::Event::Combat(crate::CombatEvent::ForcedMove {
+                destination, speed, ..
+            }) => Some((*destination, *speed)),
+            _ => None,
+        })
+        .unwrap();
+    let distance = origin.dist(destination);
+    assert!((3.9..4.).contains(&distance), "{destination:?}");
+    // Ten units in 1.5 seconds, rounded to whole ticks.
+    assert!((speed - 10. / 1.5).abs() < 0.3, "{speed}");
+    for _ in 0..(distance / speed * crate::TICK_HZ as f32).round() as usize {
+        assert_ne!(world.entities.position(0), destination);
+        world.step();
+    }
+    assert!(world.entities.position(0).dist(destination) < 1e-4);
+}

@@ -3163,6 +3163,19 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                         }
                     }
                 } else {
+                    // Only the ARAL leaps cross terrain. Every other dash ends at
+                    // the first obstacle, so announce that point and keep the pace.
+                    let reach = origin.dist(goal);
+                    let goal = if tracked.is_some() && self.room.is_aral_lane() {
+                        goal
+                    } else {
+                        self.clip_motion(origin, goal)
+                    };
+                    let dur = if reach > 0. {
+                        dur * origin.dist(goal) / reach
+                    } else {
+                        dur
+                    };
                     let dur_ticks = if afterburn {
                         (dur * TICK_HZ as f32).ceil() as u64
                     } else {
