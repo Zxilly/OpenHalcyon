@@ -2760,7 +2760,10 @@ impl Room {
                 && (revealed_fatal
                     || !known(source)
                         && (current.contains(&target)
-                    || messages::is_structure(&self.world, target)
+                    // A lane bolt may outlive its minion. Hero spells on a
+                    // hidden structure keep the sight rule.
+                    || (messages::is_structure(&self.world, target)
+                        && presentation.is_none_or(|d| d.source_kind != Some(Kind::Hero)))
                     // Solo continues to replicate registered heroes through
                     // fog. A delayed spell or burn may outlive its caster.
                     // Dropping the contact here also loses its 048D damage.
