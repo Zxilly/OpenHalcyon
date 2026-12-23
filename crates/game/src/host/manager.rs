@@ -800,6 +800,7 @@ impl Rooms {
             last_active: Instant::now(),
             phase_start: Instant::now(),
             last_roster: Instant::now(),
+            last_readiness: Instant::now(),
         };
         crate::modes::fun_modes::init_room_mode(&mut room);
         room.event(

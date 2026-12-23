@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 const LOADING_COUNTDOWN: Duration = Duration::from_secs(7);
+const READINESS_INTERVAL: Duration = Duration::from_secs(1);
 // A matched_partners reply may be the last state CE sees before its
 // allocation poll. Bound the wait for seats which never connect.
 const INITIAL_DRAFT_GRACE: Duration = Duration::from_secs(80);
@@ -121,6 +122,21 @@ impl Room {
         records
     }
 
+    fn publish_aral_readiness(&mut self) {
+        if self.last_readiness.elapsed() < READINESS_INTERVAL {
+            return;
+        }
+        self.last_readiness = Instant::now();
+        let table = transport::TeamBatch::new(vec![scene::readiness_table(self)]);
+        for seat in &self.seats {
+            if seat.preamble.scene_requested()
+                && let Some(peer) = &seat.peers[0]
+            {
+                peer.send(transport::Delivery::Team(table.clone()));
+            }
+        }
+    }
+
     pub(super) fn aral_progress(&mut self) {
         if !self.seats.iter().all(|seat| seat.peers[0].is_some()) {
             return;
@@ -146,6 +162,9 @@ impl Room {
             RoomPhase::Loading => {
                 aral::shop::refresh_loading(self);
                 self.start_control_world();
+                if self.phase == RoomPhase::Loading {
+                    self.publish_aral_readiness();
+                }
             }
             _ => {}
         }

@@ -442,6 +442,122 @@ fn readiness_requires_order_and_authenticated_actor_id() {
 }
 
 #[tokio::test]
+async fn aral_loading_emits_periodic_readiness_tables_until_all_confirmed() {
+    use crate::Opcode;
+    use halcyon_protocol::{ConfirmSceneOwnerBody, SceneReadinessRow, SceneReadinessRowsBody};
+    use tokio::sync::{mpsc, watch};
+
+    const FIRST_ACTOR: u32 = 1500;
+    let rooms = Rooms::new(Ipv4Addr::LOCALHOST.into(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    let players: Vec<_> = (0..SEATS).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            players: players.clone(),
+            teams: Vec::new(),
+            mode: "casual_aral".into(),
+            difficulty: None,
+            talent_levels: Vec::new(),
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    room.admitted = true;
+    let mut streams = Vec::new();
+    for player in players {
+        let (tx, rx) = mpsc::channel(128);
+        room.attach(player, tx, watch::channel(false).0).unwrap();
+        streams.push(rx);
+    }
+    let mut check = |ready: Option<&[usize]>, started: bool| {
+        for (viewer, stream) in streams.iter_mut().enumerate() {
+            let mut tables = Vec::new();
+            let mut starts = 0;
+            while let Ok(batch) = stream.try_recv() {
+                for m in batch.into_records() {
+                    if m.is(Opcode::SceneReadinessRows) {
+                        tables.push(SceneReadinessRowsBody::read_body(&m.body).unwrap());
+                    }
+                    starts += usize::from(m.is(Opcode::StartMatch));
+                }
+            }
+            assert_eq!(starts, usize::from(started), "seat {viewer}");
+            assert_eq!(tables.len(), usize::from(ready.is_some()), "seat {viewer}");
+            if let Some(ready) = ready {
+                for (i, row) in tables[0].rows.iter().enumerate() {
+                    if i < SEATS {
+                        assert_eq!(
+                            (row.reference, row.gate, row.flag),
+                            (FIRST_ACTOR + i as u32, 1, u8::from(ready.contains(&i)))
+                        );
+                    } else {
+                        assert_eq!(*row, SceneReadinessRow::default());
+                    }
+                }
+            }
+        }
+    };
+
+    room.last_readiness -= Duration::from_secs(1);
+    room.tick();
+    assert_eq!(room.phase, RoomPhase::HeroSelect);
+    check(None, false);
+    room.phase_start -= Duration::from_secs_f32(DRAFT_SECONDS);
+    room.tick();
+    assert_eq!(room.phase, RoomPhase::Loading);
+    assert_eq!(room.last_readiness, room.phase_start);
+    room.last_readiness -= Duration::from_secs(1);
+    room.tick();
+    check(None, false);
+
+    for seat in 0..SEATS {
+        let actor = FIRST_ACTOR + seat as u32;
+        for request in [
+            Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+            ConfirmSceneOwnerBody { actor, flag: 1 }.encode_padded(),
+        ] {
+            let response = room.receive(seat, 0, request).unwrap();
+            assert!(!response.iter().any(|m| m.is(Opcode::SceneReadinessRows)));
+        }
+        room.seats[seat].world_actor_written = true;
+    }
+    room.last_readiness -= Duration::from_secs(1);
+    room.tick();
+    assert_eq!(room.world.tick, 0);
+    check(Some(&[]), false);
+    let confirm = |room: &mut Room, seat| {
+        let response = room
+            .receive(seat, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
+            .unwrap();
+        assert!(!response.iter().any(|m| m.is(Opcode::SceneReadinessRows)));
+    };
+    for seat in [0, 2, 5] {
+        confirm(&mut room, seat);
+    }
+    room.tick();
+    check(None, false);
+    room.last_readiness -= Duration::from_secs(1);
+    room.tick();
+    assert_eq!(room.world.tick, 0);
+    check(Some(&[0, 2, 5]), false);
+
+    for seat in [1, 3, 4] {
+        confirm(&mut room, seat);
+    }
+    // A due broadcast on the final confirmation must yield to 03EF.
+    room.last_readiness -= Duration::from_secs(1);
+    room.tick();
+    assert_eq!(room.phase, RoomPhase::Running);
+    assert_eq!(room.world.tick, 0);
+    check(None, true);
+    room.last_readiness -= Duration::from_secs(1);
+    room.tick();
+    assert_eq!(room.world.tick, 1);
+    check(None, false);
+}
+
+#[tokio::test]
 async fn six_authenticated_aral_streams_cross_into_game_without_reconnect() {
     play_six_seats(Scenario::Crystal).await;
 }

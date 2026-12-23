@@ -501,6 +501,7 @@ pub(crate) struct Room {
     pub(crate) last_active: Instant,
     pub(crate) phase_start: Instant,
     pub(crate) last_roster: Instant,
+    pub(crate) last_readiness: Instant,
 }
 
 impl Room {
@@ -532,6 +533,9 @@ impl Room {
         if self.phase != phase {
             self.phase = phase;
             self.phase_start = Instant::now();
+            if phase == RoomPhase::Loading {
+                self.last_readiness = self.phase_start;
+            }
             self.since = Utc::now();
             self.event(
                 EventKind::PhaseChanged,

@@ -148,6 +148,29 @@ pub(crate) fn begin_loading(room: &Room) -> Batch {
         .collect()
 }
 
+pub(crate) fn readiness_table(room: &Room) -> Message {
+    let mut table = halcyon_protocol::SceneReadinessRowsBody::default();
+    for (index, (row, actor)) in table
+        .rows
+        .iter_mut()
+        .zip(room.world.entities.iter_views().take(room.picks.len()))
+        .enumerate()
+    {
+        *row = halcyon_protocol::SceneReadinessRow {
+            reference: u32::from(messages::wire_id(actor.id)),
+            gate: 1,
+            flag: u8::from(
+                actor.bot
+                    || room
+                        .seats
+                        .get(index)
+                        .is_some_and(|seat| seat.preamble.confirmed()),
+            ),
+        };
+    }
+    table.encode()
+}
+
 pub(crate) fn solo_table(room: &Room) -> Message {
     let mut table = halcyon_protocol::SceneReadinessRowsBody::default();
     for (row, actor) in table

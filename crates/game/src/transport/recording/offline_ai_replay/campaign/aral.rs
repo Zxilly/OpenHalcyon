@@ -7,7 +7,8 @@ use crate::{Room, RoomPhase};
 use halcyon_data::EntityTemplate::{self, *};
 use halcyon_protocol::TalentSelection::{self, NoTalent, Slot0, Slot1, Slot2};
 use halcyon_protocol::{
-    ConfirmSceneOwnerBody, MatchSettingsBody, ReplayReader, SceneSettingsBody, ce::KnownQueue,
+    ConfirmSceneOwnerBody, MatchSettingsBody, ReplayReader, SceneReadinessRowsBody,
+    SceneSettingsBody, ce::KnownQueue,
 };
 use halcyon_types::{MatchHost, Reservation};
 use std::time::Instant;
@@ -169,6 +170,10 @@ fn enter_scene(
         room.seats[seat].world_actor_written = true;
     }
     for seat in 0..SEATS {
+        // Advance only the readiness broadcast, leaving the shop and income clock alone.
+        room.last_readiness -= Duration::from_secs(1);
+        room.tick();
+        drain(&mut streams, &mut opening);
         let response = room
             .receive(seat, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
             .unwrap();
@@ -181,6 +186,15 @@ fn enter_scene(
     }
     assert_eq!(room.phase, RoomPhase::Running);
     assert_eq!(room.world.tick, 0);
+    let ready_counts: Vec<_> = opening[viewer]
+        .iter()
+        .filter(|m| m.is(Opcode::SceneReadinessRows))
+        .map(|m| {
+            let table = SceneReadinessRowsBody::read_body(&m.body).unwrap();
+            table.rows.iter().filter(|row| row.flag == 1).count()
+        })
+        .collect();
+    assert_eq!(ready_counts, [0, 1, 2, 3, 4, 5]);
     assert!(
         opening
             .iter()
