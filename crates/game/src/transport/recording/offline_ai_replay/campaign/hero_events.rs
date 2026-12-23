@@ -131,6 +131,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | VaryaStrikeHit { source, .. }
         | VaryaStormStarted { source, .. }
         | CelesteSupernova { source, .. }
+        | CelesteHeliogenesisRecovery { source, .. }
         | CelesteImpact { source, .. }
         | RonaFortified { source, .. }
         | RonaGroundSlow { source, .. }

@@ -231,3 +231,120 @@ async fn caine_death_during_triple_tap_emits_no_recovery_or_fast_cast_cancel() {
         );
     }
 }
+
+/// Celeste as entity 3 (wire 1502), the actor of the recorded casts.
+const CELESTE_INDEX: usize = 2;
+const CELESTE_ID: u32 = 3;
+
+fn celeste_room(
+    level: u8,
+) -> (
+    std::sync::Arc<std::sync::Mutex<Room>>,
+    [mpsc::Receiver<Delivery>; 3],
+) {
+    let (shared, first, ally, enemy) = setup_5v5_room_with_two_peers(243, 244, 243);
+    {
+        let mut room = shared.lock().unwrap();
+        assert_eq!(room.world.entities[CELESTE_INDEX].id, CELESTE_ID);
+        draft(&mut room, CELESTE_INDEX, "Celeste", level);
+        room.world
+            .entities
+            .set_position(CELESTE_INDEX, Position { x: 11., y: 0. });
+        room.world
+            .command(CELESTE_ID, Command::Learn(AbilitySlot::A))
+            .unwrap();
+        room.tick();
+    }
+    (shared, [first, ally, enemy])
+}
+
+fn heliogenesis(room: &mut Room) -> bool {
+    let target = CastTarget::Point(room.world.entities.position(5));
+    let slot = AbilitySlot::A;
+    room.world
+        .command(CELESTE_ID, Command::Cast { slot, target })
+        .is_ok()
+}
+
+fn buffs_on(records: &[Message], target: u32) -> Vec<(usize, u16)> {
+    records
+        .iter()
+        .enumerate()
+        .filter_map(|(at, m)| match m.fields().ok()? {
+            Fields::BuffApplication(b) if b.prefix.target == target => {
+                Some((at, b.prefix.definition))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn celeste_heliogenesis_emits_shared_attack_recovery_matching_aral_levels() {
+    // 8033dd36, Celeste 1502: 0.35 s over 1.00 + 0.0227 per level.
+    for (level, body) in [
+        (4, "000005ded60c580b3ea7c6490100"),
+        (5, "000005ded60c580b3ea448780100"),
+        (6, "000005ded60c580b3ea0ef1a0100"),
+        (7, "000005ded60c580b3e9db7fe0100"),
+        (8, "000005ded60c580b3e9aa11f0100"),
+        (9, "000005ded60c580b3e97a8a50100"),
+    ] {
+        let (shared, seats) = celeste_room(level);
+        let mut room = shared.lock().unwrap();
+        assert!(heliogenesis(&mut room));
+        for _ in 0..40 {
+            room.tick();
+        }
+        for mut rx in seats {
+            let records = drain_deliveries(&mut rx);
+            let recoveries = timers(&records, SHARED_ATTACK_KEY);
+            assert_eq!(recoveries.len(), 1, "level {level}");
+            let at = recoveries[0];
+            assert_eq!(padded(&records[at]), bytes(body), "level {level}");
+            // The star and its effects come first, the 0.6 s impact later.
+            let star = declared_child(&records[..at], CombatChildTemplate::CelesteStar)
+                .expect("star placed before the recovery");
+            assert!(buffs_on(&records[..at], star).len() >= 2);
+            let hit = BuffDefinition::CelesteStarHit.as_raw();
+            let impacts = buffs_on(&records, 1505);
+            assert!(impacts.iter().any(|&(_, def)| def == hit));
+            assert!(impacts.iter().all(|&(i, def)| def != hit || i > at));
+        }
+    }
+}
+
+#[tokio::test]
+async fn celeste_supernova_also_emits_shared_attack_recovery() {
+    let (shared, mut seats) = celeste_room(4);
+    let mut room = shared.lock().unwrap();
+    assert!(heliogenesis(&mut room));
+    for _ in 0..40 {
+        room.tick();
+    }
+    for rx in &mut seats {
+        drain_deliveries(rx);
+    }
+    let deadline = room.world.tick + 8 * TICK_HZ;
+    while !heliogenesis(&mut room) {
+        room.tick();
+        assert!(room.world.tick < deadline);
+    }
+    for _ in 0..20 {
+        room.tick();
+    }
+    for rx in &mut seats {
+        let records = drain_deliveries(rx);
+        let nova = records.iter().position(|m| {
+            matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == BuffDefinition::CelesteSupernova.as_raw())
+        });
+        let recoveries = timers(&records, SHARED_ATTACK_KEY);
+        assert_eq!(recoveries.len(), 1);
+        assert!(nova.expect("the original star detonates") < recoveries[0]);
+        assert_eq!(
+            padded(&records[recoveries[0]]),
+            bytes("000005ded60c580b3ea7c6490100")
+        );
+    }
+}

@@ -5003,6 +5003,18 @@ fn collect_event_frames(
             Event::HeroAbility(HeroAbilityEvent::CelesteSupernova { source, position }) => {
                 celeste::detonate(world, state, views, source, position, &mut frames);
             }
+            Event::HeroAbility(HeroAbilityEvent::CelesteHeliogenesisRecovery {
+                source,
+                seconds,
+            }) => {
+                frames.impact_and_cleanup.push((
+                    TargetedDelivery::VisibleTo {
+                        source,
+                        target: None,
+                    },
+                    vec![buff_stats::recovery(wire_id(source).into(), seconds)],
+                ));
+            }
             Event::HeroAbility(HeroAbilityEvent::VaryaStormStarted { source, cost }) => {
                 varya::storm(world, state, source, cost, &mut frames);
             }

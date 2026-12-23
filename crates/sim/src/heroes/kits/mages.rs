@@ -49,6 +49,9 @@ fn celeste_on_basic_attack(
     (0.0, DamageSchool::Crystal)
 }
 
+/// Basic-attack delay after a Heliogenesis cast, before attack speed.
+const CELESTE_HELIOGENESIS_ATTACK_RECOVERY_SECONDS: f32 = 0.35;
+
 fn celeste_a_cast(
     ctx: &mut HeroKitContext<'_, '_>,
     slot: AbilitySlot,
@@ -188,6 +191,11 @@ fn celeste_a_cast(
             expiry,
         );
     }
+    let recovery = crate::HeroAbilityEvent::CelesteHeliogenesisRecovery {
+        source: ctx.caster_id(),
+        seconds: CELESTE_HELIOGENESIS_ATTACK_RECOVERY_SECONDS / ctx.total_attack_speed(),
+    };
+    ctx.events.push(recovery.into());
     Ok(true)
 }
 

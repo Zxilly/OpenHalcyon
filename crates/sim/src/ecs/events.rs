@@ -1990,6 +1990,12 @@ pub enum HeroAbilityEvent {
         source: u32,
         position: Position,
     },
+    /// Every Heliogenesis cast holds the shared basic-attack timer,
+    /// whether it places a star or detonates one.
+    CelesteHeliogenesisRecovery {
+        source: u32,
+        seconds: f32,
+    },
     CelesteImpact {
         source: u32,
         target: u32,
