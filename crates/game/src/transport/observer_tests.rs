@@ -2120,14 +2120,20 @@ fn witnessed_death(
     prepare: impl FnOnce(&mut Room) -> (u32, u32),
 ) -> (u32, Vec<Vec<Message>>) {
     use crate::Opcode;
+    let players = match mode {
+        halcyon_protocol::ce::KnownQueue::CasualFive => 10,
+        _ => 6,
+    };
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();
     rooms
         .reserve(Reservation {
             talent_levels: Vec::new(),
             match_id: id,
-            players: (0..6).map(|_| Uuid::new_v4()).collect(),
-            teams: vec![0, 0, 0, 1, 1, 1],
+            players: (0..players).map(|_| Uuid::new_v4()).collect(),
+            teams: (0..players)
+                .map(|index| u8::from(index >= players / 2))
+                .collect(),
             mode: mode.as_str().into(),
             difficulty: None,
         })
@@ -2137,7 +2143,7 @@ fn witnessed_death(
     let (_, grant) = rooms.observe(id, Uuid::new_v4()).unwrap();
     let mut room = shared.lock().unwrap();
     let mut seats: Vec<SeatStream> = Vec::new();
-    for index in [0, 3] {
+    for index in [0, players / 2] {
         let (tx, rx) = mpsc::channel(64);
         room.seats[index].peers[1] = Some(Peer {
             wire_buffs: room.wire_buff_instances.clone(),
@@ -2151,6 +2157,21 @@ fn witnessed_death(
     room.observers.get_mut(&grant).unwrap().live = Some(live);
     let (victim, killer) = prepare(&mut room);
     let index = room.world.entities.gameplay_index(victim).unwrap();
+    let hero = room.world.entities.view(index);
+    if hero.kind == halcyon_sim::Kind::Hero {
+        // A viewer only learns of a hero's death after its declaration.
+        let declaration = halcyon_protocol::HeroSpawnBody::new(
+            hero.type_id.into(),
+            0,
+            wire_id(hero.id).into(),
+            hero.team.into(),
+            room.hero_slot(&hero).expect("every hero has a slot"),
+        )
+        .encode();
+        for view in &mut room.scene_views {
+            view.declarations(std::slice::from_ref(&declaration));
+        }
+    }
     room.world.entities.set_hp(index, 0.);
     let _ = room.world.take_actor_deltas();
     for visible in &mut room.visible {
@@ -2177,13 +2198,13 @@ fn witnessed_death(
             .flatten()
             .collect(),
     );
-    for records in &mut streams {
+    for (viewer, records) in streams.iter_mut().enumerate() {
         records
             .retain(|m| m.is(Opcode::CrystalShattered) || m.body.starts_with(&actor.to_be_bytes()));
         let start = records
             .iter()
             .position(|m| m.is(Opcode::CrystalShattered) || m.is(Opcode::ActorDeath))
-            .expect("the death must reach every viewer");
+            .unwrap_or_else(|| panic!("{mode:?} viewer {viewer} missed the death: {records:?}"));
         records.drain(..start);
     }
     (actor, streams)
@@ -2262,6 +2283,54 @@ async fn fallen_turret_does_not_attach_the_match_end_camera() {
         for records in streams {
             assert!(records[0].is(crate::Opcode::ActorDeath));
             assert!(self_buffs(actor, &records).iter().all(|b| b.1 != 17));
+        }
+    }
+}
+
+#[tokio::test]
+async fn only_a_fallen_celeste_receives_her_death_effect_after_the_counters() {
+    use crate::Opcode;
+    use halcyon_data::EntityTemplate;
+    use halcyon_protocol::{AttributeChange, ce::KnownQueue};
+    for (mode, reveals) in [
+        (KnownQueue::CasualAral, true),
+        (KnownQueue::CasualFive, true),
+        (KnownQueue::Blitz, false),
+        (KnownQueue::CasualFold, false),
+    ] {
+        for hero in [EntityTemplate::Celeste, EntityTemplate::Ringo] {
+            let (actor, streams) = witnessed_death(mode, |room| {
+                room.world.entities[1].type_id = hero.as_raw();
+                let respawn = room.world.tick + 20 * halcyon_sim::TICK_HZ;
+                room.world.entities.set_respawn(1, respawn);
+                let killer = room.world.entities.iter_views().find(|e| e.team == 1);
+                (room.world.entities[1].id, killer.unwrap().id)
+            });
+            for records in streams {
+                let context = format!("{mode:?} {hero:?}: {records:?}");
+                assert!(records[0].is(Opcode::ActorDeath), "{context}");
+                let buffs = self_buffs(actor, &records);
+                assert_eq!(buffs.iter().any(|b| b.1 == 61), reveals, "{context}");
+                let effects: Vec<_> = buffs.iter().filter(|b| b.1 == 537).collect();
+                if hero != EntityTemplate::Celeste {
+                    assert!(effects.is_empty(), "{context}");
+                    continue;
+                }
+                let [effect] = effects.as_slice() else {
+                    panic!("expected one death effect, {context}")
+                };
+                assert_eq!(effect.2, 0xbc00);
+                let last = |matches: &dyn Fn(&Message) -> bool| {
+                    records.iter().rposition(matches).expect(&context)
+                };
+                assert!(last(&|m| m.is(Opcode::ActorRespawnTimer)) < effect.0);
+                let deaths = last(&|m| {
+                    m.is(Opcode::ModifyActorAttribute)
+                        && m.body[12] == AttributeChange::HERO_DEATHS_INDEX
+                });
+                assert!(deaths < effect.0, "{context}");
+                assert!(buffs.iter().all(|b| b.0 <= effect.0), "{context}");
+            }
         }
     }
 }

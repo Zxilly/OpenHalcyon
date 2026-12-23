@@ -28,6 +28,8 @@ pub(crate) struct Pending {
     minion: bool,
     reveal: Option<Message>,
     after_death: Batch,
+    /// Celeste's own effect, sent once her death counters are written.
+    after_counters: Option<Message>,
     due: u64,
     teams: u8,
     // An attached but unready socket must not inherit another socket's declaration.
@@ -82,6 +84,17 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
             // Fold/Blitz PvP also uses the shared native dynamic slot table.
             room.solo_slots.defer_destroy(id);
         }
+        // 8033dd36 #42452..42465: 0430, 043E/61, 0433, the death counters, then
+        // 043E/537 with the instance allocated just before the reveal's.
+        let after_counters = (!minion && is_celeste(&room.world, id))
+            .then(|| {
+                permanent_self_buff(
+                    u32::from(wire_id(id)),
+                    room.allocate_combat_buff_instance(),
+                    BuffDefinition::CelesteDeathVfx,
+                )
+            })
+            .flatten();
         // ARAL and all six Rise deaths in c65272bb have a fresh 043E/61
         // immediately before the timer (ARAL) or the death counter (Rise).
         let reveal = if (legacy || room.world.is_5v5_enabled()) && !minion {
@@ -123,6 +136,7 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
         room.dead_actors.push(Pending {
             id,
             after_death,
+            after_counters,
             reveal,
             minion,
             due: room.world.tick + delay,
@@ -131,6 +145,12 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
             observers,
         });
     }
+}
+
+fn is_celeste(world: &World, id: u32) -> bool {
+    world.entities.gameplay_index(id).is_some_and(|index| {
+        world.entities[index].type_id == halcyon_data::EntityTemplate::Celeste.as_raw()
+    })
 }
 
 /// Build a self-applied effect that stays until its actor is removed.
@@ -203,18 +223,17 @@ pub(crate) fn append_presentation(
         batch.splice(next..next, death.after_death.iter().cloned());
         next += death.after_death.len();
     }
-    if let Some(message) = death.and_then(|d| d.reveal.as_ref()) {
+    let reveal = death.and_then(|d| d.reveal.as_ref());
+    if let Some(message) = reveal {
         batch.insert(next, message.clone());
-        if !world.is_5v5_enabled() {
-            let before = batch.len();
-            crate::replication::messages::append_respawn_timer(batch, world, id);
-            if batch.len() != before {
-                batch[next + 1..].rotate_right(1);
-            }
-            return;
-        }
     }
+    let before = batch.len();
     crate::replication::messages::append_respawn_timer(batch, world, id);
+    if reveal.is_some() && !world.is_5v5_enabled() && batch.len() != before {
+        // Outside Rise the timer directly follows the reveal.
+        batch[next + 1..].rotate_right(1);
+    }
+    batch.extend(death.and_then(|d| d.after_counters.clone()));
 }
 
 pub(crate) fn witness(pending: &mut [Pending], id: u32, team: u8, seats: &[Seat], world: &World) {

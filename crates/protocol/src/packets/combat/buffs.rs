@@ -274,6 +274,8 @@ pub enum BuffDefinition {
     ArdanSpeedBoost = 519,
     ArdanVanguardHit = 521,
     CelesteDeathVfxControl = 536,
+    /// `Buff_Celeste_DeathVFX`, applied to Celeste when she dies.
+    CelesteDeathVfx = 537,
     VoxHeroicPerk = 542,
     VoxSoundwave = 543,
     VoxSoundwaveSlow = 544,
@@ -1004,6 +1006,7 @@ impl BuffDefinition {
             519 => Self::ArdanSpeedBoost,
             521 => Self::ArdanVanguardHit,
             536 => Self::CelesteDeathVfxControl,
+            537 => Self::CelesteDeathVfx,
             542 => Self::VoxHeroicPerk,
             543 => Self::VoxSoundwave,
             544 => Self::VoxSoundwaveSlow,
@@ -2084,6 +2087,21 @@ mod tests {
     }
 
     #[test]
+    fn celeste_death_effect_round_trips_the_captured_packet() {
+        // 8033dd36 #42465, after Celeste's death counters.
+        assert_captured_self_buff(
+            [
+                0x04, 0x3e, 0x00, 0x00, 0x05, 0xde, 0x00, 0x00, 0x05, 0xde, 0xbc, 0x00, 0x00, 0x00,
+                0x26, 0x07, 0x02, 0x19, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+            1502,
+            0xbc00,
+            0x2607,
+            BuffDefinition::CelesteDeathVfx,
+        );
+    }
+
+    #[test]
     fn named_buff_definitions_match_kindred_buffs_indices() {
         for (def, expected) in [
             (BuffDefinition::TalentBonusDefense, 2),
@@ -2177,6 +2195,8 @@ mod tests {
             (BuffDefinition::PhinnBeingPulled, 633),
             (BuffDefinition::BlackfeatherHeartThrob, 641),
             (BuffDefinition::KrulSpectralSmiteDebuff, 474),
+            (BuffDefinition::CelesteDeathVfxControl, 536),
+            (BuffDefinition::CelesteDeathVfx, 537),
             (BuffDefinition::VoxSoundwave, 543),
             (BuffDefinition::VoxSoundwaveSlow, 544),
             (BuffDefinition::VoxResonance, 545),
