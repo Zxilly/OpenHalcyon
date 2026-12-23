@@ -1793,6 +1793,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rise_seek_declares_the_backdoor_barrier_of_both_teams() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        while room.world.tick < 5 * TICK_HZ {
+            room.tick();
+        }
+        // The c65272bb checkpoint at five seconds: 900 on all 18 turrets and
+        // 600 on all six VainNodes, with equal limits. Crystals stay at zero.
+        let snapshot = Snapshot::capture(&room, 0, room.world.tick);
+        let mut seen = [0; 3];
+        for row in snapshot.actors.iter().filter(|m| m.is(Opcode::EntitySpawn)) {
+            let body = EntitySpawnBody::read_body(&row.body).unwrap();
+            let (kind, barrier) = match (body.actor, body.template) {
+                (2000..=2005, 297) => (0, 600.),
+                (_, 339..=341) => (1, 900.),
+                (2006..=2007, _) => (2, 0.),
+                _ => continue,
+            };
+            seen[kind] += 1;
+            assert_eq!(
+                (body.barrier(), body.max_barrier()),
+                (barrier, barrier),
+                "{}",
+                body.actor
+            );
+            assert!(super::super::is_recordable_message(row.clone()));
+        }
+        assert_eq!(seen, [6, 18, 2]);
+    }
+
+    #[tokio::test]
     async fn rise_seek_preserves_all_published_structures_and_their_inline_visibility() {
         let (_rooms, _, shared, _rx, _) =
             crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);

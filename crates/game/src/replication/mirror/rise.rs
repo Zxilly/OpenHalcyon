@@ -229,6 +229,12 @@ impl MirroredActor {
                 .map(|(_, point)| point)
                 .filter(|p| *p != position)
         };
+        // c65272bb checkpoints declare the balance built by earlier 0x041D rows,
+        // for both teams and through fog.
+        if matches!(actor.kind, Kind::Tower | Kind::Armory) {
+            body.set_barrier(self.shields.barrier);
+            body.set_max_barrier(self.shields.barrier);
+        }
         (body.hp > 0. && body.hp <= body.max_hp).then_some((body, waypoint))
     }
 }
