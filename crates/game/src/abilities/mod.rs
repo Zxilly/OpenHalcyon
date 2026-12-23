@@ -859,9 +859,11 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         };
         let team = actor.team;
         let position = actor.position();
-        let charge = aral
-            .then(|| energy::before_play(events, source, slot))
-            .flatten();
+        let charge = if aral {
+            energy::before_play(events, source, slot)
+        } else {
+            room.ability_wire.take_payment(source, slot)
+        };
         let mut stop = None;
         let mut kick_stop = None;
         if let Some(seat) = room.seats.get_mut(index)

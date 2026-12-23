@@ -105,8 +105,18 @@ async fn ordinary_cancel_is_scoped_to_the_pending_windup_before_and_after_first_
                 assert_eq!(room.world.state_digest(), digest);
             }
             let replies = room.receive(0, 1, cancel(2)).unwrap();
-            assert_eq!(replies.len(), 2);
-            assert_eq!(replies[0], cancel(2));
+            // Rise pays when the windup starts, so without a play the
+            // cancellation has to follow the debit.
+            let unsent_debit = usize::from(matches!(mode, KnownQueue::CasualFive) && delay == 0);
+            assert_eq!(replies.len(), 2 + unsent_debit);
+            assert_eq!(
+                replies
+                    .iter()
+                    .filter(|m| m.is(Opcode::ModifyActorResource))
+                    .count(),
+                unsent_debit
+            );
+            assert_eq!(replies[unsent_debit], cancel(2));
             assert!(room.receive(0, 1, cancel(2)).unwrap().is_empty());
             let [mut caster, witness] = tick_peers(&mut room, &mut owner, &mut ally, 48);
             caster.extend(replies);

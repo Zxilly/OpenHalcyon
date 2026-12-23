@@ -1715,12 +1715,14 @@ pub(crate) fn publish_event(room: &mut Room, event: &Event) {
             let already_started =
                 native_abilities::hero_wire::take_cast_started(room, source, slot);
             if !already_started {
+                let mut play = Vec::from_iter(room.ability_wire.take_payment(source, slot));
+                play.push(reply);
                 if is_pending
                     && let Some(peer) = room.seats.get(idx).and_then(crate::Seat::gameplay_peer)
                 {
-                    peer.send(crate::transport::Delivery::Private(vec![reply.clone()]));
+                    peer.send(crate::transport::Delivery::Private(play.clone()));
                 }
-                native_abilities::witness(room, source, target_id, &reply, None);
+                native_abilities::witness_batch(room, source, target_id, &play, None);
             }
             if hero == SILVERNAIL_TYPE_ID && slot == AbilitySlot::A {
                 handle_silvernail_stake_event(room, idx, source, actor_wire, target);

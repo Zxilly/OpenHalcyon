@@ -306,6 +306,16 @@ impl Room<'_> {
                 _ => {}
             },
         }
+        // c65272bb pays all 36 Inara, Tony and Baron casts right before their
+        // play, which starts the windup. A later cancel keeps that debit, as it
+        // does for the other prepaid casts.
+        if self.is_5v5_enabled()
+            && matches!(policy.route, Route::Kit)
+            && crate::heroes::kits::kit_spec(hero)
+                .is_some_and(|kit| kit.resource == crate::heroes::engine::ResourceKind::Energy)
+        {
+            policy.debit = DebitAt::Start;
+        }
         policy
     }
 

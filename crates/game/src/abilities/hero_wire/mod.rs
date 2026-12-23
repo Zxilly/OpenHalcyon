@@ -921,6 +921,8 @@ pub(crate) struct AbilityWireState {
     ylva: ylva::State,
     // Preserve the actual 0x0415/0x0416 selector across a windup for 0x043C.
     cast_started: BTreeMap<(u32, DataAbilitySlot), u8>,
+    // Rise energy spent by a cast whose play has not been sent yet.
+    cast_payments: BTreeMap<(u32, DataAbilitySlot), f32>,
     pub(in crate::abilities) primary_aim: BTreeMap<u32, [f32; 3]>,
     channel_debuff_until: BTreeMap<(u32, u32), u64>,
     churnwalker_chains: BTreeMap<(u32, u32), ActiveChurnwalkerChain>,
@@ -991,6 +993,7 @@ impl Default for AbilityWireState {
             amael_meters: BTreeMap::new(),
             ylva: ylva::State::default(),
             cast_started: BTreeMap::new(),
+            cast_payments: BTreeMap::new(),
             primary_aim: BTreeMap::new(),
             channel_debuff_until: BTreeMap::new(),
             churnwalker_chains: BTreeMap::new(),
@@ -1576,6 +1579,14 @@ impl AbilityWireState {
                         .is_some_and(|s| s.role == CatalogSlotRole::Recast(slot))
                 })
         }
+    }
+
+    /// The 041D that c65272bb sends right before each paid play. Whoever
+    /// sends the play takes it, so no cast can be charged twice.
+    pub(super) fn take_payment(&mut self, source: u32, slot: AbilitySlot) -> Option<Message> {
+        self.cast_payments
+            .remove(&(source, data_slot(slot)))
+            .map(|cost| super::legacy::energy::payment(source, cost))
     }
 
     /// Returns `true` if `CastStarted` already emitted `0x0415`/`0x0416` for `(source, slot)`
@@ -3442,7 +3453,7 @@ fn collect_cast_release_followup(
     state.last_dir.insert(source, dir);
     state.last_pos.insert(source, actor.position());
 
-    let mut batch = Vec::new();
+    let mut batch = Vec::from_iter(state.take_payment(source, slot));
     if emit_play_animation && scope != ProjectileScope::Aral {
         let pending_reply = seats.get(idx).and_then(|seat| {
             seat.native_abilities
@@ -3970,7 +3981,9 @@ fn collect_cast_release_followup(
         new_form,
     );
 
-    if actor.type_id != EntityTemplate::Rona.as_raw()
+    // Rise sends the debit alone: c65272bb never sets the energy bar.
+    if !world.is_5v5_enabled()
+        && actor.type_id != EntityTemplate::Rona.as_raw()
         && world.actor_secondary_resource(source).is_none()
         && actor.max_energy() > 0.0
         && (slot == AbilitySlot::C || actor.energy() < actor.max_energy())
@@ -4001,6 +4014,16 @@ fn collect_cancel_cleanup(
     frames: &mut AbilityTickFrames,
 ) {
     state.cast_started.remove(&(caster_id, data_slot(slot)));
+    // The energy is gone even when the play was still waiting for a release.
+    if let Some(payment) = state.take_payment(caster_id, slot) {
+        frames.impact_and_cleanup.push((
+            TargetedDelivery::VisibleTo {
+                source: caster_id,
+                target: None,
+            },
+            vec![payment],
+        ));
+    }
     if slot == AbilitySlot::C {
         varya::cancel_storm(state, caster_id, frames);
     }
@@ -5085,6 +5108,9 @@ fn collect_event_frames(
                     .and_then(|seat| seat.native_abilities.catalog_cast.as_ref())
                     .filter(|p| p.matches(source, AbilitySlot::B, CastTarget::Point(point)));
                 let mut batch = varya_dash_messages(world, source, point, phase, pending);
+                if let Some(payment) = state.take_payment(source, AbilitySlot::B) {
+                    batch.insert(0, payment);
+                }
                 arc_recursion::dash(world, state, source, phase, &mut batch);
                 frames.cast_and_launch.push((
                     TargetedDelivery::VisibleTo {
@@ -5100,8 +5126,14 @@ fn collect_event_frames(
                 selector_override,
                 target,
                 aim_height,
+                energy_spent,
                 ..
             }) => {
+                if world.is_5v5_enabled()
+                    && let Some(cost) = energy_spent
+                {
+                    state.cast_payments.insert((source, data_slot(slot)), cost);
+                }
                 if varya_dashes.contains_key(&(source, data_slot(slot))) {
                     continue;
                 }
@@ -5191,6 +5223,9 @@ fn collect_event_frames(
                             {
                                 varya::begin_spear(state, source, world.tick, play, &mut batch);
                             }
+                        }
+                        if let Some(payment) = state.take_payment(source, slot) {
+                            batch.insert(0, payment);
                         }
                         frames.cast_and_launch.push((
                             TargetedDelivery::VisibleTo {
@@ -6533,6 +6568,7 @@ fn collect_event_frames(
                     }
                 }
                 state.cast_started.retain(|(caster, _), _| *caster != id);
+                state.cast_payments.retain(|(caster, _), _| *caster != id);
                 state.primary_aim.remove(&id);
                 state.spear_casts.remove(&id);
 

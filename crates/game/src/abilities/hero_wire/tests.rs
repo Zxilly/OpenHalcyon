@@ -7088,6 +7088,7 @@ async fn mage_wire_skaarf_updates_goop_child_from_491_to_492() {
     assert!(ignited && burn);
 }
 
+mod rise_energy;
 mod rise_reveals;
 
 #[tokio::test]
@@ -7288,11 +7289,12 @@ async fn mage_wire_varya_default_spear_watches_before_actual_impact() {
     let batch = start
         .cast_and_launch
         .iter()
-        .find(|(_, msgs)| msgs.first().and_then(catalog::reply_selector) == Some(0))
+        .find(|(_, msgs)| msgs.get(1).and_then(catalog::reply_selector) == Some(0))
         .unwrap();
-    assert_eq!(catalog::reply_selector(&batch.1[1]), Some(1));
+    assert!(batch.1[0].is(Opcode::ModifyActorResource));
+    assert_eq!(catalog::reply_selector(&batch.1[2]), Some(1));
     assert!(
-        matches!(batch.1[2].fields(),Ok(Fields::BuffApplication(b)) if
+        matches!(batch.1[3].fields(),Ok(Fields::BuffApplication(b)) if
         b.prefix.definition==965 && b.prefix.duration_bits==0x3c66 && b.prefix.target==1500)
     );
     assert!(wire_applied(&start, 1505, 966).is_none());

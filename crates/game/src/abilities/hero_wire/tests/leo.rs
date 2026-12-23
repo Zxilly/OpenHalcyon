@@ -117,7 +117,8 @@ async fn leo_ultimate_auto_selects_fury_without_a_second_button_or_cost() {
             let cd = room.world.actor_cooldowns(source).unwrap()[2];
             if ready.is_none() && cd > room.world.tick {
                 ready = Some(cd);
-                assert_eq!(room.world.entities.energy(0), 1900.);
+                // Paid at the start of the windup, which regenerates a little.
+                assert!((1900. ..1902.).contains(&room.world.entities.energy(0)));
                 assert!(
                     room.world
                         .actor_ability_recast_stage(source, AbilitySlot::C)
