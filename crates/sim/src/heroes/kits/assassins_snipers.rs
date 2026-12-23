@@ -3533,10 +3533,10 @@ pub(super) static YLVA: HeroKitSpec = HeroKitSpec::new(
 )]);
 
 #[cfg(test)]
-fn idris_beside_a_puller() -> crate::World {
+fn hero_beside_a_puller(hero: T) -> crate::World {
     let mut world = crate::World::new(3, 2);
     world.enable_builtin_hero_kits();
-    world.entities[0].type_id = T::Idris.as_raw();
+    world.entities[0].type_id = hero.as_raw();
     world.entities.set_position(0, Position { x: 10., y: 0. });
     world.entities.set_position(1, Position { x: 10., y: 6. });
     world
@@ -3544,7 +3544,7 @@ fn idris_beside_a_puller() -> crate::World {
 
 #[test]
 fn a_pull_holds_its_target_for_the_announced_slide() {
-    let mut world = idris_beside_a_puller();
+    let mut world = hero_beside_a_puller(T::Idris);
     let mut events = Vec::new();
     let toward = world.entities.position(1);
     HeroKitContext::new(&mut world, &mut events, 1).pull_toward(0, toward, 3.);
@@ -3565,10 +3565,29 @@ fn a_pull_holds_its_target_for_the_announced_slide() {
 }
 
 #[test]
+fn a_pull_interrupts_karas_mid_twister_without_a_stun_or_root() {
+    let mut world = hero_beside_a_puller(T::Karas);
+    world.entities[1].type_id = T::Phinn.as_raw();
+    let mut events = Vec::new();
+    let aim = Position { x: 6., y: 0. };
+    HeroKitContext::new(&mut world, &mut events, 0).launch_twister(aim, 4., 0.4, 50., 0.);
+    world.step();
+    assert!((aim.x..10.).contains(&world.entities.position(0).x));
+    let toward = world.entities.position(1);
+    HeroKitContext::new(&mut world, &mut events, 1).pull_toward(0, toward, 3.);
+    let landing = world.entities.position(0);
+    assert!(landing.y > 1.);
+    for _ in 0..6 {
+        world.step();
+        assert_eq!(world.entities.position(0), landing);
+    }
+}
+
+#[test]
 fn a_pull_supersedes_the_targets_own_dash() {
     use crate::heroes::engine::{FixedDashKind, flight::Travel};
     for timed in [false, true] {
-        let mut world = idris_beside_a_puller();
+        let mut world = hero_beside_a_puller(T::Idris);
         let mut events = Vec::new();
         let origin = world.entities.position(0);
         let aim = Position { x: 6., y: 0. };
