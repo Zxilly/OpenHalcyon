@@ -88,6 +88,52 @@ fn check_stamina_play(
 }
 
 #[tokio::test]
+async fn a_server_chosen_point_lies_on_the_walkable_surface() {
+    aral(EntityTemplate::Baptiste, |r, _| {
+        let point = Position { x: 5., y: 4. };
+        let height = r.world.placement_height(point).unwrap();
+        assert_ne!(height, 0.);
+        let cast = catalog::cast_message_with_selector(
+            &r.world,
+            1,
+            EntityTemplate::Baptiste.as_raw(),
+            AbilitySlot::A,
+            None,
+            CastTarget::Point(point),
+        );
+        assert_eq!(
+            cast.unwrap(),
+            Message::ability_point_used(1500, [5., height, 4.], 0)
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_requested_point_keeps_negative_and_zero_heights() {
+    for height in [-0.75_f32, 0., 0.00258] {
+        aral(EntityTemplate::Baptiste, |r, rx| {
+            let aim = [5., height, 4.];
+            r.world.entities.set_ability_ranks(0, [1, 0, 0]);
+            let cast = RequestPointAbilityBody {
+                coordinates: aim,
+                selector: 0,
+            }
+            .encode_padded();
+            r.receive(0, 0, cast).unwrap();
+            let mut sent = Vec::new();
+            for _ in 0..TICK_HZ {
+                r.tick();
+                while let Ok(batch) = rx.try_recv() {
+                    sent.extend(batch.into_records());
+                }
+            }
+            let play = Message::ability_point_used(1500, aim, 0);
+            assert_eq!(sent.iter().filter(|m| **m == play).count(), 1, "{height}");
+        });
+    }
+}
+
+#[tokio::test]
 async fn bot_impale_keeps_the_accepted_point_across_a_position_correction() {
     aral(EntityTemplate::Lance, |r, _| {
         let slot = AbilitySlot::A;
@@ -119,7 +165,13 @@ async fn bot_impale_keeps_the_accepted_point_across_a_position_correction() {
         let sent = legacy::stamina::after_debit(&r.world, &r.seats, &events[..=debit])
             .unwrap()
             .collect::<Vec<_>>();
-        assert_eq!(sent, [Message::ability_point_used(1500, aim, 0)]);
+        // A bot names no height of its own, so the point rests on the surface.
+        let CastTarget::Point(point) = target else {
+            unreachable!()
+        };
+        let height = r.world.placement_height(point).unwrap();
+        let coordinates = [aim[0], height, aim[2]];
+        assert_eq!(sent, [Message::ability_point_used(1500, coordinates, 0)]);
     });
 }
 

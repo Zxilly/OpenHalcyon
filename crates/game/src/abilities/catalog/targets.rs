@@ -7,7 +7,7 @@ use halcyon_sim::{AbilitySlot, ActorView, World};
 use std::collections::HashSet;
 
 pub(super) struct CastTargets<'a> {
-    world: &'a World,
+    pub(super) world: &'a World,
     pub(super) caster: ActorView<'a>,
     scene: Option<(&'a tower_aggro::View, &'a HashSet<u32>)>,
 }

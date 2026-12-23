@@ -1,7 +1,7 @@
 //! ARAL 04: pay, play, anchor and reveal before the pool or its projectile.
 //! Only an acknowledged Waterwall on another hero has the private 954 marker.
 use crate::abilities::{LORELAI, NativeCast, hero_wire, witness_batch};
-use crate::replication::messages::wire_id;
+use crate::replication::messages::{surface_point, wire_id};
 use crate::transport::Delivery;
 use crate::{Message, Room};
 use halcyon_protocol::{BuffApplication, BuffDefinition, BuffPrefix, PlayPointAbilityBody};
@@ -36,7 +36,13 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event, events: &[Ev
     let (play, target_id) = match (cast, target) {
         (NativeCast::LorelaiA | NativeCast::LorelaiB, CastTarget::Point(point)) => {
             let play = pending.as_ref().map_or_else(
-                || Message::ability_point_used(wire, [point.x, 0., point.y], cast.selector()),
+                || {
+                    Message::ability_point_used(
+                        wire,
+                        surface_point(&room.world, point),
+                        cast.selector(),
+                    )
+                },
                 |cast| cast.reply.clone(),
             );
             if slot == AbilitySlot::B

@@ -4,7 +4,7 @@ use halcyon_sim::{CombatEvent, ProgressionEvent};
 
 use crate::Room;
 use crate::abilities as native_abilities;
-use crate::replication::messages::wire_id;
+use crate::replication::messages::{surface_point, wire_id};
 
 mod cancel;
 mod recasts;
@@ -1165,7 +1165,7 @@ pub(super) fn cast_message_with_selector(
             }
             Some(Message::ability_point_used(
                 actor_wire,
-                [point.x, 0.0, point.y],
+                surface_point(world, point),
                 selector,
             ))
         }
@@ -1201,7 +1201,7 @@ pub(super) fn cast_message_with_selector(
         Some(CatalogInputKind::PointOrSelf) => match target {
             CastTarget::Point(point) => Some(Message::ability_point_used(
                 actor_wire,
-                [point.x, 0.0, point.y],
+                surface_point(world, point),
                 selector,
             )),
             CastTarget::SelfCast => {
@@ -1214,7 +1214,7 @@ pub(super) fn cast_message_with_selector(
                 let point = resolve_point(target);
                 Some(Message::ability_point_used(
                     actor_wire,
-                    [point.x, 0.0, point.y],
+                    surface_point(world, point),
                     selector,
                 ))
             }
@@ -1222,7 +1222,7 @@ pub(super) fn cast_message_with_selector(
         Some(CatalogInputKind::PointOrTarget) | None => match target {
             CastTarget::Point(point) => Some(Message::ability_point_used(
                 actor_wire,
-                [point.x, 0.0, point.y],
+                surface_point(world, point),
                 selector,
             )),
             CastTarget::SelfCast => {
@@ -1346,7 +1346,11 @@ fn decode_cast_intent(
                 return Some(CatalogCastIntent::Cast {
                     spec,
                     target: CastTarget::Point(pt),
-                    reply: Message::ability_point_used(wire, [pt.x, 0.0, pt.y], selector),
+                    reply: Message::ability_point_used(
+                        wire,
+                        surface_point(targets.world, pt),
+                        selector,
+                    ),
                 });
             }
             let (cast_target, reply_target) = targets.entity(spec.input, target)?;
@@ -1417,7 +1421,11 @@ fn decode_cast_intent(
                 return Some(CatalogCastIntent::Cast {
                     spec,
                     target: CastTarget::Point(pt),
-                    reply: Message::ability_point_used(wire, [pt.x, 0.0, pt.y], selector),
+                    reply: Message::ability_point_used(
+                        wire,
+                        surface_point(targets.world, pt),
+                        selector,
+                    ),
                 });
             }
             None

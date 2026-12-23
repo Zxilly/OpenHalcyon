@@ -143,7 +143,9 @@ pub(in crate::abilities) fn publish(room: &mut Room, event: &Event) {
                     .take_if(|p| p.matches(source, AbilitySlot::B, CastTarget::Point(point)))
             });
             let mut batch = Vec::new();
-            for play in hero_wire::varya_dash_messages(source, point, phase, pending.as_ref()) {
+            for play in
+                hero_wire::varya_dash_messages(&room.world, source, point, phase, pending.as_ref())
+            {
                 batch.push(play);
                 hero_wire::field::reveal_cast(source, origin, &mut room.ability_wire, &mut batch);
             }

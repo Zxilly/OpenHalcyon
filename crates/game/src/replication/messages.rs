@@ -276,30 +276,36 @@ pub(crate) fn snapshot(world: &World, players: &[Uuid], picks: &[Pick]) -> Messa
     )
 }
 
+/// A play point the server picks itself, on the walkable surface. A player's own
+/// `0412` keeps its three coordinates verbatim and never passes through here.
+pub(crate) fn surface_point(world: &World, p: halcyon_sim::Position) -> [f32; 3] {
+    let height = world
+        .placement_height(p)
+        .or_else(|| world.ground_height(p))
+        .unwrap_or(0.0);
+    [p.x, height, p.y]
+}
+
 /// Official Vainglory Halcyon Fold blue fountain platform elevation (`seat-0-game.down.tsv`, `#339`).
 const FOLD_BLUE_FOUNTAIN_HEIGHT: f32 = 1.27;
 /// Official Vainglory Halcyon Fold red fountain platform elevation (`seat-0-game.down.tsv`, `#339`).
 const FOLD_RED_FOUNTAIN_HEIGHT: f32 = 1.75;
-/// Official Vainglory 5v5 Sovereign's Rise fountain elevation (`c65272bb`, `#339`).
-const FIVE_V_FIVE_FOUNTAIN_HEIGHT: f32 = 0.06;
 
 /// Resolves the authoritative ground elevation `Y` for a hero spawn/recall anchor
 /// using the loaded `.navmesh` height when available, falling back to official fountain
-/// platform heights (`1.27` blue / `1.75` red on Halcyon Fold, `0.06` on 5v5) (`#339`).
-/// Preserves existing non-zero authored elevations (`fallback > 0.1`, e.g. legacy ARAL `1.2974`)
-/// and 5v5 `SOLO_HEIGHT` (`0x3d75be29`).
+/// platform heights (`1.27` blue / `1.75` red on Halcyon Fold) (`#339`).
+/// Preserves existing non-zero authored elevations (`fallback > 0.1`, e.g. legacy ARAL `1.2974`).
+/// Sovereign's Rise declares heroes at the flat `0x3d75be29` ground height everywhere, in and
+/// out of the fountain: 139 of 140 `03F3` rows and checkpoints in `c65272bb`.
 pub(crate) fn spawn_stage_height(world: &World, pos: halcyon_sim::Position, fallback: f32) -> f32 {
     if fallback > 0.1 {
         return fallback;
     }
     if world.is_5v5_enabled() {
-        if fallback > 0.0 {
-            return fallback;
-        }
-        return if world.in_spawn_stage(0, pos) || world.in_spawn_stage(1, pos) {
-            FIVE_V_FIVE_FOUNTAIN_HEIGHT
-        } else {
+        return if fallback > 0.0 {
             fallback
+        } else {
+            f32::from_bits(HeroSpawnBody::GROUND_HEIGHT_BITS)
         };
     }
     if world.in_spawn_stage(0, pos) {
@@ -1882,14 +1888,38 @@ mod combat_tests {
         let respawn = actor_respawn(&world, Some(KnownQueue::SoloBots), id, point);
         assert!(respawn.is(crate::Opcode::ActorRespawn));
         assert_eq!(respawn.body, expected);
-        assert_eq!(spawn_stage_height(&world, point, 0.), 0.06);
+        let ground = f32::from_bits(HeroSpawnBody::GROUND_HEIGHT_BITS);
+        assert_eq!(spawn_stage_height(&world, point, 0.), ground);
         let other = actor_respawn(&world, Some(KnownQueue::CasualFive), id, point);
         assert_eq!(
             ActorRespawnBody::read_padded_zero(&other.body)
                 .unwrap()
                 .position,
-            [101., 0.06, 3.]
+            [101., ground, 3.]
         );
+    }
+
+    #[test]
+    fn rise_heroes_are_declared_at_the_ground_height_wherever_they_stand() {
+        let mut world = World::new(0, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let fountain = world.entities.position(0);
+        let lane = halcyon_sim::Position { x: 0., y: 0. };
+        assert!(world.in_spawn_stage(0, fountain) || world.in_spawn_stage(1, fountain));
+        assert!(!world.in_spawn_stage(0, lane) && !world.in_spawn_stage(1, lane));
+        for (tick, position) in [(0, fountain), (0, lane), (900, fountain), (900, lane)] {
+            world.tick = tick;
+            world.entities.set_position(0, position);
+            let hero = hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+            assert_eq!(
+                hero.position[1].to_bits(),
+                0x3d75_be29,
+                "tick {tick} at {position:?}"
+            );
+            let respawn = actor_respawn(&world, Some(KnownQueue::SoloBots), 1, position);
+            let respawn = ActorRespawnBody::read_padded_zero(&respawn.body).unwrap();
+            assert_eq!(respawn.position[1].to_bits(), 0);
+        }
     }
 
     #[test]

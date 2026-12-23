@@ -5,7 +5,7 @@ use super::{
     AbilityTickFrames, AbilityWireState, BuffDefinition as Def, EntityTemplate, Message, TICK_HZ,
     TargetedDelivery, View, World,
     child::{ChildPresentation, End},
-    field, packets, unit_dir_or_default, wire_id,
+    field, packets, surface_point, unit_dir_or_default, wire_id,
 };
 use halcyon_protocol::{
     BuffApplication, BuffExtras, BuffPrefix, EntitySpawnBody, EntityStatMask, MASK_FULL,
@@ -338,7 +338,7 @@ pub(super) fn collect(
         let owner = u32::from(wire_id(root.owner));
         if tick == root.cast_tick {
             let cast =
-                Message::ability_point_used(owner, [root.point.x, 0., root.point.y], ROOT_SELECTOR);
+                Message::ability_point_used(owner, surface_point(world, root.point), ROOT_SELECTOR);
             let reveal = packets::grant_effect(
                 owner,
                 owner,
@@ -532,7 +532,7 @@ mod tests {
                     && PlayPointAbilityBody::read_body(&m.body).is_ok_and(|p| {
                         p.actor == camp
                             && p.selector == 3
-                            && p.coordinates == [root.point.x, 0., root.point.y]
+                            && p.coordinates == surface_point(&room.world, root.point)
                     })
             })
             .unwrap();

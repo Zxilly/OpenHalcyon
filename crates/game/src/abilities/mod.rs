@@ -5,7 +5,10 @@ use halcyon_sim::{
 };
 use halcyon_sim::{CombatEvent, HeroAbilityEvent, LifecycleEvent, ProgressionEvent};
 
-use crate::replication::{Batch, messages::wire_id};
+use crate::replication::{
+    Batch,
+    messages::{surface_point, wire_id},
+};
 use crate::transport::{Delivery, TeamBatch};
 use crate::{Message, Room};
 
@@ -761,7 +764,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             else {
                 continue;
             };
-            let msg = Message::ability_point_used(actor_wire, [p.x, 0., p.y], 0);
+            let msg = Message::ability_point_used(actor_wire, surface_point(&room.world, p), 0);
             witness(room, source, None, &msg, None);
             continue;
         }
@@ -782,7 +785,11 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         };
         let (mut message, target_id) = match (cast, target) {
             (NativeCast::IdrisB, CastTarget::Point(p)) => (
-                Message::ability_point_used(actor_wire, [p.x, 0., p.y], cast.selector()),
+                Message::ability_point_used(
+                    actor_wire,
+                    surface_point(&room.world, p),
+                    cast.selector(),
+                ),
                 None,
             ),
             (NativeCast::AmaelC, CastTarget::Entity(id)) => (

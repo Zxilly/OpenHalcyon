@@ -67,6 +67,7 @@ pub(crate) fn after_debit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::replication::messages::surface_point;
     use crate::{Opcode, Room, RoomPhase, Rooms, abilities, transport::Delivery};
     use halcyon_protocol::{ActorResource, PlayPointAbilityBody, ResourceChange};
     use halcyon_sim::{Command, Position, TICK_HZ};
@@ -196,7 +197,8 @@ mod tests {
                             } else {
                                 3.
                             };
-                            assert_eq!(play.coordinates, [reach, 0., 0.]);
+                            let aim = Position { x: reach, y: 0. };
+                            assert_eq!(play.coordinates, surface_point(&room.world, aim));
                             actual.push(play.selector);
                         }
                     }
@@ -425,7 +427,11 @@ mod tests {
             let play = PlayPointAbilityBody::read_body(&plays[0].body).unwrap();
             assert_eq!(
                 (play.actor, play.selector, play.coordinates),
-                (1500, 5, [4., 0., 0.])
+                (
+                    1500,
+                    5,
+                    surface_point(&room.world, Position { x: 4., y: 0. })
+                )
             );
         });
     }

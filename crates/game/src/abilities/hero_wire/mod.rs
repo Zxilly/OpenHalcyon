@@ -24,7 +24,7 @@ use halcyon_sim::{
 use crate::abilities::catalog::{self, CatalogSlotRole};
 use crate::abilities::cooldowns::fnv1a_32;
 use crate::modes::aral::stun::Interruptions;
-use crate::replication::messages::wire_id;
+use crate::replication::messages::{surface_point, wire_id};
 use crate::replication::slots::tower_aggro::View;
 use crate::transport::{Delivery, TeamBatch};
 use crate::{Room, Seat};
@@ -3282,6 +3282,7 @@ fn collect_rona_whirlwinds(
 // ARAL-01 and ARAL-09 use the same point for the first move and its
 // child. Only the ordinary movement sub-ability plays on a second dash.
 pub(in crate::abilities) fn varya_dash_messages(
+    world: &World,
     source: u32,
     point: Position,
     phase: halcyon_sim::ArcRecursionPhase,
@@ -3292,7 +3293,7 @@ pub(in crate::abilities) fn varya_dash_messages(
     let coordinates = pending
         .filter(|p| p.reply.is(crate::Opcode::PlayPointAbility))
         .and_then(|p| halcyon_protocol::PlayPointAbilityBody::read_body(&p.reply.body).ok())
-        .map_or([point.x, 0., point.y], |p| p.coordinates);
+        .map_or_else(|| surface_point(world, point), |p| p.coordinates);
     let play = |ability| {
         Message::ability_point_used(
             u32::from(wire_id(source)),
@@ -4956,7 +4957,7 @@ fn collect_event_frames(
                 let coordinates = state
                     .primary_aim
                     .remove(&source)
-                    .unwrap_or([point.x, 0.0, point.y]);
+                    .unwrap_or_else(|| surface_point(world, point));
                 let action = if has_target {
                     SonicZoomAction::DashWithTarget
                 } else {
@@ -5044,7 +5045,7 @@ fn collect_event_frames(
                     .and_then(|i| seats.get(i))
                     .and_then(|seat| seat.native_abilities.catalog_cast.as_ref())
                     .filter(|p| p.matches(source, AbilitySlot::B, CastTarget::Point(point)));
-                let mut batch = varya_dash_messages(source, point, phase, pending);
+                let mut batch = varya_dash_messages(world, source, point, phase, pending);
                 arc_recursion::dash(world, state, source, phase, &mut batch);
                 frames.cast_and_launch.push((
                     TargetedDelivery::VisibleTo {
