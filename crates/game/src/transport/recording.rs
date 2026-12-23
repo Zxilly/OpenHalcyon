@@ -2135,18 +2135,8 @@ mod offline_ai_replay {
     ) -> (ReplayManifest, Vec<halcyon_protocol::ReplayRecord>) {
         let mut recorder =
             Recorder::start_with_metadata(root.to_path_buf(), id, 1, 0, Arc::default(), metadata);
-        // The recorder rejects excessive producer backlog during live play. An offline producer
-        // may run faster than the disk, so wait for room in that same bounded queue.
         for (tick, messages, checkpoint) in batches {
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while recorder.queued_bytes.load(Ordering::Relaxed) > QUEUE_BYTE_LIMIT / 2
-                    || recorder.tx.capacity() == 0
-                {
-                    tokio::time::sleep(Duration::from_millis(1)).await;
-                }
-            })
-            .await
-            .expect("native replay writer drains its queue");
+            wait_for_capacity(&recorder).await;
             let ends_match = messages.iter().any(|frame| frame.is(Opcode::EndMatch));
             // Standalone offline runs produce the ordered stream themselves.
             recorder.wire_buffs.set_tick(tick);
@@ -2162,6 +2152,28 @@ mod offline_ai_replay {
         }
         // Closing the sender lets the regular writer finish the final partial chunk and header.
         drop(recorder);
+        read_finished_replay(rooms, id, tick).await
+    }
+
+    // An offline producer can run faster than disk. Keep the live recorder's
+    // bounded queue and wait between ticks without holding the room lock.
+    async fn wait_for_capacity(recorder: &Recorder) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while recorder.queued_bytes.load(Ordering::Relaxed) > QUEUE_BYTE_LIMIT / 2
+                || recorder.tx.capacity() == 0
+            {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("native replay writer drains its queue");
+    }
+
+    async fn read_finished_replay(
+        rooms: &Rooms,
+        id: Uuid,
+        tick: u64,
+    ) -> (ReplayManifest, Vec<halcyon_protocol::ReplayRecord>) {
         let manifest = tokio::time::timeout(Duration::from_secs(15), async {
             loop {
                 if let Ok(manifest) = rooms.replay_manifest(id)

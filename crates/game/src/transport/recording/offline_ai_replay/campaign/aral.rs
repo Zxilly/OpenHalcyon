@@ -218,15 +218,15 @@ fn enter_scene(
 }
 
 struct LiveStreams {
-    wire_buffs: SharedWireBuffInstances,
     viewer: usize,
+    live_count: usize,
     writers: [ReplayWriter<Vec<u8>>; SEATS],
 }
 
 impl LiveStreams {
-    fn new(viewer: usize, wire_buffs: SharedWireBuffInstances) -> Self {
+    fn new(viewer: usize) -> Self {
         Self {
-            wire_buffs,
+            live_count: 0,
             viewer,
             writers: std::array::from_fn(|_| ReplayWriter::new(Vec::new())),
         }
@@ -234,12 +234,22 @@ impl LiveStreams {
 
     // Only the primary seat enters the native replay machinery. No
     // synthetic seek snapshots or simulation scores enter a witness VGR.
-    fn record(&mut self, tick: u64, mut deliveries: Deliveries) -> Batch {
+    fn record(
+        &mut self,
+        recorder: &mut Recorder,
+        tick: u64,
+        mut deliveries: Deliveries,
+        checkpoint: Option<&keyframe::Snapshot>,
+    ) {
         let time = tick as f32 / TICK_HZ as f32;
+        self.live_count += deliveries[self.viewer].len();
         for (writer, batch) in self.writers.iter_mut().zip(&deliveries) {
-            // These seat witnesses bypass both Delivery::bytes and Recorder.
-            self.wire_buffs.reserve(batch);
-            for mut message in self.wire_buffs.rewritten(batch).unwrap().into_owned() {
+            // Direct scene responses bypass Peer::send. From tick one onward
+            // the room already reserved all six streams in delivery order.
+            if tick == 0 {
+                recorder.wire_buffs.reserve(batch);
+            }
+            for mut message in recorder.wire_buffs.rewritten(batch).unwrap().into_owned() {
                 if message.is(Opcode::PlayerInfo) {
                     assert!(sanitize(&mut message));
                 }
@@ -251,13 +261,9 @@ impl LiveStreams {
         if tick == 0 {
             assert!(primary.remove(0).is(Opcode::MatchSettings));
         }
-        primary
-    }
-
-    fn tick(&mut self, streams: &mut [mpsc::Receiver<Delivery>], tick: u64) -> Batch {
-        let mut deliveries = Default::default();
-        drain(streams, &mut deliveries);
-        self.record(tick, deliveries)
+        // Reconcile internal IDs and encode the native sample before another
+        // tick can recycle a slot. Checkpoints use the same room assignments.
+        recorder.record_scene(tick, primary, checkpoint).unwrap();
     }
 
     fn write(self, path: &Path) -> Vec<u8> {
@@ -285,6 +291,59 @@ impl LiveStreams {
         let file = std::fs::File::create(directory.join("index.json")).unwrap();
         serde_json::to_writer(file, &index).unwrap();
         std::mem::take(&mut streams[self.viewer])
+    }
+}
+
+#[test]
+fn native_replay_and_live_seats_agree_after_a_private_grant() {
+    use crate::replication::attack_reveal_buff_message;
+    use halcyon_protocol::BuffDefinition;
+
+    let table = SharedWireBuffInstances::default();
+    let (tx, mut samples) = mpsc::channel(2);
+    let mut recorder = Recorder {
+        solo_rise: false,
+        tx,
+        budget: Arc::default(),
+        queued_bytes: Arc::default(),
+        last_chunk: None,
+        effects: keyframe::SharedEffects::default(),
+        wire_buffs: table.clone(),
+        blitz: None,
+    };
+    let mut live = LiveStreams::new(0);
+    let mut private = Deliveries::default();
+    private[1].push(attack_reveal_buff_message(2, 0x50_0001, BuffDefinition::Revealed).unwrap());
+    table.reserve(&private[1]);
+    live.record(&mut recorder, 1, private, None);
+
+    let grant = attack_reveal_buff_message(1, 0x50_0002, BuffDefinition::Revealed).unwrap();
+    let shared = std::array::from_fn(|_| vec![grant.clone()]);
+    table.reserve(&shared[0]);
+    live.record(&mut recorder, 2, shared, None);
+    let sample = samples.try_recv().unwrap();
+    assert_eq!(sample.tick, 2);
+    let instance = |message: &Message| {
+        let Fields::BuffApplication(buff) = message.fields().unwrap() else {
+            panic!("expected a buff application");
+        };
+        buff.prefix.instance
+    };
+    let native = instance(&sample.records[0]);
+    assert_eq!(native, 48_001);
+    for (seat, writer) in live.writers.into_iter().enumerate() {
+        let bytes = writer.into_inner();
+        let mut reader = ReplayReader::new(bytes.as_slice());
+        if seat == 1 {
+            assert_eq!(
+                instance(&reader.next_record().unwrap().unwrap().message),
+                48_000
+            );
+        }
+        assert_eq!(
+            instance(&reader.next_record().unwrap().unwrap().message),
+            native
+        );
     }
 }
 
@@ -410,40 +469,10 @@ async fn play(root: &Path, reference: &Reference) {
     let shared = rooms.room(id).unwrap();
     let viewer = reference.viewer;
     let mut energy = lyra::Evidence::default();
-    let mut live_streams =
-        LiveStreams::new(viewer, shared.lock().unwrap().wire_buff_instances.clone());
-    let (tick, metadata, batches) = {
+    let mut live_streams = LiveStreams::new(viewer);
+    let (mut streams, mut recorder) = {
         let mut room = shared.lock().unwrap();
-        let (mut streams, opening) = enter_scene(&mut room, reference);
-        let opening = live_streams.record(0, opening);
-        let mut live_records = 1 + opening.len(); // MatchSettings precedes the opening.
-        let mut batches = vec![(
-            0,
-            opening,
-            Some(keyframe::Snapshot::capture(&room, viewer, 0)),
-        )];
-        while room.world.winner.is_none() && room.world.tick < super::MAX_TICKS {
-            let next = room.world.tick + 1;
-            let checkpoint = next
-                .is_multiple_of(CHUNK_TICKS)
-                .then(|| keyframe::Snapshot::capture(&room, viewer, next));
-            let events = room.tick_capturing_events();
-            assert_eq!(room.world.tick, next);
-            let messages = live_streams.tick(&mut streams, next);
-            energy.observe(&room.scene_views[viewer], &events, &messages, live_records);
-            live_records += messages.len();
-            if checkpoint.is_some() || !messages.is_empty() {
-                batches.push((next, messages, checkpoint));
-            }
-        }
-        assert!(room.world.winner.is_some(), "ARAL {id} must end naturally");
-        assert_eq!(room.phase, RoomPhase::Ending);
-        room.finish_world();
-        batches.push((
-            room.world.tick,
-            live_streams.tick(&mut streams, room.world.tick),
-            None,
-        ));
+        let (streams, opening) = enter_scene(&mut room, reference);
         let metadata = RecordingMetadata {
             queue: room.queue.clone(),
             started_at: room.created.to_rfc3339(),
@@ -463,13 +492,51 @@ async fn play(root: &Path, reference: &Reference) {
                 })
                 .collect(),
         };
-        (room.world.tick, metadata, batches)
+        let mut recorder =
+            Recorder::start_with_metadata(root.to_path_buf(), id, 1, 0, Arc::default(), metadata)
+                .with_wire_buffs(room.wire_buff_instances.clone());
+        let snapshot = keyframe::Snapshot::capture(&room, viewer, 0);
+        live_streams.record(&mut recorder, 0, opening, Some(&snapshot));
+        // Rooms::reserve also starts the real-time ticker. Admit ticks only
+        // under this producer's lock, including when the writer yields.
+        room.admitted = false;
+        (streams, recorder)
     };
-    let live_count = 1 + batches
-        .iter()
-        .map(|(_, batch, _)| batch.len())
-        .sum::<usize>();
-    let (manifest, records) = record_replay(&rooms, root, id, tick, metadata, batches, None).await;
+    let tick = loop {
+        wait_for_capacity(&recorder).await;
+        let mut room = shared.lock().unwrap();
+        room.admitted = true;
+        let mut deliveries = Deliveries::default();
+        if room.world.winner.is_some() {
+            assert_eq!(room.phase, RoomPhase::Ending);
+            room.finish_world();
+            drain(&mut streams, &mut deliveries);
+            live_streams.record(&mut recorder, room.world.tick, deliveries, None);
+            break room.world.tick;
+        }
+        assert!(
+            room.world.tick < super::MAX_TICKS,
+            "ARAL {id} must end naturally"
+        );
+        let next = room.world.tick + 1;
+        let checkpoint = next
+            .is_multiple_of(CHUNK_TICKS)
+            .then(|| keyframe::Snapshot::capture(&room, viewer, next));
+        let events = room.tick_capturing_events();
+        assert_eq!(room.world.tick, next);
+        drain(&mut streams, &mut deliveries);
+        energy.observe(
+            &room.scene_views[viewer],
+            &events,
+            &deliveries[viewer],
+            live_streams.live_count,
+        );
+        live_streams.record(&mut recorder, next, deliveries, checkpoint.as_ref());
+        room.admitted = false;
+    };
+    drop(recorder);
+    let live_count = live_streams.live_count;
+    let (manifest, records) = read_finished_replay(&rooms, id, tick).await;
     let path = root.join(id.to_string()).join("live.vgr");
     let live = live_streams.write(&path);
     energy.write(&path, &live);
