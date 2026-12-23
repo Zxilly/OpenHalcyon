@@ -4071,7 +4071,14 @@ fn expire_children(world: &World, state: &mut AbilityWireState, frames: &mut Abi
             }
             let end =
                 ChildPresentation::for_template(c.template).end(solo_rise, c.wait_target.is_some());
-            if end == End::Silent {
+            // The arena replaces its warning. A caster displaced or killed
+            // before the ring forms leaves nothing to replace it.
+            if end == End::Silent
+                && world.active_combat_children().any(|arena| {
+                    arena.template == CombatChildTemplate::ArdanArena
+                        && u32::from(wire_id(arena.owner)) == c.owner.wire
+                })
+            {
                 continue;
             }
             if c.template == CombatChildTemplate::ArdanArena {

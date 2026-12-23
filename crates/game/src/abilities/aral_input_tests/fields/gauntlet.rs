@@ -287,6 +287,49 @@ async fn gauntlet_anchors_one_circle_after_travel_and_replays_only_live_state() 
     }
 }
 
+/// Knocked out of the ring between landing and forming, Ardan gets no arena.
+/// Nothing then replaces the warning, so the server has to remove it.
+#[tokio::test]
+async fn gauntlet_warning_is_destroyed_when_no_arena_forms() {
+    let orig = fixture();
+    aral(EntityTemplate::Ardan, |r, rx| {
+        let center = prepare(r, rx, &orig, 22517, 1);
+        let mut cast = None;
+        let mut ended = Vec::new();
+        for tick in 0..32 {
+            let now = advance(r, rx, 1);
+            assert!(child(&now, Child::ArdanArena).is_none());
+            if let Some((_, warning)) = child(&now, Child::ArdanArenaWarningIndicator) {
+                assert!(cast.replace((tick, warning.actor)).is_none());
+            }
+            let Some((start, warning)) = cast else {
+                continue;
+            };
+            ended.extend(
+                now.iter()
+                    .filter(|m| {
+                        m.is(Opcode::DestroyEntity) && m.body.starts_with(&warning.to_be_bytes())
+                    })
+                    .map(|_| tick - start),
+            );
+            if tick - start == 21 {
+                r.world.entities.set_position(
+                    0,
+                    Position {
+                        x: center.x - 9.,
+                        y: center.y,
+                    },
+                );
+            }
+        }
+        assert_eq!(ended, [22]);
+        let snap = r
+            .ability_wire
+            .reconnect_frames(&r.world, &r.scene_views[0], 0);
+        assert!(child(&snap, Child::ArdanArenaWarningIndicator).is_none());
+    });
+}
+
 #[tokio::test]
 async fn gauntlet_crossings_match_the_opening_and_later_stun_and_immunity_timers() {
     use halcyon_protocol::ImpactBody;
