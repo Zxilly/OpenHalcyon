@@ -1,6 +1,9 @@
 //! ARAL turret contacts. Damage amplification belongs to the turret and
 //! starts at a confirmed hit. It is shared across targets until it expires.
+//! Rise turrets publish the same ramp but take their damage from the launch
+//! clock in `ActorCombatClock`.
 use super::*;
+use crate::maps::sovereigns_5v5::Map5v5State;
 use crate::{CombatEvent, DamageSchool, ImpactEffect};
 use serde::Deserialize;
 
@@ -52,8 +55,8 @@ pub(super) struct Turrets {
     blasts: Vec<Blast>,
 }
 
-#[derive(Serialize)]
-struct Ramp {
+#[derive(Clone, Serialize)]
+pub(crate) struct Ramp {
     tower: u32,
     instance: u32,
     stacks: u8,
@@ -82,6 +85,16 @@ impl Turrets {
 
 fn contact(out: &mut Vec<Event>, tower: u32, change: TurretEffect) {
     out.push(CombatEvent::AralTurret { tower, change }.into());
+}
+
+fn ramps<'a>(
+    layout: &'a mut Layout,
+    rise: Option<&'a mut Map5v5State>,
+) -> Option<&'a mut Vec<Ramp>> {
+    match layout {
+        Layout::Aral { stage, .. } => Some(&mut stage.turrets.ramps),
+        _ => rise.map(|map| &mut map.turret_ramps),
+    }
 }
 
 impl Ramp {
@@ -187,34 +200,42 @@ impl Room<'_> {
         });
     }
 
-    /// A tower's own hit on a hero raises its damage. ARAL only.
-    pub(crate) fn amplify_aral_turret(
+    /// A tower's own hit on a hero raises its damage, in ARAL and on Rise.
+    /// Solo #12579, #13127: buff 193 follows each 041E on a hero, not the 0415.
+    pub(crate) fn amplify_turret(
         &mut self,
         tower: u32,
         output: &mut crate::ecs::progression::ImpactSpan<'_>,
     ) {
         let live = self.index(tower).is_some_and(|i| self.entities.hp(i) > 0.);
-        let room = &mut *self.state;
-        let Layout::Aral { stage, .. } = &mut room.layout else {
+        let instance = if matches!(self.layout, Layout::Aral { .. }) {
+            let id = self.next_id;
+            self.next_id += 1;
+            id
+        } else if self.map_5v5.is_some() {
+            // The ramp only publishes on Rise, so it must not shift actor ids.
+            self.next_effect_instance()
+        } else {
             return;
         };
-        let state = &mut stage.turrets;
+        let room = &mut *self.state;
+        let Some(ramps) = ramps(&mut room.layout, room.map_5v5.as_deref_mut()) else {
+            return;
+        };
         let tick = room.tick;
-        let instance = room.next_id;
-        room.next_id += 1;
         let until = tick + RAMP_TIME;
         // In-flight hits after 0430 (#27811 in 01, #48828 in 07)
         // still send 193, but cannot restart the dead tower's modifiers.
         let previous = if !live {
             MAX_STACKS
-        } else if let Some(ramp) = state.ramps.iter_mut().find(|r| r.tower == tower) {
+        } else if let Some(ramp) = ramps.iter_mut().find(|r| r.tower == tower) {
             ramp.instance = instance;
             ramp.until = until;
             let old = ramp.stacks;
             ramp.stacks = (old + 1).min(MAX_STACKS);
             old
         } else {
-            state.ramps.push(Ramp {
+            ramps.push(Ramp {
                 tower,
                 instance,
                 stacks: 1,
@@ -237,15 +258,18 @@ impl Room<'_> {
         );
     }
 
-    pub(crate) fn aral_turret_fall(&mut self, tower: u32, events: &mut Vec<Event>) {
+    /// Every fallen tower drops its ramp. The delayed blast is ARAL's.
+    pub(crate) fn turret_fall(&mut self, tower: u32, events: &mut Vec<Event>) {
         let room = &mut *self.state;
+        if let Some(ramps) = ramps(&mut room.layout, room.map_5v5.as_deref_mut())
+            && let Some(i) = ramps.iter().position(|r| r.tower == tower)
+        {
+            ramps.remove(i).reset(events);
+        }
         let Layout::Aral { stage, .. } = &mut room.layout else {
             return;
         };
         let state = &mut stage.turrets;
-        if let Some(i) = state.ramps.iter().position(|r| r.tower == tower) {
-            state.ramps.remove(i).reset(events);
-        }
         state.marks.retain(|m| m.tower != tower);
         let instance = room.next_id;
         room.next_id += 1;
@@ -256,13 +280,14 @@ impl Room<'_> {
         contact(events, tower, TurretEffect::Fall { instance });
     }
 
-    pub fn active_aral_turret_effects(&self) -> Vec<(u32, TurretEffect)> {
-        let Layout::Aral { stage, .. } = &self.layout else {
-            return Vec::new();
+    pub fn active_turret_effects(&self) -> Vec<(u32, TurretEffect)> {
+        let (ramps, marks) = match (&self.layout, &self.map_5v5) {
+            (Layout::Aral { stage, .. }, _) => (&stage.turrets.ramps[..], &stage.turrets.marks[..]),
+            (_, Some(map)) => (&map.turret_ramps[..], &[][..]),
+            _ => return Vec::new(),
         };
-        let state = &stage.turrets;
         let mut out = Vec::new();
-        for r in &state.ramps {
+        for r in ramps {
             if self.tick < r.until {
                 out.push((
                     r.tower,
@@ -274,7 +299,7 @@ impl Room<'_> {
                 ));
             }
         }
-        for m in &state.marks {
+        for m in marks {
             if self.tick < m.until
                 && self
                     .index(m.attacker)
@@ -293,21 +318,25 @@ impl Room<'_> {
         out
     }
 
-    pub(crate) fn advance_aral_turrets(&mut self, events: &mut Vec<Event>) {
+    /// Only time ends a standing tower's ramp. Solo #14789 and #15218: minions
+    /// take the amplified shot, and #16038 resets 4 s after the last hero hit.
+    pub(crate) fn advance_turrets(&mut self, events: &mut Vec<Event>) {
         let room = &mut *self.state;
+        let tick = room.tick;
+        if let Some(ramps) = ramps(&mut room.layout, room.map_5v5.as_deref_mut()) {
+            ramps.retain(|r| {
+                if r.until > tick {
+                    return true;
+                }
+                r.reset(events);
+                false
+            });
+        }
         let Layout::Aral { stage, .. } = &mut room.layout else {
             return;
         };
         let state = &mut stage.turrets;
-        let tick = room.tick;
         state.marks.retain(|m| m.until > tick);
-        state.ramps.retain(|r| {
-            if r.until > tick {
-                return true;
-            }
-            r.reset(events);
-            false
-        });
         // The entries are in death order. More than one tower can fall
         // in one frame. Resolve all delayed effects in that same order.
         let due = state.blasts.partition_point(|b| b.due <= tick);
@@ -574,7 +603,7 @@ mod tests {
             assert_eq!(w.aral_turret_multiplier(tower), 2.25);
         }
         assert!(matches!(
-            w.active_aral_turret_effects().as_slice(),
+            w.active_turret_effects().as_slice(),
             [(
                 _,
                 TurretEffect::Amplify {
@@ -624,8 +653,8 @@ mod tests {
         }
         let mut events = Vec::new();
         let mut impact = crate::ecs::progression::ImpactSpan::new(&mut events);
-        w.amplify_aral_turret(tower, &mut impact);
-        w.amplify_aral_turret(tower, &mut impact);
+        w.amplify_turret(tower, &mut impact);
+        w.amplify_turret(tower, &mut impact);
         for (template, hp, expected) in [
             (EntityTemplate::RangedMinion, 406., 324.8),
             (EntityTemplate::TankMinion, 496., 259.00784),

@@ -8,7 +8,7 @@ pub(super) struct Mitigation {
     contact: Contact,
     presentation: DamagePresentation,
     source_bonus_weapon: f32,
-    aral_shot: bool,
+    turret_shot: bool,
     outer_tower: bool,
 }
 
@@ -29,7 +29,7 @@ impl Mitigation {
             hp_after: hp - hp_loss,
             source_bonus_weapon: self.source_bonus_weapon,
             outer_tower: self.outer_tower,
-            aral_shot: self.aral_shot,
+            turret_shot: self.turret_shot,
             after_crystal: room.aral_crystal_shattered(),
         }
     }
@@ -67,10 +67,11 @@ impl Room<'_> {
         let (source, source_kind) = ctx.source_index_and_kind(self);
         // ARAL tower amplification advances at impact, including a change
         // of hero target. A minion takes the amplified shot without resetting it.
-        let aral_shot = self.is_aral_lane()
+        // Rise shares the ramp's messages; its shots were multiplied at launch.
+        let turret_shot = (self.is_aral_lane() || self.is_5v5_enabled())
             && origin == crate::DamageOrigin::BasicAttack
             && source.is_some_and(|index| self.entities[index].kind == Kind::Tower);
-        let n = if aral_shot {
+        let n = if turret_shot {
             n * self.aral_turret_multiplier(src)
         } else {
             n
@@ -165,7 +166,7 @@ impl Room<'_> {
             contact: ctx,
             presentation,
             source_bonus_weapon,
-            aral_shot,
+            turret_shot,
             outer_tower,
         })
     }

@@ -247,7 +247,7 @@ mod tests {
                 assert!(instances.insert(instance));
             }
 
-            // Neither a lane minion's hit nor the tower's own shot adds an effect.
+            // Neither a lane minion's hit nor other tower damage adds an effect.
             let stats = crate::ecs::world::Stats::new(
                 EntityTemplate::MinionRange5v5,
                 475.,
@@ -264,7 +264,79 @@ mod tests {
             world.hurt(tower_id, 1, 0, 50., DamageSchool::Weapon, &mut events);
             assert!(!events.is_empty());
             assert_eq!(turret_contacts(&events), []);
-            assert!(world.active_aral_turret_effects().is_empty());
+            assert!(world.active_turret_effects().is_empty());
+        }
+    }
+
+    #[test]
+    fn rise_tower_ramps_outlast_minion_shots_and_end_on_expiry_or_fall() {
+        // Solo #14789, #15218 and #16038: minions neither add to the ramp nor
+        // end it. It expires 4 s after the last 041E on a hero.
+        let amplify = |delta| {
+            move |change: &TurretEffect| {
+                matches!(*change, TurretEffect::Amplify { ticks, delta: d, .. }
+                if ticks == 4 * TICK_HZ && d == delta)
+            }
+        };
+        for solo in [true, false] {
+            let mut world = rise(solo);
+            advance(&mut world, 1..=200);
+            let tower = outer_enemy_tower(&world);
+            let id = world.entities[tower].id;
+            let shoot = |world: &mut World, target| {
+                let mut events = Vec::new();
+                world.hurt_basic(id, 1, target, 10., DamageSchool::Weapon, &mut events);
+                turret_contacts(&events)
+                    .into_iter()
+                    .map(|(actor, change)| {
+                        assert_eq!(actor, id);
+                        change
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // Publishing the ramp must leave later spawn ids unchanged.
+            let actors = world.next_id;
+            for delta in [0.625, 0.625, 0.] {
+                let changes = shoot(&mut world, 0);
+                assert_eq!(changes.len(), 1);
+                assert!(changes.iter().all(amplify(delta)), "{changes:?}");
+            }
+            assert_eq!(world.next_id, actors);
+            let stats = crate::ecs::world::Stats::new(
+                EntityTemplate::MinionRange5v5,
+                475.,
+                0.,
+                100.,
+                0.,
+                0.,
+            );
+            let position = world.entities.position(tower);
+            world.spawn_lane_minion(0, stats, position, &mut Vec::new());
+            let minion = world.entities.len() - 1;
+            let actors = world.next_id;
+            assert_eq!(shoot(&mut world, minion), []);
+
+            world.tick += 4 * TICK_HZ - 1;
+            let mut events = Vec::new();
+            world.advance_turrets(&mut events);
+            assert!(events.is_empty());
+            let active = world.active_turret_effects();
+            assert!(matches!(
+                active[..],
+                [(actor, TurretEffect::Amplify { ticks: 1, delta: 1.25, .. })] if actor == id
+            ));
+            world.tick += 1;
+            world.advance_turrets(&mut events);
+            let reset = |delta| [(id, TurretEffect::Reset { delta })];
+            assert_eq!(turret_contacts(&events), reset(-1.25));
+            assert!(world.active_turret_effects().is_empty());
+
+            assert!(shoot(&mut world, 0).iter().all(amplify(0.625)));
+            events.clear();
+            world.turret_fall(id, &mut events);
+            assert_eq!(turret_contacts(&events), reset(-0.625));
+            assert!(world.active_turret_effects().is_empty());
+            assert_eq!(world.next_id, actors);
         }
     }
 

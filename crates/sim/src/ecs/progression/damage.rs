@@ -48,7 +48,7 @@ pub(crate) struct Receipt {
     pub(super) source_bonus_weapon: f32,
     pub(super) after_crystal: bool,
     pub(super) outer_tower: bool,
-    pub(super) aral_shot: bool,
+    pub(super) turret_shot: bool,
 }
 
 impl crate::combat::shot::Weapon {

@@ -241,7 +241,7 @@ fn advance_devices(ecs: &mut Ecs) {
 }
 fn spell_families(ecs: &mut Ecs) {
     let contested = with_room(ecs, |room, events, _| {
-        room.advance_aral_turrets(events);
+        room.advance_turrets(events);
         room.advance_spell_family::<crate::combat::SpellEffect>(events);
         room.advance_spell_family::<crate::heroes::native::reim::Frost>(events);
         room.advance_spell_family::<crate::heroes::native::chakram::Chakram>(events);

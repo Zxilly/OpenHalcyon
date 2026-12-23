@@ -112,10 +112,13 @@ pub(crate) fn effect(
 }
 
 pub(crate) fn resume(world: &World, view: &View, visible: &impl Fn(u32) -> bool, out: &mut Batch) {
-    for (id, change) in world.active_aral_turret_effects() {
-        if let Some(slot) = world.aral_structure_slot(id)
-            && view.registered(id, slot)
-        {
+    for (id, change) in world.active_turret_effects() {
+        // Rise allocates its structure slots per scene.
+        let declared = match world.aral_structure_slot(id) {
+            Some(slot) => view.registered(id, slot),
+            None => view.slot(id).is_some(),
+        };
+        if declared {
             effect(out, id, change, &|actor| actor == id || visible(actor));
         }
     }
@@ -184,6 +187,123 @@ mod tests {
         }
         assert!(hit(702, &|id| id != tower).is_empty());
         assert!(hit(703, &|id| id != hero).is_empty());
+    }
+
+    #[test]
+    fn rise_tower_shots_on_heroes_publish_and_resume_the_recorded_ramp() {
+        // Solo #12579..12581, #13127..13129 and #16038..16039, tower 2009.
+        let ramp = |tower: u32, instance: u32, ticks: u64| {
+            let mut body = tower.to_be_bytes().repeat(2);
+            let seconds = ticks as f32 / TICK_HZ as f32;
+            body.extend(BuffPrefix::truncated_duration_bits(seconds).to_be_bytes());
+            body.extend((instance + 1499).to_be_bytes());
+            body.extend(193_u16.to_be_bytes());
+            body
+        };
+        let modifiers = |tower: u32, value: f32| {
+            [13, 14].map(|index| {
+                let mut body = tower.to_be_bytes().to_vec();
+                body.extend(u32::MAX.to_be_bytes());
+                body.extend(value.to_be_bytes());
+                body.extend([index, 1, 0]);
+                body
+            })
+        };
+        assert_eq!(ramp(2009, 0, 4 * TICK_HZ)[8..10], [0x44, 0]);
+
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(2, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.tick = halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS + 1;
+        let team = world.entities[0].team;
+        let index = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Tower && e.team != team && e.type_id == 340)
+            .unwrap();
+        let tower = world.entities[index].id;
+        let wire = u32::from(wire_id(tower));
+        let lane = world.entities.position(0);
+        let mut near = world.entities.position(index);
+        near.x += 3. * (lane.x - near.x).signum();
+
+        // Any registered slot will do: borrow an ARAL declaration.
+        let aral = aral_world();
+        let sample = aral
+            .entities
+            .iter_views()
+            .find_map(|e| aral::spawn::structure(&aral, e))
+            .unwrap();
+        let mut spawn = EntitySpawnBody::read_body(&sample.body).unwrap();
+        spawn.actor = wire;
+        let mut view = View::default();
+        let hidden = View::default();
+        view.declarations(&[spawn.encode()]);
+
+        let mut hits = 0_u8;
+        let mut last = 0;
+        for _ in 0..20 * TICK_HZ {
+            if hits < 3 {
+                world.entities.set_position(0, near);
+                let full = world.entities.vitals(0).max_hp;
+                world.entities.set_hp(0, full);
+            } else {
+                world.entities.set_position(0, lane);
+            }
+            let events = world.step();
+            let effects: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    halcyon_sim::Event::Combat(halcyon_sim::CombatEvent::AralTurret {
+                        tower: source,
+                        change,
+                    }) if *source == tower => Some((event, *change)),
+                    _ => None,
+                })
+                .collect();
+            let Some((event, change)) = effects.first() else {
+                continue;
+            };
+            assert_eq!(effects.len(), 1);
+            let mut out = Batch::new();
+            crate::replication::messages::append_combat(&mut out, &world, event, |_| true);
+            assert!(out.iter().all(|m| is_recordable_message(m.clone())));
+            let bodies: Vec<_> = out.iter().map(|m| &m.body[..]).collect();
+            let mut resumed = Batch::new();
+            resume(&world, &hidden, &|_| true, &mut resumed);
+            assert!(resumed.is_empty());
+            resume(&world, &view, &|_| true, &mut resumed);
+            match *change {
+                TurretEffect::Amplify { instance, .. } => {
+                    hits += 1;
+                    last = world.tick;
+                    let grant = ramp(wire, instance, 4 * TICK_HZ);
+                    assert!(bodies[0].starts_with(&grant));
+                    // The third hit only refreshes the capped ramp.
+                    assert_eq!(bodies.len(), if hits < 3 { 3 } else { 1 });
+                    for (body, change) in bodies[1..].iter().zip(modifiers(wire, 0.625)) {
+                        assert!(body.starts_with(&change));
+                    }
+                    assert!(resumed[0].body.starts_with(&grant));
+                    let total = 0.625 * f32::from(hits.min(2));
+                    assert_eq!(resumed.len(), 3);
+                    for (m, change) in resumed[1..].iter().zip(modifiers(wire, total)) {
+                        assert!(m.body.starts_with(&change));
+                    }
+                }
+                TurretEffect::Reset { .. } => {
+                    assert_eq!((hits, world.tick - last), (3, 4 * TICK_HZ));
+                    assert_eq!(bodies.len(), 2);
+                    for (body, change) in bodies.iter().zip(modifiers(wire, -1.25)) {
+                        assert!(body.starts_with(&change));
+                    }
+                    assert!(resumed.is_empty());
+                    return;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        panic!("{hits} hits and no reset");
     }
 
     #[test]

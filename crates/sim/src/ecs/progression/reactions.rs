@@ -309,9 +309,8 @@ impl Room<'_> {
         if hero_hits_tower && (self.is_aral_lane() || self.is_5v5_enabled()) {
             self.mark_turret_attacker(hit.target, src, output);
         }
-        if self.is_aral_lane() && team != hit.victim_team && hit.kind == Kind::Hero && hit.aral_shot
-        {
-            self.amplify_aral_turret(src, output);
+        if team != hit.victim_team && hit.kind == Kind::Hero && hit.turret_shot {
+            self.amplify_turret(src, output);
         }
     }
 }

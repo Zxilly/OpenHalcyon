@@ -260,7 +260,7 @@ impl Room<'_> {
         Rule::run(ON_DEATH, self, i, &defeat, output);
         let events = output.tail();
         if kind == Kind::Tower {
-            self.aral_turret_fall(id, events);
+            self.turret_fall(id, events);
         }
         events.extend(remove);
         if self.state.independent_bonesaw_stacks {

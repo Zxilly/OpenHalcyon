@@ -675,6 +675,8 @@ pub struct Map5v5State {
     boss_burns: Vec<BossBurnDot>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     treant_roots: Vec<TreantRoot>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) turret_ramps: Vec<crate::maps::aral::turrets::Ramp>,
     #[serde(skip)]
     in_boss_cleave: bool,
 }
@@ -791,6 +793,7 @@ impl Map5v5State {
             pending_camp_transitions: Vec::new(),
             boss_burns: Vec::new(),
             treant_roots: Vec::new(),
+            turret_ramps: Vec::new(),
             in_boss_cleave: false,
         }
     }
