@@ -993,6 +993,26 @@ impl Effects {
                         .map(|(previous, next)| previous.max(next));
                     continue;
                 }
+                // c65272bb turret 2009 grants 9671, 9828, 9970, 10077 and 10194
+                // live. The 60.015 checkpoint folds them into 9671 with two
+                // stacks and the last grant's 0.485 seconds.
+                if tower_ramp(app.prefix)
+                    && app.extras.is_none()
+                    && let Some(active) = self
+                        .buffs
+                        .range_mut((app.prefix.target, 0)..=(app.prefix.target, u32::MAX))
+                        .map(|(_, b)| b)
+                        .find(|b| tower_ramp(b.prefix))
+                {
+                    if active.prefix.instance != app.prefix.instance {
+                        let count = active
+                            .stacks
+                            .unwrap_or_else(|| active.extras.map_or(1, |e| u32::from(e.stacks)));
+                        active.stacks = Some(count.saturating_add(1).min(TOWER_RAMP_STACKS));
+                    }
+                    active.end = end;
+                    continue;
+                }
                 use crate::abilities::hero_wire::Reapply;
                 let policy = Reapply::observed(app.prefix, app.extras);
                 if policy != Reapply::Independent
@@ -1228,7 +1248,8 @@ impl Effects {
             let mut stacks = buff.stacks;
             // All 3,111 Solo checkpoint effects are extended. ARAL mines
             // use the compact declarations from their live reconnect.
-            let extended = solo_rise || self.children.extended_grant(prefix.target);
+            let extended =
+                solo_rise || tower_ramp(prefix) || self.children.extended_grant(prefix.target);
             if extended {
                 extras.get_or_insert(SINGLE_STACK);
             }
@@ -1300,6 +1321,12 @@ const SINGLE_STACK: BuffExtras = BuffExtras {
     stacks: 1,
     words: [0; 4],
 };
+
+const TOWER_RAMP_STACKS: u32 = 2;
+
+fn tower_ramp(prefix: BuffPrefix) -> bool {
+    prefix.target == prefix.source && prefix.definition == BuffDefinition::TurretDamageAmp.as_raw()
+}
 
 fn single_stack_grant(prefix: BuffPrefix, devices: &BTreeSet<u32>) -> bool {
     control_grant(prefix)
@@ -1807,6 +1834,30 @@ mod tests {
             && EntitySpawnBody::read_padded(&m.body).is_ok_and(|(b, _)| b.actor == tower)));
         assert!(seek.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
             if b.prefix.target == tower && b.prefix.definition == BuffDefinition::TurretDamageAmp.as_raw())));
+        let ramps = seek
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == tower && tower_ramp(b.prefix) =>
+                {
+                    Some((b.prefix.instance, b.extras))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [(_, halcyon_sim::TurretEffect::Amplify { instance, .. })] =
+            room.world.active_turret_effects()[..]
+        else {
+            panic!("one active ramp")
+        };
+        let two_stacks = BuffExtras {
+            stacks: 2,
+            words: [0; 4],
+        };
+        assert_eq!(
+            ramps,
+            [(instance + u32::from(messages::wire_id(0)), Some(two_stacks))]
+        );
         let restored = ramp_changes(&seek, tower);
         assert_eq!(restored, [(13, 1.25), (14, 1.25)]);
 
@@ -3559,6 +3610,89 @@ mod tests {
         let mut rejoined = Vec::new();
         effects.append_snapshot(126 * TICK_HZ, &visible, &mut rejoined, true);
         assert_eq!(out, rejoined);
+    }
+
+    #[test]
+    fn c65272bb_tower_ramps_checkpoint_the_first_instance_and_stack_count() {
+        // Capture times fall between ticks. Feed each grant on its nearest one.
+        let tick = |time: f64| (time * TICK_HZ as f64).round() as u64;
+        // Turret, live 043E grants, checkpoint, recorded duration, stacks.
+        type Burst = (u32, &'static [(f64, u32)], f64, u16, u16);
+        let bursts: [Burst; 3] = [
+            (
+                2009,
+                &[
+                    (51.077, 9671),
+                    (52.386, 9828),
+                    (53.826, 9970),
+                    (55.132, 10077),
+                    (56.501, 10194),
+                ],
+                60.015,
+                0x37c2,
+                2,
+            ),
+            (2013, &[(76.135, 11757)], 80.028, 0x2eaf, 1),
+            (
+                2009,
+                &[(96.690, 13539), (97.973, 13652), (99.435, 13793)],
+                100.029,
+                0x42cc,
+                2,
+            ),
+        ];
+        let visible = BTreeSet::from([2009, 2013]);
+        for solo_rise in [false, true] {
+            let mut effects = Effects::default();
+            for (tower, grants, checkpoint, duration, stacks) in bursts {
+                for &(time, instance) in grants {
+                    let prefix = BuffPrefix::timed_self(
+                        tower,
+                        instance,
+                        BuffDefinition::TurretDamageAmp,
+                        4.,
+                    );
+                    assert_eq!(prefix.duration_bits, 0x4400);
+                    let grant = BuffApplication {
+                        prefix,
+                        extras: None,
+                        suffix: &[],
+                    };
+                    effects.observe(tick(time), &[grant.to_message().unwrap()]);
+                }
+                let mut out = Batch::new();
+                effects.append_snapshot(tick(checkpoint), &visible, &mut out, solo_rise);
+                let [message] = &out[..] else {
+                    panic!("{out:?}")
+                };
+                assert!(message.is(Opcode::ApplyBuffExtended));
+                assert_eq!(message.body.len(), 34);
+                let Ok(Fields::BuffApplication(app)) = message.fields() else {
+                    panic!("{message:?}")
+                };
+                assert_eq!(
+                    (app.prefix.target, app.prefix.source, app.prefix.instance),
+                    (tower, tower, grants[0].1)
+                );
+                let extras = BuffExtras {
+                    stacks,
+                    words: [0; 4],
+                };
+                assert_eq!(app.extras, Some(extras));
+                // Both endpoints round to a tick, so allow one tick in total.
+                let mut recorded = app.prefix;
+                recorded.duration_bits = duration;
+                let error = (app.prefix.duration() - recorded.duration()).abs();
+                assert!(error <= 1. / TICK_HZ as f32, "{app:?}");
+
+                // The ramp ends four seconds after the last grant.
+                let expired = tick(grants[grants.len() - 1].0 + 4.05);
+                effects.observe(expired, &[]);
+                out.clear();
+                effects.append_snapshot(expired, &visible, &mut out, solo_rise);
+                assert!(out.is_empty(), "{out:?}");
+            }
+        }
     }
 
     #[test]

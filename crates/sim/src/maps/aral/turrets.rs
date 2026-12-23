@@ -37,6 +37,8 @@ pub enum TurretEffect {
         instance: u32,
         ticks: u64,
         delta: f32,
+        /// Active grants after this hit, capped at `MAX_STACKS`.
+        stacks: u8,
     },
     Reset {
         delta: f32,
@@ -56,6 +58,8 @@ pub(super) struct Turrets {
 #[derive(Clone, Serialize)]
 pub(crate) struct Ramp {
     tower: u32,
+    /// The hit that opened the ramp. c65272bb checkpoints keep naming it
+    /// (9671 at 60.015) after later live grants used fresh instances.
     instance: u32,
     stacks: u8,
     until: u64,
@@ -240,7 +244,6 @@ impl Room<'_> {
         let previous = if !live {
             MAX_STACKS
         } else if let Some(ramp) = ramps.iter_mut().find(|r| r.tower == tower) {
-            ramp.instance = instance;
             ramp.until = until;
             let old = ramp.stacks;
             ramp.stacks = (old + 1).min(MAX_STACKS);
@@ -265,6 +268,7 @@ impl Room<'_> {
                 } else {
                     AMPLIFICATION
                 },
+                stacks: (previous + 1).min(MAX_STACKS),
             },
         );
     }
@@ -302,6 +306,7 @@ impl Room<'_> {
                         instance: r.instance,
                         ticks: r.until - self.tick,
                         delta: r.bonus(),
+                        stacks: r.stacks,
                     },
                 ));
             }
@@ -632,7 +637,8 @@ mod tests {
         let status = w.entities.status_mut(0);
         status.barrier = 1000.;
         status.barrier_until = until;
-        for (damage, grant) in [(100., 0.625), (162.5, 0.625), (225., 0.)] {
+        let mut instances = Vec::new();
+        for (damage, grant, count) in [(100., 0.625, 1), (162.5, 0.625, 2), (225., 0., 2)] {
             let mut events = Vec::new();
             w.hurt_basic(tower, team, 0, 100., DamageSchool::Weapon, &mut events);
             assert_eq!(w.entities.hp(0), hp);
@@ -643,6 +649,32 @@ mod tests {
                     change: TurretEffect::Amplify { delta, ticks: RAMP_TIME, .. } }),
             ] if p.absorbed == damage && *id == tower && *delta == grant),
                 "{events:?}"
+            );
+            let Event::Combat(CombatEvent::AralTurret {
+                change:
+                    TurretEffect::Amplify {
+                        instance, stacks, ..
+                    },
+                ..
+            }) = events[1]
+            else {
+                panic!("{events:?}")
+            };
+            assert_eq!(stacks, count);
+            assert!(!instances.contains(&instance));
+            instances.push(instance);
+            // Live grants use fresh handles; the active effect keeps the first.
+            assert_eq!(
+                w.active_turret_effects(),
+                [(
+                    tower,
+                    TurretEffect::Amplify {
+                        instance: instances[0],
+                        ticks: RAMP_TIME,
+                        delta: 0.625 * f32::from(count),
+                        stacks: count,
+                    }
+                )]
             );
             w.tick += RAMP_TIME - 1;
             w.advance_turrets(&mut events);
@@ -657,6 +689,7 @@ mod tests {
         })] if *id == tower)
         );
         assert_eq!(w.turret_multiplier(tower), 1.);
+        assert!(w.active_turret_effects().is_empty());
     }
 
     #[test]

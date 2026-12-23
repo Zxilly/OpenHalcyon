@@ -1,6 +1,7 @@
 use super::{Batch, messages::wire_id, slots::tower_aggro::View};
 use halcyon_protocol::{
-    AttributeChange, BuffApplication, BuffDefinition as Def, BuffPrefix, LevelUpBody,
+    AttributeChange, BuffApplication, BuffDefinition as Def, BuffExtras, BuffPrefix, LevelUpBody,
+    Message,
 };
 use halcyon_sim::TurretEffect;
 use halcyon_sim::{Kind, TICK_HZ, World};
@@ -81,6 +82,7 @@ pub(crate) fn effect(
             instance,
             ticks,
             delta,
+            ..
         } => {
             out.push(grant(
                 actor,
@@ -122,10 +124,43 @@ pub(crate) fn resume(world: &World, view: &View, visible: &impl Fn(u32) -> bool,
             Some(slot) => view.registered(id, slot),
             None => view.slot(id).is_some(),
         };
-        if declared {
+        if !declared {
+            continue;
+        }
+        if let TurretEffect::Amplify {
+            instance,
+            ticks,
+            delta,
+            stacks,
+        } = change
+        {
+            let actor = u32::from(wire_id(id));
+            out.push(active_ramp(actor, instance, ticks, stacks));
+            damage_modifiers(out, actor, delta);
+        } else {
             effect(out, id, change, &|actor| actor == id || visible(actor));
         }
     }
+}
+
+/// c65272bb checkpoints 60.015, 80.028 and 100.029: one 043F per ramp, with
+/// the first live instance, the remaining time and the stack count.
+fn active_ramp(actor: u32, instance: u32, ticks: u64, stacks: u8) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(
+            actor,
+            instance + u32::from(wire_id(0)),
+            Def::TurretDamageAmp,
+            ticks as f32 / TICK_HZ as f32,
+        ),
+        extras: Some(BuffExtras {
+            stacks: u16::from(stacks),
+            words: [0; 4],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("active turret ramp")
 }
 
 #[cfg(test)]
@@ -135,7 +170,7 @@ pub(crate) mod tests {
     use crate::protocol_invariants_tests::confirm_solo_room;
     use crate::transport::recording::is_recordable_message;
     use halcyon_data::EntityTemplate;
-    use halcyon_protocol::{EntitySpawnBody, Message, Opcode};
+    use halcyon_protocol::{EntitySpawnBody, Opcode};
 
     const TOWERS: [u32; 10] = [2011, 2012, 2013, 2014, 2015, 2003, 2004, 2005, 2006, 2007];
 
@@ -301,6 +336,7 @@ pub(crate) mod tests {
 
         let mut hits = 0_u8;
         let mut last = 0;
+        let mut first = None;
         for _ in 0..20 * TICK_HZ {
             if hits < 3 {
                 world.entities.set_position(0, near);
@@ -343,7 +379,15 @@ pub(crate) mod tests {
                     for (body, change) in bodies[1..].iter().zip(modifiers(wire, 0.625)) {
                         assert!(body.starts_with(&change));
                     }
-                    assert!(resumed[0].body.starts_with(&grant));
+                    // The checkpoint names the first hit, not the latest.
+                    let first = *first.get_or_insert(instance);
+                    assert_eq!(instance == first, hits == 1);
+                    let mut active = ramp(wire, first, 4 * TICK_HZ);
+                    active.extend(u16::from(hits.min(2)).to_be_bytes());
+                    active.extend([0; 16]);
+                    assert!(resumed[0].is(Opcode::ApplyBuffExtended));
+                    assert_eq!(resumed[0].body, active);
+                    assert!(is_recordable_message(resumed[0].clone()));
                     let total = 0.625 * f32::from(hits.min(2));
                     assert_eq!(resumed.len(), 3);
                     for (m, change) in resumed[1..].iter().zip(modifiers(wire, total)) {
@@ -903,6 +947,7 @@ pub(crate) mod tests {
                             instance,
                             ticks: 4 * TICK_HZ,
                             delta,
+                            stacks: stacks.get(&key).copied().unwrap_or(2),
                         }
                     }
                     x if x == Def::Revealed.as_raw() => {
