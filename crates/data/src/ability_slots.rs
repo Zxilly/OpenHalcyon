@@ -61,6 +61,17 @@ pub struct AbilitySetEntry {
     pub kind: AbilityEntryKind,
 }
 
+/// AbilityController::init appends these entries after the hero's own
+/// CFF0 abilities and before any BasicAttackSet (including empowered sets).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum HeroSystemAbility {
+    Withdraw = 0,
+    Die = 1,
+    EmoteDance = 2,
+    EmoteTaunt = 3,
+}
+
 /// Complete CFF0 `AbilitySet` slot layout for one hero template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeroAbilitySlots {
@@ -76,6 +87,13 @@ pub struct HeroAbilitySlots {
 }
 
 impl HeroAbilitySlots {
+    /// The system block starts at the first free selector in this layout.
+    pub fn system_selector(&self, ability: HeroSystemAbility) -> Option<u8> {
+        u8::try_from(self.entries.len())
+            .ok()?
+            .checked_add(ability as u8)
+    }
+
     /// Returns the primary CFF0 `AbilitySet` index for `slot`.
     pub const fn index(&self, slot: AbilitySlot) -> u8 {
         match slot {

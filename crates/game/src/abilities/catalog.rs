@@ -1005,16 +1005,9 @@ pub(super) fn selector_spec(type_id: u16, selector: u8) -> Option<&'static Selec
 }
 
 /// Returns the exact per-hero `Ability__Withdraw` (Recall) selector index.
-///
-/// Verified by ARM64 disassembly (`AbilitySet::init @ 0xc529bc..0xc52b48`) and official
-/// `OFF_PREV_1125` captures: every hero loads `HeroDef.abilities[0..N-1]` followed unconditionally
-/// by `[N] Withdraw`, `[N+1] Die`, `[N+2] Emote_Dance`, `[N+3] Emote_Taunt`, `[N+4] DefaultAttack`,
-/// so `withdraw_selector == default_attack_selector - 4` across all 61 heroes.
 pub(crate) fn withdraw_selector(type_id: u16) -> Option<u8> {
-    let template = halcyon_data::EntityTemplate::from_raw(type_id)?;
-    halcyon_data::hero_basic_attack_profile(template)?
-        .default_selector
-        .checked_sub(4)
+    halcyon_data::lookup_hero_ability_slots_by_raw(type_id)?
+        .system_selector(halcyon_data::HeroSystemAbility::Withdraw)
 }
 
 /// Returns `true` if `m` is a client `0x0411 RequestTargetAbility` requesting Recall / Withdraw
@@ -1023,13 +1016,10 @@ pub(crate) fn is_withdraw_request(hero: u16, actor_wire: u32, m: &Message) -> bo
     requests_untargeted_selector(withdraw_selector(hero), actor_wire, m)
 }
 
-/// `Emote_Taunt` sits directly before the default attack in every hero's
-/// `AbilitySet`. Lance's default is 8 and b98d3255 plays its taunt as 7.
+/// Lance's taunt in b98d3255 uses selector 7, after his four hero entries.
 pub(crate) fn emote_taunt_selector(type_id: u16) -> Option<u8> {
-    let template = halcyon_data::EntityTemplate::from_raw(type_id)?;
-    halcyon_data::hero_basic_attack_profile(template)?
-        .default_selector
-        .checked_sub(1)
+    halcyon_data::lookup_hero_ability_slots_by_raw(type_id)?
+        .system_selector(halcyon_data::HeroSystemAbility::EmoteTaunt)
 }
 
 /// Whether `m` is a client `0x0411` asking `hero` to play its taunt.

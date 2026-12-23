@@ -750,14 +750,10 @@ async fn baron_out_of_range_0412_clamps_and_0411_0413_quick_cast_emit_valid_repl
 }
 
 #[test]
-fn withdraw_selector_matches_binary_default_minus_four_and_decodes_c2s_recall() {
+fn withdraw_selector_follows_the_hero_entries_and_decodes_c2s_recall() {
     for hero in all_heroes() {
-        let template = halcyon_data::EntityTemplate::from_raw(hero.type_id)
-            .expect("every catalog hero has a valid EntityTemplate");
-        let expected = halcyon_data::hero_basic_attack_profile(template)
-            .expect("every catalog hero has a basic attack profile")
-            .default_selector
-            - 4;
+        let slots = halcyon_data::lookup_hero_ability_slots_by_raw(hero.type_id).unwrap();
+        let expected = slots.entries.last().unwrap().index + 1;
         assert_eq!(
             withdraw_selector(hero.type_id),
             Some(expected),
@@ -795,25 +791,62 @@ fn withdraw_selector_matches_binary_default_minus_four_and_decodes_c2s_recall() 
 }
 
 #[test]
-fn taunt_selector_precedes_the_default_attack_and_decodes_the_client_request() {
+fn taunt_selector_avoids_hero_and_attack_slots_and_decodes_the_client_request() {
+    use halcyon_data::EntityTemplate as Hero;
+
+    // v7 ActorDef +0xb8 and +0xc8, including non-default attack sets.
+    // Inara also references her existing JungleAttack entry from BasicAttackSet.
     for hero in all_heroes() {
         let selector = emote_taunt_selector(hero.type_id).expect("every hero can taunt");
-        assert_eq!(
-            withdraw_selector(hero.type_id).map(|withdraw| withdraw + 3),
-            Some(selector),
+        let slots = halcyon_data::lookup_hero_ability_slots_by_raw(hero.type_id).unwrap();
+        let attacks = halcyon_data::hero_basic_attack_profile(slots.template).unwrap();
+        let first_attack = match slots.template {
+            Hero::Baptiste => halcyon_data::BaptisteBasicAttack::Empowered as u8,
+            Hero::Idris => halcyon_data::IdrisBasicAttack::EmpoweredRanged as u8,
+            Hero::Magnus => halcyon_data::MagnusAttack::Marked as u8,
+            Hero::Ylva => halcyon_data::YlvaAttack::Charged as u8,
+            Hero::Anka | Hero::Yates => 8,
+            Hero::Malene => 10,
+            Hero::Sanfeng => 7,
+            Hero::Skaarf | Hero::Skye => 9,
+            _ => attacks.default_selector,
+        };
+        assert!(slots.entry(selector).is_none(), "{}", hero.hero_id);
+        assert!(selector < first_attack, "{}", hero.hero_id);
+        assert!(
+            !is_valid_catalog_selector(hero.type_id, selector),
             "{}",
             hero.hero_id
         );
         assert!(known_release_selector(Opcode::PlayTargetAbility, selector));
-        // A taunt request must never reach the ability decoder as a cast.
-        assert!(
-            selector_spec(hero.type_id, selector).is_none(),
-            "{}",
-            hero.hero_id
-        );
+        for attack in first_attack..=attacks.crit_selector {
+            let request = halcyon_protocol::RequestTargetAbilityBody {
+                target: u32::MAX,
+                selector: attack,
+            }
+            .encode_padded();
+            assert!(
+                !is_emote_taunt_request(hero.type_id, 1501, &request),
+                "{}",
+                hero.hero_id
+            );
+        }
     }
-    let lance = halcyon_data::EntityTemplate::Lance.as_raw();
-    assert_eq!(emote_taunt_selector(lance), Some(7));
+    for (hero, expected) in [
+        (Hero::Lance, 7),
+        (Hero::Idris, 9),
+        (Hero::Baptiste, 6),
+        (Hero::Ozo, 13),
+    ] {
+        assert_eq!(emote_taunt_selector(hero.as_raw()), Some(expected));
+        let request = halcyon_protocol::RequestTargetAbilityBody {
+            target: u32::MAX,
+            selector: expected,
+        }
+        .encode_padded();
+        assert!(is_emote_taunt_request(hero.as_raw(), 1501, &request));
+    }
+    let lance = Hero::Lance.as_raw();
     for (target, selector, accepted) in [
         (u32::MAX, 7, true),
         (1501, 7, true),
@@ -944,6 +977,8 @@ async fn taunt_reaches_every_viewer_and_moving_cancels_only_its_animation() {
     taunt(&mut room);
     assert!(tick(&mut room).iter().all(Vec::is_empty));
 
+    // A roster declaration alone does not grant the animation to a new viewer.
+    let mut late = room.test_spectator(&[0]);
     walk(&mut room, -4.);
     for (stream, instance) in tick(&mut room).iter().zip(&first) {
         let [cancel] = stream.as_slice() else {
@@ -951,6 +986,10 @@ async fn taunt_reaches_every_viewer_and_moving_cancels_only_its_animation() {
         };
         assert!(cancel.is(Opcode::CancelBuff));
         assert_eq!(cancel.body[4..8], instance.to_be_bytes());
+    }
+    while let Ok(frame) = late.try_recv() {
+        assert!(!frame.iter().any(|m| m.is(Opcode::CancelBuff)
+            && m.buff_mutation().is_some_and(|b| b.instance == first[0])));
     }
 
     // Still walking, with the first voice cooldown running.
@@ -961,9 +1000,15 @@ async fn taunt_reaches_every_viewer_and_moving_cancels_only_its_animation() {
     while room.world.tick < first_tick + halcyon_sim::emotes::EMOTE_TAUNT_VOICE_COOLDOWN_TICKS {
         assert!(tick(&mut room).iter().all(Vec::is_empty));
     }
+    // Only the owner and the spectator receive this immediate ARAL route.
+    let movement = halcyon_protocol::MovePointRequestBody { x: -4., y: 4. }.encode_padded();
+    let ack = room.receive(0, 1, movement).unwrap();
+    assert_eq!(ack.len(), 1);
+    assert!(ack[0].is(Opcode::MoveTo));
+    crate::replication::slots::point_move::publish_aral(&mut room, 0, &ack[0]);
     taunt(&mut room);
-    for stream in tick(&mut room) {
-        started(&stream, false, true);
+    for (stream, stopped) in tick(&mut room).iter().zip([true, false, true]) {
+        started(stream, stopped, true);
     }
 }
 

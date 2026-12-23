@@ -15,8 +15,8 @@ pub use ability_profiles::{
 mod ability_slots;
 pub use ability_slots::{
     AbilityEntryKind, AbilityForm, AbilitySetEntry, AbilitySlot, HeroAbilitySlots,
-    all_hero_ability_slots, lookup_hero_ability_slots, lookup_hero_ability_slots_by_id,
-    lookup_hero_ability_slots_by_raw,
+    HeroSystemAbility, all_hero_ability_slots, lookup_hero_ability_slots,
+    lookup_hero_ability_slots_by_id, lookup_hero_ability_slots_by_raw,
 };
 pub mod baptiste;
 mod basic_attacks;

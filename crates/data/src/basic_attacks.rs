@@ -503,7 +503,8 @@ pub const HERO_BASIC_ATTACKS: [HeroBasicAttackProfile; 61] = [
     ),
     ranged(EntityTemplate::Lyra, 8, 9, 10, "Proj", "Proj", 63),
     ranged(EntityTemplate::Malene, 15, 16, 17, "AA", "AA", 68),
-    melee(EntityTemplate::Ozo, 13, 14, 15),
+    // C_Finisher occupies slot 9. The four system abilities end at 13.
+    melee(EntityTemplate::Ozo, 14, 15, 16),
     ranged(
         EntityTemplate::Samuel,
         9,
