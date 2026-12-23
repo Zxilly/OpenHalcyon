@@ -4675,6 +4675,7 @@ fn collect_event_frames(
     state.karas.retain(world);
     let mut vox_volleys = BTreeSet::new();
     let mut fang_recoveries = BTreeMap::new();
+    let mut combat_roll_resets = Vec::new();
     let mut cast_projectiles = BTreeMap::new();
 
     // Pre-scan which `(source, slot)` emitted authoritative `ProjectileSpawned` or Churnwalker
@@ -5002,6 +5003,9 @@ fn collect_event_frames(
             }
             Event::HeroAbility(HeroAbilityEvent::CelesteSupernova { source, position }) => {
                 celeste::detonate(world, state, views, source, position, &mut frames);
+            }
+            Event::HeroAbility(HeroAbilityEvent::LanceCombatRollReset { source }) => {
+                combat_roll_resets.push(source);
             }
             Event::HeroAbility(HeroAbilityEvent::CelesteHeliogenesisRecovery {
                 source,
@@ -6647,6 +6651,18 @@ fn collect_event_frames(
             // zero `0x4FD88F29` heal spam.
             _ => {}
         }
+    }
+
+    // The tick's status diff follows its ability events, and the recorded
+    // resets follow every Impale root.
+    for source in combat_roll_resets {
+        frames.impact_and_cleanup.push((
+            TargetedDelivery::VisibleTo {
+                source,
+                target: None,
+            },
+            vec![lance::combat_roll_reset(wire_id(source).into())],
+        ));
     }
 
     frames

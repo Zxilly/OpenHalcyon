@@ -4,6 +4,12 @@ use super::*;
 use halcyon_data::ability_profiles::LANCE_IMPALE_RANGE;
 use halcyon_protocol::{ActorResource, Fields, Opcode, ResourceChange};
 
+const COMBAT_ROLL: u32 = fnv1a_32_const("Ability__Lance__C");
+
+pub(super) fn combat_roll_reset(actor: u32) -> Message {
+    packets::modify_cooldown(actor, COMBAT_ROLL, 0., CooldownMode::Set)
+}
+
 mod impacts;
 pub(crate) use impacts::Contacts;
 pub(super) use impacts::{strafing, wall_contact};

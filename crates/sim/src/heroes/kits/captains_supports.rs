@@ -1361,6 +1361,10 @@ fn land_impale(
     let recovery = if hit {
         if rank >= 5 {
             ctx.reset_slot_cd(AbilitySlot::C);
+            let reset = crate::HeroAbilityEvent::LanceCombatRollReset {
+                source: ctx.caster_id(),
+            };
+            ctx.events.push(reset.into());
         }
         let v = ctx.vars("Ability__Lance__A", rank);
         seconds_to_ticks(v.var("Recovery Time (Hit)", [0.1; 5]))

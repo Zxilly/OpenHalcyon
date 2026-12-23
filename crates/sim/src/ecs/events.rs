@@ -1990,6 +1990,10 @@ pub enum HeroAbilityEvent {
         source: u32,
         position: Position,
     },
+    /// A rank-five Impale that hits makes Combat Roll ready again.
+    LanceCombatRollReset {
+        source: u32,
+    },
     /// Every Heliogenesis cast holds the shared basic-attack timer,
     /// whether it places a star or detonates one.
     CelesteHeliogenesisRecovery {

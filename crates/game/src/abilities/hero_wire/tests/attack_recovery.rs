@@ -348,3 +348,79 @@ async fn celeste_supernova_also_emits_shared_attack_recovery() {
         );
     }
 }
+
+/// Lance as entity 6 (wire 1505), the actor of the recorded Impales.
+const LANCE_ID: u32 = 6;
+const COMBAT_ROLL_KEY: u32 = 0x1dae_2aa1;
+const IMPALE_ROOT: u16 = 748;
+
+/// Impales three units towards the lane start. Heroes stand on y = 0 at
+/// x = 10 and x = 12, so only a dash along that line hits them.
+fn impale(rank: u8, from: Position) -> [Vec<Message>; 3] {
+    let (shared, first, ally, enemy) =
+        setup_5v5_room_with_two_peers(243, 244, EntityTemplate::Lance.as_raw());
+    let mut room = shared.lock().unwrap();
+    assert_eq!(room.world.entities[5].id, LANCE_ID);
+    room.world.entities.set_position(5, from);
+    for _ in 0..rank {
+        room.world
+            .command(LANCE_ID, Command::Learn(AbilitySlot::A))
+            .unwrap();
+    }
+    let slot = AbilitySlot::A;
+    let target = CastTarget::Point(Position {
+        x: from.x - 3.,
+        ..from
+    });
+    room.world
+        .command(LANCE_ID, Command::Cast { slot, target })
+        .unwrap();
+    for _ in 0..40 {
+        room.tick();
+    }
+    let landed = room.world.entities.position(5);
+    assert!(landed.x < from.x - 1., "Impale never dashed");
+    [first, ally, enemy].map(|mut rx| drain_deliveries(&mut rx))
+}
+
+fn impale_roots(records: &[Message]) -> Vec<usize> {
+    records
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == IMPALE_ROOT && b.prefix.source == 1505)
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+#[tokio::test]
+async fn lance_impale_overdrive_hit_emits_combat_roll_cooldown_reset() {
+    for records in impale(5, Position { x: 13., y: 0. }) {
+        let resets = timers(&records, COMBAT_ROLL_KEY);
+        assert_eq!(resets.len(), 1);
+        assert_eq!(
+            padded(&records[resets[0]]),
+            bytes("000005e11dae2aa1000000000100")
+        );
+        let roots = impale_roots(&records);
+        assert!(!roots.is_empty());
+        assert!(roots.iter().all(|&root| root < resets[0]));
+        let damage = records
+            .iter()
+            .position(|m| m.is(Opcode::HealthImpact))
+            .expect("Impale damage");
+        assert!(damage < roots[0]);
+    }
+}
+
+#[tokio::test]
+async fn lance_impale_rank4_or_miss_does_not_emit_combat_roll_reset() {
+    for (rank, y, hits) in [(4, 0., true), (5, 4., false)] {
+        for records in impale(rank, Position { x: 13., y }) {
+            assert_eq!(!impale_roots(&records).is_empty(), hits, "rank {rank}");
+            assert!(timers(&records, COMBAT_ROLL_KEY).is_empty());
+        }
+    }
+}
