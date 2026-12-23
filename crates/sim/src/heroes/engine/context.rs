@@ -2479,6 +2479,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let until = self.tick + lock_ticks;
                 let k = self.kit_or_insert();
                 k.forced_move_lock_until = k.forced_move_lock_until.max(until);
+                self.supersede_flights();
                 self.emit_forced_move(
                     self.caster_id(),
                     kind,
@@ -2492,6 +2493,19 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             true
         } else {
             false
+        }
+    }
+
+    /// Stops the caster's older flights from dragging it back to their own path.
+    fn supersede_flights(&mut self) {
+        let flights =
+            self.owned_effect_handles(|effect| matches!(effect.kind, KitEffectKind::FixedDash(_)));
+        for handle in flights {
+            if let Some(mut effect) = self.room.entities.ecs.get_mut::<KitEffect>(handle)
+                && let KitEffectKind::FixedDash(flight) = &mut effect.kind
+            {
+                flight.supersede();
+            }
         }
     }
 

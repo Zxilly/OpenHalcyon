@@ -116,6 +116,7 @@ impl Travel {
                 impact_tick,
                 kind,
                 speed_per_tick,
+                superseded: false,
             }),
             self.origin,
             self.goal,
@@ -130,9 +131,16 @@ pub(crate) struct Flight {
     pub(super) kind: FixedDashKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     speed_per_tick: Option<f32>,
+    /// A later forced move owns the caster's position. The landing still runs.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    superseded: bool,
 }
 
 impl Flight {
+    pub(super) fn supersede(&mut self) {
+        self.superseded = true;
+    }
+
     pub(super) fn advance(
         &mut self,
         ctx: &mut HeroKitContext<'_, '_>,
@@ -163,13 +171,16 @@ impl Flight {
         } else {
             origin.timed_step(goal, elapsed, span)
         };
-        if ctx.room.bulwark_blocks_leap(ctx.caster, next) {
+        if !self.superseded && ctx.room.bulwark_blocks_leap(ctx.caster, next) {
             let resume = self.impact_tick + u64::from(self.speed_per_tick.is_some());
             ctx.room
                 .interrupt_at_bulwark(ctx.caster, resume, ctx.events);
             return false;
         }
-        if self.kind.crosses_terrain(aral) || ctx.room.spell_motion_clear(ctx.caster_pos(), next) {
+        if !self.superseded
+            && (self.kind.crosses_terrain(aral)
+                || ctx.room.spell_motion_clear(ctx.caster_pos(), next))
+        {
             ctx.room.place_spell_actor(ctx.caster, next, ctx.events);
         }
         if let FixedDashKind::Amael(sweep) = &mut self.kind

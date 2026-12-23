@@ -875,6 +875,31 @@ fn idris_aral_dash_extends_the_short_aim_to_the_recorded_destination() {
 }
 
 #[test]
+fn idris_dash_during_a_leap_keeps_its_own_landing() {
+    use crate::heroes::engine::{FixedDashKind, flight::Travel};
+    let mut world = crate::World::new(3, 2);
+    world.enable_builtin_hero_kits();
+    world.entities[0].type_id = T::Idris.as_raw();
+    let origin = Position { x: 10., y: 0. };
+    world.entities.set_position(0, origin);
+    let mut events = Vec::new();
+    Travel::timed(origin, Position { x: 6., y: 0. }, 0.4, 0.).launch(
+        &mut HeroKitContext::new(&mut world, &mut events, 0),
+        FixedDashKind::ShimmerStrike,
+    );
+    world.step();
+    world.step();
+    let aim = Position { x: 10., y: 4. };
+    idris_shroudstep_dash(&mut HeroKitContext::new(&mut world, &mut events, 0), aim);
+    let landing = world.entities.position(0);
+    assert!(landing.y > 1.);
+    for _ in 0..10 {
+        world.step();
+        assert_eq!(world.entities.position(0), landing);
+    }
+}
+
+#[test]
 fn idris_dash_uses_direction_and_clips_at_terrain_without_extending_its_lock() {
     for (origin, aim, rooted, distance) in [
         (
