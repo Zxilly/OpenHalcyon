@@ -5,7 +5,7 @@ use super::{
     AbilityTickFrames, AbilityWireState, BuffDefinition as Def, EntityTemplate, Message, TICK_HZ,
     TargetedDelivery, View, World,
     child::{ChildPresentation, End},
-    field, packets, surface_point, unit_dir_or_default, wire_id,
+    field, packets, unit_dir_or_default, wire_id,
 };
 use halcyon_protocol::{
     BuffApplication, BuffExtras, BuffPrefix, EntitySpawnBody, EntityStatMask, MASK_FULL,
@@ -15,6 +15,9 @@ use halcyon_sim::{Event, LifecycleEvent, map_5v5::TreantRoot};
 
 const TEMPLATE: u32 = EntityTemplate::JungleMinionTreeEntRootField.as_raw() as u32;
 const ROOT_SELECTOR: u8 = NeutralPointAbility::HealingTreantRoot as u8;
+// c65272bb #26137, #38325 and #40772 cast on the zero plane. Only the
+// resulting field uses terrain height.
+const CAST_HEIGHT: f32 = 0.;
 const BIRTH_VISIBILITY: [u8; 8] = [0x49, 0x41, 0xe1, 0xff, 0x55, 0x41, 0xe1, 0xff];
 
 pub(super) struct Control {
@@ -137,7 +140,7 @@ pub(crate) fn recordable_cast(message: &Message) -> bool {
     PlayPointAbilityBody::read_with_padding(&message.body).is_ok_and(|(body, padding)| {
         camp_actor(body.actor)
             && body.selector == ROOT_SELECTOR
-            && body.coordinates[1].to_bits() == 0
+            && body.coordinates[1].to_bits() == CAST_HEIGHT.to_bits()
             && body.coordinates.into_iter().all(f32::is_finite)
             && padding.iter().all(|&v| v == 0)
     })
@@ -337,8 +340,11 @@ pub(super) fn collect(
     for &root in world.treant_roots() {
         let owner = u32::from(wire_id(root.owner));
         if tick == root.cast_tick {
-            let cast =
-                Message::ability_point_used(owner, surface_point(world, root.point), ROOT_SELECTOR);
+            let cast = Message::ability_point_used(
+                owner,
+                [root.point.x, CAST_HEIGHT, root.point.y],
+                ROOT_SELECTOR,
+            );
             let reveal = packets::grant_effect(
                 owner,
                 owner,
@@ -532,10 +538,11 @@ mod tests {
                     && PlayPointAbilityBody::read_body(&m.body).is_ok_and(|p| {
                         p.actor == camp
                             && p.selector == 3
-                            && p.coordinates == surface_point(&room.world, root.point)
+                            && p.coordinates == [root.point.x, 0., root.point.y]
                     })
             })
             .unwrap();
+        assert!(is_recordable_message(first[cast].clone()));
         assert!(first[..cast].iter().any(|m| {
             m.is(Opcode::HealthImpact)
                 && ImpactBody::read_body(&m.body)
