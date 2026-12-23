@@ -2553,6 +2553,8 @@ pub(crate) enum ProjectileImpact {
     },
     CaineTripleTap {
         aim: Position,
+        /// Releasing this bullet completes the volley.
+        last: bool,
     },
     CaineExecution {
         aim: Position,

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 
 pub const CAINE_RELOAD_TICKS: u64 = 2 * TICK_HZ;
 pub const CAINE_FAST_CAST_TICKS: u64 = TICK_HZ;
+/// Basic-attack delay after the last Triple Tap bullet, before attack speed.
+const TRIPLE_TAP_ATTACK_RECOVERY_SECONDS: f32 = 0.14;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum CainePerk {
@@ -42,7 +44,7 @@ pub struct CaineMagazine {
     pub fast_cast: Option<CaineTimer>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum CaineAmmo {
     Controller {
         instance: u32,
@@ -73,6 +75,12 @@ pub enum CaineAmmo {
         clear_empty: Option<u32>,
         fast_cast: u32,
         reset_c: bool,
+    },
+    /// The last bullet of a volley ends Once More's fast cast early and
+    /// holds the shared basic-attack timer.
+    TripleTapFinished {
+        cancel_fast_cast: Option<u32>,
+        attack_recovery: f32,
     },
 }
 
@@ -388,6 +396,27 @@ fn empty_clip(ctx: &mut HeroKitContext<'_, '_>, until: u64) -> (CaineTimer, Cain
     };
     ctx.add_action_speed_boost(ctx.caster, 0.5, CAINE_RELOAD_TICKS as f32 / TICK_HZ as f32);
     (empty, speed)
+}
+
+/// Call only once the last bullet of a volley has been released. A volley
+/// cut short by death or an empty clip never reaches this point.
+pub(crate) fn finish_triple_tap(ctx: &mut HeroKitContext<'_, '_>) {
+    let mut state = update(ctx);
+    let tick = ctx.tick;
+    let cancel_fast_cast = state
+        .fast_cast
+        .take()
+        .filter(|timer| timer.until > tick)
+        .map(|timer| timer.instance);
+    let attack_recovery = TRIPLE_TAP_ATTACK_RECOVERY_SECONDS / ctx.total_attack_speed();
+    publish(
+        ctx,
+        state,
+        CaineAmmo::TripleTapFinished {
+            cancel_fast_cast,
+            attack_recovery,
+        },
+    );
 }
 
 pub(crate) fn fire(ctx: &mut HeroKitContext<'_, '_>) -> bool {

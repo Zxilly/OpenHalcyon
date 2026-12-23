@@ -150,6 +150,15 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         self.room.entities.hero_kit_or_insert(index)
     }
 
+    /// Level-scaled attack speed plus item and kit bonuses, as used to
+    /// shorten an authored basic-attack recovery.
+    pub(crate) fn total_attack_speed(&self) -> f32 {
+        let base = self.room.entities[self.caster]
+            .base_attack_speed(self.room.entities.level(self.caster))
+            .unwrap_or(1.);
+        base + self.eval_inputs().bonus_as
+    }
+
     pub(crate) fn eval_inputs(&self) -> EvalInputs {
         let e = &self.room.entities[self.caster];
         let bonus = self.room.kit_bonus_stats(self.caster);
@@ -2189,7 +2198,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 // Caine and Varya repeat the 0416 aim in 040E, even
                 // when the shot continues along the full ray.
                 let destination = match *impact {
-                    super::ProjectileImpact::CaineTripleTap { aim }
+                    super::ProjectileImpact::CaineTripleTap { aim, .. }
                     | super::ProjectileImpact::CaineExecution { aim, .. }
                     | super::ProjectileImpact::VaryaSpear { aim, .. } => aim,
                     _ => goal,

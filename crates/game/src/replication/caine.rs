@@ -3,6 +3,7 @@
 //! three basic attacks to NoAmmo until the next grant.
 use super::messages::{HeroSnapshot, wire_id};
 use super::slots::tower_aggro::{HeroWitnesses, View, hero_index};
+use crate::abilities::cooldowns::SHARED_ATTACK_KEY;
 use halcyon_data::{CaineBasicAttack, fnv1a_32_const};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition as Def, BuffExtras, BuffMutation, BuffPrefix,
@@ -209,7 +210,7 @@ pub(crate) fn deliver(
     let clip = world.caine_magazine(id);
     match &mut change {
         CaineAmmo::Controller { .. } if world.is_aral_lane() => return,
-        CaineAmmo::Controller { .. } => {}
+        CaineAmmo::Controller { .. } | CaineAmmo::TripleTapFinished { .. } => {}
         CaineAmmo::BeginReload {
             replaced, empty, ..
         } => {
@@ -502,6 +503,23 @@ pub(crate) fn append(out: &mut Vec<Message>, id: u32, change: CaineAmmo) {
             if reset_c {
                 out.push(reset(LAST_RITES));
             }
+        }
+        CaineAmmo::TripleTapFinished {
+            cancel_fast_cast,
+            attack_recovery,
+        } => {
+            if let Some(fast_cast) = cancel_fast_cast {
+                out.push(cancel(actor, fast_cast));
+            }
+            out.push(
+                ModifyCooldownBody::from_mode(
+                    actor,
+                    SHARED_ATTACK_KEY,
+                    attack_recovery,
+                    CooldownMode::Set,
+                )
+                .encode_padded(),
+            );
         }
     }
 }

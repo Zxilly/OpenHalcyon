@@ -5722,6 +5722,7 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
 
 mod alpha_detonation;
 mod arc_recursion;
+mod attack_recovery;
 mod cancel_buttons;
 mod cast_assist;
 mod conditional_casts;

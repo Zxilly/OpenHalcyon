@@ -410,31 +410,34 @@ fn caine_a_cast(
     let slow = v.var("SLOW_STRENGTH", [0.3, 0.35, 0.4, 0.45, 0.6]);
     let duration = v.var("SLOW_DURATION", [2.0; 5]);
     let (origin, _, end) = ctx.aim_ray(target, range);
-    let shot = KitEffectKind::projectile(
-        slot.idx() as u8,
-        rank,
-        25.0 / TICK_HZ as f32,
-        0.3,
-        damage,
-        DamageSchool::Weapon,
-    )
-    .with_slow(slow, seconds_to_ticks(duration))
-    .with_impact(ProjectileImpact::CaineTripleTap {
-        aim: ctx.resolve_target_pos(target, range),
-    });
+    let aim = ctx.resolve_target_pos(target, range);
     for index in 0..bullets {
+        let last = index + 1 == bullets;
+        let shot = KitEffectKind::projectile(
+            slot.idx() as u8,
+            rank,
+            25.0 / TICK_HZ as f32,
+            0.3,
+            damage,
+            DamageSchool::Weapon,
+        )
+        .with_slow(slow, seconds_to_ticks(duration))
+        .with_impact(ProjectileImpact::CaineTripleTap { aim, last });
         if index == 0 {
             ctx.spawn_effect_with_projectile(
-                shot.clone(),
+                shot,
                 origin,
                 end,
                 Some(ProjectileDefinition::CaineTripleTap),
             );
+            if last {
+                super::caine::finish_triple_tap(ctx);
+            }
         } else {
             ctx.spawn_effect(
                 KitEffectKind::ScheduledProjectile {
                     release_tick: tick + seconds_to_ticks(0.1) * u64::from(index),
-                    shot: Box::new(shot.clone()),
+                    shot: Box::new(shot),
                     definition: ProjectileDefinition::CaineTripleTap,
                 },
                 origin,

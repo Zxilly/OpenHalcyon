@@ -613,6 +613,15 @@ impl KitEffect {
                     goal,
                     Some(*definition),
                 );
+                if let KitEffectKind::Projectile {
+                    impact: ProjectileImpact::CaineTripleTap { last: true, .. },
+                    ..
+                } = **shot
+                {
+                    crate::heroes::kits::caine::finish_triple_tap(&mut HeroKitContext::new(
+                        world, events, owner_idx,
+                    ));
+                }
                 false
             }
             KitEffectKind::FixedDash(flight) => flight.advance(

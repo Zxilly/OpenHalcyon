@@ -257,6 +257,50 @@ fn aral_caine_reload_shots_and_empty_clip_match_original_actor_stream() {
     );
 }
 
+#[test]
+fn caine_triple_tap_finish_matches_recorded_cancel_and_recovery() {
+    // 01, Caine 1500 at levels 4, 7 and 8, with recorded buff handles.
+    for (instance, recovery, cancel, timer) in [
+        (
+            0x1c62,
+            0x3e07_3ecb,
+            "000005dc00001c62000000000000",
+            "000005dcd60c580b3e073ecb0100",
+        ),
+        (
+            0x1d3a,
+            0x3e00_0000,
+            "000005dc00001d3a000000000000",
+            "000005dcd60c580b3e0000000100",
+        ),
+        (
+            0x2386,
+            0x3dfb_823f,
+            "000005dc00002386000000000000",
+            "000005dcd60c580b3dfb823f0100",
+        ),
+    ] {
+        let mut out = Vec::new();
+        append(
+            &mut out,
+            1,
+            CaineAmmo::TripleTapFinished {
+                cancel_fast_cast: Some(instance - u32::from(wire_id(0))),
+                attack_recovery: f32::from_bits(recovery),
+            },
+        );
+        check(
+            out,
+            &format!(
+                "time op body
+0 0445 {cancel}
+0 0428 {timer}
+"
+            ),
+        );
+    }
+}
+
 fn check(out: Vec<Message>, original: &str) {
     let rows = original.lines().skip(1);
     assert_eq!(out.len(), rows.clone().count());

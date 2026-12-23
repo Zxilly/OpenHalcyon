@@ -8641,6 +8641,60 @@ fn caine_triple_tap_spends_at_launch_and_reduces_once_more_only_on_hit() {
 }
 
 #[test]
+fn caine_short_volleys_finish_on_their_last_bullet_and_an_emptied_clip_does_not() {
+    use crate::CaineAmmo;
+    use crate::heroes::engine::KitEffect;
+    // Rounds left at the cast, a competing shot at tick 1, the finish tick.
+    for (rounds, steal, expected) in [
+        (1, false, Some(0)),
+        (2, false, Some(2)),
+        (6, false, Some(4)),
+        (2, true, None),
+    ] {
+        let (mut world, actor, _, _) =
+            prepare_hero_matchup(kit_spec_by_hero_id("Caine").unwrap(), 520);
+        let mut events = vec![];
+        let shoot = |world: &mut World, events: &mut Vec<Event>| {
+            assert!(super::caine::fire(&mut HeroKitContext::new(
+                world, events, 0
+            )));
+        };
+        for _ in rounds..6 {
+            shoot(&mut world, &mut events);
+        }
+        events.clear();
+        let aim = CastTarget::Point(Position { x: 20., y: 0. });
+        world
+            .kit_execute_release(0, AbilitySlot::A, 1, aim, &mut events)
+            .unwrap();
+        let mut finished = Vec::new();
+        for tick in 0..=10 {
+            if tick != 0 {
+                world.tick = tick;
+                if steal && tick == 1 {
+                    shoot(&mut world, &mut events);
+                }
+                world.advance_spell_family::<KitEffect>(&mut events);
+            }
+            for event in events.drain(..) {
+                if let Event::Combat(CombatEvent::CaineAmmo {
+                    actor: source,
+                    change:
+                        CaineAmmo::TripleTapFinished {
+                            cancel_fast_cast, ..
+                        },
+                }) = event
+                {
+                    assert_eq!((source, cancel_fast_cast), (actor, None));
+                    finished.push(tick);
+                }
+            }
+        }
+        assert_eq!(finished, Vec::from_iter(expected), "{rounds} rounds");
+    }
+}
+
+#[test]
 fn caine_aral_spawns_and_equips_with_a_two_second_reload_and_marks_low_enemies() {
     use crate::{CAINE_RELOAD_TICKS, CaineAmmo};
     let data = GameData::builtin();
