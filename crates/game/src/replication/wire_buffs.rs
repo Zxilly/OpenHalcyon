@@ -14,9 +14,8 @@ use std::io::ErrorKind;
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Above the actor, zone, hero kit and child ranges, below the u16 sentinel.
+/// Reserved for output. Even sequential producer IDs can grow into this band.
 const COMPACT_INSTANCES: Range<u32> = 48_000..65_000;
-const FIRST_NAMESPACED_INSTANCE: u32 = 0x1_0000;
 const REUSE_GRACE_TICKS: u64 = 10 * TICK_HZ;
 
 const TARGET: Range<usize> = 0..4;
@@ -117,7 +116,7 @@ impl WireBuffInstances {
             }
             return;
         }
-        let Some((_, internal)) = namespaced_instance(message) else {
+        let Some((_, internal)) = remapped_instance(message) else {
             return;
         };
         let known = self.compact.get(&internal).copied();
@@ -185,7 +184,7 @@ impl SharedWireBuffInstances {
     pub(crate) fn rewrite(&self, messages: &mut [Message]) -> Result<(), ErrorKind> {
         let table = self.lock();
         for message in messages {
-            if let Some((offset, internal)) = namespaced_instance(message) {
+            if let Some((offset, internal)) = remapped_instance(message) {
                 let compact = table.compact.get(&internal).ok_or(ErrorKind::InvalidData)?;
                 message.body[offset..offset + size_of::<u32>()]
                     .copy_from_slice(&compact.to_be_bytes());
@@ -199,7 +198,7 @@ impl SharedWireBuffInstances {
         &self,
         messages: &'a [Message],
     ) -> Result<Cow<'a, [Message]>, ErrorKind> {
-        if !messages.iter().any(|m| namespaced_instance(m).is_some()) {
+        if !messages.iter().any(|m| remapped_instance(m).is_some()) {
             return Ok(Cow::Borrowed(messages));
         }
         let mut messages = messages.to_vec();
@@ -208,8 +207,8 @@ impl SharedWireBuffInstances {
     }
 }
 
-/// Offset and value of an instance outside the compact range.
-fn namespaced_instance(message: &Message) -> Option<(usize, u32)> {
+/// Read an internal instance before the single rewrite at the output boundary.
+fn remapped_instance(message: &Message) -> Option<(usize, u32)> {
     let offset = match message.known_opcode()? {
         Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended => APPLIED_INSTANCE_OFFSET,
         Opcode::ModifyBuffDuration
@@ -223,9 +222,7 @@ fn namespaced_instance(message: &Message) -> Option<(usize, u32)> {
     let bytes = message.body.get(offset..offset + size_of::<u32>())?;
     let instance = u32::from_be_bytes(bytes.try_into().ok()?);
     // An 041C without an owning buff carries u32::MAX.
-    (instance >= FIRST_NAMESPACED_INSTANCE
-        && !(message.is(Opcode::ModifyActorAttribute) && instance == u32::MAX))
-        .then_some((offset, instance))
+    (instance >= COMPACT_INSTANCES.start && instance != u32::MAX).then_some((offset, instance))
 }
 
 #[cfg(test)]
@@ -284,16 +281,30 @@ mod tests {
             *batch,
             "a rejoin keeps the IDs"
         );
-        let mut again = batch.clone();
-        table.rewrite(&mut again).unwrap();
-        assert_eq!(again, batch, "compact IDs are stable");
+    }
+
+    #[test]
+    fn sequential_ids_entering_the_output_band_cannot_alias_a_live_controller() {
+        let table = SharedWireBuffInstances::default();
+        let controller = 0x7000_0001;
+        assert_eq!(apply(&table, 1500, controller, PERMANENT), 48_000);
+        assert_eq!(apply(&table, 1500, 48_000, THREE_SECONDS), 48_001);
+        let mut changes = [
+            frame(Opcode::CancelBuff, 4, 48_000),
+            frame(Opcode::ModifyBuffStack, 4, controller),
+        ];
+        table.reserve(&changes);
+        table.rewrite(&mut changes).unwrap();
+        assert_eq!(instance(&changes[0], 4), 48_001);
+        assert_eq!(instance(&changes[1], 4), 48_000);
+        assert_eq!(table.lock().holders[&48_000].expires_tick, None);
     }
 
     #[test]
     fn other_values_pass_through() {
         let table = SharedWireBuffInstances::default();
         let batch = vec![
-            frame(Opcode::ApplyBuffCompact, 10, 0xFFFF),
+            frame(Opcode::ApplyBuffCompact, 10, 47_999),
             frame(Opcode::ApplyBuffExtended, 10, 20_000),
             frame(Opcode::CancelBuff, 4, 30_000),
             frame(Opcode::ModifyBuffStack, 4, 40_000),
@@ -327,7 +338,7 @@ mod tests {
     #[test]
     fn infusion_survives_sixty_thousand_short_effects() {
         let table = SharedWireBuffInstances::default();
-        let internal = FIRST_NAMESPACED_INSTANCE;
+        let internal = 0x1_0000;
         let infusion = BuffPrefix::timed_self(1500, internal, BuffDefinition::WeaponInfusion, 150.);
         let slot = apply(&table, 1500, internal, infusion.duration_bits);
         assert_eq!(slot, COMPACT_INSTANCES.start);

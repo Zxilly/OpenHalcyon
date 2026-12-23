@@ -57,7 +57,7 @@ impl Ledger {
                 assert_eq!(from, to, "only instances change");
                 continue;
             };
-            if from < COMPACT_LIMIT {
+            if from < 48_000 {
                 assert_eq!(sent, from);
             } else {
                 assert!((48_000..65_000).contains(&sent), "{to:?}");
