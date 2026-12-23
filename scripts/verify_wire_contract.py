@@ -37,7 +37,7 @@ Directory scans include short opening and terminal chunks with `--include-partia
    - Every hero `0x0432` respawn is strictly paired with a preceding `0x0430` death
      (`0x0431` never substitutes for `0x0430`; prevents client global `MinimapIcon`
      pool leak causing next-match frame-1 `SIGSEGV`).
-   - Zero `0x0415`/`0x0416` casts (>0.2s) or `0x041E` damage (>4.0s) from dead heroes.
+   - Zero `0x0415`/`0x0416` casts (>0.2s) or unexplained `0x041E` damage (>4.0s) from dead heroes.
 
 4. Combat Causal Ordering & Damage Visibility:
    - Hero `0x041E HealthImpact` (damage) timing relative to caster's `0x0415`/`0x0416`:
@@ -1205,6 +1205,52 @@ FORWARD_BARRAGE_TICKS = round(FORWARD_BARRAGE_DURATION_S * REPLAY_TICK_HZ)
 BARRAGE_DAMAGE = struct.Struct(">IIfHBB")
 
 
+class SkyeVolleys:
+    """Death From Above leaves a field that can activate after Skye dies.
+
+    Round 10 medium and very_easy: selector 4 and the owned child precede
+    death. The compact zone grant 1.2 s later gives the rank-specific duration.
+    The stun tick deals no damage. The last 100 ms pulse includes the end tick.
+    """
+
+    SELECTOR = 4
+    ZONES = {384: 613, 385: 615}  # cluster and line child -> active buff
+    ACTIVATE_TICKS = 12 * REPLAY_TICK_HZ // 10
+    PULSE_TICKS = REPLAY_TICK_HZ // 10
+    IMPACT = struct.pack(">HBB", 394, 1, 0)
+
+    def __init__(self):
+        self.casts = {}
+        self.children = {}
+        self.windows = {}
+
+    def cast(self, source, t):
+        tick = simulation_tick(t)
+        if tick is not None:
+            self.casts[source] = tick
+
+    def spawn(self, source, child, template, t):
+        if template not in self.ZONES or source not in self.casts:
+            return
+        cast = self.casts[source]
+        if simulation_tick(t) == cast:
+            self.children[source] = (child, self.ZONES[template], cast + self.ACTIVATE_TICKS)
+
+    def activate(self, source, child, definition, t, duration):
+        start = simulation_tick(t)
+        if (start is not None and self.children.get(source) == (child, definition, start)
+                and duration in (2, 3, 4)):
+            self.windows[source] = (start, start + int(duration) * REPLAY_TICK_HZ)
+            del self.children[source]
+
+    def lingers(self, source, t, body):
+        if source not in self.windows or body[12:16] != self.IMPACT or not zero_padded(body, 16):
+            return False
+        start, end = self.windows[source]
+        tick = simulation_tick(t)
+        return tick is not None and start < tick <= end and (tick - start) % self.PULSE_TICKS == 0
+
+
 class BarrageEvidence:
     """Resolve the two-tick shots of Forward Barrage independently of a new basic attack."""
 
@@ -2208,6 +2254,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     dead_hero_casts: List[dict] = []
     dead_hero_impacts: List[dict] = []
     burns = SkaarfBurns(hero_meta)
+    volleys = SkyeVolleys()
     dead_hero_acted_after_death: set = set()
 
     # Rapid ability recast & per-team real effects tracking
@@ -2746,6 +2793,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             a = struct.unpack_from(">I", body, 8)[0]
             dyn_slot_to_actor[body[116]] = a
             owner = struct.unpack_from(">I", body, 112)[0]
+            if owner not in hero_dead_since:
+                volleys.spawn(owner, a, tpl_e, t)
             if tpl_e in COMBAT_CHILD_AND_PET_TEMPLATES:
                 child_pet_spawn_total += 1
                 gauntlets.spawn(records, record_index, a, tpl_e, owner, entity_tpl.get(owner))
@@ -2854,8 +2903,11 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if a in hero_set:
                 if hero_meta[a]["template"] == JouleBeam.TEMPLATE:
                     joule.point(a, t, body)
-                if sel == 0 and hero_meta[a]["template"] == SKYE_TEMPLATE:
-                    barrage.active[a] = t
+                if hero_meta[a]["template"] == SKYE_TEMPLATE:
+                    if sel == 0:
+                        barrage.active[a] = t
+                    elif sel == SkyeVolleys.SELECTOR and a not in hero_dead_since and zero_padded(body, 17):
+                        volleys.cast(a, t)
                 piercing.cast(a, t, sel)
                 ability_casts[a].append(t)
                 if sel <= 5:
@@ -3061,6 +3113,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 hero_respawn_timers[a].append((t, sec))
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
+            if op == OP_APPLY_BUFF_COMPACT and df in SkyeVolleys.ZONES.values() and zero_padded(body, 16):
+                volleys.activate(src, tgt, df, t, struct.unpack_from(">e", body, 8)[0])
             if df == TURRET_DAMAGE_AMP and src == tgt and entity_tpl.get(tgt) in RISE_TURRET_TEMPLATES:
                 duration = struct.unpack_from(">e", body, 8)[0]
                 if 0 < duration <= TURRET_AMP_SECONDS:
@@ -3594,7 +3648,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             burns.observe(src, tgt, t, body, hero_dead_since.get(src))
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]
-                if dt_d > DEAD_HERO_HIT_WINDOW and not burns.lingers(src, tgt, t, body):
+                if (dt_d > DEAD_HERO_HIT_WINDOW and not burns.lingers(src, tgt, t, body)
+                        and not volleys.lingers(src, t, body)):
                     dead_hero_impacts.append({
                         "actor": src,
                         "hero": hero_meta[src]["name"],

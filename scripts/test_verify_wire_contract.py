@@ -1,8 +1,13 @@
 from pathlib import Path
 import struct
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+
+# Keep sibling script imports available under python -m unittest scripts/...
+if __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verify_wire_contract import (
     BlitzBoosts, HERO_TEMPLATE_NAMES, RiverBoosts, live_vgr_records, verify_replay, vgr_records,
@@ -810,6 +815,44 @@ class ForcedMinionTests(unittest.TestCase):
     def test_only_the_anchor_beside_a_forced_move_is_not_a_walking_step(self):
         self.assertTrue(self.replay(1.))
         self.assertFalse(self.replay(None))
+
+
+class SkyeVolleyTests(unittest.TestCase):
+    def passes(self, hit, *, cast=1099.95, died=1100.05, selector=4, template=265,
+               child=384, owner=1501, zone=613, duration=3., impact="018a0100"):
+        # Round 10 very_easy, 1501 -> child 40222. The zone starts after death.
+        data = frame(0, 0x03F3, hero(template, 1501, 1, 17))
+        data += frame(0, 0x03F3, hero(257, 1502, 2, 18))
+        events = [(died, frame(died, 0x0430, struct.pack(">II6x", 1501, 1502)))]
+        if selector is not None:
+            events.append((cast, frame(cast, 0x0416, struct.pack(">I3fB5x", 1501, -20.69, 0, -2., selector))))
+        spawn = struct.pack(">III100xIB", child, 0xF59CDB08, 40222, owner, 242)
+        events.append((cast, frame(cast, 0x03F2, spawn)))
+        if zone is not None:
+            grant = struct.pack(">IIeIH6x", 40222, 1501, duration, 0x95A5, zone)
+            events.append((cast + 1.2, frame(cast + 1.2, 0x043E, grant)))
+        body = struct.pack(">IIf", 1502, 1501, -18.0126) + bytes.fromhex(impact) + bytes(6)
+        events.append((hit, frame(hit, 0x041E, body)))
+        data += b"".join(packet for _, packet in sorted(events, key=lambda event: event[0]))
+        return checks(data)["no_dead_hero_actions"]["pass"]
+
+    def test_final_pulse_uses_the_actual_zone_duration_and_cadence(self):
+        self.assertTrue(self.passes(1104.15))
+        self.assertTrue(self.passes(1175.3, cast=1170.2, died=1171.1, duration=4.))
+        self.assertTrue(self.passes(1175.4, cast=1170.2, died=1171.1, duration=4.))
+        self.assertTrue(self.passes(1104.15, child=385, zone=615))
+        self.assertFalse(self.passes(1104.10))
+        self.assertFalse(self.passes(1104.25))
+        self.assertFalse(self.passes(1175.5, cast=1170.2, died=1171.1, duration=4.))
+
+    def test_requires_a_living_skye_cast_its_own_zone_and_volley_damage(self):
+        for change in (
+            dict(selector=None), dict(selector=0), dict(died=1099.9), dict(template=255),
+            dict(owner=1502), dict(child=385), dict(zone=None), dict(duration=5.),
+            dict(impact="000a0100"), dict(impact="018a0000"), dict(impact="00050000"),
+        ):
+            with self.subTest(change=change):
+                self.assertFalse(self.passes(1104.15, **change))
 
 
 class SkaarfBurnTests(unittest.TestCase):
