@@ -25,13 +25,15 @@ pub(super) fn append_cooldowns(
         projectile: None,
         effect: ImpactEffect::Standard,
         presentation:
-            Some(DamagePresentation {
-                origin: DamageOrigin::BasicAttack,
-                school: DamageSchool::Weapon,
-                source_kind: Some(Kind::Hero),
-                basic_projectile_release_tick: None,
-                ..
-            }),
+            Some(
+                presentation @ DamagePresentation {
+                    origin: DamageOrigin::BasicAttack,
+                    school: DamageSchool::Weapon,
+                    source_kind: Some(Kind::Hero),
+                    basic_projectile_release_tick: None,
+                    ..
+                },
+            ),
         ..
     }) = *event
     else {
@@ -39,7 +41,7 @@ pub(super) fn append_cooldowns(
     };
     if !(world.is_5v5_enabled() || world.is_aral_lane())
         || source == target
-        || amount <= 0.
+        || world.impact_damage(presentation, amount) <= 0.
         || !visible(source)
         || !world
             .entities
@@ -72,7 +74,7 @@ mod tests {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 10, data).unwrap();
         world.select_hero(0, "Idris", data).unwrap();
-        let hit = |origin, amount| {
+        let hit = |origin, amount, absorbed| {
             Event::Combat(CombatEvent::Damage {
                 source: 1,
                 target: 2,
@@ -85,7 +87,7 @@ mod tests {
                     critical: false,
                     basic_projectile_release_tick: None,
                     unclamped_hp_damage: amount,
-                    absorbed: 0.,
+                    absorbed,
                     shield_before: Default::default(),
                     shield_after: Default::default(),
                 }),
@@ -93,7 +95,7 @@ mod tests {
                 hp: 120.,
             })
         };
-        let basic = hit(DamageOrigin::BasicAttack, 20.);
+        let basic = hit(DamageOrigin::BasicAttack, 20., 0.);
         let mut out = Vec::new();
         append_combat(&mut out, &world, &basic, |_| true);
         assert_eq!(out.len(), 1);
@@ -123,9 +125,9 @@ mod tests {
         append_combat_with_source(&mut out, &world, &basic, |id| id == 2, Some(&|_| true));
         assert_eq!(out.len(), 1);
         for other in [
-            hit(DamageOrigin::Ability, 20.),
-            hit(DamageOrigin::ItemProc, 20.),
-            hit(DamageOrigin::BasicAttack, 0.),
+            hit(DamageOrigin::Ability, 20., 0.),
+            hit(DamageOrigin::ItemProc, 20., 0.),
+            hit(DamageOrigin::BasicAttack, 0., 0.),
         ] {
             out.clear();
             append_combat(&mut out, &world, &other, |_| true);
@@ -153,7 +155,12 @@ mod tests {
         let rise = std::mem::take(&mut out);
         append_combat(&mut out, &aral, &basic, |_| true);
         assert_eq!(out[1..], rise[1..]);
-        let Event::Combat(mut chakram) = basic else {
+        let shielded = hit(DamageOrigin::BasicAttack, 0., 20.);
+        out.clear();
+        append_combat(&mut out, &aral, &shielded, |_| true);
+        assert!(out[0].is(Opcode::HealthImpact));
+        assert_eq!(out[1..], rise[1..]);
+        let Event::Combat(mut chakram) = shielded else {
             panic!()
         };
         if let CombatEvent::Damage {
