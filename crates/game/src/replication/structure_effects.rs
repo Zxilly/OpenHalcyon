@@ -15,6 +15,18 @@ const EXTRAS: BuffExtras = BuffExtras {
     words: [0; 4],
 };
 
+/// The ARAL base shops grant store access, cannot be damaged and stay visible.
+const SHOP_EFFECTS: &[u16] = &[
+    BuffDefinition::ShopGrantStoreAccessLevelDefaultStore.as_raw(),
+    BuffDefinition::Invulnerable.as_raw(),
+    BuffDefinition::GloballyVisible.as_raw(),
+];
+const VAIN_CRYSTAL_EFFECTS: &[u16] = &[
+    BuffDefinition::NexusLifeTimePfx.as_raw(),
+    BuffDefinition::NexusHitReactKraken.as_raw(),
+];
+const ARAL_TURRET_EFFECTS: &[u16] = &[194, 198, 204];
+
 #[derive(Clone, Copy)]
 pub(crate) struct Opening {
     actor: u32,
@@ -25,20 +37,33 @@ pub(crate) struct Opening {
 
 impl Opening {
     pub(crate) fn aral(slot: u8) -> Option<Self> {
-        let (side, local) = (slot / 8, slot % 8);
-        if side > 1 || !(3..=7).contains(&local) {
+        let (side, local) = (u32::from(slot / 8), slot % 8);
+        if side > 1 {
             return None;
         }
         let actor = 2000 + u32::from(slot);
+        let (first_instance, definitions) = match local {
+            0 => (2016 + 35 * side, SHOP_EFFECTS),
+            1 => (2019 + 35 * side, VAIN_CRYSTAL_EFFECTS),
+            3..=7 => (
+                actor + 19 + 5 * u32::from(local - 3) + 27 * side,
+                ARAL_TURRET_EFFECTS,
+            ),
+            _ => return None,
+        };
         Some(Self {
             actor,
-            first_instance: actor + 19 + 5 * u32::from(local - 3) + 27 * u32::from(side),
-            definitions: &[194, 198, 204],
+            first_instance,
+            definitions,
             map_instance: None,
         })
     }
 
     pub(crate) fn fold_blitz(slot: u8, protected: bool) -> Option<Self> {
+        // Only turrets carry the fold protection. The bases stay ARAL-only.
+        if !(3..=7).contains(&(slot % 8)) {
+            return None;
+        }
         let mut opening = Self::aral(slot)?;
         if protected {
             opening.map_instance = Some(opening.first_instance + opening.definitions.len() as u32);
@@ -50,7 +75,7 @@ impl Opening {
         let actor = SoloStructure::at_slot(slot)?.actor();
         let (first_instance, definitions): (_, &'static [u16]) = match slot {
             0..=5 => (2014 + 4 * u32::from(slot), &[207, 208, 209]),
-            6..=7 => (2038 + 2 * u32::from(slot - 6), &[178, 179]),
+            6..=7 => (2038 + 2 * u32::from(slot - 6), VAIN_CRYSTAL_EFFECTS),
             8..=13 => (2042 + 14 * u32::from(slot - 8), &[194, 199, 204]),
             24..=35 => (actor + 1, &[194, 199, 204]),
             _ => return None,
@@ -389,9 +414,10 @@ pub(crate) fn recordable(message: &Message) -> bool {
         .target
         .checked_sub(2000)
         .and_then(|s| u8::try_from(s).ok())
-        .and_then(|slot| Opening::fold_blitz(slot, true));
-    aral.into_iter()
-        .chain(SoloStructure::at_actor(p.target).and_then(|s| Opening::solo(s.slot())))
+        .into_iter()
+        .flat_map(|slot| [Opening::aral(slot), Opening::fold_blitz(slot, true)])
+        .flatten();
+    aral.chain(SoloStructure::at_actor(p.target).and_then(|s| Opening::solo(s.slot())))
         .any(|group| group.actor == p.target && group.prefixes().any(|row| row == p))
 }
 
@@ -560,5 +586,100 @@ mod reduction_tests {
         assert!(
             matches!(middle.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.instance==6546 && b.prefix.duration()==-1.)
         );
+    }
+}
+
+#[cfg(test)]
+mod aral_base_tests {
+    use super::*;
+    use crate::modes::aral::fixtures;
+
+    /// Applications recorded on the ARAL bases, without the four padding bytes.
+    const RECORDED: [(u8, &[&str]); 4] = [
+        (
+            9,
+            &[
+                "000007d9000007d9bc000000080600b2000100000000000000000000000000000000",
+                "000007d9000007d9bc000000080700b3000100000000000000000000000000000000",
+            ],
+        ),
+        (
+            8,
+            &[
+                "000007d8000007d8bc000000080300b0000100000000000000000000000000000000",
+                "000007d8000007d8bc0000000804001b000100000000000000000000000000000000",
+                "000007d8000007d8bc00000008050042000100000000000000000000000000000000",
+            ],
+        ),
+        (
+            1,
+            &[
+                "000007d1000007d1bc00000007e300b2000100000000000000000000000000000000",
+                "000007d1000007d1bc00000007e400b3000100000000000000000000000000000000",
+            ],
+        ),
+        (
+            0,
+            &[
+                "000007d0000007d0bc00000007e000b0000100000000000000000000000000000000",
+                "000007d0000007d0bc00000007e1001b000100000000000000000000000000000000",
+                "000007d0000007d0bc00000007e20042000100000000000000000000000000000000",
+            ],
+        ),
+    ];
+
+    #[test]
+    fn aral_shops_and_crystals_open_with_their_ten_recorded_effects() {
+        let mut count = 0;
+        for (slot, rows) in RECORDED {
+            let opening: Vec<_> = Opening::aral(slot).unwrap().messages().collect();
+            assert_eq!(opening.len(), rows.len());
+            for (message, row) in opening.iter().zip(rows) {
+                let recorded = fixtures::bytes(row);
+                assert_eq!(recorded.len(), 34);
+                assert!(message.is(Opcode::ApplyBuffExtended));
+                assert_eq!(message.body, recorded);
+                assert!(recordable(message));
+                let mut padded = recorded;
+                padded.extend([0; 4]);
+                assert!(recordable(&Message::known(
+                    Opcode::ApplyBuffExtended,
+                    padded
+                )));
+                count += 1;
+            }
+        }
+        assert_eq!(count, 10);
+    }
+
+    #[test]
+    fn aral_base_effects_reject_changed_sources_and_instances() {
+        for (slot, _) in RECORDED {
+            for message in Opening::aral(slot).unwrap().messages() {
+                let Ok(Fields::BuffApplication(effect)) = message.fields() else {
+                    panic!("expected application")
+                };
+                let mut moved = effect;
+                moved.prefix.instance += 100;
+                assert!(!recordable(&moved.to_message().unwrap()));
+                let mut foreign = effect;
+                foreign.prefix.source = MAP_SOURCE;
+                assert!(!recordable(&foreign.to_message().unwrap()));
+            }
+        }
+    }
+
+    #[test]
+    fn fold_blitz_keeps_its_turret_only_opening() {
+        for slot in [0, 1, 2, 8, 9, 10, 16] {
+            assert!(Opening::fold_blitz(slot, true).is_none(), "{slot}");
+            assert!(Opening::fold_blitz(slot, false).is_none(), "{slot}");
+        }
+        for slot in (3..=7).chain(11..=15) {
+            assert_eq!(
+                Opening::fold_blitz(slot, true).unwrap().messages().count(),
+                4
+            );
+        }
     }
 }

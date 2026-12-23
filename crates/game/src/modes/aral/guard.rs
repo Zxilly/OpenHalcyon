@@ -294,7 +294,7 @@ mod tests {
                 a.prefix.instance
             })
             .collect();
-        assert_eq!(instances.len(), 40);
+        assert_eq!(instances.len(), 50);
         assert_eq!(instances.iter().max(), Some(&2083));
         for _ in 0..300 {
             world.step();

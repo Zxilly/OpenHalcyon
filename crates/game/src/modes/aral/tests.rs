@@ -260,30 +260,31 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
         );
         assert_eq!(tower_effects.iter().filter(|e| e.1 == 205).count(), 10);
         tower_effects.retain(|e| e.1 != 205);
-        assert_eq!(tower_effects.len(), 30);
+        assert_eq!(tower_effects.len(), 40);
         assert_eq!(
             tower_effects
                 .iter()
                 .map(|effect| effect.2)
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
-            30
+            40
         );
-        for (rows, slot) in tower_effects
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .zip([15, 14, 13, 12, 11, 7, 6, 5, 4, 3])
-        {
+        let mut remaining = tower_effects.as_slice();
+        for slot in [15, 14, 13, 12, 11, 9, 8, 7, 6, 5, 4, 3, 1, 0] {
+            let expected: &[u16] = match slot % 8 {
+                0 => &[176, 27, 66],
+                1 => &[178, 179],
+                _ => &[194, 198, 204],
+            };
+            let (rows, rest) = remaining.split_at(expected.len());
+            remaining = rest;
             assert_eq!(
                 rows.iter().map(|e| e.0).collect::<Vec<_>>(),
-                [2000 + slot; 3]
+                vec![2000 + slot; expected.len()]
             );
-            assert_eq!(
-                rows.iter().map(|e| e.1).collect::<Vec<_>>(),
-                [194, 198, 204]
-            );
+            assert_eq!(rows.iter().map(|e| e.1).collect::<Vec<_>>(), expected);
         }
+        assert!(remaining.is_empty());
         assert_eq!(
             variables,
             scene::mode_variables::Opening::Aral
