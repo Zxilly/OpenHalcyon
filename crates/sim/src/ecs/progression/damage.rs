@@ -338,6 +338,14 @@ impl Room<'_> {
             self.entities.set_hp(i, hit.hp_after);
             self.restore_gift(hit, gift, span);
             self.after_impact(hit, span);
+            // On Rise a shield contact also grants or refreshes the ramp.
+            if hit.turret_shot
+                && hit.kind == Kind::Hero
+                && team != hit.victim_team
+                && (matches!(landed, Landed::Health) || self.is_5v5_enabled())
+            {
+                self.amplify_turret(src, span);
+            }
         } else {
             span.tail().extend(interruption);
         }

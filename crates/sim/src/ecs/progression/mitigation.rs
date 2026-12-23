@@ -65,14 +65,13 @@ impl Room<'_> {
         // A projectile can outlive its shooter. Retain its release kind
         // for the incoming rule and the published hit.
         let (source, source_kind) = ctx.source_index_and_kind(self);
-        // ARAL tower amplification advances at impact, including a change
+        // ARAL and Rise tower amplification advances at impact, including a change
         // of hero target. A minion takes the amplified shot without resetting it.
-        // Rise shares the ramp's messages; its shots were multiplied at launch.
         let turret_shot = (self.is_aral_lane() || self.is_5v5_enabled())
             && origin == crate::DamageOrigin::BasicAttack
             && source.is_some_and(|index| self.entities[index].kind == Kind::Tower);
         let n = if turret_shot {
-            n * self.aral_turret_multiplier(src)
+            n * self.turret_multiplier(src)
         } else {
             n
         };

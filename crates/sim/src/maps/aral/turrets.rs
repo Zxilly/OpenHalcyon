@@ -1,7 +1,5 @@
-//! ARAL turret contacts. Damage amplification belongs to the turret and
+//! ARAL and Rise turret contacts. Damage amplification belongs to the turret and
 //! starts at a confirmed hit. It is shared across targets until it expires.
-//! Rise turrets publish the same ramp but take their damage from the launch
-//! clock in `ActorCombatClock`.
 use super::*;
 use crate::maps::sovereigns_5v5::Map5v5State;
 use crate::{CombatEvent, DamageSchool, ImpactEffect};
@@ -98,12 +96,16 @@ fn ramps<'a>(
 }
 
 impl Ramp {
+    fn bonus(&self) -> f32 {
+        AMPLIFICATION * f32::from(self.stacks)
+    }
+
     fn reset(&self, out: &mut Vec<Event>) {
         contact(
             out,
             self.tower,
             TurretEffect::Reset {
-                delta: -AMPLIFICATION * f32::from(self.stacks),
+                delta: -self.bonus(),
             },
         );
     }
@@ -154,16 +156,25 @@ impl Room<'_> {
         }
     }
 
-    pub(crate) fn aral_turret_multiplier(&self, tower: u32) -> f32 {
-        let Layout::Aral { stage, .. } = &self.layout else {
-            return 1.;
-        };
-        stage
-            .turrets
-            .ramps
+    /// Fold, Blitz and legacy Solo still count releases on the combat clock.
+    pub(crate) fn uses_launch_turret_ramp(&self) -> bool {
+        !self.is_5v5_enabled() && !matches!(self.layout, Layout::Validation | Layout::Aral { .. })
+    }
+
+    fn turret_contacts(&self) -> (&[Ramp], &[Mark]) {
+        match (&self.layout, &self.map_5v5) {
+            (Layout::Aral { stage, .. }, _) => (&stage.turrets.ramps, &stage.turrets.marks),
+            (_, Some(map)) => (&map.turret_ramps, &[]),
+            _ => (&[], &[]),
+        }
+    }
+
+    pub(crate) fn turret_multiplier(&self, tower: u32) -> f32 {
+        let (ramps, _) = self.turret_contacts();
+        ramps
             .iter()
             .find(|r| r.tower == tower && r.until > self.tick)
-            .map_or(1., |r| 1. + f32::from(r.stacks) * AMPLIFICATION)
+            .map_or(1., |r| 1. + r.bonus())
     }
 
     /// The tower answers an enemy hero's hit with a three second marker. Each
@@ -213,7 +224,7 @@ impl Room<'_> {
             self.next_id += 1;
             id
         } else if self.map_5v5.is_some() {
-            // The ramp only publishes on Rise, so it must not shift actor ids.
+            // Rise buff instances must not shift actor ids.
             self.next_effect_instance()
         } else {
             return;
@@ -281,11 +292,7 @@ impl Room<'_> {
     }
 
     pub fn active_turret_effects(&self) -> Vec<(u32, TurretEffect)> {
-        let (ramps, marks) = match (&self.layout, &self.map_5v5) {
-            (Layout::Aral { stage, .. }, _) => (&stage.turrets.ramps[..], &stage.turrets.marks[..]),
-            (_, Some(map)) => (&map.turret_ramps[..], &[][..]),
-            _ => return Vec::new(),
-        };
+        let (ramps, marks) = self.turret_contacts();
         let mut out = Vec::new();
         for r in ramps {
             if self.tick < r.until {
@@ -294,7 +301,7 @@ impl Room<'_> {
                     TurretEffect::Amplify {
                         instance: r.instance,
                         ticks: r.until - self.tick,
-                        delta: AMPLIFICATION * f32::from(r.stacks),
+                        delta: r.bonus(),
                     },
                 ));
             }
@@ -547,6 +554,111 @@ mod tests {
         }
     }
 
+    fn rise_tower() -> (World, usize) {
+        let data = GameData::builtin();
+        let mut w = World::from_data(2, 10, data).unwrap();
+        w.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        w.set_external_bot_driver(true);
+        w.tick = crate::SOVEREIGNS_5V5_PREP_TICKS + 1;
+        let tower = w
+            .entities
+            .iter()
+            .position(|e| {
+                e.team != w.entities[0].team && e.type_id == EntityTemplate::OuterTurret5v5.as_raw()
+            })
+            .unwrap();
+        (w, tower)
+    }
+
+    #[test]
+    fn rise_turret_damage_follows_the_published_ramp_across_minions() {
+        let (mut w, i) = rise_tower();
+        let tower = w.entities[i].id;
+        let hero = w.entities[0].id;
+        let home = w.entities.position(0);
+        let mut near = w.entities.position(i);
+        near.x += 3. * (home.x - near.x).signum();
+        let minion = w.spawn_with_stats(
+            w.entities[0].team,
+            Kind::Minion,
+            Stats::new(EntityTemplate::MinionRange5v5, 2000., 0., 0., 0., 0.),
+            home,
+            false,
+        );
+        let m = w.index(minion).unwrap();
+        let mut losses = Vec::new();
+        for (target, bonus) in [(hero, 0.625), (minion, 0.625), (hero, 1.25)] {
+            let victim = w.index(target).unwrap();
+            w.entities.set_position(0, home);
+            w.entities.set_position(m, home);
+            w.entities.set_position(victim, near);
+            w.order(i, Command::Attack(target)).unwrap();
+            let full = w.entities.max_hp(victim);
+            for _ in 0..3 * TICK_HZ {
+                // Start at full health and sample HP at impact, before regeneration.
+                w.entities.set_hp(victim, full);
+                let events = w.step();
+                if let Some(hp) = events.iter().find_map(|e| match e {
+                    Event::Combat(CombatEvent::Damage {
+                        source,
+                        target: id,
+                        hp,
+                        ..
+                    }) if *source == tower && *id == target => Some(*hp),
+                    _ => None,
+                }) {
+                    losses.push(full - hp);
+                    break;
+                }
+            }
+            assert!(w.active_turret_effects().iter().any(|(id, effect)| *id == tower &&
+                matches!(effect, TurretEffect::Amplify { delta, .. } if *delta == bonus)));
+        }
+        let [first, ranged, next] = losses[..] else {
+            panic!("{losses:?}")
+        };
+        assert!(first > 0.);
+        assert!((ranged - 380. * 1.625).abs() < 0.001, "{losses:?}");
+        assert!((next - first * 1.625).abs() < 0.001, "{losses:?}");
+    }
+
+    #[test]
+    fn rise_shield_contacts_stack_and_refresh_without_hp_loss() {
+        let (mut w, i) = rise_tower();
+        let tower = w.entities[i].id;
+        let team = w.entities[i].team;
+        let hp = w.entities.hp(0);
+        let until = w.tick + 3 * RAMP_TIME;
+        let status = w.entities.status_mut(0);
+        status.barrier = 1000.;
+        status.barrier_until = until;
+        for (damage, grant) in [(100., 0.625), (162.5, 0.625), (225., 0.)] {
+            let mut events = Vec::new();
+            w.hurt_basic(tower, team, 0, 100., DamageSchool::Weapon, &mut events);
+            assert_eq!(w.entities.hp(0), hp);
+            assert!(
+                matches!(events.as_slice(), [
+                Event::Combat(CombatEvent::Damage { amount: 0., presentation: Some(p), .. }),
+                Event::Combat(CombatEvent::AralTurret { tower: id,
+                    change: TurretEffect::Amplify { delta, ticks: RAMP_TIME, .. } }),
+            ] if p.absorbed == damage && *id == tower && *delta == grant),
+                "{events:?}"
+            );
+            w.tick += RAMP_TIME - 1;
+            w.advance_turrets(&mut events);
+            assert_eq!(events.len(), 2);
+        }
+        w.tick += 1;
+        let mut events = Vec::new();
+        w.advance_turrets(&mut events);
+        assert!(
+            matches!(events.as_slice(), [Event::Combat(CombatEvent::AralTurret {
+            tower: id, change: TurretEffect::Reset { delta: -1.25 }
+        })] if *id == tower)
+        );
+        assert_eq!(w.turret_multiplier(tower), 1.);
+    }
+
     #[test]
     fn aral_turret_shots_stack_only_on_confirmed_hits_and_expire_after_four_seconds() {
         let (mut w, i) = setup();
@@ -588,10 +700,7 @@ mod tests {
                     _ => {}
                 }
             }
-            assert_eq!(
-                w.aral_turret_multiplier(tower),
-                [1., 1.625, 2.25, 2.25][shots]
-            );
+            assert_eq!(w.turret_multiplier(tower), [1., 1.625, 2.25, 2.25][shots]);
             if shots == 3 {
                 break;
             }
@@ -600,7 +709,7 @@ mod tests {
         w.entities.set_position(0, Position::default());
         for _ in 0..79 {
             w.step();
-            assert_eq!(w.aral_turret_multiplier(tower), 2.25);
+            assert_eq!(w.turret_multiplier(tower), 2.25);
         }
         assert!(matches!(
             w.active_turret_effects().as_slice(),
@@ -615,7 +724,7 @@ mod tests {
         ));
         let reset = w.step();
         assert!(reset.iter().any(|e|matches!(e,Event::Combat(CombatEvent::AralTurret{tower:id,change:TurretEffect::Reset{delta:-1.25}})if *id==tower)));
-        assert_eq!(w.aral_turret_multiplier(tower), 1.);
+        assert_eq!(w.turret_multiplier(tower), 1.);
     }
 
     #[test]
@@ -679,7 +788,7 @@ mod tests {
             );
             w.hurt_basic(tower, 1, j, damage, DamageSchool::Weapon, &mut vec![]);
             assert!((2000. - w.entities.hp(j) - expected * 2.25).abs() < 0.001);
-            assert_eq!(w.aral_turret_multiplier(tower), 2.25);
+            assert_eq!(w.turret_multiplier(tower), 2.25);
         }
     }
 }

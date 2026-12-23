@@ -2439,10 +2439,9 @@ impl SpellEffect {
             if live_target.is_none() && committed_lane_weapon.is_none() {
                 return false;
             }
-            // A target can die between 0415 and 040D. Only a released
-            // projectile can advance the tower's ramp or reset it on a minion.
+            // The launch clock only counts projectiles released after windup.
             if world.entities[a].kind == Kind::Tower
-                && !matches!(world.layout, Layout::Validation | Layout::Aral { .. })
+                && world.uses_launch_turret_ramp()
                 && let Some(b) = live_target
             {
                 let target_kind = world.entities[b].kind;

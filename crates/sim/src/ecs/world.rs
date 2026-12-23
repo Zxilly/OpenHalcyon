@@ -4675,7 +4675,7 @@ impl Room<'_> {
                         };
                         let turret_ramp_mult = if e.kind == Kind::Tower
                             && target_kind == Kind::Hero
-                            && !matches!(self.layout, Layout::Validation | Layout::Aral { .. })
+                            && self.uses_launch_turret_ramp()
                         {
                             // Compare launch times, even though damage is
                             // calculated at the start of the windup.
@@ -4884,8 +4884,7 @@ impl Room<'_> {
                                 position: e_pos,
                                 tick: self.tick,
                             });
-                        let is_tower_ramp = e.kind == Kind::Tower
-                            && !matches!(self.layout, Layout::Validation | Layout::Aral { .. });
+                        let is_tower_ramp = e.kind == Kind::Tower && self.uses_launch_turret_ramp();
                         let now_tick = self.tick;
                         let clock = self.entities.combat_clock_mut(i);
                         clock.tank_hero_swing = tank_hero_swing;
@@ -8543,7 +8542,7 @@ mod tests {
     }
 
     #[test]
-    fn rise_turret_ramps_and_resets_only_after_projectile_release() {
+    fn legacy_solo_turret_ramps_and_resets_only_after_projectile_release() {
         // A hero dying between the attack play and its projectile must
         // leave the next hero at 1x. An in-flight shot still counts.
         for (first_kind, released, ramped) in [
