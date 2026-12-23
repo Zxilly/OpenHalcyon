@@ -2760,6 +2760,7 @@ impl Room {
                 && (revealed_fatal
                     || !known(source)
                         && (current.contains(&target)
+                    || messages::is_structure(&self.world, target)
                     // Solo continues to replicate registered heroes through
                     // fog. A delayed spell or burn may outlive its caster.
                     // Dropping the contact here also loses its 048D damage.

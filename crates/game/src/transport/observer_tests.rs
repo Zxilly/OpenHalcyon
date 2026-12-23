@@ -1873,3 +1873,88 @@ async fn gwen_blitz_b_delivers_native_effects_and_only_earned_cooldown_reset() {
         }
     }
 }
+
+#[tokio::test]
+async fn aral_bolt_of_a_dead_minion_reports_crystal_damage_to_seats_without_sight() {
+    use crate::modes::aral::death as aral_death;
+    use halcyon_protocol::ImpactBody;
+    use halcyon_sim::Kind;
+
+    // Local 8033dd36 at 1534.9. The bolt outlived the last attacking minion,
+    // and three seats missed 66.67 crystal damage that 048D still counted.
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 1, 0, 1, 1],
+            mode: "casual_aral".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    shared.lock().unwrap().phase(crate::RoomPhase::Running);
+    let mut room = shared.lock().unwrap();
+    let mut streams = vec![];
+    for (i, seat) in room.seats.iter_mut().take(2).enumerate() {
+        let (tx, rx) = mpsc::channel(8);
+        seat.peers[1] = Some(Peer {
+            generation: i as u64 + 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        streams.push(rx);
+    }
+    for _ in 0..15 * halcyon_sim::TICK_HZ {
+        room.world.step();
+    }
+    let find = |kind, team| {
+        room.world
+            .entities
+            .iter_views()
+            .find(|e| e.kind == kind && e.team == team)
+            .unwrap()
+            .id
+    };
+    let minion = find(Kind::Minion, 0);
+    let crystal = find(Kind::Crystal, 1);
+    room.visible[0].extend([1, 2, minion]);
+    room.world.entities.retain(|e| e.id != minion);
+    let death = [Event::Lifecycle(LifecycleEvent::Death {
+        id: minion,
+        killer: 3,
+    })];
+    aral_death::schedule(&mut room, &death);
+    room.replicate(&death);
+    assert!(!room.visible[0].contains(&crystal));
+    for stream in &mut streams {
+        while stream.try_recv().is_ok() {}
+    }
+
+    room.replicate(&[Event::Combat(CombatEvent::Damage {
+        projectile: None,
+        effect: halcyon_sim::ImpactEffect::Standard,
+        presentation: None,
+        source: minion,
+        target: crystal,
+        amount: 66.666_67,
+        hp: 100.,
+    })]);
+    for stream in &mut streams {
+        let mut hits = vec![];
+        while let Ok(batch) = stream.try_recv() {
+            hits.extend(
+                batch
+                    .into_records()
+                    .iter()
+                    .filter(|m| m.is(crate::Opcode::HealthImpact))
+                    .map(|m| ImpactBody::read_body(&m.body).unwrap())
+                    .filter(|hit| hit.target == u32::from(wire_id(crystal)))
+                    .map(|hit| (hit.source, hit.operand)),
+            );
+        }
+        assert_eq!(hits, [(u32::from(wire_id(minion)), -66.666_67)]);
+    }
+}

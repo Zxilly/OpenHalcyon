@@ -862,6 +862,16 @@ fn combat_event(
     combat_event_with_source(world, event, &visible, None)
 }
 
+/// Structures never leave a client's view. All 330 official structure 042B
+/// rows keep the visible bit, and Solo c65272bb delivers every structure hit
+/// counted in 048D, including bolts from lane minions that already died.
+pub(crate) fn is_structure(world: &World, id: u32) -> bool {
+    world
+        .entities
+        .gameplay_index(id)
+        .is_some_and(|idx| matches!(world.entities[idx].kind, Kind::Tower | Kind::Crystal))
+}
+
 fn combat_event_with_source(
     world: &World,
     event: &halcyon_sim::Event,
@@ -915,14 +925,7 @@ fn combat_event_with_source(
         Event::Combat(CombatEvent::Heal { source, target, .. }) => (target, source, false),
         _ => return None,
     };
-    // Structures never leave a client's view. All 330 official structure 042B
-    // rows keep the visible bit, and Solo c65272bb delivers every structure hit
-    // counted in 048D, including bolts from lane minions that already died.
-    let is_structure = world
-        .entities
-        .gameplay_index(target)
-        .is_some_and(|idx| matches!(world.entities[idx].kind, Kind::Tower | Kind::Crystal));
-    if !visible(target) && !(is_damage && is_structure) {
+    if !visible(target) && !(is_damage && is_structure(world, target)) {
         return None;
     }
     let source_wire = if let Some(declared) = source_declared.filter(|_| is_damage) {
