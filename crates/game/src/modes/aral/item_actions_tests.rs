@@ -1,6 +1,7 @@
 use super::*;
 use crate::Opcode;
 use crate::host::manager::Rooms;
+use crate::replication::messages;
 use halcyon_sim::ItemEvent;
 use halcyon_types::{MatchHost, Reservation};
 use uuid::Uuid;
@@ -487,6 +488,84 @@ fn recorded_item_vectors_retain_finite_ground_heights() {
         assert!(!recordable(&m));
     }
     assert_eq!((seen, elevated), (66, 51));
+}
+
+#[tokio::test]
+async fn synthesized_bot_placements_are_flat_and_player_vectors_stay_verbatim() {
+    use halcyon_protocol::{Fields, LiveFields, ProjectileAction};
+    use halcyon_sim::{AralStarter, Command, ItemTarget, Position};
+    for (flare, requested) in [(false, false), (true, false), (false, true), (true, true)] {
+        let (rooms, id) = aral_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.world
+            .install_map_data(halcyon_data::GameData::builtin())
+            .unwrap();
+        room.phase(crate::RoomPhase::Running);
+        let team = room.world.entities[0].team;
+        let ally = (1..6)
+            .find(|&i| room.world.entities[i].team == team)
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        room.seats[ally].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
+            generation: 1,
+            tx,
+            stalled: tokio::sync::watch::channel(false).0,
+        });
+        let actor = room.world.entities[0].id;
+        room.visible[usize::from(team)].insert(actor);
+        // The lane is raised here, so a sampled height would show.
+        let point = Position {
+            x: 4.294,
+            y: -0.273,
+        };
+        let ground = messages::movement_point(&room.world, point)[1];
+        assert_ne!(ground, 0.);
+        let command = if flare {
+            room.world.entities.set_gold(0, 10_000);
+            Command::ActivateItem {
+                instance: room
+                    .world
+                    .purchase(actor, BasicItem::Flare)
+                    .unwrap()
+                    .granted
+                    .instance,
+                target: ItemTarget::Point(point),
+            }
+        } else {
+            Command::DeployVisionTotem {
+                instance: AralStarter::VisionTotem.grant().instance,
+                point,
+            }
+        };
+        room.world.entities.set_position(0, point);
+        room.world.command(actor, command).unwrap();
+        let device = *room.world.vision_devices().next().unwrap();
+        if requested {
+            let vector = [point.x, ground, point.y].map(f32::to_bits);
+            room.seats[0].placement_requests.push((device.id, vector));
+        }
+        let height = if requested { ground } else { 0. };
+        let events = room.world.step();
+        room.publish_aral_items(&events);
+        let batch = rx.try_recv().unwrap().into_records();
+        let Fields::Live(LiveFields::Item(ItemAction::VectorRequest { vector_bits, .. })) =
+            batch[0].fields().unwrap()
+        else {
+            panic!("{:?}", batch[0])
+        };
+        assert_eq!(
+            vector_bits,
+            [device.point.x, height, device.point.y].map(f32::to_bits)
+        );
+        assert!(recordable(&batch[0]));
+        let shot = batch.iter().find_map(|m| match m.fields() {
+            Ok(Fields::Projectile(ProjectileAction::FirePoint(shot))) => Some(shot.values[1]),
+            _ => None,
+        });
+        assert_eq!(shot, flare.then_some(height));
+    }
 }
 
 #[test]
