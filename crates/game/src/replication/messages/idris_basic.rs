@@ -1,5 +1,7 @@
 //! c65272bb: 38 melee weapon impacts from Idris, each followed by A then C.
-//! Both paths were locked. These zero adjustments preserve any running timer.
+//! ARAL ff8a37e1: the same pair follows all 36 melee swings (selectors 13..15)
+//! that connect, before and after a path unlocks, and none of the 102 chakram
+//! swings (11 and 12). These zero adjustments preserve any running timer.
 use super::wire_id;
 use halcyon_data::{EntityTemplate, fnv1a_32_const};
 use halcyon_protocol::{CooldownMode, Message, ModifyCooldownBody};
@@ -35,7 +37,7 @@ pub(super) fn append_cooldowns(
     else {
         return;
     };
-    if !world.is_5v5_enabled()
+    if !(world.is_5v5_enabled() || world.is_aral_lane())
         || source == target
         || amount <= 0.
         || !visible(source)
@@ -43,7 +45,6 @@ pub(super) fn append_cooldowns(
             .entities
             .gameplay_index(source)
             .is_some_and(|i| world.entities[i].type_id == EntityTemplate::Idris.as_raw())
-        || world.idris_unlocked_paths(source) != (false, false)
     {
         return;
     }
@@ -67,7 +68,7 @@ mod tests {
     use halcyon_protocol::Opcode;
 
     #[test]
-    fn rise_idris_adjustments_require_a_visible_melee_basic_impact_with_both_paths_locked() {
+    fn idris_adjustments_require_a_visible_melee_basic_impact_on_any_path() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 10, data).unwrap();
         world.select_hero(0, "Idris", data).unwrap();
@@ -131,9 +132,10 @@ mod tests {
             assert!(out.iter().all(|m| !m.is(Opcode::ModifyCooldown)));
         }
         world.entities[0].item_stats.crystal = 100.;
+        assert_eq!(world.idris_unlocked_paths(1), (false, true));
         out.clear();
         append_combat(&mut out, &world, &basic, |_| true);
-        assert_eq!(out.len(), 1);
+        assert_eq!(out.len(), 3);
         world.entities[0].item_stats.crystal = 0.;
         world.entities.set_gold(0, 10_000);
         world
@@ -142,6 +144,27 @@ mod tests {
         assert_eq!(world.idris_unlocked_paths(1), (true, false));
         out.clear();
         append_combat(&mut out, &world, &basic, |_| true);
+        assert_eq!(out.len(), 3);
+
+        let mut aral = World::from_data(3, 6, data).unwrap();
+        aral.use_six_human_roster().unwrap();
+        aral.use_aral_lane().unwrap();
+        aral.select_hero(0, "Idris", data).unwrap();
+        let rise = std::mem::take(&mut out);
+        append_combat(&mut out, &aral, &basic, |_| true);
+        assert_eq!(out[1..], rise[1..]);
+        let Event::Combat(mut chakram) = basic else {
+            panic!()
+        };
+        if let CombatEvent::Damage {
+            presentation: Some(p),
+            ..
+        } = &mut chakram
+        {
+            p.basic_projectile_release_tick = Some(1);
+        }
+        out.clear();
+        append_combat(&mut out, &aral, &Event::Combat(chakram), |_| true);
         assert_eq!(out.len(), 1);
     }
 }

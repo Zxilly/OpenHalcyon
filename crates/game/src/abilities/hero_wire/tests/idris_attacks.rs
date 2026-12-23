@@ -255,3 +255,59 @@ async fn idris_shroudstep_plays_one_empowered_basic_and_restores_ordinary_attack
         }
     }
 }
+
+#[tokio::test]
+async fn idris_melee_swings_adjust_both_cooldowns_and_chakrams_never_do() {
+    use halcyon_data::fnv1a_32_const;
+    use halcyon_protocol::{CooldownMode, ImpactBody, ModifyCooldownBody};
+    // ARAL ff8a37e1: 36 of 36 melee hits carry the pair, 0 of 102 chakram hits.
+    for ranged in [false, true] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world
+            .select_hero(0, "Idris", halcyon_data::GameData::builtin())
+            .unwrap();
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[5].id;
+        if ranged {
+            room.world.entities[0].item_stats.crystal = 100.;
+        } else {
+            room.world.entities.set_gold(0, 10_000);
+            let spot = room.world.entities.position(0);
+            let shop = room.world.entities.position(2);
+            room.world.entities.set_position(0, shop);
+            room.world
+                .purchase(source, halcyon_sim::BasicItem::Sorrowblade)
+                .unwrap();
+            room.world.entities.set_position(0, spot);
+        }
+        assert_eq!(room.world.idris_unlocked_paths(source), (!ranged, ranged));
+        room.world
+            .command(source, halcyon_sim::Command::Attack(target))
+            .unwrap();
+        let [stream, _] = tick_peers(&mut room, &mut owner, &mut ally, 65);
+        assert!(attacks(&stream).len() >= 2);
+        let adjusted: Vec<_> = stream
+            .iter()
+            .filter(|m| m.is(Opcode::ModifyCooldown))
+            .map(|m| ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap())
+            .filter(|b| b.owner == 1500 && b.cooldown_mode() == Some(CooldownMode::Adjust))
+            .map(|b| (b.key, b.value))
+            .collect();
+        let hits = stream
+            .iter()
+            .filter(|m| m.is(Opcode::HealthImpact))
+            .map(|m| ImpactBody::read_body(&m.body).unwrap())
+            .filter(|b| (b.source, b.target) == (1500, 1505))
+            .count();
+        assert!(hits >= 2, "{hits}");
+        if ranged {
+            assert!(adjusted.is_empty(), "{adjusted:?}");
+            continue;
+        }
+        assert_eq!(adjusted.len(), 2 * hits);
+        let pair = ["Ability__Idris__A", "Ability__Idris__C"].map(|id| (fnv1a_32_const(id), 0.));
+        assert!(adjusted.chunks(2).all(|seen| seen == pair));
+    }
+}
