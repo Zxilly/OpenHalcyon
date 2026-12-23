@@ -4389,10 +4389,11 @@ impl Room<'_> {
                     let pre_windup = self.basic_attack_profile(i).pre_windup(opening_swing);
                     // Walking into reach overlaps the repeated pre-windup. Standing it out
                     // on arrival restarts the chase whenever the target takes another step.
-                    let arrives_from_pursuit = self
-                        .entities
-                        .movement_step(i, self.tick - 1)
-                        .is_some_and(|(_, target)| target == Some(id));
+                    let arrives_from_pursuit = !opening_swing
+                        && self
+                            .entities
+                            .movement_step(i, self.tick - 1)
+                            .is_some_and(|(_, target)| target == Some(id));
                     let skip_hero_pre_windup =
                         e.kind == Kind::Hero && (pre_windup == 0 || arrives_from_pursuit);
                     if e_clock.winding.is_none()
@@ -6351,6 +6352,51 @@ mod tests {
         world.command(1, attack).unwrap();
         assert!(released(world.step()));
         assert_eq!(world.tick, recovery + 1);
+    }
+
+    #[test]
+    fn validation_hero_prepares_its_opening_attack_after_pursuit() {
+        let mut world = World::new(3, 2);
+        let reach = world.entity_attack_range(0)
+            + world.basic_attack_collision_allowance(&world.entities[0], &world.entities[1]);
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world.entities.set_position(
+            1,
+            Position {
+                x: reach + 1.,
+                y: 0.,
+            },
+        );
+        world.command(1, Command::Attack(2)).unwrap();
+        let released = |events: Vec<Event>| {
+            events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target: 2,
+                        ..
+                    })
+                )
+            })
+        };
+        for _ in 0..2 * TICK_HZ {
+            assert!(!released(world.step()));
+            if let Some((due, target)) = world.entities.combat_clock(0).winding {
+                assert!(
+                    world
+                        .entities
+                        .movement_step(0, world.tick - 1)
+                        .is_some_and(|(_, followed)| followed == Some(2))
+                );
+                assert_eq!((due, target), (world.tick + 3, 2));
+                assert!(!released(world.step()));
+                assert!(!released(world.step()));
+                assert!(released(world.step()));
+                return;
+            }
+        }
+        panic!("hero never reached the target");
     }
 
     #[test]
