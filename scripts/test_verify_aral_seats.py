@@ -57,6 +57,14 @@ STORM_IMPACT = [
     (7651, 0x043E, "000005dd000005e03e0000009289003e000000000000"),
     (7651, 0x041E, "000005dd000005e0c33a1f27000a0100000000000000"),
 ]
+# Hosted ff8a37e1. Varya's second attack lands on 1501 in view of all six
+# seats and bounces to 1503 in brush. Only the defenders have 964 and 041E.
+CHAIN_REVEAL = (3822, 0x043E, "000005e0000005e040660001a019003d000000000000")
+CHAIN_FIRST = (3822, 0x043F, "000005dd000005e03666000085c803c300010000000000000000000005e00000000100000000")
+CHAIN_BOUNCE = (3822, 0x043F, "000005df000005e03666000085c903c400010000000000000000000005dd0000000000000000")
+CHAIN_LOSS = (3822, 0x041C, "000005dfffffffffbf00000012010000000000000000")
+CHAIN_IMPACT = (3822, 0x041E, "000005df000005e0c2b16b1000000100000000000000")
+CHAIN_HIDE = (3700, 0x042B, "000005df02010000000000000000")
 # ff8a37e1. Lorelai's Fish Food child 40111 is visible in all six
 # deliveries. After tick 8408 only the defending team sees hits on 1502.
 FISH_LAUNCH = [
@@ -184,6 +192,15 @@ def storm_hit(launch=STORM_LAUNCH, caster=(STORM_HIDE, STORM_IMPACT[1]), defende
     return private_hit(1504, "433a1f27", 1, launch, caster, defenders, ff8a=True)
 
 
+def chain_hit(total="42b16b10", shared=(CHAIN_REVEAL, CHAIN_FIRST), caster=(CHAIN_HIDE, CHAIN_LOSS),
+              defenders=(CHAIN_BOUNCE, CHAIN_LOSS, CHAIN_IMPACT)):
+    return private_hit(1504, total, 1, shared, caster, defenders, ff8a=True)
+
+
+def edited(row, offset, value):
+    return (*row[:2], changed(bytes.fromhex(row[2]), offset, value).hex())
+
+
 def frost_hit():
     # Hosted 8033dd36. Reim is alive and loses sight of Celeste on
     # the sixth Frostguard pulse. All seats see the fortified gain.
@@ -282,6 +299,55 @@ class SeatOutcomes(unittest.TestCase):
         streams[1504].remove((loss[0], loss[1], bytes.fromhex(loss[2])))
         with self.assertRaisesRegex(ValueError, "deliveries disagree"):
             verify(write(self.root, viewer, streams))
+
+    def test_chain_lightning_reaches_a_hero_hidden_in_brush(self):
+        # 192.50 has no Travel balance left to remove.
+        for evidence in ({}, dict(caster=[CHAIN_HIDE], defenders=[CHAIN_BOUNCE, CHAIN_IMPACT])):
+            with self.subTest(evidence=evidence):
+                self.assertEqual(verify(write(self.root, *chain_hit(**evidence)))[:2], (1, "surrender"))
+
+    def test_chain_lightning_follows_hidden_hops_back_to_the_shared_beam(self):
+        # The recorded bounce, repeated through a second hidden hero.
+        hide = edited(CHAIN_HIDE, 3, 0xDC)
+        first = edited(CHAIN_BOUNCE, 3, 0xDC)
+        hit = edited(CHAIN_IMPACT, 3, 0xDC)
+        second = edited(CHAIN_BOUNCE, 29, 0xDC)
+        caster = [hide, CHAIN_HIDE]
+        verify(write(self.root, *chain_hit("43316b10", caster=caster,
+                                           defenders=[first, hit, second, CHAIN_IMPACT])))
+        for origin in (0xDF, 0xE1):
+            broken = [edited(first, 29, origin), hit, second, CHAIN_IMPACT]
+            with self.subTest(origin=origin), self.assertRaisesRegex(ValueError, "private 041E"):
+                verify(write(self.root, *chain_hit("43316b10", caster=caster, defenders=broken)))
+
+    def test_chain_lightning_requires_the_shared_beam_reveal_and_public_loss(self):
+        bounce, loss, impact = CHAIN_BOUNCE, CHAIN_LOSS, CHAIN_IMPACT
+        late = (3823, *CHAIN_FIRST[1:])
+        invalid = [
+            dict(shared=[CHAIN_REVEAL]), dict(shared=[CHAIN_FIRST]), dict(shared=[CHAIN_REVEAL, late]),
+            # Reveal 66 and the reveal of another hero.
+            dict(shared=[edited(CHAIN_REVEAL, 15, 66), CHAIN_FIRST]),
+            dict(shared=[edited(edited(CHAIN_REVEAL, 3, 0xE1), 7, 0xE1), CHAIN_FIRST]),
+            # The first beam reached the defenders only, or hit the same hero.
+            dict(shared=[CHAIN_REVEAL], defenders=[CHAIN_FIRST, bounce, loss, impact]),
+            dict(shared=[CHAIN_REVEAL, edited(CHAIN_FIRST, 3, 0xDF)]),
+            dict(caster=[CHAIN_HIDE]), dict(caster=[CHAIN_HIDE, loss, loss]),
+            dict(caster=[CHAIN_HIDE, edited(loss, 3, 0xDD)]),
+            dict(defenders=[loss, impact]), dict(defenders=[impact, bounce, loss]),
+            dict(defenders=[bounce, loss, loss, impact]), dict(defenders=[bounce, loss, (3823, *impact[1:])]),
+            dict(defenders=[bounce, loss, edited(impact, 13, 1)]), dict(defenders=[bounce, loss, edited(impact, 15, 1)]),
+        ]
+        # duration, definition, stacks, unused words, origin, flag and padding
+        for offset, value in ((9, 0), (15, 0), (17, 2), (21, 1), (25, 1), (29, 0xDF), (33, 0), (37, 1)):
+            invalid.append(dict(shared=[CHAIN_REVEAL, edited(CHAIN_FIRST, offset, value)]))
+        for offset, value in ((9, 0), (15, 0xC5), (17, 2), (21, 1), (25, 1), (29, 0xE1), (29, 0xDF), (33, 1), (37, 1)):
+            invalid.append(dict(defenders=[edited(bounce, offset, value), loss, impact]))
+        no_instance = (*bounce[:2], bounce[2].replace("000085c9", "00000000"))
+        invalid += [dict(defenders=[no_instance, loss, impact]),
+                    dict(defenders=[(*bounce[:2], bounce[2][:-2]), loss, impact])]
+        for evidence in invalid:
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, "private 041E"):
+                verify(write(self.root, *chain_hit(**evidence)))
 
     def test_only_independent_delivery_evidence_fills_the_two_private_events(self):
         for camera, reason in ((False, "1505 hero"), (True, "1504 camera count")):

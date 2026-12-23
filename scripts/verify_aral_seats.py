@@ -35,6 +35,12 @@ STRIKE_DELAY_TICKS = 16
 STORM_STRIKES = {414: (983, 987), 415: (984, 988), 416: (985, 989), 417: (986, 990)}
 CRYSTAL_HIT = (10, 1, 0)
 CRYSTAL_DOT = (16, 1, 0)
+BUFF_EXTENDED_SIZE = 38
+# stacks, two unused words, the actor the beam leaves and the primary flag
+BUFF_EXTRAS = struct.Struct(">H4I")
+CHAIN_DURATION = 0x3666
+CHAIN_PRIMARY, CHAIN_SECONDARY = 963, 964
+CHAIN_HIT = (0, 1, 0)
 REIM, FROSTGUARD, FROST_SLOW = 266, 657, 656
 FROST_DURATION = 4 * wire.REPLAY_TICK_HZ
 FROST_PERIOD = wire.REPLAY_TICK_HZ // 2
@@ -195,6 +201,9 @@ class TeamEvents:
     warnings: set = field(default_factory=set)
     strikes: set = field(default_factory=set)
     strike_hits: set = field(default_factory=set)
+    chain_primaries: set = field(default_factory=set)
+    chain_hops: set = field(default_factory=set)
+    chain_hits: set = field(default_factory=set)
     travel: Counter = field(default_factory=Counter)
     marks: set = field(default_factory=set)
     casts: set = field(default_factory=set)
@@ -300,6 +309,66 @@ class TeamEvents:
         for _, marker in STORM_STRIKES.values():
             if compact(rows[flash], t, target, source, 0x4000, marker):
                 self.strike_hits.add((t, hit, marker, debit))
+
+    def chain(self, rows, i):
+        t, _, body = rows[i]
+        extras_end = wire.BUFF_PREFIX.size + BUFF_EXTRAS.size
+        if len(body) != BUFF_EXTENDED_SIZE or any(body[extras_end:]):
+            return
+        target, source, duration, instance, definition = wire.BUFF_PREFIX.unpack_from(body)
+        stacks, x1, x2, origin, flag = BUFF_EXTRAS.unpack_from(body, wire.BUFF_PREFIX.size)
+        if (source not in self.roster or self.roster[source][0] != wire.VARYA_TEMPLATE
+                or not target or not instance or duration != CHAIN_DURATION
+                or (stacks, x1, x2) != (1, 0, 0)):
+            return
+        if definition == CHAIN_PRIMARY:
+            if (origin, flag) == (source, 1):
+                self.chain_primaries.add((t, source, target, body))
+            return
+        if definition != CHAIN_SECONDARY or flag or origin in (0, target):
+            return
+        self.chain_hops.add((t, source, target, origin))
+        # ARAL ff8a37e1. Damage follows its own beam. It can remove one
+        # Travel balance in between, which every seat receives.
+        j, debit = i + 1, None
+        if j < len(rows) and rows[j][:2] == (t, wire.OP_MOD_ATTR) and travel_loss(rows[j][2]) == target:
+            j, debit = j + 1, rows[j][2]
+        if j >= len(rows) or rows[j][:2] != (t, wire.OP_HEALTH_IMPACT):
+            return
+        hit = rows[j][2]
+        if len(hit) != WIDTHS[wire.OP_HEALTH_IMPACT]:
+            return
+        victim, caster, amount, word, school, hit_flag = IMPACT.unpack_from(hit)
+        if amount < 0 and (victim, caster) == (target, source) and (word, school, hit_flag) == CHAIN_HIT:
+            self.chain_hits.add((t, hit, origin, debit))
+
+    def chain_contact(self, other, t, body, source, target):
+        # Chain Lightning bounces into brush. Both sides see Varya's own
+        # reveal and the first beam. Only the defenders receive the later
+        # beams, so follow those back to the shared one.
+        if not any(when == t and compact((t, wire.OP_APPLY_BUFF_COMPACT, row), t, source, source,
+                                         wire.ATTACK_REVEAL_DURATION_BITS, SELF_REVEAL)
+                   for when, row in self.reveals & other.reveals):
+            return False
+        primaries = {primary for when, caster, primary, _ in self.chain_primaries & other.chain_primaries
+                     if (when, caster) == (t, source)} - {target}
+        origins = {}
+        for when, caster, victim, origin in other.chain_hops:
+            if (when, caster) == (t, source):
+                origins.setdefault(victim, set()).add(origin)
+        for when, hit, hop, debit in other.chain_hits:
+            if ((when, hit) != (t, body)
+                    or debit is not None and not self.travel[t, debit] == other.travel[t, debit] == 1):
+                continue
+            seen = {target}
+            while hop not in primaries:
+                if hop in seen or len(origins.get(hop, ())) != 1:
+                    break
+                seen.add(hop)
+                (hop,) = origins[hop]
+            else:
+                return True
+        return False
 
     def camera(self, rows, i, team):
         t, _, body = rows[i]
@@ -434,6 +503,8 @@ class TeamEvents:
         if not any(when == t and score.ACTOR_ID.unpack_from(row)[0] == source
                    for when, row in self.reveals & other.reveals):
             return False
+        if template == wire.VARYA_TEMPLATE and (word, school, flag) == CHAIN_HIT:
+            return self.chain_contact(other, t, body, source, target)
         if lost == t and template == REIM and (word, school, flag) == CRYSTAL_DOT:
             if any(when == t and compact((t, wire.OP_APPLY_BUFF_COMPACT, row), t, source, source,
                                          wire.ATTACK_REVEAL_DURATION_BITS, SELF_REVEAL)
@@ -543,6 +614,8 @@ def read_seat(path, receiver, digest):
             elif (definition in (INARA_MARK, RINGO_BURN) and target in SEATS and source in SEATS
                   and compact(rows[i], t, target, source, 0x4200 if definition == INARA_MARK else 0x4400, definition)):
                 events.marks.add((t, source, target, definition, b))
+        elif op == wire.OP_APPLY_BUFF_EXTENDED:
+            events.chain(rows, i)
         elif op == wire.OP_PLAY_PT_ABILITY and len(b) == 22:
             actor, x, y, z, selector = POINT_CAST.unpack_from(b)
             if (actor in events.roster and events.roster[actor][0] == INARA and selector == INARA_B
