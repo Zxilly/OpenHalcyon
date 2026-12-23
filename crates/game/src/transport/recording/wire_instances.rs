@@ -86,6 +86,60 @@ impl Ledger {
     }
 }
 
+#[test]
+fn recording_a_delayed_timeout_does_not_expire_the_next_live_application() {
+    use halcyon_protocol::{BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix};
+
+    let table = SharedWireBuffInstances::default();
+    let (tx, mut samples) = mpsc::channel(1);
+    let mut recorder = Recorder {
+        solo_rise: false,
+        tx,
+        budget: Arc::default(),
+        queued_bytes: Arc::default(),
+        last_chunk: None,
+        effects: keyframe::SharedEffects::default(),
+        wire_buffs: table.clone(),
+        blitz: None,
+    };
+    let id = 0x70_0001;
+    let grant = |instance| {
+        BuffApplication {
+            prefix: BuffPrefix::timed_self(1500, instance, BuffDefinition::WeaponInfusion, 150.),
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let timeout = BuffMutation {
+        target: 1500,
+        instance: id,
+        change: BuffChange::Timeout,
+        padding: &[],
+    }
+    .to_message()
+    .unwrap();
+    table.reserve(&[grant(id), timeout.clone()]);
+    table.set_tick(1);
+    table.reserve(&[grant(id)]);
+    recorder.record_scene(1, vec![timeout], None).unwrap();
+    assert_eq!(
+        instance(&samples.try_recv().unwrap().records[0]),
+        Some(48_000)
+    );
+
+    // Force a full turn of the allocator after grace but before the new
+    // infusion ends. A second timeout would make its slot available.
+    table.set_tick(11 * TICK_HZ);
+    for next in 1..=17_000 {
+        table.reserve(&[grant(id + next)]);
+    }
+    let mut current = [grant(id)];
+    table.rewrite(&mut current).unwrap();
+    assert_eq!(instance(&current[0]), Some(48_000));
+}
+
 fn check_match(
     room: &mut crate::Room,
     rx: &mut mpsc::Receiver<crate::transport::Delivery>,

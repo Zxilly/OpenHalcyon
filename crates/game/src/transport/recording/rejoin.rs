@@ -162,6 +162,7 @@ fn check_scout_camera(
         effects: effects.clone(),
         blitz: None,
     };
+    recorder.wire_buffs.reserve(&response);
     recorder
         .record_scene(room.world.tick, response, Some(&opening.snapshot))
         .unwrap();
@@ -407,9 +408,11 @@ async fn aral_rejoin_records_the_requested_scene_before_any_later_purchase() {
         effects: keyframe::SharedEffects::default(),
         blitz: None,
     };
+    recorder.wire_buffs.reserve(&response);
     recorder
         .record_scene(tick, response, Some(&opening.snapshot))
         .unwrap();
+    recorder.wire_buffs.reserve(&delta);
     recorder.record_scene(tick + 2, delta, None).unwrap();
     drop(recorder);
     save(temp.path().to_owned(), tick, rx).await.unwrap();
@@ -710,6 +713,7 @@ async fn aral_rejoin_after_a_missed_failed_reboot_restores_one_live_deadline() {
         effects,
         blitz: None,
     };
+    recorder.wire_buffs.reserve(&response);
     recorder
         .record_scene(tick, response, Some(&opening.snapshot))
         .unwrap();

@@ -186,6 +186,20 @@ impl SharedWireBuffInstances {
         }
     }
 
+    /// A seek snapshot can introduce effects absent from every live seat.
+    /// Never replay a delayed application, mutation or destroy over a newer
+    /// live reservation. The room alone advances the clock.
+    pub(crate) fn reserve_checkpoint(&self, messages: &[Message]) {
+        let mut table = self.lock();
+        for message in messages {
+            if let Some((_, internal)) = remapped_instance(message)
+                && !table.compact.contains_key(&internal)
+            {
+                table.reserve(message);
+            }
+        }
+    }
+
     /// An exhausted table or a delivery that outlived its reservation must
     /// never put a namespaced ID on the wire or alias another live effect.
     pub(crate) fn rewrite(&self, messages: &mut [Message]) -> Result<(), ErrorKind> {
@@ -359,6 +373,30 @@ mod tests {
         let state = table.lock();
         assert_eq!(state.compact[&internal], slot);
         assert_eq!(state.holders[&slot].expires_tick, Some(160 * TICK_HZ));
+    }
+
+    #[test]
+    fn delayed_checkpoint_cannot_retire_a_reapplied_live_buff() {
+        let table = SharedWireBuffInstances::default();
+        let internal = 0x50_0001;
+        let slot = apply(&table, 1500, internal, PERMANENT);
+        let cancel = frame(Opcode::CancelBuff, 4, internal);
+        table.reserve(std::slice::from_ref(&cancel));
+        table.set_tick(1);
+        assert_eq!(apply(&table, 1500, internal, PERMANENT), slot);
+        let mut checkpoint = [
+            DestroyEntityBody { actor: 1500 }.encode(),
+            cancel,
+            frame(Opcode::ApplyBuffCompact, 10, internal + 1),
+        ];
+        table.reserve_checkpoint(&checkpoint);
+        table.rewrite(&mut checkpoint).unwrap();
+        assert_eq!(instance(&checkpoint[1], 4), slot);
+        assert_eq!(instance(&checkpoint[2], 10), slot + 1);
+        table.set_tick(1 + REUSE_GRACE_TICKS);
+        table.lock().next_wire_buff_instance = slot;
+        assert_eq!(apply(&table, 1501, internal + 2, PERMANENT), slot + 1);
+        assert_eq!(table.lock().compact[&internal], slot);
     }
 
     #[test]

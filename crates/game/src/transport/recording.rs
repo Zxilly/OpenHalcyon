@@ -369,14 +369,14 @@ impl Recorder {
         // The snapshot, the effect cache and the deltas are reconciled by
         // internal instance above. Only the stored bytes use compact IDs.
         let mut checkpoint = checkpoint;
-        self.wire_buffs.set_tick(tick);
         if let Some((_, records)) = &mut checkpoint {
-            self.wire_buffs.reserve(records);
+            self.wire_buffs.reserve_checkpoint(records);
             self.wire_buffs
                 .rewrite(records)
                 .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
         }
-        self.wire_buffs.reserve(&batch);
+        // The live producer already reserved this delivery before the write.
+        // An old cancel can reach us after the room has reapplied its buff.
         self.wire_buffs
             .rewrite(&mut batch)
             .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
@@ -2148,6 +2148,9 @@ mod offline_ai_replay {
             .await
             .expect("native replay writer drains its queue");
             let ends_match = messages.iter().any(|frame| frame.is(Opcode::EndMatch));
+            // Standalone offline runs produce the ordered stream themselves.
+            recorder.wire_buffs.set_tick(tick);
+            recorder.wire_buffs.reserve(&messages);
             recorder
                 .record_scene_with_settlement(
                     tick,

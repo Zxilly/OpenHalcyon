@@ -245,6 +245,7 @@ fn rejoin_replaces_mine_slots_and_drops_declarations_lost_while_disconnected() {
         };
         let mut response = vec![frame.scene.clone(), frame.actors[0].clone()];
         response.extend_from_slice(batch);
+        recorder.wire_buffs.reserve(&response);
         recorder
             .record_scene(frame.tick, response, Some(&frame))
             .unwrap();
