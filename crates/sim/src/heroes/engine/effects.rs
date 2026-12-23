@@ -2394,6 +2394,7 @@ impl KitEffect {
                 knockback_dist,
                 applies_mark,
                 hit_actors,
+                superseded,
             } => {
                 let total = (*end_tick).saturating_sub(*start_tick).max(1);
                 let elapsed = tick.saturating_sub(*start_tick).min(total);
@@ -2402,7 +2403,7 @@ impl KitEffect {
                     x: start.x + (self.goal.x - start.x) * frac,
                     y: start.y + (self.goal.y - start.y) * frac,
                 };
-                if world.bulwark_blocks_leap(owner_idx, target_pos) {
+                if !*superseded && world.bulwark_blocks_leap(owner_idx, target_pos) {
                     world.interrupt_at_bulwark(owner_idx, *end_tick, events);
                     return false;
                 }
@@ -2412,7 +2413,9 @@ impl KitEffect {
                         EntityTemplate::from_raw(world.entities[owner_idx].type_id),
                         Some(EntityTemplate::Blackfeather | EntityTemplate::Inara)
                     );
-                if leap || world.spell_motion_clear(world.entities.position(owner_idx), target_pos)
+                if !*superseded
+                    && (leap
+                        || world.spell_motion_clear(world.entities.position(owner_idx), target_pos))
                 {
                     world.place_spell_actor(owner_idx, target_pos, events);
                 }
@@ -3244,6 +3247,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                             applies_mark: applies_mark
                                 .map(|(m, add, sec)| (m.id(), add, seconds_to_ticks(sec))),
                             hit_actors: Vec::new(),
+                            superseded: false,
                         },
                         origin,
                         goal,

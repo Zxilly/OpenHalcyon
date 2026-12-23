@@ -2939,6 +2939,9 @@ pub(crate) enum KitEffectKind {
         knockback_dist: f32,
         applies_mark: Option<(u8, u8, u64)>,
         hit_actors: Vec<u32>,
+        /// A later forced move owns the caster's position. The landing still runs.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        superseded: bool,
     },
     ChannelBeam {
         ability_slot: u8,

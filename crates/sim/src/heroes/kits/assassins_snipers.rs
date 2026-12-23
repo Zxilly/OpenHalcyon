@@ -3531,3 +3531,70 @@ pub(super) static YLVA: HeroKitSpec = HeroKitSpec::new(
     HeroSlot::A2,
     sub("Ability__Ylva__A_Cancel", CastTargeting::InstantSelf).with_exec(ylva_cancel_charge),
 )]);
+
+#[cfg(test)]
+fn idris_beside_a_puller() -> crate::World {
+    let mut world = crate::World::new(3, 2);
+    world.enable_builtin_hero_kits();
+    world.entities[0].type_id = T::Idris.as_raw();
+    world.entities.set_position(0, Position { x: 10., y: 0. });
+    world.entities.set_position(1, Position { x: 10., y: 6. });
+    world
+}
+
+#[test]
+fn a_pull_holds_its_target_for_the_announced_slide() {
+    let mut world = idris_beside_a_puller();
+    let mut events = Vec::new();
+    let toward = world.entities.position(1);
+    HeroKitContext::new(&mut world, &mut events, 1).pull_toward(0, toward, 3.);
+    let landing = world.entities.position(0);
+    assert_eq!(landing, Position { x: 10., y: 3. });
+    let away = crate::Command::MoveTo(Position { x: 4., y: 0. });
+    // The 0.31 second slide ends inside the seventh tick.
+    for _ in 0..6 {
+        let _ = world.command(world.entities[0].id, away);
+        world.step();
+        assert_eq!(world.entities.position(0), landing);
+    }
+    for _ in 0..3 {
+        let _ = world.command(world.entities[0].id, away);
+        world.step();
+    }
+    assert!(world.entities.position(0).dist(landing) > 0.1);
+}
+
+#[test]
+fn a_pull_supersedes_the_targets_own_dash() {
+    use crate::heroes::engine::{FixedDashKind, flight::Travel};
+    for timed in [false, true] {
+        let mut world = idris_beside_a_puller();
+        let mut events = Vec::new();
+        let origin = world.entities.position(0);
+        let aim = Position { x: 6., y: 0. };
+        let mut ctx = HeroKitContext::new(&mut world, &mut events, 0);
+        if timed {
+            let dash =
+                PrimitiveEffect::dash(ValueSpec::constant(4.), ValueSpec::constant(0.4), false);
+            ctx.exec_primitives(
+                "Ability__Idris__A",
+                AbilitySlot::A,
+                1,
+                CastTarget::Point(aim),
+                &[dash],
+            );
+        } else {
+            Travel::timed(origin, aim, 0.4, 0.).launch(&mut ctx, FixedDashKind::ShimmerStrike);
+        }
+        world.step();
+        assert!(world.entities.position(0).x < origin.x);
+        let toward = world.entities.position(1);
+        HeroKitContext::new(&mut world, &mut events, 1).pull_toward(0, toward, 3.);
+        let landing = world.entities.position(0);
+        assert!(landing.y > 1.);
+        for _ in 0..6 {
+            world.step();
+            assert_eq!(world.entities.position(0), landing);
+        }
+    }
+}

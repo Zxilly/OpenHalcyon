@@ -63,6 +63,9 @@ pub(crate) struct HeroKitContext<'a, 'w> {
     pub tick: u64,
 }
 
+/// How long a pull slides its target.
+const PULL_SECONDS: f32 = 0.31;
+
 impl<'a, 'w> HeroKitContext<'a, 'w> {
     pub(crate) fn new(room: &'a mut Room<'w>, events: &'a mut Vec<Event>, caster: usize) -> Self {
         let tick = room.tick;
@@ -1371,6 +1374,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let tpos = self.room.entities.position(target_idx);
         let next = tpos.advance(toward, distance);
         if self.room.spell_motion_clear(tpos, next) {
+            self.supersede_flights(target_idx);
             self.room.place_spell_actor(target_idx, next, self.events);
             let moved_dist = tpos.dist(next);
             if moved_dist > 0.01 {
@@ -1380,9 +1384,9 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                     crate::ForcedMoveKind::Pull,
                     tpos,
                     next,
-                    (moved_dist / 0.31).max(15.0),
+                    (moved_dist / PULL_SECONDS).max(15.0),
                     0.0,
-                    0.31,
+                    PULL_SECONDS,
                 );
             }
         }
@@ -2044,11 +2048,14 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     ) {
         let source = self.caster_id();
         if let Some(index) = self.room.index(actor) {
-            let ticks = if self.room.entities[index].kind == Kind::Minion
-                && matches!(
-                    kind,
-                    crate::ForcedMoveKind::Knockback | crate::ForcedMoveKind::Pull
-                ) {
+            // A pull owns its target until the announced slide ends. A hero
+            // walking out of it would leave the path every client draws.
+            let slides = match kind {
+                crate::ForcedMoveKind::Pull => true,
+                crate::ForcedMoveKind::Knockback => self.room.entities[index].kind == Kind::Minion,
+                _ => false,
+            };
+            let ticks = if slides {
                 (duration_seconds * TICK_HZ as f32).ceil() as u64
             } else {
                 0
@@ -2479,7 +2486,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let until = self.tick + lock_ticks;
                 let k = self.kit_or_insert();
                 k.forced_move_lock_until = k.forced_move_lock_until.max(until);
-                self.supersede_flights();
+                self.supersede_flights(self.caster);
                 self.emit_forced_move(
                     self.caster_id(),
                     kind,
@@ -2496,15 +2503,18 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         }
     }
 
-    /// Stops the caster's older flights from dragging it back to their own path.
-    fn supersede_flights(&mut self) {
-        let flights =
-            self.owned_effect_handles(|effect| matches!(effect.kind, KitEffectKind::FixedDash(_)));
-        for handle in flights {
-            if let Some(mut effect) = self.room.entities.ecs.get_mut::<KitEffect>(handle)
-                && let KitEffectKind::FixedDash(flight) = &mut effect.kind
-            {
-                flight.supersede();
+    /// Stops an actor's older flights from dragging it back to their own path.
+    fn supersede_flights(&mut self, actor_idx: usize) {
+        let owner_id = self.room.entities[actor_idx].id;
+        let ecs = &mut self.room.entities.ecs;
+        for mut effect in ecs.query::<&mut KitEffect>().iter_mut(ecs) {
+            if effect.owner_id != owner_id {
+                continue;
+            }
+            match &mut effect.kind {
+                KitEffectKind::FixedDash(flight) => flight.supersede(),
+                KitEffectKind::DashMotion { superseded, .. } => *superseded = true,
+                _ => {}
             }
         }
     }
