@@ -76,8 +76,9 @@ Directory scans include short opening and terminal chunks with `--include-partia
    - `0x0429 ModifyAbilityCharges`: rate `<= 30.0/min` or a complete spend/recharge trace for both Viola notes.
    - `0x041D res[2]` Energy sync: `> 0` hero energy updates whenever mana-using heroes cast.
    - `0x041D res[0]` HP micro-spam: `0 < |val| < 0.2` delta updates `<= 10.0/min`.
-   - Turret damage ramping: fresh `>= 3`-hit turret bursts on a hero (`<= 5.0s` gap, reset on
-     non-hero target switch) ramp to `max >= 1.4 * first` (official `1.00x -> 1.625x -> 2.250x`).
+   - Fresh turret bursts of at least three hero hits reach `max >= 1.4 * first`.
+     Rise buff 193 persists across minion shots until expiry. Other turrets reset
+     on a non-hero target switch or more than five seconds of inactivity.
    - Jungle minimap spawn phase (`0x0478`): `<= 10.0/min` total and `<= 2.0/min` consecutive
      same-phase repeats (`dt > 0.5s`; official emits only on real phase changes, `0` keyframe repeats).
    - `0x03F3` embedded items: valid `item_count <= 10`, non-zero ids/handles/stacks, unique
@@ -171,7 +172,11 @@ ATTACK_REVEAL_DEFS = {61, 66}
 ATTACK_REVEAL_DURATION_BITS = 0x4066
 BUFF_PREFIX = struct.Struct(">IIHIH")
 SINGLE_STACK_EXTRAS = struct.pack(">H4I", 1, 0, 0, 0, 0)
-TURRET_TEMPLATES = {299, 300, 301, 339, 340, 341, 369, 370, 371, 372}
+RISE_TURRET_TEMPLATES = {339, 340, 341}
+TURRET_TEMPLATES = RISE_TURRET_TEMPLATES | {299, 300, 301, 369, 370, 371, 372}
+TURRET_DAMAGE_AMP = 193
+TURRET_AMP_SECONDS = 4.0
+TURRET_DAMAGE_MODIFIERS = {13, 14}
 TURRET_PROJECTILE_PROFILE = 0x1813FA9A
 TURRET_PROJECTILE_OPERANDS = {112, 113}  # Fold and Rise towers, excluding crystals.
 LANE_PROJECTILE_PROFILE = 0x005DD10C
@@ -545,6 +550,30 @@ def release_reset(shots, left, right):
     (a, pid, src), (b, other, dst) = releases
     return (src == dst and pid != other and a < left < b and 0 < right - b <= 1
             and b - a > 5.0)
+
+
+class RiseTurretRamp:
+    """Each confirmed hero contact refreshes the turret's whole stack."""
+
+    def __init__(self):
+        self.instance = None
+        self.expiries = []
+
+    def apply(self, t, instance, duration):
+        until = t + duration
+        if self.expiries and t < self.expiries[-1]:
+            # A checkpoint can restore several instances with different
+            # remaining times. Only the latest expiry controls the stack.
+            if until <= self.expiries[-1]:
+                return
+            self.expiries[-1] = until
+        else:
+            self.expiries.append(until)
+        self.instance = instance
+
+    def end(self, t, instance=None):
+        if instance is None or instance == self.instance:
+            self.expiries[-1] = min(t, self.expiries[-1])
 
 
 class TurretEvidence:
@@ -2367,6 +2396,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     turret_hero_hits_pair: Dict[Tuple[int, int], List[Tuple[float, float]]] = defaultdict(list)
     turret_projectiles: Dict[int, List[Tuple[float, int, int]]] = defaultdict(list)
     turret_unverified_shots = defaultdict(list)
+    rise_ramps = defaultdict(RiseTurretRamp)
     turret_evidence = TurretEvidence()
     turret_evidence.grace.update(a for a in hero_set if hero_meta[a]["template"] == GRACE_TEMPLATE)
     hero_barriers = defaultdict(list)
@@ -2546,6 +2576,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 actor, instance = struct.unpack_from(">II", body)
                 if actor in checkpoint_barriers and checkpoint_barriers[actor][0] == instance:
                     del checkpoint_barriers[actor]
+        if op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+            actor, instance = struct.unpack_from(">II", body)
+            if actor in rise_ramps:
+                rise_ramps[actor].end(t, instance)
         if river.active and op == OP_ACTOR_DEATH and len(body) >= 4:
             river.end(struct.unpack_from(">I", body)[0], t)
         if river.active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
@@ -2733,6 +2767,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             item_grants_total += 1
         elif op == OP_MOD_ATTR and len(body) >= 15:
             a = struct.unpack_from(">I", body, 0)[0]
+            if (a in rise_ramps and body[12] in TURRET_DAMAGE_MODIFIERS
+                    and body[4:8] == bytes.fromhex("ffffffff") and body[13:15] == bytes((1, 0))
+                    and struct.unpack_from(">f", body, 8)[0] < 0):
+                rise_ramps[a].end(t)
             if entity_tpl.get(a) in TURRET_TEMPLATES and body[12] == WEAPON_POWER:
                 tick = simulation_tick(t)
                 if tick is not None and body[4:8] == bytes.fromhex("ffffffff") and body[13:15] == bytes((1, 0)):
@@ -3023,6 +3061,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 hero_respawn_timers[a].append((t, sec))
         elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= 16:
             tgt, src, dur_b, inst, df = struct.unpack_from(">IIHIH", body, 0)
+            if df == TURRET_DAMAGE_AMP and src == tgt and entity_tpl.get(tgt) in RISE_TURRET_TEMPLATES:
+                duration = struct.unpack_from(">e", body, 8)[0]
+                if 0 < duration <= TURRET_AMP_SECONDS:
+                    rise_ramps[tgt].apply(t, inst, duration)
             if ci in rise_scene_chunks and tgt in hero_set and df in (186, 187, 188):
                 river.apply(t, op, body)
             buff_inst_to_def[(tgt, inst)] = df
@@ -3955,9 +3997,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 "per_min": round(pm_cl, 1),
             })
 
-    # Evaluate fresh >=3-hit turret bursts on heroes (consecutive gap <= 5.0s, reset when the
-    # turret switches to hit a non-hero between hero shots, and turret had no uninterrupted prior
-    # hero hit in the preceding 5.0s before the first shot of the burst).
+    # Rise #14789/#15218: a minion shot retains the active 193 stacks.
+    # Keep launch-based resets for towers without this wire evidence.
     # A long HP gap can still contain an uninterrupted chain of shield impacts.
     # Official turrets ramp 1.00x -> 1.625x -> 2.250x, so max >= 1.4 * first.
     turret_fresh_bursts: List[dict] = []
@@ -3968,13 +4009,17 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         nonhero_t_list = turret_nonhero_hits.get(turret_a, ())
         nonhero_shot_list = turret_nonhero_shots.get(turret_a, ())
         shots = turret_projectiles.get(turret_a, ())
-        resets = [*nonhero_shot_list, *nonhero_t_list, *turret_unverified_shots[turret_a]]
+        ramp = rise_ramps.get(turret_a)
+        reset_times = ramp.expiries if ramp else [*nonhero_shot_list, *nonhero_t_list]
+        resets = [*reset_times, *turret_unverified_shots[turret_a]]
         cur_burst: List[Tuple[float, float]] = []
         previous_cap = None
 
         def turret_reset_between(t_prev: float, t_next: float) -> bool:
             if release_reset(shots, t_prev, t_next):
                 return True
+            if ramp:
+                return any(t_prev < expiry <= t_next for expiry in ramp.expiries)
             if any(t_prev < t_nh < t_next for t_nh in nonhero_t_list):
                 return True
             # Turret fired at a non-hero (0x0415 sel=0) before the next hero shot's launch
@@ -3986,8 +4031,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             if len(b) < 3:
                 return
             t0_b = b[0][0]
-            # Exclude bursts that started while turret was already ramped on another hero
-            # (unless an intervening non-hero hit or idle reset ramp stacks back to 1.0x).
+            # The stack follows the turret across hero targets.
             if any(
                 t0_b - 5.0 <= th < t0_b - 1e-4
                 and not turret_reset_between(th, t0_b)
@@ -4306,7 +4350,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 if turret_fresh_bursts
                 else "0 fresh >=3-hit hero turret bursts (N/A)"
             ),
-            "threshold": "all fresh >=3-hit turret bursts on a hero (<=5.0s gap) ramp max >= 1.4x first (official 1.00/1.625/2.25x)",
+            "threshold": "all fresh >=3-hit turret bursts on a hero ramp max >= 1.4x first (official 1.00/1.625/2.25x)",
         },
         "hero_spawn_embedded_items_valid": {
             "pass": (

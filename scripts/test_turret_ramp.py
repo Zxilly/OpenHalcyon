@@ -3,7 +3,7 @@ import struct
 from tempfile import TemporaryDirectory
 import unittest
 
-from test_verify_wire_contract import frame, hero
+from test_verify_wire_contract import frame, hero, replay_chunks
 from verify_wire_contract import turret_already_at_cap, verify_replay
 
 
@@ -23,6 +23,81 @@ class TurretRampTests(unittest.TestCase):
             ([(1228.0, 12591), *shots[1:]], [], shield),
         ]:
             self.assertFalse(turret_already_at_cap(1234.55, launches, resets, values))
+
+
+class RiseTurretRampTests(unittest.TestCase):
+    @staticmethod
+    def hit(t, damage, target=1500):
+        return frame(t, 0x041E, struct.pack(">IIfHB7x", target, 2102, -damage, 0, 3))
+
+    @staticmethod
+    def amp(t, instance=11):
+        return frame(t, 0x043E, struct.pack(">IIeIH6x", 2102, 2102, 4., instance, 193))
+
+    def audit(self, rows, passes, template=339):
+        tower = bytearray(122)
+        struct.pack_into(">III", tower, 0, template, 0, 2102)
+        tower[116] = 32
+        data = frame(0, 0x03F2, tower) + frame(0, 0x03F3, hero(925, 1500, 1, 14))
+        data += frame(0, 0x03F3, hero(397, 1506, 1, 17))
+        report = replay_chunks(data + rows)
+        self.assertEqual(report["checks"]["turret_damage_ramps_on_heroes"]["pass"], passes)
+        return report["metrics"]["combat"]["turret_fresh_bursts"]
+
+    def test_rise_keeps_the_opener_across_minion_shots_and_hits(self):
+        shot = frame(2, 0x0415, struct.pack(">IIB5x", 2102, 8088, 0))
+        hit = self.hit(2.5, 693, 8088)
+        # Round 9 Inara. The next hit is 3.25s after the first and already at 1.625x.
+        second = self.hit(4.25, 129.04)
+        capped = self.hit(5.25, 178.68) + self.hit(6.55, 178.68)
+        for interruption in [shot, hit, shot + hit]:
+            rows = self.hit(1, 79.41) + self.amp(1) + interruption
+            rows += second + self.amp(4.25, 12) + capped
+            (burst,) = self.audit(rows, True, template=340)
+            self.assertEqual((burst["hits"], burst["ratio"]), (4, 2.25))
+            for template in (300, 369, 339):
+                legacy = self.hit(1, 79.41) + interruption + second + capped
+                self.audit(legacy, False, template=template)
+
+    def test_expiry_and_removal_restore_strict_fresh_burst_checks(self):
+        opening = self.hit(1, 80) + self.amp(1)
+        for gap in (4., 4.25, 5.25):
+            tail = b"".join(self.hit(1 + gap + i, d) for i, d in enumerate([100, 130, 139]))
+            (burst,) = self.audit(opening + tail, False)
+            self.assertEqual(burst["ratio"], 1.39)
+        for expired in (
+            frame(2, 0x0445, struct.pack(">II6x", 2102, 11)),
+            frame(2, 0x0446, struct.pack(">II6x", 2102, 11)),
+            frame(2, 0x041C, struct.pack(">IIfBBB7x", 2102, 0xFFFFFFFF, -0.625, 13, 1, 0)),
+        ):
+            tail = self.hit(3, 100) + self.hit(4, 130)
+            self.audit(opening + expired + tail + self.hit(5, 139), False)
+            self.audit(opening + expired + tail + self.hit(5, 140), True)
+
+    def test_checkpoint_uses_remaining_duration_without_rearming_four_seconds(self):
+        rows = self.hit(1, 80) + self.amp(1)
+        rows += frame(4, 0x043F, struct.pack(">IIeIHH16x", 2102, 2102, 1., 11, 193, 1))
+        rows += self.hit(5.25, 100) + self.hit(6.25, 130) + self.hit(7.25, 139)
+        (burst,) = self.audit(rows, False)
+        self.assertEqual(burst["t0"], 5.25)
+
+    def test_changing_heroes_does_not_make_an_active_ramp_fresh(self):
+        first = self.hit(1, 80, 1506) + self.amp(1)
+        minion = self.hit(2, 250, 8088)
+        tail = self.hit(3, 130) + self.amp(3, 12) + self.hit(4, 180) + self.hit(5, 180)
+        self.assertEqual(self.audit(first + minion + tail, True), [])
+        # The same sub-1.4x burst fails if there was no prior hero contact.
+        self.audit(minion + tail, False)
+
+    def test_older_instance_expiry_does_not_end_a_refreshed_ramp(self):
+        # Round 9 Amael. Two hero hits, then two minions, then three capped hits.
+        rows = self.hit(1, 86.21) + self.amp(1) + self.hit(2.4, 140.09) + self.amp(2.4, 12)
+        rows += self.hit(2.9, 562.5, 19437) + self.hit(4, 562.5, 19454)
+        rows += frame(5, 0x0446, struct.pack(">II6x", 2102, 11))
+        rows += self.hit(5.2, 193.97) + self.amp(5.2, 13)
+        rows += self.hit(6.2, 193.97) + self.hit(7.6, 193.97)
+        (burst,) = self.audit(rows, True)
+        self.assertEqual((burst["hits"], burst["ratio"]), (5, 2.25))
 
 
 class TonyTurretRampTests(unittest.TestCase):
