@@ -145,6 +145,11 @@ pub(crate) fn append_pursuit_stop(
     }
 }
 
+/// Whether a walking hero's forward progress this tick is too small for its own pace.
+fn terrain_blocked(progress: f32, pace: f32) -> bool {
+    progress < (pace * 0.5).min(0.05)
+}
+
 pub(crate) fn append_movement(
     world: &World,
     predicting_actor: Option<u32>,
@@ -193,7 +198,8 @@ pub(crate) fn append_movement(
             })
         };
         // Stuck-actor guard: if a remote hero's authoritative position made `< 0.05u` forward
-        // progress toward a distant waypoint (`> 0.35u`), it is blocked by terrain/collision;
+        // progress toward a distant waypoint (`> 0.35u`), it is blocked by terrain/collision.
+        // A heavily slowed hero legitimately steps less, so its own pace lowers that bound;
         // do not keep emitting `0x03F8`/`0x03F9` into the wall (which launches the client `2.6u`
         // past the obstacle before `0x042E` snaps it back). Emit `0x03FB` once instead.
         let stuck_hero = actor.kind == Kind::Hero
@@ -207,7 +213,8 @@ pub(crate) fn append_movement(
                     .walk_origin(tick)
                     .or_else(|| prev_pos.and_then(|(p, pt)| (tick == pt + 1).then_some(p)))
                     .map(|prev| distance(prev, point) - remaining);
-                progress.is_some_and(|delta| delta < 0.05)
+                let pace = world.actor_move_speed_snapshot(index).effective / TICK_HZ as f32;
+                progress.is_some_and(|delta| terrain_blocked(delta, pace))
             });
         let effective_step = if stuck_hero { None } else { step };
         let lane_minion = lane_minion(actor);
@@ -1181,6 +1188,19 @@ mod tests {
             out.iter().any(|m| m.is(Opcode::StopActor)),
             "terrain-blocked hero must stop immediately via 0x03FB"
         );
+    }
+
+    #[test]
+    fn stuck_guard_follows_the_pace_of_a_heavily_slowed_hero() {
+        let pace = |speed: f32| speed / TICK_HZ as f32;
+        // Magnus at an 85% slow walks 0.0285u per tick and is not blocked.
+        let slowed = pace(3.8 * 0.15);
+        assert!(slowed < 0.05);
+        assert!(!terrain_blocked(slowed, slowed));
+        assert!(terrain_blocked(0., slowed));
+        // An unslowed hero keeps the 0.05u bound.
+        assert!(!terrain_blocked(0.05, pace(3.8)));
+        assert!(terrain_blocked(0.049, pace(3.8)));
     }
 
     #[test]
