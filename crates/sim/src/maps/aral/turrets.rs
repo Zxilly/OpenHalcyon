@@ -153,10 +153,44 @@ impl Room<'_> {
             .map_or(1., |r| 1. + f32::from(r.stacks) * AMPLIFICATION)
     }
 
-    pub(crate) fn aral_turret_contact(
+    /// The tower answers an enemy hero's hit with a three second marker. Each
+    /// contact has a fresh instance and the previous one is never cancelled.
+    /// Only ARAL restores active markers in snapshots, so only it keeps them.
+    pub(crate) fn mark_turret_attacker(
         &mut self,
         tower: u32,
-        attacker: Option<u32>,
+        attacker: u32,
+        output: &mut crate::ecs::progression::ImpactSpan<'_>,
+    ) {
+        let room = &mut *self.state;
+        let instance = room.next_id;
+        room.next_id += 1;
+        if let Layout::Aral { stage, .. } = &mut room.layout {
+            let marks = &mut stage.turrets.marks;
+            marks.retain(|m| (m.tower, m.attacker) != (tower, attacker));
+            marks.push(Mark {
+                tower,
+                attacker,
+                instance,
+                until: room.tick + MARK_TIME,
+            });
+        }
+        // 04 #78446..49 and #90532..36. The tower answers before
+        // Rona's rage, either attacker's B adjustment and Bonesaw.
+        output.target_feedback(CombatEvent::AralTurret {
+            tower,
+            change: TurretEffect::Attackable {
+                attacker,
+                instance,
+                ticks: MARK_TIME,
+            },
+        });
+    }
+
+    /// A tower's own hit on a hero raises its damage. ARAL only.
+    pub(crate) fn amplify_aral_turret(
+        &mut self,
+        tower: u32,
         output: &mut crate::ecs::progression::ImpactSpan<'_>,
     ) {
         let live = self.index(tower).is_some_and(|i| self.entities.hp(i) > 0.);
@@ -168,28 +202,6 @@ impl Room<'_> {
         let tick = room.tick;
         let instance = room.next_id;
         room.next_id += 1;
-        if let Some(attacker) = attacker {
-            state
-                .marks
-                .retain(|m| (m.tower, m.attacker) != (tower, attacker));
-            state.marks.push(Mark {
-                tower,
-                attacker,
-                instance,
-                until: tick + MARK_TIME,
-            });
-            // 04 #78446..49 and #90532..36. The tower answers before
-            // Rona's rage, either attacker's B adjustment and Bonesaw.
-            output.target_feedback(CombatEvent::AralTurret {
-                tower,
-                change: TurretEffect::Attackable {
-                    attacker,
-                    instance,
-                    ticks: MARK_TIME,
-                },
-            });
-            return;
-        }
         let until = tick + RAMP_TIME;
         // In-flight hits after 0430 (#27811 in 01, #48828 in 07)
         // still send 193, but cannot restart the dead tower's modifiers.
@@ -612,8 +624,8 @@ mod tests {
         }
         let mut events = Vec::new();
         let mut impact = crate::ecs::progression::ImpactSpan::new(&mut events);
-        w.aral_turret_contact(tower, None, &mut impact);
-        w.aral_turret_contact(tower, None, &mut impact);
+        w.amplify_aral_turret(tower, &mut impact);
+        w.amplify_aral_turret(tower, &mut impact);
         for (template, hp, expected) in [
             (EntityTemplate::RangedMinion, 406., 324.8),
             (EntityTemplate::TankMinion, 496., 259.00784),

@@ -67,7 +67,7 @@ impl Room<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DamageSchool, Position, World};
+    use crate::{CombatEvent, DamageSchool, Event, Position, TurretEffect, World};
     use halcyon_data::{EntityTemplate, GameData};
 
     fn rise(solo: bool) -> World {
@@ -200,6 +200,71 @@ mod tests {
                 (absorbed - mitigated).abs() < 0.01,
                 "{school:?}: {absorbed} != {mitigated}"
             );
+        }
+    }
+
+    fn turret_contacts(events: &[Event]) -> Vec<(u32, TurretEffect)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::AralTurret { tower, change }) => Some((*tower, *change)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hero_hits_mark_rise_towers_without_the_aral_effects() {
+        for solo in [true, false] {
+            let mut world = rise(solo);
+            advance(&mut world, 1..=200);
+            let tower = outer_enemy_tower(&world);
+            let tower_id = world.entities[tower].id;
+            let mut events = Vec::new();
+            if solo {
+                // A hit the barrier absorbs whole has no 041E to follow.
+                world.hurt(1, 0, tower, 100., DamageSchool::Weapon, &mut events);
+                assert_eq!(turret_contacts(&events), []);
+            }
+            world.entities.status_mut(tower).barrier = 0.;
+            for _ in 0..3 {
+                world.hurt(1, 0, tower, 100., DamageSchool::Weapon, &mut events);
+            }
+            let marks = turret_contacts(&events);
+            assert_eq!(marks.len(), 3, "solo {solo}");
+            let mut instances = std::collections::BTreeSet::new();
+            for (actor, change) in marks {
+                assert_eq!(actor, tower_id);
+                let TurretEffect::Attackable {
+                    attacker: 1,
+                    instance,
+                    ticks,
+                } = change
+                else {
+                    panic!("{change:?}");
+                };
+                assert_eq!(ticks, 3 * TICK_HZ);
+                assert!(instances.insert(instance));
+            }
+
+            // Neither a lane minion's hit nor the tower's own shot adds an effect.
+            let stats = crate::ecs::world::Stats::new(
+                EntityTemplate::MinionRange5v5,
+                475.,
+                0.,
+                100.,
+                0.,
+                0.,
+            );
+            let position = world.entities.position(tower);
+            world.spawn_lane_minion(0, stats, position, &mut Vec::new());
+            let minion = world.entities[world.entities.len() - 1].id;
+            events.clear();
+            world.hurt(minion, 0, tower, 50., DamageSchool::Weapon, &mut events);
+            world.hurt(tower_id, 1, 0, 50., DamageSchool::Weapon, &mut events);
+            assert!(!events.is_empty());
+            assert_eq!(turret_contacts(&events), []);
+            assert!(world.active_aral_turret_effects().is_empty());
         }
     }
 

@@ -296,18 +296,22 @@ impl Room<'_> {
         {
             crate::heroes::kits::glaive::on_impact(self, attacker, hit, output.tail());
         }
+        let hero_hits_tower =
+            team != hit.victim_team && hit.kind == Kind::Tower && source_kind == Some(Kind::Hero);
         if hit.hp_loss <= 0. {
             return;
         }
         if hit.shared_lane(self) && source_kind == Some(Kind::Hero) {
             self.record_lane_hit(i, src);
         }
-        if self.is_aral_lane() && team != hit.victim_team {
-            if hit.kind == Kind::Tower && source_kind == Some(Kind::Hero) {
-                self.aral_turret_contact(hit.target, Some(src), output);
-            } else if hit.kind == Kind::Hero && hit.aral_shot {
-                self.aral_turret_contact(src, None, output);
-            }
+        // Solo #16566..#31351: all 35 hero 041E contacts on a tower are followed
+        // by buff 197, as in ARAL. Rise has no other tower contact effect.
+        if hero_hits_tower && (self.is_aral_lane() || self.is_5v5_enabled()) {
+            self.mark_turret_attacker(hit.target, src, output);
+        }
+        if self.is_aral_lane() && team != hit.victim_team && hit.kind == Kind::Hero && hit.aral_shot
+        {
+            self.amplify_aral_turret(src, output);
         }
     }
 }

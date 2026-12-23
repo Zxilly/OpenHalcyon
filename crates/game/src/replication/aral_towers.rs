@@ -59,7 +59,7 @@ pub(crate) fn effect(
             suffix: &[],
         }
         .to_message()
-        .expect("ARAL turret contact")
+        .expect("turret contact")
     };
     let delta = match change {
         TurretEffect::Attackable {
@@ -148,6 +148,42 @@ mod tests {
                 u32::from_be_bytes(m.body[..4].try_into().unwrap())
             })
             .collect()
+    }
+
+    #[test]
+    fn a_rise_tower_answers_each_hero_hit_with_an_independent_marker() {
+        use halcyon_sim::{CombatEvent, Event};
+        // Solo #16567: 000005ef 000007d9 4200 000029a0 00c5, padded to 20 bytes.
+        let mut world = World::new(2, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let (hero, tower) = (1, 510);
+        let hit = |instance, visible: &dyn Fn(u32) -> bool| {
+            let mut out = Batch::new();
+            let change = TurretEffect::Attackable {
+                attacker: hero,
+                instance,
+                ticks: 3 * TICK_HZ,
+            };
+            crate::replication::messages::append_combat(
+                &mut out,
+                &world,
+                &Event::Combat(CombatEvent::AralTurret { tower, change }),
+                visible,
+            );
+            out
+        };
+        for instance in [700_u32, 701] {
+            let out = hit(instance, &|_| true);
+            let [mark] = &out[..] else { panic!("{out:?}") };
+            assert!(mark.is(Opcode::ApplyBuffCompact));
+            assert_eq!(mark.body[..4], u32::from(wire_id(hero)).to_be_bytes());
+            assert_eq!(mark.body[4..8], u32::from(wire_id(tower)).to_be_bytes());
+            assert_eq!(mark.body[8..10], 0x4200_u16.to_be_bytes());
+            assert_eq!(mark.body[10..14], (instance + 1499).to_be_bytes());
+            assert_eq!(mark.body[14..16], 197_u16.to_be_bytes());
+        }
+        assert!(hit(702, &|id| id != tower).is_empty());
+        assert!(hit(703, &|id| id != hero).is_empty());
     }
 
     #[test]
