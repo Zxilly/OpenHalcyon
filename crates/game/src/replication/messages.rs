@@ -642,6 +642,7 @@ pub(crate) fn append_hero_snapshot_for(
     append_inventory(out, world, entity);
     super::ace::append_snapshot(out, world, entity.id);
     if entity.kind == Kind::Hero {
+        super::treant_reward::append_snapshot(out, world, entity.id);
         super::baptiste::snapshot(out, world, entity.id);
         super::caine::append_snapshot(out, world, entity.id, &target);
         hero_progress::append_counter_snapshot(out, world, entity.id);
@@ -1004,6 +1005,15 @@ pub(crate) fn append_shields(
     ShieldWrite::Set.append(out, id, previous, current);
 }
 
+pub(crate) fn append_shield_delta(
+    out: &mut Vec<Message>,
+    id: u32,
+    previous: ActorShieldState,
+    current: ActorShieldState,
+) {
+    ShieldWrite::Delta.append(out, id, previous, current);
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum ShieldWrite {
     Set,
@@ -1356,6 +1366,7 @@ pub(crate) fn append_combat_with_source(
                 | halcyon_sim::HealKind::ShimmerStrike
                 | halcyon_sim::HealKind::AbilityImpact
                 | halcyon_sim::HealKind::FlaskPulse
+                | halcyon_sim::HealKind::TreantRecovery
                 | halcyon_sim::HealKind::Equipment(_)
                 | halcyon_sim::HealKind::LifespringPulse
                 | halcyon_sim::HealKind::JuliasGift { .. },

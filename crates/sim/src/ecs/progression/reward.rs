@@ -201,7 +201,6 @@ impl Room<'_> {
             crate::maps::sovereigns_5v5::NeutralDeath5v5 {
                 dead_id: id,
                 dead_pos: pos,
-                dead_level,
                 dead_type_id,
                 killer_id: src,
                 killer_team: team,

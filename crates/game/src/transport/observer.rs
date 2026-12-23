@@ -793,6 +793,27 @@ impl Room {
                 }
                 continue;
             }
+            if let Event::Objective(halcyon_sim::ObjectiveEvent::TreantReward {
+                actor,
+                source,
+                change,
+            }) = *ev
+            {
+                if !spawned(actor) {
+                    let shields = self.observer_shields.entry(actor).or_default();
+                    crate::replication::treant_reward::append(
+                        &mut out,
+                        actor,
+                        source,
+                        change,
+                        |out, current| {
+                            messages::append_shield_delta(out, actor, *shields, current);
+                            *shields = current;
+                        },
+                    );
+                }
+                continue;
+            }
             if let Event::Item(item) = ev
                 && let Some((actor, updates)) =
                     crate::modes::aral::inventory::equipment::progress(&self.world, item)

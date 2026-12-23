@@ -870,6 +870,8 @@ impl Effects {
                             | BuffDefinition::AmbientGoldStacks
                             | BuffDefinition::Ace
                             | BuffDefinition::MinionAce
+                            | BuffDefinition::TreantRecovery
+                            | BuffDefinition::HealingTreantBarrier
                             | BuffDefinition::MinionCaptain
                             | BuffDefinition::MinionCaptainBuff
                             | BuffDefinition::BaptistePerkEmpowered

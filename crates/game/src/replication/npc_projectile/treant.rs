@@ -1,22 +1,27 @@
 //! Solo Rise c65272bb #23487, #35344 and #42069. The reward fires from
 //! the defeated treant's own slot to the last hitter, after the death and
-//! before the bounty. The simulation owns all rewards and healing.
+//! before the bounty. The Healing Treant in #42188 fires 1.4 seconds later,
+//! while its corpse still owns the slot. The simulation owns all rewards.
 
 use super::{Message, Room, View};
 use crate::replication::{SeatTickFrame, messages::wire_id};
-use halcyon_data::EntityTemplate;
 use halcyon_protocol::{DeathBody, Opcode, ProjectileAction, ProjectileFire, ce::KnownQueue};
-use halcyon_sim::{Event, ProgressionEvent, RewardSource};
+use halcyon_sim::{
+    Event, ObjectiveEvent,
+    map_5v5::{TreantOrb, TreantRewardChange},
+};
 
 pub(super) const PROFILE: u32 = 0x164b_2635;
 pub(super) const OPERAND: u16 = 46;
+/// Orb of the Healing Treant, which also carries a barrier.
+pub(super) const HEALING_OPERAND: u16 = 45;
 
 pub(super) fn valid_slots(source: u8, target: u8) -> bool {
     // Solo dynamic actors and the two five-hero slot ranges.
     (52..200).contains(&source) && (14..24).contains(&target)
 }
 
-fn fire(view: &View, source: u32, target: u32, projectile: u32) -> Option<Message> {
+fn fire(view: &View, source: u32, target: u32, projectile: u32, operand: u16) -> Option<Message> {
     let from = view.slot(source)?;
     let to = view.slot(target)?;
     if !valid_slots(from, to) {
@@ -26,7 +31,7 @@ fn fire(view: &View, source: u32, target: u32, projectile: u32) -> Option<Messag
         projectile,
         profile_word: PROFILE,
         values: [0.],
-        operand: OPERAND,
+        operand,
         slots: [from, from, to],
         padding: &[0; 5],
     })
@@ -38,52 +43,57 @@ pub(super) fn collect(room: &mut Room, events: &[Event], frames: &mut [SeatTickF
         return;
     }
     for event in events {
-        let Event::Progression(ProgressionEvent::GoldAward {
-            id: killer,
-            reward:
-                RewardSource::CampLastHit {
-                    victim: id,
-                    template,
-                },
-            ..
+        let Event::Objective(ObjectiveEvent::TreantReward {
+            actor,
+            source,
+            change: TreantRewardChange::Launched { orb },
         }) = *event
         else {
             continue;
         };
-        // The Healing Treant in #28990 uses a different, delayed action.
-        if !matches!(
-            EntityTemplate::from_raw(template),
-            Some(EntityTemplate::CrystalTreant | EntityTemplate::GoldTreant)
-        ) {
-            continue;
+        match orb {
+            TreantOrb::Recovery => launch_on_death(room, source, actor, frames),
+            TreantOrb::HealingBarrier => launch_from_corpse(room, source, actor, frames),
         }
-        let victim = u32::from(wire_id(id));
-        let source = u32::from(wire_id(killer));
-        let projectile = room.ability_wire.projectile_ids.allocate();
-        for (view, frame) in room.scene_views.iter().zip(frames.iter_mut()) {
-            let batch = &mut frame.phase4_impacts_health;
-            let Some(index) = batch.iter().position(|m| {
-                m.is(Opcode::ActorDeath)
-                    && DeathBody::read_body(&m.body)
-                        .is_ok_and(|d| d.victim == victim && d.source == source)
-            }) else {
-                continue;
-            };
-            if let Some(message) = fire(view, id, killer, projectile) {
-                batch.insert(index + 1, message);
-            }
-        }
-        room.project_observer_scenes(|view| {
-            fire(view, id, killer, projectile).map(|msg| vec![msg])
-        });
     }
+}
+
+fn launch_on_death(room: &mut Room, id: u32, killer: u32, frames: &mut [SeatTickFrame]) {
+    let victim = u32::from(wire_id(id));
+    let source = u32::from(wire_id(killer));
+    let projectile = room.ability_wire.projectile_ids.allocate();
+    for (view, frame) in room.scene_views.iter().zip(frames.iter_mut()) {
+        let batch = &mut frame.phase4_impacts_health;
+        let Some(index) = batch.iter().position(|m| {
+            m.is(Opcode::ActorDeath)
+                && DeathBody::read_body(&m.body)
+                    .is_ok_and(|d| d.victim == victim && d.source == source)
+        }) else {
+            continue;
+        };
+        if let Some(message) = fire(view, id, killer, projectile, OPERAND) {
+            batch.insert(index + 1, message);
+        }
+    }
+    room.project_observer_scenes(|view| {
+        fire(view, id, killer, projectile, OPERAND).map(|msg| vec![msg])
+    });
+}
+
+fn launch_from_corpse(room: &mut Room, id: u32, killer: u32, frames: &mut [SeatTickFrame]) {
+    let projectile = room.ability_wire.projectile_ids.allocate();
+    let shot = |view: &View| fire(view, id, killer, projectile, HEALING_OPERAND);
+    for (view, frame) in room.scene_views.iter().zip(frames.iter_mut()) {
+        frame.phase4_impacts_health.extend(shot(view));
+    }
+    room.project_observer_scenes(|view| shot(view).map(|msg| vec![msg]));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transport::Delivery;
-    use halcyon_data::BotDifficulty;
+    use halcyon_data::{BotDifficulty, EntityTemplate};
     use halcyon_protocol::{ActorResource, EntitySpawnBody, HeroSpawnBody, ResourceChange};
     use halcyon_sim::{Command, map_5v5::CAMP_SPAWN_TICK};
 
@@ -92,9 +102,9 @@ mod tests {
         let mut view = View::default();
         let camp = |actor| EntitySpawnBody::new(326, 0, actor, 91, 0).encode();
         view.declarations(&[camp(9205)]);
-        assert!(fire(&view, 7706, 18, 12194).is_none());
+        assert!(fire(&view, 7706, 18, 12194, OPERAND).is_none());
         view.declarations(&[HeroSpawnBody::new(397, 0, 1517, 1, 17).encode()]);
-        let message = fire(&view, 7706, 18, 12194).unwrap();
+        let message = fire(&view, 7706, 18, 12194, OPERAND).unwrap();
         assert!(message.is(Opcode::FireProjectile));
         // c65272bb #23487, including the five trailing zero bytes.
         assert_eq!(
@@ -106,8 +116,8 @@ mod tests {
         );
         assert!(super::super::recordable(&message));
         view.declarations(&[camp(9206)]);
-        assert!(fire(&view, 7706, 18, 12194).is_none());
-        assert!(fire(&view, 18, 7707, 12194).is_none());
+        assert!(fire(&view, 7706, 18, 12194, OPERAND).is_none());
+        assert!(fire(&view, 18, 7707, 12194, OPERAND).is_none());
     }
 
     #[tokio::test]
@@ -115,6 +125,7 @@ mod tests {
         for (difficulty, template, bounty) in [
             (BotDifficulty::Medium, EntityTemplate::GoldTreant, 220.),
             (BotDifficulty::VeryEasy, EntityTemplate::CrystalTreant, 80.),
+            (BotDifficulty::VeryEasy, EntityTemplate::WeaponTreant, 80.),
             (BotDifficulty::Medium, EntityTemplate::HealingTreant, 50.),
             (BotDifficulty::VeryEasy, EntityTemplate::BigBear, 90.),
         ] {
@@ -189,10 +200,16 @@ mod tests {
             let [(gold, flags)] = payments.as_slice() else {
                 panic!("expected one {template:?} bounty")
             };
-            assert_eq!(*flags, [0, 0]);
+            // No recorded match defeats a Weapon Treant. Its bounty keeps the
+            // shared policy, and only the orb is checked here.
+            let recorded = template != EntityTemplate::WeaponTreant;
+            assert_eq!(*flags, [u8::from(!recorded), 0]);
             // All ten c65272bb camp kills follow spendable gold immediately
             // with both creep counters, then XP for the same last hitter.
             for (offset, resource) in [(1, 14), (2, 15), (3, 8)] {
+                if !recorded {
+                    break;
+                }
                 let change = ResourceChange::read(&batch[gold + offset]).unwrap();
                 assert_eq!(
                     (change.actor, change.index, change.flags),
@@ -213,7 +230,9 @@ mod tests {
                 .collect();
             if matches!(
                 template,
-                EntityTemplate::CrystalTreant | EntityTemplate::GoldTreant
+                EntityTemplate::CrystalTreant
+                    | EntityTemplate::GoldTreant
+                    | EntityTemplate::WeaponTreant
             ) {
                 assert_eq!(shots, [(death + 1, 46, [camp_slot, camp_slot, hero_slot])]);
                 assert!(death + 1 < *gold);
@@ -221,5 +240,151 @@ mod tests {
                 assert!(shots.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn c65272bb_healing_orb_leaves_the_corpse_slot_with_its_own_operand() {
+        let mut view = View::default();
+        view.declarations(&[
+            EntitySpawnBody::new(323, 0, 9208, 94, 0).encode(),
+            HeroSpawnBody::new(397, 0, 1517, 1, 17).encode(),
+        ]);
+        let message = fire(&view, 7709, 18, 0x3514, HEALING_OPERAND).unwrap();
+        assert!(message.is(Opcode::FireProjectile));
+        // c65272bb #42188.
+        assert_eq!(
+            message.body,
+            [
+                0, 0, 0x35, 0x14, 0x16, 0x4b, 0x26, 0x35, 0, 0, 0, 0, 0, 0x2d, 0x5e, 0x5e, 0x11, 0,
+                0, 0, 0, 0
+            ]
+        );
+        assert!(super::super::recordable(&message));
+    }
+
+    #[tokio::test]
+    async fn healing_treant_orb_lands_and_survives_a_seek_and_a_rejoin() {
+        use crate::transport::recording::keyframe::Snapshot;
+        use halcyon_protocol::{BuffExtras, Fields};
+        let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
+            "5v5_bots_solo",
+            None,
+            Some(BotDifficulty::VeryEasy),
+        );
+        let mut room = shared.lock().unwrap();
+        room.world.tick = CAMP_SPAWN_TICK - 1;
+        room.tick();
+        let index = room
+            .world
+            .entities
+            .iter()
+            .position(|e| e.type_id == EntityTemplate::HealingTreant.as_raw())
+            .unwrap();
+        let victim = room.world.entities[index].id;
+        let killer = room.world.entities[0].id;
+        let source = u32::from(wire_id(victim));
+        let hero = u32::from(wire_id(killer));
+        let camp_slot = room.scene_views[0].slot(victim).unwrap();
+        let hero_slot = room.scene_views[0].slot(killer).unwrap();
+        let pos = room.world.entities.position(index);
+        room.world.entities.set_position(0, pos);
+        room.world.entities.set_hp(index, 1.);
+        room.world.command(killer, Command::Attack(victim)).unwrap();
+        for _ in 0..50 {
+            room.tick();
+            if room.world.entities.gameplay_index(victim).is_none() {
+                break;
+            }
+        }
+        let mut records = || {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect::<Vec<_>>()
+        };
+        let mut live = records();
+        let shot = |m: &Message| {
+            let ProjectileAction::FireTracked(f) =
+                ProjectileAction::read_body(m.known_opcode()?, &m.body)?
+            else {
+                return None;
+            };
+            (f.profile_word == PROFILE).then_some((f.operand, f.slots))
+        };
+        let buff = |m: &Message| {
+            let Fields::BuffApplication(app) = m.fields().ok()? else {
+                return None;
+            };
+            (app.prefix.target == hero && matches!(app.prefix.definition, 220 | 221))
+                .then_some((app.prefix, app.extras))
+        };
+        assert!(live.iter().all(|m| shot(m).is_none()));
+
+        for _ in 0..27 {
+            room.tick();
+        }
+        let waiting = records();
+        assert!(waiting.iter().all(|m| shot(m).is_none()));
+        live.extend(waiting);
+        room.tick();
+        let launch = records();
+        assert_eq!(
+            launch.iter().filter_map(shot).collect::<Vec<_>>(),
+            [(HEALING_OPERAND, [camp_slot, camp_slot, hero_slot])]
+        );
+        live.extend(launch);
+        for _ in 0..13 {
+            room.tick();
+        }
+        let flight = records();
+        assert!(flight.iter().all(|m| buff(m).is_none()));
+        live.extend(flight);
+        room.world.entities.set_level(0, 2);
+        let mut observer = room.test_spectator(&[0]);
+        room.tick();
+        let landing = records();
+        let observed: Vec<_> = std::iter::from_fn(|| observer.try_recv().ok())
+            .flatten()
+            .collect();
+        let grants: Vec<_> = landing.iter().filter_map(buff).collect();
+        let [(recovery, None), (barrier, None)] = grants[..] else {
+            panic!("unexpected grants {grants:?}")
+        };
+        assert_eq!((recovery.definition, barrier.definition), (220, 221));
+        assert_eq!(barrier.instance, recovery.instance + 1);
+        for prefix in [recovery, barrier] {
+            assert_eq!((prefix.source, prefix.duration_bits), (source, 0x4b80));
+        }
+        assert_eq!(observed.iter().filter_map(buff).collect::<Vec<_>>(), grants);
+        for batch in [&landing, &observed] {
+            let barriers: Vec<_> = batch
+                .iter()
+                .filter_map(ResourceChange::read)
+                .filter(|c| c.actor == hero && c.resource() == ActorResource::Barrier)
+                .map(|c| (c.value.to_bits(), c.set_mode, c.flags))
+                .collect();
+            assert_eq!(barriers, [(0x42e3_45d1, 0, [1, 0])]);
+        }
+        let heal = Message::health_impact(hero, source, f32::from_bits(0x4107_c1f0), 5, 0, 0);
+        assert_eq!(landing.iter().filter(|m| **m == heal).count(), 1);
+        live.extend(landing);
+
+        for _ in 0..7 {
+            room.tick();
+        }
+        live.extend(records());
+        let expected = [recovery, barrier].map(|mut prefix| {
+            prefix.set_duration(15. - 7. / 20.);
+            (
+                prefix,
+                Some(BuffExtras {
+                    stacks: 1,
+                    words: [0; 4],
+                }),
+            )
+        });
+        let seek = Snapshot::capture(&room, 0, room.world.tick).render_observed(&live);
+        assert_eq!(seek.iter().filter_map(buff).collect::<Vec<_>>(), expected);
+        let rejoin = crate::modes::scene::solo_opening(&mut room, 0).unwrap();
+        assert_eq!(rejoin.iter().filter_map(buff).collect::<Vec<_>>(), expected);
     }
 }

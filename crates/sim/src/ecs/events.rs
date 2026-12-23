@@ -373,6 +373,9 @@ pub enum HealKind {
     /// The combat ledger counts actual recovery. The native ARAL pulse
     /// carries the full operand even when the recipient is already full.
     FlaskPulse,
+    /// Effective recovery of a treant reward. Its nominal pulse is published
+    /// separately, even at full health.
+    TreantRecovery,
     /// The ARAL resource write carries the pre-addition float operand.
     LifespringPulse,
     /// The health ledger credits Ardan. The positive 041E repeats the
@@ -1345,6 +1348,12 @@ pub enum ObjectiveEvent {
         actor: u32,
         source: u32,
         template: u16,
+    },
+    /// A defeated treant's orb and the recovery it carries to the last hitter.
+    TreantReward {
+        actor: u32,
+        source: u32,
+        change: crate::map_5v5::TreantRewardChange,
     },
     GhostwingCaptured {
         team: u8,

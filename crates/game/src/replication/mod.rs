@@ -21,6 +21,7 @@ pub(crate) mod rise_map;
 mod shields;
 pub(crate) mod slots;
 pub(crate) mod structure_effects;
+pub(crate) mod treant_reward;
 pub(crate) mod wire_buffs;
 
 use crate::abilities::hero_wire::contacts;
@@ -2333,6 +2334,39 @@ impl Room {
                             ace::append(out, actor, effect, change);
                         }
                     }
+                }
+                continue;
+            }
+            // The orb's recipient decides visibility. Its source is already dead.
+            if let Event::Objective(halcyon_sim::ObjectiveEvent::TreantReward {
+                actor,
+                source,
+                change,
+            }) = *ev
+            {
+                if newly_declared.contains(&actor) {
+                    continue;
+                }
+                let hero = hero_shields(actor);
+                SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                for &seat in &team_seats {
+                    let declared = self.scene_views[seat].knows(actor)
+                        || self.seats[seat].peers[1].is_some() && known(actor);
+                    if !declared || partial_spawns.contains(&(seat, actor)) {
+                        continue;
+                    }
+                    let view = &mut self.scene_views[seat];
+                    treant_reward::append(
+                        &mut seat_frames[seat].phase4_impacts_health,
+                        actor,
+                        source,
+                        change,
+                        |out, current| {
+                            if let Some(hero) = hero {
+                                hero.change(current, current).append(out, view);
+                            }
+                        },
+                    );
                 }
                 continue;
             }

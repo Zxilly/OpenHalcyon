@@ -29,6 +29,10 @@ use std::collections::BTreeMap;
 
 mod treant;
 pub use treant::TreantRoot;
+mod treant_reward;
+pub use treant_reward::{
+    ActiveTreantBuff, TreantBarrier, TreantBuff, TreantOrb, TreantRewardChange,
+};
 mod auras;
 mod backdoor;
 pub use auras::OuterTurretPower;
@@ -676,6 +680,8 @@ pub struct Map5v5State {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     treant_roots: Vec<TreantRoot>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    treant_rewards: Vec<treant_reward::TreantReward>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) turret_ramps: Vec<crate::maps::aral::turrets::Ramp>,
     #[serde(skip)]
     in_boss_cleave: bool,
@@ -793,6 +799,7 @@ impl Map5v5State {
             pending_camp_transitions: Vec::new(),
             boss_burns: Vec::new(),
             treant_roots: Vec::new(),
+            treant_rewards: Vec::new(),
             turret_ramps: Vec::new(),
             in_boss_cleave: false,
         }
@@ -1733,7 +1740,6 @@ impl Room<'_> {
 pub(crate) struct NeutralDeath5v5 {
     pub(crate) dead_id: u32,
     pub(crate) dead_pos: Position,
-    pub(crate) dead_level: u8,
     pub(crate) dead_type_id: u16,
     pub(crate) killer_id: u32,
     pub(crate) killer_team: u8,
@@ -1749,7 +1755,6 @@ impl Room<'_> {
     ) -> bool {
         let NeutralDeath5v5 {
             dead_id,
-            dead_level,
             dead_type_id,
             killer_id,
             killer_team,
@@ -1802,6 +1807,7 @@ impl Room<'_> {
                     .and_then(|s| usize::try_from(s).ok())
                 && seat < 10
             {
+                self.queue_treant_reward(dead_id, killer_id, dead_type_id, events);
                 match EntityTemplate::from_raw(dead_type_id) {
                     Some(EntityTemplate::WeaponTreant) => {
                         self.map_5v5.as_mut().unwrap().heroes[seat].weapon_treant_until =
@@ -1818,43 +1824,6 @@ impl Room<'_> {
                     Some(EntityTemplate::CrystalTreant) => {
                         self.map_5v5.as_mut().unwrap().heroes[seat].crystal_treant_until =
                             tick + CRYSTAL_TREANT_DURATION_TICKS;
-                        events.push(
-                            ObjectiveEvent::CampBuffApplied {
-                                actor: killer_id,
-                                source: dead_id,
-                                template: dead_type_id,
-                            }
-                            .into(),
-                        );
-                    }
-                    Some(EntityTemplate::HealingTreant) => {
-                        let heal_hp = 120. + 15. * f32::from(dead_level);
-                        let restore_e = 60. + 5. * f32::from(dead_level);
-                        let barrier = 150. + 25. * f32::from(dead_level);
-                        let mut v = self.entities.vitals(killer_idx);
-                        let before = v.hp;
-                        v.hp = (v.hp + heal_hp).min(v.max_hp);
-                        v.energy = (v.energy + restore_e).min(v.max_energy);
-                        let new_hp = v.hp;
-                        self.entities.set_vitals(killer_idx, v);
-                        {
-                            let status = self.entities.status_mut(killer_idx);
-                            status.barrier = status.barrier.max(barrier);
-                            status.barrier_until = status.barrier_until.max(tick + 8 * TICK_HZ);
-                        }
-                        self.entities.sync_shield_state(killer_idx, tick);
-                        if new_hp > before {
-                            events.push(
-                                CombatEvent::Heal {
-                                    source: dead_id,
-                                    target: killer_id,
-                                    amount: new_hp - before,
-                                    hp: new_hp,
-                                    kind: crate::HealKind::Ability,
-                                }
-                                .into(),
-                            );
-                        }
                         events.push(
                             ObjectiveEvent::CampBuffApplied {
                                 actor: killer_id,
@@ -2515,6 +2484,7 @@ impl Room<'_> {
         let timer_positions: Vec<Position> = map.camps.iter().map(|c| c.timer_pos).collect();
         self.map_5v5 = Some(map);
         self.advance_treant_roots(events);
+        self.advance_treant_rewards(events);
         let seen_by_team: Vec<[bool; 2]> = timer_positions
             .iter()
             .map(|&timer_pos| {
@@ -3172,7 +3142,6 @@ mod tests {
             let camp = NeutralDeath5v5 {
                 dead_id: 25,
                 dead_pos: pos,
-                dead_level: 1,
                 dead_type_id: EntityTemplate::GoldTreant.as_raw(),
                 killer_id: 1,
                 killer_team: 0,
@@ -3772,7 +3741,7 @@ mod tests {
         }
         assert!(world.entities.energy(0) > e_before + 5.);
 
-        // 3. Healing Treant -> instant heal burst + barrier.
+        // 3. Healing Treant -> delayed orb with a recovery and a barrier.
         let heal_id = world
             .entities
             .iter()
@@ -3790,9 +3759,25 @@ mod tests {
         world.command(1, Command::Attack(heal_id)).unwrap();
         for _ in 0..35 {
             world.step();
+            if world.index(heal_id).is_none() {
+                break;
+            }
         }
-        assert!(world.entities.hp(0) > 700.);
+        assert!(world.index(heal_id).is_none());
+        assert!(world.entities.hp(0) < 600.);
+        assert_eq!(world.entities.status(0).barrier, 0.);
+        for _ in 0..42 {
+            world.step();
+        }
         assert!(world.entities.status(0).barrier > 50.);
+        assert_eq!(
+            world
+                .active_treant_buffs(1)
+                .filter(|active| active.source == heal_id)
+                .map(|active| (active.buff, active.remaining_ticks))
+                .collect::<Vec<_>>(),
+            [(TreantBuff::Recovery, 300), (TreantBuff::Barrier, 300)]
+        );
 
         // 4. Gold Treant -> bonus gold burst (+40 bonus beyond unit bounty).
         let gold_id = world
