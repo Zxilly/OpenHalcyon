@@ -2,7 +2,7 @@ use super::*;
 use crate::modes::aral;
 use crate::transport::recording::{is_recordable_message, keyframe::Snapshot};
 use halcyon_protocol::{BuffDefinition, BuffPrefix, Fields, InitCooldownBody, ModifyCooldownBody};
-use halcyon_sim::{AlphaRebootTimer, Command};
+use halcyon_sim::{AbilitySlot, AlphaRebootTimer, Command, ProgressionEvent};
 
 fn reboot_effects(messages: &[Message]) -> Vec<BuffPrefix> {
     messages
@@ -183,6 +183,134 @@ async fn reboot_rejoin_after_lethal_and_recovery_or_death_never_replays_the_tran
                 let expired = resume(room, 0);
                 assert!(reboot_timers(&expired).is_empty());
                 assert!(reboot_effects(&expired).is_empty());
+            },
+        );
+    }
+}
+
+fn learn_c(room: &mut Room) -> Vec<Message> {
+    room.world.entities.set_skill_points(0, 1);
+    room.receive(
+        0,
+        0,
+        Message::known(Opcode::RequestUpgradeAbility, [2, 0, 0, 0, 0, 0]),
+    )
+    .unwrap()
+}
+
+/// `0428` Set rows for C and `0441` rows, in the order they were sent.
+fn recharge_sync(messages: &[Message]) -> Vec<(Opcode, u32, f32)> {
+    messages
+        .iter()
+        .filter_map(|m| {
+            if m.is(Opcode::ModifyCooldown) {
+                let row = ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap();
+                return (row.owner == 1500 && row.key == 0xb3dc_27c4).then(|| {
+                    assert_eq!(row.mode, halcyon_protocol::CooldownMode::Set as u8);
+                    (Opcode::ModifyCooldown, row.key, row.value)
+                });
+            }
+            let mutation = m.buff_mutation()?;
+            let halcyon_protocol::BuffChange::Duration(seconds) = mutation.change else {
+                return None;
+            };
+            (mutation.target == 1500).then_some((
+                Opcode::ModifyBuffDuration,
+                mutation.instance,
+                seconds,
+            ))
+        })
+        .collect()
+}
+
+fn recharging(room: &Room) -> f32 {
+    match room.world.alpha_reboot_timer(1) {
+        Some(AlphaRebootTimer::Recharging { remaining, .. }) => remaining,
+        _ => panic!("reboot is not recharging"),
+    }
+}
+
+#[tokio::test]
+async fn alpha_learn_c_while_reboot_recharging_syncs_c_cooldown_and_684_duration() {
+    aral_with_opponent(
+        EntityTemplate::Alpha,
+        Some(EntityTemplate::Blackfeather),
+        |room, rx| {
+            room.world.entities.set_level(0, 12);
+            room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+            room.world
+                .entities
+                .set_position(1, Position { x: 1., y: 4. });
+            attack(room, rx, false);
+            let mut transition = vec![];
+            for _ in 0..70 {
+                room.tick();
+                transition.extend(drain(rx));
+            }
+            let applied = reboot_effects(&transition);
+            assert_eq!(applied.len(), 1);
+            assert_eq!(
+                applied[0].definition,
+                BuffDefinition::RebootCooldown.as_raw()
+            );
+            let expected = |remaining| {
+                [
+                    (Opcode::ModifyCooldown, 0xb3dc_27c4, remaining),
+                    (Opcode::ModifyBuffDuration, applied[0].instance, remaining),
+                ]
+            };
+
+            let reply = learn_c(room);
+            assert_eq!(reply.len(), 4);
+            assert!(reply[1].is(Opcode::GrantAbility));
+            assert_eq!(recharge_sync(&reply[2..]), expected(recharging(room)));
+            assert_eq!(room.world.entities.ability_ranks(0)[2], 2);
+
+            // An AI player's level-up takes the event path.
+            drain(rx);
+            crate::abilities::legacy::learned::publish(
+                room,
+                &[ProgressionEvent::Learned {
+                    source: 1,
+                    slot: AbilitySlot::C,
+                }
+                .into()],
+            );
+            assert_eq!(recharge_sync(&drain(rx)), expected(recharging(room)));
+        },
+    );
+}
+
+#[tokio::test]
+async fn alpha_learn_c_while_reboot_ready_emits_no_sync_packets() {
+    for rebooting in [false, true] {
+        aral_with_opponent(
+            EntityTemplate::Alpha,
+            Some(EntityTemplate::Blackfeather),
+            |room, rx| {
+                room.world.entities.set_level(0, 12);
+                room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+                if rebooting {
+                    room.world
+                        .entities
+                        .set_position(1, Position { x: 1., y: 4. });
+                    attack(room, rx, false);
+                }
+                assert_eq!(
+                    matches!(
+                        room.world.alpha_reboot_timer(1),
+                        Some(AlphaRebootTimer::Rebooting { .. })
+                    ),
+                    rebooting
+                );
+                let reply = learn_c(room);
+                if rebooting {
+                    // The rank-up itself is refused until the reboot ends.
+                    assert!(reply.is_empty());
+                } else {
+                    assert_eq!(reply.len(), 2);
+                    assert!(reply[1].is(Opcode::GrantAbility));
+                }
             },
         );
     }

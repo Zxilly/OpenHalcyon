@@ -5,8 +5,13 @@ use crate::abilities::catalog;
 use crate::replication::messages::wire_id;
 use crate::transport::{Delivery, TeamBatch};
 use crate::{Message, Room};
-use halcyon_protocol::{ActorResource, AttributeChange, ResourceChange};
-use halcyon_sim::{AbilitySlot, Event, Kind, ProgressionEvent};
+use halcyon_protocol::{
+    ActorResource, AttributeChange, BuffChange, BuffMutation, CooldownMode, ModifyCooldownBody,
+    ResourceChange,
+};
+use halcyon_sim::{AbilitySlot, AlphaRebootTimer, Event, Kind, ProgressionEvent};
+
+const ALPHA_C_COOLDOWN_KEY: u32 = halcyon_data::fnv1a_32_const("Ability__Alpha__C");
 
 #[cfg(test)]
 mod fixtures;
@@ -32,6 +37,18 @@ pub(in crate::abilities) fn append_effects(
         && world.aral_gwen_travel_speed(hero.id).is_some()
     {
         crate::modes::scene::hero_passives::learn_skedaddle(hero.id, grant);
+        return;
+    }
+    if slot == AbilitySlot::C
+        && hero.type_id == halcyon_data::EntityTemplate::Alpha.as_raw()
+        && (world.is_aral_lane() || world.is_5v5_enabled())
+        && let Some(AlphaRebootTimer::Recharging {
+            instance,
+            remaining,
+        }) = world.alpha_reboot_timer(hero.id)
+        && let Some(instance) = instance.checked_add(u32::from(wire_id(0)))
+    {
+        sync_reboot_recharge(u32::from(wire_id(hero.id)), instance, remaining, grant);
         return;
     }
     if slot != AbilitySlot::B
@@ -70,6 +87,25 @@ pub(in crate::abilities) fn append_effects(
             .message(),
         );
     }
+}
+
+/// Learning C during a recharge restates the button's cooldown and the 684
+/// effect with the time left (ff8a37e1 #24836..24840). Learning it while the
+/// reboot is ready sends neither (#63296).
+fn sync_reboot_recharge(owner: u32, instance: u32, remaining: f32, grant: &mut Vec<Message>) {
+    grant.push(
+        ModifyCooldownBody::from_mode(owner, ALPHA_C_COOLDOWN_KEY, remaining, CooldownMode::Set)
+            .encode_padded(),
+    );
+    grant.extend(
+        BuffMutation {
+            target: owner,
+            instance,
+            change: BuffChange::Duration(remaining),
+            padding: &[],
+        }
+        .to_message(),
+    );
 }
 
 /// Virtual players learn before their actions are submitted for this tick.
@@ -159,6 +195,22 @@ mod tests {
         std::iter::from_fn(|| rx.try_recv().ok())
             .flat_map(Delivery::into_records)
             .collect()
+    }
+
+    #[test]
+    fn reboot_recharge_sync_matches_the_recorded_bodies() {
+        use crate::modes::aral::fixtures::bytes;
+        let mut sent = Vec::new();
+        sync_reboot_recharge(0x05dd, 0x1572, f32::from_bits(0x41d3_9481), &mut sent);
+        for m in &mut sent {
+            m.pad_transport_body();
+        }
+        // ff8a37e1 #24837 and #24840.
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].is(Opcode::ModifyCooldown));
+        assert_eq!(sent[0].body, bytes("000005ddb3dc27c441d394810100"));
+        assert!(sent[1].is(Opcode::ModifyBuffDuration));
+        assert_eq!(sent[1].body, bytes("000005dd0000157241d394810000"));
     }
 
     #[tokio::test]
