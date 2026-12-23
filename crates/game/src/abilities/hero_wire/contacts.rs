@@ -477,13 +477,23 @@ impl<'a> Plan<'a> {
                         target,
                         duration,
                     }
+                    | Ability::CelesteJuliasLightSight {
+                        source,
+                        target,
+                        duration,
+                    }
                     | Ability::BanishingKickSight {
                         source,
                         target,
                         duration,
                     } => {
-                        let indicator =
-                            matches!(event, Event::HeroAbility(Ability::GwenBuckshotSight { .. }));
+                        let indicator = matches!(
+                            event,
+                            Event::HeroAbility(
+                                Ability::GwenBuckshotSight { .. }
+                                    | Ability::CelesteJuliasLightSight { .. }
+                            )
+                        );
                         at.pair(
                             source,
                             target,

@@ -6574,6 +6574,52 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn celeste_basic_attacks_grant_sight_of_heroes_only() {
+        use crate::HeroAbilityEvent::CelesteJuliasLightSight;
+        let grants = |events: &[Event]| {
+            events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::HeroAbility(CelesteJuliasLightSight {
+                        source,
+                        target,
+                        duration,
+                    }) => Some((*source, *target, *duration)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let (mut world, celeste, enemy) = matchup("Celeste");
+        let enemy_id = world.entities[enemy].id;
+        world.command(celeste, Command::Attack(enemy_id)).unwrap();
+        let hit = (0..3 * TICK_HZ)
+            .map(|_| world.step())
+            .find(|events| !grants(events).is_empty())
+            .expect("a basic attack landed");
+        assert_eq!(grants(&hit), [(celeste, enemy_id, 1.5)]);
+        let damage = hit.iter().position(|event| {
+            matches!(event, Event::Combat(CombatEvent::Damage { source, target, .. })
+                if (*source, *target) == (celeste, enemy_id))
+        });
+        let sight = hit
+            .iter()
+            .position(|event| matches!(event, Event::HeroAbility(CelesteJuliasLightSight { .. })));
+        assert!(damage.expect("damage") < sight.unwrap());
+
+        // The same victim slot isolates the target kind from every other rule.
+        for kind in [Kind::Minion, Kind::Neutral, Kind::Tower, Kind::Crystal] {
+            let mut events = vec![];
+            world.entities[enemy].kind = kind;
+            world.kit_on_basic_attack(0, enemy, 50., false, &mut events);
+            assert_eq!(grants(&events), [], "{kind:?}");
+        }
+        let mut events = vec![];
+        world.entities[enemy].kind = Kind::Hero;
+        world.kit_on_basic_attack(0, enemy, 50., false, &mut events);
+        assert_eq!(grants(&events), [(celeste, enemy_id, 1.5)]);
+    }
+
+    #[test]
     fn celeste_supernova_consumes_exact_star_and_tail_shots_fly() {
         let (mut world, _, enemy) = matchup("Celeste");
         let aim = CastTarget::Point(world.entities.position(enemy));

@@ -181,7 +181,8 @@ pub(super) fn detection(
     )
 }
 
-/// ARAL 08 #7978..79 has a separate global indicator on Buckshot.
+/// ARAL 08 #7978..79 has a separate global indicator on Buckshot. Capture
+/// 8033dd36 #4127..28 has the same pair on Celeste's basic attacks.
 /// ARAL 02 #27481..83 grants true sight alone on each displaced unit.
 /// Both are independent of the short reciprocal grants at impact.
 pub(super) fn true_sight(

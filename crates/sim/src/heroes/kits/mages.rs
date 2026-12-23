@@ -27,6 +27,7 @@ use halcyon_data::CombatChildTemplate as Child;
 // ============================================================================
 
 const CELESTE_STAR_ZONE: u8 = 1;
+const JULIAS_LIGHT_SECONDS: f32 = 1.5;
 
 fn celeste_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
@@ -35,7 +36,15 @@ fn celeste_on_basic_attack(
     _crit: bool,
 ) -> (f32, DamageSchool) {
     if ctx.room.entities[target_idx].kind == Kind::Hero {
-        ctx.apply_reveal(target_idx, 1.5);
+        ctx.apply_reveal(target_idx, JULIAS_LIGHT_SECONDS);
+        // Capture 8033dd36 #4126..28 grants the sight right after the damage.
+        let source = ctx.caster_id();
+        let target = ctx.room.entities[target_idx].id;
+        ctx.after_impact(crate::HeroAbilityEvent::CelesteJuliasLightSight {
+            source,
+            target,
+            duration: JULIAS_LIGHT_SECONDS,
+        });
     }
     (0.0, DamageSchool::Crystal)
 }

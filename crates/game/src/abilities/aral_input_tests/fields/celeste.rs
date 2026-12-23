@@ -2,6 +2,8 @@
 use super::*;
 use halcyon_protocol::{ImpactBody, StopActorBody};
 
+mod julias_light;
+
 fn fixture() -> BTreeMap<usize, Message> {
     fixtures::indexed(include_str!(
         "../../../modes/aral/fixtures/celeste_stars.tsv"

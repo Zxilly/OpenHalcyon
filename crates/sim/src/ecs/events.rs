@@ -1640,6 +1640,12 @@ pub enum HeroAbilityEvent {
         target: u32,
         duration: f32,
     },
+    /// Julia's Light exposes every hero struck by one of Celeste's basic attacks.
+    CelesteJuliasLightSight {
+        source: u32,
+        target: u32,
+        duration: f32,
+    },
     /// The kick exposes each surviving target after its displacement.
     BanishingKickSight {
         source: u32,

@@ -163,6 +163,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | ChillWinds { source, .. }
         | DoubleDown { source, .. }
         | GwenBuckshotSight { source, .. }
+        | CelesteJuliasLightSight { source, .. }
         | BanishingKickSight { source, .. }
         | GwenBoomstick { source, .. }
         | RingoBasicShot { source, .. }
