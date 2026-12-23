@@ -117,6 +117,15 @@ pub struct SceneReadinessRow {
 
 impl SceneReadinessRow {
     pub const BODY_LEN: usize = 6;
+    pub const OCCUPIED_GATE: u8 = 1;
+
+    pub const fn occupied(reference: u32, ready: bool) -> Self {
+        Self {
+            reference,
+            gate: Self::OCCUPIED_GATE,
+            flag: ready as u8,
+        }
+    }
 }
 
 /// `0x045C` (`Opcode::SceneReadinessRows`, 96B) 16-row scene readiness table.

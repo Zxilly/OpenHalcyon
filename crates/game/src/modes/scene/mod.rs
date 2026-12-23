@@ -156,17 +156,15 @@ pub(crate) fn readiness_table(room: &Room) -> Message {
         .zip(room.world.entities.iter_views().take(room.picks.len()))
         .enumerate()
     {
-        *row = halcyon_protocol::SceneReadinessRow {
-            reference: u32::from(messages::wire_id(actor.id)),
-            gate: 1,
-            flag: u8::from(
-                actor.bot
-                    || room
-                        .seats
-                        .get(index)
-                        .is_some_and(|seat| seat.preamble.confirmed()),
-            ),
-        };
+        let ready = actor.bot
+            || room
+                .seats
+                .get(index)
+                .is_some_and(|seat| seat.peers[0].is_some() && seat.preamble.confirmed());
+        *row = halcyon_protocol::SceneReadinessRow::occupied(
+            u32::from(messages::wire_id(actor.id)),
+            ready,
+        );
     }
     table.encode()
 }
@@ -178,11 +176,10 @@ pub(crate) fn solo_table(room: &Room) -> Message {
         .iter_mut()
         .zip(room.world.entities.iter_views().take(room.picks.len()))
     {
-        *row = halcyon_protocol::SceneReadinessRow {
-            reference: u32::from(messages::wire_id(actor.id)),
-            gate: 1,
-            flag: u8::from(actor.bot),
-        };
+        *row = halcyon_protocol::SceneReadinessRow::occupied(
+            u32::from(messages::wire_id(actor.id)),
+            actor.bot,
+        );
     }
     table.encode()
 }

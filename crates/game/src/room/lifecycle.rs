@@ -138,11 +138,9 @@ impl Room {
     }
 
     pub(super) fn aral_progress(&mut self) {
-        if !self.seats.iter().all(|seat| seat.peers[0].is_some()) {
-            return;
-        }
+        let all_connected = self.seats.iter().all(|seat| seat.peers[0].is_some());
         match self.phase {
-            RoomPhase::HeroSelect if self.aral_remaining() <= 0. => {
+            RoomPhase::HeroSelect if all_connected && self.aral_remaining() <= 0. => {
                 for (seat, pick) in self.seats.iter_mut().zip(&mut self.picks) {
                     seat.locked = true;
                     pick.selected = true;
@@ -160,8 +158,10 @@ impl Room {
                 self.phase(RoomPhase::Loading);
             }
             RoomPhase::Loading => {
-                aral::shop::refresh_loading(self);
-                self.start_control_world();
+                if all_connected {
+                    aral::shop::refresh_loading(self);
+                    self.start_control_world();
+                }
                 if self.phase == RoomPhase::Loading {
                     self.publish_aral_readiness();
                 }

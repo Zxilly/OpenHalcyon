@@ -411,8 +411,10 @@ pub(crate) fn append_movement(
             // `0x03FB == 0.63/m`); their `0x0415 PlayTargetAbility` carries target orientation.
             let suppress_minion_stop =
                 unowned_minion || (lane_minion && world.uses_standard_blitz_basic_attack_phases());
+            let solo_lane_stop_settled =
+                solo_lane_minion && (path.point == pos || actor.attack_target().is_some());
             let send_correction = !solo_bot
-                && !solo_lane_minion
+                && !solo_lane_stop_settled
                 && !corr_emitted_this_tick
                 && !view.mirror.recent_non_hero_corr(id, tick)
                 && !view.mirror.recent_hero_corr(id, tick);
@@ -908,6 +910,44 @@ mod tests {
             assert_eq!(mirror.predicted_pos, mirror.last_known_pos);
             assert_eq!(mirror.predicted_tick, world.tick);
         }
+    }
+
+    #[test]
+    fn solo_rise_lane_minion_interrupted_route_emits_042e() {
+        let mut world = World::new(3, 6);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        world.tick = TICK_HZ;
+        let actor = &mut world.entities[0];
+        actor.kind = Kind::Minion;
+        actor.type_id = EntityTemplate::MinionRange5v5.as_raw();
+        let id = actor.id;
+        let stopped = Position { x: 1., y: 0. };
+        let advertised = Position { x: 5., y: 0. };
+        world.entities.set_position(0, stopped);
+        let spawn = halcyon_protocol::EntitySpawnBody::new(
+            u32::from(EntityTemplate::MinionRange5v5.as_raw()),
+            0,
+            u32::from(messages::wire_id(id)),
+            22,
+            0,
+        );
+        let mut view = View::default();
+        view.declarations(&[spawn.encode()]);
+        view.movement
+            .record_move_request(id, advertised, world.tick - 1, false);
+        view.mirror
+            .record_move_issued(id, advertised, None, 4., world.tick - 1);
+        let tracked = HashSet::from([id]);
+        let mut out = Vec::new();
+        append_movement(&world, None, &mut view, &tracked, true, &mut out);
+        assert_eq!(
+            out,
+            [Message::position(
+                messages::wire_id(id),
+                stopped.x,
+                stopped.y
+            )]
+        );
     }
 
     #[test]

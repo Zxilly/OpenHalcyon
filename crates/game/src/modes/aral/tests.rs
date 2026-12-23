@@ -470,7 +470,7 @@ async fn aral_loading_emits_periodic_readiness_tables_until_all_confirmed() {
         room.attach(player, tx, watch::channel(false).0).unwrap();
         streams.push(rx);
     }
-    let mut check = |ready: Option<&[usize]>, started: bool| {
+    let mut check = |ready: Option<&[usize]>, started: bool, disconnected: Option<usize>| {
         for (viewer, stream) in streams.iter_mut().enumerate() {
             let mut tables = Vec::new();
             let mut starts = 0;
@@ -482,14 +482,19 @@ async fn aral_loading_emits_periodic_readiness_tables_until_all_confirmed() {
                     starts += usize::from(m.is(Opcode::StartMatch));
                 }
             }
+            if disconnected == Some(viewer) {
+                assert_eq!(starts, 0, "disconnected seat {viewer}");
+                assert!(tables.is_empty(), "disconnected seat {viewer}");
+                continue;
+            }
             assert_eq!(starts, usize::from(started), "seat {viewer}");
             assert_eq!(tables.len(), usize::from(ready.is_some()), "seat {viewer}");
             if let Some(ready) = ready {
                 for (i, row) in tables[0].rows.iter().enumerate() {
                     if i < SEATS {
                         assert_eq!(
-                            (row.reference, row.gate, row.flag),
-                            (FIRST_ACTOR + i as u32, 1, u8::from(ready.contains(&i)))
+                            *row,
+                            SceneReadinessRow::occupied(FIRST_ACTOR + i as u32, ready.contains(&i))
                         );
                     } else {
                         assert_eq!(*row, SceneReadinessRow::default());
@@ -502,14 +507,14 @@ async fn aral_loading_emits_periodic_readiness_tables_until_all_confirmed() {
     room.last_readiness -= Duration::from_secs(1);
     room.tick();
     assert_eq!(room.phase, RoomPhase::HeroSelect);
-    check(None, false);
+    check(None, false, None);
     room.phase_start -= Duration::from_secs_f32(DRAFT_SECONDS);
     room.tick();
     assert_eq!(room.phase, RoomPhase::Loading);
     assert_eq!(room.last_readiness, room.phase_start);
     room.last_readiness -= Duration::from_secs(1);
     room.tick();
-    check(None, false);
+    check(None, false, None);
 
     for seat in 0..SEATS {
         let actor = FIRST_ACTOR + seat as u32;
@@ -525,7 +530,7 @@ async fn aral_loading_emits_periodic_readiness_tables_until_all_confirmed() {
     room.last_readiness -= Duration::from_secs(1);
     room.tick();
     assert_eq!(room.world.tick, 0);
-    check(Some(&[]), false);
+    check(Some(&[]), false, None);
     let confirm = |room: &mut Room, seat| {
         let response = room
             .receive(seat, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
@@ -536,13 +541,24 @@ async fn aral_loading_emits_periodic_readiness_tables_until_all_confirmed() {
         confirm(&mut room, seat);
     }
     room.tick();
-    check(None, false);
+    check(None, false, None);
     room.last_readiness -= Duration::from_secs(1);
     room.tick();
     assert_eq!(room.world.tick, 0);
-    check(Some(&[0, 2, 5]), false);
+    check(Some(&[0, 2, 5]), false, None);
 
-    for seat in [1, 3, 4] {
+    // If a confirmed seat disconnects during loading, remaining seats still receive
+    // periodic readiness tables and the disconnected seat reports as not ready.
+    let saved_peer = room.seats[2].peers[0].take();
+    confirm(&mut room, 1);
+    room.last_readiness -= Duration::from_secs(1);
+    room.tick();
+    assert_eq!(room.phase, RoomPhase::Loading);
+    assert_eq!(room.world.tick, 0);
+    check(Some(&[0, 1, 5]), false, Some(2));
+    room.seats[2].peers[0] = saved_peer;
+
+    for seat in [3, 4] {
         confirm(&mut room, seat);
     }
     // A due broadcast on the final confirmation must yield to 03EF.
@@ -550,11 +566,11 @@ async fn aral_loading_emits_periodic_readiness_tables_until_all_confirmed() {
     room.tick();
     assert_eq!(room.phase, RoomPhase::Running);
     assert_eq!(room.world.tick, 0);
-    check(None, true);
+    check(None, true, None);
     room.last_readiness -= Duration::from_secs(1);
     room.tick();
     assert_eq!(room.world.tick, 1);
-    check(None, false);
+    check(None, false, None);
 }
 
 #[tokio::test]
