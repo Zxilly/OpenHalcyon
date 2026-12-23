@@ -313,3 +313,36 @@ async fn varya_storm_exposes_only_the_victim_for_the_two_second_flash_at_long_ra
         });
     }
 }
+
+/// ARAL also expires pulses before its frames are collected.
+#[tokio::test]
+async fn varya_storm_starts_its_cooldown_when_the_effect_runs_out() {
+    aral(EntityTemplate::Varya, |r, rx| {
+        storm(r);
+        let mut started = None;
+        for _ in 0..12 * TICK_HZ {
+            let sent = advance(r, rx, 1);
+            if sent
+                .iter()
+                .filter_map(grant)
+                .any(|g| g.prefix.source == 1500 && g.prefix.definition == Def::VaryaStorm.as_raw())
+            {
+                started = Some(r.world.tick);
+            }
+            let cooldowns: Vec<_> = sent
+                .iter()
+                .filter(|m| m.is(Opcode::ModifyCooldown))
+                .map(|m| ModifyCooldownBody::read_exact_or_padded(&m.body).unwrap())
+                .filter(|row| row.owner == 1500 && row.key == 0x1419_2931)
+                .map(|row| (row.value, row.mode))
+                .collect();
+            if started.is_some_and(|tick| r.world.tick == tick + 10 * TICK_HZ) {
+                // #36651
+                assert_eq!(cooldowns, [(90., 1)]);
+            } else {
+                assert!(cooldowns.is_empty(), "tick {}", r.world.tick);
+            }
+        }
+        assert!(started.is_some());
+    });
+}

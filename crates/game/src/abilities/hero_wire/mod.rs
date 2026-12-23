@@ -1738,11 +1738,12 @@ fn full_cooldown(world: &World, actor: u32, slot: AbilitySlot, key: u32) -> Opti
 }
 
 /// These moves send [`full_cooldown`] when their effect ends, not on release
-/// (ff8a37e1 #9435). The recording has no Weapon Path
+/// (ff8a37e1 #9435 and #36651). The recording has no Weapon Path
 /// blink, so that one still starts its timer on release.
 fn cooldown_follows_effect(world: &World, actor: u32, type_id: u16, slot: AbilitySlot) -> bool {
     match (EntityTemplate::from_raw(type_id), slot) {
         (Some(EntityTemplate::Idris), AbilitySlot::A) => !world.idris_unlocked_paths(actor).0,
+        (Some(EntityTemplate::Varya), AbilitySlot::C) => true,
         _ => false,
     }
 }
@@ -4643,7 +4644,7 @@ fn collect_tick_frames_with_scope(
     chakram::collect(world, state, events, &mut frames);
     baptiste::advance(world, state, &mut frames);
     skye_volley::advance(world, state, &mut frames);
-    varya::advance_storm(world.tick, state, &mut frames);
+    varya::advance_storm(world, state, &mut frames);
     field::launch(world, state, views, seats, scope, &mut frames);
     ylva::attacks(world, events, state, &mut frames);
     skye::collect(world, state, views, events, scope, &mut frames);

@@ -3,7 +3,7 @@ use super::conditional_casts::tick_peers;
 use super::*;
 use halcyon_protocol::{CancelAbilityBody, RequestCancelAbilityBody};
 
-fn button(selector: u8) -> Message {
+pub(super) fn button(selector: u8) -> Message {
     RequestTargetAbilityBody {
         target: u32::MAX,
         selector,
@@ -11,7 +11,7 @@ fn button(selector: u8) -> Message {
     .encode_padded()
 }
 
-fn cancel(selector: u8) -> Message {
+pub(super) fn cancel(selector: u8) -> Message {
     RequestCancelAbilityBody {
         ability_slot: selector,
         cancel_flag: 0,

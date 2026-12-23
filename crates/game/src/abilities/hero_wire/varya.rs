@@ -11,6 +11,8 @@ use halcyon_sim::{CombatEvent, Event, HeroAbilityEvent, SimBuffKind, TICK_HZ, Wo
 
 use crate::abilities::cooldowns::SHARED_ATTACK_KEY as CHAIN_COOLDOWN_KEY;
 
+const STORM_COOLDOWN_KEY: u32 = halcyon_data::fnv1a_32_const("Ability__Varya__C");
+
 pub(super) mod arc;
 
 // ARAL 00 #21930, #63705, #92746 and ARAL 07 #18121. Each rank
@@ -321,10 +323,11 @@ pub(super) fn storm(
 }
 
 pub(super) fn advance_storm(
-    tick: u64,
+    world: &World,
     state: &mut AbilityWireState,
     frames: &mut AbilityTickFrames,
 ) {
+    let tick = world.tick;
     for i in 0..state.varya_pulses.len() {
         let pulse = state.varya_pulses[i];
         if matches!(pulse.effect, Effect::StormCast { started } if tick == started + TICK_HZ) {
@@ -336,6 +339,25 @@ pub(super) fn advance_storm(
                     target: None,
                 },
                 vec![windup.live()],
+            ));
+        }
+        // The cooldown starts when 979 runs out, 10 s after the cast
+        // (ff8a37e1 #36651 and #66840). A cancelled storm has no pulse left.
+        if matches!(pulse.effect, Effect::Storm)
+            && pulse.expires == tick
+            && let Some(cooldown) = super::full_cooldown(
+                world,
+                pulse.source,
+                halcyon_sim::AbilitySlot::C,
+                STORM_COOLDOWN_KEY,
+            )
+        {
+            frames.impact_and_cleanup.push((
+                TargetedDelivery::VisibleTo {
+                    source: pulse.source,
+                    target: None,
+                },
+                vec![cooldown],
             ));
         }
     }
@@ -364,10 +386,13 @@ pub(super) fn cancel_storm(
     });
 }
 
+/// This runs before the tick's frames are collected. Barrier and Storm still
+/// have a message to send on their last tick, so they go one tick later.
 pub(in crate::abilities) fn expire(state: &mut AbilityWireState, tick: u64) {
     state.varya_pulses.retain(|pulse| {
         pulse.expires > tick
-            || pulse.expires == tick && matches!(pulse.effect, Effect::Barrier { .. })
+            || pulse.expires == tick
+                && matches!(pulse.effect, Effect::Barrier { .. } | Effect::Storm)
     });
 }
 

@@ -979,10 +979,11 @@ async fn all_57_playable_heroes_emit_authentic_typed_wire_packets_for_abc() {
             let mut witness_msgs = Vec::new();
             // Skye A publishes its timer at the end of the three-second
             // channel. Include the initial release step and the closing tick.
-            // Idris A waits for its 4 s attack window.
+            // Idris A waits for its 4 s attack window, Varya C for its 10 s storm.
             let ticks = match (EntityTemplate::from_raw(type_id), slot) {
                 (Some(EntityTemplate::Skye), AbilitySlot::A) => 3 * TICK_HZ + 1,
                 (Some(EntityTemplate::Idris), AbilitySlot::A) => 5 * TICK_HZ,
+                (Some(EntityTemplate::Varya), AbilitySlot::C) => 12 * TICK_HZ,
                 _ => 55,
             };
             for _ in 0..ticks {
@@ -5735,6 +5736,7 @@ mod leo;
 mod lyra;
 mod recast_admission;
 mod shin_recasts;
+mod varya_cooldown;
 mod ylva_attacks;
 
 #[tokio::test]
