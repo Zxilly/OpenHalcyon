@@ -2,12 +2,46 @@ use super::*;
 use crate::modes::aral::fixtures::bytes;
 use halcyon_protocol::{Opcode, SetMinimapSpawnPhaseBody};
 use halcyon_sim::map_5v5::CampVisibilityState5v5;
+use halcyon_sim::{Command, Kind};
 
 fn rise() -> World {
     let data = halcyon_data::GameData::builtin();
     let mut world = World::from_data(7, 10, data).unwrap();
     world.use_sovereigns_rise_5v5(Some(data)).unwrap();
     world
+}
+
+fn solo_rise() -> World {
+    let mut world = rise();
+    world.configure_solo_rise_owner(0);
+    assert!(world.is_solo_rise());
+    world
+}
+
+fn camp_state(actor: u32, viewer: u8, state: CampVisibilityState) -> Message {
+    Message::camp_visibility(actor, viewer, state)
+}
+
+/// Steps from just before the first neutral birth to the tick that lights the icons.
+fn populate(world: &mut World, markers: &mut CampMarkers) -> (Batch, [Batch; 2]) {
+    world.tick = map_5v5::CAMP_SPAWN_TICK - 1;
+    while world.tick < map_5v5::CAMP_MARKER_ACTIVE_TICK - 1 {
+        world.step();
+        let (observer, [blue, red]) = markers.update(world);
+        assert!(observer.is_empty() && blue.is_empty() && red.is_empty());
+    }
+    world.step();
+    markers.update(world)
+}
+
+fn keyframe_mask(markers: &CampMarkers, world: &World, viewer: u8, actor: u32) -> [u8; 8] {
+    let mut rows = Vec::new();
+    markers.append_keyframe(&mut rows, world, viewer);
+    rows.iter()
+        .map(|row| EntitySpawnBody::read_body(&row.body).unwrap())
+        .find(|body| body.actor == actor)
+        .unwrap()
+        .visibility_mask
 }
 
 #[test]
@@ -204,4 +238,126 @@ fn rise_pairs_all_44_sight_changes_and_six_clears_with_native_marker_order() {
         total += rows.len();
     }
     assert_eq!(total, 100);
+}
+
+#[test]
+fn solo_rise_broadcasts_eight_viewers_after_one_timer_per_camp() {
+    use CampVisibilityState::{EmptyHidden, PopulatedHidden, PopulatedVisible};
+    let mut world = solo_rise();
+    let mut markers = CampMarkers::default();
+    world.tick = 389;
+    let (observer, [blue, red]) = markers.update(&world);
+    assert!(observer.is_empty() && blue.is_empty() && red.is_empty());
+    world.tick = 390;
+    let (observer, [blue, red]) = markers.update(&world);
+    // #7013..7120: one 0478 and viewers 0..=7 for each of the 12 camps.
+    let armed: Vec<_> = (6580..6592)
+        .flat_map(|actor| {
+            std::iter::once(Message::minimap_spawn_phase(
+                actor,
+                20.,
+                MinimapSpawnPhase::Countdown,
+            ))
+            .chain((0..8).map(move |viewer| camp_state(actor, viewer, EmptyHidden)))
+        })
+        .collect();
+    assert_eq!(armed.len(), 108);
+    assert_eq!(blue, armed);
+    assert_eq!((observer.len(), red.len()), (24, 24));
+
+    // #10244..10339: no timer and no 042B accompany the first population.
+    let (observer, [blue, red]) = populate(&mut world, &mut markers);
+    let populated: Vec<_> = (6580..6592)
+        .flat_map(|actor| {
+            (0..8).map(move |viewer| {
+                let state = if viewer == 0 {
+                    PopulatedVisible
+                } else {
+                    PopulatedHidden
+                };
+                camp_state(actor, viewer, state)
+            })
+        })
+        .collect();
+    assert_eq!(populated.len(), 96);
+    assert_eq!(blue, populated);
+    assert_eq!((observer.len(), red.len()), (12, 12));
+    let (observer, [blue, red]) = markers.update(&world);
+    assert!(observer.is_empty() && blue.is_empty() && red.is_empty());
+}
+
+#[test]
+fn a_red_clear_reaches_the_solo_stream_but_not_a_pvp_blue_seat() {
+    use CampVisibilityState::{EmptyVisible, PopulatedVisible};
+    for solo in [true, false] {
+        let mut world = if solo { solo_rise() } else { rise() };
+        let mut markers = CampMarkers::default();
+        world.tick = 390;
+        markers.update(&world);
+        populate(&mut world, &mut markers);
+        let red_hero = (0..10)
+            .find(|&seat| world.entities[seat].team == 1)
+            .unwrap();
+        let home = world.entities.position(red_hero);
+        let distance = |p: halcyon_sim::Position| (p.x - home.x).hypot(p.y - home.y);
+        let camp = world
+            .minimap_camps()
+            .into_iter()
+            .filter(|camp| !is_boss(*camp))
+            .min_by(|a, b| distance(a.position).total_cmp(&distance(b.position)))
+            .unwrap();
+        world.entities.set_position(red_hero, camp.position);
+        world.step();
+        let (_, [blue, red]) = markers.update(&world);
+        let revealed = [
+            camp_state(camp.actor, 2, PopulatedVisible),
+            visibility(camp.actor, 2, MASK_NORMAL),
+        ];
+        assert_eq!(red, revealed);
+        let solo_mask = [15, 0, 1, 0, 0, 0, 0, 0];
+        assert_eq!(keyframe_mask(&markers, &world, 2, camp.actor), solo_mask);
+        let mask = keyframe_mask(&markers, &world, 1, camp.actor);
+        if solo {
+            assert_eq!(blue, revealed);
+            assert_eq!(mask, solo_mask);
+        } else {
+            assert!(blue.is_empty());
+            assert_eq!(mask, [15, 0, 0, 0, 0, 0, 0, 0]);
+        }
+
+        let red_id = world.entities[red_hero].id;
+        let mut target = None;
+        let mut rows = (Vec::new(), [Vec::new(), Vec::new()]);
+        for _ in 0..20 * TICK_HZ {
+            let monster = (10..world.entities.len()).find(|&index| {
+                let at = world.entities.position(index);
+                world.entities[index].kind == Kind::Neutral
+                    && world.entities.hp(index) > 0.
+                    && (at.x - camp.position.x).hypot(at.y - camp.position.y) < 10.
+            });
+            let monster = monster.map(|index| (index, world.entities[index].id));
+            if monster != target {
+                target = monster;
+                if let Some((index, id)) = monster {
+                    world.entities.set_hp(index, 1.);
+                    world.command(red_id, Command::Attack(id)).unwrap();
+                }
+            }
+            world.step();
+            rows = markers.update(&world);
+            if !rows.0.is_empty() {
+                break;
+            }
+        }
+        let (observer, [blue, red]) = rows;
+        // As #24360/24361: the global index first, then the team that saw it.
+        let cleared = [0, 2].map(|viewer| camp_state(camp.actor, viewer, EmptyVisible));
+        assert_eq!(observer, cleared[..1]);
+        assert_eq!(red, cleared[1..]);
+        if solo {
+            assert_eq!(blue, cleared);
+        } else {
+            assert!(blue.is_empty());
+        }
+    }
 }

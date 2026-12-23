@@ -23,8 +23,12 @@ struct Projection {
     phase: Phase,
 }
 
+/// Index 0 is the observer, 1 and 2 are the teams. Solo Rise also declares the
+/// five indexes above them, which no recipient ever occupies.
+const VIEWERS: usize = 8;
+
 #[derive(Default)]
-pub(crate) struct CampMarkers(HashMap<u32, [Option<Projection>; 3]>);
+pub(crate) struct CampMarkers(HashMap<u32, [Option<Projection>; VIEWERS]>);
 
 fn is_populated(state: CampVisibilityState) -> bool {
     matches!(
@@ -42,7 +46,11 @@ impl Projection {
         previous: Option<Self>,
     ) -> Self {
         use CampVisibilityState::*;
-        let visibility = camp.cached_visibility[usize::from(viewer)]
+        let visibility = camp
+            .cached_visibility
+            .get(usize::from(viewer))
+            .copied()
+            .flatten()
             .map(|state| CampVisibilityState::from_wire(state as u8))
             .unwrap_or_else(|| {
                 if visible {
@@ -101,7 +109,10 @@ fn is_visible(world: &World, camp: MinimapCamp, viewer: u8) -> bool {
                 .first_spawn_tick
                 .is_some_and(|first| world.tick >= first)
     } else {
-        camp.cached_visibility[usize::from(viewer)].is_none()
+        // An index above the teams has no cache entry and never sees a camp.
+        camp.cached_visibility
+            .get(usize::from(viewer))
+            .is_some_and(Option::is_none)
             && world.sees_position(viewer - 1, camp.position)
     }
 }
@@ -175,6 +186,9 @@ impl CampMarkers {
     pub(crate) fn update(&mut self, world: &World) -> (Batch, [Batch; 2]) {
         if world.uses_standard_blitz_basic_attack_phases() {
             return (Vec::new(), [Vec::new(), Vec::new()]);
+        }
+        if world.is_solo_rise() {
+            return self.update_solo_rise(world);
         }
         let mut out = std::array::from_fn::<_, 3, _>(|_| Vec::new());
         for camp in world.minimap_camps() {

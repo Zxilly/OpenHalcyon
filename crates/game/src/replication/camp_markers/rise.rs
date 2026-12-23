@@ -1,7 +1,8 @@
 //! Solo c65272bb. A minimap icon exists before its first countdown. Its
 //! visibility changes independently of both creature life and the timer.
 use super::{
-    Batch, CampMarkers, FIRST_SPAWN_COUNTDOWN, Phase, Projection, camp_marker_body, is_visible,
+    Batch, CampMarkers, FIRST_SPAWN_COUNTDOWN, Phase, Projection, VIEWERS, camp_marker_body,
+    is_visible,
 };
 use halcyon_data::EntityTemplate;
 use halcyon_protocol::{
@@ -14,6 +15,8 @@ use halcyon_sim::{MinimapCamp, TICK_HZ, World, map_5v5};
 mod tests;
 
 const MARKER_SNAPSHOT_HEALTH: f32 = 5000.;
+const BLUE_VIEWER: u8 = 1;
+const RED_VIEWER: u8 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Declaration {
@@ -88,6 +91,11 @@ impl Projection {
         tick: u64,
         previous: Option<Self>,
     ) {
+        self.append_timer(out, actor, tick, previous);
+        self.append_sight(out, actor, viewer, previous);
+    }
+
+    fn append_timer(self, out: &mut Batch, actor: u32, tick: u64, previous: Option<Self>) {
         if let Phase::Countdown { until_tick } = self.phase
             && previous.is_none_or(|prev| prev.phase != self.phase)
         {
@@ -97,6 +105,9 @@ impl Projection {
                 MinimapSpawnPhase::Countdown,
             ));
         }
+    }
+
+    fn append_sight(self, out: &mut Batch, actor: u32, viewer: u8, previous: Option<Self>) {
         if previous.is_some_and(|prev| prev.visibility == self.visibility) {
             return;
         }
@@ -120,6 +131,46 @@ impl Projection {
 }
 
 impl CampMarkers {
+    fn project_rise(&self, world: &World, camp: MinimapCamp, viewer: u8) -> Option<Projection> {
+        let previous = self
+            .0
+            .get(&camp.actor)
+            .and_then(|states| states[usize::from(viewer)]);
+        Projection::rise(world, camp, viewer, previous)
+    }
+
+    /// The only human in a Solo match receives every viewer's camp state.
+    /// Each camp sends one timer and then its changed viewers in ascending order
+    /// (#7013..7120, #10244..10339). The timer follows Blue's own knowledge, so a
+    /// clear Blue has not seen does not reveal when the camp returns.
+    pub(super) fn update_solo_rise(&mut self, world: &World) -> (Batch, [Batch; 2]) {
+        let mut observer = Vec::new();
+        let mut blue = Vec::new();
+        let mut red = Vec::new();
+        for camp in world.minimap_camps() {
+            let next: [_; VIEWERS] =
+                std::array::from_fn(|viewer| self.project_rise(world, camp, viewer as u8));
+            let states = self.0.entry(camp.actor).or_default();
+            let timer = usize::from(BLUE_VIEWER);
+            if let Some(next) = next[timer] {
+                next.append_timer(&mut blue, camp.actor, world.tick, states[timer]);
+            }
+            for (viewer, (previous, next)) in (0..).zip(states.iter_mut().zip(next)) {
+                let Some(next) = next else { continue };
+                next.append_sight(&mut blue, camp.actor, viewer, *previous);
+                match viewer {
+                    0 => next.append_rise(&mut observer, camp.actor, viewer, world.tick, *previous),
+                    RED_VIEWER => {
+                        next.append_rise(&mut red, camp.actor, viewer, world.tick, *previous);
+                    }
+                    _ => {}
+                }
+                *previous = Some(next);
+            }
+        }
+        (observer, [blue, red])
+    }
+
     pub(super) fn append_rise(
         &self,
         out: &mut Batch,
@@ -134,8 +185,7 @@ impl CampMarkers {
         }
         let mut updates = Vec::new();
         for &camp in &camps {
-            let previous = self.0.get(&camp.actor).and_then(|v| v[usize::from(viewer)]);
-            let current = Projection::rise(world, camp, viewer, previous);
+            let current = self.project_rise(world, camp, viewer);
             let mut body =
                 camp_marker_body(camp.actor, camp.template.as_raw(), camp.slot, camp.position);
             body.forward = map_5v5::camp_marker_forward(camp.actor);
@@ -146,8 +196,16 @@ impl CampMarkers {
                 body.hp = MARKER_SNAPSHOT_HEALTH;
                 body.max_hp = MARKER_SNAPSHOT_HEALTH;
                 body.set_stat_level(1.);
-                if viewer != 0 && current.is_some_and(Projection::seen) {
-                    body.visibility_mask[usize::from(viewer)] = MASK_NORMAL;
+                // A Solo checkpoint carries both teams' sight. PvP only its own.
+                let both_teams = mode == Declaration::Keyframe && world.is_solo_rise();
+                for team in [BLUE_VIEWER, RED_VIEWER] {
+                    if (team == viewer || both_teams)
+                        && self
+                            .project_rise(world, camp, team)
+                            .is_some_and(Projection::seen)
+                    {
+                        body.visibility_mask[usize::from(team)] = MASK_NORMAL;
+                    }
                 }
             }
             out.push(body.encode());
