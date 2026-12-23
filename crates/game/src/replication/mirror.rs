@@ -19,6 +19,7 @@ use halcyon_protocol::{
     ItemGrantBody, Message, MoveToBody, Opcode, PositionBody, ResourceChange, ServerMoveBody,
     StopActorBody, TeleportToBody, VisibilityBody, ce::KnownQueue,
 };
+use halcyon_sim::emotes::{EMOTE_TAUNT_TICKS, EMOTE_TAUNT_VOICE_COOLDOWN_TICKS};
 use halcyon_sim::{
     ActiveSimBuff, ActorShieldState, ForcedMoveKind, Kind, MoveSpeedSnapshot, Position,
     SimBuffKind, TICK_HZ, World,
@@ -124,6 +125,80 @@ pub(crate) fn encode_recall_cancel_buffs(actor_id: u32, out: &mut Batch) {
             out.push(msg);
         }
     }
+}
+
+/// First internal instance of the taunt buffs, two per taunt, below the minion
+/// stat instances at `0x50_0000`.
+const EMOTE_TAUNT_BUFF_INSTANCE_BASE: u32 = 0x34_0000;
+const EMOTE_TAUNT_INSTANCE_PAIRS: u32 = 0x8_0000;
+
+/// The animation and voice cooldown instances of one taunt.
+const fn emote_taunt_buff_instances(application: u32) -> [u32; 2] {
+    let first = EMOTE_TAUNT_BUFF_INSTANCE_BASE + application % EMOTE_TAUNT_INSTANCE_PAIRS * 2;
+    [first, first + 1]
+}
+
+/// `0415`, `043E`/41 and, unless the voice line is still cooling down, `043E`/42
+/// (b98d3255 #10198..#10200). A taunt has no `0428`.
+pub(crate) fn encode_emote_taunt_started(
+    actor_id: u32,
+    type_id: u16,
+    application: u32,
+    starts_voice_cooldown: bool,
+    out: &mut Batch,
+) {
+    let wire = wire_id(actor_id);
+    let Some(selector) = crate::abilities::catalog::emote_taunt_selector(type_id) else {
+        return;
+    };
+    if wire == u16::MAX {
+        return;
+    }
+    let actor = u32::from(wire);
+    out.push(Message::ability_target_used(actor, u32::MAX, selector));
+    let [taunt, voice_cooldown] = emote_taunt_buff_instances(application);
+    let voice = starts_voice_cooldown.then_some((
+        voice_cooldown,
+        BuffDefinition::EmoteTauntVoCooldown,
+        EMOTE_TAUNT_VOICE_COOLDOWN_TICKS,
+    ));
+    for (instance, definition, ticks) in
+        std::iter::once((taunt, BuffDefinition::EmoteTaunt, EMOTE_TAUNT_TICKS)).chain(voice)
+    {
+        out.extend(
+            BuffApplication {
+                prefix: BuffPrefix::timed_self(
+                    actor,
+                    instance,
+                    definition,
+                    ticks as f32 / TICK_HZ as f32,
+                ),
+                extras: None,
+                suffix: &[0; 6],
+            }
+            .to_message()
+            .ok(),
+        );
+    }
+}
+
+/// `0445` for the animation only. b98d3255 lets the voice cooldown run out.
+pub(crate) fn encode_emote_taunt_interrupted(actor_id: u32, application: u32, out: &mut Batch) {
+    let wire = wire_id(actor_id);
+    if wire == u16::MAX {
+        return;
+    }
+    let [taunt, _] = emote_taunt_buff_instances(application);
+    out.extend(
+        BuffMutation {
+            target: u32::from(wire),
+            instance: taunt,
+            change: BuffChange::Cancel,
+            padding: &[0; 6],
+        }
+        .to_message()
+        .ok(),
+    );
 }
 
 /// Encodes Recall completion and returns any cancellation to flush after landing heals.
@@ -2288,6 +2363,57 @@ mod tests {
             "client-local def=254 decay over t=15..35s must emit zero 0x041C[18] spam, got {}",
             after_travel_ramp.len()
         );
+    }
+
+    #[test]
+    fn taunt_encoders_emit_the_captured_bytes() {
+        // Lance as actor 1501 in b98d3255. Only the buff instances are ours.
+        const ACTOR: [u8; 4] = [0, 0, 0x05, 0xdd];
+        let lance = halcyon_data::EntityTemplate::Lance.as_raw();
+        let actor_id = (1..=10)
+            .find(|&id| wire_id(id) == 1501)
+            .expect("a hero uses 1501");
+        let application = |instance: u32, seconds: [u8; 2], definition: u16| {
+            let body = [
+                &ACTOR[..],
+                &ACTOR,
+                &seconds,
+                &instance.to_be_bytes(),
+                &definition.to_be_bytes(),
+                &[0; 6],
+            ]
+            .concat();
+            Message::known(Opcode::ApplyBuffCompact, body)
+        };
+        let cast = Message::known(
+            Opcode::PlayTargetAbility,
+            [&ACTOR[..], &[0xff; 4], &[7, 0, 0, 0, 0, 0]].concat(),
+        );
+        // The transport pads a short 0415 when it is sent.
+        let sent = |mut batch: Batch| {
+            batch.iter_mut().for_each(Message::pad_transport_body);
+            batch
+        };
+
+        let mut first = Vec::new();
+        encode_emote_taunt_started(actor_id, lance, 0, true, &mut first);
+        assert_eq!(
+            sent(first),
+            [
+                cast.clone(),
+                application(0x34_0000, [0x40, 0], 41),
+                application(0x34_0001, [0x4b, 0x80], 42),
+            ]
+        );
+
+        let mut repeat = Vec::new();
+        encode_emote_taunt_started(actor_id, lance, 1, false, &mut repeat);
+        assert_eq!(sent(repeat), [cast, application(0x34_0002, [0x40, 0], 41)]);
+
+        let mut cancel = Vec::new();
+        encode_emote_taunt_interrupted(actor_id, 1, &mut cancel);
+        let body = [&ACTOR[..], &0x34_0002_u32.to_be_bytes(), &[0; 6]].concat();
+        assert_eq!(cancel, [Message::known(Opcode::CancelBuff, body)]);
     }
 
     #[test]

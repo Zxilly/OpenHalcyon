@@ -928,6 +928,33 @@ impl Room {
                         );
                     }
                 }
+                Event::Lifecycle(LifecycleEvent::EmoteTauntStarted {
+                    id,
+                    application,
+                    starts_voice_cooldown,
+                    was_moving,
+                }) => {
+                    if let Some(idx) = self.world.entities.gameplay_index(id) {
+                        if was_moving {
+                            let pos = self.world.entities.position(idx);
+                            out.push(point_move::stop(&self.world, id, pos));
+                        }
+                        crate::replication::mirror::encode_emote_taunt_started(
+                            id,
+                            self.world.entities[idx].type_id,
+                            application,
+                            starts_voice_cooldown,
+                            &mut out,
+                        );
+                    }
+                }
+                Event::Lifecycle(LifecycleEvent::EmoteTauntInterrupted { id, application }) => {
+                    crate::replication::mirror::encode_emote_taunt_interrupted(
+                        id,
+                        application,
+                        &mut out,
+                    );
+                }
                 Event::Lifecycle(LifecycleEvent::RecallInterrupted { id }) => {
                     crate::replication::mirror::encode_recall_cancel_buffs(id, &mut out);
                 }

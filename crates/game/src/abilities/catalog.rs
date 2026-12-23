@@ -1020,16 +1020,32 @@ pub(crate) fn withdraw_selector(type_id: u16) -> Option<u8> {
 /// Returns `true` if `m` is a client `0x0411 RequestTargetAbility` requesting Recall / Withdraw
 /// for `hero` (`target == u32::MAX || target == actor_wire` and `selector == withdraw_selector(hero)`).
 pub(crate) fn is_withdraw_request(hero: u16, actor_wire: u32, m: &Message) -> bool {
+    requests_untargeted_selector(withdraw_selector(hero), actor_wire, m)
+}
+
+/// `Emote_Taunt` sits directly before the default attack in every hero's
+/// `AbilitySet`. Lance's default is 8 and b98d3255 plays its taunt as 7.
+pub(crate) fn emote_taunt_selector(type_id: u16) -> Option<u8> {
+    let template = halcyon_data::EntityTemplate::from_raw(type_id)?;
+    halcyon_data::hero_basic_attack_profile(template)?
+        .default_selector
+        .checked_sub(1)
+}
+
+/// Whether `m` is a client `0x0411` asking `hero` to play its taunt.
+pub(crate) fn is_emote_taunt_request(hero: u16, actor_wire: u32, m: &Message) -> bool {
+    requests_untargeted_selector(emote_taunt_selector(hero), actor_wire, m)
+}
+
+/// Whether `m` is a `0x0411` for `expected` with no target or the actor itself.
+fn requests_untargeted_selector(expected: Option<u8>, actor_wire: u32, m: &Message) -> bool {
     if !m.is(Opcode::RequestTargetAbility) {
         return false;
     }
-    let Some(expected_selector) = withdraw_selector(hero) else {
-        return false;
-    };
     let Ok(Fields::Live(LiveFields::AbilityTarget { target, selector })) = m.fields() else {
         return false;
     };
-    selector == expected_selector && (target == u32::MAX || target == actor_wire)
+    expected == Some(selector) && (target == u32::MAX || target == actor_wire)
 }
 
 /// Replays can begin between a hero declaration and an ability release.
@@ -1040,7 +1056,12 @@ pub(crate) fn known_release_selector(opcode: Opcode, selector: u8) -> bool {
         return true;
     }
     HERO_SLOT_PROFILES.iter().any(|hero| {
-        (opcode == Opcode::PlayTargetAbility && withdraw_selector(hero.type_id) == Some(selector))
+        (opcode == Opcode::PlayTargetAbility
+            && [
+                withdraw_selector(hero.type_id),
+                emote_taunt_selector(hero.type_id),
+            ]
+            .contains(&Some(selector)))
             || hero.selectors.iter().any(|entry| {
                 entry.selector == selector
                     && match opcode {
@@ -1504,6 +1525,10 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
         ) => {
             if is_withdraw_request(hero, wire, &m) {
                 let _ = room.world.command(id, Command::Recall);
+                return Vec::new();
+            }
+            if is_emote_taunt_request(hero, wire, &m) {
+                let _ = room.world.command(id, Command::EmoteTaunt);
                 return Vec::new();
             }
             let Some(intent) = decode_cast_intent(hero, &CastTargets::for_seat(room, seat), &m)

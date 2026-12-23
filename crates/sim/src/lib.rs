@@ -29,6 +29,7 @@ pub use ecs::components::{
     ActorVitals,
 };
 pub use ecs::control::Displacement;
+pub use ecs::emotes;
 pub use ecs::events::{
     ActiveCombatChild, ActiveSimBuff, ArcRecursionPhase, AssistShare, AttackItem, AttackItemChange,
     AttackItemState, CastProjectile, CombatEvent, CombatFeedback, DamagePresentation,

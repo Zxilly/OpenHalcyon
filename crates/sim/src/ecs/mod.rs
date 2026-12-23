@@ -4,6 +4,7 @@ pub(crate) mod buffs;
 pub(crate) mod cadence;
 pub(crate) mod components;
 pub(crate) mod control;
+pub mod emotes;
 pub(crate) mod events;
 pub(crate) mod feedback;
 pub(crate) mod fixed_tick;

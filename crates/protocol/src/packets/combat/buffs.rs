@@ -67,6 +67,10 @@ pub enum BuffDefinition {
     Fear = 36,
     DelayedKill = 38,
     DelayedDestroy = 39,
+    /// `Buff_Emote_Taunt`: the taunt animation, cancelled when interrupted.
+    EmoteTaunt = 41,
+    /// `Buff_Emote_Taunt_VO_Cooldown`: never cancelled early.
+    EmoteTauntVoCooldown = 42,
     Stasis = 43,
     AmbientGoldPayout = 44,
     AmbientGoldStacks = 45,
@@ -811,6 +815,8 @@ impl BuffDefinition {
             36 => Self::Fear,
             38 => Self::DelayedKill,
             39 => Self::DelayedDestroy,
+            41 => Self::EmoteTaunt,
+            42 => Self::EmoteTauntVoCooldown,
             43 => Self::Stasis,
             44 => Self::AmbientGoldPayout,
             45 => Self::AmbientGoldStacks,
@@ -1944,6 +1950,17 @@ mod tests {
     }
 
     #[test]
+    fn taunt_cancel_round_trips_the_captured_packet() {
+        let body = [0, 0, 5, 0xdd, 0, 0, 0x14, 0x6a, 0, 0, 0, 0, 0, 0];
+        let message = Message::new(crate::wire_opcode::CancelBuff, body.to_vec());
+        let action = message.buff_mutation().unwrap();
+        assert_eq!((action.target, action.instance), (1501, 0x146a));
+        assert_eq!(action.change, BuffChange::Cancel);
+        assert_eq!(action.padding, [0; 6]);
+        assert_eq!(action.to_message().unwrap(), message);
+    }
+
+    #[test]
     fn duration_cancel_and_timeout_keep_the_actor_instance_key() {
         for (opcode, prefix) in [
             (crate::wire_opcode::ModifyBuffDuration, 12),
@@ -2087,6 +2104,31 @@ mod tests {
     }
 
     #[test]
+    fn taunt_buffs_round_trip_the_captured_packets() {
+        // b98d3255 #10199 and #10200, after the 0415 with selector 7.
+        assert_captured_self_buff(
+            [
+                0x04, 0x3e, 0x00, 0x00, 0x05, 0xdd, 0x00, 0x00, 0x05, 0xdd, 0x40, 0x00, 0x00, 0x00,
+                0x14, 0x6a, 0x00, 0x29, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+            1501,
+            0x4000,
+            0x146a,
+            BuffDefinition::EmoteTaunt,
+        );
+        assert_captured_self_buff(
+            [
+                0x04, 0x3e, 0x00, 0x00, 0x05, 0xdd, 0x00, 0x00, 0x05, 0xdd, 0x4b, 0x80, 0x00, 0x00,
+                0x14, 0x6b, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+            1501,
+            0x4b80,
+            0x146b,
+            BuffDefinition::EmoteTauntVoCooldown,
+        );
+    }
+
+    #[test]
     fn celeste_death_effect_round_trips_the_captured_packet() {
         // 8033dd36 #42465, after Celeste's death counters.
         assert_captured_self_buff(
@@ -2177,6 +2219,8 @@ mod tests {
             (BuffDefinition::SkaarfUltSlow, 483),
             (BuffDefinition::AttachCamera, 17),
             (BuffDefinition::DelayedDestroy, 39),
+            (BuffDefinition::EmoteTaunt, 41),
+            (BuffDefinition::EmoteTauntVoCooldown, 42),
             (BuffDefinition::SkaarfGoopPoolSlow, 488),
             (BuffDefinition::SkaarfBurningGoopSlow, 489),
             (BuffDefinition::SkaarfBurn, 493),

@@ -1273,6 +1273,18 @@ impl Room<'_> {
         RECALL_CHANNEL_TICKS
     }
 
+    /// Crowd control that refuses standing actions such as Recall and taunts.
+    pub(crate) fn channel_crowd_controlled(&self, i: usize) -> bool {
+        let tick = self.tick;
+        let status = self.entities.status(i);
+        status.stun.active(tick)
+            || status.root.active(tick)
+            || status.silence.active(tick)
+            || self.entities.hero_kit(i).is_some_and(|k| {
+                tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
+            })
+    }
+
     pub(crate) fn begin_recall(&mut self, i: usize) -> Result<(), &'static str> {
         let tick = self.tick;
         if self.winner.is_some() {
@@ -1290,18 +1302,8 @@ impl Room<'_> {
         if self.blitz_prep_active() {
             return Err("blitz prep active");
         }
-        {
-            let status = self.entities.status(i);
-            let kit_cc = self.entities.hero_kit(i).is_some_and(|k| {
-                tick < k.fear_until || tick < k.sleep_until || tick < k.taunt_until
-            });
-            if status.stun.active(tick)
-                || status.root.active(tick)
-                || status.silence.active(tick)
-                || kit_cc
-            {
-                return Err("crowd controlled");
-            }
+        if self.channel_crowd_controlled(i) {
+            return Err("crowd controlled");
         }
         let id = self.entities[i].id;
         let seat = id
@@ -1311,6 +1313,7 @@ impl Room<'_> {
         if seat >= 10 {
             return Err("not a hero");
         }
+        self.interrupt_emote_taunt(i);
         let duration_ticks = self.recall_channel_ticks();
         self.entities.set_order(i, Command::Stop);
         self.entities.combat_clock_mut(i).winding = None;
@@ -1357,7 +1360,9 @@ impl Room<'_> {
         }
     }
 
+    /// Hero commands also end a running taunt emote.
     pub(crate) fn interrupt_recall_from_command(&mut self, i: usize) {
+        self.interrupt_emote_taunt(i);
         let id = self.entities[i].id;
         let Some(seat) = id.checked_sub(1).and_then(|s| usize::try_from(s).ok()) else {
             return;

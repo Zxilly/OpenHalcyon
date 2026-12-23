@@ -188,6 +188,7 @@ pub enum Command {
         target: ItemTarget,
     },
     Recall,
+    EmoteTaunt,
     Stop,
 }
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -475,6 +476,7 @@ pub struct RoomState {
     pub(crate) actor_deltas: ActorDeltaBatch,
     pub(crate) true_sight_active: bool,
     pub(crate) recall_states: [Option<crate::maps::sovereigns_5v5::RecallState>; 10],
+    pub(crate) emote_taunts: super::emotes::EmoteTaunts,
     /// In ARAL, once a hero leaves their spawn platform alive, the shop stays
     /// locked until they die and respawn.
     pub(crate) aral_left_spawn: [bool; 6],
@@ -2420,6 +2422,7 @@ impl Room<'_> {
                 actor_deltas: ActorDeltaBatch::default(),
                 true_sight_active: false,
                 recall_states: [None; 10],
+                emote_taunts: Default::default(),
                 aral_left_spawn: [false; 6],
                 active_buff_cache: super::buffs::Ledger::default(),
             }),
@@ -3039,6 +3042,7 @@ impl Room<'_> {
                 Command::MoveTo(_)
                     | Command::Attack(_)
                     | Command::Recall
+                    | Command::EmoteTaunt
                     | Command::Cast {
                         slot: AbilitySlot::A | AbilitySlot::B,
                         ..
@@ -3050,7 +3054,11 @@ impl Room<'_> {
         if self.lance_recovering(i)
             && matches!(
                 cmd,
-                Command::MoveTo(_) | Command::Attack(_) | Command::Cast { .. } | Command::Recall
+                Command::MoveTo(_)
+                    | Command::Attack(_)
+                    | Command::Cast { .. }
+                    | Command::Recall
+                    | Command::EmoteTaunt
             )
         {
             return Err("recovering");
@@ -3096,6 +3104,7 @@ impl Room<'_> {
                 return Err("outside lane");
             }
             Command::Recall => return self.begin_recall(i),
+            Command::EmoteTaunt => return self.begin_emote_taunt(i),
             Command::Buy(item) => return self.buy(i, item).map(|_| ()),
             Command::Sell { instance } => {
                 return self.sell_item(self.entities[i].id, instance).map(|_| ());
@@ -4244,6 +4253,7 @@ impl Room<'_> {
             match self.entities.order(i) {
                 Command::Stop
                 | Command::Recall
+                | Command::EmoteTaunt
                 | Command::Buy(_)
                 | Command::Sell { .. }
                 | Command::DeployVisionTotem { .. }

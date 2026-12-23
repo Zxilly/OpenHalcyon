@@ -795,6 +795,179 @@ fn withdraw_selector_matches_binary_default_minus_four_and_decodes_c2s_recall() 
 }
 
 #[test]
+fn taunt_selector_precedes_the_default_attack_and_decodes_the_client_request() {
+    for hero in all_heroes() {
+        let selector = emote_taunt_selector(hero.type_id).expect("every hero can taunt");
+        assert_eq!(
+            withdraw_selector(hero.type_id).map(|withdraw| withdraw + 3),
+            Some(selector),
+            "{}",
+            hero.hero_id
+        );
+        assert!(known_release_selector(Opcode::PlayTargetAbility, selector));
+        // A taunt request must never reach the ability decoder as a cast.
+        assert!(
+            selector_spec(hero.type_id, selector).is_none(),
+            "{}",
+            hero.hero_id
+        );
+    }
+    let lance = halcyon_data::EntityTemplate::Lance.as_raw();
+    assert_eq!(emote_taunt_selector(lance), Some(7));
+    for (target, selector, accepted) in [
+        (u32::MAX, 7, true),
+        (1501, 7, true),
+        (1502, 7, false),
+        (u32::MAX, 6, false),
+        (u32::MAX, 8, false),
+    ] {
+        let request =
+            halcyon_protocol::RequestTargetAbilityBody { target, selector }.encode_padded();
+        assert_eq!(is_emote_taunt_request(lance, 1501, &request), accepted);
+    }
+}
+
+#[tokio::test]
+async fn taunt_reaches_every_viewer_and_moving_cancels_only_its_animation() {
+    const HERO: u32 = 1500;
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            talent_levels: Vec::new(),
+            difficulty: None,
+            mode: KnownQueue::CasualAral.as_str().into(),
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    let mut seats = Vec::new();
+    for seat in [0, 3] {
+        let (tx, rx) = mpsc::channel(4096);
+        room.seats[seat].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
+            generation: seat as u64 + 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        seats.push(rx);
+    }
+    // Both heroes stand together so that the opponent also sees the taunt.
+    let start = Position { x: 0., y: 4. };
+    room.world.entities.set_position(0, start);
+    room.world
+        .entities
+        .set_position(3, Position { x: 3., y: 4. });
+    let mut observer = room.test_spectator(&[0, 3]);
+    let selector = emote_taunt_selector(room.world.entities[0].type_id).unwrap();
+
+    // The taunt records of the hero in each stream after one tick.
+    let mut tick = |room: &mut Room| -> Vec<Vec<Message>> {
+        let events = room.world.step();
+        room.tick_observers(&events);
+        room.replicate(&events);
+        let mut streams: Vec<_> = seats.iter_mut().map(drain_deliveries).collect();
+        streams.push(
+            std::iter::from_fn(|| observer.try_recv().ok())
+                .flatten()
+                .collect(),
+        );
+        for stream in &mut streams {
+            stream.retain(|m| {
+                let taunt = match m.fields() {
+                    Ok(Fields::BuffApplication(buff)) => [41, 42].contains(&buff.prefix.definition),
+                    _ => [
+                        Opcode::StopActor,
+                        Opcode::PlayTargetAbility,
+                        Opcode::ModifyCooldown,
+                        Opcode::CancelBuff,
+                    ]
+                    .iter()
+                    .any(|&opcode| m.is(opcode)),
+                };
+                taunt && m.body.starts_with(&HERO.to_be_bytes())
+            });
+        }
+        streams
+    };
+    let taunt = |room: &mut Room| {
+        let request = halcyon_protocol::RequestTargetAbilityBody {
+            target: u32::MAX,
+            selector,
+        }
+        .encode_padded();
+        assert!(receive(room, 0, request).is_empty());
+    };
+    let walk = |room: &mut Room, x: f32| {
+        let goal = Command::MoveTo(Position { x, y: 4. });
+        room.world.command(1, goal).unwrap();
+    };
+    // Returns the animation instance after checking the cast and its buffs.
+    let started = |stream: &[Message], stops: bool, voice: bool| -> u32 {
+        let stop = usize::from(stops);
+        assert_eq!(stream.len(), stop + 2 + usize::from(voice), "{stream:?}");
+        assert!(!stops || stream[0].is(Opcode::StopActor), "{stream:?}");
+        assert_eq!(
+            stream[stop],
+            Message::ability_target_used(HERO, u32::MAX, selector)
+        );
+        let buffs: Vec<_> = stream[stop + 1..]
+            .iter()
+            .map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(buff)) => buff.prefix,
+                other => panic!("expected a buff, got {other:?}"),
+            })
+            .collect();
+        assert!(buffs.iter().all(|b| b.target == HERO && b.source == HERO));
+        let rows: Vec<_> = buffs
+            .iter()
+            .map(|b| (b.definition, b.duration_bits))
+            .collect();
+        let expected = [(41, 0x4000), (42, 0x4b80)];
+        assert_eq!(rows, expected[..1 + usize::from(voice)]);
+        buffs[0].instance
+    };
+
+    for _ in 0..3 {
+        tick(&mut room);
+    }
+    let first_tick = room.world.tick;
+    taunt(&mut room);
+    let first: Vec<u32> = tick(&mut room)
+        .iter()
+        .map(|stream| started(stream, false, true))
+        .collect();
+    taunt(&mut room);
+    assert!(tick(&mut room).iter().all(Vec::is_empty));
+
+    walk(&mut room, -4.);
+    for (stream, instance) in tick(&mut room).iter().zip(&first) {
+        let [cancel] = stream.as_slice() else {
+            panic!("expected one cancellation, got {stream:?}")
+        };
+        assert!(cancel.is(Opcode::CancelBuff));
+        assert_eq!(cancel.body[4..8], instance.to_be_bytes());
+    }
+
+    // Still walking, with the first voice cooldown running.
+    taunt(&mut room);
+    for (stream, instance) in tick(&mut room).iter().zip(&first) {
+        assert_ne!(started(stream, true, false), *instance);
+    }
+    while room.world.tick < first_tick + halcyon_sim::emotes::EMOTE_TAUNT_VOICE_COOLDOWN_TICKS {
+        assert!(tick(&mut room).iter().all(Vec::is_empty));
+    }
+    taunt(&mut room);
+    for stream in tick(&mut room) {
+        started(&stream, false, true);
+    }
+}
+
+#[test]
 fn bot_cast_message_enforces_catalog_input_kind_opcodes() {
     let mut world = halcyon_sim::World::new(6, 2);
     let caster_id = world.entities[0].id;

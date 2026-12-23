@@ -815,6 +815,18 @@ pub enum LifecycleEvent {
     RecallInterrupted {
         id: u32,
     },
+    /// A hero stopped to play its taunt emote. `application` is unique per taunt.
+    EmoteTauntStarted {
+        id: u32,
+        application: u32,
+        starts_voice_cooldown: bool,
+        was_moving: bool,
+    },
+    /// Another order ended the taunt before its animation ran out.
+    EmoteTauntInterrupted {
+        id: u32,
+        application: u32,
+    },
     End {
         winner: u8,
     },
