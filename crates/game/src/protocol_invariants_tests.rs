@@ -355,6 +355,16 @@ pub(crate) fn confirm_solo_roster(
     difficulty: Option<BotDifficulty>,
     seed_offset: Option<u64>,
 ) -> ConfirmedRoom {
+    confirm_solo_roster_with_teams(mode, team_heroes, difficulty, seed_offset, Vec::new())
+}
+
+fn confirm_solo_roster_with_teams(
+    mode: &str,
+    team_heroes: Option<&[&str]>,
+    difficulty: Option<BotDifficulty>,
+    seed_offset: Option<u64>,
+    teams: Vec<u8>,
+) -> ConfirmedRoom {
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
@@ -379,7 +389,7 @@ pub(crate) fn confirm_solo_roster(
             talent_levels: Vec::new(),
             match_id: id,
             players: vec![player],
-            teams: Vec::new(),
+            teams,
             mode: mode.into(),
             difficulty,
         })
@@ -467,6 +477,41 @@ pub(crate) fn confirm_solo_roster(
     };
     let _ = drain(&mut rx);
     (rooms, id, shared, rx, opening)
+}
+
+#[tokio::test]
+async fn red_solo_rise_owner_receives_all_camp_viewers() {
+    let (_rooms, _, shared, mut rx, _) =
+        confirm_solo_roster_with_teams("5v5_bots_solo", None, None, None, vec![1]);
+    let mut room = shared.lock().unwrap();
+    assert_eq!(room.world.entities[0].team, 1);
+    room.world.tick = 389;
+    let rows = run_match(&mut room, &mut rx, 1);
+    let camp_rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| row.is(Opcode::SetMinimapSpawnPhase) || row.is(Opcode::CampVisibility))
+        .collect();
+    assert_eq!(camp_rows.len(), 108);
+    for (group, actor) in camp_rows.chunks_exact(9).zip(6580..6592) {
+        assert_eq!(
+            group[0],
+            Message::minimap_spawn_phase(
+                actor,
+                20.,
+                halcyon_protocol::MinimapSpawnPhase::Countdown
+            )
+        );
+        for (viewer, row) in (0..8).zip(&group[1..]) {
+            assert_eq!(
+                *row,
+                Message::camp_visibility(
+                    actor,
+                    viewer,
+                    halcyon_protocol::CampVisibilityState::EmptyHidden
+                )
+            );
+        }
+    }
 }
 
 #[tokio::test]

@@ -187,8 +187,8 @@ impl CampMarkers {
         if world.uses_standard_blitz_basic_attack_phases() {
             return (Vec::new(), [Vec::new(), Vec::new()]);
         }
-        if world.is_solo_rise() {
-            return self.update_solo_rise(world);
+        if let Some(team) = world.solo_rise_owner_team() {
+            return self.update_solo_rise(world, team);
         }
         let mut out = std::array::from_fn::<_, 3, _>(|_| Vec::new());
         for camp in world.minimap_camps() {

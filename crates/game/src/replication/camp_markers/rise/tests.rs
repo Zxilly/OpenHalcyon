@@ -287,6 +287,56 @@ fn solo_rise_broadcasts_eight_viewers_after_one_timer_per_camp() {
 }
 
 #[test]
+fn solo_rejoin_restores_a_red_reveal_and_one_blue_timer() {
+    use CampVisibilityState::{EmptyHidden, EmptyVisible};
+    let mut world = solo_rise();
+    let mut markers = CampMarkers::default();
+    world.tick = 390;
+    markers.update(&world);
+    let camp = world
+        .minimap_camps()
+        .into_iter()
+        .find(|c| c.actor == 6585)
+        .unwrap();
+    let red = (0..10)
+        .find(|&seat| world.entities[seat].team == 1)
+        .unwrap();
+    world.entities.set_position(red, camp.position);
+    world.tick = 25 * TICK_HZ - 1;
+    world.step();
+    let (_, [blue, _]) = markers.update(&world);
+    assert!(blue.contains(&camp_state(camp.actor, RED_VIEWER, EmptyVisible)));
+
+    let mut rejoin = Vec::new();
+    markers.append_opening(&mut rejoin, &world, BLUE_VIEWER);
+    let body = rejoin
+        .iter()
+        .filter(|m| m.is(Opcode::EntitySpawn))
+        .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
+        .find(|body| body.actor == camp.actor)
+        .unwrap();
+    assert_eq!(body.visibility_mask, [15, 0, 1, 0, 0, 0, 0, 0]);
+    let rows: Vec<_> = rejoin
+        .into_iter()
+        .filter(|m| !m.is(Opcode::EntitySpawn) && m.body.starts_with(&camp.actor.to_be_bytes()))
+        .collect();
+    assert_eq!(rows.len(), 9);
+    assert_eq!(
+        rows[0],
+        Message::minimap_spawn_phase(camp.actor, 14.5, MinimapSpawnPhase::Countdown)
+    );
+    for (viewer, row) in (0..8).zip(&rows[1..]) {
+        let state = if viewer == RED_VIEWER {
+            EmptyVisible
+        } else {
+            EmptyHidden
+        };
+        assert_eq!(*row, camp_state(camp.actor, viewer, state));
+    }
+    assert!(markers.update(&world).1[0].is_empty());
+}
+
+#[test]
 fn a_red_clear_reaches_the_solo_stream_but_not_a_pvp_blue_seat() {
     use CampVisibilityState::{EmptyVisible, PopulatedVisible};
     for solo in [true, false] {

@@ -660,8 +660,8 @@ pub struct Map5v5State {
     palette: UnitPalette5v5,
     #[serde(skip_serializing_if = "Option::is_none")]
     assisted_team: Option<u8>,
-    #[serde(skip_serializing_if = "core::ops::Not::not")]
-    solo_camp_rewards: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    solo_owner_team: Option<u8>,
     camps: Vec<CampSlotState>,
     neutral_homes: BTreeMap<u32, NeutralHome>,
     ghostwing: BossPitState,
@@ -771,7 +771,7 @@ impl Map5v5State {
                 ability_b_ready_tick: 0,
             },
             assisted_team: None,
-            solo_camp_rewards: false,
+            solo_owner_team: None,
             jungle_roles: data
                 .and_then(GameData::cosmetics)
                 .into_iter()
@@ -938,9 +938,11 @@ impl Room<'_> {
     /// Set by the Solo opening independently of bot difficulty. Shared Rise
     /// rooms can have bots as well, but never configure a Solo owner.
     pub fn is_solo_rise(&self) -> bool {
-        self.map_5v5
-            .as_ref()
-            .is_some_and(|map| map.solo_camp_rewards)
+        self.solo_rise_owner_team().is_some()
+    }
+
+    pub fn solo_rise_owner_team(&self) -> Option<u8> {
+        self.map_5v5.as_ref()?.solo_owner_team
     }
 
     /// The first 03F8 accompanies a fresh wave unit, even if its AI has
@@ -978,7 +980,7 @@ impl Room<'_> {
             let team = owner.team;
             let assisted = self.bot_difficulty == Some(halcyon_data::BotDifficulty::VeryEasy);
             if let Some(map) = self.map_5v5.as_mut() {
-                map.solo_camp_rewards = true;
+                map.solo_owner_team.get_or_insert(team);
                 map.river.get_or_insert_with(river::River::default);
                 if assisted {
                     map.assisted_team.get_or_insert(team);

@@ -141,34 +141,39 @@ impl CampMarkers {
 
     /// The only human in a Solo match receives every viewer's camp state.
     /// Each camp sends one timer and then its changed viewers in ascending order
-    /// (#7013..7120, #10244..10339). The timer follows Blue's own knowledge, so a
-    /// clear Blue has not seen does not reveal when the camp returns.
-    pub(super) fn update_solo_rise(&mut self, world: &World) -> (Batch, [Batch; 2]) {
+    /// (#7013..7120, #10244..10339). Only the owner's view can arm the timer.
+    pub(super) fn update_solo_rise(&mut self, world: &World, team: u8) -> (Batch, [Batch; 2]) {
         let mut observer = Vec::new();
-        let mut blue = Vec::new();
-        let mut red = Vec::new();
+        let mut stream = Vec::new();
+        let mut other = Vec::new();
+        let owner = team + 1;
+        let timer = usize::from(owner);
         for camp in world.minimap_camps() {
             let next: [_; VIEWERS] =
                 std::array::from_fn(|viewer| self.project_rise(world, camp, viewer as u8));
             let states = self.0.entry(camp.actor).or_default();
-            let timer = usize::from(BLUE_VIEWER);
             if let Some(next) = next[timer] {
-                next.append_timer(&mut blue, camp.actor, world.tick, states[timer]);
+                next.append_timer(&mut stream, camp.actor, world.tick, states[timer]);
             }
             for (viewer, (previous, next)) in (0..).zip(states.iter_mut().zip(next)) {
                 let Some(next) = next else { continue };
-                next.append_sight(&mut blue, camp.actor, viewer, *previous);
+                next.append_sight(&mut stream, camp.actor, viewer, *previous);
                 match viewer {
                     0 => next.append_rise(&mut observer, camp.actor, viewer, world.tick, *previous),
-                    RED_VIEWER => {
-                        next.append_rise(&mut red, camp.actor, viewer, world.tick, *previous);
+                    BLUE_VIEWER | RED_VIEWER if viewer != owner => {
+                        next.append_rise(&mut other, camp.actor, viewer, world.tick, *previous);
                     }
                     _ => {}
                 }
                 *previous = Some(next);
             }
         }
-        (observer, [blue, red])
+        let teams = if owner == BLUE_VIEWER {
+            [stream, other]
+        } else {
+            [other, stream]
+        };
+        (observer, teams)
     }
 
     pub(super) fn append_rise(
@@ -184,6 +189,11 @@ impl CampMarkers {
             camps.reverse();
         }
         let mut updates = Vec::new();
+        let solo_rejoin = mode == Declaration::Rejoin
+            && world
+                .solo_rise_owner_team()
+                .is_some_and(|team| viewer == team + 1);
+        let both_teams = solo_rejoin || (mode == Declaration::Keyframe && world.is_solo_rise());
         for &camp in &camps {
             let current = self.project_rise(world, camp, viewer);
             let mut body =
@@ -196,8 +206,6 @@ impl CampMarkers {
                 body.hp = MARKER_SNAPSHOT_HEALTH;
                 body.max_hp = MARKER_SNAPSHOT_HEALTH;
                 body.set_stat_level(1.);
-                // A Solo checkpoint carries both teams' sight. PvP only its own.
-                let both_teams = mode == Declaration::Keyframe && world.is_solo_rise();
                 for team in [BLUE_VIEWER, RED_VIEWER] {
                     if (team == viewer || both_teams)
                         && self
@@ -213,7 +221,17 @@ impl CampMarkers {
                 continue;
             }
             if let Some(next) = current {
-                next.append_rise(&mut updates, camp.actor, viewer, world.tick, None);
+                if solo_rejoin {
+                    // The room cache outlives the connection. Replay unchanged rows too.
+                    next.append_timer(&mut updates, camp.actor, world.tick, None);
+                    for index in 0..VIEWERS as u8 {
+                        if let Some(row) = self.project_rise(world, camp, index) {
+                            row.append_sight(&mut updates, camp.actor, index, None);
+                        }
+                    }
+                } else {
+                    next.append_rise(&mut updates, camp.actor, viewer, world.tick, None);
+                }
             } else if is_boss(camp) {
                 updates.push(Message::minimap_spawn_phase(
                     camp.actor,
