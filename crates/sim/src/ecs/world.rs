@@ -4377,7 +4377,14 @@ impl Room<'_> {
                     // phase from a map variant or the recovery deadline.
                     let opening_swing = e_clock.is_opening();
                     let pre_windup = self.basic_attack_profile(i).pre_windup(opening_swing);
-                    let skip_hero_pre_windup = e.kind == Kind::Hero && pre_windup == 0;
+                    // Walking into reach overlaps the repeated pre-windup. Standing it out
+                    // on arrival restarts the chase whenever the target takes another step.
+                    let arrives_from_pursuit = self
+                        .entities
+                        .movement_step(i, self.tick - 1)
+                        .is_some_and(|(_, target)| target == Some(id));
+                    let skip_hero_pre_windup =
+                        e.kind == Kind::Hero && (pre_windup == 0 || arrives_from_pursuit);
                     if e_clock.winding.is_none()
                         && !entering_catherine_hero_range
                         && !skip_hero_pre_windup
@@ -6348,6 +6355,60 @@ mod tests {
             }
         }
         panic!("Rise repeated hero attack did not release after shared pre-windup");
+    }
+
+    #[test]
+    fn pursuing_hero_releases_a_ready_repeat_on_arrival_without_stuttering() {
+        let data = GameData::builtin();
+        let mut world = World::from_data(905, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        world.select_hero(0, "Baron", data).unwrap();
+        world.select_hero(1, "Grace", data).unwrap();
+        world.tick = 40 * TICK_HZ;
+        for index in 2..world.entities.len() {
+            if world.entities[index].kind == Kind::Hero {
+                world.entities.set_hp(index, 0.);
+            }
+        }
+        let released = |events: &[Event]| {
+            events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Combat(CombatEvent::Attack {
+                        source: 2,
+                        target: 1,
+                        ..
+                    })
+                )
+            })
+        };
+        let place = |world: &mut World, x: f32| {
+            world.entities.set_position(0, Position { x, y: 5. });
+        };
+        world.entities.set_position(1, Position { x: 0., y: 5. });
+        place(&mut world, -1.);
+        world.command(2, Command::Attack(1)).unwrap();
+        assert!((0..TICK_HZ).any(|_| released(&world.step())));
+
+        // The next swing is ready, and its target is stepping away.
+        world.entities.combat_clock_mut(1).next_attack = world.tick;
+        let reach = world.entities[1].stats.range
+            + world.basic_attack_collision_allowance(&world.entities[1], &world.entities[0]);
+        for walked in 0..(2 * TICK_HZ) {
+            place(&mut world, -(reach + 1.) - 0.04 * walked as f32);
+            if released(&world.step()) {
+                assert!(walked > 0, "the attacker must close the gap first");
+                return;
+            }
+            assert!(
+                world.entities.movement_step(1, world.tick).is_some(),
+                "a ready attacker must not stand still after {walked} pursuit ticks"
+            );
+        }
+        panic!("the pursuing hero never released its ready attack");
     }
 
     #[test]
