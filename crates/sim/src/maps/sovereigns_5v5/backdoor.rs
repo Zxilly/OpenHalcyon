@@ -99,6 +99,14 @@ mod tests {
             .collect()
     }
 
+    fn outer_enemy_tower(world: &World) -> usize {
+        world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Tower && e.type_id == 340 && e.team == 1)
+            .unwrap()
+    }
+
     #[test]
     fn opening_growth_matches_the_recorded_checkpoints() {
         // c65272bb keyframes at 0, 5 and 15 seconds.
@@ -168,6 +176,37 @@ mod tests {
         world.hurt(1, 0, tower, 200., DamageSchool::True, &mut Vec::new());
         assert_eq!(world.entities.hp(tower), hp);
         assert_eq!(world.entities.shield_state(tower).barrier, 1_300.);
+    }
+
+    #[test]
+    fn the_barrier_is_the_only_backdoor_protection_in_solo_rise() {
+        for school in [DamageSchool::Weapon, DamageSchool::Crystal] {
+            let mut world = rise(true);
+            advance(&mut world, 1..=200);
+            let tower = outer_enemy_tower(&world);
+            let hp = world.entities.hp(tower);
+            assert!(!world.enemy_lane_minion_in_range(tower));
+
+            // The same hit on an unprotected tower gives the post-armor amount.
+            let mut exposed = rise(true);
+            exposed.hurt(1, 0, tower, 200., school, &mut Vec::new());
+            let mitigated = hp - exposed.entities.hp(tower);
+            assert!(mitigated > 0.);
+
+            world.hurt(1, 0, tower, 200., school, &mut Vec::new());
+            let absorbed = 1_500. - world.entities.shield_state(tower).barrier;
+            assert_eq!(world.entities.hp(tower), hp);
+            assert!(
+                (absorbed - mitigated).abs() < 0.01,
+                "{school:?}: {absorbed} != {mitigated}"
+            );
+        }
+    }
+
+    #[test]
+    fn other_rise_queues_keep_the_backdoor_damage_reduction() {
+        let world = rise(false);
+        assert!(world.turret_backdoor_active(outer_enemy_tower(&world)));
     }
 
     #[test]

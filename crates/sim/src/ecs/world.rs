@@ -1105,7 +1105,9 @@ impl Room<'_> {
         // In ARAL 00 #93888 the closest attacking lane unit's last 042E
         // is 23 units away. Lance still deals 178.5 / 1.58 to the exposed
         // Vain Turret. The separate guard chain continues to block inner towers.
-        if matches!(self.layout, Layout::Validation | Layout::Aral { .. }) {
+        // Solo Rise structures carry the measured 041D barrier instead. Scaling
+        // the hit as well would protect them twice.
+        if self.is_solo_rise() || matches!(self.layout, Layout::Validation | Layout::Aral { .. }) {
             return false;
         }
         let Some(t) = self.entities.get(index) else {
