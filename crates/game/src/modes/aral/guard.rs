@@ -330,9 +330,11 @@ mod tests {
         let view = &mut room.scene_views[0];
         view.declarations(&opening);
         view.accept_guard_links(&opening);
+        let wire_buffs = room.wire_buff_instances.clone();
         let seat = &mut room.seats[0];
         let (tx, mut rx) = mpsc::channel(16);
         seat.peers[0] = Some(Peer {
+            wire_buffs,
             generation: 1,
             tx,
             stalled: watch::channel(false).0,

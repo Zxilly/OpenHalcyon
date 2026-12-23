@@ -68,6 +68,7 @@ async fn full_health_flask_reaches_owner_witness_and_observer_once_and_stays_hid
         assert!(room.scene_views[seat].knows(3));
         let (tx, rx) = mpsc::channel(64);
         room.seats[seat].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: tokio::sync::watch::channel(false).0,

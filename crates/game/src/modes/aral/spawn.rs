@@ -208,11 +208,9 @@ fn pristine_minion(entity: ActorView<'_>, slot: u8) -> Message {
     body.encode()
 }
 
-/// First buff instance of the lane controllers. Adding the actor gives every
-/// seat, observer and recording the same instance for one minion. Official
-/// instances are small: this range lies above the actors an ARAL match reaches
-/// and below the hero kits' own buffs, which start at 30,000.
-const MINION_STATS_INSTANCE_BASE: u32 = 20_000;
+/// Internal lane controller namespace. Destroying the minion releases its
+/// compact instance for reuse after the wire grace period.
+const MINION_STATS_INSTANCE_BASE: u32 = 0x50_0000;
 
 /// Stat rows the controller raises by one on their multiplier layer.
 const MINION_STATS_MULTIPLIER_INDICES: [u8; 2] = [21, 20];
@@ -476,7 +474,10 @@ pub(crate) mod tests {
         assert_eq!(sequence[2].body[..4], sequence[0].body[8..12], "actor");
         assert_eq!(sequence[2].body[4..8], sequence[0].body[12..16], "x bits");
         assert_eq!(sequence[2].body[8..12], sequence[0].body[20..24], "z bits");
-        assert!((MINION_STATS_INSTANCE_BASE..30_000).contains(&buff.prefix.instance));
+        assert_eq!(
+            u32::from(wire_id(buff.prefix.instance - MINION_STATS_INSTANCE_BASE)),
+            spawn.actor
+        );
         for (message, (value, index, layer)) in
             sequence[3..6]
                 .iter()

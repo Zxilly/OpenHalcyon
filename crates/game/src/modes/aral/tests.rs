@@ -358,6 +358,7 @@ async fn lyra_native_mobile_bulwark_requires_the_seats_named_level_evidence() {
     r.seats[0].world_actor_written = true;
     let (tx, _rx) = tokio::sync::mpsc::channel(2);
     r.seats[0].peers[0] = Some(crate::Peer {
+        wire_buffs: r.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: tokio::sync::watch::channel(false).0,

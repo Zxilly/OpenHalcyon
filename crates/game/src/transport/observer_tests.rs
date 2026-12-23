@@ -42,6 +42,7 @@ impl Room {
         self.observers.insert(
             Uuid::new_v4(),
             Observer {
+                wire_buffs: self.wire_buff_instances.clone(),
                 view,
                 scene,
                 exit: None,
@@ -92,9 +93,11 @@ async fn caine_observers_restore_only_their_missing_clip_before_its_first_shot()
         let mut view = tower_aggro::View::default();
         view.declarations(declared);
         let scene = tower_aggro::ObserverScene::new(&room);
+        let wire_buffs = room.wire_buff_instances.clone();
         room.observers.insert(
             Uuid::new_v4(),
             Observer {
+                wire_buffs,
                 view,
                 scene,
                 exit: None,
@@ -168,9 +171,11 @@ async fn ringo_observers_spend_one_instance_then_keep_the_next_grant() {
     let scene = tower_aggro::ObserverScene::new(&room);
     let (tx, mut rx) = mpsc::channel(4);
     let key = Uuid::new_v4();
+    let wire_buffs = room.wire_buff_instances.clone();
     room.observers.insert(
         key,
         Observer {
+            wire_buffs,
             view,
             scene,
             exit: None,
@@ -295,9 +300,11 @@ async fn solo_treant_kill_retires_the_child_and_center_only_for_the_original_sub
         view.mirror.observe_child_lifecycle(&snapshot);
         assert!(view.mirror.knows_child(slot, actor));
         let (tx, rx) = mpsc::channel(1024);
+        let wire_buffs = room.wire_buff_instances.clone();
         room.observers.insert(
             grant,
             Observer {
+                wire_buffs,
                 view,
                 scene: Some(scene),
                 exit: None,
@@ -437,9 +444,11 @@ async fn solo_shop_observer_retries_only_a_missing_river_slot_and_rejoins_once()
     }
     let (tx, mut rx) = mpsc::channel(4);
     let grant = Uuid::new_v4();
+    let wire_buffs = room.wire_buff_instances.clone();
     room.observers.insert(
         grant,
         Observer {
+            wire_buffs,
             view,
             scene,
             exit: None,
@@ -596,6 +605,7 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
     for i in 0..4 {
         let (tx, rx) = mpsc::channel(2);
         r.seats[i].peers[1] = Some(Peer {
+            wire_buffs: r.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,
@@ -614,9 +624,11 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
             view.declarations(std::slice::from_ref(&alpha));
         }
         let scene = tower_aggro::ObserverScene::new(&r);
+        let wire_buffs = r.wire_buff_instances.clone();
         r.observers.insert(
             Uuid::new_v4(),
             Observer {
+                wire_buffs,
                 view,
                 scene,
                 exit: None,
@@ -800,9 +812,11 @@ async fn chill_winds_observers_need_declarations_for_each_referenced_actor() {
         let scene = ready
             .then(|| tower_aggro::ObserverScene::new(&room))
             .flatten();
+        let wire_buffs = room.wire_buff_instances.clone();
         room.observers.insert(
             Uuid::new_v4(),
             Observer {
+                wire_buffs,
                 view,
                 scene,
                 exit: None,
@@ -875,9 +889,11 @@ async fn delayed_aral_lifecycle_is_timed_and_bound_to_original_world_streams() {
     let (_, late) = rooms.observe(id, Uuid::new_v4()).unwrap();
     let mut room = shared.lock().unwrap();
     let mut streams = vec![];
+    let wire_buffs = room.wire_buff_instances.clone();
     for (i, seat) in room.seats.iter_mut().take(3).enumerate() {
         let (tx, rx) = mpsc::channel(8);
         seat.peers[1] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: i as u64 + 1,
             tx,
             stalled: watch::channel(false).0,
@@ -937,6 +953,7 @@ async fn delayed_aral_lifecycle_is_timed_and_bound_to_original_world_streams() {
     room.observers.get_mut(&late).unwrap().live = Some(late_observer);
     let (replacement, mut reconnected) = mpsc::channel(8);
     room.seats[1].peers[1] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 90,
         tx: replacement,
         stalled: watch::channel(false).0,
@@ -1045,9 +1062,11 @@ async fn aral_respawn_timer_respects_known_actors_and_authorized_observers() {
     let (view, mut observer) = mpsc::channel(8);
     room.observers.get_mut(&grant).unwrap().live = Some(view);
     let mut streams = Vec::new();
+    let wire_buffs = room.wire_buff_instances.clone();
     for (i, seat) in room.seats.iter_mut().take(2).enumerate() {
         let (tx, rx) = mpsc::channel(8);
         seat.peers[1] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: i as u64 + 1,
             tx,
             stalled: watch::channel(false).0,
@@ -1697,6 +1716,7 @@ async fn gwen_blitz_b_delivers_native_effects_and_only_earned_cooldown_reset() {
         for &index in indices {
             let (tx, rx) = mpsc::channel(64);
             room.seats[index].peers[channel] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,
@@ -1713,9 +1733,11 @@ async fn gwen_blitz_b_delivers_native_effects_and_only_earned_cooldown_reset() {
             }
             let scene = tower_aggro::ObserverScene::new(&room);
             assert!(scene.is_some());
+            let wire_buffs = room.wire_buff_instances.clone();
             room.observers.insert(
                 Uuid::new_v4(),
                 Observer {
+                    wire_buffs,
                     view,
                     scene,
                     exit: None,
@@ -1898,9 +1920,11 @@ async fn aral_bolt_of_a_dead_minion_reports_crystal_damage_to_seats_without_sigh
     shared.lock().unwrap().phase(crate::RoomPhase::Running);
     let mut room = shared.lock().unwrap();
     let mut streams = vec![];
+    let wire_buffs = room.wire_buff_instances.clone();
     for (i, seat) in room.seats.iter_mut().take(2).enumerate() {
         let (tx, rx) = mpsc::channel(8);
         seat.peers[1] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: i as u64 + 1,
             tx,
             stalled: watch::channel(false).0,

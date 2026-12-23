@@ -5,12 +5,16 @@ pub(crate) mod keyframe;
 pub(crate) mod locomotion;
 #[cfg(test)]
 mod rejoin;
+#[cfg(test)]
+mod wire_instances;
 use crate::abilities;
 use crate::abilities::legacy::{mobile_bulwark, ringo};
 use crate::host::admin_views::ReplayStopReason;
 use crate::host::manager::Rooms;
 use crate::modes::{aral, scene};
-use crate::replication::{Batch, npc_attack, npc_projectile, structure_effects};
+use crate::replication::{
+    Batch, npc_attack, npc_projectile, structure_effects, wire_buffs::SharedWireBuffInstances,
+};
 use crate::{Message, Opcode};
 use halcyon_protocol::{
     FixedAscii, REPLAY_FORMAT_VERSION, REPLAY_MANIFEST_FILE, ReplayChunkMetadata, ReplayManifest,
@@ -138,6 +142,7 @@ pub(crate) struct Recorder {
     queued_bytes: Arc<AtomicUsize>,
     last_chunk: Option<u64>,
     effects: keyframe::SharedEffects,
+    wire_buffs: SharedWireBuffInstances,
     blitz: Option<keyframe::blitz::Recording>,
 }
 impl Recorder {
@@ -191,12 +196,18 @@ impl Recorder {
             queued_bytes: Arc::default(),
             last_chunk: None,
             effects: keyframe::SharedEffects::default(),
+            wire_buffs: Default::default(),
             blitz,
         }
     }
 
     pub fn with_effects(mut self, effects: keyframe::SharedEffects) -> Self {
         self.effects = effects;
+        self
+    }
+
+    pub fn with_wire_buffs(mut self, instances: SharedWireBuffInstances) -> Self {
+        self.wire_buffs = instances;
         self
     }
 
@@ -355,6 +366,20 @@ impl Recorder {
         }
         effects.observe(tick, &batch);
         self.last_chunk = Some(tick / CHUNK_TICKS);
+        // The snapshot, the effect cache and the deltas are reconciled by
+        // internal instance above. Only the stored bytes use compact IDs.
+        let mut checkpoint = checkpoint;
+        self.wire_buffs.set_tick(tick);
+        if let Some((_, records)) = &mut checkpoint {
+            self.wire_buffs.reserve(records);
+            self.wire_buffs
+                .rewrite(records)
+                .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
+        }
+        self.wire_buffs.reserve(&batch);
+        self.wire_buffs
+            .rewrite(&mut batch)
+            .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
         permit.send(Sample {
             tick,
             checkpoint,
@@ -1257,6 +1282,7 @@ mod tests {
         let effects = keyframe::SharedEffects::default();
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         let mut recording = Recorder {
+            wire_buffs: Default::default(),
             solo_rise: false,
             tx,
             budget: Arc::default(),
@@ -1353,6 +1379,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         let mut reconnect = Recorder {
+            wire_buffs: Default::default(),
             solo_rise: false,
             tx,
             budget: Arc::default(),
@@ -1403,6 +1430,7 @@ mod tests {
     async fn overflow_stops_without_waiting_for_disk() {
         let (tx, _rx) = mpsc::channel(1);
         let mut r = Recorder {
+            wire_buffs: Default::default(),
             solo_rise: false,
             tx,
             budget: Arc::default(),
@@ -1418,6 +1446,7 @@ mod tests {
         );
         let (tx, _rx) = mpsc::channel(1);
         let mut r = Recorder {
+            wire_buffs: Default::default(),
             solo_rise: false,
             tx,
             budget: Arc::new(AtomicU64::new(MATCH_LIMIT)),
@@ -1446,6 +1475,7 @@ mod tests {
     async fn bounded_byte_queue_records_a_delivery_burst_and_terminal_frame() {
         let (tx, _stalled_rx) = mpsc::channel(8);
         let mut old_queue = Recorder {
+            wire_buffs: Default::default(),
             solo_rise: false,
             tx,
             budget: Arc::default(),
@@ -1472,6 +1502,7 @@ mod tests {
         let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
         let queued_bytes = Arc::new(AtomicUsize::new(0));
         let mut recorder = Recorder {
+            wire_buffs: Default::default(),
             solo_rise: false,
             tx,
             budget: Arc::default(),

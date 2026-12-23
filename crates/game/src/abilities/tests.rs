@@ -43,9 +43,11 @@ async fn learns_once_and_only_confirms_the_registered_caster_after_release() {
     let shared = rooms.room(match_id).unwrap();
     let mut room = shared.lock().unwrap();
     let mut recipients = Vec::new();
+    let wire_buffs = room.wire_buff_instances.clone();
     for (i, seat) in room.seats.iter_mut().enumerate().take(3) {
         let (tx, rx) = mpsc::channel(64);
         seat.peers[0] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: 1 + i as u64,
             tx,
             stalled: watch::channel(false).0,
@@ -336,6 +338,7 @@ async fn authenticated_amael_learns_and_confirms_the_registered_enemy_kick() {
         .set_position(1, Position { x: 23., y: 5. });
     let (tx, mut rx) = mpsc::channel(32);
     room.seats[0].peers[0] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 42,
         tx,
         stalled: watch::channel(false).0,
@@ -534,18 +537,21 @@ async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidd
 
         let (tx0, rx0) = mpsc::channel(32);
         room.seats[0].peers[0] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 42,
             tx: tx0,
             stalled: watch::channel(false).0,
         });
         let (tx1, rx1) = mpsc::channel(32);
         room.seats[1].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx: tx1,
             stalled: watch::channel(false).0,
         });
         let (tx2, rx2) = mpsc::channel(32);
         room.seats[2].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 2,
             tx: tx2,
             stalled: watch::channel(false).0,
@@ -723,6 +729,7 @@ async fn lorelai_learns_three_selectors_and_confirms_only_released_ally_or_point
     let mut room = shared.lock().unwrap();
     let (tx, mut rx) = mpsc::channel(128);
     room.seats[0].peers[0] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: watch::channel(false).0,
@@ -862,14 +869,17 @@ async fn witnessed_releases_require_visible_source_and_target_and_skip_replaced_
     let shared = rooms.room(id).unwrap();
     let mut room = shared.lock().unwrap();
     let mut streams = vec![];
+    let wire_buffs = room.wire_buff_instances.clone();
     for seat in &mut room.seats {
         let (tx, rx) = mpsc::channel(8);
         seat.peers[1] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: 2,
             tx: tx.clone(),
             stalled: watch::channel(false).0,
         });
         seat.peers[0] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: 2,
             tx,
             stalled: watch::channel(false).0,
@@ -941,6 +951,7 @@ async fn aral_no_energy_plays_require_visible_actors_at_their_primary_cast_phase
     let mut room = shared.lock().unwrap();
     let (tx, mut rx) = mpsc::channel(16);
     room.seats[1].peers[1] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: watch::channel(false).0,
@@ -1059,6 +1070,7 @@ async fn winter_spire_publishes_only_the_registered_visible_witness_form() {
     room.world.entities[0].type_id = EntityTemplate::Reim.as_raw();
     let (tx, mut rx) = mpsc::channel(8);
     room.seats[1].peers[1] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: watch::channel(false).0,
@@ -1138,6 +1150,7 @@ async fn chill_winds_sends_the_witnessed_pair_and_a_registered_one_second_root()
     for i in 0..3 {
         let (tx, rx) = mpsc::channel(8);
         room.seats[i].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,
@@ -1239,6 +1252,7 @@ async fn solo_hero_bot_successful_learn_reaches_registered_world_peer() {
     let mut room = shared.lock().unwrap();
     let (tx, mut bot_view) = mpsc::channel(16);
     room.seats[0].peers[1] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: watch::channel(false).0,
@@ -1277,9 +1291,11 @@ async fn progression_only_grants_use_rank_gates_and_allow_a_later_retry() {
     let shared = rooms.room(match_id).unwrap();
     let mut room = shared.lock().unwrap();
     let mut witnesses = Vec::new();
+    let wire_buffs = room.wire_buff_instances.clone();
     for (index, seat) in room.seats.iter_mut().enumerate().take(3) {
         let (tx, rx) = mpsc::channel(16);
         seat.peers[0] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: (index + 1) as u64,
             tx,
             stalled: watch::channel(false).0,
@@ -1402,7 +1418,9 @@ async fn solo_and_live_5v5_basic_target_changed_emit_modify_basic_attack_target(
         let shared = rooms.room(match_id).unwrap();
         let mut room = shared.lock().unwrap();
         let (tx, mut rx) = mpsc::channel(16);
+        let wire_buffs = room.wire_buff_instances.clone();
         let peer = Peer {
+            wire_buffs,
             generation: 1,
             tx,
             stalled: watch::channel(false).0,

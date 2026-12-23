@@ -213,6 +213,7 @@ impl Room {
             generation: self.generation,
             tx,
             stalled,
+            wire_buffs: self.wire_buff_instances.clone(),
         });
         let first_registration = self.seats[idx].last.is_none();
         self.seats[idx].last = Some(Utc::now());

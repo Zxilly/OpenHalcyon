@@ -216,6 +216,7 @@ impl Room {
             }
         }
         let next_tick = self.world.tick + 1;
+        self.wire_buff_instances.set_tick(next_tick);
         if next_tick.is_multiple_of(transport::recording::CHUNK_TICKS)
             && self.replay_bytes.load(std::sync::atomic::Ordering::Relaxed) != 0
         {

@@ -185,6 +185,7 @@ fn aral_with_id(
         .set_position(1, Position { x: 3., y: 4. });
     let (tx, mut rx) = mpsc::channel(512);
     room.seats[0].peers[0] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: watch::channel(false).0,

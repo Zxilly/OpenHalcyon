@@ -35,6 +35,7 @@ pub(super) fn connect(room: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> 
     assert!(room.seats[seat].preamble.confirmed());
     room.seats[seat].world_actor_written = true;
     room.seats[seat].peers[0] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: watch::channel(false).0,

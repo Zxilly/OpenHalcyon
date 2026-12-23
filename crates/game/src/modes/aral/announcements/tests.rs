@@ -22,6 +22,7 @@ async fn only_registered_seats_receive_fanout_and_rejoin_skips_past_events() {
     .unwrap();
     let shared = host.room(id).unwrap();
     let mut room = shared.lock().unwrap();
+    let wire_buffs = room.wire_buff_instances.clone();
     for (i, seat) in room.seats.iter_mut().enumerate() {
         let actor = 1500 + i as u32;
         let mut enter = actor.to_be_bytes().to_vec();
@@ -36,6 +37,7 @@ async fn only_registered_seats_receive_fanout_and_rejoin_skips_past_events() {
         seat.world_actor_written = i < 2;
         let (tx, _rx) = mpsc::channel(4);
         seat.peers[0] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: i as u64 + 1,
             tx,
             stalled: watch::channel(false).0,

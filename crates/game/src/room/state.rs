@@ -9,6 +9,7 @@ use crate::host::manager::now;
 use crate::modes::{aral, draft_5v5, draft_preferences, fold_blitz, scene};
 use crate::replication::slots::{actor_slots, point_move, tower_aggro};
 use crate::replication::structure_effects;
+use crate::replication::wire_buffs::SharedWireBuffInstances;
 use crate::transport::{self, observer};
 use chrono::{DateTime, Utc};
 use halcyon_data::GameData;
@@ -29,6 +30,7 @@ pub(crate) struct Peer {
     pub(crate) generation: u64,
     pub(crate) tx: Sink,
     pub(crate) stalled: watch::Sender<bool>,
+    pub(crate) wire_buffs: SharedWireBuffInstances,
 }
 
 impl Peer {
@@ -37,6 +39,7 @@ impl Peer {
     }
 
     pub(crate) fn send(&self, batch: transport::Delivery) {
+        self.wire_buffs.reserve(batch.messages());
         if self.tx.try_send(batch).is_err() {
             self.stalled.send_replace(true);
         }
@@ -461,6 +464,7 @@ pub(crate) struct Room {
     pub(crate) attack_swing_parity: HashMap<u32, bool>,
     pub(crate) next_combat_buff_instance: u32,
     pub(crate) projectile_trace: Option<tokio::sync::broadcast::Sender<crate::ProjectileFrame>>,
+    pub(crate) wire_buff_instances: SharedWireBuffInstances,
     pub(crate) replay_bytes: Arc<AtomicU64>,
     pub(crate) replay_keyframe: Option<crate::transport::recording::keyframe::Snapshot>,
     pub(crate) replay_effects: crate::transport::recording::keyframe::SharedEffects,

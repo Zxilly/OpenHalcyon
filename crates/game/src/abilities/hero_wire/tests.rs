@@ -167,6 +167,7 @@ fn setup_room_with_two_peers(
         room.phase(RoomPhase::Running);
         for (seat_idx, tx) in [(0usize, tx0), (1usize, tx1), (opponent, tx_enemy)] {
             room.seats[seat_idx].peers[1] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,

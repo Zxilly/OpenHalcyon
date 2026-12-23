@@ -157,12 +157,14 @@ mod tests {
                 .unwrap();
             let shared = rooms.room(match_id).unwrap();
             let mut room = shared.lock().unwrap();
+            let wire_buffs = room.wire_buff_instances.clone();
             let mut streams: Vec<_> = room
                 .seats
                 .iter_mut()
                 .map(|seat| {
                     let (tx, rx) = mpsc::channel(16);
                     seat.peers[1] = Some(crate::Peer {
+                        wire_buffs: wire_buffs.clone(),
                         generation: 1,
                         tx,
                         stalled: tokio::sync::watch::channel(false).0,

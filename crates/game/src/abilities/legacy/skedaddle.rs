@@ -213,9 +213,11 @@ mod tests {
         let mut caster = messages::spawn(room.world.entities.view(0), &room.picks, None);
         caster.body[745] = 16;
         let mut streams = Vec::new();
+        let wire_buffs = room.wire_buff_instances.clone();
         for seat in room.seats.iter_mut().take(5) {
             let (tx, rx) = mpsc::channel(8);
             seat.peers[1] = Some(Peer {
+                wire_buffs: wire_buffs.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,

@@ -556,6 +556,7 @@ mod tests {
         let mut room = shared.lock().unwrap();
         let (tx, _rx) = mpsc::channel(2);
         room.seats[0].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,

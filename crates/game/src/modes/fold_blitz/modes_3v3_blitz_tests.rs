@@ -655,6 +655,7 @@ async fn gwen_impact_after_death_reaches_only_connections_that_saw_the_launch() 
     for i in 0..6 {
         let (tx, rx) = mpsc::channel(128);
         room.seats[i].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,

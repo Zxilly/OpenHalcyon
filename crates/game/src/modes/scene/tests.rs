@@ -1558,6 +1558,7 @@ fn setup_confirmed_solo_room(mode: &str) -> (Rooms, Uuid, tokio::sync::mpsc::Rec
             1500,
         );
         r.seats[0].peers[0] = Some(crate::Peer {
+            wire_buffs: r.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,
@@ -1872,6 +1873,7 @@ async fn five_v_five_bots_solo_initializes_full_map_5v5_camps_and_042c_visibilit
             1500,
         );
         r.seats[0].peers[0] = Some(crate::Peer {
+            wire_buffs: r.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,

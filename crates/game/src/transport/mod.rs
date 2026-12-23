@@ -8,7 +8,7 @@ mod zone_lifecycle;
 use crate::host::admin_views::{EventDetail, EventKind};
 use crate::host::manager::{Manager, Rooms, Shared};
 use crate::modes::aral::inventory as aral_inventory;
-use crate::replication::{Batch, messages::wire_id};
+use crate::replication::{Batch, messages::wire_id, wire_buffs::SharedWireBuffInstances};
 use crate::{Message, Opcode, RoomEndReason};
 use halcyon_protocol::{
     ACK_FRAME, Fields, MatchCipher,
@@ -59,18 +59,24 @@ impl TeamBatch {
 }
 
 impl Delivery {
-    fn bytes<'a>(&'a self, cipher: &MatchCipher, scratch: &'a mut Vec<u8>) -> io::Result<&'a [u8]> {
+    fn bytes<'a>(
+        &'a self,
+        cipher: &MatchCipher,
+        instances: &SharedWireBuffInstances,
+        scratch: &'a mut Vec<u8>,
+    ) -> io::Result<&'a [u8]> {
         match self {
             Self::Private(messages) => {
                 scratch.clear();
-                encode(cipher, messages, scratch)?;
+                encode(cipher, &instances.rewritten(messages)?, scratch)?;
                 Ok(scratch)
             }
             Self::Team(team) => team
                 .bytes
                 .get_or_init(|| {
                     let mut bytes = Vec::new();
-                    encode(cipher, &team.messages, &mut bytes).map_err(|error| error.kind())?;
+                    encode(cipher, &instances.rewritten(&team.messages)?, &mut bytes)
+                        .map_err(|error| error.kind())?;
                     Ok(bytes)
                 })
                 .as_deref()
@@ -78,7 +84,7 @@ impl Delivery {
         }
     }
 
-    fn messages(&self) -> &[Message] {
+    pub(crate) fn messages(&self) -> &[Message] {
         match self {
             Self::Private(messages) => messages,
             Self::Team(team) => team.messages(),
@@ -322,7 +328,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     let mut replay_health = recording::health::ReplayHealth::default();
     let mut replay_locomotion = recording::locomotion::ReplayLocomotion::default();
     let replay_dir = manager.0.replay_directory.lock().unwrap().clone();
-    let ((seat, ch, generation, initial), mut replay_root, mut opening) = {
+    let ((seat, ch, generation, initial), mut replay_root, mut opening, wire_buffs) = {
         let mut state = room.lock().unwrap();
         let connection = state
             .attach(uuid, tx.clone(), stalled)
@@ -338,7 +344,8 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         let first = (root.is_some()
             && (ch == 1 || initial.iter().any(|m| m.is(Opcode::SceneSettings))))
         .then(|| recording::Opening::capture(&state, seat, initial));
-        (connection, root, first)
+        state.wire_buff_instances.reserve(initial);
+        (connection, root, first, state.wire_buff_instances.clone())
     };
     // Channel zero sends the scene during 046E/0471, possibly minutes
     // after the draft socket attached. The reader hands off exactly one
@@ -424,7 +431,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
             if let Some(filtered) = zones.project_delivery(batch.messages()) {
                 batch = Delivery::Private(filtered);
             }
-            let wire = batch.bytes(&cipher, &mut bytes)?;
+            let wire = batch.bytes(&cipher, &wire_buffs, &mut bytes)?;
             write(&mut wr, &manager.0, wire).await?;
             if let Some(inventory) = &mut blitz_inventory
                 && settlement.is_none()
@@ -556,6 +563,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                         metadata,
                     )
                     .with_effects(state.replay_effects.clone())
+                    .with_wire_buffs(state.wire_buff_instances.clone())
                 });
             }
             if let Some(recorder) = recording.as_mut() {
@@ -683,6 +691,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 {
                     let _ = sender.send(recording::Opening::capture(&state, seat, &out));
                 }
+                state.wire_buff_instances.reserve(&out);
                 tx.try_send(Delivery::Private(out))
                     .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "output queue full"))?;
             }

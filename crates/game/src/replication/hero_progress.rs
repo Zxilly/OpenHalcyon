@@ -1249,6 +1249,7 @@ mod tests {
         room.seats[0].control_world = true;
         let (tx, mut rx) = mpsc::channel(8);
         room.seats[0].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,
@@ -1377,6 +1378,7 @@ mod dead_bloodrage_tests {
         ] {
             let (tx, rx) = mpsc::channel(128);
             room.seats[seat].peers[1] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,

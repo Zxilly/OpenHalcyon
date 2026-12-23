@@ -234,6 +234,7 @@ fn rejoin_replaces_mine_slots_and_drops_declarations_lost_while_disconnected() {
     let rejoin = |batch: &[Message]| {
         let (tx, mut samples) = mpsc::channel(QUEUE_DEPTH);
         let mut recorder = Recorder {
+            wire_buffs: Default::default(),
             solo_rise: false,
             tx,
             budget: Arc::default(),

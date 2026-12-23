@@ -191,6 +191,7 @@ mod tests {
         let attach = |room: &mut Room, seat: usize, ch: usize, generation: u64| {
             let (tx, rx) = mpsc::channel(8);
             room.seats[seat].peers[ch] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
                 generation,
                 tx,
                 stalled: watch::channel(false).0,

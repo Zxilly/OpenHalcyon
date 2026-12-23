@@ -880,6 +880,7 @@ async fn hidden_infusion_removes_only_a_granted_handle_without_revealing_the_cas
     let mut room = shared.lock().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
     room.seats[0].peers[1] = Some(crate::Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: tokio::sync::watch::channel(false).0,
@@ -963,6 +964,7 @@ async fn aral_purchase_precedes_same_tick_reflex_with_one_barrier() {
     let mut room = shared.lock().unwrap();
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
     room.seats[0].peers[1] = Some(crate::Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: tokio::sync::watch::channel(false).0,
@@ -1039,6 +1041,7 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
     let mut rx0 = {
         let (tx, rx) = tokio::sync::mpsc::channel(32);
         room.seats[0].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: tokio::sync::watch::channel(false).0,
@@ -1048,6 +1051,7 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
     let mut rx1 = {
         let (tx, rx) = tokio::sync::mpsc::channel(32);
         room.seats[1].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 2,
             tx,
             stalled: tokio::sync::watch::channel(false).0,
@@ -1057,6 +1061,7 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
     let mut rx6 = {
         let (tx, rx) = tokio::sync::mpsc::channel(32);
         room.seats[6].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 3,
             tx,
             stalled: tokio::sync::watch::channel(false).0,

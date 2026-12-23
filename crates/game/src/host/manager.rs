@@ -766,6 +766,7 @@ impl Rooms {
             projectile_trace: None,
             replay_keyframe: None,
             replay_effects: Default::default(),
+            wire_buff_instances: Default::default(),
             admission_ready: watch::channel(admitted).0,
             observers: HashMap::new(),
             latency: TickLatency::default(),

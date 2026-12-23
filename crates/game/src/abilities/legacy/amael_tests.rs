@@ -88,9 +88,11 @@ async fn kick_requires_both_visible_declarations_on_the_same_world_stream() {
     let mut room = shared.lock().unwrap();
     room.world.entities[0].type_id = EntityTemplate::Amael.as_raw();
     let mut streams = Vec::new();
+    let wire_buffs = room.wire_buff_instances.clone();
     for seat in room.seats.iter_mut().take(3) {
         let (tx, rx) = mpsc::channel(4);
         seat.peers[1] = Some(Peer {
+            wire_buffs: wire_buffs.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,
@@ -195,9 +197,11 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
     let mut streams = Vec::new();
     {
         let mut room = shared.lock().unwrap();
+        let wire_buffs = room.wire_buff_instances.clone();
         for seat in room.seats.iter_mut().take(3) {
             let (tx, rx) = mpsc::channel(16);
             seat.peers[1] = Some(Peer {
+                wire_buffs: wire_buffs.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,

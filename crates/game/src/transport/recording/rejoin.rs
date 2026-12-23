@@ -8,7 +8,7 @@ use halcyon_sim::{BasicItem, Kind, TICK_HZ};
 use halcyon_types::{MatchHost, Reservation};
 use tokio::sync::watch;
 
-fn control_scene(room: &mut crate::Room) -> Batch {
+pub(super) fn control_scene(room: &mut crate::Room) -> Batch {
     let mut out = Vec::new();
     for message in [
         Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
@@ -153,6 +153,7 @@ fn check_scout_camera(
     let opening = Opening::capture(room, 0, &response);
     let (tx, mut samples) = mpsc::channel(QUEUE_DEPTH);
     let mut recorder = Recorder {
+        wire_buffs: Default::default(),
         solo_rise,
         tx,
         budget: Arc::default(),
@@ -397,6 +398,7 @@ async fn aral_rejoin_records_the_requested_scene_before_any_later_purchase() {
     let temp = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
     let mut recorder = Recorder {
+        wire_buffs: Default::default(),
         solo_rise: false,
         tx,
         budget: Arc::default(),
@@ -439,8 +441,13 @@ async fn aral_rejoin_records_the_requested_scene_before_any_later_purchase() {
             Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
                 if let Ok(Fields::BuffApplication(effect)) = m.fields()
                     && effect.prefix.target == 1501
-                    && aral::inventory::equipment::restored_by_inventory(effect.prefix)
+                    && effect.prefix.source == effect.prefix.target
+                    && effect.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+                    && let Some(kind) = BuffDefinition::from_raw(effect.prefix.definition)
+                    && kind != BuffDefinition::ItemTravel
+                    && aral::inventory::equipment::is_controller(kind)
                 {
+                    assert!(effect.prefix.instance < 0x1_0000);
                     controllers.push(effect.prefix.definition);
                 }
             }
@@ -694,6 +701,7 @@ async fn aral_rejoin_after_a_missed_failed_reboot_restores_one_live_deadline() {
     let temp = tempfile::tempdir().unwrap();
     let (tx, rx) = mpsc::channel(QUEUE_DEPTH);
     let mut recorder = Recorder {
+        wire_buffs: Default::default(),
         solo_rise: false,
         tx,
         budget: Arc::default(),

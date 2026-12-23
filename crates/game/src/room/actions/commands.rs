@@ -197,6 +197,7 @@ mod tests {
             let shared = rooms.room(id).unwrap();
             let mut room = shared.lock().unwrap();
             let mut readers = Vec::new();
+            let wire_buffs = room.wire_buff_instances.clone();
             for (seat, slot) in room.seats.iter_mut().enumerate() {
                 let (tx, rx) = tokio::sync::mpsc::channel(8);
                 let ch = usize::from(!aral);
@@ -218,6 +219,7 @@ mod tests {
                     );
                 }
                 slot.peers[ch] = Some(crate::Peer {
+                    wire_buffs: wire_buffs.clone(),
                     generation: seat as u64,
                     tx,
                     stalled: tokio::sync::watch::channel(false).0,

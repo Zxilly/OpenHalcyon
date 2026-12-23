@@ -21,6 +21,7 @@ pub(crate) mod rise_map;
 mod shields;
 pub(crate) mod slots;
 pub(crate) mod structure_effects;
+pub(crate) mod wire_buffs;
 
 use crate::abilities::hero_wire::contacts;
 use crate::modes::{aral, fold_blitz};
@@ -3153,6 +3154,7 @@ mod tests {
         let wire = u32::from(wire_id(actor));
         let (tx, mut rx) = mpsc::channel(32);
         room.seats[0].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,
@@ -3218,6 +3220,7 @@ mod tests {
         // Attach a peer ONLY on team 1 so replicate_team(0, ..) hits !has_peers early exit.
         let (tx1, mut rx1) = mpsc::channel(64);
         room.seats[team1_seat].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx: tx1,
             stalled: watch::channel(false).0,
@@ -3394,6 +3397,7 @@ mod tests {
         room.world.use_halcyon_fold().unwrap();
         let (tx, mut rx) = mpsc::channel(512);
         room.seats[0].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,
@@ -3594,6 +3598,7 @@ mod tests {
         room.world.use_halcyon_fold().unwrap();
         let (tx, mut rx) = mpsc::channel(512);
         room.seats[0].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,
@@ -3924,11 +3929,13 @@ mod tests {
         let (tx0, mut rx0) = mpsc::channel(512);
         let (tx3, mut rx3) = mpsc::channel(512);
         room.seats[0].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx: tx0,
             stalled: watch::channel(false).0,
         });
         room.seats[3].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx: tx3,
             stalled: watch::channel(false).0,

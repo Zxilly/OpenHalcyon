@@ -154,6 +154,7 @@ pub(crate) enum EventDetail {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ReplayStopReason {
+    UnmappedBuffInstance,
     BatchByteLimit,
     MatchByteLimit,
     QueueCapacity,

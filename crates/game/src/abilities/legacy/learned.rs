@@ -181,6 +181,7 @@ mod tests {
         for i in [0, 1, 4] {
             let (tx, rx) = mpsc::channel(64);
             room.seats[i].peers[1] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,

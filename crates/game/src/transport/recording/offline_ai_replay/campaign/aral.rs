@@ -218,13 +218,15 @@ fn enter_scene(
 }
 
 struct LiveStreams {
+    wire_buffs: SharedWireBuffInstances,
     viewer: usize,
     writers: [ReplayWriter<Vec<u8>>; SEATS],
 }
 
 impl LiveStreams {
-    fn new(viewer: usize) -> Self {
+    fn new(viewer: usize, wire_buffs: SharedWireBuffInstances) -> Self {
         Self {
+            wire_buffs,
             viewer,
             writers: std::array::from_fn(|_| ReplayWriter::new(Vec::new())),
         }
@@ -235,7 +237,9 @@ impl LiveStreams {
     fn record(&mut self, tick: u64, mut deliveries: Deliveries) -> Batch {
         let time = tick as f32 / TICK_HZ as f32;
         for (writer, batch) in self.writers.iter_mut().zip(&deliveries) {
-            for mut message in batch.iter().cloned() {
+            // These seat witnesses bypass both Delivery::bytes and Recorder.
+            self.wire_buffs.reserve(batch);
+            for mut message in self.wire_buffs.rewritten(batch).unwrap().into_owned() {
                 if message.is(Opcode::PlayerInfo) {
                     assert!(sanitize(&mut message));
                 }
@@ -406,7 +410,8 @@ async fn play(root: &Path, reference: &Reference) {
     let shared = rooms.room(id).unwrap();
     let viewer = reference.viewer;
     let mut energy = lyra::Evidence::default();
-    let mut live_streams = LiveStreams::new(viewer);
+    let mut live_streams =
+        LiveStreams::new(viewer, shared.lock().unwrap().wire_buff_instances.clone());
     let (tick, metadata, batches) = {
         let mut room = shared.lock().unwrap();
         let (mut streams, opening) = enter_scene(&mut room, reference);

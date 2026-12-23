@@ -1597,6 +1597,7 @@ mod tests {
         room.scene_views[0].declarations(&initial);
         let (tx, mut rx) = mpsc::channel(4);
         room.seats[0].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: watch::channel(false).0,

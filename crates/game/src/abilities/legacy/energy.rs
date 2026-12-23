@@ -235,6 +235,7 @@ mod tests {
                 room.world.entities.set_ability_ranks(0, ranks);
                 let (tx, mut rx) = mpsc::channel(32);
                 room.seats[0].peers[1] = Some(Peer {
+                    wire_buffs: room.wire_buff_instances.clone(),
                     generation: 1,
                     tx,
                     stalled: watch::channel(false).0,

@@ -660,6 +660,7 @@ mod tests {
         let mut seat = Seat::default();
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         seat.peers[1] = Some(crate::Peer {
+            wire_buffs: Default::default(),
             tx,
             generation: 1,
             stalled: tokio::sync::watch::channel(false).0,

@@ -241,6 +241,7 @@ async fn live_5v5_channel_1_silvernail_tripwires_emit_0422_and_0423() {
         room.phase(crate::RoomPhase::Running);
         for (seat_idx, tx) in [tx0, tx1].into_iter().enumerate() {
             room.seats[seat_idx].peers[1] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,
@@ -408,6 +409,7 @@ async fn all_61_heroes_channel_1_learn_round_trip_covers_every_cff0_slot() {
         room.phase(crate::RoomPhase::Running);
         for (seat_idx, tx) in [tx0, tx1].into_iter().enumerate() {
             room.seats[seat_idx].peers[1] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,
@@ -525,6 +527,7 @@ async fn live_5v5_channel_1_learns_and_casts_non_standard_cff0_heroes() {
             room.phase(crate::RoomPhase::Running);
             for (seat_idx, tx) in [tx0, tx1].into_iter().enumerate() {
                 room.seats[seat_idx].peers[1] = Some(Peer {
+                    wire_buffs: room.wire_buff_instances.clone(),
                     generation: 1,
                     tx,
                     stalled: watch::channel(false).0,
@@ -638,6 +641,7 @@ async fn baron_out_of_range_0412_clamps_and_0411_0413_quick_cast_emit_valid_repl
         room.phase(crate::RoomPhase::Running);
         for (seat_idx, tx) in [tx0, tx1].into_iter().enumerate() {
             room.seats[seat_idx].peers[1] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
                 generation: 1,
                 tx,
                 stalled: watch::channel(false).0,

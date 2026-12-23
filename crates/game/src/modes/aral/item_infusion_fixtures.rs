@@ -131,6 +131,7 @@ async fn infusion_refresh_keeps_the_first_modifier_source_and_replaces_it_after_
     room.visible[usize::from(team)].insert(ID);
     let (tx, mut rx) = tokio::sync::mpsc::channel(32);
     room.seats[seat].peers[1] = Some(crate::Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: tokio::sync::watch::channel(false).0,

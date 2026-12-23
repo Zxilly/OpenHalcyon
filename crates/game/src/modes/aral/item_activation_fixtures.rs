@@ -44,6 +44,7 @@ async fn single_use_flare_keeps_the_requested_zero_or_fractional_height() {
             .unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         room.seats[ally].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: tokio::sync::watch::channel(false).0,
@@ -118,6 +119,7 @@ async fn native_vectors_relay_aim_but_activate_and_fire_at_the_clamped_point() {
         room.phase(crate::RoomPhase::Running);
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
         room.seats[0].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
             generation: 1,
             tx,
             stalled: tokio::sync::watch::channel(false).0,

@@ -210,6 +210,7 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
     let (tx, mut rx) = mpsc::channel(8);
     room.seats[0].control_world = true;
     room.seats[0].peers[1] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 0,
         tx,
         stalled: watch::channel(false).0,
@@ -338,6 +339,7 @@ async fn fog_and_disconnected_solo_deaths_recycle_minion_slots_without_exhaustio
     );
     let (tx, mut rx) = mpsc::channel(32);
     room.seats[0].peers[0] = Some(Peer {
+        wire_buffs: room.wire_buff_instances.clone(),
         generation: 1,
         tx,
         stalled: watch::channel(false).0,

@@ -7,6 +7,7 @@ use crate::replication::{
     messages::{self, snapshot, wire_id},
     npc_attack, npc_projectile, result_frames,
     slots::{point_move, tower_aggro},
+    wire_buffs::SharedWireBuffInstances,
 };
 use crate::room::Room;
 use crate::{Message, Opcode, RoomEndReason};
@@ -173,6 +174,7 @@ pub(crate) struct Observer {
     pub(crate) live: Option<mpsc::Sender<Batch>>,
     pub(crate) history: Arc<Mutex<SpectatorHistory>>,
     pub(crate) notify: Arc<Notify>,
+    wire_buffs: SharedWireBuffInstances,
     expires: Instant,
 }
 
@@ -203,11 +205,17 @@ impl Observer {
         let Some(tx) = &self.live else {
             return true;
         };
+        self.wire_buffs.set_tick(tick);
+        self.wire_buffs.reserve(&batch);
+        let Ok(wire) = self.wire_buffs.rewritten(&batch) else {
+            self.stop.send_replace(true);
+            return false;
+        };
         let seconds = tick as f32 / halcyon_sim::TICK_HZ as f32;
         self.history
             .lock()
             .unwrap()
-            .push(tick, seconds, batch.clone());
+            .push(tick, seconds, wire.into_owned());
         self.notify.notify_one();
         if tx.try_send(batch).is_err() {
             self.stop.send_replace(true);
@@ -258,9 +266,11 @@ impl Rooms {
         let grant = Uuid::new_v4();
         let (stop, mut revoked) = watch::channel(false);
         let mut ended = r.stop.subscribe();
+        let wire_buffs = r.wire_buff_instances.clone();
         r.observers.insert(
             grant,
             Observer {
+                wire_buffs,
                 view: Default::default(),
                 scene: None,
                 exit,
@@ -368,7 +378,6 @@ async fn client(
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let revoked = o.stop.subscribe();
-        o.live = Some(tx);
         let mut b = vec![r.observer_snapshot()];
         let mut scene = tower_aggro::ObserverScene::new(&r);
         if scene.is_some() {
@@ -419,7 +428,11 @@ async fn client(
             .append_scout_devices(&r.world, &view, None, &mut b);
         view.mirror.observe_child_lifecycle(&b);
         let tick = r.world.tick;
+        r.wire_buff_instances.set_tick(tick);
+        r.wire_buff_instances.reserve(&b);
+        r.wire_buff_instances.rewrite(&mut b)?;
         let o = r.observers.get_mut(&grant).unwrap();
+        o.live = Some(tx);
         o.scene = scene;
         o.view = view;
         let history = o.history.clone();

@@ -326,6 +326,7 @@ async fn grants_no_grace_on_forced_close_and_bounds_a_stalled_natural_flush() {
     let (tx, _rx) = mpsc::channel(1);
     let (stalled, slow) = watch::channel(false);
     let peer = Peer {
+        wire_buffs: Default::default(),
         generation: 1,
         tx,
         stalled,
@@ -631,8 +632,12 @@ async fn teammates_share_ciphertext_while_opponents_and_reconnects_keep_their_vi
     let second = b.try_recv().unwrap();
     let cipher = MatchCipher::new(&id.to_string());
     let (mut scratch_a, mut scratch_b) = (Vec::new(), Vec::new());
-    let bytes_a = first.bytes(&cipher, &mut scratch_a).unwrap();
-    let bytes_b = second.bytes(&cipher, &mut scratch_b).unwrap();
+    let bytes_a = first
+        .bytes(&cipher, &room.wire_buff_instances, &mut scratch_a)
+        .unwrap();
+    let bytes_b = second
+        .bytes(&cipher, &room.wire_buff_instances, &mut scratch_b)
+        .unwrap();
     assert!(std::ptr::eq(bytes_a, bytes_b));
     assert_eq!(
         bytes_a,
