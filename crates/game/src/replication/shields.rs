@@ -26,7 +26,13 @@ impl HeroShields {
             return None;
         }
         let index = world.entities.gameplay_index(target)?;
-        (world.entities[index].kind == Kind::Hero).then_some(Self {
+        // c65272bb turrets and VainNodes use the same signed 0x041D additions.
+        let shielded = match world.entities[index].kind {
+            Kind::Hero => true,
+            Kind::Tower | Kind::Armory => world.is_solo_rise(),
+            _ => false,
+        };
+        shielded.then_some(Self {
             target,
             write: if entering_sight {
                 ShieldWrite::Set

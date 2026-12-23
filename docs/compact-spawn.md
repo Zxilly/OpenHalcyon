@@ -40,7 +40,7 @@ Their first 122 bytes are identical across chunks for each slot separately.
 The server uses that compact shape for a visible crystal on fresh world entry
 and on later introduction to a team, with current health in the measured
 health field. The same comparison on the two mid-lane towers shows changing
-words at offsets 76 and 80 on both teams. The home tower also changes heading,
+[barrier words](#backdoor-barrier) on both teams. The home tower also changes heading,
 health and several flags. The tower encoder covers the opening state.
 
 ## All 26 opening structure slots
@@ -58,9 +58,48 @@ vectors preserve signed zero and asymmetric angle rounding.
 All 26 slots occur in each of the 14 chunks. The codec describes the opening.
 All six VainNodes now spawn as authoritative Solo armories. Their stable
 wire actors are 2000 through 2005, one per slot in order. Slot zero is
-accepted for actor 2000 with template 297. Later VainNode snapshots vary at
-offsets 76 and 80. A later scene entry therefore uses the full declaration
+accepted for actor 2000 with template 297. Later VainNode snapshots carry the
+[backdoor barrier](#backdoor-barrier). A later scene entry uses the full declaration
 with current HP, the fixed registration, skin and pose. [Armory rules](solo-armories.md)
+
+## Backdoor barrier
+
+Offsets 76 and 80 are the current and maximum barrier, both f32. The Android
+constructor at `0xc0220c..0xc02290` stores them in resource 4 and stat 32.
+In c65272bb they are nonzero in 298 structure declarations and equal in all of
+them. Crystals, lane minions and camps always carry zero.
+
+| Template | Declarations | Nonzero | Values |
+| --- | ---: | ---: | --- |
+| 297 VainNode | 84 | 78 | 600, 800 |
+| 339 and 341 inner turrets | 168 | 156 | 900, 1500 |
+| 340 outer turret | 84 | 64 | 150, 900, 1500 |
+
+The balance changes between checkpoints through 0x041D, resource 4, in
+additive mode. Turrets gain 150 and nodes gain 100 per half second, up to 1500
+and 800. The first pulse arrives 2.5 seconds into the match, which gives the
+900 and 600 seen at 5 seconds. A removal is one 0x041D for the whole balance on
+the same half-second grid. These structures carry buff 199 or 207.
+
+The recording has 11 removals, all on outer turrets 2009, 2011 and 2013. At 225
+moments one of them and a lane minion target, hit or kill each other. Only five
+fall while the turret is protected, and four of those are within 0.2 seconds of
+the removal. All nine returns come 2.6 to 3.7 seconds after the last
+contact. Three removals have no contact within two seconds, so the trigger is
+read as proximity, not a hit. At the checkpoints, protected turrets have no enemy lane minion nearer
+than 10.0 units. The simulation therefore drops the barrier when an enemy lane
+minion is within turret range at a half-second check, and resumes growth three
+seconds after the last such check.
+
+Four points remain inferences:
+
+- Proximity is the best fit, not a decoded rule. One contact, on turret 2009,
+  falls well inside a protected span.
+- No VainNode is contested in the recording. Its removal follows the turret rule.
+- All 68 hits on structures land at zero barrier. Absorption follows the hero
+  rule, where a recipient spends 0x041E against its barrier.
+- The existing 0.35 damage multiplier against protected turrets still applies
+  behind the barrier. The recording neither confirms nor excludes it.
 
 ## Lane minions in the Solo recording
 

@@ -341,3 +341,56 @@ async fn blitz_and_solo_aral_keep_their_absolute_projection() {
         }
     }
 }
+
+#[tokio::test]
+async fn solo_turret_barrier_uses_recorded_additions_and_spends_impacts() {
+    const TURRET: u32 = 2009;
+    let (_rooms, _, shared, mut rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    let id = TURRET - 1499;
+    let index = room.world.entities.gameplay_index(id).unwrap();
+    let mut step = |barrier: f32, events: &[Event]| {
+        room.world.tick += 1;
+        room.world
+            .entities
+            .set_shield_state(index, state(barrier, 0.));
+        let mut delta = ActorDeltaBatch::default();
+        delta.shield_changed.push(id);
+        room.replicate_with_camps(events, &delta, &[vec![], vec![]]);
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .filter(|m| {
+                ResourceChange::read(m).is_some_and(|c| c.actor == TURRET)
+                    || m.is(Opcode::HealthImpact)
+            })
+            .collect::<Batch>()
+    };
+    // The turret enters sight unprotected, as in the recording.
+    step(0., &[]);
+    // c65272bb: the first +150 on turret 2009, then its -1500 removal.
+    let grant = step(150., &[]);
+    assert_eq!(grant.len(), 1);
+    assert_eq!(
+        grant[0].body,
+        [0, 0, 7, 0xd9, 0x43, 0x16, 0, 0, 4, 0, 1, 0, 0, 0]
+    );
+    step(1_500., &[]);
+    let mut hit = damage(1, state(1_500., 0.), state(1_400., 0.), 0.);
+    if let Event::Combat(CombatEvent::Damage { target, .. }) = &mut hit {
+        *target = id;
+    }
+    let impact = step(1_400., &[hit]);
+    assert_eq!(impact.len(), 1);
+    assert_eq!(
+        ImpactBody::read_body(&impact[0].body).unwrap().operand,
+        -100.
+    );
+    step(1_500., &[]);
+    let removal = step(0., &[]);
+    assert_eq!(removal.len(), 1);
+    assert_eq!(
+        removal[0].body,
+        [0, 0, 7, 0xd9, 0xc4, 0xbb, 0x80, 0, 4, 0, 1, 0, 0, 0]
+    );
+    assert!(recording::is_recordable_message(removal[0].clone()));
+}

@@ -846,6 +846,9 @@ impl ClientActorMirror {
                     tick,
                     visible,
                 );
+                if let Some(actor) = self.actors.get_mut(&id) {
+                    actor.shields.barrier = spawn.barrier();
+                }
                 if let Some(unit) = rise::RiseUnit::declared(spawn)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
