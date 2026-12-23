@@ -469,6 +469,8 @@ class SkaarfBurns:
     """
 
     TEMPLATE = 255
+    CONTACT = struct.pack(">HBB", CRYSTAL_IMPACT_WORD, 1, 0)
+    WEAPON = struct.pack(">HB", BASIC_ATTACK_IMPACT_WORD, 0)
     BURN = bytes.fromhex("00100100")
     SECONDS = 4.0
 
@@ -477,18 +479,23 @@ class SkaarfBurns:
         self.contacts = {}
 
     def observe(self, source, target, t, body, died):
-        if body[12:16] == self.BURN or struct.unpack_from(">f", body, 8)[0] >= 0.0:
+        if (self.heroes.get(source, {}).get("template") != self.TEMPLATE
+                or not struct.unpack_from(">f", body, 8)[0] < 0.0
+                or (died is not None and t - died > DEAD_HERO_HIT_WINDOW)):
             return
-        if died is None or t - died <= DEAD_HERO_HIT_WINDOW:
+        # Fan the Flames refreshes a burning target on a basic attack.
+        # A weapon hit alone cannot ignite it, and a pulse never refreshes it.
+        if body[12:16] == self.CONTACT or (
+            body[12:15] == self.WEAPON and self.active(source, target, t)
+        ):
             self.contacts[source, target] = t
 
-    def lingers(self, source, target, t, body):
+    def active(self, source, target, t):
         contact = self.contacts.get((source, target))
-        return (
-            body[12:16] == self.BURN and contact is not None
-            and self.heroes.get(source, {}).get("template") == self.TEMPLATE
-            and t - contact <= self.SECONDS + TICK_SLACK
-        )
+        return contact is not None and 0 <= t - contact <= self.SECONDS + TICK_SLACK
+
+    def lingers(self, source, target, t, body):
+        return body[12:16] == self.BURN and self.active(source, target, t)
 
 
 def read_all_records(files: Sequence[Path]) -> List[Tuple[int, float, int, bytes]]:

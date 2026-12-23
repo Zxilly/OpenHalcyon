@@ -819,10 +819,21 @@ class SkaarfBurnTests(unittest.TestCase):
     def passes(self, *hits, template=255):
         data = frame(0, 0x03F3, hero(template, 1504, 1, 20))
         data += frame(0, 0x03F3, hero(257, 1501, 2, 17))
-        data += frame(10., 0x0430, struct.pack(">II6x", 1504, 1501))
+        events = [(10., frame(10., 0x0430, struct.pack(">II6x", 1504, 1501)))]
         for t, target, word in hits:
-            data += frame(t, 0x041E, struct.pack(">IIf", target, 1504, -20.) + bytes.fromhex(word) + bytes(6))
+            body = struct.pack(">IIf", target, 1504, -20.) + bytes.fromhex(word) + bytes(6)
+            events.append((t, frame(t, 0x041E, body)))
+        data += b"".join(packet for _, packet in sorted(events, key=lambda event: event[0]))
         return checks(data)["no_dead_hero_actions"]["pass"]
+
+    def test_weapon_hit_only_refreshes_an_active_burn_on_the_same_target(self):
+        weapon = (13.5, 1501, "00050000")
+        pulse = (17.5, 1501, self.BURN)
+        self.assertFalse(self.passes(weapon, pulse))
+        self.assertFalse(self.passes((10.5, 1505, self.CONTACT), weapon, pulse))
+        self.assertFalse(self.passes((9., 1501, self.CONTACT), weapon, pulse))
+        self.assertTrue(self.passes((10.5, 1501, self.CONTACT), weapon, pulse))
+        self.assertFalse(self.passes((10.5, 1501, self.CONTACT), (13.5, 1501, self.BURN), pulse))
 
     def test_a_dead_skaarfs_burn_lasts_four_seconds_from_a_timely_contact(self):
         contact = (13.5, 1501, self.CONTACT)
