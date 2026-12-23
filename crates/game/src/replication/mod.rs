@@ -2162,20 +2162,20 @@ impl Room {
                 }
                 continue;
             }
-            if let Event::Combat(
-                CombatEvent::CaineAmmo { actor, .. } | CombatEvent::BaptisteReap { actor, .. },
-            ) = *ev
+            if let Event::Combat(CombatEvent::BaptisteReap { actor, .. }) = *ev
                 && newly_declared.contains(&actor)
             {
-                // The declaration includes the current magazine and perk counters.
+                // The declaration includes the current perk counters.
                 continue;
             }
             if let Event::Combat(CombatEvent::CaineAmmo { actor, change }) = *ev {
                 if known(actor) {
                     SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
                     for &seat in &team_seats {
+                        let declared_now = newly_declared.contains(&actor)
+                            || partial_spawns.contains(&(seat, actor));
                         if self.seats[seat].scene_events_ready()
-                            && !partial_spawns.contains(&(seat, actor))
+                            && let Some(change) = caine::for_seat(change, declared_now)
                         {
                             caine::deliver(
                                 &mut self.scene_views[seat],

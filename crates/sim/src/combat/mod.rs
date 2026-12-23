@@ -2777,6 +2777,76 @@ mod tests {
     }
 
     #[test]
+    fn ability_attack_recovery_sets_the_next_play_at_effective_speed() {
+        use crate::CaineAmmo;
+
+        for (hero, finish_delay, base_seconds) in [("Celeste", 0, 0.35), ("Caine", 4, 0.14)] {
+            for slowed in [false, true] {
+                let mut w = rise_attack_duel(hero);
+                w.command(1, Command::Stop).unwrap();
+                // Replace both a ready attack and a longer outstanding cooldown.
+                if slowed {
+                    w.entities.combat_clock_mut(0).next_attack = w.tick + TICK_HZ;
+                    let until = w.tick + TICK_HZ;
+                    let rt = w.entities.item_runtime_or_insert(0);
+                    rt.atlas_debuff_until = until;
+                    rt.atlas_as_slow = 0.5;
+                }
+                let mut events = Vec::new();
+                let aim = CastTarget::Point(w.entities.position(1));
+                w.kit_execute_release(0, AbilitySlot::A, 1, aim, &mut events)
+                    .unwrap();
+                for _ in 0..finish_delay {
+                    events = w.step();
+                }
+                let seconds = events
+                    .iter()
+                    .find_map(|event| match event {
+                        Event::HeroAbility(HeroAbilityEvent::CelesteHeliogenesisRecovery {
+                            source: 1,
+                            seconds,
+                        }) => Some(*seconds),
+                        Event::Combat(CombatEvent::CaineAmmo {
+                            actor: 1,
+                            change:
+                                CaineAmmo::TripleTapFinished {
+                                    attack_recovery, ..
+                                },
+                        }) => Some(*attack_recovery),
+                        _ => None,
+                    })
+                    .expect("shared recovery at ability completion");
+                let expected = if slowed {
+                    base_seconds * 2.
+                } else {
+                    base_seconds
+                };
+                assert_eq!(seconds, expected, "{hero}, Atlas={slowed}");
+                let ticks = (seconds * TICK_HZ as f32).round() as u64;
+                assert_eq!(w.basic_attack_recovery_ticks(1), Some(ticks), "{hero}");
+                w.command(1, Command::Attack(2)).unwrap();
+                for elapsed in 1..=ticks {
+                    let played = w.step().iter().any(|event| {
+                        matches!(
+                            event,
+                            Event::Combat(CombatEvent::Attack {
+                                source: 1,
+                                target: 2,
+                                ..
+                            })
+                        )
+                    });
+                    assert_eq!(
+                        played,
+                        elapsed == ticks,
+                        "{hero}, Atlas={slowed}, tick {elapsed}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rise_ordinary_attacks_use_the_full_play_interval_and_launch_inside_it() {
         for (hero, period) in [
             ("Alpha", 20),

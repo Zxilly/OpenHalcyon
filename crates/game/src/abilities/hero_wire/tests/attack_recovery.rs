@@ -59,6 +59,19 @@ fn triple_tap_shots(records: &[Message]) -> Vec<usize> {
 
 const CAINE_AIM: CastTarget = CastTarget::Point(Position { x: 16., y: 0. });
 
+fn caine_room() -> (
+    std::sync::Arc<std::sync::Mutex<Room>>,
+    mpsc::Receiver<Delivery>,
+    mpsc::Receiver<Delivery>,
+    mpsc::Receiver<Delivery>,
+) {
+    setup_5v5_room_with_two_peers(
+        EntityTemplate::Caine.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    )
+}
+
 fn cast(room: &mut Room, slot: AbilitySlot) -> Result<(), String> {
     room.world
         .command(
@@ -112,8 +125,7 @@ async fn caine_triple_tap_emits_shared_attack_recovery_at_level_attack_speed() {
         (8, "000005dcd60c580b3dfb823f0100"),
         (9, "000005dcd60c580b3df72c240100"),
     ] {
-        let (shared, mut caster, mut ally, mut enemy) =
-            setup_5v5_room_with_two_peers(EntityTemplate::Caine.as_raw(), 244, 243);
+        let (shared, mut caster, mut ally, mut enemy) = caine_room();
         let mut room = shared.lock().unwrap();
         draft(&mut room, 0, "Caine", level);
         room.world
@@ -141,8 +153,7 @@ async fn caine_triple_tap_emits_shared_attack_recovery_at_level_attack_speed() {
 
 #[tokio::test]
 async fn caine_triple_tap_cancels_active_fast_cast_buff_before_shared_attack_recovery() {
-    let (shared, mut caster, mut ally, mut enemy) =
-        setup_5v5_room_with_two_peers(EntityTemplate::Caine.as_raw(), 244, 243);
+    let (shared, mut caster, mut ally, mut enemy) = caine_room();
     let mut room = shared.lock().unwrap();
     let (instance, until) = once_more(&mut room);
     assert!(snapshot_has_fast_cast(&room));
@@ -177,9 +188,70 @@ async fn caine_triple_tap_cancels_active_fast_cast_buff_before_shared_attack_rec
 }
 
 #[tokio::test]
+async fn caine_first_declaration_on_final_bullet_keeps_recovery_without_fast_cast_cancel() {
+    let (shared, mut caster, mut ally, mut enemy) = caine_room();
+    let mut room = shared.lock().unwrap();
+    // One teammate joins an existing stream, the opponent opens a new one.
+    let late = [1, 5].map(|seat| {
+        room.scene_views[seat] = Default::default();
+        (seat, room.seats[seat].peers[1].take().unwrap())
+    });
+    let (instance, until) = once_more(&mut room);
+    while cast(&mut room, AbilitySlot::A).is_err() {
+        room.tick();
+        assert!(room.world.tick < until, "Triple Tap never became castable");
+    }
+    let mut shots = 0;
+    while shots < 2 {
+        room.tick();
+        assert!(room.world.tick < until, "Triple Tap never fired twice");
+        shots += triple_tap_shots(&drain_deliveries(&mut caster)).len();
+    }
+    // Triple Tap fires every two ticks. Connect just before the third shot.
+    room.tick();
+    drain_deliveries(&mut caster);
+    for (seat, peer) in late {
+        assert!(!room.scene_views[seat].knows(1));
+        room.seats[seat].peers[1] = Some(peer);
+    }
+    room.tick();
+    let records = drain_deliveries(&mut caster);
+    assert_eq!(triple_tap_shots(&records).len(), 1);
+    let cancel = bytes(&format!("000005dc{instance:08x}000000000000"));
+    let recoveries = timers(&records, SHARED_ATTACK_KEY);
+    assert_eq!(recoveries.len(), 1);
+    assert_eq!(padded(&records[recoveries[0] - 1]), cancel);
+    for rx in [&mut ally, &mut enemy] {
+        let batch = drain_deliveries(rx);
+        let declared = batch
+            .iter()
+            .position(|m| {
+                m.is(Opcode::HeroSpawn)
+                    && halcyon_protocol::HeroSpawnBody::read_unpadded_or_padded(&m.body)
+                        .is_ok_and(|spawn| spawn.actor == u32::from(wire_id(1)))
+            })
+            .expect("Caine declared on the final shot");
+        let timers = timers(&batch, SHARED_ATTACK_KEY);
+        assert_eq!(timers.len(), 1);
+        assert!(timers[0] > declared);
+        assert_eq!(padded(&batch[timers[0]]), padded(&records[recoveries[0]]));
+        assert!(
+            !batch
+                .iter()
+                .any(|m| m.is(Opcode::CancelBuff) && padded(m) == cancel)
+        );
+        let ammo = u32::from(wire_id(0)) + room.world.caine_magazine(1).unwrap().instance;
+        assert!(
+            !batch
+                .iter()
+                .any(|m| m.buff_stack().is_some_and(|s| s.instance == ammo))
+        );
+    }
+}
+
+#[tokio::test]
 async fn caine_triple_tap_after_fast_cast_expiry_omits_0445() {
-    let (shared, mut caster, _, _) =
-        setup_5v5_room_with_two_peers(EntityTemplate::Caine.as_raw(), 244, 243);
+    let (shared, mut caster, _, _) = caine_room();
     let mut room = shared.lock().unwrap();
     let (instance, until) = once_more(&mut room);
     while room.world.tick < until {
@@ -203,17 +275,21 @@ async fn caine_triple_tap_after_fast_cast_expiry_omits_0445() {
 
 #[tokio::test]
 async fn caine_death_during_triple_tap_emits_no_recovery_or_fast_cast_cancel() {
-    let (shared, mut caster, mut ally, _) =
-        setup_5v5_room_with_two_peers(EntityTemplate::Caine.as_raw(), 244, 243);
+    let (shared, mut caster, mut ally, _) = caine_room();
     let mut room = shared.lock().unwrap();
-    let (instance, _) = once_more(&mut room);
+    let (instance, until) = once_more(&mut room);
     let mut before = room.world.caine_magazine(1).unwrap().remaining;
     while cast(&mut room, AbilitySlot::A).is_err() {
         room.tick();
+        assert!(room.world.tick < until, "Triple Tap never became castable");
         before = room.world.caine_magazine(1).unwrap().remaining;
     }
     while room.world.caine_magazine(1).unwrap().remaining == before {
         room.tick();
+        assert!(
+            room.world.tick < until,
+            "Triple Tap never spent its first round"
+        );
     }
     room.world.entities.set_hp(0, 0.);
     for _ in 0..10 {
@@ -242,7 +318,11 @@ fn celeste_room(
     std::sync::Arc<std::sync::Mutex<Room>>,
     [mpsc::Receiver<Delivery>; 3],
 ) {
-    let (shared, first, ally, enemy) = setup_5v5_room_with_two_peers(243, 244, 243);
+    let (shared, first, ally, enemy) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
     {
         let mut room = shared.lock().unwrap();
         assert_eq!(room.world.entities[CELESTE_INDEX].id, CELESTE_ID);
@@ -352,13 +432,15 @@ async fn celeste_supernova_also_emits_shared_attack_recovery() {
 /// Lance as entity 6 (wire 1505), the actor of the recorded Impales.
 const LANCE_ID: u32 = 6;
 const COMBAT_ROLL_KEY: u32 = 0x1dae_2aa1;
-const IMPALE_ROOT: u16 = 748;
 
 /// Impales three units towards the lane start. Heroes stand on y = 0 at
 /// x = 10 and x = 12, so only a dash along that line hits them.
 fn impale(rank: u8, from: Position) -> [Vec<Message>; 3] {
-    let (shared, first, ally, enemy) =
-        setup_5v5_room_with_two_peers(243, 244, EntityTemplate::Lance.as_raw());
+    let (shared, first, ally, enemy) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Lance.as_raw(),
+    );
     let mut room = shared.lock().unwrap();
     assert_eq!(room.world.entities[5].id, LANCE_ID);
     room.world.entities.set_position(5, from);
@@ -389,7 +471,8 @@ fn impale_roots(records: &[Message]) -> Vec<usize> {
         .enumerate()
         .filter(|(_, m)| {
             matches!(m.fields(), Ok(Fields::BuffApplication(b))
-                if b.prefix.definition == IMPALE_ROOT && b.prefix.source == 1505)
+                if b.prefix.definition == BuffDefinition::LanceImmobilize.as_raw()
+                    && b.prefix.source == u32::from(wire_id(LANCE_ID)))
         })
         .map(|(at, _)| at)
         .collect()

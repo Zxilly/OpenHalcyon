@@ -30,7 +30,7 @@ impl Phase {
 }
 
 impl Room<'_> {
-    pub(in crate::combat) fn weapon_speed(&self, actor: usize) -> f32 {
+    pub(crate) fn weapon_speed(&self, actor: usize) -> f32 {
         self.attack_cadence(actor, self.kit_bonus_stats(actor).attack_speed, 0.)
             .speed
     }

@@ -193,7 +193,7 @@ fn celeste_a_cast(
     }
     let recovery = crate::HeroAbilityEvent::CelesteHeliogenesisRecovery {
         source: ctx.caster_id(),
-        seconds: CELESTE_HELIOGENESIS_ATTACK_RECOVERY_SECONDS / ctx.total_attack_speed(),
+        seconds: ctx.strike_recovery(CELESTE_HELIOGENESIS_ATTACK_RECOVERY_SECONDS),
     };
     ctx.events.push(recovery.into());
     Ok(true)

@@ -7,15 +7,10 @@ use crate::{CastTarget, Kind};
 mod tests;
 
 impl HeroKitContext<'_, '_> {
-    /// Sample speed at contact, before any boost from this strike. The
+    /// Sample effective weapon speed before any boost from this strike. The
     /// simulation deadline rounds to ticks, the shared timer keeps seconds.
     pub(super) fn strike_recovery(&mut self, base: f32) -> f32 {
-        let caster = &self.room.entities[self.caster];
-        let speed = caster
-            .base_attack_speed(self.room.entities.level(self.caster))
-            .unwrap_or(1.)
-            + caster.item_stats.attack_speed
-            + self.room.kit_bonus_stats(self.caster).attack_speed;
+        let speed = self.room.weapon_speed(self.caster);
         let seconds = base / speed.max(0.01);
         self.room.entities.combat_clock_mut(self.caster).next_attack =
             self.tick + seconds_to_ticks(seconds);

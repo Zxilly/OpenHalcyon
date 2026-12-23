@@ -408,7 +408,7 @@ pub(crate) fn finish_triple_tap(ctx: &mut HeroKitContext<'_, '_>) {
         .take()
         .filter(|timer| timer.until > tick)
         .map(|timer| timer.instance);
-    let attack_recovery = TRIPLE_TAP_ATTACK_RECOVERY_SECONDS / ctx.total_attack_speed();
+    let attack_recovery = ctx.strike_recovery(TRIPLE_TAP_ATTACK_RECOVERY_SECONDS);
     publish(
         ctx,
         state,

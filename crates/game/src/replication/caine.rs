@@ -189,6 +189,23 @@ pub(super) fn reveal(
     }
 }
 
+/// A declaration already includes the post-tick magazine and live buffs.
+/// Keep the shared timer, but never cancel a handle this seat did not see.
+pub(super) fn for_seat(change: CaineAmmo, newly_declared: bool) -> Option<CaineAmmo> {
+    if !newly_declared {
+        return Some(change);
+    }
+    match change {
+        CaineAmmo::TripleTapFinished {
+            attack_recovery, ..
+        } => Some(CaineAmmo::TripleTapFinished {
+            cancel_fast_cast: None,
+            attack_recovery,
+        }),
+        _ => None,
+    }
+}
+
 /// A shot can itself be the first sight of Caine. Its absolute remaining
 /// count gives the pre-shot balance even if several shots share a tick.
 pub(crate) fn deliver(
