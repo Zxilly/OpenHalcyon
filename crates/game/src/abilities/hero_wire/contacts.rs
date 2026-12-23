@@ -465,11 +465,10 @@ impl<'a> Plan<'a> {
                         target,
                         duration,
                     } => {
-                        let pulse = reveal::detection(state, source, target, duration);
                         at.show(
                             PlacementAt::Before,
                             Audience::detection(world, source, target),
-                            vec![pulse],
+                            reveal::detection(world, state, source, target, duration),
                         );
                     }
                     Ability::GwenBuckshotSight {

@@ -396,26 +396,20 @@ pub(crate) fn opening(room: &mut Room, seat: usize, team: Option<u8>) -> Batch {
     }
     batch.extend(lane_minions);
     statuses.append(&room.world, &room.ability_wire, &mut batch);
+    // Every fresh scene needs the permanent attachments. Only the guard
+    // count depends on which prerequisites the receiver can still see.
+    for slot in (0..16).rev().filter(|slot| slots & (1 << slot) != 0) {
+        if let Some(group) = structure_effects::Opening::aral(slot) {
+            batch.extend(group.messages());
+        }
+        batch.extend(if initial {
+            guard::opening(slot)
+        } else {
+            guard::restore(&room.world, team, slot)
+        });
+    }
     if initial {
-        batch.extend(
-            (0..16)
-                .rev()
-                .filter(|slot| slots & (1 << slot) != 0)
-                .flat_map(|slot| {
-                    structure_effects::Opening::aral(slot)
-                        .into_iter()
-                        .flat_map(structure_effects::Opening::messages)
-                        .chain(guard::opening(slot))
-                }),
-        );
         batch.extend(scene::mode_variables::Opening::Aral.messages());
-    } else {
-        batch.extend(
-            (0..16)
-                .rev()
-                .filter(|slot| slots & (1 << slot) != 0)
-                .filter_map(|slot| guard::restore(&room.world, team, slot)),
-        );
     }
     batch.extend(room.recommended_paths(team));
     batch.extend(talent_snapshot(room));

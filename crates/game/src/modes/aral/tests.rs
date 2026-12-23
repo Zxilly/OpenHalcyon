@@ -47,6 +47,57 @@ async fn until_with_timeout(
     .unwrap_or_else(|_| panic!("ARAL opcode {opcode:#06x} did not arrive within {wait:?}"))
 }
 
+fn check_permanent_effects(structures: &[u8], effects: &[(u32, u16, u32)]) {
+    let expected: Vec<_> = structures
+        .iter()
+        .flat_map(|&slot| {
+            let definitions: &[u16] = match slot % 8 {
+                0 => &[176, 27, 66],
+                1 => &[178, 179],
+                2 => &[],
+                _ => &[194, 198, 204],
+            };
+            definitions
+                .iter()
+                .map(move |&def| (2000 + u32::from(slot), def))
+        })
+        .collect();
+    let permanent: Vec<_> = effects
+        .iter()
+        .filter(|e| e.1 != halcyon_protocol::BuffDefinition::TurretInvulnerable.as_raw())
+        .map(|e| (e.0, e.1))
+        .collect();
+    assert_eq!(permanent, expected);
+}
+
+#[tokio::test]
+async fn running_aral_scene_restores_permanent_effects_for_each_declared_structure() {
+    crate::abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Baptiste, |room, _| {
+        assert!(room.world.tick > 0);
+        let batch = opening(room, 0, Some(0));
+        let mut structures = Vec::new();
+        let mut effects = Vec::new();
+        for m in batch {
+            if m.is(crate::Opcode::EntitySpawn) {
+                let spawn = halcyon_protocol::EntitySpawnBody::read_body(&m.body).unwrap();
+                if spawn.slot < 16 {
+                    structures.push(spawn.slot);
+                }
+            } else if m.is(crate::Opcode::ApplyBuffExtended)
+                && let Ok(Fields::BuffApplication(b)) = m.fields()
+                && (2000..2016).contains(&b.prefix.target)
+            {
+                assert!(structure_effects::recordable(&m) || guard::recordable(&m));
+                effects.push((b.prefix.target, b.prefix.definition, b.prefix.instance));
+            }
+        }
+        for slot in [0, 1, 8, 9] {
+            assert!(structures.contains(&slot));
+        }
+        check_permanent_effects(&structures, &effects);
+    });
+}
+
 async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32, initial: bool) {
     let probe = Message::known(crate::Opcode::RequestSceneSnapshot, [0; 6]);
     socket
@@ -242,6 +293,7 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
         assert_ne!(access.instance, icon.instance);
         assert_eq!((access.source, access.target), (icon.source, icon.target));
     }
+    check_permanent_effects(&structures, &tower_effects);
     if initial {
         // b98d3255 #639..689 with these six starting pads.
         assert_eq!(
@@ -269,22 +321,6 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
                 .len(),
             40
         );
-        let mut remaining = tower_effects.as_slice();
-        for slot in [15, 14, 13, 12, 11, 9, 8, 7, 6, 5, 4, 3, 1, 0] {
-            let expected: &[u16] = match slot % 8 {
-                0 => &[176, 27, 66],
-                1 => &[178, 179],
-                _ => &[194, 198, 204],
-            };
-            let (rows, rest) = remaining.split_at(expected.len());
-            remaining = rest;
-            assert_eq!(
-                rows.iter().map(|e| e.0).collect::<Vec<_>>(),
-                vec![2000 + slot; expected.len()]
-            );
-            assert_eq!(rows.iter().map(|e| e.1).collect::<Vec<_>>(), expected);
-        }
-        assert!(remaining.is_empty());
         assert_eq!(
             variables,
             scene::mode_variables::Opening::Aral
@@ -295,11 +331,6 @@ async fn request_scene(socket: &mut TcpStream, cipher: &MatchCipher, actor: u32,
         assert!(talent_buffs.is_empty());
     } else {
         assert!(variables.is_empty());
-        assert!(
-            tower_effects
-                .iter()
-                .all(|&(_, definition, _)| definition == 205)
-        );
         assert_eq!(
             talents,
             [vec![0, 0, 5, 220, 0, 1], vec![0, 0, 5, 223, 255, 0]]

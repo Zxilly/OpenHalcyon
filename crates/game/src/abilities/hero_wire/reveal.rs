@@ -17,11 +17,10 @@ const SHORT_SIGHT_SECONDS: f32 = ImpactSight::SHORT_TICKS as f32 / TICK_HZ as f3
 // Storm's launch or the contact-specific 62 and 67 at impact.
 pub(super) fn native_sight(world: &World, events: &[Event], actor: u32) -> bool {
     events.iter().any(|event| match *event {
-        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaStrikeHit { target, .. })
-            if world.is_aral_lane() =>
-        {
-            target == actor
-        }
+        Event::HeroAbility(
+            halcyon_sim::HeroAbilityEvent::VaryaStrikeHit { target, .. }
+            | halcyon_sim::HeroAbilityEvent::CelesteJuliasLightSight { target, .. },
+        ) if world.is_aral_lane() => target == actor,
         Event::Combat(CombatEvent::ContactOpened { source, target, .. })
             if world.is_aral_lane() =>
         {
@@ -162,15 +161,31 @@ impl AbilityWireState {
     }
 }
 
-/// Capture 8033dd36 #3463. A cue on a hero that stays hidden. It ends with
-/// its own short timer and is not restored for a reconnecting client.
+/// In 8033dd36, 042E #3446 and #3467 bracket the hidden hero's 1046
+/// (#3463). ARAL withholds ordinary movement in fog, so sample both ends
+/// of the latest walk step here. Its displacement gives the heading without
+/// disclosing the 03F8 destination. The cue expires without a reconnect grant.
 pub(super) fn detection(
+    world: &World,
     state: &mut AbilityWireState,
     source: u32,
     target: u32,
     duration: f32,
-) -> Message {
-    apply(
+) -> Vec<Message> {
+    let Some(index) = world.entities.gameplay_index(target) else {
+        return Vec::new();
+    };
+    let actor = world.entities.view(index);
+    let wire = wire_id(target);
+    let mut messages = Vec::with_capacity(3);
+    // The perk can detect a step from just before this tick's movement pass.
+    if let Some(origin) = actor
+        .walk_origin(world.tick)
+        .or_else(|| actor.walk_origin(world.tick.saturating_sub(1)))
+    {
+        messages.push(Message::position(wire, origin.x, origin.y));
+    }
+    messages.push(apply(
         state,
         None,
         source,
@@ -178,7 +193,10 @@ pub(super) fn detection(
         Def::YlvaPerkDetected,
         duration,
         [true; 2],
-    )
+    ));
+    let current = actor.position();
+    messages.push(Message::position(wire, current.x, current.y));
+    messages
 }
 
 /// ARAL 08 #7978..79 has a separate global indicator on Buckshot. Capture

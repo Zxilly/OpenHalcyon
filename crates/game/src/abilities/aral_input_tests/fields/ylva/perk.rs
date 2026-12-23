@@ -2,11 +2,13 @@
 //! control room uses 1500 and 1501 and allocates its own effect instance.
 
 use super::*;
-use halcyon_protocol::VisibilityBody;
+use halcyon_protocol::{MoveToBody, ServerMoveBody, VisibilityBody};
 use halcyon_sim::Command;
 
 const RECORDED: &str = "000005de000005df3c00000011100416000000000000";
 const INTERVAL: u64 = 2 * TICK_HZ;
+const PREY_SLOT: u8 = 17;
+const INSTANCE: std::ops::Range<usize> = 10..14;
 
 fn pulse(m: &Message) -> Option<halcyon_protocol::BuffPrefix> {
     marker(m, BuffDefinition::YlvaPerkDetected)
@@ -15,6 +17,24 @@ fn pulse(m: &Message) -> Option<halcyon_protocol::BuffPrefix> {
 fn is_victim_visibility(m: &Message) -> bool {
     m.is(Opcode::ModifyVisibility)
         && VisibilityBody::read_body(&m.body).is_ok_and(|row| row.actor == 1501)
+}
+
+fn is_victim_route(m: &Message) -> bool {
+    match m.known_opcode() {
+        Some(Opcode::MoveTo) => MoveToBody::read_body(&m.body).unwrap().selector == PREY_SLOT,
+        Some(Opcode::MoveToServerAuthoritative) => {
+            ServerMoveBody::read_body(&m.body).unwrap().selector == PREY_SLOT
+        }
+        _ => false,
+    }
+}
+
+fn correction(m: &Message) -> Option<Position> {
+    if !m.is(Opcode::MoveToCorrection) {
+        return None;
+    }
+    let p = PositionBody::read_body(&m.body).unwrap();
+    (p.actor == 1501).then_some(Position { x: p.x, y: p.y })
 }
 
 #[tokio::test]
@@ -37,29 +57,66 @@ async fn ylva_team_receives_the_recorded_pulse_while_the_target_stays_hidden() {
                 };
                 r.world.entities.set_position(i, Position { x, y: 0. });
             }
-            // The prey crosses the lane just beyond Ylva's sight and well within
-            // the twenty metres of her passive.
-            let ends = [-1.7, -0.3].map(|y| Position { x: 5.85, y });
+            let brush = Position { x: -21., y: -4.5 };
             r.world
                 .entities
-                .set_position(0, Position { x: -14., y: -1. });
-            r.world.entities.set_position(1, ends[0]);
+                .set_position(0, Position { x: -10., y: -1. });
+            r.world.entities.set_position(1, brush);
             let mut enemy = watch_from(r, 1);
             // The room starts with the prey in sight. Hide it before measuring,
             // and end on a scan that must ignore it while it stands still.
             let settling = advance(r, rx, 2 * INTERVAL - r.world.tick % INTERVAL);
-            assert!(settling.iter().any(is_victim_visibility));
+            let hidden = settling
+                .iter()
+                .rev()
+                .find(|m| is_victim_visibility(m))
+                .unwrap();
+            let row = VisibilityBody::read_body(&hidden.body).unwrap();
+            assert_eq!(row.masks[0], VisibilityBody::MASK_HIDDEN);
             assert!(!settling.iter().any(|m| pulse(m).is_some()));
             while enemy.try_recv().is_ok() {}
             assert!(!r.world.visible_index(0, 1));
 
+            let mut ally = watch_from(r, 2);
+            r.scene_views[2].declarations(&[HeroSpawnBody::new(
+                EntityTemplate::Caine.as_raw().into(),
+                0,
+                1501,
+                1,
+                PREY_SLOT,
+            )
+            .encode()]);
             let mut sent = vec![];
-            for tick in 0..2 * INTERVAL {
-                let goal = ends[usize::from(tick / 3 % 2 == 0)];
+            // Walk in opposite directions on the two scans. Neither destination
+            // is reached, so advertising the route would disclose future motion.
+            for dx in [2.5, -2.5] {
+                sent.extend(advance(r, rx, INTERVAL - 3));
+                let goal = Position {
+                    x: brush.x + dx,
+                    ..brush
+                };
                 r.world.command(2, Command::MoveTo(goal)).unwrap();
-                sent.extend(advance(r, rx, 1));
+                sent.extend(advance(r, rx, 2));
+                let before = r.world.entities.position(1);
+                let scan = advance(r, rx, 1);
+                let current = r.world.entities.position(1);
+                assert!(r.world.in_brush(current));
                 assert!(!r.world.visible_index(0, 1));
+                assert!((current.x - before.x) * dx > 0.);
+                assert_ne!(current, goal);
+                let sample = scan.windows(3).find(|w| pulse(&w[1]).is_some()).unwrap();
+                assert_eq!(correction(&sample[0]), Some(before));
+                assert_eq!(correction(&sample[2]), Some(current));
+                let allied: Vec<_> = std::iter::from_fn(|| ally.try_recv().ok())
+                    .flat_map(Delivery::into_records)
+                    .filter(|m| correction(m).is_some() || pulse(m).is_some())
+                    .collect();
+                assert_eq!(allied, sample);
+                sent.extend(scan);
+                r.world.command(2, Command::Stop).unwrap();
             }
+            assert_eq!(sent.iter().filter_map(correction).count(), 4);
+            assert!(!sent.iter().any(is_victim_route));
             let pulses: Vec<_> = sent.iter().filter(|m| pulse(m).is_some()).collect();
             assert_eq!(pulses.len(), 2);
             for message in &pulses {
@@ -72,8 +129,8 @@ async fn ylva_team_receives_the_recorded_pulse_while_the_target_stays_hidden() {
                 assert_eq!(live.duration_bits, 0x3c00);
                 assert!(message.is(Opcode::ApplyBuffCompact));
                 assert_eq!(message.body.len(), recorded.body.len());
-                assert_eq!(message.body[10..14], live.instance.to_be_bytes());
-                assert_eq!(message.body[14..], recorded.body[14..]);
+                assert_eq!(message.body[INSTANCE], live.instance.to_be_bytes());
+                assert_eq!(message.body[INSTANCE.end..], recorded.body[INSTANCE.end..]);
                 assert!(crate::transport::recording::is_recordable_message(
                     (*message).clone()
                 ));
