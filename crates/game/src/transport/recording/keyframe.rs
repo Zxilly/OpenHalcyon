@@ -897,20 +897,7 @@ impl Effects {
                         continue;
                     }
                 }
-                let capacity = if replication::baptiste::fragment(&app) {
-                    Some(u32::from(halcyon_sim::REAP_CAPACITY))
-                } else if app.prefix.definition == BuffDefinition::AmaelEmpowerMeter.as_raw()
-                    && app.prefix.target == app.prefix.source
-                    && app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
-                    && app.extras.is_none()
-                {
-                    // #4101 and #4363 are increments. #6365 resets #640,
-                    // the original controller, not either transient instance.
-                    Some(halcyon_data::ability_profiles::AMAEL_PUMP_HITS)
-                } else {
-                    None
-                };
-                if let Some(capacity) = capacity {
+                if let Some(capacity) = scene::hero_passives::increment_capacity(&app) {
                     // Compact increments have their own untimed handles. Merge
                     // them into the original counter instead of replaying heals.
                     if let Some(counter) = self.buffs.values_mut().find(|b| {

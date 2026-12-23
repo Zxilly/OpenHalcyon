@@ -211,6 +211,22 @@ pub(crate) fn transient_launcher(prefix: BuffPrefix) -> bool {
             })
 }
 
+/// Compact grants add to an extended controller. Only that controller is
+/// addressed by later resets (Amael #4101, #4363 and #6365).
+pub(crate) fn increment_capacity(app: &BuffApplication<'_>) -> Option<u32> {
+    if crate::replication::baptiste::fragment(app) {
+        Some(u32::from(halcyon_sim::REAP_CAPACITY))
+    } else if app.prefix.definition == Buff::AmaelEmpowerMeter.as_raw()
+        && app.prefix.target == app.prefix.source
+        && app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+        && app.extras.is_none()
+    {
+        Some(halcyon_data::ability_profiles::AMAEL_PUMP_HITS)
+    } else {
+        None
+    }
+}
+
 pub(crate) fn meter_update(hero: u32, count: u32) -> Message {
     controller_stack(hero, Buff::AmaelEmpowerMeter, count)
 }

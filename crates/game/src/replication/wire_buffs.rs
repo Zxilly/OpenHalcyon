@@ -6,6 +6,7 @@
 //! far larger. Outgoing frames replace those with compact IDs here, after the
 //! last consumer that compares internal instances.
 
+use crate::modes::scene::hero_passives;
 use halcyon_protocol::{BuffChange, Fields, Message, Opcode};
 use halcyon_sim::TICK_HZ;
 use std::borrow::Cow;
@@ -138,7 +139,13 @@ impl WireBuffInstances {
                 if known.is_some() && !slots.contains(&slot) {
                     slots.push(slot);
                 }
-                self.deadline(buff.prefix.duration())
+                if hero_passives::increment_capacity(&buff).is_some()
+                    || hero_passives::transient_launcher(buff.prefix)
+                {
+                    self.deadline(0.)
+                } else {
+                    self.deadline(buff.prefix.duration())
+                }
             }
             Some(Opcode::ModifyBuffDuration) => {
                 let Some(BuffChange::Duration(seconds)) = message.buff_mutation().map(|m| m.change)
@@ -229,7 +236,7 @@ fn remapped_instance(message: &Message) -> Option<(usize, u32)> {
 mod tests {
     use super::*;
     use halcyon_protocol::{
-        AttributeChange, BuffApplication, BuffDefinition, BuffMutation, BuffPrefix,
+        AttributeChange, BuffApplication, BuffDefinition, BuffExtras, BuffMutation, BuffPrefix,
         DestroyEntityBody,
     };
 
@@ -391,6 +398,47 @@ mod tests {
         let state = table.lock();
         assert!(!state.compact.contains_key(&internal));
         assert!(!state.by_target.contains_key(&1500));
+    }
+
+    #[test]
+    fn untimed_increments_release_their_handles_but_keep_the_controller() {
+        for definition in [
+            BuffDefinition::BaptistePerkSoulStacks,
+            BuffDefinition::AmaelEmpowerMeter,
+        ] {
+            let table = SharedWireBuffInstances::default();
+            let grant = |id, extras| {
+                BuffApplication {
+                    prefix: BuffPrefix::timed_self(1500, id, definition, -1.),
+                    extras,
+                    suffix: &[],
+                }
+                .to_message()
+                .unwrap()
+            };
+            let controller = 0x50_0001;
+            let increment = controller + 1;
+            table.reserve(&[
+                grant(
+                    controller,
+                    Some(BuffExtras {
+                        stacks: 0,
+                        words: [0; 4],
+                    }),
+                ),
+                grant(increment, None),
+            ]);
+            let first = COMPACT_INSTANCES.start;
+            table.set_tick(REUSE_GRACE_TICKS - 1);
+            table.lock().next_wire_buff_instance = first;
+            assert_eq!(apply(&table, 1501, controller + 2, PERMANENT), first + 2);
+            table.set_tick(REUSE_GRACE_TICKS);
+            table.lock().next_wire_buff_instance = first;
+            assert_eq!(apply(&table, 1501, controller + 3, PERMANENT), first + 1);
+            let state = table.lock();
+            assert_eq!(state.compact[&controller], first);
+            assert!(!state.compact.contains_key(&increment));
+        }
     }
 
     #[test]
