@@ -1,5 +1,8 @@
 use halcyon_data::EntityTemplate;
-use halcyon_protocol::{EntityLifeState, EntitySpawnBody, EntityStatMask, Message};
+use halcyon_protocol::{
+    AttributeChange, BuffApplication, BuffDefinition, BuffPrefix, EntityLifeState, EntitySpawnBody,
+    EntityStatMask, Message,
+};
 use halcyon_sim::{ActorView, Kind, World};
 
 use crate::Pick;
@@ -205,6 +208,61 @@ fn pristine_minion(entity: ActorView<'_>, slot: u8) -> Message {
     body.encode()
 }
 
+/// First buff instance of the lane controllers. Adding the actor gives every
+/// seat, observer and recording the same instance for one minion. Official
+/// instances are small: this range lies above the actors an ARAL match reaches
+/// and below the hero kits' own buffs, which start at 30,000.
+const MINION_STATS_INSTANCE_BASE: u32 = 20_000;
+
+/// Stat rows the controller raises by one on their multiplier layer.
+const MINION_STATS_MULTIPLIER_INDICES: [u8; 2] = [21, 20];
+const MINION_STATS_MULTIPLIER_LAYER: u8 = 2;
+
+/// The rest of a lane minion's birth. All 328 recorded births (templates 287,
+/// 288 and 289) follow their pristine 03F2 directly with this controller. A
+/// full-state declaration already carries the resulting stats, so it gets none.
+pub(crate) fn append_minion_birth(unit: ActorView<'_>, declaration: usize, out: &mut crate::Batch) {
+    let Ok(spawn) = EntitySpawnBody::read_body(&out[declaration].body) else {
+        return;
+    };
+    if spawn.stat_mask() != EntityStatMask::Pristine
+        || !EntityTemplate::from_raw(unit.type_id).is_some_and(EntityTemplate::is_aral_lane_minion)
+    {
+        return;
+    }
+    let actor = spawn.actor;
+    let instance = MINION_STATS_INSTANCE_BASE + unit.id;
+    let modifier = |index, layer, value| {
+        AttributeChange::buff_modifier(actor, instance, index, layer, value).message()
+    };
+    out.push(
+        BuffApplication {
+            prefix: BuffPrefix {
+                target: actor,
+                source: actor,
+                duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+                instance,
+                definition: BuffDefinition::AralMinionStats.as_raw(),
+            },
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .expect("ARAL lane controller"),
+    );
+    let [x, _, z] = spawn.position;
+    out.push(Message::position(wire_id(unit.id), x, z));
+    out.extend(
+        MINION_STATS_MULTIPLIER_INDICES
+            .map(|index| modifier(index, MINION_STATS_MULTIPLIER_LAYER, 1.0)),
+    );
+    out.push(modifier(
+        AttributeChange::MOVE_SPEED_INDEX,
+        AttributeChange::FLAT_LAYER,
+        halcyon_sim::aral_lane_move_bonus(spawn.level),
+    ));
+}
+
 /// Established visibility deltas for a newly declared, pristine ARAL wave actor.
 /// The opposing index varies even for identical declarations.
 #[derive(Clone, Copy)]
@@ -364,7 +422,7 @@ fn base(entity: ActorView<'_>, skin: u32, slot: u8) -> EntitySpawnBody {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -395,6 +453,85 @@ mod tests {
             b[11] ^= 1;
             assert!(!recordable(&b));
         }
+    }
+
+    /// The six consecutive messages of one official lane birth.
+    pub(crate) fn assert_minion_birth(sequence: &[Message], level: u8) {
+        let spawn = EntitySpawnBody::read_body(&sequence[0].body).unwrap();
+        assert_eq!(spawn.stat_mask(), EntityStatMask::Pristine);
+        assert_eq!((spawn.level, spawn.position[1]), (level, 0.0));
+        let Ok(halcyon_protocol::Fields::BuffApplication(buff)) = sequence[1].fields() else {
+            panic!("a lane birth continues with its controller");
+        };
+        assert_eq!(
+            (
+                buff.prefix.target,
+                buff.prefix.source,
+                buff.prefix.duration_bits,
+                buff.prefix.definition,
+            ),
+            (spawn.actor, spawn.actor, 0xBC00, 124)
+        );
+        assert!(sequence[2].is(crate::Opcode::MoveToCorrection));
+        assert_eq!(sequence[2].body[..4], sequence[0].body[8..12], "actor");
+        assert_eq!(sequence[2].body[4..8], sequence[0].body[12..16], "x bits");
+        assert_eq!(sequence[2].body[8..12], sequence[0].body[20..24], "z bits");
+        assert!((MINION_STATS_INSTANCE_BASE..30_000).contains(&buff.prefix.instance));
+        for (message, (value, index, layer)) in
+            sequence[3..6]
+                .iter()
+                .zip([(1.0, 21, 2), (1.0, 20, 2), (0.1 * f32::from(level), 18, 1)])
+        {
+            assert_eq!(
+                AttributeChange::read(message).unwrap(),
+                AttributeChange {
+                    actor: spawn.actor,
+                    source: buff.prefix.instance,
+                    value,
+                    index,
+                    layer,
+                    set_mode: 0,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn pristine_births_carry_the_lane_controller_once() {
+        let mut world = World::new(1, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[]).unwrap();
+        world.use_aral_lane().unwrap();
+        let mut slots = WaveSlots::default();
+        let mut born = std::collections::BTreeMap::new();
+        while born.len() < 3 && world.tick < 30 * halcyon_sim::TICK_HZ {
+            world.step();
+            for index in 0..world.entities.len() {
+                let unit = world.entities.view(index);
+                if unit.kind != Kind::Minion || born.contains_key(&unit.type_id) {
+                    continue;
+                }
+                for level in [2, 3] {
+                    world.entities.set_level(index, level);
+                    let unit = world.entities.view(index);
+                    let declaration = slots.declaration(&world, unit, &[], None, 0, true).unwrap();
+                    let mut out = vec![Message::position(1, 0., 0.)];
+                    fold_blitz::append_unit_declaration(&world, unit, declaration, true, &mut out);
+                    assert_eq!(out.len(), 7);
+                    assert_minion_birth(&out[1..], level);
+                }
+                // A reconnecting seat gets the current state, speed included.
+                let unit = world.entities.view(index);
+                let snapshot = slots
+                    .declaration(&world, unit, &[], None, 0, false)
+                    .unwrap();
+                let mut late = Vec::new();
+                fold_blitz::append_unit_declaration(&world, unit, snapshot, false, &mut late);
+                assert_eq!(late.len(), 1);
+                born.insert(world.entities[index].type_id, ());
+            }
+        }
+        assert!(born.keys().copied().eq([287, 288, 289]));
     }
 
     #[test]

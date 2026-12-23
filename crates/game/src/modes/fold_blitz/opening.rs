@@ -316,6 +316,10 @@ pub(crate) fn append_unit_declaration(
 ) {
     let first = out.len();
     out.push(message);
+    if born && world.is_aral_lane() && unit.kind == Kind::Minion && unit.owner.is_none() {
+        aral::spawn::append_minion_birth(unit, first, out);
+        return;
+    }
     if !out[first].is(Opcode::EntitySpawn)
         || !world
             .blitz_state()

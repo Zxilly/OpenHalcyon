@@ -2352,3 +2352,56 @@ async fn dead_hero_aral_reconnect_clears_afk_and_sets_world_actor_written() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn delivered_lane_births_keep_the_recorded_six_message_sequence() {
+    use crate::protocol_invariants_tests::{confirm_solo_roster, run_match};
+    use halcyon_protocol::{BuffDefinition, EntitySpawnBody, EntityStatMask};
+    let controllers = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter(|message| {
+                matches!(message.fields(), Ok(Fields::BuffApplication(buff))
+                    if buff.prefix.definition == BuffDefinition::AralMinionStats.as_raw())
+            })
+            .count()
+    };
+    let ticks = 45 * halcyon_sim::TICK_HZ;
+    let mut aral = Vec::new();
+    crate::abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Baptiste, |room, rx| {
+        assert!(room.world.is_aral_lane());
+        aral = run_match(room, rx, ticks);
+    });
+    let births: Vec<_> = aral
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| {
+            message.is(crate::Opcode::EntitySpawn)
+                && EntitySpawnBody::read_body(&message.body).is_ok_and(|spawn| {
+                    (287..=289).contains(&spawn.template)
+                        && spawn.stat_mask() == EntityStatMask::Pristine
+                })
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let templates: std::collections::BTreeSet<_> = births
+        .iter()
+        .map(|&index| {
+            EntitySpawnBody::read_body(&aral[index].body)
+                .unwrap()
+                .template
+        })
+        .collect();
+    assert!(templates.into_iter().eq(287..=289), "one full wave");
+    for &index in &births {
+        super::spawn::tests::assert_minion_birth(&aral[index..index + 6], 2);
+    }
+    assert_eq!(controllers(&aral), births.len());
+
+    for mode in ["5v5_bots_solo", "blitz_bots_solo"] {
+        let (_rooms, _id, shared, mut rx, _) = confirm_solo_roster(mode, None, None, None);
+        let messages = run_match(&mut shared.lock().unwrap(), &mut rx, ticks);
+        assert!(messages.iter().any(|m| m.is(crate::Opcode::EntitySpawn)));
+        assert_eq!(controllers(&messages), 0, "{mode}");
+    }
+}

@@ -333,6 +333,22 @@ pub(crate) fn confirm_seeded_solo_room(
     )
 }
 
+/// Everything one seat is sent while `room` runs for `ticks`.
+pub(crate) fn run_match(
+    room: &mut Room,
+    rx: &mut mpsc::Receiver<Delivery>,
+    ticks: u64,
+) -> Vec<Message> {
+    let mut messages = Vec::new();
+    for _ in 0..ticks {
+        room.tick_capturing_events();
+        while let Ok(delivery) = rx.try_recv() {
+            messages.extend(delivery.into_records());
+        }
+    }
+    messages
+}
+
 pub(crate) fn confirm_solo_roster(
     mode: &str,
     team_heroes: Option<&[&str]>,

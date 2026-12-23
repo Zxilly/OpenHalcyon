@@ -184,6 +184,18 @@ fn dedup_same_tick_position_corrections(batch: &mut Batch, phase1_len: usize, ar
             required_positions.push(idx);
             continue;
         }
+        // The lane controller's own 042E completes the birth sequence, so a
+        // step or impact position later in the tick does not stand in for it.
+        if idx > 0
+            && matches!(batch[idx - 1].fields(),
+                Ok(halcyon_protocol::Fields::BuffApplication(buff))
+                if buff.prefix.target == body.actor
+                    && buff.prefix.definition
+                        == halcyon_protocol::BuffDefinition::AralMinionStats.as_raw())
+        {
+            required_positions.push(idx);
+            continue;
+        }
         // The stun's 042E belongs to its cancellation sequence. A separate
         // 0403 launch origin in the same tick cannot substitute for it.
         if idx > 0

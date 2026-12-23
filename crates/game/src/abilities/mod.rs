@@ -926,6 +926,6 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
 }
 
 #[cfg(test)]
-mod aral_input_tests;
+pub(crate) mod aral_input_tests;
 #[cfg(test)]
 mod tests;

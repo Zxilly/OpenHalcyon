@@ -56,7 +56,11 @@ fn declare_victim(r: &mut Room, i: usize, slot: u8) {
     r.visible[0].insert(target.id);
 }
 
-fn aral(hero: EntityTemplate, test: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>)) {
+/// Runs `test` on a confirmed six-seat Casual ARAL match with `hero` in seat 0.
+pub(crate) fn aral(
+    hero: EntityTemplate,
+    test: impl FnOnce(&mut Room, &mut mpsc::Receiver<Delivery>),
+) {
     aral_with_opponent(hero, None, test)
 }
 

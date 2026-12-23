@@ -237,14 +237,30 @@ impl AttributeChange {
         }
     }
 
+    /// Movement speed, and the layer that carries flat bonuses to it.
+    pub const MOVE_SPEED_INDEX: u8 = 18;
+    pub const FLAT_LAYER: u8 = 1;
+
     pub fn flat_move_speed(actor: u32, value: f32) -> Self {
+        Self::buff_modifier(
+            actor,
+            u32::MAX,
+            Self::MOVE_SPEED_INDEX,
+            Self::FLAT_LAYER,
+            value,
+        )
+    }
+
+    /// Additive modifier owned by a buff. `buff_instance` is the instance of
+    /// the `043E` that granted it, not an actor.
+    pub fn buff_modifier(actor: u32, buff_instance: u32, index: u8, layer: u8, value: f32) -> Self {
         Self {
             actor,
-            source: u32::MAX,
-            index: 18,
-            layer: 1,
-            set_mode: 0,
+            source: buff_instance,
             value,
+            index,
+            layer,
+            set_mode: 0,
         }
     }
 

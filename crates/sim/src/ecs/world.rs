@@ -3561,6 +3561,9 @@ impl Room<'_> {
         self.entities.set_vitals(idx, vitals);
         self.entities.set_level(idx, level);
         self.entities[idx].stats.weapon += growth.weapon * extra;
+        if matches!(self.state.layout, Layout::Aral { .. }) {
+            self.entities[idx].stats.speed += crate::maps::aral::aral_lane_move_bonus(level);
+        }
         if standard_blitz {
             self.entities[idx].stats.speed += crate::maps::blitz::blitz_lane_move_bonus(level);
             let first_goal = self.aral_march_goal(idx);

@@ -485,6 +485,12 @@ pub(crate) fn lane_level(tick: u64) -> u8 {
     (2 + tick.saturating_sub(LEVEL_SCALING_START) / LEVEL_INTERVAL).min(6) as u8
 }
 
+/// Each lane birth moves this much faster than its template. All 328 recorded
+/// births carry it as a 041C on stat 18: +0.2 at level 2, +0.3 at level 3.
+pub fn aral_lane_move_bonus(level: u8) -> f32 {
+    f32::from(level) * 0.1
+}
+
 // Slots 0, 2, 8 and 10 are presentation-only shop/beacon declarations.
 // Native scene IDs use simulation ID + 1499. Opening actors and tower attachments occupy wire IDs through 2083.
 pub const ARAL_FIRST_STATIC_ACTOR: u32 = 501;
@@ -1301,6 +1307,17 @@ mod tests {
             for event in births.drain(..) {
                 if let Event::Lifecycle(LifecycleEvent::Spawn { id }) = event {
                     let unit = w.entities.view(w.index(id).unwrap());
+                    let native = w
+                        .aral_units
+                        .0
+                        .iter()
+                        .find(|stats| stats.id == unit.type_id)
+                        .unwrap();
+                    assert_eq!(
+                        unit.stats.speed,
+                        native.speed + aral_lane_move_bonus(unit.level()),
+                        "the birth bonus applies once"
+                    );
                     if unit.team == 0 {
                         units.push((unit.type_id, unit.level()));
                     }
@@ -1308,6 +1325,8 @@ mod tests {
             }
         }
         assert_eq!(units, [(289, 3), (289, 3), (288, 4), (287, 4)]);
+        assert_eq!(aral_lane_move_bonus(2), 0.2);
+        assert_eq!(aral_lane_move_bonus(3), 3.0 * 0.1);
         assert_eq!(lane_level(404 * TICK_HZ), 2);
         assert_eq!(lane_level(405 * TICK_HZ), 3);
         assert_eq!(lane_level(1800 * TICK_HZ), 6);

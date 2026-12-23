@@ -74,7 +74,7 @@ pub use items::vision_devices::{VisionDevice, VisionDeviceKind};
 pub use maps::aral::{
     ARAL_FIRST_STATIC_ACTOR, ARAL_GUARDS, ARAL_PLATFORM_TICKS, ARAL_PREP_TICKS,
     ARAL_RECHARGE_TICKS, ARAL_RESPAWN_PULSES, ARAL_RESPAWN_SPEED_TICKS, ARAL_SIDE_SLOTS,
-    ARAL_STAGE_PULSE_TICKS, ARAL_STAGE_SPEED_TICKS, TurretEffect,
+    ARAL_STAGE_PULSE_TICKS, ARAL_STAGE_SPEED_TICKS, TurretEffect, aral_lane_move_bonus,
 };
 pub use maps::blitz::{BLITZ_PREP_TICKS, BlitzTalentSlot};
 pub use maps::fold_3v3::FOLD_3V3_PREP_TICKS;
