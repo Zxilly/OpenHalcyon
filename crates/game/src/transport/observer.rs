@@ -184,6 +184,8 @@ enum Projection<'a> {
     Movement(&'a crate::replication::motion::Change),
     Attack(&'a npc_attack::Release),
     Ammo(u32, halcyon_sim::CaineAmmo),
+    TauntStarted(u32, crate::replication::mirror::TauntStart),
+    TauntInterrupted(u32, u32),
 }
 
 /// Capture ordinary records before the seat pass consumes shared state.
@@ -401,6 +403,7 @@ async fn client(
                 false,
             );
         }
+        view.restore_emotes(&b);
         statuses.append_registered(&r.world, &r.ability_wire, &mut view, &mut b);
         if matches!(scene, Some(tower_aggro::ObserverScene::Aral(_))) {
             r.ability_wire.resume_sight(&r.world, &view, None, &mut b);
@@ -934,26 +937,18 @@ impl Room {
                     starts_voice_cooldown,
                     was_moving,
                 }) => {
-                    if let Some(idx) = self.world.entities.gameplay_index(id) {
-                        if was_moving {
-                            let pos = self.world.entities.position(idx);
-                            out.push(point_move::stop(&self.world, id, pos));
-                        }
-                        crate::replication::mirror::encode_emote_taunt_started(
-                            id,
-                            self.world.entities[idx].type_id,
-                            application,
-                            starts_voice_cooldown,
-                            &mut out,
-                        );
+                    if let Some(start) = crate::replication::mirror::TauntStart::new(
+                        &self.world,
+                        id,
+                        application,
+                        starts_voice_cooldown,
+                        was_moving,
+                    ) {
+                        projections.push((out.len(), Projection::TauntStarted(id, start)));
                     }
                 }
                 Event::Lifecycle(LifecycleEvent::EmoteTauntInterrupted { id, application }) => {
-                    crate::replication::mirror::encode_emote_taunt_interrupted(
-                        id,
-                        application,
-                        &mut out,
-                    );
+                    projections.push((out.len(), Projection::TauntInterrupted(id, application)));
                 }
                 Event::Lifecycle(LifecycleEvent::RecallInterrupted { id }) => {
                     crate::replication::mirror::encode_recall_cancel_buffs(id, &mut out);
@@ -1163,6 +1158,20 @@ impl Room {
                         change.deliver(&mut o.view, out)
                     }
                     Projection::Movement(change) => change.untracked(out),
+                    Projection::TauntStarted(id, ref start) => {
+                        if o.scene.is_none() || o.view.knows(id) {
+                            start.deliver(&self.world, &mut o.view, out);
+                            out.extend(start.messages.iter().cloned());
+                        }
+                    }
+                    Projection::TauntInterrupted(id, application) => {
+                        crate::replication::mirror::interrupt_taunt(
+                            &mut o.view,
+                            id,
+                            application,
+                            out,
+                        );
+                    }
                     Projection::Attack(release) => {
                         release.observe(&self.world, o.scene.as_ref().map(|_| &o.view), out);
                     }

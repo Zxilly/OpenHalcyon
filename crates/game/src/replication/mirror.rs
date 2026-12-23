@@ -11,6 +11,10 @@
 
 mod rise;
 
+use super::slots::{
+    point_move,
+    tower_aggro::{View, hero_index},
+};
 use super::{Batch, VisibilityRow, messages::wire_id};
 use halcyon_protocol::{
     ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
@@ -19,7 +23,9 @@ use halcyon_protocol::{
     ItemGrantBody, Message, MoveToBody, Opcode, PositionBody, ResourceChange, ServerMoveBody,
     StopActorBody, TeleportToBody, VisibilityBody, ce::KnownQueue,
 };
-use halcyon_sim::emotes::{EMOTE_TAUNT_TICKS, EMOTE_TAUNT_VOICE_COOLDOWN_TICKS};
+use halcyon_sim::emotes::{
+    EMOTE_TAUNT_TICKS, EMOTE_TAUNT_VOICE_COOLDOWN_TICKS, EmoteEffect, EmoteSnapshot,
+};
 use halcyon_sim::{
     ActiveSimBuff, ActorShieldState, ForcedMoveKind, Kind, MoveSpeedSnapshot, Position,
     SimBuffKind, TICK_HZ, World,
@@ -138,6 +144,70 @@ const fn emote_taunt_buff_instances(application: u32) -> [u32; 2] {
     [first, first + 1]
 }
 
+/// Share the encoded start across viewers, but consume each viewer's own path.
+pub(crate) struct TauntStart {
+    actor: u32,
+    position: Position,
+    was_moving: bool,
+    pub(crate) messages: Batch,
+}
+
+impl TauntStart {
+    pub(crate) fn new(
+        world: &World,
+        actor: u32,
+        application: u32,
+        voice: bool,
+        was_moving: bool,
+    ) -> Option<Self> {
+        let index = world.entities.gameplay_index(actor)?;
+        let mut messages = Vec::new();
+        encode_emote_taunt_started(
+            actor,
+            world.entities[index].type_id,
+            application,
+            voice,
+            &mut messages,
+        );
+        (!messages.is_empty()).then(|| Self {
+            actor,
+            position: world.entities.position(index),
+            was_moving,
+            messages,
+        })
+    }
+
+    pub(crate) fn deliver(&self, world: &World, view: &mut View, stops: &mut Batch) {
+        let had_path = view.movement.remove(self.actor);
+        // ARAL spectators receive the immediate route through publish_aral,
+        // outside the seat movement projector. Only bridge the pending step.
+        let just_sent = view
+            .mirror
+            .actors
+            .get(&self.actor)
+            .and_then(|actor| actor.active_move)
+            .is_some_and(|path| world.tick.saturating_sub(path.tick) <= 1);
+        if (had_path || just_sent || self.was_moving)
+            && view
+                .mirror
+                .try_emit_tracked_stop(self.actor, self.position, world.tick)
+        {
+            stops.push(point_move::stop(world, self.actor, self.position));
+        }
+        view.restore_emotes(&self.messages);
+    }
+}
+
+pub(crate) fn interrupt_taunt(view: &mut View, actor: u32, application: u32, out: &mut Batch) {
+    let [taunt, _] = emote_taunt_buff_instances(application);
+    if let Some(index) = hero_index(actor)
+        && view.emote_taunts[index] == Some(taunt)
+    {
+        view.emote_taunts[index] = None;
+        encode_emote_taunt_interrupted(actor, application, out);
+    }
+}
+
 /// `0415`, `043E`/41 and, unless the voice line is still cooling down, `043E`/42
 /// (b98d3255 #10198..#10200). A taunt has no `0428`.
 pub(crate) fn encode_emote_taunt_started(
@@ -156,15 +226,36 @@ pub(crate) fn encode_emote_taunt_started(
     }
     let actor = u32::from(wire);
     out.push(Message::ability_target_used(actor, u32::MAX, selector));
-    let [taunt, voice_cooldown] = emote_taunt_buff_instances(application);
-    let voice = starts_voice_cooldown.then_some((
-        voice_cooldown,
-        BuffDefinition::EmoteTauntVoCooldown,
-        EMOTE_TAUNT_VOICE_COOLDOWN_TICKS,
-    ));
-    for (instance, definition, ticks) in
-        std::iter::once((taunt, BuffDefinition::EmoteTaunt, EMOTE_TAUNT_TICKS)).chain(voice)
-    {
+    append_emote_buffs(
+        actor,
+        EmoteSnapshot {
+            animation: Some(EmoteEffect {
+                application,
+                remaining_ticks: EMOTE_TAUNT_TICKS,
+            }),
+            voice_cooldown: starts_voice_cooldown.then_some(EmoteEffect {
+                application,
+                remaining_ticks: EMOTE_TAUNT_VOICE_COOLDOWN_TICKS,
+            }),
+        },
+        out,
+    );
+}
+
+fn append_emote_buffs(actor: u32, snapshot: EmoteSnapshot, out: &mut Batch) {
+    let animation = snapshot.animation.map(|effect| {
+        let [instance, _] = emote_taunt_buff_instances(effect.application);
+        (instance, BuffDefinition::EmoteTaunt, effect.remaining_ticks)
+    });
+    let voice = snapshot.voice_cooldown.map(|effect| {
+        let [_, instance] = emote_taunt_buff_instances(effect.application);
+        (
+            instance,
+            BuffDefinition::EmoteTauntVoCooldown,
+            effect.remaining_ticks,
+        )
+    });
+    for (instance, definition, ticks) in animation.into_iter().chain(voice) {
         out.extend(
             BuffApplication {
                 prefix: BuffPrefix::timed_self(
@@ -384,6 +475,13 @@ fn append_allowed_buffs(
     allowed: impl Fn(u32) -> bool,
     out: &mut Batch,
 ) {
+    if allowed(actor_id) {
+        append_emote_buffs(
+            u32::from(wire_id(actor_id)),
+            world.emote_snapshot(actor_id),
+            out,
+        );
+    }
     if let Some(grant) = world.displacement(actor_id)
         && allowed(grant.source)
     {
@@ -2363,6 +2461,66 @@ mod tests {
             "client-local def=254 decay over t=15..35s must emit zero 0x041C[18] spam, got {}",
             after_travel_ramp.len()
         );
+    }
+
+    #[test]
+    fn taunt_snapshots_keep_voice_identity_across_animations_and_restore_cancellation() {
+        use halcyon_sim::Command;
+
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 16;
+        let snapshot = |world: &World| {
+            let mut view = View::default();
+            view.declarations(&[spawn.encode()]);
+            let mut statuses = StatusSnapshot::default();
+            statuses.declare(1);
+            let mut out = Vec::new();
+            statuses.append_registered(world, &Default::default(), &mut view, &mut out);
+            let effects = |rows: &[Message]| {
+                rows.iter()
+                    .filter_map(|m| match m.fields() {
+                        Ok(Fields::BuffApplication(buff))
+                            if matches!(buff.prefix.definition, 41 | 42) =>
+                        {
+                            Some((
+                                buff.prefix.definition,
+                                buff.prefix.instance,
+                                buff.prefix.duration(),
+                            ))
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut reconnect = Vec::new();
+            append_active_sim_buffs_snapshot(world, 1, &mut reconnect);
+            assert_eq!(effects(&out), effects(&reconnect));
+            (view, effects(&out))
+        };
+
+        world.command(1, Command::EmoteTaunt).unwrap();
+        world.tick += TICK_HZ;
+        assert_eq!(
+            snapshot(&world).1,
+            [(41, 0x34_0000, 1.), (42, 0x34_0001, 14.)]
+        );
+        world.tick += TICK_HZ;
+        assert_eq!(snapshot(&world).1, [(42, 0x34_0001, 13.)]);
+        world.command(1, Command::EmoteTaunt).unwrap();
+        world.tick += TICK_HZ;
+        let (mut view, effects) = snapshot(&world);
+        assert_eq!(effects, [(41, 0x34_0002, 1.), (42, 0x34_0001, 12.)]);
+        let mut cancels = Vec::new();
+        interrupt_taunt(&mut view, 1, 0, &mut cancels);
+        assert!(cancels.is_empty());
+        interrupt_taunt(&mut view, 1, 1, &mut cancels);
+        assert_eq!(cancels.len(), 1);
+        assert_eq!(cancels[0].buff_mutation().unwrap().instance, 0x34_0002);
+        world.tick += 12 * TICK_HZ;
+        assert!(snapshot(&world).1.is_empty());
     }
 
     #[test]

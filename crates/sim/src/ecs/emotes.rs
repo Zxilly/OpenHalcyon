@@ -19,7 +19,20 @@ struct ActiveEmoteTaunt {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct HeroEmoteTaunt {
     active: Option<ActiveEmoteTaunt>,
-    voice_ready_at: u64,
+    voice_cooldown: Option<ActiveEmoteTaunt>,
+}
+
+/// A running emote effect, identified by the taunt that started it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EmoteEffect {
+    pub application: u32,
+    pub remaining_ticks: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EmoteSnapshot {
+    pub animation: Option<EmoteEffect>,
+    pub voice_cooldown: Option<EmoteEffect>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +47,23 @@ fn hero_seat(id: u32) -> Option<usize> {
 }
 
 impl Room<'_> {
+    pub fn emote_snapshot(&self, id: u32) -> EmoteSnapshot {
+        let Some(seat) = hero_seat(id) else {
+            return EmoteSnapshot::default();
+        };
+        let hero = self.state.emote_taunts.heroes[seat];
+        let remaining = |effect: ActiveEmoteTaunt| {
+            (self.tick < effect.expires_at).then(|| EmoteEffect {
+                application: effect.application,
+                remaining_ticks: effect.expires_at - self.tick,
+            })
+        };
+        EmoteSnapshot {
+            animation: hero.active.and_then(remaining),
+            voice_cooldown: hero.voice_cooldown.and_then(remaining),
+        }
+    }
+
     /// Stop the hero and play its taunt. The voice cooldown starts only when
     /// the previous one has run out, while the animation restarts every time.
     pub(crate) fn begin_emote_taunt(&mut self, i: usize) -> Result<(), &'static str> {
@@ -66,9 +96,14 @@ impl Room<'_> {
         let application = taunts.next_application;
         taunts.next_application = application.wrapping_add(1);
         let hero = &mut taunts.heroes[seat];
-        let starts_voice_cooldown = hero.voice_ready_at <= tick;
+        let starts_voice_cooldown = hero
+            .voice_cooldown
+            .is_none_or(|voice| voice.expires_at <= tick);
         if starts_voice_cooldown {
-            hero.voice_ready_at = tick + EMOTE_TAUNT_VOICE_COOLDOWN_TICKS;
+            hero.voice_cooldown = Some(ActiveEmoteTaunt {
+                application,
+                expires_at: tick + EMOTE_TAUNT_VOICE_COOLDOWN_TICKS,
+            });
         }
         hero.active = Some(ActiveEmoteTaunt {
             application,
@@ -206,6 +241,36 @@ mod tests {
         }
         world.command(1, Command::EmoteTaunt).unwrap();
         assert_eq!(taunts(world.step()), [started(2, true, false)]);
+    }
+
+    #[test]
+    fn rejected_flask_does_not_interrupt_the_active_taunt() {
+        let mut world = World::from_data(7, 6, GameData::builtin()).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        let flask = Command::ActivateHealingFlask {
+            instance: world.flask_instance(0).unwrap(),
+        };
+        world.command(1, Command::EmoteTaunt).unwrap();
+        world.command(1, flask).unwrap();
+        assert_eq!(
+            taunts(world.step()),
+            [
+                started(0, true, false),
+                LifecycleEvent::EmoteTauntInterrupted {
+                    id: 1,
+                    application: 0
+                }
+            ]
+        );
+
+        world.command(1, Command::EmoteTaunt).unwrap();
+        assert_eq!(world.command(1, flask), Err("cannot activate flask"));
+        assert_eq!(taunts(world.step()), [started(1, false, false)]);
+        assert_eq!(
+            world.command(1, Command::EmoteTaunt),
+            Err("taunt in progress")
+        );
     }
 
     #[test]

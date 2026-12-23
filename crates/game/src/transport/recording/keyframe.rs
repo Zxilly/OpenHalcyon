@@ -822,6 +822,19 @@ impl Effects {
         // compact ID in one live batch. A seek restores only the first ID.
         let mut overload_refreshes = Vec::new();
         for message in batch {
+            // Celeste's indefinite death effect is applied after ActorDeath.
+            // Some streams resume without the intervening corpse cleanup.
+            if message.is(Opcode::ActorDead) || message.is(Opcode::ActorRespawn) {
+                if let Ok(Fields::ActorLifecycle { actor, .. } | Fields::Respawn { actor, .. }) =
+                    message.fields()
+                {
+                    self.buffs.retain(|(target, _), buff| {
+                        *target != actor
+                            || buff.prefix.definition != BuffDefinition::CelesteDeathVfx.as_raw()
+                    });
+                }
+                continue;
+            }
             if matches!(
                 message.known_opcode(),
                 Some(
@@ -3446,6 +3459,53 @@ mod tests {
         out.clear();
         effects.append(5, &visible, &mut out);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn celeste_death_effect_ends_at_corpse_cleanup_or_respawn() {
+        use halcyon_protocol::{ActorDeadBody, ActorRespawnBody};
+        const CELESTE: u32 = 1502;
+        let death_vfx = BuffApplication {
+            prefix: BuffPrefix {
+                target: CELESTE,
+                source: CELESTE,
+                duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+                instance: 9001,
+                definition: BuffDefinition::CelesteDeathVfx.as_raw(),
+            },
+            extras: None,
+            suffix: &[0; 6],
+        }
+        .to_message()
+        .unwrap();
+        let checkpoint = |effects: &Effects, tick| {
+            let mut out = Vec::new();
+            effects.append(tick, &BTreeSet::from([CELESTE]), &mut out);
+            out.into_iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(buff)) => Some(buff.prefix.definition),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        for cleanup in [true, false] {
+            let mut effects = Effects::default();
+            effects.observe(1, &[Message::actor_death(CELESTE, 1503), death_vfx.clone()]);
+            assert_eq!(checkpoint(&effects, 2), [537]);
+            if cleanup {
+                effects.observe(3, &[ActorDeadBody { actor: CELESTE }.encode_padded()]);
+                assert!(checkpoint(&effects, 4).is_empty());
+            }
+            effects.observe(
+                5,
+                &[ActorRespawnBody {
+                    actor: CELESTE,
+                    position: [1., 0., 2.],
+                }
+                .encode_padded()],
+            );
+            assert!(checkpoint(&effects, 6).is_empty());
+        }
     }
 
     #[test]

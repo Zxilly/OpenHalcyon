@@ -206,6 +206,88 @@ async fn fold_and_rise_wait_for_the_last_native_player_and_stream_rejoin_updates
 }
 
 #[tokio::test]
+async fn acknowledged_move_then_taunt_stops_before_play_without_a_walk_tick() {
+    use halcyon_protocol::{MovePointRequestBody, RequestTargetAbilityBody};
+    in_shared_scene(KnownQueue::PvpCasualFive, |room, receivers| {
+        room.tick();
+        drain(&mut receivers[0]);
+        let start = room.world.entities.position(0);
+        let movement = MovePointRequestBody {
+            x: start.x + 1.,
+            y: start.y,
+        }
+        .encode_padded();
+        let ack = room.receive(0, 0, movement).unwrap();
+        assert!(ack.iter().any(|m| m.is(Opcode::MoveTo)), "{ack:?}");
+        // Lance, b98d3255 #10198.
+        let request = RequestTargetAbilityBody {
+            target: u32::MAX,
+            selector: 7,
+        }
+        .encode_padded();
+        room.receive(0, 0, request).unwrap();
+        room.tick();
+        assert_eq!(room.world.entities.position(0), start);
+        let actions: Vec<_> = drain(&mut receivers[0])
+            .into_iter()
+            .filter(|m| m.body.starts_with(&1500u32.to_be_bytes()))
+            .filter_map(|m| m.known_opcode())
+            .filter(|op| matches!(op, Opcode::StopActor | Opcode::PlayTargetAbility))
+            .collect();
+        assert_eq!(actions, [Opcode::StopActor, Opcode::PlayTargetAbility]);
+    });
+}
+
+#[tokio::test]
+async fn taunt_cancel_follows_the_grant_even_after_losing_sight() {
+    use halcyon_protocol::{BuffDefinition, Fields};
+    use halcyon_sim::Command;
+    in_shared_scene(KnownQueue::PvpCasualFive, |room, receivers| {
+        let original = room.world.entities.position(1);
+        let hero = room.world.entities.position(0);
+        let grant = |batch: &[Message]| {
+            batch.iter().find_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(buff))
+                    if buff.prefix.target == 1500
+                        && buff.prefix.definition == BuffDefinition::EmoteTaunt.as_raw() =>
+                {
+                    Some(buff.prefix.instance)
+                }
+                _ => None,
+            })
+        };
+        let cancels = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter(|m| m.is(Opcode::CancelBuff))
+                .filter_map(Message::buff_mutation)
+                .filter(|m| m.target == 1500)
+                .map(|m| m.instance)
+                .collect::<Vec<_>>()
+        };
+        room.tick();
+        assert!(room.scene_views[1].knows(1));
+        for seen in [false, true] {
+            if seen {
+                room.world.entities.set_position(1, hero);
+            }
+            assert_eq!(room.world.visible_index(1, 0), seen);
+            room.world.command(1, Command::EmoteTaunt).unwrap();
+            room.tick();
+            let instance = grant(&drain(&mut receivers[0])).unwrap();
+            assert_eq!(grant(&drain(&mut receivers[1])), seen.then_some(instance));
+            room.world.entities.set_position(1, original);
+            assert!(!room.world.visible_index(1, 0));
+            room.world.command(1, Command::MoveTo(hero)).unwrap();
+            room.tick();
+            assert!(!room.visible[1].contains(&1));
+            assert!(cancels(&drain(&mut receivers[0])).contains(&instance));
+            assert_eq!(cancels(&drain(&mut receivers[1])).contains(&instance), seen);
+        }
+    });
+}
+
+#[tokio::test]
 async fn rise_rejoin_streams_announcement_attack_and_projectile_before_ready() {
     in_shared_scene(KnownQueue::PvpCasualFive, |room, receivers| {
         let generation = room.seats[0].peers[0].as_ref().unwrap().generation;

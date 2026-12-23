@@ -100,9 +100,10 @@ impl Tracker {
         true
     }
 
-    pub fn remove(&mut self, actor: u32) {
-        self.active.remove(&actor);
+    /// Whether this viewer had already received a route for the actor.
+    pub fn remove(&mut self, actor: u32) -> bool {
         self.pending_stop.remove(&actor);
+        self.active.remove(&actor).is_some()
     }
 }
 
@@ -552,7 +553,13 @@ pub(crate) fn publish_aral(room: &mut Room, origin: usize, path: &Message) {
             );
         }
     }
-    room.publish_observers(std::slice::from_ref(path));
+    let tick = room.world.tick;
+    room.project_all_observers(|view| {
+        if let Some(view) = view {
+            view.mirror.observe_sent(path, tick);
+        }
+        Some(vec![path.clone()])
+    });
 }
 
 const SERVER_MOVE_PRESERVE_TARGET: u8 = 1;

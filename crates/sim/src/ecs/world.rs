@@ -3110,32 +3110,39 @@ impl Room<'_> {
                 return self.sell_item(self.entities[i].id, instance).map(|_| ());
             }
             Command::DeployVisionTotem { instance, point } => {
-                self.interrupt_recall_from_command(i);
-                return self.deploy_device(i, instance, Some(point));
+                return self
+                    .deploy_device(i, instance, Some(point))
+                    .inspect(|_| self.interrupt_recall_from_command(i));
             }
             Command::DeployScoutTrap { instance } => {
-                self.interrupt_recall_from_command(i);
-                return self.deploy_device(i, instance, None);
+                return self
+                    .deploy_device(i, instance, None)
+                    .inspect(|_| self.interrupt_recall_from_command(i));
             }
             Command::HitScoutCam { device } => {
-                self.interrupt_recall_from_command(i);
-                return self.hit_device(i, device);
+                return self
+                    .hit_device(i, device)
+                    .inspect(|_| self.interrupt_recall_from_command(i));
             }
             Command::ConsumeInfusion { instance } => {
-                self.interrupt_recall_from_command(i);
-                return self.consume_infusion(i, instance);
+                return self
+                    .consume_infusion(i, instance)
+                    .inspect(|_| self.interrupt_recall_from_command(i));
             }
             Command::ActivateReflexBlock { instance } => {
-                self.interrupt_recall_from_command(i);
-                return self.activate_reflex(i, instance);
+                return self
+                    .activate_reflex(i, instance)
+                    .inspect(|_| self.interrupt_recall_from_command(i));
             }
             Command::ActivateHealingFlask { instance } => {
-                self.interrupt_recall_from_command(i);
-                return self.activate_healing_flask(self.entities[i].id, instance);
+                return self
+                    .activate_healing_flask(self.entities[i].id, instance)
+                    .inspect(|_| self.interrupt_recall_from_command(i));
             }
             Command::ActivateSprintBoots { instance } => {
-                self.interrupt_recall_from_command(i);
-                return self.activate_sprint_boots(self.entities[i].id, instance);
+                return self
+                    .activate_sprint_boots(self.entities[i].id, instance)
+                    .inspect(|_| self.interrupt_recall_from_command(i));
             }
             Command::ActivateItem { instance, target } => {
                 return self.activate_item(i, instance, target);

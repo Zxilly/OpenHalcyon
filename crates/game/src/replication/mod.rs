@@ -1718,46 +1718,36 @@ impl Room {
                     starts_voice_cooldown,
                     was_moving,
                 }) if stream_set.contains(&id) => {
-                    if let Some(idx) = self.world.entities.gameplay_index(id) {
-                        let pos = self.world.entities.position(idx);
-                        let mut taunt = Vec::new();
-                        mirror::encode_emote_taunt_started(
-                            id,
-                            self.world.entities[idx].type_id,
-                            application,
-                            starts_voice_cooldown,
-                            &mut taunt,
-                        );
+                    if let Some(start) = mirror::TauntStart::new(
+                        &self.world,
+                        id,
+                        application,
+                        starts_voice_cooldown,
+                        was_moving,
+                    ) {
                         for &seat in &team_seats {
-                            if self.scene_views[seat].knows(id)
-                                || self.seats[seat].peers[1].is_some()
-                            {
-                                self.scene_views[seat].movement.remove(id);
-                                if was_moving
-                                    && self.scene_views[seat]
-                                        .mirror
-                                        .try_emit_tracked_stop(id, pos, tick)
-                                {
-                                    seat_frames[seat]
-                                        .phase2_movement
-                                        .push(slots::point_move::stop(&self.world, id, pos));
-                                }
+                            let view = &mut self.scene_views[seat];
+                            if view.knows(id) || self.seats[seat].peers[1].is_some() {
+                                start.deliver(
+                                    &self.world,
+                                    view,
+                                    &mut seat_frames[seat].phase2_movement,
+                                );
                                 seat_frames[seat]
                                     .phase3_cast_launch
-                                    .extend(taunt.iter().cloned());
+                                    .extend(start.messages.iter().cloned());
                             }
                         }
                     }
                 }
                 Event::Lifecycle(LifecycleEvent::EmoteTauntInterrupted { id, application }) => {
-                    let mut cancel = Vec::new();
-                    mirror::encode_emote_taunt_interrupted(id, application, &mut cancel);
                     for &seat in &team_seats {
-                        if self.scene_views[seat].knows(id) || self.seats[seat].peers[1].is_some() {
-                            seat_frames[seat]
-                                .phase5_cleanup_clock
-                                .extend(cancel.iter().cloned());
-                        }
+                        mirror::interrupt_taunt(
+                            &mut self.scene_views[seat],
+                            id,
+                            application,
+                            &mut seat_frames[seat].phase5_cleanup_clock,
+                        );
                     }
                 }
                 Event::Lifecycle(LifecycleEvent::RecallInterrupted { id }) => {

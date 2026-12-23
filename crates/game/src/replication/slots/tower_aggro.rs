@@ -97,6 +97,8 @@ pub(crate) struct View {
     pub(crate) chakrams: std::collections::BTreeMap<(u32, u32), u32>,
     pub(crate) infusion_effects: HeroWitnesses<aral::item_actions::InfusionWitness>,
     pub(crate) reflex_effects: HeroWitnesses<Option<u32>>,
+    /// Last animation instance granted to this viewer, independent of current sight.
+    pub(crate) emote_taunts: HeroWitnesses<Option<u32>>,
     pub(crate) aral_stuns: aral::stun::Witnesses,
     pub(crate) aral_shop: aral::shop::State,
     pub(crate) ringo_effects: [Option<u32>; 6],
@@ -155,6 +157,7 @@ impl View {
             self.caine_ammo[index] = Default::default();
             self.infusion_effects[index] = Default::default();
             self.reflex_effects[index] = None;
+            self.emote_taunts[index] = None;
         }
     }
     pub(crate) fn release_effect(&mut self, id: u32) -> bool {
@@ -198,7 +201,24 @@ impl View {
     /// declaration pass can also contain untracked, one-shot markers.
     pub(crate) fn restore_scene(&mut self, world: &World, batch: &[Message]) {
         self.declarations_at(batch, world.tick);
+        self.restore_emotes(batch);
         aral::stun::restore(world, self, batch);
+    }
+
+    pub(crate) fn restore_emotes(&mut self, batch: &[Message]) {
+        for message in batch {
+            if message.is(crate::Opcode::ApplyBuffCompact)
+                && let Ok(halcyon_protocol::Fields::BuffApplication(buff)) = message.fields()
+                && buff.prefix.definition == halcyon_protocol::BuffDefinition::EmoteTaunt.as_raw()
+                && let Some(index) = buff
+                    .prefix
+                    .target
+                    .checked_sub(u32::from(messages::wire_id(0)))
+                    .and_then(hero_index)
+            {
+                self.emote_taunts[index] = Some(buff.prefix.instance);
+            }
+        }
     }
 
     /// All 130 pristine c65272bb births announce the first corner before
