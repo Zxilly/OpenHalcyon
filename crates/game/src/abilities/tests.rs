@@ -1012,6 +1012,7 @@ async fn aral_no_energy_plays_require_visible_actors_at_their_primary_cast_phase
         slot: AbilitySlot::B,
         target: CastTarget::Entity(6),
         selector_override: None,
+        aim_height: None,
         windup_ticks: 0,
         energy_spent: None,
     });

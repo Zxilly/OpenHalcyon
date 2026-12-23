@@ -53,6 +53,7 @@ fn old_cast_start_replays_omit_the_new_debit_and_still_round_trip() {
         event,
         Event::Combat(CombatEvent::CastStarted {
             energy_spent: None,
+            aim_height: None,
             selector_override: None,
             ..
         })

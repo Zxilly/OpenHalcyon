@@ -1108,6 +1108,32 @@ pub(super) fn cast_message_with_selector(
     selector_override: Option<u8>,
     target: CastTarget,
 ) -> Option<Message> {
+    resolved_cast_message(
+        world,
+        source,
+        type_id,
+        slot,
+        selector_override,
+        target,
+        None,
+    )
+}
+
+pub(super) fn resolved_cast_message(
+    world: &halcyon_sim::World,
+    source: u32,
+    type_id: u16,
+    slot: AbilitySlot,
+    selector_override: Option<u8>,
+    target: CastTarget,
+    aim_height: Option<f32>,
+) -> Option<Message> {
+    let coordinates = |point: Position| {
+        aim_height.map_or_else(
+            || surface_point(world, point),
+            |height| [point.x, height, point.y],
+        )
+    };
     let profile = hero_profile(type_id)?;
     let selector = selector_override.unwrap_or_else(|| {
         if type_id == halcyon_data::EntityTemplate::Idris.as_raw()
@@ -1165,7 +1191,7 @@ pub(super) fn cast_message_with_selector(
             }
             Some(Message::ability_point_used(
                 actor_wire,
-                surface_point(world, point),
+                coordinates(point),
                 selector,
             ))
         }
@@ -1201,7 +1227,7 @@ pub(super) fn cast_message_with_selector(
         Some(CatalogInputKind::PointOrSelf) => match target {
             CastTarget::Point(point) => Some(Message::ability_point_used(
                 actor_wire,
-                surface_point(world, point),
+                coordinates(point),
                 selector,
             )),
             CastTarget::SelfCast => {
@@ -1214,7 +1240,7 @@ pub(super) fn cast_message_with_selector(
                 let point = resolve_point(target);
                 Some(Message::ability_point_used(
                     actor_wire,
-                    surface_point(world, point),
+                    coordinates(point),
                     selector,
                 ))
             }
@@ -1222,7 +1248,7 @@ pub(super) fn cast_message_with_selector(
         Some(CatalogInputKind::PointOrTarget) | None => match target {
             CastTarget::Point(point) => Some(Message::ability_point_used(
                 actor_wire,
-                surface_point(world, point),
+                coordinates(point),
                 selector,
             )),
             CastTarget::SelfCast => {
@@ -1517,6 +1543,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                         return Vec::new();
                     }
                     let slot = spec.role.slot();
+                    let mut resolved_point = None;
                     if let CastTarget::Point(p) = target {
                         let point = reply
                             .is(Opcode::PlayPointAbility)
@@ -1542,6 +1569,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                             y: aim[2],
                         });
                         if let Some(body) = point {
+                            resolved_point = Some(aim);
                             reply = Message::ability_point_used(wire, aim, body.selector);
                         }
                     }
@@ -1570,17 +1598,18 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
                     } else {
                         target
                     };
-                    if room
-                        .world
-                        .command(
+                    let result = if let Some(aim) = resolved_point {
+                        room.world.command_cast_point(id, slot, aim)
+                    } else {
+                        room.world.command(
                             id,
                             Command::Cast {
                                 slot,
                                 target: effective_target,
                             },
                         )
-                        .is_err()
-                    {
+                    };
+                    if result.is_err() {
                         return Vec::new();
                     }
                     if !room.legacy_aral()

@@ -2940,6 +2940,39 @@ impl Room<'_> {
         self.human_command(id, cmd, None)
     }
 
+    /// Submit an already resolved [X, elevation, Z] play point. Ordinary bot
+    /// orders only supply X/Z and must not acquire a height from the navmesh.
+    pub fn command_cast_point(
+        &mut self,
+        id: u32,
+        slot: AbilitySlot,
+        [x, height, y]: [f32; 3],
+    ) -> Result<(), &'static str> {
+        let i = self.command_actor(id)?;
+        let target = CastTarget::Point(Position { x, y });
+        self.validate_order(i, Command::Cast { slot, target })?;
+        if !height.is_finite() {
+            return Err("invalid cast target");
+        }
+        self.issue_cast(i, slot, target, Some(height))
+    }
+
+    fn issue_cast(
+        &mut self,
+        i: usize,
+        slot: AbilitySlot,
+        target: CastTarget,
+        aim_height: Option<f32>,
+    ) -> Result<(), &'static str> {
+        self.begin_cast(i, slot, target, aim_height)?;
+        self.cancel_active_channel_beams_pending(self.entities[i].id, false);
+        self.lower_lance_guard(i);
+        if self.entities[i].type_id == EntityTemplate::Lance.as_raw() && self.is_aral_lane() {
+            self.clear_lance_lock(i);
+        }
+        Ok(())
+    }
+
     /// Apply a human attack request while the owning client is still displaying
     /// the target during its replication visibility hold.
     pub fn command_attack_with_visibility_hold(
@@ -3095,20 +3128,7 @@ impl Room<'_> {
                 return self.activate_item(i, instance, target);
             }
             Command::Learn(slot) => return self.learn(i, slot),
-            Command::Cast { slot, target } => {
-                let actor_id = self.entities[i].id;
-                let result = self.begin_cast(i, slot, target);
-                if result.is_ok() {
-                    self.cancel_active_channel_beams_pending(actor_id, false);
-                    self.lower_lance_guard(i);
-                    if self.entities[i].type_id == EntityTemplate::Lance.as_raw()
-                        && self.is_aral_lane()
-                    {
-                        self.clear_lance_lock(i);
-                    }
-                }
-                return result;
-            }
+            Command::Cast { slot, target } => return self.issue_cast(i, slot, target, None),
             Command::Attack(id) => {
                 if let Some(j) = self.index(id) {
                     let t = &self.entities[j];

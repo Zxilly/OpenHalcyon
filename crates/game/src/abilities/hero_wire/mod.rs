@@ -1540,7 +1540,18 @@ impl AbilityWireState {
         slot: AbilitySlot,
         target: CastTarget,
     ) -> Option<Message> {
-        let selector = if type_id == EntityTemplate::Malene.as_raw()
+        let selector = self.automated_selector(world, source, type_id, slot);
+        catalog::cast_message_with_selector(world, source, type_id, slot, selector, target)
+    }
+
+    fn automated_selector(
+        &self,
+        world: &World,
+        source: u32,
+        type_id: u16,
+        slot: AbilitySlot,
+    ) -> Option<u8> {
+        if type_id == EntityTemplate::Malene.as_raw()
             && self.last_form.get(&source).is_some_and(|&form| form != 0)
         {
             Some(catalog::malene_form_operands(slot)[1])
@@ -1564,11 +1575,6 @@ impl AbilityWireState {
                     catalog::selector_spec(type_id, selector)
                         .is_some_and(|s| s.role == CatalogSlotRole::Recast(slot))
                 })
-        };
-        if selector.is_some() {
-            catalog::cast_message_with_selector(world, source, type_id, slot, selector, target)
-        } else {
-            catalog::default_cast_message(world, source, type_id, slot, target)
         }
     }
 
@@ -2113,7 +2119,7 @@ fn wire_speed_override_for_directed(operand: u16, speed: f32) -> f32 {
 }
 
 fn wire_point_param(operand: u16, radius: f32) -> f32 {
-    // Official Baron A `0x040E` wire format: `values = [dst_x, 0.0, dst_z, 0.0]`.
+    // Baron A copies all three play coordinates. Only the fourth value is fixed.
     if operand == BARON_A_PROJ_DEF {
         0.0
     } else {
@@ -5060,6 +5066,7 @@ fn collect_event_frames(
                 slot,
                 selector_override,
                 target,
+                aim_height,
                 ..
             }) => {
                 if varya_dashes.contains_key(&(source, data_slot(slot))) {
@@ -5071,7 +5078,7 @@ fn collect_event_frames(
                     {
                         continue;
                     }
-                    let msg = if selector_override.is_none() {
+                    let pending = if selector_override.is_none() {
                         seats
                             .iter()
                             .enumerate()
@@ -5083,25 +5090,23 @@ fn collect_event_frames(
                                     .filter(|p| p.matches(source, slot, target))
                                     .map(|p| p.reply.clone())
                             })
-                            .or_else(|| {
-                                state.automated_cast_message(
-                                    world,
-                                    source,
-                                    actor.type_id,
-                                    slot,
-                                    target,
-                                )
-                            })
                     } else {
-                        catalog::cast_message_with_selector(
+                        None
+                    };
+                    let msg = pending.or_else(|| {
+                        let selector = selector_override.or_else(|| {
+                            state.automated_selector(world, source, actor.type_id, slot)
+                        });
+                        catalog::resolved_cast_message(
                             world,
                             source,
                             actor.type_id,
                             slot,
-                            selector_override,
+                            selector,
                             target,
+                            aim_height,
                         )
-                    };
+                    });
                     if let Some(msg) = msg {
                         let target_id = match target {
                             CastTarget::Entity(id) => Some(id),
@@ -5115,7 +5120,11 @@ fn collect_event_frames(
                         if matches!(
                             (EntityTemplate::from_raw(actor.type_id), slot),
                             (
-                                Some(EntityTemplate::Vox | EntityTemplate::Baptiste),
+                                Some(
+                                    EntityTemplate::Vox
+                                        | EntityTemplate::Baptiste
+                                        | EntityTemplate::Baron
+                                ),
                                 AbilitySlot::A
                             ) | (Some(EntityTemplate::Gwen), AbilitySlot::C)
                         ) && msg.is(crate::Opcode::PlayPointAbility)
@@ -5273,8 +5282,11 @@ fn collect_event_frames(
                     } => (
                         actor.position(),
                         PendingProjectilePayload::Point {
-                            height: if strike.is_some() {
-                                0.
+                            height: if operand == BARON_A_PROJ_DEF {
+                                state
+                                    .primary_aim
+                                    .remove(&source)
+                                    .map_or(packets::GROUND_Y, |aim| aim[1])
                             } else {
                                 packets::GROUND_Y
                             },

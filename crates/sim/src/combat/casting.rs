@@ -489,14 +489,15 @@ impl Room<'_> {
         i: usize,
         slot: AbilitySlot,
         target: CastTarget,
+        aim_height: Option<f32>,
     ) -> Result<(), &'static str> {
         let plan = self.plan_cast(i, slot, target, None)?;
         self.interrupt_recall_from_command(i);
-        self.accept_cast(i, plan);
+        self.accept_cast(i, plan, aim_height);
         Ok(())
     }
 
-    fn accept_cast(&mut self, i: usize, plan: CastPlan) {
+    fn accept_cast(&mut self, i: usize, plan: CastPlan, aim_height: Option<f32>) {
         let CastPlan {
             policy,
             preview,
@@ -593,6 +594,7 @@ impl Room<'_> {
                 selector_override,
                 target,
                 windup_ticks: windup,
+                aim_height,
                 energy_spent,
             }
             .into(),

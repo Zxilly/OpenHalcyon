@@ -2,6 +2,7 @@
 //! supplies the actual rank before each request. The room maps the caster
 //! to local actor 1500; all scene and packet ordinals remain independent.
 use super::*;
+use crate::modes::aral::fixtures::bytes;
 use crate::replication::messages::surface_point;
 use halcyon_protocol::{ActorResource, GrantAbilityBody, StopActorBody};
 use halcyon_sim::{AbilitySlot, CastTarget, World};
@@ -173,6 +174,68 @@ async fn a_rise_bot_spear_plays_and_launches_on_the_ground_plane() {
     // The cast and its A_Default child each send one play.
     assert_eq!(plays, [aim; 2]);
     assert_eq!(launches, [aim]);
+}
+
+#[tokio::test]
+async fn rise_bot_mortar_copies_the_projected_play_height_at_launch() {
+    // c65272bb #23265 and #23288. The room remaps actor 1523 to its own seat.
+    let play = PlayPointAbilityBody::read_exact_or_padded(&bytes(
+        "000005f3411246783af8fec0c2668f57010000000000",
+    ))
+    .unwrap();
+    let raw = bytes("00002f72a9e1593c411246783af8fec0c2668f5700000000000d17170000");
+    let ProjectileAction::FirePoint(launch) =
+        ProjectileAction::read_body(Opcode::FirePointProjectile, &raw).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(play.coordinates[1].to_bits(), 0x3af8_fec0);
+    assert_eq!(play.coordinates, launch.values[..3]);
+
+    let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+        "5v5_bots_solo",
+        Some(&["Baron"]),
+        None,
+        None,
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.entities[0].bot = true;
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    // #22636 is the last checkpoint before the cast. No player 0412
+    // exists for this bot, so submit the resolved point directly.
+    room.world.entities.set_position(
+        0,
+        Position {
+            x: f32::from_bits(0x4183_ffff),
+            y: -54.5,
+        },
+    );
+    let source = room.world.entities[0].id;
+    let actor = u32::from(wire_id(source));
+    room.world
+        .command_cast_point(source, AbilitySlot::A, play.coordinates)
+        .unwrap();
+    let sent = crate::protocol_invariants_tests::run_match(&mut room, &mut rx, TICK_HZ);
+    let plays: Vec<_> = sent
+        .iter()
+        .filter(|m| m.is(Opcode::PlayPointAbility))
+        .map(|m| PlayPointAbilityBody::read_exact_or_padded(&m.body).unwrap())
+        .filter(|p| p.actor == actor)
+        .map(|p| (p.selector, p.coordinates))
+        .collect();
+    assert_eq!(plays, [(play.selector, play.coordinates)]);
+    let shots: Vec<_> = sent
+        .iter()
+        .filter_map(|m| match m.fields().ok()? {
+            Fields::Projectile(ProjectileAction::FirePoint(shot))
+                if shot.operand == launch.operand =>
+            {
+                Some(shot.values)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shots, [launch.values]);
 }
 
 #[tokio::test]

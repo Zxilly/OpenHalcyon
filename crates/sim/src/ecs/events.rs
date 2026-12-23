@@ -663,6 +663,9 @@ pub enum CombatEvent {
         selector_override: Option<u8>,
         target: CastTarget,
         windup_ticks: u64,
+        /// Vertical component of a server-projected point, paired with target's X/Z.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        aim_height: Option<f32>,
         /// Resource paid at acceptance when no dedicated start event carries it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         energy_spent: Option<f32>,

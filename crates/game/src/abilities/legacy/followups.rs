@@ -391,6 +391,7 @@ mod tests {
                 slot: AbilitySlot::A,
                 target,
                 selector_override: None,
+                aim_height: None,
                 windup_ticks: 22,
                 energy_spent: None,
             });
