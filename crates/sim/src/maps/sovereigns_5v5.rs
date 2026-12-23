@@ -30,6 +30,7 @@ use std::collections::BTreeMap;
 mod treant;
 pub use treant::TreantRoot;
 mod auras;
+mod backdoor;
 pub use auras::OuterTurretPower;
 mod river;
 pub use river::{RiverBuff, RiverEffect, RiverSide};
@@ -2082,6 +2083,7 @@ impl Room<'_> {
         const TURRET_POWER_MAX_STACKS: u64 = 15;
         if self.is_solo_rise() {
             self.advance_outer_turret_power(events);
+            self.advance_backdoor_barriers();
         } else if matches!(self.layout, crate::ecs::rules::Layout::SoloMid { .. })
             && let Some(elapsed) = tick.checked_sub(TURRET_POWER_START_TICKS)
             && elapsed.is_multiple_of(TURRET_POWER_INTERVAL_TICKS)

@@ -241,6 +241,9 @@ pub(crate) struct Status {
     pub(crate) flask_energy_per_tick: f32,
     pub(crate) barrier: f32,
     pub(crate) barrier_until: u64,
+    /// Earliest tick at which a Solo structure may rebuild its backdoor barrier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) backdoor_return: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     slows: Vec<Slow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

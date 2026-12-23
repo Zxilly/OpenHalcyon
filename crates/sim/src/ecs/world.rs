@@ -1114,12 +1114,17 @@ impl Room<'_> {
         if t.kind != Kind::Tower || self.entities.hp(index) <= 0.0 {
             return false;
         }
+        !self.enemy_lane_minion_in_range(index)
+    }
+
+    pub(crate) fn enemy_lane_minion_in_range(&self, index: usize) -> bool {
+        let structure = &self.entities[index];
         let pos = self.entities.position(index);
-        let radius = t.stats.range.max(8.5);
-        !self.entities.iter().enumerate().any(|(j, other)| {
+        let radius = structure.stats.range.max(8.5);
+        self.entities.iter().enumerate().any(|(j, other)| {
             other.kind == Kind::Minion
                 && other.owner.is_none()
-                && other.team != t.team
+                && other.team != structure.team
                 && self.entities.hp(j) > 0.0
                 && self.entities.position(j).dist(pos) <= radius
         })
