@@ -491,10 +491,16 @@ fn recorded_item_vectors_retain_finite_ground_heights() {
 }
 
 #[tokio::test]
-async fn synthesized_bot_placements_are_flat_and_player_vectors_stay_verbatim() {
+async fn placement_height_uses_native_vector_then_bot_or_terrain_fallback() {
     use halcyon_protocol::{Fields, LiveFields, ProjectileAction};
     use halcyon_sim::{AralStarter, Command, ItemTarget, Position};
-    for (flare, requested) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (flare, bot, requested) in [false, true].into_iter().flat_map(|flare| {
+        [
+            (flare, true, false),
+            (flare, false, false),
+            (flare, false, true),
+        ]
+    }) {
         let (rooms, id) = aral_room();
         let shared = rooms.room(id).unwrap();
         let mut room = shared.lock().unwrap();
@@ -540,13 +546,21 @@ async fn synthesized_bot_placements_are_flat_and_player_vectors_stay_verbatim() 
             }
         };
         room.world.entities.set_position(0, point);
+        room.world.entities[0].bot = bot;
         room.world.command(actor, command).unwrap();
         let device = *room.world.vision_devices().next().unwrap();
+        let native_height = ground + 1.;
         if requested {
-            let vector = [point.x, ground, point.y].map(f32::to_bits);
+            let vector = [point.x, native_height, point.y].map(f32::to_bits);
             room.seats[0].placement_requests.push((device.id, vector));
         }
-        let height = if requested { ground } else { 0. };
+        let height = if requested {
+            native_height
+        } else if bot {
+            0.
+        } else {
+            ground
+        };
         let events = room.world.step();
         room.publish_aral_items(&events);
         let batch = rx.try_recv().unwrap().into_records();

@@ -1,6 +1,6 @@
 use super::inventory::equipment;
 use crate::replication::slots::tower_aggro;
-use crate::replication::{Batch, SeatTickFrame, messages::wire_id};
+use crate::replication::{Batch, SeatTickFrame, messages, messages::wire_id};
 use crate::{Message, Room, transport};
 use halcyon_protocol::{ActorResource, ItemAction, ItemActivationMode, ResourceChange};
 use halcyon_sim::{BasicItem, Event, World};
@@ -854,9 +854,16 @@ impl Room {
                             .find(|(id, _)| *id == device.id)
                     })
                     .map_or_else(
-                        // b98d3255: bots request placements at ground zero, unlike a
-                        // player's client, whose own vector is relayed unchanged.
-                        || [device.point.x, 0., device.point.y].map(f32::to_bits),
+                        || {
+                            // b98d3255: bots place at height zero. Room actions from
+                            // players can also supply only the horizontal coordinates.
+                            let point = if self.world.entities[owner].bot {
+                                [device.point.x, 0., device.point.y]
+                            } else {
+                                messages::movement_point(&self.world, device.point)
+                            };
+                            point.map(f32::to_bits)
+                        },
                         |(_, aim)| *aim,
                     );
                 deployment(
