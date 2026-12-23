@@ -91,15 +91,17 @@ than 10.0 units. The simulation therefore drops the barrier when an enemy lane
 minion is within turret range at a half-second check, and resumes growth three
 seconds after the last such check.
 
-Four points remain inferences:
+Three aspects of the simulation are inferred from the recording.
 
 - Proximity is the best fit, not a decoded rule. One contact, on turret 2009,
   falls well inside a protected span.
 - No VainNode is contested in the recording. Its removal follows the turret rule.
 - All 68 hits on structures land at zero barrier. Absorption follows the hero
   rule, where a recipient spends 0x041E against its barrier.
-- The existing 0.35 damage multiplier against protected turrets still applies
-  behind the barrier. The recording neither confirms nor excludes it.
+
+In Solo Rise the simulator uses the barrier as the only backdoor protection.
+`turret_backdoor_active` returns false, so the 0.35 damage multiplier does
+not apply. The recording leaves damage scaling behind a barrier unconfirmed.
 
 ## Lane minions in the Solo recording
 

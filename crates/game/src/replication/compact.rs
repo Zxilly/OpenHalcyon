@@ -73,7 +73,15 @@ pub(crate) fn recordable_structure(body: &[u8]) -> bool {
     let mut expected = profile.spawn_body(profile.actor());
     expected.hp = spawn.hp;
     expected.max_hp = spawn.max_hp;
-    if matches!(spawn.template, 297 | 339..=341) {
+    if matches!(
+        EntityTemplate::from_raw(profile.template()),
+        Some(
+            EntityTemplate::VainNode
+                | EntityTemplate::OuterTurret5v5
+                | EntityTemplate::Turret5v5
+                | EntityTemplate::ArmoryTurret5v5
+        )
+    ) {
         expected.set_barrier(spawn.barrier());
         expected.set_max_barrier(spawn.barrier());
     }
