@@ -394,7 +394,19 @@ mod tests {
 
     #[test]
     fn completed_match_reports_its_actual_damage_and_crystal_loss() {
-        let mut world = World::new(17, 0);
+        // The bots can leave all tower damage to minions. Order one hero
+        // to hit the opposing tower before handing the seat back to the AI.
+        let mut world = World::new(17, 1);
+        let tower = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Tower && e.team != world.entities[0].team)
+            .unwrap();
+        let mut start = world.entities.position(tower);
+        start.x -= 1.;
+        world.entities.set_position(0, start);
+        let attack = halcyon_sim::Command::Attack(world.entities[tower].id);
+        world.command(world.entities[0].id, attack).unwrap();
         let mut observed = [0_f32; 4];
         let mut checked_tower_only = false;
         while world.winner.is_none() && world.tick < 100_000 {
@@ -418,6 +430,9 @@ mod tests {
                 };
                 let minion = usize::from(damage.source_kind == Some(Kind::Minion));
                 observed[pair + minion] += amount;
+            }
+            if observed[0] > 0. && !world.entities[0].bot {
+                world.entities[0].bot = true;
             }
             // c65272bb surrendered after the outer towers took damage.
             // Both crystal words stay zero until an actual crystal impact.

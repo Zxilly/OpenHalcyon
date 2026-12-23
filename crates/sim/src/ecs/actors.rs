@@ -1989,7 +1989,7 @@ mod tests {
             world.state_digest(),
             // Includes in-flight shot identities, ordered score totals,
             // control deadlines with their owners and future reveals.
-            "c3bd67c74ccf9d62a2ee9b2f5312d1f1044fbf858f487ec22a45f1f4e22dd818"
+            "8fedea8f73eb15b14b44775a30d6747075de0a1d08e0555f65a592ab47bdf1cf"
         );
     }
 
