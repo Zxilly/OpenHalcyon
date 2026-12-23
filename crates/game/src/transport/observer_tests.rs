@@ -2110,3 +2110,158 @@ async fn aral_bolt_of_a_dead_minion_reports_crystal_damage_to_seats_without_sigh
         assert_eq!(hits, [(u32::from(wire_id(minion)), -66.666_67)]);
     }
 }
+
+type SeatStream = mpsc::Receiver<crate::transport::Delivery>;
+
+/// Run one death through replication for a viewer on each team and an observer.
+/// Return their records from the first death-related packet on.
+fn witnessed_death(
+    mode: halcyon_protocol::ce::KnownQueue,
+    prepare: impl FnOnce(&mut Room) -> (u32, u32),
+) -> (u32, Vec<Vec<Message>>) {
+    use crate::Opcode;
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            mode: mode.as_str().into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    shared.lock().unwrap().phase(crate::RoomPhase::Running);
+    let (_, grant) = rooms.observe(id, Uuid::new_v4()).unwrap();
+    let mut room = shared.lock().unwrap();
+    let mut seats: Vec<SeatStream> = Vec::new();
+    for index in [0, 3] {
+        let (tx, rx) = mpsc::channel(64);
+        room.seats[index].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
+            generation: index as u64 + 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        seats.push(rx);
+    }
+    let (live, mut watched) = mpsc::channel(64);
+    room.observers.get_mut(&grant).unwrap().live = Some(live);
+    let (victim, killer) = prepare(&mut room);
+    let index = room.world.entities.gameplay_index(victim).unwrap();
+    room.world.entities.set_hp(index, 0.);
+    let _ = room.world.take_actor_deltas();
+    for visible in &mut room.visible {
+        visible.insert(victim);
+    }
+    let events = [Event::Lifecycle(LifecycleEvent::Death {
+        id: victim,
+        killer,
+    })];
+    crate::modes::aral::death::schedule(&mut room, &events);
+    room.tick_observers(&events);
+    room.replicate(&events);
+    let actor = u32::from(wire_id(victim));
+    let mut streams: Vec<Vec<Message>> = seats
+        .iter_mut()
+        .map(|rx| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(crate::transport::Delivery::into_records)
+                .collect()
+        })
+        .collect();
+    streams.push(
+        std::iter::from_fn(|| watched.try_recv().ok())
+            .flatten()
+            .collect(),
+    );
+    for records in &mut streams {
+        records
+            .retain(|m| m.is(Opcode::CrystalShattered) || m.body.starts_with(&actor.to_be_bytes()));
+        let start = records
+            .iter()
+            .position(|m| m.is(Opcode::CrystalShattered) || m.is(Opcode::ActorDeath))
+            .expect("the death must reach every viewer");
+        records.drain(..start);
+    }
+    (actor, streams)
+}
+
+/// Self-applied buffs as (record index, definition, duration bits, instance).
+fn self_buffs(actor: u32, records: &[Message]) -> Vec<(usize, u16, u16, u32)> {
+    records
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.is(crate::Opcode::ApplyBuffCompact))
+        .map(|(index, m)| {
+            let halcyon_protocol::Fields::BuffApplication(buff) = m.fields().unwrap() else {
+                panic!("expected a buff application")
+            };
+            assert_eq!((buff.prefix.target, buff.prefix.source), (actor, actor));
+            (
+                index,
+                buff.prefix.definition,
+                buff.prefix.duration_bits,
+                buff.prefix.instance,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn shattered_crystal_reveals_itself_and_attaches_the_camera_for_every_viewer() {
+    use crate::Opcode;
+    use halcyon_protocol::ce::KnownQueue;
+    use halcyon_sim::Kind;
+    for mode in [KnownQueue::CasualAral, KnownQueue::Blitz] {
+        for loser in [0, 1] {
+            let (actor, streams) = witnessed_death(mode, |room| {
+                room.world.winner = Some(1 - loser);
+                let crystal = room
+                    .world
+                    .entities
+                    .iter_views()
+                    .find(|e| e.kind == Kind::Crystal && e.team == loser)
+                    .unwrap()
+                    .id;
+                (crystal, if loser == 0 { 4 } else { 1 })
+            });
+            for records in streams {
+                // ff8a37e1 #98493..98497, without the scenery effect at #98494.
+                assert!(records[0].is(Opcode::CrystalShattered));
+                assert!(records[1].is(Opcode::ActorDeath));
+                let buffs = self_buffs(actor, &records);
+                let [reveal, camera] = buffs.as_slice() else {
+                    panic!("expected the reveal and camera buffs, got {buffs:?}")
+                };
+                assert_eq!((reveal.0, reveal.1, reveal.2), (2, 61, 0x4066));
+                assert_eq!((camera.0, camera.1, camera.2), (3, 17, 0xbc00));
+                assert_ne!(reveal.3, camera.3);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn fallen_turret_does_not_attach_the_match_end_camera() {
+    use halcyon_protocol::ce::KnownQueue;
+    use halcyon_sim::Kind;
+    for mode in [KnownQueue::CasualAral, KnownQueue::Blitz] {
+        let (actor, streams) = witnessed_death(mode, |room| {
+            let turret = room
+                .world
+                .entities
+                .iter_views()
+                .find(|e| e.kind == Kind::Tower && e.team == 1)
+                .unwrap()
+                .id;
+            (turret, 1)
+        });
+        for records in streams {
+            assert!(records[0].is(crate::Opcode::ActorDeath));
+            assert!(self_buffs(actor, &records).iter().all(|b| b.1 != 17));
+        }
+    }
+}

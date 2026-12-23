@@ -7,7 +7,9 @@ use crate::replication::{
     slots::tower_aggro::View,
 };
 use crate::{Message, Room, Seat, transport};
-use halcyon_protocol::{ActorDeadBody, DestroyEntityBody};
+use halcyon_protocol::{
+    ActorDeadBody, BuffApplication, BuffDefinition, BuffPrefix, DestroyEntityBody,
+};
 use halcyon_sim::LifecycleEvent;
 use halcyon_sim::{Event, Kind, World};
 use tokio::sync::mpsc;
@@ -15,6 +17,11 @@ use tokio::sync::mpsc;
 const MAX_SEATS: usize = 10;
 const HERO_CORPSE_TICKS: u64 = 18 * halcyon_sim::TICK_HZ / 10;
 const MINION_CORPSE_TICKS: u64 = 38 * halcyon_sim::TICK_HZ / 10;
+/// Binary16 -1.0, the native duration of an effect without a timeout.
+const PERMANENT_DURATION_BITS: u16 = 0xbc00;
+/// Two instances per wire actor, separate from the Recall range at `0x31_0000`.
+/// Every receiver derives the same pair, so no allocation is shared with seats.
+const CRYSTAL_DEATH_BUFF_INSTANCE_BASE: u32 = 0x32_0000;
 
 pub(crate) struct Pending {
     id: u32,
@@ -126,7 +133,49 @@ pub(crate) fn schedule(room: &mut Room, events: &[Event]) {
     }
 }
 
+/// Build a self-applied effect that stays until its actor is removed.
+fn permanent_self_buff(actor: u32, instance: u32, definition: BuffDefinition) -> Option<Message> {
+    BuffApplication {
+        prefix: BuffPrefix {
+            target: actor,
+            source: actor,
+            duration_bits: PERMANENT_DURATION_BITS,
+            instance,
+            definition: definition.as_raw(),
+        },
+        extras: None,
+        suffix: &[0; 6],
+    }
+    .to_message()
+    .ok()
+}
+
+/// ff8a37e1 #98493..98497: 0452, 0430, then 043E/61 and 043E/17 on the crystal.
+/// Its reveal has the higher instance although it is sent first.
+fn crystal_death_buffs(id: u32) -> impl Iterator<Item = Message> {
+    let actor = wire_id(id);
+    let camera = CRYSTAL_DEATH_BUFF_INSTANCE_BASE + u32::from(actor) * 2;
+    let declared = actor != u16::MAX;
+    [
+        declared
+            .then(|| {
+                crate::replication::attack_reveal_buff_message(
+                    id,
+                    camera + 1,
+                    BuffDefinition::Revealed,
+                )
+            })
+            .flatten(),
+        declared
+            .then(|| permanent_self_buff(u32::from(actor), camera, BuffDefinition::AttachCamera))
+            .flatten(),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// Share a live hero's death reveal with observers, without creating it on reconnect.
+/// A shattered Vain Crystal instead reveals itself and attaches the match-end camera.
 pub(crate) fn append_presentation(
     world: &World,
     pending: &[Pending],
@@ -138,6 +187,14 @@ pub(crate) fn append_presentation(
         .get(start)
         .is_some_and(|m| m.is(crate::Opcode::ActorDeath))
     {
+        return;
+    }
+    if world
+        .entities
+        .gameplay_index(id)
+        .is_some_and(|index| world.entities[index].kind == Kind::Crystal)
+    {
+        batch.splice(start + 1..start + 1, crystal_death_buffs(id));
         return;
     }
     let death = pending.iter().rev().find(|d| d.id == id);

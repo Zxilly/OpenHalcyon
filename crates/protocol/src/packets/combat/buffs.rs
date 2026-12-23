@@ -41,6 +41,8 @@ pub enum BuffDefinition {
     TalentBonusDefense = 2,
     TalentBonusAttackSpeed = 4,
     TalentBonusDamageAttackSpeed = 5,
+    /// `Buff_AttachCamera`. A shattered Vain Crystal holds the match-end camera.
+    AttachCamera = 17,
     BlockDebuffs = 18,
     /// ARAL 00 #6722 and #23961. Observed after Bulwark and knockback.
     DisplacementInterruption = 19,
@@ -783,6 +785,7 @@ impl BuffDefinition {
             2 => Self::TalentBonusDefense,
             4 => Self::TalentBonusAttackSpeed,
             5 => Self::TalentBonusDamageAttackSpeed,
+            17 => Self::AttachCamera,
             18 => Self::BlockDebuffs,
             19 => Self::DisplacementInterruption,
             21 => Self::FlatSpeedBoost,
@@ -2034,6 +2037,52 @@ mod tests {
         assert_eq!(decoded.to_message().unwrap().body, expected_padded);
     }
 
+    /// Decode a captured compact 043E and require the same bytes back.
+    fn assert_captured_self_buff(
+        raw: [u8; 24],
+        actor: u32,
+        duration_bits: u16,
+        instance: u32,
+        definition: BuffDefinition,
+    ) {
+        let (opcode, body) = raw.split_at(2);
+        let message = Message::known(crate::Opcode::ApplyBuffCompact, body.to_vec());
+        assert_eq!(opcode, message.opcode.to_be_bytes());
+        let Fields::BuffApplication(decoded) = message.fields().unwrap() else {
+            panic!("expected a compact buff application")
+        };
+        assert_eq!(
+            decoded.prefix,
+            BuffPrefix {
+                target: actor,
+                source: actor,
+                duration_bits,
+                instance,
+                definition: definition.as_raw(),
+            }
+        );
+        assert_eq!(
+            BuffDefinition::from_raw(decoded.prefix.definition),
+            Some(definition)
+        );
+        assert_eq!(decoded.to_message().unwrap(), message);
+    }
+
+    #[test]
+    fn crystal_camera_buff_round_trips_the_captured_packet() {
+        // ff8a37e1, the second record after the crystal's 0430.
+        assert_captured_self_buff(
+            [
+                0x04, 0x3e, 0x00, 0x00, 0x07, 0xd1, 0x00, 0x00, 0x07, 0xd1, 0xbc, 0x00, 0x00, 0x00,
+                0x40, 0xc7, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+            2001,
+            0xbc00,
+            0x40c7,
+            BuffDefinition::AttachCamera,
+        );
+    }
+
     #[test]
     fn named_buff_definitions_match_kindred_buffs_indices() {
         for (def, expected) in [
@@ -2108,6 +2157,7 @@ mod tests {
             (BuffDefinition::GlaiveAbilityPerkBloodsong, 411),
             (BuffDefinition::PetalYummy, 422),
             (BuffDefinition::SkaarfUltSlow, 483),
+            (BuffDefinition::AttachCamera, 17),
             (BuffDefinition::DelayedDestroy, 39),
             (BuffDefinition::SkaarfGoopPoolSlow, 488),
             (BuffDefinition::SkaarfBurningGoopSlow, 489),
