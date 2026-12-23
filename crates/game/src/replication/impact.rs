@@ -21,6 +21,7 @@ const TURRET_BASIC: u16 = 0;
 const BONUS_HIT: u16 = 1;
 const SECOND_COMPONENT: u16 = 3;
 const ACHILLES_SHOT: u16 = 8;
+const YLVA_CHARGED_SHOT: u16 = 11;
 const EMPOWERED_STRIKE: u16 = 15;
 const PERSISTENT_DAMAGE: u16 = 16;
 const WEAPON_SPLASH: u16 = 65;
@@ -224,6 +225,14 @@ impl ImpactStyle {
                 base.word(SECONDARY_ABILITY_PRESENTATION)
             }
             YlvaBindingMine => base.word(YLVA_BINDING_MINE_PRESENTATION),
+            // 8033dd36: both partial shots send word 1. Both full shots send
+            // word 11, after a sight pair.
+            YlvaChargeShot {
+                fully_charged: false,
+            } => base.word(BONUS_HIT),
+            YlvaChargeShot {
+                fully_charged: true,
+            } => aral_hit.word(YLVA_CHARGED_SHOT),
             // Idris Sweep and Pulse share word 10 but use different schools.
             IdrisPulse | IdrisSweep if mode != Rise => base
                 .word(CRYSTAL_ABILITY_PRESENTATION)
@@ -376,5 +385,48 @@ fn impact_type(damage: DamagePresentation) -> HealthImpactType {
             DamageSchool::Weapon => HealthImpactType::Weapon,
             DamageSchool::True => HealthImpactType::True,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ylva_charge_shot_separates_partial_and_full_words() {
+        let crystal = DamagePresentation {
+            origin: DamageOrigin::Ability,
+            school: DamageSchool::Crystal,
+            source_kind: Some(Kind::Hero),
+            critical: false,
+            basic_projectile_release_tick: None,
+            unclamped_hp_damage: 37.13872,
+            absorbed: 0.,
+            shield_before: Default::default(),
+            shield_after: Default::default(),
+        };
+        for (mode, full_cue) in [
+            (ImpactMode::Aral, SightCue::Contact),
+            (ImpactMode::Rise, SightCue::None),
+        ] {
+            for (fully_charged, word, sight) in [
+                (false, BONUS_HIT, SightCue::None),
+                (true, YLVA_CHARGED_SHOT, full_cue),
+            ] {
+                assert_eq!(
+                    ImpactStyle::resolve(
+                        mode,
+                        ImpactEffect::YlvaChargeShot { fully_charged },
+                        Some(crystal),
+                    ),
+                    ImpactStyle {
+                        word,
+                        kind: HealthImpactType::Crystal,
+                        critical: false,
+                        sight,
+                    }
+                );
+            }
+        }
     }
 }

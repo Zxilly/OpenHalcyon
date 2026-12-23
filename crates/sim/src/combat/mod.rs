@@ -2156,7 +2156,16 @@ impl crate::combat::persistent_spells::TimedSpell for SpellEffect {
                     && let Some(source) = world.index(self.src)
                 {
                     let mut ctx = crate::heroes::engine::HeroKitContext::new(world, events, source);
-                    ctx.deal_damage(victim, charge.damage, DamageSchool::Crystal, 0.0, false);
+                    ctx.deal_damage_with_effect(
+                        victim,
+                        charge.damage,
+                        DamageSchool::Crystal,
+                        0.0,
+                        false,
+                        crate::ImpactEffect::YlvaChargeShot {
+                            fully_charged: charge.stun > 0.,
+                        },
+                    );
                     if world.entities.hp(victim) > 0. {
                         self.resolve_effect(world, events);
                     }

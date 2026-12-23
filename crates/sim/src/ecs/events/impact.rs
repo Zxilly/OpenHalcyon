@@ -36,6 +36,10 @@ pub enum ImpactEffect {
     YlvaCrimsonFang,
     YlvaCrimsonFangFollowup,
     YlvaBindingMine,
+    /// Crystal bonus carried by a Charge Shot basic.
+    YlvaChargeShot {
+        fully_charged: bool,
+    },
     BaronRocketSplash,
     VaryaChainPrimary,
     VoxBolt,
@@ -256,6 +260,7 @@ impl Room<'_> {
             | AmaelDash { .. }
             | AmaelSuperKick { .. } => Caster,
             Standard
+            | YlvaChargeShot { .. }
             | LyraSigilPulse { .. }
             | LyraSigilBurst
             | LyraBulwark

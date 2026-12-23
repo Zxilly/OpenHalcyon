@@ -1,6 +1,7 @@
 use super::conditional_casts::tick_peers;
 use super::*;
 use crate::transport::recording::is_recordable_message;
+use halcyon_protocol::{HealthImpactType, ImpactBody};
 
 // 8033dd36, actor 1503. The numeric observations are deliberately independent
 // of the charge state, locator hashing and projectile profile implementation.
@@ -191,5 +192,64 @@ async fn ylva_crystal_and_weapon_hits_share_one_arrival_and_only_full_charge_stu
                 .any(|b| b.kind == SimBuffKind::Stun),
             full
         );
+    }
+}
+
+/// 8033dd36 #22805, #35963, #13404 and #42016. Only the combatants and the
+/// damage are remapped, so the word, class, critical byte and padding must
+/// all match the recorded frames.
+#[tokio::test]
+async fn ylva_charge_shot_bonus_uses_word_one_until_fully_charged() {
+    const PARTIAL: [[u8; 22]; 2] = [
+        [
+            0x00, 0x00, 0x05, 0xde, 0x00, 0x00, 0x05, 0xdf, 0xc2, 0x14, 0x8e, 0x0d, 0x00, 0x01,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ],
+        [
+            0x00, 0x00, 0x1d, 0xec, 0x00, 0x00, 0x05, 0xdf, 0xc3, 0x0a, 0x2b, 0x2a, 0x00, 0x01,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ],
+    ];
+    const FULL: [[u8; 22]; 2] = [
+        [
+            0x00, 0x00, 0x05, 0xdc, 0x00, 0x00, 0x05, 0xdf, 0xc2, 0xee, 0xce, 0x54, 0x00, 0x0b,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ],
+        [
+            0x00, 0x00, 0x05, 0xde, 0x00, 0x00, 0x05, 0xdf, 0xc3, 0x24, 0xff, 0x94, 0x00, 0x0b,
+            0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ],
+    ];
+    for (ticks, recorded) in [(10, PARTIAL), (42, FULL)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Ylva.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        setup(&mut room);
+        mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
+        tick_peers(&mut room, &mut owner, &mut ally, ticks);
+        let (source, target) = (room.world.entities[0].id, room.world.entities[5].id);
+        room.world
+            .command(source, halcyon_sim::Command::Attack(target))
+            .unwrap();
+        for sent in tick_peers(&mut room, &mut owner, &mut ally, 10) {
+            let bonus: Vec<_> = sent
+                .iter()
+                .filter(|m| m.is(Opcode::HealthImpact))
+                .filter(|m| {
+                    let hit = ImpactBody::read_body(&m.body).unwrap();
+                    (hit.source, hit.target) == (1500, 1505)
+                        && hit.impact_type() == HealthImpactType::Crystal
+                })
+                .collect();
+            assert_eq!(bonus.len(), 1);
+            let damage = ImpactBody::read_body(&bonus[0].body).unwrap().operand;
+            assert!(damage < 0.);
+            for mut expected in recorded {
+                expected[..4].copy_from_slice(&1505_u32.to_be_bytes());
+                expected[4..8].copy_from_slice(&1500_u32.to_be_bytes());
+                expected[8..12].copy_from_slice(&damage.to_be_bytes());
+                assert_eq!(bonus[0].body.as_slice(), expected.as_slice());
+            }
+        }
     }
 }
