@@ -44,18 +44,23 @@ impl BasicAttackProfile {
 }
 
 impl Room<'_> {
-    /// Resolve the phase profile once per attack attempt. The live rule is
-    /// expressed as an opening phase followed by a repeated pre-windup phase.
+    /// Resolve the phase profile once per attack attempt. Standard Blitz plays
+    /// the opening swing at once and prepares each repeat for three silent
+    /// ticks. On the other match layouts the recovery interval already runs
+    /// from one play to the next: Rise recordings start the next 0415 at the
+    /// 0428 deadline, and ARAL chains are shorter than a preparation allows.
+    /// The Fold has no recording and follows them.
     /// Validation keeps the explicit windup used by deterministic unit tests.
-    /// No live map variant is consulted by the attack state machine.
     pub(crate) fn basic_attack_profile(&self, index: usize) -> BasicAttackProfile {
         if self.entities[index].kind != Kind::Hero {
             return BasicAttackProfile::new(BASIC_ATTACK_WINDUP_TICKS, BASIC_ATTACK_WINDUP_TICKS);
         }
         if matches!(self.layout, Layout::Validation) {
             BasicAttackProfile::new(BASIC_ATTACK_WINDUP_TICKS, BASIC_ATTACK_WINDUP_TICKS)
-        } else {
+        } else if self.uses_standard_blitz_basic_attack_phases() {
             BasicAttackProfile::new(0, BASIC_ATTACK_WINDUP_TICKS)
+        } else {
+            BasicAttackProfile::new(0, 0)
         }
     }
 

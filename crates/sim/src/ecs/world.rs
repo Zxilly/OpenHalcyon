@@ -6291,7 +6291,7 @@ mod tests {
     }
 
     #[test]
-    fn aral_repeated_hero_attack_uses_the_shared_phase_profile() {
+    fn aral_repeated_hero_attack_plays_at_the_recovery_deadline() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
@@ -6313,19 +6313,12 @@ mod tests {
         let recovery = world.entities.combat_clock(0).next_attack;
         world.tick = recovery;
         world.command(1, attack).unwrap();
-        assert!(!released(world.step()));
-        for _ in 0..BASIC_ATTACK_WINDUP_TICKS {
-            world.command(1, attack).unwrap();
-            if released(world.step()) {
-                assert_eq!(world.tick, recovery + BASIC_ATTACK_WINDUP_TICKS + 1);
-                return;
-            }
-        }
-        panic!("ARAL repeated hero attack did not release after shared pre-windup");
+        assert!(released(world.step()));
+        assert_eq!(world.tick, recovery + 1);
     }
 
     #[test]
-    fn rise_repeated_hero_attack_uses_the_shared_phase_profile() {
+    fn rise_repeated_hero_attack_plays_at_the_recovery_deadline() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(3, 10, data).unwrap();
         world.select_hero(0, "Alpha", data).unwrap();
@@ -6346,15 +6339,8 @@ mod tests {
         let recovery = world.entities.combat_clock(0).next_attack;
         world.tick = recovery;
         world.command(1, attack).unwrap();
-        assert!(!released(world.step()));
-        for _ in 0..BASIC_ATTACK_WINDUP_TICKS {
-            world.command(1, attack).unwrap();
-            if released(world.step()) {
-                assert_eq!(world.tick, recovery + BASIC_ATTACK_WINDUP_TICKS + 1);
-                return;
-            }
-        }
-        panic!("Rise repeated hero attack did not release after shared pre-windup");
+        assert!(released(world.step()));
+        assert_eq!(world.tick, recovery + 1);
     }
 
     #[test]
@@ -6368,6 +6354,11 @@ mod tests {
         world.select_hero(0, "Baron", data).unwrap();
         world.select_hero(1, "Grace", data).unwrap();
         world.tick = 40 * TICK_HZ;
+        // Without a repeat windup the overlap below would have nothing to skip.
+        assert_eq!(
+            world.basic_attack_profile(1).repeat_pre_windup,
+            BASIC_ATTACK_WINDUP_TICKS
+        );
         for index in 2..world.entities.len() {
             if world.entities[index].kind == Kind::Hero {
                 world.entities.set_hp(index, 0.);
@@ -6412,38 +6403,40 @@ mod tests {
     }
 
     #[test]
-    fn native_layouts_share_the_same_hero_attack_phase_profile() {
+    fn only_standard_blitz_prepares_repeated_hero_attacks() {
         let data = halcyon_data::GameData::builtin();
-        let expected = crate::ecs::cadence::BasicAttackProfile::new(0, BASIC_ATTACK_WINDUP_TICKS);
         let mut rooms = Vec::new();
 
         let mut aral = World::from_data(11, 6, data).unwrap();
         aral.use_six_human_roster().unwrap();
         aral.select_hero(0, "Alpha", data).unwrap();
         aral.use_aral_lane().unwrap();
-        rooms.push(aral);
+        rooms.push((aral, 0));
 
         let mut rise = World::from_data(12, 10, data).unwrap();
         rise.select_hero(0, "Alpha", data).unwrap();
         rise.use_sovereigns_rise_5v5(Some(data)).unwrap();
-        rooms.push(rise);
+        rooms.push((rise, 0));
 
         let mut blitz = World::from_data(13, 6, data).unwrap();
         blitz.use_six_human_roster().unwrap();
         blitz.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         blitz.select_hero(0, "Alpha", data).unwrap();
         blitz.use_blitz().unwrap();
-        rooms.push(blitz);
+        rooms.push((blitz, BASIC_ATTACK_WINDUP_TICKS));
 
         let mut fold = World::from_data(14, 6, data).unwrap();
         fold.use_six_human_roster().unwrap();
         fold.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         fold.select_hero(0, "Alpha", data).unwrap();
         fold.use_halcyon_fold().unwrap();
-        rooms.push(fold);
+        rooms.push((fold, 0));
 
-        for room in rooms {
-            assert_eq!(room.basic_attack_profile(0), expected);
+        for (room, repeat) in rooms {
+            assert_eq!(
+                room.basic_attack_profile(0),
+                crate::ecs::cadence::BasicAttackProfile::new(0, repeat)
+            );
         }
     }
 
