@@ -915,7 +915,14 @@ fn combat_event_with_source(
         Event::Combat(CombatEvent::Heal { source, target, .. }) => (target, source, false),
         _ => return None,
     };
-    if !visible(target) {
+    // Structures never leave a client's view. All 330 official structure 042B
+    // rows keep the visible bit, and Solo c65272bb delivers every structure hit
+    // counted in 048D, including bolts from lane minions that already died.
+    let is_structure = world
+        .entities
+        .gameplay_index(target)
+        .is_some_and(|idx| matches!(world.entities[idx].kind, Kind::Tower | Kind::Crystal));
+    if !visible(target) && !(is_damage && is_structure) {
         return None;
     }
     let source_wire = if let Some(declared) = source_declared.filter(|_| is_damage) {
@@ -2508,6 +2515,50 @@ mod combat_tests {
         .unwrap();
         let impact = halcyon_protocol::ImpactBody::read_body(&packet.body).unwrap();
         assert_eq!((impact.word, impact.byte, impact.flag), (5, 0, 0));
+    }
+
+    #[test]
+    fn structure_damage_reaches_a_seat_that_lost_sight_of_the_structure() {
+        // Local ARAL 8033dd36 at 1534.9. The attacking team's last minion died
+        // with its bolt in flight, and three seats missed 66.67 crystal damage.
+        let world = World::new(0, 10);
+        for kind in [Kind::Tower, Kind::Crystal] {
+            let target = world.entities.iter().find(|e| e.kind == kind).unwrap().id;
+            let damage = Event::Combat(CombatEvent::Damage {
+                projectile: None,
+                effect: halcyon_sim::ImpactEffect::Standard,
+                presentation: None,
+                source: 2,
+                target,
+                amount: 66.666_67,
+                hp: 100.,
+            });
+            for (declared, source) in [(true, 1501), (false, u32::MAX)] {
+                let mut records = vec![];
+                append_combat_damage_for_visible_target(
+                    &mut records,
+                    &world,
+                    &damage,
+                    |_| false,
+                    |_| declared,
+                );
+                let [impact] = &records[..] else {
+                    panic!("{records:?}");
+                };
+                let impact = halcyon_protocol::ImpactBody::read_body(&impact.body).unwrap();
+                assert_eq!(impact.target, u32::from(wire_id(target)));
+                assert_eq!((impact.source, impact.operand), (source, -66.666_67));
+            }
+            // Repairs outside a seat's vision stay private.
+            let heal = Event::Combat(CombatEvent::Heal {
+                source: target,
+                target,
+                amount: 3.5,
+                hp: 100.,
+                kind: halcyon_sim::HealKind::Ability,
+            });
+            assert!(combat_event(&world, &heal, |_| false).is_none());
+        }
     }
 
     #[test]
