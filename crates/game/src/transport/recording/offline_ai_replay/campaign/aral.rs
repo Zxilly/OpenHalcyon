@@ -522,7 +522,9 @@ async fn play(root: &Path, reference: &Reference) {
         room.admitted = true;
         let mut deliveries = Deliveries::default();
         if room.world.winner.is_some() {
-            assert_eq!(room.phase, RoomPhase::Ending);
+            // The final tick already signalled `stop`, so the background room task
+            // can commit Ending -> Ended while this producer awaits capacity.
+            assert!(matches!(room.phase, RoomPhase::Ending | RoomPhase::Ended));
             room.finish_world();
             drain(&mut streams, &mut deliveries);
             live_streams.record(&mut recorder, room.world.tick, deliveries, None);
