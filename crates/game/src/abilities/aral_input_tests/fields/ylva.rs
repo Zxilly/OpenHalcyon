@@ -9,6 +9,7 @@ use halcyon_sim::{BasicItem, NativeItemStat};
 use std::num::NonZeroU8;
 
 mod attacks;
+mod perk;
 
 type Samples = BTreeMap<usize, Message>;
 

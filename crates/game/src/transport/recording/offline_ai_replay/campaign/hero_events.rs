@@ -166,6 +166,7 @@ fn owner(event: &HeroAbilityEvent) -> u32 {
         | BanishingKickSight { source, .. }
         | GwenBoomstick { source, .. }
         | RingoBasicShot { source, .. }
+        | YlvaPerkDetected { source, .. }
         | YlvaChargeShot { source, .. }
         | YlvaFangRecovery { source, .. }
         | YlvaMineAttack { source, .. }

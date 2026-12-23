@@ -1633,6 +1633,13 @@ pub enum HeroAbilityEvent {
         instance: u32,
         attack_target: Option<u32>,
     },
+    /// Ylva sensed a moving hero her team cannot see. This is a cue for her
+    /// team alone and grants no sight of the target.
+    YlvaPerkDetected {
+        source: u32,
+        target: u32,
+        duration: f32,
+    },
     /// The kick exposes each surviving target after its displacement.
     BanishingKickSight {
         source: u32,

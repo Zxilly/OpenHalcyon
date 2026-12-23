@@ -79,6 +79,21 @@ impl Audience {
         }
     }
 
+    /// The detected hero stays hidden, so only its declaration is required.
+    /// The cue belongs to the team that sensed it.
+    pub(super) fn detection(world: &World, source: u32, target: u32) -> Self {
+        let team = world
+            .entities
+            .gameplay_index(source)
+            .map(|i| world.entities[i].team);
+        Self {
+            actors: Some([Reference::Visible(source), Reference::Declared(target)]),
+            via: None,
+            child: Child::Independent,
+            teams: [0, 1].map(|t| team == Some(t)),
+        }
+    }
+
     pub(super) fn resource(child: &ActiveReconnectChild) -> Self {
         Self {
             actors: None,

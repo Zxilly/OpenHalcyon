@@ -162,6 +162,25 @@ impl AbilityWireState {
     }
 }
 
+/// Capture 8033dd36 #3463. A cue on a hero that stays hidden. It ends with
+/// its own short timer and is not restored for a reconnecting client.
+pub(super) fn detection(
+    state: &mut AbilityWireState,
+    source: u32,
+    target: u32,
+    duration: f32,
+) -> Message {
+    apply(
+        state,
+        None,
+        source,
+        target,
+        Def::YlvaPerkDetected,
+        duration,
+        [true; 2],
+    )
+}
+
 /// ARAL 08 #7978..79 has a separate global indicator on Buckshot.
 /// ARAL 02 #27481..83 grants true sight alone on each displaced unit.
 /// Both are independent of the short reciprocal grants at impact.

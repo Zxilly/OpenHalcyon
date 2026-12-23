@@ -8,6 +8,8 @@ use crate::{AbilitySlot, CastTarget, DamageSchool, HeroAbilityEvent, ImpactEffec
 use halcyon_data::CombatChildTemplate;
 
 mod mines;
+#[cfg(test)]
+mod tests;
 
 const FANG: &str = "Ability__Ylva__B";
 const MINE: &str = "Ability__Ylva__C";

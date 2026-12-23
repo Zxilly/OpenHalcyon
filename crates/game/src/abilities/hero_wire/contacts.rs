@@ -460,6 +460,18 @@ impl<'a> Plan<'a> {
                             super::lance::wall_contact(state, source, target, push_seconds, wall),
                         );
                     }
+                    Ability::YlvaPerkDetected {
+                        source,
+                        target,
+                        duration,
+                    } => {
+                        let pulse = reveal::detection(state, source, target, duration);
+                        at.show(
+                            PlacementAt::Before,
+                            Audience::detection(world, source, target),
+                            vec![pulse],
+                        );
+                    }
                     Ability::GwenBuckshotSight {
                         source,
                         target,

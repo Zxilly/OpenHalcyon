@@ -3304,6 +3304,12 @@ pub(super) static VOX: HeroKitSpec = HeroKitSpec::new(
 // 56. Ylva (tid=436)
 // ============================================================================
 
+/// Capture 8033dd36 #3463 detects a hidden hero for one second. Successive
+/// pulses in the captures are never closer than two seconds.
+const YLVA_DETECTION_RADIUS: f32 = 20.0;
+const YLVA_DETECTION_SECONDS: f32 = 1.0;
+const YLVA_DETECTION_INTERVAL: u64 = 2 * TICK_HZ;
+
 fn ylva_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
     if let Some(until) = ctx
         .kit()
@@ -3315,23 +3321,29 @@ fn ylva_perk_tick(ctx: &mut HeroKitContext<'_, '_>) {
     {
         ctx.add_mark_ticks(ctx.caster, marks::YLVA_CHARGED, 1, 1, until - ctx.tick);
     }
-    if !ctx.tick.is_multiple_of(5) {
+    if !ctx.tick.is_multiple_of(YLVA_DETECTION_INTERVAL) {
         return;
     }
-    let sight = ctx.room.entities[ctx.caster]
-        .stats
-        .physiology
-        .map_or(12.0, |p| p.sight);
-    for j in ctx.enemies_in_radius(ctx.caster_pos(), sight, true) {
-        if ctx
-            .room
-            .entities
+    let source = ctx.caster_id();
+    let team = ctx.caster_team();
+    for j in ctx.enemies_in_radius(ctx.caster_pos(), YLVA_DETECTION_RADIUS, true) {
+        let entities = &ctx.room.entities;
+        let moving = entities
             .walked_position(j, ctx.tick.saturating_sub(1))
-            .is_some()
-            || ctx.room.entities.walked_position(j, ctx.tick).is_some()
-        {
-            ctx.apply_reveal(j, 0.6);
+            .or_else(|| entities.walked_position(j, ctx.tick))
+            .is_some();
+        if !moving || ctx.room.visible_index(team, j) {
+            continue;
         }
+        let target = entities[j].id;
+        ctx.events.push(
+            crate::HeroAbilityEvent::YlvaPerkDetected {
+                source,
+                target,
+                duration: YLVA_DETECTION_SECONDS,
+            }
+            .into(),
+        );
     }
 }
 
