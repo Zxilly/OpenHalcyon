@@ -91,6 +91,11 @@ async fn authenticated_peer_eof_records_a_reason_without_client_identity() {
 
     let reasons = Arc::new(Mutex::new(Vec::new()));
     let dispatch = tracing::Dispatch::new(Capture(reasons.clone()));
+    // With a single dispatcher alive, tracing asks only the thread that first
+    // reaches an event whether anyone wants it. A parallel test closing its
+    // own peer then disables the event for this one too. A second dispatcher
+    // makes it ask them all.
+    let _all_threads = tracing::Dispatch::new(Capture(Arc::default()));
     let _capturing = tracing::dispatcher::set_default(&dispatch);
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();
