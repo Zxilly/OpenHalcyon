@@ -1282,7 +1282,7 @@ pub(super) static KESTREL: HeroKitSpec = HeroKitSpec::new(
     T::Kestrel,
     HeroicPerkSpec::new("Adrenaline").on_attack(kestrel_on_basic_attack),
     slot(T::Kestrel, S::A, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.3))
+        .with_startup(ValueSpec::var("FireStartupDelay", [0.5; 5]))
         .with_range(ValueSpec::constant(10.0))
         .with_cost(ValueSpec::var(
             "Energy Cost",

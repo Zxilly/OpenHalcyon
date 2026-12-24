@@ -2073,7 +2073,7 @@ pub(super) static PHINN: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(phinn_a_cast),
     slot(T::Phinn, S::B, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::constant(0.4))
+        .with_startup(ValueSpec::var("StartupDelay", [0.8; 5]))
         .with_range(ValueSpec::var("Range", [8.0; 5]))
         .with_cost(ValueSpec::var(
             "Energy Cost",

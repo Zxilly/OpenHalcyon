@@ -3545,7 +3545,7 @@ pub(super) static TONY: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(tony_a_cast),
     slot(T::Tony, S::B, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.35))
+        .with_startup(ValueSpec::var("STARTUP_DELAY", [0.8; 5]))
         .with_range(ValueSpec::var("RANGE", [8.0; 5]))
         .with_cost(ValueSpec::var(
             "ENERGY COST",
@@ -3553,7 +3553,7 @@ pub(super) static TONY: HeroKitSpec = HeroKitSpec::new(
         ))
         .with_exec(tony_b_cast),
     slot(T::Tony, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.35))
+        .with_startup(ValueSpec::var3("STARTUP_DELAY", [0.5; 3]))
         .with_range(ValueSpec::constant(9.0))
         .with_cost(ValueSpec::var3("ENERGY COST", [100.0; 3]))
         .with_exec(tony_c_cast),

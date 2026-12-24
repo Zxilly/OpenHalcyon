@@ -1660,6 +1660,35 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
 }
 
 #[test]
+fn startup_windups_match_native_ability_variables_at_every_rank() {
+    use super::{KESTREL, PHINN, TONY};
+    use crate::heroes::engine::EvalInputs;
+
+    let book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
+    let inputs = EvalInputs::default();
+    for (hero, slot, variable, seconds) in [
+        (&PHINN, &PHINN.b, "StartupDelay", 0.8),
+        (&TONY, &TONY.b, "STARTUP_DELAY", 0.8),
+        (&TONY, &TONY.c, "STARTUP_DELAY", 0.5),
+        (&KESTREL, &KESTREL.a, "FireStartupDelay", 0.5),
+    ] {
+        let id = slot.ability_id;
+        let native = &book.heroes[hero.hero_id].abilities[id];
+        assert_eq!(slot.startup.var_name, Some(variable), "{id}");
+        for rank in 1..=native.max_rank {
+            let delay = native.vars[variable].eval(rank, native.max_rank, inputs, false);
+            assert_eq!(delay, seconds, "{id} rank {rank}");
+            assert_eq!(slot.startup.eval_fallback(rank, inputs), delay, "{id}");
+            assert_eq!(
+                book.eval_value(hero.type_id, id, rank, slot.startup, inputs),
+                delay,
+                "{id} rank {rank}"
+            );
+        }
+    }
+}
+
+#[test]
 fn live_data_validates_all_30_batch_a_heroes_and_all_189_talents() {
     let data = GameData::builtin();
 
