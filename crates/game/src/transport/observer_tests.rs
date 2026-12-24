@@ -135,6 +135,62 @@ async fn bare_aral_observer_receives_all_three_public_ability_deliveries() {
 }
 
 #[tokio::test]
+async fn bare_aral_observer_balances_amael_power_pose_across_grant_and_expiry() {
+    use halcyon_protocol::AttributeChange;
+    use halcyon_sim::{ActiveSimBuff, NativeItemStat, SimBuffKind};
+
+    abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Amael, |room, _| {
+        let (mut bare, _) = room.test_spectator_with(&[], false);
+        let mut amael_only = room.test_spectator(&[0]);
+        let mut victim_only = room.test_spectator(&[1]);
+        let source = room.world.entities[0].id;
+        let victim = room.world.entities[1].id;
+        let buff = ActiveSimBuff {
+            source,
+            target: source,
+            kind: SimBuffKind::AmaelPowerPoseDamage,
+            instance: 9001,
+            remaining_seconds: halcyon_data::ability_profiles::AMAEL_POWER_POSE_SECONDS,
+            stacks: 1,
+        };
+        let grant = [
+            Event::HeroAbility(HeroAbilityEvent::AmaelMeter {
+                source,
+                victim: Some(victim),
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
+                buff,
+            }),
+        ];
+        let expiry = [Event::Combat(CombatEvent::BuffRemoved {
+            target: source,
+            instance: buff.instance,
+            timed_out: true,
+        })];
+        room.tick_observers(&grant);
+        room.replicate(&grant);
+        room.world.tick += (buff.remaining_seconds * halcyon_sim::TICK_HZ as f32) as u64;
+        room.tick_observers(&expiry);
+        room.replicate(&expiry);
+        let deltas = |rx: &mut mpsc::Receiver<Batch>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flatten()
+                .filter_map(|m| AttributeChange::read(&m))
+                .filter(|a| {
+                    a.actor == u32::from(wire_id(source))
+                        && a.index == NativeItemStat::WeaponPower.wire_index()
+                })
+                .map(|a| a.value)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(deltas(&mut bare), [30., -30.]);
+        assert_eq!(deltas(&mut amael_only), [30., -30.]);
+        assert!(deltas(&mut victim_only).is_empty());
+    });
+}
+
+#[tokio::test]
 async fn caine_observers_restore_only_their_missing_clip_before_its_first_shot() {
     use halcyon_sim::{CAINE_RELOAD_TICKS, CaineAmmo};
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "localhost".into(), 1, None);

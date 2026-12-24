@@ -8955,40 +8955,94 @@ async fn varya_death_retires_arc_recursion_without_cancelling_its_controls() {
     assert!(cleanup.is_empty());
 }
 
-#[tokio::test]
-async fn recast_marker_cancels_on_live_close_but_not_on_same_tick_death() {
-    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Amael.as_raw(), 244, 243);
-    let room = shared.lock().unwrap();
-    let source = room.world.entities[0].id;
-    let change = |stage| {
-        Event::Combat(CombatEvent::AbilityOverrideChanged {
-            source,
-            slot: AbilitySlot::A,
-            stage,
-            remaining_seconds: 2.,
-        })
-    };
-    let death = Event::Lifecycle(LifecycleEvent::Death {
-        id: source,
-        killer: room.world.entities[5].id,
-    });
-    for (events, expect_cancel) in [
-        (vec![change(0)], true),
-        (vec![change(0), death.clone()], false),
-        (vec![death], false),
-    ] {
-        let mut state = AbilityWireState::default();
-        tick_messages(&room, &mut state, &[change(1)]);
-        // Amael normally signals the charge through a separate sim buff.
-        // Exercise the marker path independently of selector selection.
-        state.recasts[0].signal = recast::Signal::Marker {
-            definition: BuffDefinition::AmaelAChargeControl,
-            instance: 9001,
-        };
-        let sent = tick_messages(&room, &mut state, &events);
-        assert!(state.recasts.is_empty());
-        assert_eq!(sent.iter().any(|m| m.is(Opcode::CancelBuff)), expect_cancel);
+fn aral_ability_frames(room: &mut Room, events: &[Event]) -> AbilityTickFrames {
+    let plan = contacts::Plan::prepare(room, events);
+    prepare_aral(room, &plan, &[]).abilities
+}
+
+fn cancelled_buffs(frames: &AbilityTickFrames, actor: u32) -> impl Iterator<Item = u32> {
+    frames
+        .cast_and_launch
+        .iter()
+        .chain(&frames.impact_and_cleanup)
+        .flat_map(|(_, batch)| batch)
+        .filter_map(Message::buff_mutation)
+        .filter(move |b| b.target == actor && b.change == halcyon_protocol::BuffChange::Cancel)
+        .map(|b| b.instance)
+}
+
+fn open_aral_recast(room: &mut Room, slot: AbilitySlot) -> AbilityTickFrames {
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    room.world.entities.set_energy(0, 400.);
+    mage_cast(room, slot, CastTarget::SelfCast);
+    for _ in 0..TICK_HZ {
+        let events = room.world.step();
+        let frames = aral_ability_frames(room, &events);
+        if room.ability_wire.recasts.iter().any(|r| r.slot == slot) {
+            return frames;
+        }
     }
+    panic!("missing recast for {slot:?}");
+}
+
+#[tokio::test]
+async fn inara_dash_marker_cancels_on_live_close_but_not_on_same_tick_death() {
+    for (close, dies) in [(true, false), (true, true), (false, true)] {
+        crate::abilities::aral_input_tests::aral(EntityTemplate::Inara, |room, _| {
+            let source = room.world.entities[0].id;
+            let actor = u32::from(wire_id(source));
+            let opening = open_aral_recast(room, AbilitySlot::C);
+            let marker = wire_applied(
+                &opening,
+                actor,
+                BuffDefinition::InaraCHasDashAvailable.as_raw(),
+            )
+            .unwrap();
+            let mut events = Vec::new();
+            if close {
+                events.push(Event::Combat(CombatEvent::AbilityOverrideChanged {
+                    source,
+                    slot: AbilitySlot::C,
+                    stage: 0,
+                    remaining_seconds: 0.,
+                }));
+            }
+            if dies {
+                events.push(Event::Lifecycle(LifecycleEvent::Death {
+                    id: source,
+                    killer: room.world.entities[1].id,
+                }));
+            }
+            let frames = aral_ability_frames(room, &events);
+            assert!(room.ability_wire.recasts.is_empty());
+            let cancels = cancelled_buffs(&frames, actor)
+                .filter(|&id| id == marker)
+                .count();
+            assert_eq!(cancels, usize::from(!dies));
+        });
+    }
+}
+
+#[tokio::test]
+async fn amael_death_during_super_punch_windup_retires_both_grants_without_cancels() {
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Amael, |room, _| {
+        let source = room.world.entities[0].id;
+        let actor = u32::from(wire_id(source));
+        let opening = open_aral_recast(room, AbilitySlot::A);
+        let instances = [
+            BuffDefinition::AmaelAChargeControl,
+            BuffDefinition::AmaelACharging,
+        ]
+        .map(|def| wire_applied(&opening, actor, def.as_raw()).unwrap());
+        let death = room.world.apply_true_damage(source, 100_000.);
+        assert!(death.iter().any(
+            |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == source)
+        ));
+        let frames = aral_ability_frames(room, &death);
+        assert!(room.ability_wire.recasts.is_empty());
+        assert!(room.ability_wire.sim_buffs.is_empty());
+        assert!(!cancelled_buffs(&frames, actor).any(|id| instances.contains(&id)));
+    });
 }
 
 #[tokio::test]

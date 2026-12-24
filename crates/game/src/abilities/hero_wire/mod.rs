@@ -528,9 +528,11 @@ pub(crate) const fn cleared_by_death(def: BuffDefinition) -> bool {
             | BuffDefinition::JungleCrystalOrb5v5
             | BuffDefinition::InaraASlow
             | BuffDefinition::InaraBIsMarkedHero
+            | BuffDefinition::InaraCHasDashAvailable
             | BuffDefinition::InaraCSpeedBoost
             | BuffDefinition::AmaelPowerReady
             | BuffDefinition::AmaelAChargeControl
+            | BuffDefinition::AmaelACharging
             | BuffDefinition::AmaelACharged
             | BuffDefinition::AmaelPowerPoseDamage
     )

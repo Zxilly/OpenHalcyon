@@ -195,7 +195,7 @@ class AuditProtocolTablesTests(unittest.TestCase):
         self.assertNotIn("structure_damage_rule_missing", {f["rule"] for f in warnings})
         self.assertNotIn("f24_one_redundant_cancel", {f["rule"] for f in warnings})
         cleared = report["summary"]["cleared_by_death"]
-        self.assertEqual(len(cleared), 35)
+        self.assertEqual(len(cleared), 37)
         self.assertEqual({row["f2c"] for row in cleared}, {0})
 
     def test_prefix_overrides_mark_deadline_and_only_transformed_direct_calls(self):

@@ -76,6 +76,13 @@ enum Action<'a> {
         audience: Audience,
         batch: Batch,
     },
+    /// Seats need sight of the contact. Observers receive the grant
+    /// wherever the actor's VisibleTo cleanup will reverse it.
+    ActorGrant {
+        audience: Audience,
+        actor: u32,
+        batch: Batch,
+    },
 }
 
 /// A boundary can have several projections, including both a suffix of
@@ -575,12 +582,21 @@ impl<'a> Plan<'a> {
                                 buff.remaining_seconds,
                             );
                             if let Some(message) = super::packets::compact_grant(prefix) {
-                                let mut batch = vec![message];
-                                if buff.kind == SimBuffKind::AmaelPowerPoseDamage {
-                                    batch.push(super::amael::power_delta(prefix.target, true));
-                                }
                                 let target = credit.map_or(buff.target, |(_, target)| target);
-                                at.pair(buff.source, target, batch);
+                                if buff.kind == SimBuffKind::AmaelPowerPoseDamage {
+                                    let audience = Audience::pair(buff.source, target, [true; 2]);
+                                    let bonus = super::amael::power_delta(prefix.target, true);
+                                    at.schedule(
+                                        PlacementAt::Before,
+                                        Action::ActorGrant {
+                                            audience,
+                                            actor: buff.target,
+                                            batch: vec![message, bonus],
+                                        },
+                                    );
+                                } else {
+                                    at.pair(buff.source, target, vec![message]);
+                                }
                             }
                         } else if buff.kind == SimBuffKind::GwenBuckshotSlow {
                             super::field::buckshot(state, world.tick, buff, &mut at);
@@ -987,7 +1003,10 @@ impl Projection<'_> {
                     view.witnessed_guard_death(*slot, out);
                 }
             }
-            Action::Show { audience, batch } => {
+            Action::Show { audience, batch }
+            | Action::ActorGrant {
+                audience, batch, ..
+            } => {
                 if ready && audience.permits(view, Some(world.entities[seat].team), visible, self.2)
                 {
                     out.extend_from_slice(batch);
@@ -1043,6 +1062,11 @@ impl Projection<'_> {
             }
             Action::Show { audience, batch } => {
                 if scene && audience.permits(view, None, |_| true, self.2) {
+                    out.extend_from_slice(batch);
+                }
+            }
+            Action::ActorGrant { actor, batch, .. } => {
+                if !scene || view.knows(*actor) {
                     out.extend_from_slice(batch);
                 }
             }
