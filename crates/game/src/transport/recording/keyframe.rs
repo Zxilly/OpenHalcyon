@@ -2234,6 +2234,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rise_seek_keeps_a_hidden_heros_elevation_after_a_flat_respawn() {
+        use halcyon_protocol::ActorRespawnBody;
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let (id, declared) = room
+            .world
+            .entities
+            .iter_views()
+            .enumerate()
+            .filter(|(i, actor)| actor.kind == Kind::Hero && !room.world.visible_index(0, *i))
+            .find_map(|(_, actor)| {
+                let sent = room.scene_views[0].mirror.get(actor.id)?;
+                Some((actor.id, sent.hero.as_ref()?.position))
+            })
+            .expect("a declared enemy hero out of sight");
+        assert_ne!(declared[1], 0.);
+        let actor = u32::from(messages::wire_id(id));
+        // All six c65272bb 0432s are flat, while all 140 keyframe heroes stay
+        // elevated. An elevated 0432 still moves the hero to its own height.
+        for (tick, sent, kept) in [(100, 0., declared[1]), (200, 1.3, 1.3)] {
+            let position = halcyon_sim::Position { x: 90., y: 1. };
+            let mirror = &mut room.scene_views[0].mirror;
+            mirror.mark_respawn_emitted(id, position, tick, Some(500.));
+            let respawn = ActorRespawnBody {
+                actor,
+                position: [position.x, sent, position.y],
+            };
+            mirror.observe_sent(&respawn.encode_padded(), tick);
+            let snapshot = Snapshot::capture(&room, 0, tick);
+            let hero = checkpoint_heroes(&snapshot.actors)
+                .into_iter()
+                .find(|h| h.actor == actor)
+                .unwrap();
+            assert_eq!(hero.position, [position.x, kept, position.y]);
+        }
+    }
+
+    #[tokio::test]
     async fn rise_seek_follows_both_death_phases_and_keeps_alphas_reboot_deadline() {
         use halcyon_protocol::{ActorDeadBody, ActorRespawnBody};
         let (_rooms, _, shared, _rx, opening) =

@@ -1449,7 +1449,10 @@ impl ClientActorMirror {
                     };
                     actor.last_known_hp = -1.0;
                     if let Some(hero) = &mut actor.hero {
-                        hero.position = body.position;
+                        // Solo Rise c65272bb sends every 0432 at y = 0, yet its
+                        // keyframes never drop a hero to that height.
+                        let [x, y, z] = body.position;
+                        hero.position = [x, if y == 0. { hero.position[1] } else { y }, z];
                         hero.waypoint = None;
                         hero.death = HeroDeathState::Alive;
                         if let Some(hp) = hero.pending_respawn_hp.take() {
@@ -2519,6 +2522,31 @@ mod tests {
         assert!(!mirror.get(hero_id).unwrap().dead);
         assert!(!mirror.can_emit_respawn(hero_id));
         assert_eq!(mirror.get(hero_id).unwrap().last_known_pos, pos);
+    }
+
+    #[test]
+    fn flat_respawn_keeps_the_mirrored_hero_elevation() {
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        let hero = world.entities.view(1);
+        let mut spawn = messages::hero_spawn_body(Some(&world), hero, &[], None);
+        spawn.slot = 15;
+        spawn.position[1] = 2.5;
+        let actor = u32::from(wire_id(hero.id));
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        // Every c65272bb 0432 is flat. An ARAL 0432 carries its pad elevation.
+        for (sent, kept) in [(0., 2.5), (1.3, 1.3), (0., 1.3)] {
+            let respawn = ActorRespawnBody {
+                actor,
+                position: [12., sent, 3.],
+            };
+            mirror.observe_sent(&respawn.encode_padded(), 200);
+            let seen = mirror.get(hero.id).unwrap().hero.as_ref().unwrap();
+            assert_eq!(seen.position, [12., kept, 3.]);
+        }
     }
 
     #[test]
