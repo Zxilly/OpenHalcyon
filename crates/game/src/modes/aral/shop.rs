@@ -54,6 +54,7 @@ struct Keeper {
 #[derive(Clone, Copy)]
 struct Visit {
     icon: u32,
+    source: u32,
     expires: u64,
     stage_due: u64,
     keeper_due: u64,
@@ -211,6 +212,7 @@ fn begin(
     let tick = room.world.tick;
     let visit = Visit {
         icon,
+        source,
         expires: tick + GRANT_TICKS,
         stage_due: tick + STAGE_INTERVAL - tick % STAGE_INTERVAL,
         keeper_due: tick + KEEPER_INTERVAL,
@@ -317,7 +319,12 @@ pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
             ));
         }
         let countdown = room.world.tick <= halcyon_sim::ARAL_PREP_TICKS;
-        let on_pad = countdown || room.world.in_spawn_stage(team, at);
+        // A masked roster row uses the opening pad as a placeholder.
+        let on_pad = countdown
+            || (room
+                .world
+                .visible_index(room.world.entities[seat].team, index)
+                && room.world.in_spawn_stage(team, at));
         let at = if countdown {
             room.world.aral_hero_pad(id).unwrap_or(at)
         } else {
@@ -329,24 +336,14 @@ pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
             state.visits[index] = Some(visit);
             grants
         });
-        // Leaving at unlock keeps the public icon until the last pulse expires.
-        // Restore only that icon, without granting new access outside the pad.
-        if !on_pad && room.world.tick < OPENING_EXPIRY {
-            let pad = room.world.aral_hero_pad(id).unwrap_or(at);
-            let icon = opening_icon(actor);
-            effects.push(shop_icon(
-                actor,
-                state.keeper(team, pad).unwrap_or(actor),
-                icon,
-                false,
-            ));
-            state.visits[index] = Some(Visit {
-                icon,
-                expires: OPENING_EXPIRY,
-                stage_due: room.world.tick,
-                keeper_due: room.world.tick,
-                opening_pad: None,
-            });
+        // Only this seat's last witnessed pulse extends an off-pad icon.
+        // Rejoining neither renews the permission nor restarts its timer.
+        if !on_pad
+            && let Some(visit) = room.scene_views[seat].aral_shop.visits[index]
+            && room.world.tick < visit.expires
+        {
+            effects.push(shop_icon(actor, visit.source, visit.icon, false));
+            state.visits[index] = Some(visit);
         }
         // The two pads within a keeper's radius get their permission
         // before the hero's own stage sequence. See ff8a37e1 #629..685.
@@ -787,6 +784,68 @@ mod tests {
             assert!(is_recordable_message(gone[0].clone()));
             assert!(tick(room, end + GRANT_TICKS + 1, actor, None).is_empty());
         });
+    }
+
+    #[tokio::test]
+    async fn reconnect_preserves_the_last_observed_stage_pulse_until_seventeen_seconds() {
+        for rejoin in [16 * TICK_HZ, 16 * TICK_HZ + 3 * TICK_HZ / 5] {
+            fixture(|room, _| {
+                room.phase = crate::RoomPhase::Running;
+                room.visible[0].insert(1);
+                let actor = u32::from(wire_id(1));
+                let pulse = halcyon_sim::ARAL_PREP_TICKS + STAGE_INTERVAL;
+                let grants = tick(room, pulse, actor, None);
+                assert!(grants.iter().any(|m| matches!(m.fields(),
+                    Ok(Fields::BuffApplication(app)) if app.prefix.source == actor
+                        && app.prefix.definition == Buff::ShopAllowStorePurchase.as_raw())));
+                room.world.entities.set_position(0, Position::default());
+                room.detach(0, 1, 1);
+                room.world.tick = rejoin;
+                let (tx, _rx) = mpsc::channel(8);
+                let player = room.players[0];
+                room.attach(player, tx, watch::channel(false).0).unwrap();
+                room.receive(0, 0, Message::known(Opcode::RequestSceneSnapshot, [0; 6]))
+                    .unwrap();
+                let snapshot = room
+                    .receive(
+                        0,
+                        0,
+                        halcyon_protocol::ConfirmSceneOwnerBody { actor, flag: 1 }.encode_padded(),
+                    )
+                    .unwrap();
+                room.receive(0, 0, Message::known(Opcode::SceneReadyConfirm, [0; 6]))
+                    .unwrap();
+                let shop: Vec<_> = snapshot
+                    .iter()
+                    .filter_map(|m| match m.fields() {
+                        Ok(Fields::BuffApplication(app))
+                            if app.prefix.target == actor
+                                && matches!(
+                                    Buff::from_raw(app.prefix.definition),
+                                    Some(Buff::ShopCanShopIcon | Buff::ShopAllowStorePurchase)
+                                ) =>
+                        {
+                            Some((app.prefix.definition, app.prefix.instance))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    shop,
+                    [(Buff::ShopCanShopIcon.as_raw(), opening_icon(actor))]
+                );
+                let expiry = 17 * TICK_HZ;
+                assert!(tick(room, expiry - 1, actor, None).is_empty());
+                let gone = tick(room, expiry, actor, None);
+                assert_eq!(gone.len(), 1);
+                let cancel = gone[0].buff_mutation().unwrap();
+                assert_eq!(
+                    (cancel.change, cancel.instance),
+                    (BuffChange::Cancel, opening_icon(actor))
+                );
+                assert!(tick(room, expiry + 1, actor, None).is_empty());
+            });
+        }
     }
 
     #[tokio::test]

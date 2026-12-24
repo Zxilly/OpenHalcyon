@@ -575,7 +575,7 @@ impl Snapshot {
     pub(crate) fn render_timeline(&self, records: &[(u64, Batch)]) -> Batch {
         let mut effects = Effects::default();
         for (tick, frames) in records {
-            effects.observe(*tick, frames);
+            effects.observe_for(*tick, frames, self.solo_rise);
         }
         self.render(&effects)
     }
@@ -583,7 +583,7 @@ impl Snapshot {
     #[cfg(test)]
     pub(crate) fn render_observed_at(&self, tick: u64, records: &[Message]) -> Batch {
         let mut effects = Effects::default();
-        effects.observe(tick, records);
+        effects.observe_for(tick, records, self.solo_rise);
         self.render(&effects)
     }
 
@@ -874,7 +874,12 @@ impl Effects {
         });
     }
 
+    #[cfg(test)]
     pub(super) fn observe(&mut self, tick: u64, batch: &[Message]) {
+        self.observe_for(tick, batch, false);
+    }
+
+    pub(super) fn observe_for(&mut self, tick: u64, batch: &[Message], solo_rise: bool) {
         let now = seconds(tick);
         self.children.expire(tick, |actor| {
             self.buffs.retain(|(target, _), _| *target != actor);
@@ -1055,25 +1060,33 @@ impl Effects {
                     active.stacks = Some(active.stacks.unwrap_or(initial).saturating_add(1));
                     continue;
                 }
-                // Solo c65272bb publishes fresh IDs for the live refresh,
-                // then references the first active instance in the next
-                // checkpoint and in the eventual cancellation.
-                // At 50.042 both self and keeper applications extend the
-                // original self grant. A compact pulse preserves 251's seven
-                // stacks and cannot shorten the two-second respawn recharge.
-                if let Some(original) = scene::rise_shop::refreshed_base_grant(app)
-                    && let Some(active) = self.buffs.values_mut().find(|b| {
-                        b.prefix.target == app.prefix.target
-                            && b.prefix.source == app.prefix.target
+                if let Some(original) = scene::rise_shop::refreshed_base_grant(app) {
+                    let actor = app.prefix.target;
+                    let range = (actor, 0)..=(actor, u32::MAX);
+                    // During a public respawn only the icon is cancelled.
+                    // c65272bb at 50.042 folds self and keeper pulses into
+                    // the first permission and preserves seven recharge stacks.
+                    let replace =
+                        app.prefix.definition == BuffDefinition::ShopAllowStorePurchase.as_raw()
+                            && app.prefix.source == actor
+                            && !self.buffs.range(range.clone()).any(|(_, b)| {
+                                scene::rise_shop::respawn_recharge(b.prefix, b.extras)
+                            });
+                    if let Some((&key, active)) = self.buffs.range_mut(range).find(|(_, b)| {
+                        b.prefix.source == actor
                             && b.prefix.definition == app.prefix.definition
                             && b.extras == Some(original)
-                    })
-                {
-                    active.end = active
-                        .end
-                        .zip(end)
-                        .map(|(previous, next)| previous.max(next));
-                    continue;
+                    }) {
+                        if !replace {
+                            active.end = active
+                                .end
+                                .zip(end)
+                                .map(|(previous, next)| previous.max(next));
+                            continue;
+                        }
+                        // An ordinary shop exit revokes the newest self grant.
+                        self.buffs.remove(&key);
+                    }
                 }
                 // c65272bb turret 2009 grants 9671, 9828, 9970, 10077 and 10194
                 // live. The 60.015 checkpoint folds them into 9671 with two
@@ -1096,7 +1109,7 @@ impl Effects {
                     continue;
                 }
                 use crate::abilities::hero_wire::Reapply;
-                let policy = Reapply::observed(app.prefix, app.extras);
+                let policy = Reapply::observed(app.prefix, app.extras, solo_rise);
                 if policy != Reapply::Independent
                     && let Some((&key, active)) = self
                         .buffs
@@ -1106,7 +1119,7 @@ impl Effects {
                                 && b.prefix.definition == app.prefix.definition
                                 && (app.prefix.definition != BuffDefinition::RiverBonus.as_raw()
                                     || b.extras == app.extras)
-                                && Reapply::observed(b.prefix, b.extras) == policy
+                                && Reapply::observed(b.prefix, b.extras, solo_rise) == policy
                         })
                 {
                     if policy == Reapply::Refresh {
@@ -3414,6 +3427,93 @@ mod tests {
         assert!(matches!(out[0].fields(), Ok(Fields::BuffApplication(b))
             if b.prefix.instance == 9490 && (b.prefix.duration() - 1.2).abs() < 0.002
                 && b.extras == Some(BuffExtras { stacks: 1, words: [0; 4] })));
+    }
+
+    fn assert_rise_seek_cancellation(definition: BuffDefinition) {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let hero = room.world.entities[0].id;
+        let actor = u32::from(messages::wire_id(hero));
+        let handles = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(app))
+                        if app.prefix.target == actor
+                            && app.prefix.definition == definition.as_raw() =>
+                    {
+                        Some(app.prefix.instance)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut history = Vec::new();
+        let [first, latest] = [40 * TICK_HZ, 41 * TICK_HZ].map(|tick| {
+            room.world.tick = tick;
+            let mut frame = replication::SeatTickFrame::default();
+            scene::spawn_stage::collect_into_frames(&mut room, std::slice::from_mut(&mut frame));
+            scene::collect_shops_into_frames(&mut room, std::slice::from_mut(&mut frame));
+            let live = frame.into_combined();
+            room.scene_views[0].mirror.observe_batch(&live, tick);
+            let instances = handles(&live);
+            assert_eq!(instances.len(), 1);
+            history.push((tick, live));
+            instances[0]
+        });
+        assert_ne!(first, latest);
+        let seek = room.world.tick + 1;
+        let checkpoint = Snapshot::capture(&room, 0, seek).render_timeline(&history);
+        assert_eq!(handles(&checkpoint), [latest]);
+
+        room.world.tick = seek;
+        room.world
+            .entities
+            .set_position(0, halcyon_sim::Position::default());
+        let exit = if definition == BuffDefinition::ShopAllowStorePurchase {
+            let mut frame = replication::SeatTickFrame::default();
+            scene::collect_shops_into_frames(&mut room, std::slice::from_mut(&mut frame));
+            frame.into_combined()
+        } else {
+            // The interrupted simulation boost has ended before the sent timer.
+            vec![
+                scene::spawn_stage::visible_rise_homeguard(
+                    &room,
+                    hero,
+                    true,
+                    &room.scene_views[0].mirror,
+                )
+                .unwrap(),
+            ]
+        };
+        assert!(
+            exit.iter()
+                .filter_map(Message::buff_mutation)
+                .any(|m| m.target == actor
+                    && m.instance == latest
+                    && m.change == BuffChange::Cancel)
+        );
+        let mut restored = Effects::default();
+        restored.observe_for(seek, &checkpoint, true);
+        assert!(restored.buffs.contains_key(&(actor, latest)));
+        restored.observe_for(seek, &exit, true);
+        assert!(
+            !restored
+                .buffs
+                .values()
+                .any(|b| b.prefix.target == actor && b.prefix.definition == definition.as_raw())
+        );
+    }
+
+    #[tokio::test]
+    async fn rise_seek_after_base_refresh_retires_permission_on_exit() {
+        assert_rise_seek_cancellation(BuffDefinition::ShopAllowStorePurchase);
+    }
+
+    #[tokio::test]
+    async fn rise_seek_after_second_homeguard_pulse_retires_boost_on_interrupt() {
+        assert_rise_seek_cancellation(BuffDefinition::SpawnStageMidMatchSpeedBoost);
     }
 
     #[test]

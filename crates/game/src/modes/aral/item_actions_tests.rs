@@ -765,6 +765,80 @@ fn aral_room() -> (Rooms, Uuid) {
 }
 
 #[tokio::test]
+async fn boot_upgrade_cancels_only_for_recipients_that_saw_travel_boots() {
+    use halcyon_protocol::{BuffChange, BuffDefinition};
+    use tokio::sync::{mpsc, watch};
+
+    for buyer_saw_boots in [false, true] {
+        let (rooms, id) = aral_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_gold(0, 50_000);
+        let actor = u32::from(messages::wire_id(1));
+        let spawn =
+            crate::modes::aral::spawn::roster_hero(&room, room.world.entities.view(0), false)
+                .unwrap()
+                .encode();
+        let (tx, mut peer) = mpsc::channel(2);
+        room.seats[1].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        let early = usize::from(!buyer_saw_boots);
+        room.scene_views[early].declarations(std::slice::from_ref(&spawn));
+        let mut observer = room.test_spectator(&[0]);
+        let boots = room.buy(0, actor, BasicItem::TravelBoots.template());
+        assert!(!boots.is_empty());
+        assert_eq!(observer.try_recv().unwrap(), boots);
+        if !buyer_saw_boots {
+            assert_eq!(peer.try_recv().unwrap().messages(), boots);
+        }
+        room.scene_views[1 - early].declarations(&[spawn]);
+        let mut late_observer = room.test_spectator(&[0]);
+        let buyer = room.buy(0, actor, BasicItem::JourneyBoots.template());
+        let instance =
+            crate::modes::scene::spawn_stage::periodic_instance(BuffDefinition::ItemTravelBoots, 1);
+        for (batch, saw_boots) in [
+            (buyer, buyer_saw_boots),
+            (peer.try_recv().unwrap().into_records(), !buyer_saw_boots),
+            (observer.try_recv().unwrap(), true),
+            (late_observer.try_recv().unwrap(), false),
+        ] {
+            assert!(batch.iter().any(|m| m.is(Opcode::ItemGrant)));
+            let cancels = batch.iter().filter_map(Message::buff_mutation).filter(|m| {
+                m.target == actor && m.instance == instance && m.change == BuffChange::Cancel
+            });
+            assert_eq!(cancels.count(), usize::from(saw_boots));
+        }
+    }
+}
+
+#[tokio::test]
+async fn solo_aral_boot_purchase_keeps_one_scene_travel_controller() {
+    use halcyon_protocol::{BuffDefinition, Fields};
+    let (_rooms, _, shared, _rx, opening) =
+        crate::protocol_invariants_tests::confirm_solo_room("battle_royale_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_gold(0, 50_000);
+    let actor = u32::from(messages::wire_id(room.world.entities[0].id));
+    let grants = |batch: &[Message], definition: BuffDefinition| {
+        batch
+            .iter()
+            .filter(|m| {
+                matches!(m.fields(), Ok(Fields::BuffApplication(app))
+                    if app.prefix.target == actor && app.prefix.definition == definition.as_raw())
+            })
+            .count()
+    };
+    assert_eq!(grants(&opening, BuffDefinition::ItemTravel), 1);
+    let boots = room.buy(0, actor, BasicItem::TravelBoots.template());
+    assert_eq!(grants(&boots, BuffDefinition::ItemTravelBoots), 1);
+    assert_eq!(grants(&boots, BuffDefinition::ItemTravel), 0);
+}
+
+#[tokio::test]
 async fn full_inventory_infusion_targets_buyer_and_preserves_the_eight_native_slots() {
     use halcyon_protocol::{HeroSpawnBody, ItemGrantBody};
     let (rooms, id) = aral_room();

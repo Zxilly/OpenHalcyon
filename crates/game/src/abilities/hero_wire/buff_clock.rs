@@ -43,8 +43,15 @@ impl Reapply {
 
     /// c65272bb: only compact 61/66 attack pulses share a timer.
     /// Longer reveals and permanent vision remain independent.
-    pub(crate) fn observed(prefix: BuffPrefix, extras: Option<BuffExtras>) -> Self {
+    pub(crate) fn observed(
+        prefix: BuffPrefix,
+        extras: Option<BuffExtras>,
+        solo_rise: bool,
+    ) -> Self {
         match BuffDefinition::from_raw(prefix.definition) {
+            // Rise interrupts the latest pulse. ARAL contacts still cancel
+            // the first grant of the respawn sequence.
+            Some(BuffDefinition::SpawnStageMidMatchSpeedBoost) if solo_rise => Self::Replace,
             Some(BuffDefinition::Revealed | BuffDefinition::GloballyVisible)
                 if extras.is_none()
                     && prefix.source == prefix.target

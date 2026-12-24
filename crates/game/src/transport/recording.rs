@@ -366,7 +366,7 @@ impl Recorder {
         if fresh_scene {
             effects.reset_mines();
         }
-        effects.observe(tick, &batch);
+        effects.observe_for(tick, &batch, self.solo_rise);
         self.last_chunk = Some(tick / CHUNK_TICKS);
         // The snapshot, the effect cache and the deltas are reconciled by
         // internal instance above. Only the stored bytes use compact IDs.

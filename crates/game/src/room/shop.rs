@@ -1,5 +1,5 @@
 use super::state::Room;
-use crate::replication::{Batch, messages};
+use crate::replication::{Batch, messages, mirror::ClientActorMirror};
 use crate::transport;
 use halcyon_protocol::RecommendedBuildPath;
 use halcyon_protocol::draft::DraftBuildPath;
@@ -21,8 +21,7 @@ impl Room {
                 halcyon_protocol::BuyItemBody { actor, item }.encode(),
                 halcyon_protocol::RejectBuyItemBody.encode(),
             ];
-            self.broadcast_purchase(i, actor_id, &ack);
-            ack
+            self.broadcast_purchase(i, |_, _| ack.clone())
         } else {
             vec![]
         }
@@ -128,26 +127,26 @@ impl Room {
     }
 
     fn commit_purchase(&mut self, i: usize, actor: u32, item: u32, receipt: Purchase) -> Batch {
-        let actor_id = self.world.entities[i].id;
-        let mut ack = vec![halcyon_protocol::BuyItemBody { actor, item }.encode()];
-        messages::append_purchase_for(
-            &mut ack,
-            &self.world,
-            &receipt,
-            true,
-            Some(&self.scene_views[i].mirror),
-        );
-        let tick = self.world.tick;
-        if let Some(view) = self.scene_views.get_mut(i) {
-            view.mirror.observe_batch(&ack, tick);
-        }
-        self.broadcast_purchase(i, actor_id, &ack);
-        ack
+        self.broadcast_purchase(i, |world, mirror| {
+            let mut ack = vec![halcyon_protocol::BuyItemBody { actor, item }.encode()];
+            messages::append_purchase_for(&mut ack, world, &receipt, true, Some(mirror));
+            ack
+        })
     }
 
-    fn broadcast_purchase(&mut self, i: usize, actor_id: u32, ack: &Batch) {
-        let mut shared = None;
+    fn broadcast_purchase(
+        &mut self,
+        i: usize,
+        build: impl Fn(&halcyon_sim::World, &ClientActorMirror) -> Batch,
+    ) -> Batch {
+        let actor_id = self.world.entities[i].id;
         let tick = self.world.tick;
+        let project = |mirror: &mut ClientActorMirror| {
+            let ack = build(&self.world, mirror);
+            mirror.observe_batch(&ack, tick);
+            ack
+        };
+        let ack = project(&mut self.scene_views[i].mirror);
         for (j, seat) in self.seats.iter().enumerate() {
             let team = self.world.entities[j].team;
             // Both teams see shop transactions for declared scoreboard heroes.
@@ -159,14 +158,13 @@ impl Room {
                 && (declared || visible)
                 && let Some(peer) = seat.gameplay_peer()
             {
-                if let Some(view) = self.scene_views.get_mut(j) {
-                    view.mirror.observe_batch(ack, tick);
-                }
-                let batch = shared.get_or_insert_with(|| transport::TeamBatch::new(ack.clone()));
-                peer.send(transport::Delivery::Team(batch.clone()));
+                let batch = project(&mut self.scene_views[j].mirror);
+                peer.send(transport::Delivery::Private(batch));
             }
         }
-        self.publish_observers(ack);
+        self.observers
+            .retain(|_, observer| observer.project_and_send(tick, project));
+        ack
     }
 }
 

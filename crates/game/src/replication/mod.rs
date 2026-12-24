@@ -637,7 +637,7 @@ impl Room {
     pub(crate) fn allocate_combat_buff_instance(&self) -> u32 {
         use std::sync::atomic::Ordering::Relaxed;
         self.next_combat_buff_instance
-            .fetch_update(Relaxed, Relaxed, |id| {
+            .try_update(Relaxed, Relaxed, |id| {
                 Some(if id >= 1_000_000 { 100_000 } else { id + 1 })
             })
             .expect("buff instance allocation always advances")

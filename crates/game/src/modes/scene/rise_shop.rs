@@ -242,7 +242,16 @@ pub(crate) fn keeper_self_effect(prefix: BuffPrefix) -> bool {
         )
 }
 
-/// Return the original self-grant that this pulse can extend in a checkpoint.
+/// The public respawn starts with a full two-second recharge. The opening
+/// fountain also advertises seven stacks, but only a partial first pulse.
+pub(crate) fn respawn_recharge(prefix: BuffPrefix, extras: Option<BuffExtras>) -> bool {
+    prefix.definition == Buff::SpawnStageRecharge.as_raw()
+        && prefix.source == prefix.target
+        && prefix.duration() == RESPAWN_RECHARGE_SECONDS
+        && extras == Some(RECHARGE)
+}
+
+/// Return the self-grant payload matched by a base pulse in a checkpoint.
 pub(crate) fn refreshed_base_grant(app: BuffApplication<'_>) -> Option<BuffExtras> {
     let self_sourced = app.prefix.source == app.prefix.target;
     match Buff::from_raw(app.prefix.definition) {

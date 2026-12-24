@@ -327,8 +327,7 @@ pub(crate) fn append(
         .filter(|&(stat, _)| controlled(stat));
     let mut current_capacity = None;
     for &buff in effects {
-        // ARAL already owns the shared travel controller at scene opening.
-        // A fresh scene redeclares it once through hero_passives::aral.
+        // Both ARAL scenes declare travel once per hero, even without boots.
         if buff == ItemTravel {
             continue;
         }

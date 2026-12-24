@@ -222,10 +222,12 @@ impl Room {
             // A committed action can finish after reconnect, but a private
             // confirmation belongs to the connection that requested it.
             self.seats[idx].native_abilities.catalog_cast = None;
-            // Public respawn visits can outlive the connection that saw them.
+            // Observed shop visits can outlive the connection that saw them.
             let respawns = std::mem::take(&mut self.scene_views[idx].rise_shop_respawns);
+            let aral_shop = std::mem::take(&mut self.scene_views[idx].aral_shop);
             self.scene_views[idx] = Default::default();
             self.scene_views[idx].rise_shop_respawns = respawns;
+            self.scene_views[idx].aral_shop = aral_shop;
             self.seats[idx].draft_sync_sent = false;
             self.seats[idx].draft_refreshed = false;
             self.seats[idx].preamble = Default::default();

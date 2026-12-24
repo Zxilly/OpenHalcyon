@@ -263,6 +263,18 @@ impl Observer {
         }
     }
 
+    pub(crate) fn project_and_send(
+        &mut self,
+        tick: u64,
+        project: impl FnOnce(&mut crate::replication::mirror::ClientActorMirror) -> Batch,
+    ) -> bool {
+        if self.live.is_none() {
+            return true;
+        }
+        let batch = project(&mut self.view.mirror);
+        self.record_and_send(tick, batch)
+    }
+
     fn record_and_send(&self, tick: u64, batch: Batch) -> bool {
         if batch.is_empty() {
             return true;

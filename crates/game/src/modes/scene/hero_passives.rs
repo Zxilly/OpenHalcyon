@@ -273,6 +273,10 @@ pub(crate) fn aral(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
     controllers(world, hero, Mode::Aral, out);
 }
 
+pub(crate) fn aral_travel(world: &World, hero: ActorView<'_>) -> Message {
+    declaration(world, hero, Mode::Aral, Buff::ItemTravel)
+}
+
 /// ARAL 08 #4687..89. The compact effect replaces the opening
 /// controller. Subsequent ranks and reconnects grant no extra speed.
 pub(crate) fn learn_skedaddle(hero: u32, out: &mut Vec<Message>) {

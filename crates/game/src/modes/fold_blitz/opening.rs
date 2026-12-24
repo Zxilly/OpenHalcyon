@@ -128,6 +128,8 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                     native_cooldown::opening(&mut out, &e, halcyon_protocol::ce::NativeMode::Aral);
                 }
                 messages::append_hero_snapshot(&mut out, &room.world, e);
+                // Solo ARAL also owns travel for the lifetime of the scene.
+                out.push(scene::hero_passives::aral_travel(&room.world, e));
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
                 } else if visible {
