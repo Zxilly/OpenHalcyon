@@ -273,6 +273,55 @@ async fn amael_tracked_dash_legs_use_aim_and_terrain() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+#[tokio::test]
+async fn amael_dash_ending_beyond_the_lane_edge_keeps_its_elevation() {
+    // The two b98d3255 parity dashes near x = -24 leave the lane sideways and
+    // stop after the minimum 8 units, at (-24.86, 13.40) and (-23.73, -6.93).
+    const RELEASE_SELECTOR: u8 = 3;
+    for (start, heading) in [
+        (Position { x: -24.86, y: 5.4 }, 1.),
+        (Position { x: -23.73, y: 1.07 }, -1.),
+    ] {
+        aral(EntityTemplate::Amael, |r, rx| {
+            super_punch(r, 5, true);
+            advance(r, rx, 31);
+            r.world.entities.set_position(0, start);
+            r.receive(
+                0,
+                0,
+                RequestPointAbilityBody {
+                    coordinates: [start.x, 0., start.y + 12. * heading],
+                    selector: RELEASE_SELECTOR,
+                }
+                .encode_padded(),
+            )
+            .unwrap();
+            let sent = advance(r, rx, 21);
+            let k = sent
+                .iter()
+                .position(|m| {
+                    tracked(m).is_some_and(|p| p.operand == Kind::AmaelClothesline as u16)
+                })
+                .unwrap_or_else(|| panic!("{:?}", trace(&sent)));
+            let dash = sent[k + 1].forced_move().unwrap();
+            let [x, height, y] = dash.destination;
+            let landing = Position { x, y };
+            assert_eq!(r.world.ground_height(landing), None, "{landing:?}");
+            assert_ne!(height, 0., "{landing:?}");
+            assert_eq!(Some(height), r.world.dash_height(landing));
+
+            let projectile = tracked(&sent[k]).unwrap().projectile;
+            let [(position, _)] = sent
+                .iter()
+                .filter_map(|m| end(m, projectile))
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            near(position, dash.destination);
+        });
+    }
+}
+
 fn place_victim(r: &mut Room, f: &Original, packet: usize) -> usize {
     let origin = PositionBody::read_body(&f[&packet].body).unwrap();
     let i = (origin.actor - 1500) as usize;

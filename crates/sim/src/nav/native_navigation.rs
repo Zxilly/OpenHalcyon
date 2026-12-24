@@ -800,7 +800,24 @@ impl Room<'_> {
     /// Heights for 0403 and its 0410 when a dash ends outside the lane.
     /// ARAL 02 #17615 and 04 #98953 use the adjacent lane surface even
     /// where the walk mesh with spawn pads has a different elevation.
+    /// None of the 323 captured 0403s or 207 captured 0410s is flat, so a dash
+    /// that ends farther out takes the height of the nearest lane surface.
     pub fn dash_height(&self, at: Position) -> Option<f32> {
+        // The navigation mesh rejects an infinite search radius.
+        const FALLBACK_DISTANCE: f32 = 32.;
+        self.dash_landing_height(at).or_else(|| {
+            self.native_navigation
+                .as_ref()?
+                .lane_height
+                .as_ref()?
+                .nearest_ground(horizontal(at), FALLBACK_DISTANCE)
+                .map(|p| p[1])
+        })
+    }
+
+    /// Height of a surface a dash can land on: the lane, its edge or a spawn
+    /// pad. `None` marks a point off the map, which targeting rules rely on.
+    pub(crate) fn dash_landing_height(&self, at: Position) -> Option<f32> {
         const EDGE_DISTANCE: f32 = 2.;
         self.native_navigation
             .as_ref()
@@ -1606,6 +1623,39 @@ mod tests {
                 assert_map_occlusion(&vis, &level.level_id);
             }
         }
+    }
+
+    #[test]
+    fn aral_dash_height_falls_back_to_the_nearest_lane_surface() {
+        let mut world = World::new(9, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.install_map_data(GameData::builtin()).unwrap();
+
+        // Amael dash ends from the 8033dd36 and b98d3255 parity runs.
+        for (x, y) in [
+            (-86.13, 5.49),
+            (-23.73, -6.93),
+            (-57.25, 22.15),
+            (-24.86, 13.40),
+        ] {
+            let at = Position { x, y };
+            assert_eq!(world.dash_landing_height(at), None, "{at:?}");
+            let nav = world.native_navigation.as_ref().unwrap();
+            let lane = nav.lane_height.as_ref().unwrap();
+            let nearest = lane.nearest_ground([x, y], 32.).unwrap()[1];
+            assert_ne!(nearest, 0., "{at:?}");
+            assert_eq!(world.dash_height(at), Some(nearest), "{at:?}");
+        }
+
+        // Points with a landing surface keep its height.
+        let pad = world.aral_hero_pad(world.entities[0].id).unwrap();
+        for at in [pad, Position { x: 0., y: 4. }] {
+            let landing = world.dash_landing_height(at);
+            assert!(landing.is_some(), "{at:?}");
+            assert_eq!(world.dash_height(at), landing, "{at:?}");
+        }
+        assert_eq!(world.dash_height(Position { x: 0., y: 500. }), None);
     }
 
     #[test]

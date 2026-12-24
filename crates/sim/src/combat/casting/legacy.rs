@@ -109,7 +109,7 @@ impl Room<'_> {
                             !self.spell_motion_clear(e_pos,t_pos)
                         } else {
                             let goal = crate::heroes::native::amael::lunge_goal(e_pos,t_pos);
-                            !self.spell_motion_clear(e_pos,goal) && self.dash_height(goal).is_none()
+                            !self.spell_motion_clear(e_pos,goal) && self.dash_landing_height(goal).is_none()
                         })
                 {
                     return Err("unsupported kick target");
