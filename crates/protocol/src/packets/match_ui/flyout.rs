@@ -89,6 +89,13 @@ pub struct Flyout {
 }
 
 impl Flyout {
+    /// Combat status text carries neither a credited actor nor a point total.
+    pub const NO_PARAMETER: u32 = u32::MAX;
+
+    pub fn status(actor: u32, text: FlyoutText) -> Self {
+        Self::new(actor, text, Self::NO_PARAMETER)
+    }
+
     pub fn new(actor: u32, text: FlyoutText, parameter: u32) -> Self {
         Self {
             actor,
@@ -147,7 +154,7 @@ mod tests {
             let message = Flyout {
                 actor: 1500,
                 selector,
-                parameter: u32::MAX,
+                parameter: Flyout::NO_PARAMETER,
                 padding: Some([0, 1, 2, 3]),
             }
             .to_message();
@@ -158,7 +165,7 @@ mod tests {
             );
             assert_eq!(decoded.to_message(), message);
         }
-        let cleansed = Flyout::new(1500, FlyoutText::Cleansed, u32::MAX).to_message();
+        let cleansed = Flyout::status(1500, FlyoutText::Cleansed).to_message();
         assert_eq!(&cleansed.body, &[0, 0, 5, 220, 0, 13, 255, 255, 255, 255]);
     }
 

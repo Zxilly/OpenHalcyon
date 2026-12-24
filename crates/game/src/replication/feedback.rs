@@ -60,7 +60,7 @@ pub(super) fn append(out: &mut Vec<Message>, actor: u32, feedback: CombatFeedbac
             text
         }
     };
-    out.push(Flyout::new(actor, text, u32::MAX).to_message());
+    out.push(Flyout::status(actor, text).to_message());
 }
 
 #[cfg(test)]

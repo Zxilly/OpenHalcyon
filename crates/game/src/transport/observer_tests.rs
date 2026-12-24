@@ -1980,7 +1980,7 @@ async fn spectator_pause_speed_and_seek_are_isolated_from_live_simulation() {
 async fn gwen_blitz_b_delivers_native_effects_and_only_earned_cooldown_reset() {
     use halcyon_data::{EntityTemplate, GameData};
     use halcyon_protocol::{
-        CooldownMode, Fields, FlyoutText, ModifyCooldownBody, RequestTargetAbilityBody,
+        CooldownMode, Fields, Flyout, FlyoutText, ModifyCooldownBody, RequestTargetAbilityBody,
         RequestUpgradeAbilityBody,
     };
     use halcyon_sim::AbilitySlot;
@@ -2186,7 +2186,7 @@ async fn gwen_blitz_b_delivers_native_effects_and_only_earned_cooldown_reset() {
                     .filter_map(Message::flyout)
                     .filter(|flyout| flyout.actor == 1500
                         && flyout.text() == Some(FlyoutText::Cleansed)
-                        && flyout.parameter == u32::MAX)
+                        && flyout.parameter == Flyout::NO_PARAMETER)
                     .count(),
                 1
             );

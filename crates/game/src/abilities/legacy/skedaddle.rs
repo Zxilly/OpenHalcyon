@@ -85,7 +85,7 @@ fn observed_batch(
     let mut batch = vec![
         Message::ability_target_used(actor, u32::MAX, 2),
         buff(immunity_instance, SELF_CLEANSE, 0x3800)?,
-        Flyout::new(actor, FlyoutText::Cleansed, u32::MAX).to_message(),
+        Flyout::status(actor, FlyoutText::Cleansed).to_message(),
         buff(speed_instance, ACTIVE_SPEED, 0x4066)?,
     ];
     if talent_reset {
@@ -122,7 +122,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
         _ => m.flyout().is_some_and(|flyout| {
             flyout.text() == Some(FlyoutText::Cleansed)
                 && (1500..=1509).contains(&flyout.actor)
-                && flyout.parameter == u32::MAX
+                && flyout.parameter == Flyout::NO_PARAMETER
                 && flyout.padding.is_none()
         }),
     }
@@ -175,7 +175,7 @@ mod tests {
         assert_eq!(messages[0], Message::ability_target_used(1500, u32::MAX, 2));
         assert_eq!(
             messages[2].flyout(),
-            Some(Flyout::new(1500, FlyoutText::Cleansed, u32::MAX))
+            Some(Flyout::status(1500, FlyoutText::Cleansed))
         );
         assert_eq!(
             messages[4],
