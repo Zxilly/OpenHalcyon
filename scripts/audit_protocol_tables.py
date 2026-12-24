@@ -1,0 +1,773 @@
+#!/usr/bin/env python3
+"""Cross-check the native buff and ability tables against OpenHalcyon's Rust rules.
+
+The audit is read-only and static. It never evaluates Rust: it strips comments,
+matches balanced delimiters and reads the literal definitions, so a finding is a
+candidate to confirm in the source rather than proof of a wire bug.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Iterator, Optional
+
+SCHEMA_VERSION = 1
+SEVERITIES = ("error", "warn", "info")
+
+BUFF_ENUM = Path("crates/protocol/src/packets/combat/buffs.rs")
+HERO_WIRE = Path("crates/game/src/abilities/hero_wire")
+PACKETS = HERO_WIRE / "packets.rs"
+HERO_WIRE_MOD = HERO_WIRE / "mod.rs"
+PROFILES = Path("crates/data/src/ability_profiles.rs")
+SIM_SOURCE = Path("crates/sim/src")
+ENGINE_MOD = SIM_SOURCE / "heroes/engine/mod.rs"
+KITS = SIM_SOURCE / "heroes/kits"
+HEROES = SIM_SOURCE / "heroes"
+
+BUFFS_FALLBACK = Path("assets/kindred_buffs_table.json")
+ABILITIES_FALLBACK = Path("crates/data/assets/abilities.json")
+
+COOLDOWN_TOLERANCE = 0.05
+ENERGY_TOLERANCE = 0.5
+STARTUP_TOLERANCE = 0.02
+ENERGY_LABEL = 54
+
+# These grants last for the match, an equipped item or an actor's lifetime.
+PASSIVE_NAME = re.compile(
+    r"^Buff_(?:Talent_|ARAL_|Blitz_|Shop_|Turret_|Minion_|Nexus_|RiverHero|"
+    r"AmbientGold_|AttachCamera|Item_\w*Control)",
+    re.IGNORECASE,
+)
+# The official server also grants these for a finite time and never cancels them.
+# In Rise c65272bb, all 12 grants of 334 last 0.1 s and none has a 0445.
+OFFICIAL_UNCANCELLED = frozenset({334})
+STARTUP_NAME = re.compile(r"start_?\s*up|(?:pre)?[ _]?cast[ _]?delay", re.IGNORECASE)
+NOT_A_DELAY = re.compile(r"slow|amount", re.IGNORECASE)
+STRUCTURE_NAME = re.compile(r"structure|turret", re.IGNORECASE)
+STRUCTURE_CODE = re.compile(
+    r"Kind::(?:Tower|Crystal|Armory)|Coverage::Attackable|STRUCTURE_DAMAGE|"
+    r"is_structure|structure_|turret_|TURRET_|Turret"
+)
+UNTARGETABLE_CODE = re.compile(r"\buntargetable\b|\binvulnerable\b", re.IGNORECASE)
+
+# Function name -> index of the BuffDefinition argument. Duration follows it.
+GRANT_CALLS = {"apply_buff": 3, "grant_effect": 3, "buff_prefix": 3, "timed_self": None}
+MARK_CALLS = {
+    "add_mark": (1, 4),
+    "add_mark_ticks": (1, 4),
+    "add_mark_with_duration": (1, 5),
+}
+INFINITE = re.compile(r"-\s*1(?:\.0*)?\b|INFINIT|f32::MAX|u64::MAX|PERMANENT|^\s*0?\.0*\s*$|^\s*0\.?\s*$")
+
+
+class AuditInputError(Exception):
+    """A required file is missing or does not have the audited shape."""
+
+
+@dataclass(frozen=True)
+class Finding:
+    rule: str
+    severity: str
+    entity: str
+    file: str
+    line: int
+    expected: str
+    actual: str
+    metadata: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Site:
+    file: str
+    line: int
+    duration: str
+    finite: bool
+
+
+@dataclass
+class Grants:
+    direct: dict = field(default_factory=lambda: defaultdict(list))
+    # A SimBuffKind arm selects the definition, but no duration was resolved.
+    mapped: dict = field(default_factory=dict)
+    untargetable: dict = field(default_factory=dict)
+
+
+@dataclass
+class AbilitySpec:
+    ability_id: str
+    file: str
+    line: int
+    calls: dict
+
+
+# ---------------------------------------------------------------- Rust scanning
+
+
+def strip_comments(source: str) -> str:
+    """Blank comments without moving offsets, so line numbers stay correct."""
+    pattern = re.compile(r'"(?:\\.|[^"\\])*"|//[^\n]*|/\*.*?\*/', re.DOTALL)
+
+    def blank(match: re.Match) -> str:
+        text = match[0]
+        return text if text[0] == '"' else re.sub(r"[^\n]", " ", text)
+
+    return pattern.sub(blank, source)
+
+
+def strip_tests(source: str) -> str:
+    """Blank inline `#[cfg(test)] mod name { ... }` bodies."""
+    for match in re.finditer(r"#\[cfg\(test\)\]\s*(?:pub\S*\s+)?mod\s+\w+\s*\{", source):
+        end = closing(source, match.end() - 1)
+        source = source[: match.start()] + re.sub(r"[^\n]", " ", source[match.start() : end]) + source[end:]
+    return source
+
+
+def closing(source: str, start: int) -> int:
+    """Return the offset after the delimiter that closes `source[start]`."""
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    stack = []
+    i = start
+    while i < len(source):
+        char = source[i]
+        if char == '"':
+            i += 1
+            while i < len(source) and source[i] != '"':
+                i += 2 if source[i] == "\\" else 1
+        elif char in pairs:
+            stack.append(pairs[char])
+        elif stack and char == stack[-1]:
+            stack.pop()
+            if not stack:
+                return i + 1
+        i += 1
+    raise AuditInputError(f"unbalanced delimiter at offset {start}")
+
+
+def arguments(source: str, start: int) -> tuple[list[str], int]:
+    """Split the call opened at `start` on its top-level commas."""
+    end = closing(source, start)
+    out, last, i = [], start + 1, start + 1
+    while i < end - 1:
+        char = source[i]
+        if char in '([{':
+            i = closing(source, i)
+            continue
+        if char == '"':
+            i = source.index('"', i + 1)
+        elif char == ",":
+            out.append(source[last:i].strip())
+            last = i + 1
+        i += 1
+    tail = source[last : end - 1].strip()
+    return out + [tail] * bool(tail), end
+
+
+def line_at(source: str, offset: int) -> int:
+    return source.count("\n", 0, offset) + 1
+
+
+class Tree:
+    """Comment-free Rust sources below one repository root."""
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.cache: dict[Path, str] = {}
+
+    def read(self, relative: Path) -> str:
+        if relative not in self.cache:
+            path = self.root / relative
+            if not path.is_file():
+                raise AuditInputError(f"missing Rust source: {path}")
+            self.cache[relative] = strip_tests(strip_comments(path.read_text(encoding="utf-8")))
+        return self.cache[relative]
+
+    def below(self, relative: Path) -> Iterator[tuple[str, str]]:
+        for path in sorted((self.root / relative).rglob("*.rs")):
+            if "test" in path.stem or any("test" in part for part in path.relative_to(self.root).parts):
+                continue
+            name = path.relative_to(self.root)
+            yield name.as_posix(), self.read(name)
+
+
+def numbers(expression: str) -> Optional[list[float]]:
+    """Evaluate the array forms used by the ability and kit tables."""
+    text = expression.strip().replace("_f32", "").replace("f32", "")
+    number = r"-?\d[\d_]*\.?\d*"
+    if match := re.fullmatch(rf"cd1\(\s*({number})\s*\)", text):
+        return [float(match[1])] * 5
+    if match := re.fullmatch(rf"cd3\(\s*({number})\s*,\s*({number})\s*,\s*({number})\s*,?\s*\)", text):
+        values = [float(match[i]) for i in (1, 2, 3)]
+        return values + [values[2]] * 2
+    if match := re.fullmatch(rf"\[\s*({number})\s*;\s*(\d+)\s*\]", text):
+        return [float(match[1])] * int(match[2])
+    if match := re.fullmatch(rf"\[\s*((?:{number}\s*,?\s*)+)\]", text):
+        return [float(item) for item in match[1].split(",") if item.strip()]
+    if re.fullmatch(number, text):
+        return [float(text)]
+    return None
+
+
+def value_spec(expression: str) -> tuple[Optional[str], Optional[list[float]]]:
+    """Read `ValueSpec::constant/var/var3/var_scaled(...)` as `(variable, ranks)`."""
+    match = re.match(r"ValueSpec::(\w+)\s*\(", expression)
+    if not match:
+        return None, None
+    args, _ = arguments(expression, match.end() - 1)
+    if match[1] == "constant":
+        values = numbers(args[0]) if args else None
+        return None, values * 5 if values else None
+    if match[1].startswith("var") and len(args) > 1 and args[0].startswith('"'):
+        return args[0].strip('"'), numbers(args[1])
+    return None, None
+
+
+# -------------------------------------------------------------- Rust extraction
+
+
+def parse_buff_enum(tree: Tree) -> list[tuple[str, int, int]]:
+    source = tree.read(BUFF_ENUM)
+    match = re.search(r"\benum\s+BuffDefinition\s*\{", source)
+    if not match:
+        raise AuditInputError(f"no `enum BuffDefinition` in {BUFF_ENUM.as_posix()}")
+    end = closing(source, match.end() - 1)
+    entry = re.compile(r"\b([A-Z]\w*)\s*=\s*(0x[\da-fA-F_]+|\d[\d_]*)")
+    return [
+        (item[1], int(item[2].replace("_", ""), 0), line_at(source, item.start()))
+        for item in entry.finditer(source, match.end(), end)
+    ]
+
+
+def variants_in(source: str, anchor: str, opener: str, path: Path) -> dict[str, int]:
+    match = re.search(anchor, source)
+    if not match:
+        raise AuditInputError(f"cannot find /{anchor}/ in {path.as_posix()}")
+    start = source.index(opener, match.end())
+    end = closing(source, start)
+    return {
+        item[1]: line_at(source, item.start())
+        for item in re.compile(r"BuffDefinition::(\w+)").finditer(source, start, end)
+    }
+
+
+def parse_cancel_sets(tree: Tree) -> tuple[dict[str, int], dict[str, int]]:
+    source = tree.read(PACKETS)
+    return (
+        variants_in(source, r"fn\s+requires_cancel_on_timeout\s*\([^)]*\)[^{]*", "{", PACKETS),
+        variants_in(source, r"fn\s+is_kit_mark\s*\([^)]*\)[^{]*", "{", PACKETS),
+    )
+
+
+def parse_cleared_by_death(tree: Tree) -> dict[str, int]:
+    source = tree.read(HERO_WIRE_MOD)
+    anchor = r"let\s+cleared_by_death\s*=\s*dead\s*&&\s*matches!\s*"
+    return variants_in(source, anchor, "(", HERO_WIRE_MOD)
+
+
+def is_finite(duration: str) -> bool:
+    return not INFINITE.search(duration)
+
+
+def function_spans(source: str) -> list[tuple[int, int]]:
+    spans = []
+    for match in re.finditer(r"\bfn\s+\w+", source):
+        brace = re.compile(r"[{;]").search(source, match.end())
+        if brace and brace[0] == "{":
+            spans.append((match.start(), closing(source, brace.start())))
+    return spans
+
+
+def enclosing(spans: list[tuple[int, int]], offset: int) -> Optional[tuple[int, int]]:
+    around = (span for span in spans if span[0] <= offset < span[1])
+    return min(around, key=lambda span: span[1] - span[0], default=None)
+
+
+def calls_in(source: str, names: Iterable[str]) -> Iterator[tuple[re.Match, list[str]]]:
+    for match in re.finditer(r"\b(" + "|".join(names) + r")\s*\(", source):
+        if not source[: match.start()].rstrip().endswith("fn"):
+            yield match, arguments(source, match.end() - 1)[0]
+
+
+def parse_grants(tree: Tree) -> Grants:
+    grants = Grants()
+    kinds: dict[str, set[str]] = defaultdict(set)
+    for name, source in tree.below(HERO_WIRE):
+        spans = function_spans(source)
+        for match, args in calls_in(source, GRANT_CALLS):
+            # `timed_self(0, 0, ...)` only borrows the duration codec.
+            if args and args[0] == "0":
+                continue
+            for i, argument in enumerate(args[:-1]):
+                exact = re.fullmatch(r"BuffDefinition::(\w+)", argument)
+                if not exact:
+                    continue
+                line = line_at(source, match.start())
+                duration = " ".join(args[i + 1].split())
+                grants.direct[exact[1]].append(Site(name, line, duration, is_finite(duration)))
+                span = enclosing(spans, match.start())
+                body = re.sub(r"BuffDefinition::\w+", "", source[slice(*span)]) if span else ""
+                if UNTARGETABLE_CODE.search(body):
+                    grants.untargetable.setdefault(exact[1], (name, line))
+        arms = r"((?:SimBuffKind::\w+\s*\|?\s*)+)=>\s*(?:Some\()?\s*BuffDefinition::(\w+)"
+        for arm in re.finditer(arms, source):
+            for kind in re.findall(r"SimBuffKind::(\w+)", arm[1]):
+                kinds[kind].add(arm[2])
+            grants.mapped.setdefault(arm[2], (name, line_at(source, arm.start())))
+
+    if not (tree.root / ENGINE_MOD).is_file():
+        return grants
+    marks: dict[str, set[str]] = defaultdict(set)
+    arms = r"((?:marks::\w+\s*\|?\s*)+)=>\s*SimBuffKind::(\w+)"
+    for arm in re.finditer(arms, tree.read(ENGINE_MOD)):
+        for mark in re.findall(r"marks::(\w+)", arm[1]):
+            marks[mark] |= kinds[arm[2]]
+    for name, source in tree.below(SIM_SOURCE):
+        for match, args in calls_in(source, MARK_CALLS):
+            mark_at, duration_at = MARK_CALLS[match[1]]
+            if len(args) <= duration_at:
+                continue
+            mark = re.fullmatch(r"(?:\w+::)*marks::(\w+)", args[mark_at])
+            duration = " ".join(args[duration_at].split())
+            for variant in marks.get(mark[1], ()) if mark else ():
+                site = Site(name, line_at(source, match.start()), duration, is_finite(duration))
+                grants.direct[variant].append(site)
+    return grants
+
+
+def parse_slot_specs(tree: Tree) -> list[tuple[str, str, Optional[list[float]], int]]:
+    """Return `(ability_id, cooldown variable, cooldowns, line)` per wire slot."""
+    source = tree.read(PROFILES)
+    out = []
+    for match in re.finditer(r"SlotWireSpec::(?:new|with_cd_var)\s*\(", source):
+        args, _ = arguments(source, match.end() - 1)
+        if len(args) < 2 or not args[0].startswith('"'):
+            continue
+        named = args[1].startswith('"') and len(args) > 2
+        variable = args[1].strip('"') if named else "Cooldown"
+        curve = numbers(args[2 if named else 1])
+        out.append((args[0].strip('"'), variable, curve, line_at(source, match.start())))
+    return out
+
+
+def parse_profile_slots(tree: Tree) -> dict[tuple[str, str, int], str]:
+    """Map `(template, slot, form)` to the ability ID in its profile."""
+    source = tree.read(PROFILES)
+    spec = re.compile(r'SlotWireSpec::\w+\s*\(\s*"([^"]+)"')
+    out = {}
+    starts = list(re.finditer(r"HeroAbilityProfile::new\s*\(\s*EntityTemplate::(\w+)", source))
+    for start, following in zip(starts, starts[1:] + [None]):
+        body = source[start.start() : following.start() if following else len(source)]
+        for i, ability in enumerate(spec.findall(body)[:6]):
+            out[start[1], "ABC"[i % 3], i // 3] = ability
+    return out
+
+
+def parse_kits(tree: Tree, slots: dict) -> list[AbilitySpec]:
+    out = []
+    opener = re.compile(r"(?<![\w.])(slot|alt_slot|sub)\s*\(")
+    method = re.compile(r"\s*\.(\w+)\s*\(")
+    for name, source in tree.below(KITS):
+        for match in opener.finditer(source):
+            if source[: match.start()].rstrip().endswith("fn"):
+                continue
+            args, end = arguments(source, match.end() - 1)
+            if match[1] == "sub":
+                ability = args[0].strip('"') if args and args[0].startswith('"') else None
+            else:
+                key = [re.fullmatch(rf"{kind}::(\w+)", arg) for kind, arg in zip("TS", args)]
+                if len(key) < 2 or not all(key):
+                    continue
+                ability = slots.get((key[0][1], key[1][1], int(match[1] == "alt_slot")))
+            if not ability:
+                continue
+            calls = {}
+            while link := method.match(source, end):
+                link_args, end = arguments(source, link.end() - 1)
+                calls[link[1]] = (link_args[0] if link_args else "", line_at(source, link.start(1)))
+            out.append(AbilitySpec(ability, name, line_at(source, match.start()), calls))
+    return out
+
+
+# ----------------------------------------------------------------------- Checks
+
+
+def audit_buffs(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding], dict]:
+    enum = parse_buff_enum(tree)
+    cancels, kit_marks = parse_cancel_sets(tree)
+    forced = {**cancels, **kit_marks}
+    cleared = parse_cleared_by_death(tree)
+    grants = parse_grants(tree)
+    enum_file, packets_file, mod_file = (p.as_posix() for p in (BUFF_ENUM, PACKETS, HERO_WIRE_MOD))
+    findings: list[Finding] = []
+    seen: dict[int, str] = {}
+    death_rows = []
+
+    for variant, raw, line in enum:
+        entity = f"BuffDefinition::{variant} ({raw})"
+        if raw in seen:
+            findings.append(Finding("duplicate_raw_id", "error", entity, enum_file, line,
+                                    "one variant per native ID", f"also BuffDefinition::{seen[raw]}", {"id": raw}))
+        seen.setdefault(raw, variant)
+        row = table.get(raw)
+        if row is None:
+            findings.append(Finding("out_of_range_id", "error", entity, enum_file, line,
+                                    "ID present in the native buff table", "no such row", {"id": raw}))
+            continue
+        sites = grants.direct.get(variant, [])
+        finite = [site for site in sites if site.finite]
+        infinite = [site for site in sites if not site.finite]
+        mapped = grants.mapped.get(variant)
+        metadata = {
+            "id": raw, "table_name": row["name"], "f24": row["f24"], "f2c": row["f2c"], "f2d": row["f2d"],
+            "finite_grants": [f"{s.file}:{s.line} ({s.duration})" for s in finite],
+            "infinite_grants": [f"{s.file}:{s.line} ({s.duration})" for s in infinite],
+        }
+
+        if row["f24"] == 0 and variant not in forced:
+            if PASSIVE_NAME.match(row["name"]):
+                severity, bucket, where = "info", "passive_permanent", (enum_file, line)
+            elif raw in OFFICIAL_UNCANCELLED:
+                severity, bucket, where = "info", "official_uncancelled", (enum_file, line)
+            elif finite:
+                severity, bucket, where = "error", "finite_grant", (finite[0].file, finite[0].line)
+            elif infinite:
+                # `end_buff_for_def` always cancels a grant with no duration.
+                severity, bucket = "info", "infinite_grant"
+                where = (infinite[0].file, infinite[0].line)
+            elif mapped:
+                severity, bucket, where = "warn", "unresolved_duration", mapped
+            else:
+                severity, bucket, where = "info", "not_granted", (enum_file, line)
+            findings.append(Finding("f24_zero_missing_cancel", severity, entity, *where,
+                                    "requires_cancel_on_timeout == true (f24=0)",
+                                    f"not in requires_cancel_on_timeout or is_kit_mark; {bucket}",
+                                    {**metadata, "bucket": bucket}))
+        if row["f24"] == 1 and variant in forced:
+            only_infinite = bool(infinite) and not finite
+            actual = ("only granted with an infinite duration" if only_infinite else
+                      "granted with a finite duration" if finite else "grant duration not resolved")
+            findings.append(Finding("f24_one_redundant_cancel", "info" if only_infinite else "warn", entity,
+                                    packets_file, forced[variant],
+                                    "client expires a finite grant itself (f24=1)",
+                                    f"0x0445 is forced on timeout; {actual}", metadata))
+        if variant in cleared:
+            death_rows.append({"variant": variant, **{k: metadata[k] for k in ("id", "table_name", "f24", "f2c", "f2d")}})
+            if row["f2c"] == 1:
+                findings.append(Finding("cleared_by_death_flag_mismatch", "warn", entity, mod_file, cleared[variant],
+                                        "f2c=0 for a buff whose death cancel is suppressed",
+                                        "f2c=1, so the client keeps it across respawn", metadata))
+        elif row["f2c"] == 0 and (sites or mapped):
+            where = (sites[0].file, sites[0].line) if sites else mapped
+            findings.append(Finding("cleared_by_death_flag_mismatch", "info", entity, *where,
+                                    "client clears it on death (f2c=0)",
+                                    "not in cleared_by_death; may send 0x0445 for a dead actor", metadata))
+        if row["f2d"] == 0 and variant in grants.untargetable:
+            findings.append(Finding("untargetable_filter_mismatch", "info", entity, *grants.untargetable[variant],
+                                    "f2d=1 to reach an untargetable actor",
+                                    "f2d=0 and the granting function handles untargetable actors", metadata))
+
+    stats = {
+        "buff_definitions_checked": len(enum),
+        "requires_cancel_on_timeout": len(cancels),
+        "is_kit_mark": len(kit_marks),
+        "force_cancel_union": len(forced),
+        "cleared_by_death": death_rows,
+    }
+    return findings, stats
+
+
+def select_variables(ability: dict) -> dict[str, dict]:
+    """Resolve duplicate names like the runtime: a named stat beats a placeholder."""
+    out: dict[str, dict] = {}
+    for variable in ability["variables"]:
+        if variable.get("stat_label") is None and variable["name"] in out:
+            continue
+        out[variable["name"]] = variable
+    return out
+
+
+def ranks_of(variable: dict, max_rank: int) -> list[float]:
+    ranks = variable.get("ranks") or [variable["base"]] * max_rank
+    return [float(value) for value in ranks[:max_rank]]
+
+
+def differs(left: list[float], right: list[float], tolerance: float) -> bool:
+    return any(abs(a - b) > tolerance for a, b in zip(left, right))
+
+
+def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict]:
+    abilities = {a["ability_id"]: (hero, a) for hero in heroes for a in hero["abilities"]}
+    specs = parse_slot_specs(tree)
+    kits = parse_kits(tree, parse_profile_slots(tree))
+    by_ability = {spec.ability_id: spec for spec in reversed(kits)}
+    profile_file, kits_dir = PROFILES.as_posix(), KITS.as_posix()
+    findings: list[Finding] = []
+
+    for ability, file, line in [(s[0], profile_file, s[3]) for s in specs] + [(k.ability_id, k.file, k.line) for k in kits]:
+        if ability not in abilities:
+            findings.append(Finding("unknown_ability_id", "error", ability, file, line,
+                                    "ability ID present in abilities.json", "no such ability"))
+
+    for ability, name, curve, line in specs:
+        if ability not in abilities:
+            continue
+        _, native = abilities[ability]
+        rank = min(max(native.get("max_rank_guess", 5), 1), 5)
+        # `CombatAbility::variable` ignores ASCII case and rejects ambiguous names.
+        matches = [v for v in native["variables"] if v["name"].casefold() == name.casefold()]
+        if not matches:
+            near = sorted({v["name"] for v in native["variables"] if "cool" in v["name"].casefold()})
+            findings.append(Finding("cooldown_curve_mismatch", "error", ability, profile_file, line,
+                                    f"variable {name!r} in abilities.json",
+                                    f"missing; the literal {curve} is always used", {"available": near}))
+            continue
+        curves = [ranks_of(v, rank) for v in matches]
+        if curve is None:
+            findings.append(Finding("cooldown_curve_mismatch", "info", ability, profile_file, line,
+                                    str(curves[0]), "cooldown expression is not a literal"))
+        elif all(differs(curve, native_curve, COOLDOWN_TOLERANCE) for native_curve in curves):
+            findings.append(Finding("cooldown_curve_mismatch", "error", ability, profile_file, line,
+                                    f"{matches[0]['name']} {curves[0]}", str(curve[:rank]),
+                                    {"ambiguous": len(matches) > 1}))
+
+    kit_sources = list(tree.below(HEROES))
+    startup_variables = structure_variables = 0
+    for ability, (hero, native) in abilities.items():
+        spec = by_ability.get(ability)
+        rank = min(max(native.get("max_rank_guess", 5), 1), 5)
+        variables = select_variables(native)
+        file, line = (spec.file, spec.line) if spec else (kits_dir, 0)
+
+        costs = [v for v in variables.values()
+                 if v.get("stat_label_id") == ENERGY_LABEL or v["name"].casefold().replace("_", " ") == "energy cost"]
+        if spec and any(any(ranks_of(v, rank)) for v in costs):
+            expression, cost_line = spec.calls.get("with_cost", (None, line))
+            name, curve = value_spec(expression) if expression is not None else (None, None)
+            wanted = variables.get(name) if name else costs[0]
+            if expression is None:
+                findings.append(Finding("energy_cost_mismatch", "warn", ability, file, line,
+                                        f"{costs[0]['name']} {ranks_of(costs[0], rank)}", "no .with_cost(...)"))
+            elif wanted is None:
+                findings.append(Finding("energy_cost_mismatch", "warn", ability, file, cost_line,
+                                        f"variable {costs[0]['name']!r}", f"looks up unknown variable {name!r}"))
+            elif curve and differs(curve, ranks_of(wanted, rank), ENERGY_TOLERANCE):
+                findings.append(Finding("energy_cost_mismatch", "warn", ability, file, cost_line,
+                                        f"{wanted['name']} {ranks_of(wanted, rank)}", f"fallback {curve[:rank]}"))
+
+        startups = [v for v in variables.values()
+                    if STARTUP_NAME.search(v["name"]) and not NOT_A_DELAY.search(v["name"])]
+        startup_variables += len(startups)
+        startups = [v for v in startups if any(ranks_of(v, rank))]
+        if startups:
+            expected = "; ".join(f"{v['name']}={ranks_of(v, rank)[0]:g}s" for v in startups)
+            findings.extend(audit_startup(ability, spec, startups, rank, expected, kit_sources, (file, line)))
+
+        for variable in variables.values():
+            if not STRUCTURE_NAME.search(variable["name"]):
+                continue
+            structure_variables += 1
+            literal = f'"{variable["name"]}"'
+            if any(literal in source for _, source in kit_sources):
+                continue
+            handled = structure_handler(ability, spec, kit_sources)
+            findings.append(Finding(
+                "structure_damage_rule_missing", "info" if handled else "warn", ability,
+                *(handled or (file, line)), f"{variable['name']}={ranks_of(variable, rank)[0]:g}",
+                "ability code branches on structures without this variable" if handled
+                else "no structure scaling found in the ability code", {"hero": hero["hero_id"]}))
+
+    stats = {
+        "heroes_checked": len(heroes),
+        "abilities_checked": len(abilities),
+        "ability_variables_checked": sum(
+            len(hero.get("extra_variables", ())) + sum(len(a["variables"]) for a in hero["abilities"])
+            for hero in heroes
+        ),
+        "slot_specs_checked": len(specs),
+        "kit_specs_checked": len(kits),
+        "startup_variables_checked": startup_variables,
+        "structure_variables_checked": structure_variables,
+    }
+    return findings, stats
+
+
+def audit_startup(ability: str, spec: Optional[AbilitySpec], startups: list[dict], rank: int, expected: str,
+                  sources: list[tuple[str, str]], where: tuple[str, int]) -> list[Finding]:
+    rule = "startup_windup_mismatch"
+    if spec is None:
+        return [Finding(rule, "info", ability, *where, expected, "no kit slot was matched to this ability")]
+    if "with_startup" in spec.calls:
+        expression, line = spec.calls["with_startup"]
+        name, curve = value_spec(expression)
+        native = [v for v in startups if v["name"] == name] or startups
+        if curve is None:
+            return [Finding(rule, "info", ability, spec.file, line, expected, f"non-literal startup {expression}")]
+        # An ability can have several phases. One matching phase is sufficient.
+        if all(differs(curve, ranks_of(v, rank), STARTUP_TOLERANCE) for v in native):
+            return [Finding(rule, "warn", ability, spec.file, line, expected, f"with_startup {curve[0]:g}s")]
+        return []
+    if "with_distance_delay" in spec.calls:
+        return []
+    for file, source in sources:
+        for variable in startups:
+            offset = source.find(f'"{variable["name"]}"')
+            # Generic names are shared by heroes; require the hero name nearby.
+            hero = ability.split("__")[1].lower()
+            span = enclosing(function_spans(source), offset) if offset >= 0 else None
+            if span and hero in source[slice(*span)].lower():
+                return [Finding(rule, "info", ability, file, line_at(source, offset), expected,
+                                "read by the ability code instead of with_startup")]
+    return [Finding(rule, "warn", ability, spec.file, spec.line, expected,
+                    "no .with_startup(...) or .with_distance_delay(...)")]
+
+
+def structure_handler(ability: str, spec: Optional[AbilitySpec],
+                      sources: list[tuple[str, str]]) -> Optional[tuple[str, int]]:
+    """Find ability-owned code that branches on structures."""
+    _, hero, slot = (ability.split("__") + ["", ""])[:3]
+    prefix = f"{hero}_{slot}".lower()
+    handler = spec.calls.get("with_exec", ("", 0))[0].split("::")[-1] if spec else ""
+    for file, source in sources:
+        for start, end in function_spans(source):
+            name = re.match(r"fn\s+(\w+)", source[start:])[1].lower()
+            if (name == handler.lower() or name.startswith(prefix)) and STRUCTURE_CODE.search(source, start, end):
+                return file, line_at(source, start)
+    return None
+
+
+# ---------------------------------------------------------------------- Reports
+
+
+def build_report(root: Path, buffs: Path, abilities: Path, units: Optional[Path] = None) -> dict:
+    tree = Tree(root)
+    table = {row["id"]: row for row in load_rows(buffs, {"id", "name", "f24", "f2c", "f2d"})}
+    heroes = load_rows(abilities, {"hero_id", "abilities"})
+    buff_findings, buff_stats = audit_buffs(tree, table)
+    ability_findings, ability_stats = audit_abilities(tree, heroes)
+    inputs = {"kindred_buffs": buffs.name, "abilities": abilities.name}
+    stats = {**buff_stats, "native_buffs": len(table), **ability_stats}
+    if units:
+        inputs["units"] = units.name
+        rows = load_rows(units, {"name"})
+        hero_ids = {hero["hero_id"].casefold() for hero in heroes}
+        stats["units_loaded"] = len(rows)
+        stats["heroes_without_unit"] = sorted(hero_ids - {row["name"].casefold() for row in rows})
+    order = {severity: i for i, severity in enumerate(SEVERITIES)}
+    findings = sorted(buff_findings + ability_findings, key=lambda f: (order[f.severity], f.rule, f.entity, f.line))
+    by_severity = Counter(f.severity for f in findings)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "inputs": inputs,
+        "summary": {
+            **stats,
+            "counts_by_severity": {severity: by_severity[severity] for severity in SEVERITIES},
+            "counts_by_rule": dict(sorted(Counter(f.rule for f in findings).items())),
+        },
+        "findings": [vars(f) for f in findings],
+    }
+
+
+def load_rows(path: Path, required: set[str]) -> list[dict]:
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise AuditInputError(f"cannot read {path}: {error}") from error
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and required <= r.keys() for r in rows):
+        raise AuditInputError(f"{path} must be a list of objects with {sorted(required)}")
+    return rows
+
+
+def markdown(report: dict) -> str:
+    def cell(value) -> str:
+        return str(value).replace("|", "\\|").replace("\n", " ")
+
+    summary, findings = report["summary"], report["findings"]
+    severities = summary["counts_by_severity"]
+    lines = [
+        "# Protocol table audit",
+        "",
+        "Static candidates from the native tables. Confirm each one in the source before changing it.",
+        "",
+        "| Input | Count |",
+        "| --- | ---: |",
+        *(f"| {cell(k)} | {v} |" for k, v in summary.items() if isinstance(v, int)),
+        "",
+        "| Rule | error | warn | info |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    counts = Counter((f["rule"], f["severity"]) for f in findings)
+    for rule in summary["counts_by_rule"]:
+        lines.append(f"| {rule} | " + " | ".join(str(counts[rule, s]) for s in SEVERITIES) + " |")
+    lines.append("| **total** | " + " | ".join(str(severities[s]) for s in SEVERITIES) + " |")
+
+    header = ["", "| Severity | Entity | Source | Expected | Actual |", "| --- | --- | --- | --- | --- |"]
+
+    def row(f: dict) -> str:
+        source = f"{f['file']}:{f['line']}"
+        return f"| {f['severity']} | {cell(f['entity'])} | `{source}` | {cell(f['expected'])} | {cell(f['actual'])} |"
+
+    actionable = [f for f in findings if f["severity"] != "info"]
+    lines += ["", "## Top actionable items", *header, *(row(f) for f in actionable[:40])]
+    if len(actionable) > 40:
+        lines += ["", f"{len(actionable) - 40} more in the rule sections."]
+    lines += ["", "## cleared_by_death", "", "| Buff | ID | f24 | f2c | f2d |", "| --- | ---: | ---: | ---: | ---: |"]
+    lines += [f"| {r['variant']} | {r['id']} | {r['f24']} | {r['f2c']} | {r['f2d']} |" for r in summary["cleared_by_death"]]
+    for rule in summary["counts_by_rule"]:
+        lines += ["", f"## {rule}", *header, *(row(f) for f in findings if f["rule"] == rule)]
+    return "\n".join(lines) + "\n"
+
+
+def resolve_input(flag: Optional[Path], variable: str, fallback: Optional[Path], label: str) -> Optional[Path]:
+    path = flag or (Path(os.environ[variable]) if os.environ.get(variable) else None)
+    if path is None and fallback is not None and fallback.is_file():
+        path = fallback
+    if path is None:
+        if fallback is None:
+            return None
+        raise AuditInputError(f"no {label}: pass {'--buffs-table' if 'BUFFS' in variable else '--abilities-json'} or set {variable}")
+    if not path.is_file():
+        raise AuditInputError(f"{label} not found: {path}")
+    return path
+
+
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent)
+    parser.add_argument("--buffs-table", "--kindred-buffs", type=Path, help="kindred_buffs_table.json")
+    parser.add_argument("--abilities-json", type=Path, help="abilities.json")
+    parser.add_argument("--units-json", type=Path, help="optional units_full.json")
+    parser.add_argument("--md-out", "--out-md", type=Path)
+    parser.add_argument("--json-out", "--out-json", type=Path)
+    parser.add_argument("--fail-on-severity", choices=("error", "warn", "none"), default="none")
+    args = parser.parse_args(argv)
+    try:
+        root = args.repo_root
+        report = build_report(
+            root,
+            resolve_input(args.buffs_table, "HALCYON_KINDRED_BUFFS_JSON", root / BUFFS_FALLBACK, "native buff table"),
+            resolve_input(args.abilities_json, "HALCYON_ABILITIES_JSON", root / ABILITIES_FALLBACK, "ability table"),
+            resolve_input(args.units_json, "HALCYON_UNITS_JSON", None, "unit table"),
+        )
+    except AuditInputError as error:
+        print(f"audit_protocol_tables: {error}", file=sys.stderr)
+        return 2
+    if args.json_out:
+        args.json_out.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    if args.md_out:
+        args.md_out.write_text(markdown(report), encoding="utf-8")
+    counts = report["summary"]["counts_by_severity"]
+    print(" ".join(f"{severity}={counts[severity]}" for severity in SEVERITIES))
+    for rule, count in report["summary"]["counts_by_rule"].items():
+        print(f"  {rule}: {count}")
+    failing = {"error": ("error",), "warn": ("error", "warn"), "none": ()}[args.fail_on_severity]
+    return int(any(counts[severity] for severity in failing))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
