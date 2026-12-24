@@ -1662,15 +1662,16 @@ fn key_hero_kits_and_recasts_and_perks_behave_as_designed() {
 #[test]
 fn startup_windups_match_native_ability_variables_at_every_rank() {
     use super::{KESTREL, PHINN, TONY};
-    use crate::heroes::engine::EvalInputs;
+    use crate::heroes::engine::{EvalInputs, seconds_to_ticks};
 
     let book = HeroKitBook::load(GameData::builtin()).unwrap().unwrap();
     let inputs = EvalInputs::default();
-    for (hero, slot, variable, seconds) in [
-        (&PHINN, &PHINN.b, "StartupDelay", 0.8),
-        (&TONY, &TONY.b, "STARTUP_DELAY", 0.8),
-        (&TONY, &TONY.c, "STARTUP_DELAY", 0.5),
-        (&KESTREL, &KESTREL.a, "FireStartupDelay", 0.5),
+    for (hero, slot, variable, seconds, ticks) in [
+        (&PHINN, &PHINN.b, "StartupDelay", 0.8, 16),
+        (&TONY, &TONY.b, "STARTUP_DELAY", 0.8, 16),
+        (&TONY, &TONY.c, "STARTUP_DELAY", 0.5, 10),
+        (&KESTREL, &KESTREL.a, "FireStartupDelay", 0.5, 10),
+        (&KESTREL, &KESTREL.c, "StartupDuration", 0.7, 14),
     ] {
         let id = slot.ability_id;
         let native = &book.heroes[hero.hero_id].abilities[id];
@@ -1678,6 +1679,7 @@ fn startup_windups_match_native_ability_variables_at_every_rank() {
         for rank in 1..=native.max_rank {
             let delay = native.vars[variable].eval(rank, native.max_rank, inputs, false);
             assert_eq!(delay, seconds, "{id} rank {rank}");
+            assert_eq!(seconds_to_ticks(delay), ticks, "{id} rank {rank}");
             assert_eq!(slot.startup.eval_fallback(rank, inputs), delay, "{id}");
             assert_eq!(
                 book.eval_value(hero.type_id, id, rank, slot.startup, inputs),

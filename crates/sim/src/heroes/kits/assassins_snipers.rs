@@ -1299,7 +1299,7 @@ pub(super) static KESTREL: HeroKitSpec = HeroKitSpec::new(
         .with_gate(CastGate::RequiresNotRecentlyDamaged)
         .with_exec(kestrel_b_cast),
     slot(T::Kestrel, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.866))
+        .with_startup(ValueSpec::var3("StartupDuration", [0.7; 3]))
         .with_range(ValueSpec::constant(200.0))
         .with_cost(ValueSpec::var3("Energy Cost", [140.0, 155.0, 170.0]))
         .with_exec(kestrel_c_cast),
