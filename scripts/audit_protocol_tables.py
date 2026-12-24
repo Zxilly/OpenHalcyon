@@ -51,6 +51,13 @@ PASSIVE_NAME = re.compile(
 # 334 (c65272bb, 12/12), 406 (b98d3255, 22/22), 684 (c65272bb + ff8a37e1),
 # 808 (ARAL respawn_pulses.tsv, 2/2).
 OFFICIAL_UNCANCELLED = frozenset({334, 406, 684, 808})
+# BuffMutation names an instance, not a definition. Pair each verified grant
+# helper with its expiry handler and the instance that receives Timeout.
+TIMEOUT_PATHS = {
+    "BaptistePerkEmpowered": (GAME_SOURCE / "replication/baptiste.rs", "empower", "append", "handle(instance)"),
+    "Withdraw": (GAME_SOURCE / "replication/mirror.rs", "encode_recall_started_cast_and_buffs",
+                 "encode_recall_complete", "recall_buff_instances(actor_id)[0]"),
+}
 STARTUP_NAME = re.compile(r"start_?\s*up|(?:pre)?[ _]?cast[ _]?delay", re.IGNORECASE)
 NOT_A_DELAY = re.compile(r"slow|amount", re.IGNORECASE)
 STRUCTURE_NAME = re.compile(r"structure|turret", re.IGNORECASE)
@@ -95,6 +102,7 @@ class Site:
     line: int
     duration: str
     finite: bool
+    explicit_timeout: bool = False
 
 
 @dataclass
@@ -377,31 +385,43 @@ def direct_grants(source: str, persistent: set[str]) -> Iterator[tuple[int, str,
             yield match.start(), variant[1], values.get("duration_bits", "duration_bits")
 
 
-def explicit_timeout_buffs(tree: Tree) -> set[str]:
-    """Find finite grants in modules that emit Timeout, including local definition aliases."""
-    persistent = persistent_prefixes(tree)
-    return {
-        variant
-        for _, source in tree.below(GAME_SOURCE)
-        if re.search(r"\bchange\s*:\s*(?:\w+::)*BuffChange::Timeout\b", source)
-        for _, variant, duration in direct_grants(source, persistent)
-        if is_finite(duration)
-    }
+def explicit_timeout_buffs(tree: Tree) -> dict[str, tuple[str, tuple[int, int]]]:
+    """Limit each verified timeout to the corresponding grant function's span."""
+    managed = {}
+    for variant, (path, grant, expiry, instance) in TIMEOUT_PATHS.items():
+        if not (tree.root / path).is_file():
+            continue
+        source = tree.read(path)
+        functions = {re.match(r"fn\s+(\w+)", source[start:end])[1]: (start, end)
+                     for start, end in function_spans(source)}
+        if grant not in functions or expiry not in functions:
+            continue
+        body = source[slice(*functions[expiry])]
+        for mutation in re.finditer(r"\bBuffMutation\s*\{", body):
+            fields, _ = arguments(body, mutation.end() - 1)
+            fields = ["".join(field.split()) for field in fields]
+            if (f"instance:{instance}" in fields
+                    and any(re.fullmatch(r"change:(?:\w+::)*BuffChange::Timeout", field) for field in fields)):
+                managed[variant] = (path.as_posix(), functions[grant])
+                break
+    return managed
 
 
 def parse_grants(tree: Tree) -> Grants:
     grants = Grants()
     persistent = persistent_prefixes(tree)
+    timeout_managed = explicit_timeout_buffs(tree)
     kinds: dict[str, set[str]] = defaultdict(set)
     for name, source in tree.below(GAME_SOURCE):
         spans = None
         for offset, variant, expression in direct_grants(source, persistent):
             line = line_at(source, offset)
             duration = " ".join(expression.split())
-            grants.direct[variant].append(Site(name, line, duration, is_finite(duration)))
             if spans is None:
                 spans = function_spans(source)
             span = enclosing(spans, offset)
+            managed = timeout_managed.get(variant) == (name, span)
+            grants.direct[variant].append(Site(name, line, duration, is_finite(duration), managed))
             body = re.sub(r"\b\w+::\w+", "", source[slice(*span)]) if span else ""
             if UNTARGETABLE_CODE.search(body):
                 grants.untargetable.setdefault(variant, (name, line))
@@ -510,7 +530,6 @@ def audit_buffs(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding], dict
     forced = {**kit_marks, **cancels} if includes_marks else cancels
     cleared = parse_cleared_by_death(tree)
     grants = parse_grants(tree)
-    timeout_managed = explicit_timeout_buffs(tree)
     enum_file, packets_file, mod_file = (p.as_posix() for p in (BUFF_ENUM, PACKETS, HERO_WIRE_MOD))
     findings: list[Finding] = []
     seen: dict[int, str] = {}
@@ -542,10 +561,10 @@ def audit_buffs(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding], dict
                 severity, bucket, where = "info", "passive_permanent", (enum_file, line)
             elif raw in OFFICIAL_UNCANCELLED:
                 severity, bucket, where = "info", "official_uncancelled", (enum_file, line)
-            elif finite and variant in timeout_managed:
-                severity, bucket, where = "info", "explicit_timeout", (finite[0].file, finite[0].line)
+            elif uncovered := next((site for site in finite if not site.explicit_timeout), None):
+                severity, bucket, where = "error", "finite_grant", (uncovered.file, uncovered.line)
             elif finite:
-                severity, bucket, where = "error", "finite_grant", (finite[0].file, finite[0].line)
+                severity, bucket, where = "info", "explicit_timeout", (finite[0].file, finite[0].line)
             elif infinite:
                 # `end_buff_for_def` always cancels a grant with no duration.
                 severity, bucket = "info", "infinite_grant"

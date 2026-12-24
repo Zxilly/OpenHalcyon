@@ -2,6 +2,8 @@
 //! The controller order follows the unit, then the map-specific effects.
 //! Triggered perks, readiness and per-shot effects have separate lifetimes.
 
+use crate::abilities::hero_wire;
+use crate::modes::aral::inventory::equipment;
 use crate::replication::messages::wire_id;
 use halcyon_data::EntityTemplate as Hero;
 use halcyon_protocol::{BuffApplication, BuffDefinition as Buff, BuffExtras, BuffPrefix, Message};
@@ -180,6 +182,11 @@ pub(crate) fn persists_through_death(prefix: BuffPrefix) -> bool {
     let Some(buff) = Buff::from_raw(prefix.definition) else {
         return false;
     };
+    // Rise simulation grants share definitions and lifetimes with equipment
+    // controllers. Only the inventory-owned instance survives death.
+    if hero_wire::cleared_by_death(buff) {
+        return equipment::restored_by_inventory(prefix);
+    }
     // Native checkpoints use their own handle allocator. A controller is
     // identified by its self target and lifetime, except per-shot tubes.
     prefix.target == prefix.source
@@ -193,7 +200,7 @@ pub(crate) fn persists_through_death(prefix: BuffPrefix) -> bool {
                 | Buff::GwenTravel
                 | Buff::BlitzRegeneration
                 | Buff::Standard5v5HeroTuning
-        ) || crate::modes::aral::inventory::equipment::is_controller(buff)
+        ) || equipment::is_controller(buff)
             || PASSIVES.iter().any(|(_, buffs)| buffs.contains(&buff)))
 }
 

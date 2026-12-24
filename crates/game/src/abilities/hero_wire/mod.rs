@@ -495,7 +495,7 @@ impl ActiveReconnectChild {
 
 /// The client clears these icons on death (f2c=0 in the native table).
 /// Attribute deltas owned by the grant still need to be reversed.
-const fn cleared_by_death(def: BuffDefinition) -> bool {
+pub(crate) const fn cleared_by_death(def: BuffDefinition) -> bool {
     matches!(
         def,
         BuffDefinition::Stunned

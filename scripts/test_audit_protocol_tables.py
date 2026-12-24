@@ -12,6 +12,13 @@ if __package__:
 else:
     import audit_protocol_tables as audit
 
+# Round 28 native table baseline for f24_one_redundant_cancel warnings.
+KNOWN_OUTSTANDING_IDS = frozenset({
+    43, 373, 382, 387, 390, 400, 445, 446, 470, 474, 506, 545, 555, 557, 576,
+    641, 642, 732, 734, 768, 775, 847, 848, 880, 881, 889, 923, 931, 947, 996,
+    1003, 1005, 1013, 1073, 1096, 1151, 1159, 1183, 1191, 1198, 1240, 1241, 1242,
+})
+
 SOURCES = {
     audit.BUFF_ENUM: """
 #[repr(u16)]
@@ -191,9 +198,10 @@ class AuditProtocolTablesTests(unittest.TestCase):
             self.skipTest("set HALCYON_KINDRED_BUFFS_JSON to check the native buff table")
         report = audit.build_report(root, buffs, root / audit.ABILITIES_FALLBACK)
         self.assertEqual(report["summary"]["counts_by_severity"]["error"], 0)
-        warnings = [f["rule"] for f in report["findings"] if f["severity"] == "warn"]
-        self.assertNotIn("structure_damage_rule_missing", warnings)
-        self.assertEqual(warnings.count("f24_one_redundant_cancel"), 43)
+        warnings = [f for f in report["findings"] if f["severity"] == "warn"]
+        self.assertNotIn("structure_damage_rule_missing", {f["rule"] for f in warnings})
+        reported_ids = {f["metadata"]["id"] for f in warnings if f["rule"] == "f24_one_redundant_cancel"}
+        self.assertLessEqual(reported_ids, KNOWN_OUTSTANDING_IDS)
         cleared = report["summary"]["cleared_by_death"]
         self.assertEqual(len(cleared), 23)
         self.assertEqual({row["f2c"] for row in cleared}, {0})
@@ -231,21 +239,44 @@ fn buff_prefix(definition: BuffDefinition, seconds: f32) -> BuffPrefix {
                 found = self.find("f24_zero_missing_cancel")[f"BuffDefinition::Leaky ({raw})"]
                 self.assertEqual((found["severity"], found["metadata"]["bucket"]), ("info", "official_uncancelled"))
 
-    def test_explicit_timeout_matches_grants_in_the_emitting_module(self):
+    def test_explicit_timeout_only_covers_the_matching_grant_in_the_same_module(self):
+        enum = self.root / audit.BUFF_ENUM
+        enum.write_text(SOURCES[audit.BUFF_ENUM].replace("Untracked", "BaptistePerkEmpowered"), encoding="utf-8")
         path = self.root / audit.GAME_SOURCE / "replication/baptiste.rs"
         path.parent.mkdir(parents=True)
-        path.write_text("""
+        module = """
 use BuffDefinition as Def;
-fn grant(def: Def, seconds: f32) { BuffPrefix::timed_self(actor, inst, def, seconds); }
-fn empower() { grant(Def::Untracked, 4.); }
-fn end() { BuffMutation { change: BuffChange::Timeout, ..base }; }
-""", encoding="utf-8")
+fn grant(instance: u32, def: Def, seconds: f32) { BuffPrefix::timed_self(actor, handle(instance), def, seconds); }
+fn empower() {
+    grant(instance, Def::BaptistePerkEmpowered, 4.);
+    grant(other, Def::Codec, 2.);
+}
+fn append() {
+    if let Reap::Expired { instance } = change {
+        BuffMutation { instance: handle(instance), change: BuffChange::Timeout, ..base };
+    }
+}
+"""
+        path.write_text(module, encoding="utf-8")
         found = self.find("f24_zero_missing_cancel")
-        timed = found["BuffDefinition::Untracked (7)"]
+        entity = "BuffDefinition::BaptistePerkEmpowered (7)"
+        timed = found[entity]
         self.assertEqual((timed["severity"], timed["metadata"]["bucket"]), ("info", "explicit_timeout"))
-        self.assertEqual(found["BuffDefinition::Leaky (1)"]["severity"], "error")
-        self.assertIn("BaptistePerkEmpowered", audit.explicit_timeout_buffs(
-            audit.Tree(Path(audit.__file__).resolve().parent.parent)))
+        self.assertEqual(found["BuffDefinition::Codec (8)"]["severity"], "error")
+
+        path.write_text(module.replace("instance: handle(instance)", "instance: handle(other)"), encoding="utf-8")
+        self.assertEqual(self.find("f24_zero_missing_cancel")[entity]["severity"], "error")
+
+        # The same definition can also be granted independently of Reap.
+        path.write_text(module + "fn other() { grant(other, Def::BaptistePerkEmpowered, 3.); }", encoding="utf-8")
+        uncovered = self.find("f24_zero_missing_cancel")[entity]
+        self.assertEqual((uncovered["severity"], uncovered["line"]), ("error", len(module.splitlines()) + 1))
+
+    def test_checked_in_timeouts_exclude_unrelated_reveals(self):
+        managed = audit.explicit_timeout_buffs(audit.Tree(Path(audit.__file__).resolve().parent.parent))
+        self.assertIn("BaptistePerkEmpowered", managed)
+        self.assertIn("Withdraw", managed)
+        self.assertNotIn("Revealed", managed)
 
     def test_buff_f24_one_in_cancel_list_flags_warn(self):
         found = self.find("f24_one_redundant_cancel")

@@ -3913,6 +3913,62 @@ mod tests {
     }
 
     #[test]
+    fn rise_seek_between_death_and_respawn_drops_simulation_equipment_grants() {
+        use crate::abilities::hero_wire;
+        use halcyon_sim::{BasicItem, World};
+
+        let mut world = World::new(13, 10);
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let hero = world.entities[0].id;
+        let actor = u32::from(messages::wire_id(hero));
+        let killer = u32::from(messages::wire_id(world.entities[5].id));
+        let visible = BTreeSet::from([actor]);
+        world.entities.set_gold(0, 5000);
+        for (item, definition) in [
+            (BasicItem::SprintBoots, BuffDefinition::ItemSprintBoots),
+            (
+                BasicItem::StormguardBanner,
+                BuffDefinition::ItemStormguardBanner,
+            ),
+            (BasicItem::Stormcrown, BuffDefinition::ItemStormcrown),
+        ] {
+            world.purchase(hero, item).unwrap();
+            let buff = world
+                .active_actor_buffs(hero)
+                .into_iter()
+                .find(|b| hero_wire::sim_buff_to_wire(b.kind) == Some(definition))
+                .unwrap();
+            let grant = hero_wire::packets::apply_buff(
+                actor,
+                actor,
+                buff.instance,
+                definition,
+                buff.remaining_seconds,
+            )
+            .unwrap();
+            let mut effects = Effects::default();
+            effects.observe_for(0, &[grant], true);
+            let mut checkpoint = Vec::new();
+            effects.append_snapshot(1, &visible, &mut checkpoint, true);
+            assert_eq!(checkpoint.len(), 1, "{definition:?}");
+
+            // The client clears the grant on ActorDeath without a CancelBuff.
+            effects.observe_for(2, &[Message::actor_death(actor, killer)], true);
+            checkpoint.clear();
+            effects.append_snapshot(3, &visible, &mut checkpoint, true);
+            assert!(checkpoint.is_empty(), "{definition:?}");
+
+            let inventory = BuffPrefix::timed_self(
+                actor,
+                scene::spawn_stage::periodic_instance(definition, hero),
+                definition,
+                buff.remaining_seconds,
+            );
+            assert!(scene::hero_passives::persists_through_death(inventory));
+        }
+    }
+
+    #[test]
     fn solo_checkpoints_keep_intrinsic_passives_across_death_but_drop_temporary_buffs() {
         // Solo c65272bb chunk 0, Tony 1521. His durability and Rise tuning
         // have the same instances throughout all fourteen checkpoints.
