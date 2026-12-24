@@ -592,7 +592,8 @@ pub(crate) fn expire_timed_visibility(
         let mut state = *visibility;
         if let Some(kit) = kit {
             state.stealthed &= kit.0.stealth_until == 0 || tick < kit.0.stealth_until;
-            state.untargetable &= kit.0.untargetable_until == 0 || tick < kit.0.untargetable_until;
+            let until = kit.0.effective_untargetable_until();
+            state.untargetable &= until == 0 || tick < until;
         }
         for (team, until) in ability.status.attack_reveal_until.into_iter().enumerate() {
             if until != 0 && tick >= until {

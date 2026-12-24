@@ -187,7 +187,7 @@ fn attach(ctx: &mut HeroKitContext<'_, '_>, host: u32, origin: Position) {
         );
     }
     ctx.cleanse_cc(ctx.caster);
-    ctx.set_untargetable(ctx.caster, duration);
+    ctx.on_untargetable_granted(ctx.caster);
     ctx.room.place_spell_actor(ctx.caster, center, ctx.events);
     crate::heroes::native::chakram::pause(ctx.room, ctx.caster);
 }
@@ -241,16 +241,12 @@ fn finish(ctx: &mut HeroKitContext<'_, '_>, host: u32, aim: Option<Position>) {
     let Some(ShimmerStrike::Attached {
         origin,
         pulse,
-        end,
         next_pulse,
         ..
     }) = state
     else {
         return;
     };
-    if ctx.kit_or_insert().untargetable_until == end {
-        ctx.kit_or_insert().untargetable_until = 0;
-    }
     ctx.room
         .entities
         .sync_visibility_flags(ctx.caster, ctx.tick);

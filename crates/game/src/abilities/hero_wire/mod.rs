@@ -2895,7 +2895,6 @@ pub(crate) fn resolve_sim_buff_for_actor(
             // - Ringo B (`Twirling Silver`, 381) already includes its move-speed visual (`21`).
             // - Glaive Bloodsong (`411`) already represents the stack bonus (`StatBoost`, 5).
             // - Taka Ki (`502`) & Kaku (`507`) already cover self `StatBoost` (`5`) and `FlatSpeedBoost` (`21`).
-            // - Idris Shimmer Strike (`831`, `834`, `27`, `835`) already covers self `Untargetable` (`28`).
             if hero == Some(EntityTemplate::Ringo) && kind == SimBuffKind::MoveSpeedBoost {
                 return None;
             }
@@ -2905,12 +2904,6 @@ pub(crate) fn resolve_sim_buff_for_actor(
             if hero == Some(EntityTemplate::Sayoc)
                 && target_id == source_id
                 && matches!(kind, SimBuffKind::StatBoost | SimBuffKind::MoveSpeedBoost)
-            {
-                return None;
-            }
-            if hero == Some(EntityTemplate::Idris)
-                && target_id == source_id
-                && kind == SimBuffKind::Untargetable
             {
                 return None;
             }

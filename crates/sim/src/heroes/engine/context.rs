@@ -1206,11 +1206,13 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             return;
         }
         let until = self.tick + dur;
+        let k = self.kit_or_insert_at(target_idx);
+        k.untargetable_until = k.untargetable_until.max(until);
+        self.on_untargetable_granted(target_idx);
+    }
+
+    pub(crate) fn on_untargetable_granted(&mut self, target_idx: usize) {
         let actor_id = self.room.entities[target_idx].id;
-        {
-            let k = self.kit_or_insert_at(target_idx);
-            k.untargetable_until = k.untargetable_until.max(until);
-        }
         self.room
             .entities
             .sync_visibility_flags(target_idx, self.tick);

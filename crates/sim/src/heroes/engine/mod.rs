@@ -2241,6 +2241,7 @@ pub(crate) struct HeroKitState {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rona_whirlwind_fortification: Option<RonaWhirlwindFortification>,
     pub unstoppable_until: u64,
+    /// Generic grants only. Shimmer Strike owns its attachment and its presentation.
     pub untargetable_until: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stealth_source: Option<StealthSource>,
@@ -2300,6 +2301,15 @@ pub(crate) enum MusicalNote {
 }
 
 impl HeroKitState {
+    pub(crate) fn effective_untargetable_until(&self) -> u64 {
+        use crate::heroes::kits::shimmer_strike::ShimmerStrike;
+
+        match self.shimmer_strike {
+            Some(ShimmerStrike::Attached { end, .. }) => self.untargetable_until.max(end),
+            _ => self.untargetable_until,
+        }
+    }
+
     /// Removing a mark ends all of its contributions, including a curve
     /// bound to another hero. Unrelated equipment and spells keep running.
     pub(crate) fn retain_marks(&mut self, mut keep: impl FnMut(u8, &MarkInstance) -> bool) {

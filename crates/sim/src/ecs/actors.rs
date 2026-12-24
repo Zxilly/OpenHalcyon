@@ -994,7 +994,7 @@ impl Actors<'_> {
         let kit = self.ecs.get::<HeroKitComponent>(handle);
         let cur = self.visibility_state(index);
         let stealthed = kit.is_some_and(|k| tick < k.0.stealth_until);
-        let untargetable = kit.is_some_and(|k| tick < k.0.untargetable_until);
+        let untargetable = kit.is_some_and(|k| tick < k.0.effective_untargetable_until());
         let attack_revealed_mask = (u8::from(ability.status.attack_reveal_until[0] > tick))
             | (u8::from(ability.status.attack_reveal_until[1] > tick) << 1);
         self.set_visibility_state(

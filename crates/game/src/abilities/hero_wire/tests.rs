@@ -8666,21 +8666,111 @@ async fn ringo_and_glaive_still_clear_their_attack_overrides() {
 }
 
 #[tokio::test]
-async fn idris_untargetable_is_covered_by_its_own_package() {
-    let round_trip = |hero: EntityTemplate, on_self: bool| {
-        let (shared, _, _, _) = setup_5v5_room_with_two_peers(
-            hero.as_raw(),
-            EntityTemplate::Glaive.as_raw(),
+async fn idris_shimmer_strike_and_lorelai_untargetability_are_independent() {
+    use halcyon_sim::Command;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Scenario {
+        WaterwallOnly,
+        ShimmerOnly,
+        Overlap,
+        EarlyLeap,
+    }
+    use Scenario::*;
+    for scenario in [WaterwallOnly, ShimmerOnly, Overlap, EarlyLeap] {
+        let waterwall = scenario != ShimmerOnly;
+        let shimmer = scenario != WaterwallOnly;
+        let (shared, _, _, _) = setup_room_with_two_peers(
+            KnownQueue::BlitzBotsSolo,
+            EntityTemplate::Idris.as_raw(),
+            EntityTemplate::Lorelai.as_raw(),
             EntityTemplate::Ringo.as_raw(),
         );
         let mut room = shared.lock().unwrap();
-        let source = room.world.entities[0].id;
-        let target = room.world.entities[usize::from(!on_self)].id;
-        sim_buff_round_trip(&mut room, target, source, SimBuffKind::Untargetable)
-    };
-    let generic = (vec![BuffDefinition::Untargetable.as_raw()], 1);
-    // ff8a37e1: eight Shimmer Strikes carry 831/834/27/835 and never 28.
-    assert_eq!(round_trip(EntityTemplate::Idris, true), (Vec::new(), 0));
-    assert_eq!(round_trip(EntityTemplate::Idris, false), generic);
-    assert_eq!(round_trip(EntityTemplate::Glaive, true), generic);
+        let idris = room.world.entities[0].id;
+        let lorelai = room.world.entities[1].id;
+        let mut state = AbilityWireState::default();
+        let cast = |target| Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::Entity(target),
+        };
+        let advance = |room: &mut Room, state: &mut AbilityWireState, ticks| {
+            let mut grants = Vec::new();
+            for _ in 0..ticks {
+                let events = room.world.step();
+                for message in tick_messages(room, state, &events) {
+                    if let Ok(Fields::BuffApplication(buff)) = message.fields()
+                        && buff.prefix.target == u32::from(wire_id(idris))
+                    {
+                        grants.push(buff.prefix.definition);
+                    }
+                }
+            }
+            grants
+        };
+        if waterwall {
+            room.world.entities.set_ability_ranks(1, [0, 0, 1]);
+            room.world
+                .set_named_talent(
+                    lorelai,
+                    Some(("Talent_Lorelai_TalentC", std::num::NonZeroU8::MIN)),
+                    halcyon_data::GameData::builtin(),
+                )
+                .unwrap();
+            room.world.command(lorelai, cast(idris)).unwrap();
+        }
+        let mut grants = advance(&mut room, &mut state, TICK_HZ);
+        if shimmer {
+            room.world.entities.set_ability_ranks(0, [0, 0, 1]);
+            room.world.command(idris, cast(lorelai)).unwrap();
+        }
+        grants.extend(advance(&mut room, &mut state, TICK_HZ));
+        assert!(room.world.entities.visibility_state(0).untargetable);
+        let count = |def: BuffDefinition| grants.iter().filter(|&&d| d == def.as_raw()).count();
+        for def in [
+            BuffDefinition::IdrisCAttachmentHandler,
+            BuffDefinition::IdrisCAttached,
+            BuffDefinition::Invulnerable,
+            BuffDefinition::IdrisCAttachedLeapModal,
+        ] {
+            assert_eq!(count(def), usize::from(shimmer), "{scenario:?} {def:?}");
+        }
+        assert_eq!(count(BuffDefinition::Untargetable), usize::from(waterwall));
+        let generic = |room: &Room| {
+            room.world
+                .active_actor_buffs(idris)
+                .iter()
+                .any(|buff| buff.kind == SimBuffKind::Untargetable)
+        };
+        assert_eq!(generic(&room), waterwall);
+        if scenario == EarlyLeap {
+            // An early leap leaves Waterwall's shorter grant intact.
+            mage_cast(
+                &mut room,
+                AbilitySlot::C,
+                CastTarget::Point(Position { x: 10., y: 0. }),
+            );
+            advance(&mut room, &mut state, 1);
+            assert!(!state.shimmer.contains_key(&idris));
+            assert!(generic(&room));
+            assert!(room.world.entities.visibility_state(0).untargetable);
+        }
+        // At four seconds Waterwall's talent has expired, but a full
+        // ally attachment started one second later is still active.
+        advance(&mut room, &mut state, 2 * TICK_HZ);
+        assert!(!generic(&room), "{scenario:?}");
+        assert_eq!(
+            room.world.entities.visibility_state(0).untargetable,
+            matches!(scenario, ShimmerOnly | Overlap),
+            "{scenario:?}"
+        );
+        assert!(
+            !state
+                .sim_buffs
+                .values()
+                .any(|buff| buff.definition == BuffDefinition::Untargetable)
+        );
+        advance(&mut room, &mut state, TICK_HZ);
+        assert!(!room.world.entities.visibility_state(0).untargetable);
+    }
 }
