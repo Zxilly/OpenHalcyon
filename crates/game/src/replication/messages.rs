@@ -1040,6 +1040,10 @@ impl ShieldWrite {
                 let (value, set_mode, flags) = match self {
                     Self::Set => (new, 1, [0, 0]),
                     Self::Delta if new == old => continue,
+                    // 8033dd36 has 204 fortified gains and no decay or expiry.
+                    Self::Delta if resource == ActorResource::FortifiedHealth && new < old => {
+                        continue;
+                    }
                     Self::Delta => (new - old, 0, [1, 0]),
                 };
                 out.push(

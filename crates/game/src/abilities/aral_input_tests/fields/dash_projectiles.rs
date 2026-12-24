@@ -167,9 +167,11 @@ async fn blackfeather_rose_offensive_shield_focus_and_tracked_landing() {
                     .collect::<Vec<_>>()
             };
             let hp = change(n - 3);
+            // The shield expires within this window without a negative row.
+            assert_eq!(r.world.entities.view(0).shield_state().fortified_health, 0.);
             assert_eq!(
                 deltas(ActorResource::FortifiedHealth),
-                [(hp.value, hp.set_mode, hp.flags), (-hp.value, 0, [1, 0])],
+                [(hp.value, hp.set_mode, hp.flags)],
                 "{:?}",
                 trace(&sent)
             );

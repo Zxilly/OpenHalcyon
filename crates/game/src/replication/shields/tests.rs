@@ -44,6 +44,124 @@ fn original_aral_barrier_and_fortification_are_signed_additions() {
     }
 }
 
+/// 8033dd36 has 204 Fortified Health gains on Reim and no reduction. The
+/// client runs the decay. Varya's barrier in ff8a37e1 does expire on the wire.
+#[test]
+fn fortified_health_deltas_only_report_gains() {
+    let empty = ActorShieldState::default();
+    // #3587, #3654 and #44916.
+    for (bits, body) in [
+        (
+            0x414b_6667,
+            [0, 0, 5, 0xe1, 0x41, 0x4b, 0x66, 0x67, 5, 0, 1, 0, 0, 0],
+        ),
+        (
+            0x4170_3d71,
+            [0, 0, 5, 0xe1, 0x41, 0x70, 0x3d, 0x71, 5, 0, 1, 0, 0, 0],
+        ),
+        (
+            0x3f80_0000,
+            [0, 0, 5, 0xe1, 0x3f, 0x80, 0, 0, 5, 0, 1, 0, 0, 0],
+        ),
+    ] {
+        let gain = f32::from_bits(bits);
+        let full = state(0., gain);
+        let mut out = Vec::new();
+        ShieldWrite::Delta.append(&mut out, 6, empty, full);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].body, body);
+        ShieldWrite::Delta.append(&mut out, 6, full, state(0., gain * 0.5));
+        ShieldWrite::Delta.append(&mut out, 6, state(0., gain * 0.5), empty);
+        assert_eq!(out.len(), 1);
+    }
+
+    let both = state(90., 40.);
+    let rows = |write: ShieldWrite| {
+        let mut out = Vec::new();
+        write.append(&mut out, 6, both, empty);
+        out.iter()
+            .map(|m| {
+                let row = ResourceChange::read(m).unwrap();
+                (row.resource(), row.value, row.set_mode, row.flags)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(ShieldWrite::Delta),
+        [(ActorResource::Barrier, -90., 0, [1, 0])]
+    );
+    assert_eq!(
+        rows(ShieldWrite::Set),
+        [
+            (ActorResource::Barrier, 0., 1, [0, 0]),
+            (ActorResource::FortifiedHealth, 0., 1, [0, 0]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn casual_aral_keeps_the_fortified_balance_after_a_silent_decay_or_death() {
+    use halcyon_sim::LifecycleEvent;
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    let mut spawn = messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(0),
+        &room.picks,
+        None,
+    );
+    spawn.slot = room.hero_slot(&room.world.entities[0]).unwrap();
+    room.scene_views[0].declarations(&[spawn.encode()]);
+    room.visible[0].insert(1);
+    let mut rx = connect(&mut room, 0);
+    // Later gains are measured from the decayed balance, not the last row.
+    for (current, expected) in [
+        (
+            state(90., 40.),
+            &[
+                (ActorResource::Barrier, 90.),
+                (ActorResource::FortifiedHealth, 40.),
+            ][..],
+        ),
+        (state(90., 15.), &[]),
+        (state(0., 0.), &[(ActorResource::Barrier, -90.)]),
+        (state(0., 25.), &[(ActorResource::FortifiedHealth, 25.)]),
+    ] {
+        replicate(&mut room, current, &[]);
+        let rows: Vec<_> = collect(&mut rx)
+            .iter()
+            .filter_map(ResourceChange::read)
+            .map(|row| {
+                assert_eq!((row.set_mode, row.flags), (0, [1, 0]));
+                (row.resource(), row.value)
+            })
+            .collect();
+        assert_eq!(rows, expected);
+        assert_eq!(room.scene_views[0].mirror.get(1).unwrap().shields, current);
+    }
+    let mut snapshot = Vec::new();
+    messages::append_hero_snapshot(&mut snapshot, &room.world, room.world.entities.view(0));
+    let row = snapshot
+        .iter()
+        .filter_map(ResourceChange::read)
+        .find(|r| r.resource() == ActorResource::FortifiedHealth)
+        .unwrap();
+    assert_eq!((row.set_mode, row.value, row.flags), (1, 25., [0, 0]));
+
+    room.world.entities.set_hp(0, 0.);
+    replicate(
+        &mut room,
+        state(0., 0.),
+        &[LifecycleEvent::Death { id: 1, killer: 4 }.into()],
+    );
+    assert!(
+        !collect(&mut rx)
+            .iter()
+            .filter_map(ResourceChange::read)
+            .any(|row| row.resource() == ActorResource::FortifiedHealth)
+    );
+}
+
 fn damage(source: u32, before: ActorShieldState, after: ActorShieldState, hp_loss: f32) -> Event {
     Event::Combat(CombatEvent::Damage {
         source,
@@ -322,7 +440,7 @@ async fn casual_aral_accounts_for_reflex_per_recipient_before_a_private_impact()
             .filter_map(ResourceChange::read)
             .map(|c| (c.index, c.set_mode, c.value))
             .collect::<Vec<_>>(),
-        [(4, 0, -2.), (5, 0, -7.)]
+        [(4, 0, -2.)]
     );
 }
 
