@@ -316,7 +316,7 @@ impl CombatChildren {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Effects, RiseAbilityTimers, Snapshot};
+    use super::super::{Effects, RiseAbilityTimers, Snapshot, TickPhase};
     use super::*;
     use crate::transport::recording::is_recordable_message;
     use halcyon_data::CombatChildTemplate;
@@ -479,6 +479,7 @@ mod tests {
         Snapshot {
             buff_boundary: 0,
             tick: 10 * TICK_HZ,
+            phase: TickPhase::Before,
             solo_rise: true,
             ability_timers: RiseAbilityTimers::default(),
             reboots: Vec::new(),

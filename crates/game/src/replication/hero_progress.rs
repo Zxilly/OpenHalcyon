@@ -78,7 +78,7 @@ pub(super) fn reconcile_hp(
     }
 }
 
-pub(super) fn uses_secondary_deltas(world: &World, queue: Option<KnownQueue>, id: u32) -> bool {
+pub(crate) fn uses_secondary_deltas(world: &World, queue: Option<KnownQueue>, id: u32) -> bool {
     (queue == Some(KnownQueue::CasualAral)
         || (queue == Some(KnownQueue::SoloBots) && world.is_5v5_enabled()))
         && (world.actor_uses_stamina(id)
@@ -89,8 +89,18 @@ pub(super) fn uses_secondary_deltas(world: &World, queue: Option<KnownQueue>, id
                 })))
 }
 
-/// Live 041D only. Declarations and visibility recovery carry the post-tick
-/// total. The caller must skip events already included in such a snapshot.
+/// Bring a delta-mode bar up to its post-tick balance without replaying casts.
+pub(super) fn reconcile_secondary(
+    mirror: &super::mirror::ClientActorMirror,
+    id: u32,
+    current: f32,
+) -> Option<Message> {
+    let last = mirror.get(id)?.hero.as_ref()?.secondary;
+    let delta = current - last;
+    (delta != 0.).then(|| secondary_change(id, delta, false))
+}
+
+/// Live 041D only. Skip events already covered by a declaration or sight recovery.
 pub(crate) fn secondary_update(
     world: &World,
     queue: Option<KnownQueue>,

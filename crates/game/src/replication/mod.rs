@@ -942,6 +942,41 @@ impl Room {
         sets
     }
 
+    fn append_sight_snapshot(
+        &self,
+        actor_id: u32,
+        team_seats: &[usize],
+        seat_frames: &mut [SeatTickFrame],
+        secondary_redeclared: bool,
+    ) {
+        let mut shared = Vec::new();
+        // Incremental clients already hold the live payout and stack grants.
+        if !self.world.uses_incremental_counters() {
+            hero_progress::append_counter_snapshot(&mut shared, &self.world, actor_id);
+        }
+        let mut reconcile = None;
+        if !secondary_redeclared
+            && let Some((current, _)) = self.world.actor_secondary_resource(actor_id)
+        {
+            if hero_progress::uses_secondary_deltas(&self.world, self.known_queue, actor_id) {
+                reconcile = Some(current);
+            } else {
+                shared.push(hero_progress::secondary_change(actor_id, current, true));
+            }
+        }
+        for &seat in team_seats {
+            let out = &mut seat_frames[seat].phase1_declare_aoi;
+            out.extend_from_slice(&shared);
+            if let Some(current) = reconcile {
+                out.extend(hero_progress::reconcile_secondary(
+                    &self.scene_views[seat].mirror,
+                    actor_id,
+                    current,
+                ));
+            }
+        }
+    }
+
     fn replicate_team_into_frames(
         &mut self,
         team: usize,
@@ -1007,7 +1042,7 @@ impl Room {
             .collect();
         let mut newly_declared = HashSet::new();
         let mut partial_spawns = HashSet::new();
-        let mut bloodrage_redeclared = HashSet::new();
+        let mut secondary_redeclared = HashSet::new();
 
         // Team sight drives 042B and the opposing players' Blitz movement stream.
         let mut current = std::mem::take(&mut self.next_visible[team]);
@@ -1078,14 +1113,14 @@ impl Room {
                     messages::append_hero_snapshot(&mut shared_decls, &self.world, e);
                     fold_blitz::append_blitz_score_snapshot(&mut shared_decls, e);
                 } else {
-                    let bloodrage = self
+                    let secondary = self
                         .world
                         .actor_secondary_resource(id)
                         .map(|(current, _)| current);
-                    if bloodrage.is_some() {
-                        bloodrage_redeclared.insert(id);
+                    if secondary.is_some() {
+                        secondary_redeclared.insert(id);
                     }
-                    let bloodrage_changed = !self.visible[team].contains(&id)
+                    let secondary_changed = !self.visible[team].contains(&id)
                         || frame.events.iter().any(|event| {
                             matches!(
                                 event,
@@ -1139,8 +1174,23 @@ impl Room {
                                     }
                                 }
                             }
-                        } else if bloodrage_changed && let Some(value) = bloodrage {
-                            decls.push(hero_progress::secondary_change(id, value, true));
+                        } else if secondary_changed && let Some(value) = secondary {
+                            if hero_progress::uses_secondary_deltas(
+                                &self.world,
+                                self.known_queue,
+                                id,
+                            ) {
+                                // Keep ADD out of declarations_at so flush applies it once.
+                                seat_frames[*seat].phase1_declare_aoi.extend(
+                                    hero_progress::reconcile_secondary(
+                                        &self.scene_views[*seat].mirror,
+                                        id,
+                                        value,
+                                    ),
+                                );
+                            } else {
+                                decls.push(hero_progress::secondary_change(id, value, true));
+                            }
                         }
                     }
                 }
@@ -1353,30 +1403,12 @@ impl Room {
                     && !was_visible
                     && !newly_declared.contains(&actor_id)
                 {
-                    let mut snap = Vec::new();
-                    // These clients already hold the live payout and stack grants.
-                    if !self.world.uses_incremental_counters() {
-                        hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
-                    }
-                    // Delta kits get no absolute index 3 row on sight entry. b98d3255
-                    // and ff8a37e1 only send signed changes for them.
-                    if !bloodrage_redeclared.contains(&actor_id)
-                        && !hero_progress::uses_secondary_deltas(
-                            &self.world,
-                            self.known_queue,
-                            actor_id,
-                        )
-                        && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
-                    {
-                        snap.push(hero_progress::secondary_change(actor_id, value, true));
-                    }
-                    if !snap.is_empty() {
-                        for &seat in &team_seats {
-                            seat_frames[seat]
-                                .phase1_declare_aoi
-                                .extend(snap.iter().cloned());
-                        }
-                    }
+                    self.append_sight_snapshot(
+                        actor_id,
+                        &team_seats,
+                        seat_frames,
+                        secondary_redeclared.contains(&actor_id),
+                    );
                 }
                 // In modern modes (Blitz / Fold / 5v5), emit the enemy-spotted `0x042B` row
                 // (`hero/other_row`, `mask=1` when spotted / `mask=0` when back in fog) whenever
@@ -1531,30 +1563,12 @@ impl Room {
                 && !newly_declared.contains(&actor_id)
                 && kind == Kind::Hero
             {
-                let mut snap = Vec::new();
-                // These clients already hold the live payout and stack grants.
-                if !self.world.uses_incremental_counters() {
-                    hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
-                }
-                // Delta kits get no absolute index 3 row on sight entry. b98d3255
-                // and ff8a37e1 only send signed changes for them.
-                if !bloodrage_redeclared.contains(&actor_id)
-                    && !hero_progress::uses_secondary_deltas(
-                        &self.world,
-                        self.known_queue,
-                        actor_id,
-                    )
-                    && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
-                {
-                    snap.push(hero_progress::secondary_change(actor_id, value, true));
-                }
-                if !snap.is_empty() {
-                    for &seat in &team_seats {
-                        seat_frames[seat]
-                            .phase1_declare_aoi
-                            .extend(snap.iter().cloned());
-                    }
-                }
+                self.append_sight_snapshot(
+                    actor_id,
+                    &team_seats,
+                    seat_frames,
+                    secondary_redeclared.contains(&actor_id),
+                );
             }
         }
 
@@ -2296,7 +2310,7 @@ impl Room {
                 } else if stream_set.contains(&id)
                     && (full_broadcast || previous.contains(&id))
                     && !newly_declared.contains(&id)
-                    && !bloodrage_redeclared.contains(&id)
+                    && !secondary_redeclared.contains(&id)
                 {
                     if let Some(plays) = frame.contacts.stamina_plays(ev_idx) {
                         // Keep the debit and its plays together, after the

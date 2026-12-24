@@ -754,6 +754,8 @@ pub(crate) struct HeroPresentation {
     pub(crate) template: u32,
     pub(crate) skin: u32,
     pub(crate) team: u32,
+    pub(crate) secondary: f32,
+    max_secondary: f32,
     pub(crate) position: [f32; 3],
     /// Only 03F8 and 03F9 actually delivered to this seat establish a route.
     pub(crate) waypoint: Option<Position>,
@@ -1035,6 +1037,8 @@ impl ClientActorMirror {
                         template: spawn.template,
                         skin: spawn.skin,
                         team: spawn.team,
+                        secondary: spawn.alt_energy,
+                        max_secondary: spawn.max_alt_energy + spawn.max_alt_energy_bonus,
                         position: spawn.position,
                         waypoint: None,
                         death: spawn.death_state,
@@ -1206,6 +1210,16 @@ impl ClientActorMirror {
                 let Some(actor) = self.actors.get_mut(&id) else {
                     return;
                 };
+                if attr.index == AttributeChange::MAX_ALT_ENERGY_INDEX
+                    && let Some(hero) = &mut actor.hero
+                {
+                    hero.max_secondary = if attr.set_mode == 0 {
+                        hero.max_secondary + attr.value
+                    } else {
+                        attr.value
+                    };
+                    hero.secondary = hero.secondary.min(hero.max_secondary);
+                }
                 // In c65272bb, actors 1515 and 1517 gain 150 current HP
                 // between the 10s and 20s snapshots solely from this flat
                 // item modifier. Purchases are observed once, before flush.
@@ -1540,6 +1554,19 @@ impl ClientActorMirror {
                             return;
                         }
                         ActorResource::Hp => &mut actor.last_known_hp,
+                        ActorResource::SecondaryResource => {
+                            if let Some(hero) = &mut actor.hero {
+                                // Stamina pulses continue even at capacity.
+                                hero.secondary = if change.set_mode == 0 {
+                                    (hero.secondary + change.value)
+                                        .max(0.)
+                                        .min(hero.max_secondary)
+                                } else {
+                                    change.value
+                                };
+                            }
+                            return;
+                        }
                         ActorResource::Barrier => &mut actor.shields.barrier,
                         ActorResource::FortifiedHealth => &mut actor.shields.fortified_health,
                         _ => return,

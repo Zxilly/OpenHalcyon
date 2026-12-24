@@ -349,8 +349,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aral_stamina_does_not_replay_a_hidden_spend_or_pair_an_unrelated_change() {
+    async fn aral_stamina_reconciles_hidden_spending_without_replaying_the_cast() {
         with_hero("Idris", |room, rx| {
+            let initial = room.world.kit_resource(1);
             let mut events = release(
                 room,
                 AbilitySlot::A,
@@ -359,18 +360,15 @@ mod tests {
             room.visible[0].remove(&1);
             room.replicate(&events);
             let frames = drain(rx);
-            assert!(
-                !frames
-                    .iter()
-                    .any(|m| is_debit(m) || m.is(Opcode::PlayPointAbility))
-            );
-            // Sight entry does not rebase a kit whose live rows are deltas.
+            assert!(!frames.iter().any(|m| m.is(Opcode::PlayPointAbility)));
             assert!(room.visible[0].contains(&1));
-            assert!(
-                !frames.iter().any(|m| ResourceChange::read(m).is_some_and(
-                    |r| r.actor == 1500 && r.resource() == ActorResource::SecondaryResource
-                ))
-            );
+            let changes: Vec<_> = frames
+                .iter()
+                .filter_map(ResourceChange::read)
+                .filter(|r| r.actor == 1500 && r.resource() == ActorResource::SecondaryResource)
+                .map(|r| (r.set_mode, r.flags, r.value))
+                .collect();
+            assert_eq!(changes, [(0, [1, 0], room.world.kit_resource(1) - initial)]);
             let i = events
                 .iter()
                 .position(|e| {

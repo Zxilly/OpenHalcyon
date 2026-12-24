@@ -26,10 +26,19 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
 };
 
-/// Closed, seat-scoped scene state captured before the boundary tick advances.
+/// A chunk boundary can be stamped with the next tick, while a reconnect
+/// captures the scene after the stamped tick has already run.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TickPhase {
+    Before,
+    After,
+}
+
+/// Closed, seat-scoped scene state frozen at capture time.
 pub(crate) struct Snapshot {
     pub(super) buff_boundary: u64,
     pub(crate) tick: u64,
+    phase: TickPhase,
     solo_rise: bool,
     ability_timers: RiseAbilityTimers,
     reboots: Vec<reboot::Resume>,
@@ -153,6 +162,17 @@ impl Snapshot {
                     if hidden && let Some(last) = view.mirror.get(actor.id) {
                         hero.position[0] = last.last_known_pos.x;
                         hero.position[2] = last.last_known_pos.y;
+                        // The next reveal adds the missed balance relative to
+                        // this seat's last 03F3 or 041D, even after a seek.
+                        if let Some(sent) = &last.hero
+                            && replication::hero_progress::uses_secondary_deltas(
+                                &room.world,
+                                room.known_queue,
+                                actor.id,
+                            )
+                        {
+                            hero.alt_energy = sent.secondary;
+                        }
                         if actor.hp() > 0.0 && last.last_known_hp > 0.0 {
                             // The public limit includes equipment and level
                             // growth. Never replace this seat's last observed
@@ -429,6 +449,11 @@ impl Snapshot {
         Self {
             buff_boundary: room.wire_buff_instances.boundary(),
             tick,
+            phase: if room.world.tick < tick {
+                TickPhase::Before
+            } else {
+                TickPhase::After
+            },
             solo_rise,
             ability_timers,
             reboots: reboot::Resume::capture(&room.world, Some(viewer.team)),
@@ -590,7 +615,14 @@ impl Snapshot {
         effects
             .children
             .append(self.tick, &mut visible, &mut out, deltas);
-        effects.append_observed(self.tick, &visible, &masked, &mut out, self.solo_rise);
+        effects.append_observed(
+            self.tick,
+            self.phase,
+            &visible,
+            &masked,
+            &mut out,
+            self.solo_rise,
+        );
         for reboot in &self.reboots {
             reboot.append(&mut out);
         }
@@ -1223,7 +1255,14 @@ impl Effects {
         out: &mut Batch,
         solo_rise: bool,
     ) {
-        self.append_observed(tick, visible, &BTreeSet::new(), out, solo_rise);
+        self.append_observed(
+            tick,
+            TickPhase::Before,
+            visible,
+            &BTreeSet::new(),
+            out,
+            solo_rise,
+        );
         if solo_rise {
             promote_rise_grants(out);
         }
@@ -1232,6 +1271,7 @@ impl Effects {
     fn append_observed(
         &self,
         tick: u64,
+        phase: TickPhase,
         visible: &BTreeSet<u32>,
         masked_blitz: &BTreeSet<u32>,
         out: &mut Batch,
@@ -1283,10 +1323,11 @@ impl Effects {
                 let remaining = (end - now) as f32;
                 let shopping_delay = prefix.definition
                     == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw();
-                // The delay never expires locally. A checkpoint on the unlock
-                // tick precedes that tick's 0445, so it must still declare the
-                // instance those cancels address.
-                if remaining < 0. || (remaining == 0. && !shopping_delay) {
+                // Only a pre-tick checkpoint still needs the instance for
+                // 0445. A disconnected recorder may have missed that cancel.
+                if remaining < 0.
+                    || (remaining == 0. && !(shopping_delay && phase == TickPhase::Before))
+                {
                     continue;
                 }
                 if shopping_delay {
@@ -2959,6 +3000,7 @@ mod tests {
         let snapshot = Snapshot {
             buff_boundary: 0,
             tick: TICK_HZ,
+            phase: TickPhase::Before,
             solo_rise: false,
             ability_timers: RiseAbilityTimers::default(),
             reboots: Vec::new(),
@@ -4181,6 +4223,43 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn solo_rise_unlock_keeps_shopping_delay_only_in_the_pre_tick_checkpoint() {
+        use crate::transport::recording::{Opening, rejoin::control_scene};
+        use tokio::sync::{mpsc, watch};
+
+        let (_rooms, _, shared, _rx, initial) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let unlock = room.world.match_prep_ticks().unwrap();
+        assert_eq!(unlock, 200);
+        let delays = |batch: &[Message]| {
+            batch.iter().filter(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                if b.prefix.definition == BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw()))
+                .count()
+        };
+        let effects = room.replay_effects.clone();
+        effects.lock().observe(0, &initial);
+        room.world.tick = unlock - 1;
+        let checkpoint = Snapshot::capture(&room, 0, unlock);
+        let player = room.players[0];
+        let generation = room.seats[0].gameplay_peer().unwrap().generation;
+        room.detach(0, 0, generation);
+        room.tick();
+        assert_eq!(room.world.tick, unlock);
+
+        // The disconnected recorder did not observe the unlock cancellations.
+        let (tx, _rx) = mpsc::channel(64);
+        room.attach(player, tx, watch::channel(false).0).unwrap();
+        let response = control_scene(&mut room);
+        let opening = Opening::capture(&room, 0, &response);
+        assert_eq!(opening.snapshot.tick, checkpoint.tick);
+        assert_eq!(delays(&response), 0);
+        let effects = effects.lock();
+        assert_eq!(delays(&checkpoint.render(&effects)), 10);
+        assert_eq!(delays(&opening.snapshot.render(&effects)), 0);
+    }
+
     /// c65272bb.1 declares definition 255 for all ten heroes at 10.042 s. The
     /// 0445 rows later in the same chunk address those ten instances.
     #[test]
@@ -4208,7 +4287,14 @@ mod tests {
         let visible: BTreeSet<u32> = (FIRST_ACTOR..FIRST_ACTOR + HEROES).collect();
         let masked = BTreeSet::new();
         let mut keyframe = Vec::new();
-        effects.append_observed(PREP_TICKS, &visible, &masked, &mut keyframe, true);
+        effects.append_observed(
+            PREP_TICKS,
+            TickPhase::Before,
+            &visible,
+            &masked,
+            &mut keyframe,
+            true,
+        );
         let mut declared = BTreeSet::new();
         for message in &keyframe {
             assert!(crate::transport::recording::is_recordable_message(
@@ -4256,7 +4342,7 @@ mod tests {
         effects.observe(PREP_TICKS, &cancels);
         for tick in [PREP_TICKS, PREP_TICKS + 1, 2 * PREP_TICKS] {
             let mut later = Vec::new();
-            effects.append_observed(tick, &visible, &masked, &mut later, true);
+            effects.append_observed(tick, TickPhase::Before, &visible, &masked, &mut later, true);
             assert!(later.is_empty(), "cancelled delay redeclared at {tick}");
         }
     }

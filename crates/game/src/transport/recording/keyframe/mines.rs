@@ -41,6 +41,7 @@ fn scene() -> Snapshot {
     Snapshot {
         buff_boundary: 0,
         tick,
+        phase: TickPhase::Before,
         solo_rise: false,
         ability_timers: RiseAbilityTimers::default(),
         reboots: Vec::new(),

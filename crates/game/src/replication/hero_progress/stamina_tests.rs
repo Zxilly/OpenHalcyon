@@ -90,16 +90,20 @@ fn attach(room: &mut Room, player: Uuid) -> (u64, mpsc::Receiver<Delivery>) {
 }
 
 fn receive(rx: &mut mpsc::Receiver<Delivery>) -> (Vec<f32>, Vec<ResourceChange>) {
+    receive_for(rx, 1500)
+}
+
+fn receive_for(rx: &mut mpsc::Receiver<Delivery>, actor: u32) -> (Vec<f32>, Vec<ResourceChange>) {
     let mut declarations = Vec::new();
     let mut changes = Vec::new();
     for message in std::iter::from_fn(|| rx.try_recv().ok()).flat_map(Delivery::into_records) {
         if message.is(Opcode::HeroSpawn) {
             let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body).unwrap();
-            if spawn.actor == 1500 {
+            if spawn.actor == actor {
                 declarations.push(spawn.alt_energy);
             }
         } else if let Some(change) = ResourceChange::read(&message)
-            && change.actor == 1500
+            && change.actor == actor
             && change.resource() == ActorResource::SecondaryResource
         {
             changes.push(change);
@@ -209,6 +213,110 @@ async fn aral_stamina_replays_each_step_and_rebases_only_on_reconnect() {
     assert!(declarations.is_empty());
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].set_mode, 0);
+}
+
+#[tokio::test]
+async fn aral_stamina_reconciles_a_hidden_impale_and_regen_on_sight_entry() {
+    const LANCE: usize = 5;
+    let (rooms, match_id, player) = casual_aral();
+    let shared = rooms.room(match_id).unwrap();
+    let mut room = shared.lock().unwrap();
+    let (_, mut rx) = attach(&mut room, player);
+    room.phase(RoomPhase::Running);
+    room.world
+        .select_hero(LANCE, "Lance", halcyon_data::GameData::builtin())
+        .unwrap();
+    room.picks[LANCE].name = "Lance".into();
+    room.world.enable_builtin_hero_kits();
+    room.world.tick = 40 * TICK_HZ;
+    room.world.entities.set_ability_ranks(LANCE, [1, 0, 0]);
+    let id = room.world.entities[LANCE].id;
+    let actor = u32::from(wire_id(id));
+    let team = usize::from(room.world.entities[0].team);
+    let center = Position { x: 0., y: 0. };
+    room.world.entities.set_position(0, center);
+    room.world.entities.set_position(LANCE, center);
+    room.replicate(&[]);
+    assert_eq!(receive_for(&mut rx, actor), (vec![100.], vec![]));
+
+    // A live pulse at capacity is still sent, but cannot overfill the bar.
+    for _ in 0..2 {
+        let events = room.world.step();
+        room.replicate(&events);
+    }
+    assert_eq!(receive_for(&mut rx, actor).1[0].value, 2.5);
+    let pad = room.world.aral_hero_pad(id).unwrap();
+    room.world.entities.set_position(LANCE, pad);
+    room.replicate(&[]);
+    assert!(!room.visible[team].contains(&id));
+    room.world
+        .command(
+            id,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(center),
+            },
+        )
+        .unwrap();
+    for _ in 0..45 {
+        let events = room.world.step();
+        room.replicate(&events);
+        assert!(!room.visible[team].contains(&id));
+        assert_eq!(receive_for(&mut rx, actor), (vec![], vec![]));
+    }
+    assert_eq!(room.world.kit_resource(id), 72.5);
+    // Seeking in fog must use the same starting balance as the live viewer.
+    let checkpoint =
+        crate::transport::recording::keyframe::Snapshot::capture(&room, 0, room.world.tick + 1);
+    let saved = checkpoint
+        .render_observed(&[])
+        .into_iter()
+        .filter(|m| m.is(Opcode::HeroSpawn))
+        .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+        .find(|spawn| spawn.actor == actor)
+        .unwrap();
+    assert_eq!(saved.alt_energy, 100.);
+
+    // Return on a pulse. Its credit belongs in the net correction exactly once.
+    room.world.entities.set_position(LANCE, center);
+    let mut balance = 100.;
+    for expected in [Some(-25.), None, Some(2.5)] {
+        let events = room.world.step();
+        room.replicate(&events);
+        assert!(room.visible[team].contains(&id));
+        let (declarations, changes) = receive_for(&mut rx, actor);
+        assert!(declarations.is_empty());
+        assert_eq!(
+            changes.len(),
+            usize::from(expected.is_some()),
+            "{changes:?}"
+        );
+        for change in changes {
+            assert_eq!((change.set_mode, change.flags), (0, [1, 0]));
+            assert_eq!(Some(change.value), expected);
+            balance += change.value;
+        }
+        assert_eq!(balance, room.world.kit_resource(id));
+    }
+
+    // On a second reveal only the new, hidden credit is missing.
+    room.world.entities.set_position(LANCE, pad);
+    for _ in 0..2 {
+        let events = room.world.step();
+        room.replicate(&events);
+        assert_eq!(receive_for(&mut rx, actor), (vec![], vec![]));
+    }
+    room.world.entities.set_position(LANCE, center);
+    room.replicate(&[]);
+    let (declarations, changes) = receive_for(&mut rx, actor);
+    assert!(declarations.is_empty());
+    assert_eq!(changes.len(), 1);
+    let change = &changes[0];
+    assert_eq!(
+        (change.set_mode, change.flags, change.value),
+        (0, [1, 0], 2.5)
+    );
+    assert_eq!(balance + change.value, room.world.kit_resource(id));
 }
 
 /// Allies and enemies re-enter sight on separate paths. Kits without live
