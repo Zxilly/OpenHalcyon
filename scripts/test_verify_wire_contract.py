@@ -10,7 +10,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verify_wire_contract import (
-    BlitzBoosts, HERO_TEMPLATE_NAMES, RiverBoosts, WalkSlows, live_vgr_records, verify_replay, vgr_records,
+    BlitzBoosts, HERO_TEMPLATE_NAMES, RiverBoosts, WalkSlows, absorb_damage, live_vgr_records, verify_replay, vgr_records,
 )
 
 
@@ -2178,8 +2178,8 @@ class StatefulInvariantTests(unittest.TestCase):
     def resource(self, t, value, index=4, mode=0):
         return frame(t, 0x041D, struct.pack(">IfBB4x", self.ACTOR, value, index, mode))
 
-    def grant(self, t, instance, definition=500, bits=INFINITE):
-        return frame(t, 0x043E, struct.pack(">IIHIH", self.ACTOR, self.ACTOR, bits, instance, definition))
+    def grant(self, t, instance, definition=500, bits=INFINITE, actor=ACTOR):
+        return frame(t, 0x043E, struct.pack(">IIHIH", actor, actor, bits, instance, definition))
 
     def cancel(self, t, instance):
         return frame(t, 0x0445, struct.pack(">II", self.ACTOR, instance))
@@ -2201,6 +2201,42 @@ class StatefulInvariantTests(unittest.TestCase):
         self.assertTrue(self.audit(self.resource(5.0, 90.0), hit, self.resource(7.0, -60.0))[name]["pass"])
         self.assertFalse(self.audit(self.resource(5.0, 90.0), hit, self.resource(7.0, -90.0))[name]["pass"])
         self.assertFalse(self.audit(self.resource(5.0, -20.0, index=5))[name]["pass"])
+
+    def test_barrier_before_half_damage_fortification(self):
+        name = "barrier_fortified_delta_conservation"
+        hit = frame(6.0, 0x041E, struct.pack(">IIfHBB6x", self.ACTOR, 1501, -20.0, 5, 0, 0))
+        for barrier, fortified, left, loss in [(0, 40, 30, 10), (8, 40, 34, 6), (8, 3, 0, 9)]:
+            with self.subTest(barrier=barrier, fortified=fortified):
+                pools = {4: barrier, 5: fortified}
+                self.assertEqual(absorb_damage(pools, 20), loss)
+                self.assertEqual(pools, {4: 0, 5: left})
+                start = self.spawn(5.0, 1.3, barrier, fortified)
+                self.assertTrue(self.audit(start, hit, self.resource(7.0, -left, index=5))[name]["pass"])
+                self.assertFalse(self.audit(start, hit, self.resource(7.0, -left - 2, index=5))[name]["pass"])
+
+    def test_live_instances_are_global_until_cancel_destroy_or_expiry(self):
+        name = "buff_instance_lifecycle_valid"
+        first = self.grant(5.0, 7)
+        other = self.grant(7.0, 7, actor=1501)
+        self.assertFalse(self.audit(first, other)[name]["pass"])
+        destroy = frame(6.0, 0x040B, struct.pack(">I", self.ACTOR))
+        for end in [self.cancel(6.0, 7), destroy]:
+            self.assertTrue(self.audit(first, end, other, strict=True)[name]["pass"])
+        short = self.grant(5.0, 7, bits=0x3C00)
+        self.assertTrue(self.audit(short, other, strict=True)[name]["pass"])
+        extend = frame(5.5, 0x0441, struct.pack(">IIf", self.ACTOR, 7, 10.0))
+        self.assertFalse(self.audit(short, extend, other)[name]["pass"])
+
+    def test_explicit_cancel_ends_grant_even_during_opening_grace(self):
+        name = "buff_instance_lifecycle_valid"
+        ended = self.grant(5.0, 7), self.cancel(6.0, 7)
+        for t in (6.0, 20.0):
+            self.assertFalse(self.audit(*ended, self.cancel(t, 7), strict=True)[name]["pass"])
+        self.assertTrue(self.audit(*ended, self.grant(7.0, 7), self.cancel(8.0, 7), strict=True)[name]["pass"])
+        withdraw = self.grant(16.0, 7, definition=25), self.cancel(20.0, 7)
+        timeout = frame(20.0, 0x0446, struct.pack(">II", self.ACTOR, 7))
+        self.assertTrue(self.audit(*withdraw, timeout, strict=True)[name]["pass"])
+        self.assertFalse(self.audit(*withdraw, timeout, timeout, strict=True)[name]["pass"])
 
     def test_buff_instance_id_out_of_range_and_duplicate_live_fails(self):
         name = "buff_instance_lifecycle_valid"
@@ -2238,11 +2274,28 @@ class StatefulInvariantTests(unittest.TestCase):
         self.assertTrue(self.audit(teleport[1])[name]["pass"])
         self.assertTrue(self.audit(dash, teleport[0], mode=b"*GameMode_Blitz_3v3*", height=0.0)[name]["pass"])
 
+    def test_zero_height_stop_fails_without_a_later_declaration(self):
+        name = "terrain_elevation_preserved"
+        stop = frame(5.0, 0x03FB, struct.pack(">IfffB", self.ACTOR, 1.0, 0.0, 2.0, 0))
+        self.assertFalse(self.audit(stop)[name]["pass"])
+        self.assertFalse(self.audit(stop, mode=b"*GameMode_5v5_SoloBots*")[name]["pass"])
+        self.assertTrue(self.audit(stop, mode=b"*GameMode_Blitz_3v3*")[name]["pass"])
+
     def test_declaration_with_the_elevation_before_the_last_stop_is_reported(self):
         name = "terrain_elevation_preserved"
         stop = frame(5.0, 0x03FB, struct.pack(">IfffB", self.ACTOR, 1.0, 0.037, 2.0, 0))
         self.assertTrue(self.audit(stop, self.spawn(6.0, 1.297))[name]["advisory"])
         self.assertIsNone(self.audit(stop, self.spawn(6.0, 0.037))[name]["advisory"])
+
+    def test_flyout_widths_match_captured_blocked_status(self):
+        name = "flyout_0440_status_parameter_valid"
+        # lyra_bulwark.tsv, actor 1501 at 73697 ms, with four padding bytes.
+        body = bytes.fromhex("000005dd0007ffffffff00000000")
+        for size in (0, 6, 9, 10, 11, 12, 13, 14, 15, 18):
+            with self.subTest(size=size):
+                result = self.audit(frame(5.0, 0x0440, (body + bytes(4))[:size]))[name]
+                self.assertEqual(result["pass"], size in (10, 14))
+                self.assertIn("1 flyouts", result["value"])
 
     def test_flyout_0440_status_requires_0xffffffff_parameter(self):
         name = "flyout_0440_status_parameter_valid"

@@ -2258,6 +2258,7 @@ ORPHAN_GRACE_SECONDS = 15.0
 RESPAWN_APPROACH_FLAG = 1
 ELEVATED_MODES = (b"GameMode_Aral_", b"GameMode_5v5_")
 FLYOUT = struct.Struct(">IHI")
+FLYOUT_PADDED_SIZE = 14
 FLYOUT_NO_PARAMETER = 0xFFFFFFFF
 FLYOUT_LAST_STATUS = 19
 FLYOUT_LAST_SELECTOR = 24
@@ -2280,12 +2281,22 @@ def snapshot_rows(records):
             snapshot = False
 
 
+def absorb_damage(pools, damage):
+    """Spend the barrier first, then fortify at most half the remaining hit. Return HP loss."""
+    blocked = min(pools[RESOURCE_BARRIER], damage)
+    pools[RESOURCE_BARRIER] -= blocked
+    remaining = damage - blocked
+    fortified = min(pools[RESOURCE_FORTIFIED], remaining * 0.5)
+    pools[RESOURCE_FORTIFIED] -= fortified
+    return remaining - fortified
+
+
 def shield_balance_check(records):
     """Follow both shield pools through grants, absorbed damage and checkpoints.
 
     The client absorbs 041E damage itself. In official Rise c65272bb actor 1517
     holds 90 barrier at 49.21 s and 70.8 at the 50.04 s checkpoint, without a
-    041D between them. Fortified health absorbs before the barrier.
+    041D between them.
     """
     pools = {}
     barrier_sets, underflows, changes = [], [], 0
@@ -2301,11 +2312,7 @@ def shield_balance_check(records):
         elif op == OP_HEALTH_IMPACT and len(body) >= 12:
             actor, _, operand = struct.unpack_from(">IIf", body)
             if actor in pools:
-                damage = max(0.0, -operand)
-                for index in (RESOURCE_FORTIFIED, RESOURCE_BARRIER):
-                    absorbed = min(pools[actor][index], damage)
-                    pools[actor][index] -= absorbed
-                    damage -= absorbed
+                absorb_damage(pools[actor], max(0.0, -operand))
         elif op == OP_MOD_RES and len(body) >= 10:
             actor, value, index, mode = struct.unpack_from(">IfBB", body)
             # Only a hero declaration supplies a complete opening balance.
@@ -2341,7 +2348,15 @@ def buff_lifecycle_check(records):
     Every r24 recording does both, so these known defects are advisories. Use
     `--strict-advisories` to reject them.
     """
-    live, seen = {}, set()
+    live, owners, seen = {}, {}, set()
+    withdraw_callbacks = {}
+
+    def end(key):
+        grant = live.pop(key, None)
+        if grant is not None:
+            del owners[key[1]]
+        return grant
+
     invalid, renewed, orphans = [], [], []
     highest = wide = 0
     first_time = records[0][1] if records else 0.0
@@ -2355,12 +2370,22 @@ def buff_lifecycle_check(records):
             seconds = struct.unpack(">e", struct.pack(">H", bits))[0]
             # The client drops a finite grant itself. Allow the final ticks.
             expires = t + seconds + 0.5 if 0 <= seconds < UNBOUNDED_GRANT else UNBOUNDED_GRANT
-            previous = live.get((actor, instance))
-            if not snapshot and previous and t <= previous[1]:
-                row = f"t={t:.2f} actor {actor} instance {instance} def {previous[0]}->{definition}"
-                (renewed if previous[0] == definition else invalid).append(row)
-            live[actor, instance] = definition, expires
-            seen.add((actor, instance))
+            key = actor, instance
+            owner = owners.get(instance)
+            if owner is not None:
+                previous, deadline = live[owner, instance]
+                if t > deadline:
+                    end((owner, instance))
+                elif owner != actor:
+                    invalid.append(f"t={t:.2f} instance {instance} has actors {owner} and {actor}")
+                    continue
+                elif previous != definition or not snapshot:
+                    row = f"t={t:.2f} actor {actor} instance {instance} def {previous}->{definition}"
+                    (renewed if previous == definition else invalid).append(row)
+            live[key] = definition, expires
+            owners[instance] = actor
+            seen.add(key)
+            withdraw_callbacks.pop(key, None)
         elif op == OP_MOD_BUFF_DURATION and len(body) >= 12:
             actor, instance, seconds = struct.unpack_from(">IIf", body)
             if (actor, instance) in live:
@@ -2368,21 +2393,30 @@ def buff_lifecycle_check(records):
                 live[actor, instance] = live[actor, instance][0], expires
         elif op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
             key = struct.unpack_from(">II", body)
-            # A recording can open after some of its buffs were granted.
-            if key not in seen and t >= first_time + ORPHAN_GRACE_SECONDS:
-                orphans.append(f"t={t:.2f} actor {key[0]} instance {key[1]}")
-            live.pop(key, None)
+            grant = end(key)
+            # A completed Withdraw sends CancelBuff, teleport and TimeoutBuff
+            # on the same tick. Allow that one callback, never a second cancel.
+            callback = withdraw_callbacks.pop(key, None)
+            if grant is None:
+                if op == OP_TIMEOUT_BUFF and callback == (ci, t):
+                    continue
+                # Only a previously unknown grant can predate the recording.
+                if key in seen or t >= first_time + ORPHAN_GRACE_SECONDS:
+                    orphans.append(f"t={t:.2f} actor {key[0]} instance {key[1]}")
+                seen.add(key)
+            elif op == OP_CANCEL_BUFF and grant[0] == WITHDRAW:
+                withdraw_callbacks[key] = ci, t
         elif op == OP_DESTROY_ENTITY and len(body) >= 4:
             actor = struct.unpack_from(">I", body)[0]
             for key in [key for key in live if key[0] == actor]:
-                del live[key]
+                end(key)
     known = renewed + orphans
     return {
         "pass": not invalid,
         "value": (f"{len(seen)} instances, invalid={len(invalid)}, renewed_live={len(renewed)}, "
                   f"orphan_cancels={len(orphans)}, max_id={highest}, wide_ids={wide}"
                   + (f" {invalid[:3]}" if invalid else "")),
-        "advisory": (f"{len(renewed)} grants reuse a live instance, {len(orphans)} cancels name an unknown one: "
+        "advisory": (f"{len(renewed)} grants reuse a live instance, {len(orphans)} cancels name an unknown or ended grant: "
                      f"{(renewed[:2] + orphans[:2])}") if known else None,
         "samples": (invalid + known)[:6],
     }
@@ -2411,15 +2445,14 @@ def elevation_check(records):
             stop = stops.get(actor)
             if stop and max(abs(stop[0] - x), abs(stop[2] - z)) < 0.05 and abs(stop[1] - y) > 0.2:
                 stale.append(f"t={t:.2f} actor {actor} y={y:.3f}, stopped at y={stop[1]:.3f}")
-        elif op in (OP_AUTO_MOVE, OP_TELEPORT_TO, OP_DETONATE_PROJ, OP_STOP_ACTOR, OP_MOVE_CORR) and len(body) >= 12:
+        elif op == OP_STOP_ACTOR and len(body) >= 16:
+            actor, x, y, z = struct.unpack_from(">Ifff", body)
+            stops[actor] = x, y, z
+        elif op in (OP_AUTO_MOVE, OP_TELEPORT_TO, OP_DETONATE_PROJ, OP_MOVE_CORR) and len(body) >= 12:
             actor = struct.unpack_from(">I", body)[0]
-            if op == OP_STOP_ACTOR and len(body) >= 16:
-                stops[actor] = struct.unpack_from(">fff", body, 4)
-                continue
-            if op == OP_MOVE_CORR:
-                stops.pop(actor, None)
-                continue
             stops.pop(actor, None)
+            if op == OP_MOVE_CORR:
+                continue
             offset = 12 if op == OP_AUTO_MOVE else 8
             if len(body) < offset + 4:
                 continue
@@ -2445,10 +2478,13 @@ def status_flyout_check(records):
     """0440 status text has no parameter. Score and end-of-game text can have one."""
     total, invalid = 0, []
     for _, t, op, body in records:
-        if op != OP_SHOW_FLYOUT or len(body) < FLYOUT.size:
+        if op != OP_SHOW_FLYOUT:
+            continue
+        total += 1
+        if len(body) not in (FLYOUT.size, FLYOUT_PADDED_SIZE):
+            invalid.append(f"t={t:.2f} flyout body length {len(body)}")
             continue
         actor, selector, parameter = FLYOUT.unpack_from(body)
-        total += 1
         if selector > FLYOUT_LAST_SELECTOR or selector <= FLYOUT_LAST_STATUS and parameter != FLYOUT_NO_PARAMETER:
             invalid.append(f"t={t:.2f} actor {actor} selector {selector} parameter {parameter:#x}")
     return {
