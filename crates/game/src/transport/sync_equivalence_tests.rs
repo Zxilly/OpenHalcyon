@@ -72,6 +72,8 @@ struct ActiveWireBuff {
     stacks: u32,
     /// `None` persists until a cancellation.
     expires: Option<u64>,
+    /// A Core Charge renewal and its increment can arrive in separate deliveries.
+    refreshed_at: Option<u64>,
     /// Granted for at most `BRIEF_SECONDS`.
     brief: bool,
 }
@@ -86,6 +88,11 @@ impl ActiveWireBuff {
 
     fn in_dead_checkpoint(&self, queue: KnownQueue) -> bool {
         if queue == KnownQueue::BlitzBotsSolo {
+            // A dead Blitz hero is masked. Even grants that survive death
+            // on the live client cannot restore another caster's effects here.
+            if self.prefix.source != self.prefix.target {
+                return false;
+            }
             if crate::abilities::hero_wire::idris::permanent_paths(self.prefix).is_some() {
                 return false;
             }
@@ -628,6 +635,7 @@ impl WireClientModel {
                 BuffChange::Duration(seconds) => {
                     if let Some(buff) = self.buff_mut(mutation.target, mutation.instance) {
                         buff.expires = expiry(seconds, tick);
+                        buff.refreshed_at = Some(tick);
                     }
                 }
                 BuffChange::Cancel | BuffChange::Timeout => {
@@ -684,6 +692,23 @@ impl WireClientModel {
                 }
                 return;
             }
+            // ARAL 00 #9001..9008. Each compact increment belongs to the
+            // renewed instance of its own half of Core Overload.
+            if application.extras.is_none()
+                && prefix.target == prefix.source
+                && BuffDefinition::from_raw(prefix.definition)
+                    .is_some_and(crate::abilities::hero_wire::alpha::is_overload)
+                && let Some(active) = actor.buffs.values_mut().find(|buff| {
+                    buff.refreshed_at == Some(tick)
+                        && buff.prefix.definition == prefix.definition
+                        && buff.prefix.source == prefix.source
+                        && buff.prefix.instance != prefix.instance
+                })
+            {
+                const OVERLOAD_LIMIT: u32 = 4;
+                active.stacks = active.stacks.saturating_add(1).min(OVERLOAD_LIMIT);
+                return;
+            }
             let expires = expiry(prefix.duration(), tick);
             let stacks = application
                 .extras
@@ -695,23 +720,26 @@ impl WireClientModel {
             {
                 return;
             }
-            // Refresh packets can have fresh IDs. As in recording checkpoints,
-            // subsequent cancellations still address the original grant.
-            if Reapply::observed(prefix, application.extras, self.solo_rise) == Reapply::Refresh
-                && let Some(active) = actor.buffs.values_mut().find(|buff| {
+            // Refreshes keep the original handle. Replacements move subsequent
+            // mutations and cancellations to the new grant.
+            let policy = Reapply::observed(prefix, application.extras, self.solo_rise);
+            if policy != Reapply::Independent
+                && let Some((&key, active)) = actor.buffs.iter_mut().find(|(_, buff)| {
                     buff.prefix.definition == prefix.definition
                         && buff.prefix.source == prefix.source
                         && buff.expires.is_none_or(|end| end > tick)
                         && (prefix.definition != BuffDefinition::RiverBonus.as_raw()
                             || buff.extras == application.extras)
-                        && Reapply::observed(buff.prefix, buff.extras, self.solo_rise)
-                            == Reapply::Refresh
+                        && Reapply::observed(buff.prefix, buff.extras, self.solo_rise) == policy
                 })
             {
-                active.expires = expires;
-                active.extras = application.extras;
-                active.stacks = stacks;
-                return;
+                if policy == Reapply::Refresh {
+                    active.expires = expires;
+                    active.extras = application.extras;
+                    active.stacks = stacks;
+                    return;
+                }
+                actor.buffs.remove(&key);
             }
             actor.buffs.insert(
                 prefix.instance,
@@ -721,6 +749,7 @@ impl WireClientModel {
                     wire_instance: prefix.instance,
                     stacks,
                     expires,
+                    refreshed_at: None,
                     brief: (0. ..=BRIEF_SECONDS).contains(&prefix.duration()),
                 },
             );
@@ -1513,9 +1542,6 @@ fn listed(failure: &Failure) -> bool {
 
 /// Buffs that one stream has and the other lacks after a rejoin.
 const LISTED_BUFFS: &[BuffDefinition] = &[
-    // ARAL seed 0x5eed0000, tick 394: seek misses both Core Overload effects.
-    BuffDefinition::AlphaCoreOverloadStacksBuff,
-    BuffDefinition::AlphaCoreOverloadStacksDebuff,
     BuffDefinition::AlphaSelfDestruct,
     BuffDefinition::AmaelAChargeControl,
     BuffDefinition::AmaelACharged,
@@ -1535,20 +1561,15 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::KoshkaHeroicPerkBloodRush,
     BuffDefinition::LanceStaminaPause,
     BuffDefinition::LeoPerkSpeedBoost,
-    // Blitz seed 0x5eed0000, tick 599: seek loses a living Lyra's grant.
-    BuffDefinition::LyraBulwarkImmunity,
     BuffDefinition::LyraPortalRecentlyUsed,
     BuffDefinition::LyraSpiritFlameDetonateAvailable,
     BuffDefinition::MaleneB1MirrorsBlessing,
     BuffDefinition::MaleneDarkForm,
     BuffDefinition::RiverCombatLockout,
-    // Rise seed 0x5eed0000: overlapping burn refreshes differ on rejoin.
-    BuffDefinition::SkaarfBurn,
     BuffDefinition::SpawnStageMatchStartShoppingDelay,
     BuffDefinition::SpeedDecayingUsingBuffVar,
     BuffDefinition::TonyASpeedBoostAndDamage,
     BuffDefinition::TonyPerkBarrier,
-    BuffDefinition::TonyPerkBarrierControl,
     BuffDefinition::ViolaAShield,
     BuffDefinition::ViolaGrantTempesta,
     BuffDefinition::ViolaHarmonyNotes,
@@ -1666,6 +1687,47 @@ fn grant_with_extras(
     }
     .to_message()
     .unwrap()
+}
+
+#[test]
+fn skaarf_burn_replacement_moves_the_grant_to_the_new_wire_instance() {
+    let mut model = declared_hero();
+    let burn = BuffDefinition::SkaarfBurn;
+    let refresh = Some(BuffExtras {
+        stacks: 0,
+        words: [0; 4],
+    });
+    model.ingest(&[grant(burn, 100, 4.)], 0);
+    model.ingest(&[grant_with_extras(burn, 101, 4., refresh)], 6);
+    let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
+    assert_eq!(buffs.len(), 1);
+    assert_eq!(buffs[&101].wire_instance, 101);
+    assert_eq!(buffs[&101].stacks, 0);
+}
+
+#[test]
+fn core_charge_increments_follow_the_renewed_handle_across_deliveries() {
+    use halcyon_protocol::BuffMutation;
+    let mut model = declared_hero();
+    let cost = BuffDefinition::AlphaCoreOverloadStacksDebuff;
+    let change = |change| {
+        BuffMutation {
+            target: FIRST_HERO_ACTOR,
+            instance: 9189,
+            change,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    model.ingest(&[grant(cost, 9189, 8.)], 0);
+    model.ingest(&[change(BuffChange::Duration(8.))], 8 * TICK_HZ);
+    model.ingest(&[grant(cost, 9422, 8.)], 8 * TICK_HZ);
+    let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
+    assert_eq!(buffs.len(), 1);
+    assert_eq!(buffs[&9189].stacks, 2);
+    model.ingest(&[change(BuffChange::Cancel)], 8 * TICK_HZ + 4);
+    assert!(model.actors[&FIRST_HERO_ACTOR].buffs.is_empty());
 }
 
 #[test]

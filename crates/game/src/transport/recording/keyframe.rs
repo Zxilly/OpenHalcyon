@@ -894,8 +894,10 @@ impl Effects {
         self.children.expire(tick, |actor| {
             self.buffs.retain(|(target, _), _| *target != actor);
         });
-        self.buffs.retain(|_, b| b.end.is_none_or(|end| end > now));
-        self.standalone_timers.retain(|_, until| *until > now);
+        // A duration update can renew a grant on its final tick. Discard
+        // earlier deadlines first in case the recording skipped ticks.
+        self.buffs.retain(|_, b| b.end.is_none_or(|end| end >= now));
+        self.standalone_timers.retain(|_, until| *until >= now);
 
         // Core Charge refreshes the original instance and applies a second
         // compact ID in one live batch. A seek restores only the first ID.
@@ -1253,6 +1255,8 @@ impl Effects {
                     .retain(|(target, _), _| *target != body.actor);
             }
         }
+        self.buffs.retain(|_, b| b.end.is_none_or(|end| end > now));
+        self.standalone_timers.retain(|_, until| *until > now);
     }
 
     fn append_initializers(
@@ -1340,6 +1344,7 @@ impl Effects {
                 || (!masked
                     && buff.prefix.source != u32::MAX
                     && !visible.contains(&buff.prefix.source)
+                    && !masked_blitz.contains(&buff.prefix.source)
                     && !self.children.mine_controller(buff.prefix))
                 || (!meter && buff.stacks == Some(0))
             {
@@ -1885,6 +1890,47 @@ mod tests {
         assert!(!crate::transport::recording::is_recordable_message(
             destroyed.encode()
         ));
+    }
+
+    #[tokio::test]
+    async fn blitz_seek_requires_a_declaration_for_a_masked_buff_source() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use crate::protocol_invariants_tests::confirm_seeded_solo_room;
+
+        let (_rooms, _, shared, _rx, opening) = confirm_seeded_solo_room(
+            KnownQueue::BlitzBotsSolo.as_str(),
+            Some(["Adagio", "Leo", "Caine", "Baptiste", "Shin", "Lyra"]),
+            None,
+            Some(0x5eed_0000),
+        );
+        let (ally, enemy) = (1500, 1505);
+        let snapshot = Snapshot::capture(&shared.lock().unwrap(), 0, 30 * TICK_HZ);
+        assert!(snapshot.visible.contains(&ally));
+        assert!(!snapshot.visible.contains(&enemy));
+        let immunity = BuffDefinition::LyraBulwarkImmunity;
+        let mut effects = Effects::default();
+        effects.observe(
+            snapshot.tick - TICK_HZ,
+            &[
+                apply_buff(ally, enemy, 9188, immunity, 4.).unwrap(),
+                apply_buff(enemy, ally, 9189, immunity, 4.).unwrap(),
+            ],
+        );
+        let seek = |recording: &blitz::Recording| {
+            let out = snapshot.render_recorded(&effects, &[], Some(recording));
+            out.iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b)) if b.prefix.definition == immunity.as_raw() => {
+                        Some((b.prefix.target, b.prefix.source))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut recording = blitz::Recording::default();
+        assert!(seek(&recording).is_empty());
+        recording.begin_scene(&opening);
+        assert_eq!(seek(&recording), [(ally, enemy)]);
     }
 
     #[tokio::test]
@@ -3671,6 +3717,28 @@ mod tests {
     }
 
     #[test]
+    fn skaarf_burn_seek_keeps_only_the_latest_fan_the_flames_instance() {
+        let sample: BTreeMap<_, _> =
+            aral::fixtures::indexed(include_str!("../../modes/aral/fixtures/skaarf_goop.tsv"))
+                .map(|(_, n, m)| (n, m))
+                .collect();
+        let mut effects = Effects::default();
+        effects.observe(0, std::slice::from_ref(&sample[&5637]));
+        for (tick, row, instance) in [(6, 5707, 0x100a), (10, 5754, 0x1014)] {
+            effects.observe(tick, std::slice::from_ref(&sample[&row]));
+            let mut out = Vec::new();
+            effects.append_snapshot(tick, &BTreeSet::from([1501, 1503]), &mut out, false);
+            assert_eq!(out.len(), 1);
+            let Fields::BuffApplication(burn) = out[0].fields().unwrap() else {
+                panic!("expected Skaarf burn")
+            };
+            assert_eq!(burn.prefix.definition, BuffDefinition::SkaarfBurn.as_raw());
+            assert_eq!(burn.prefix.instance, instance);
+            assert_eq!(burn.extras.unwrap().stacks, 0);
+        }
+    }
+
+    #[test]
     fn core_charge_checkpoints_keep_the_refreshed_instance_for_each_overload() {
         // c65272bb, 44.177 and 47.544. The second pair of live IDs never
         // appears in the 50.042 checkpoint. Both original IDs have two stacks.
@@ -3739,6 +3807,54 @@ mod tests {
         out.clear();
         effects.append_snapshot(1163, &visible, &mut out, true);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn core_charge_duration_updates_can_renew_both_overloads_on_the_expiry_tick() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use halcyon_protocol::BuffMutation;
+
+        let actor = 1520;
+        let overloads = [
+            (9188, BuffDefinition::AlphaCoreOverloadStacksBuff),
+            (9189, BuffDefinition::AlphaCoreOverloadStacksDebuff),
+        ];
+        let grants = overloads.map(|(id, def)| apply_buff(actor, actor, id, def, 8.).unwrap());
+        let refreshes = overloads.map(|(instance, _)| {
+            BuffMutation {
+                target: actor,
+                instance,
+                change: BuffChange::Duration(8.),
+                padding: &[],
+            }
+            .to_message()
+            .unwrap()
+        });
+        let start = 100;
+        let deadline = start + 8 * TICK_HZ;
+        let mut effects = Effects::default();
+        effects.observe(start, &grants);
+        effects.observe(deadline, &refreshes);
+        let mut out = Vec::new();
+        effects.append_snapshot(deadline + 5, &BTreeSet::from([actor]), &mut out, true);
+        assert_eq!(out.len(), overloads.len());
+        for (message, (instance, definition)) in out.iter().zip(overloads) {
+            let Fields::BuffApplication(app) = message.fields().unwrap() else {
+                panic!("expected Core Overload")
+            };
+            assert_eq!(app.prefix.instance, instance);
+            assert_eq!(app.prefix.definition, definition.as_raw());
+            assert_eq!(app.prefix.duration(), 7.75);
+        }
+
+        let mut expired = Effects::default();
+        expired.observe(start, &grants);
+        expired.observe(deadline, &[]);
+        assert!(expired.buffs.is_empty());
+        let mut skipped = Effects::default();
+        skipped.observe(start, &grants);
+        skipped.observe(deadline + 1, &refreshes);
+        assert!(skipped.buffs.is_empty());
     }
 
     #[test]
