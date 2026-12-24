@@ -312,6 +312,12 @@ pub(crate) fn spawn_stage_height(world: &World, pos: halcyon_sim::Position, fall
             f32::from_bits(HeroSpawnBody::GROUND_HEIGHT_BITS)
         };
     }
+    fold_ground_height(world, pos, fallback)
+}
+
+/// A resumed slide has moved away from the declaration point. Its old Y
+/// is only a fallback when the new point has no terrain sample.
+pub(crate) fn fold_ground_height(world: &World, pos: halcyon_sim::Position, fallback: f32) -> f32 {
     if world.in_spawn_stage(0, pos) {
         return world
             .ground_height(pos)
@@ -324,7 +330,10 @@ pub(crate) fn spawn_stage_height(world: &World, pos: halcyon_sim::Position, fall
             .filter(|y| y.is_finite() && *y > 0.5)
             .unwrap_or(FOLD_RED_FOUNTAIN_HEIGHT);
     }
-    fallback
+    world
+        .ground_height(pos)
+        .filter(|y| y.is_finite())
+        .unwrap_or(fallback)
 }
 
 /// The flag-1 approach and the matching respawn use the same pad Y. In the
@@ -1945,6 +1954,24 @@ mod combat_tests {
                 .position,
             [101., ground, 3.]
         );
+    }
+
+    #[test]
+    fn blitz_hero_declarations_match_movement_height_outside_the_fountains() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_blitz().unwrap();
+        world.install_map_data(data).unwrap();
+        let point = halcyon_sim::Position { x: -66.18, y: 0.88 };
+        assert!(!world.in_spawn_stage(0, point) && !world.in_spawn_stage(1, point));
+        let height = world.ground_height(point).unwrap();
+        assert_ne!(height, 0.);
+        world.entities.set_position(0, point);
+        let hero = hero_spawn_body(Some(&world), world.entities.view(0), &[], Some(data));
+        assert_eq!(hero.position[1], height);
+        assert_eq!(hero.position, movement_point(&world, point));
     }
 
     #[test]

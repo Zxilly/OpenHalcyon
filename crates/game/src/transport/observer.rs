@@ -1339,7 +1339,10 @@ impl Room {
                     |id| o.view.knows(id),
                 );
             }
-            if legacy_aral || self.world.is_5v5_enabled() {
+            if legacy_aral
+                || self.world.is_5v5_enabled()
+                || fold_blitz::is_managed(self.known_queue)
+            {
                 // Planar corrections alone never update a spectator's height.
                 // Project the same hero paths and three-dimensional stops as a seat.
                 point_move::append_observer_movement(&self.world, &mut o.view, &mut batch);

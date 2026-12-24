@@ -147,6 +147,8 @@ impl Snapshot {
                     position[0] = point.x;
                     if aral && actor.kind == Kind::Hero {
                         position[1] = point_move::aral_hero_height(&room.world, actor.team, point);
+                    } else if !room.world.is_5v5_enabled() && actor.kind == Kind::Hero {
+                        position[1] = messages::fold_ground_height(&room.world, point, position[1]);
                     }
                     position[2] = point.y;
                     slide = Some(motion);
@@ -1883,6 +1885,57 @@ mod tests {
         assert!(!crate::transport::recording::is_recordable_message(
             destroyed.encode()
         ));
+    }
+
+    #[tokio::test]
+    async fn blitz_seek_samples_the_terrain_at_the_resumed_slide_point() {
+        use halcyon_protocol::{ForcedMove, ForcedMoveMode};
+        use halcyon_sim::{ForcedMoveKind, Position};
+
+        let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
+            KnownQueue::BlitzBotsSolo.as_str(),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        room.tick();
+        let id = room.world.entities[0].id;
+        let origin = room.world.entities.position(0);
+        let end = Position {
+            x: origin.x + 16.,
+            y: origin.y,
+        };
+        let launch = ForcedMove {
+            actor: u32::from(messages::wire_id(id)),
+            speed: 40.,
+            destination: messages::movement_point(&room.world, end),
+            mode: ForcedMoveMode::Dash,
+        };
+        let start = room.world.tick;
+        let mirror = &mut room.scene_views[0].mirror;
+        mirror.mark_forced_move(
+            id,
+            ForcedMoveKind::Dash,
+            origin,
+            end,
+            launch.speed,
+            0.,
+            start,
+        );
+        mirror.observe_flush(&[launch.message()], start);
+        let checkpoint = start + 6;
+        let point = mirror.get(id).unwrap().slide_position(checkpoint).unwrap();
+        let height = room.world.ground_height(point).unwrap();
+        assert_ne!(height, room.world.ground_height(origin).unwrap());
+        let resumed = Snapshot::capture(&room, 0, checkpoint);
+        let hero = resumed
+            .actors
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+            .find(|hero| hero.actor == launch.actor)
+            .unwrap();
+        assert_eq!(hero.position, [point.x, height, point.y]);
     }
 
     #[tokio::test]
