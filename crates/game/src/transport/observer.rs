@@ -14,11 +14,11 @@ use crate::{Message, Opcode, RoomEndReason};
 use halcyon_protocol::{
     Fields, MatchCipher, PauseCommand, SpectatorTimelineControl, WorldClockBody, parse_hello,
 };
-use halcyon_sim::Event;
+use halcyon_sim::{ActorShieldState, Event};
 use halcyon_sim::{CombatEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_types::{HostError, HostResult, SpectatorExit};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     io,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -166,6 +166,7 @@ impl SpectatorHistory {
 
 pub(crate) struct Observer {
     view: tower_aggro::View,
+    shields: HashMap<u32, ActorShieldState>,
     scene: Option<tower_aggro::ObserverScene>,
     exit: Option<SpectatorExit>,
     viewer: Uuid,
@@ -179,7 +180,15 @@ pub(crate) struct Observer {
 }
 
 enum Projection<'a> {
-    Spawn { actor: u32, fallback: Message },
+    Spawn {
+        actor: u32,
+        fallback: Message,
+        shields: ActorShieldState,
+    },
+    FinishShields,
+    ShieldImpact(&'a Event),
+    ShieldDelta(u32, ActorShieldState),
+    AbilityUpdate(crate::abilities::hero_wire::impact_update::Update),
     Contact(contacts::Projection<'a>),
     Movement(&'a crate::replication::motion::Change),
     Attack(&'a npc_attack::Release),
@@ -202,6 +211,38 @@ pub(crate) struct ObserverFrame<'a> {
 impl Observer {
     pub(crate) fn buff_anchors(&self) -> impl Iterator<Item = (u32, u32)> {
         self.view.bonesaw.anchors()
+    }
+
+    // Both the opening inventory and direct item grants precede the
+    // combat stream. Count only the rows addressed to this observer,
+    // including Crucible's recipient and snapshots without a native scene.
+    fn observe_shields(&mut self, batch: &[Message]) {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+        for row in batch.iter().filter_map(ResourceChange::read) {
+            let Some(actor) = row.actor.checked_sub(u32::from(wire_id(0))) else {
+                continue;
+            };
+            let balance = match row.resource() {
+                ActorResource::Barrier => &mut self.shields.entry(actor).or_default().barrier,
+                ActorResource::FortifiedHealth => {
+                    &mut self.shields.entry(actor).or_default().fortified_health
+                }
+                _ => continue,
+            };
+            *balance = if row.set_mode == 0 {
+                (*balance + row.value).max(0.)
+            } else {
+                row.value
+            };
+        }
+    }
+
+    fn change_shields(&mut self, out: &mut Batch, actor: u32, current: ActorShieldState) {
+        let previous = self.shields.get(&actor).copied().unwrap_or_default();
+        if previous != current {
+            messages::append_shield_delta(out, actor, previous, current);
+            self.shields.insert(actor, current);
+        }
     }
 
     fn record_and_send(&self, tick: u64, batch: Batch) -> bool {
@@ -280,6 +321,7 @@ impl Rooms {
             Observer {
                 wire_buffs,
                 view: Default::default(),
+                shields: Default::default(),
                 scene: None,
                 exit,
                 viewer,
@@ -450,19 +492,9 @@ async fn client(
         r.wire_buff_instances
             .reserve_for(Viewer::Observer(viewer), &b)
             .rewrite(&mut b)?;
-        // No observer frames were prepared while the room was unwatched.
-        // Resume deltas from the same shield values append_inventory just sent.
-        if !r.observers.values().any(|o| o.live.is_some()) {
-            r.observer_shields = r
-                .world
-                .entities
-                .iter_views()
-                .filter(|actor| view.knows(actor.id))
-                .map(|actor| (actor.id, actor.shield_state()))
-                .filter(|(_, shields)| *shields != halcyon_sim::ActorShieldState::default())
-                .collect();
-        }
         let o = r.observers.get_mut(&grant).unwrap();
+        o.shields.clear();
+        o.observe_shields(&b);
         o.live = Some(tx);
         o.scene = scene;
         o.view = view;
@@ -767,10 +799,7 @@ impl Room {
                     ev,
                 )
             {
-                update.append(
-                    self.observer_shields.entry(update.source).or_default(),
-                    &mut out,
-                );
+                projections.push((out.len(), Projection::AbilityUpdate(update)));
                 continue;
             }
             if let Some(release) = releases.get(ev_idx) {
@@ -823,15 +852,13 @@ impl Room {
             }) = *ev
             {
                 if !spawned(actor) {
-                    let shields = self.observer_shields.entry(actor).or_default();
                     crate::replication::treant_reward::append(
                         &mut out,
                         actor,
                         source,
                         change,
                         |out, current| {
-                            messages::append_shield_delta(out, actor, *shields, current);
-                            *shields = current;
+                            projections.push((out.len(), Projection::ShieldDelta(actor, current)));
                         },
                     );
                 }
@@ -1020,12 +1047,11 @@ impl Room {
                             out.len(),
                             Projection::Spawn {
                                 actor: id,
+                                shields: e.shield_state(),
                                 fallback: crate::room::populate_hero_spawn(self, e, decl),
                             },
                         ));
                         messages::append_hero_snapshot(&mut out, &self.world, e);
-                        // The snapshot set this balance. Later changes are signed.
-                        self.observer_shields.insert(id, e.shield_state());
                     }
                 }
                 Event::Item(ItemEvent::Purchase(ref receipt)) => {
@@ -1047,12 +1073,20 @@ impl Room {
                     ));
                 }
                 _ => {
-                    messages::prepare_shield_impact(
-                        &mut out,
-                        &mut self.observer_shields,
+                    if matches!(
                         ev,
-                        |_| true,
-                    );
+                        Event::Combat(CombatEvent::Damage {
+                            presentation: Some(_),
+                            ..
+                        }) | Event::Item(ItemEvent::FlaskPulse {
+                            shields: Some(_),
+                            ..
+                        }) | Event::HeroAbility(
+                            halcyon_sim::HeroAbilityEvent::ReimFortified { .. }
+                        )
+                    ) {
+                        projections.push((out.len(), Projection::ShieldImpact(ev)));
+                    }
                     let start = out.len();
                     messages::append_combat(&mut out, &self.world, ev, |_| true);
                     if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *ev {
@@ -1075,31 +1109,7 @@ impl Room {
             }
         }
         out.extend(recall_cleanup);
-        for actor in self.world.entities.iter_views() {
-            // The client drops an actor's shields on its death.
-            if actor.hp() <= 0. {
-                self.observer_shields.remove(&actor.id);
-                continue;
-            }
-            let current = actor.shield_state();
-            let previous = self
-                .observer_shields
-                .get(&actor.id)
-                .copied()
-                .unwrap_or_default();
-            if current != previous {
-                messages::append_shield_delta(&mut out, actor.id, previous, current);
-                self.observer_shields.insert(actor.id, current);
-            }
-        }
-        self.observer_shields.retain(|&actor, shield| {
-            *shield != halcyon_sim::ActorShieldState::default()
-                && self
-                    .world
-                    .entities
-                    .gameplay_index(actor)
-                    .is_some_and(|i| self.world.entities.lifecycle(i).alive)
-        });
+        projections.push((out.len(), Projection::FinishShields));
         if self.world.tick.is_multiple_of(20) {
             out.push(self.observer_snapshot());
         }
@@ -1135,10 +1145,39 @@ impl Room {
             }
             let mut batch =
                 contacts::interleave(&out, &projections, |projection, out| match *projection {
+                    Projection::ShieldImpact(event) => {
+                        messages::prepare_shield_impact(out, &mut o.shields, event, |_| true);
+                    }
+                    Projection::ShieldDelta(actor, current) => {
+                        o.change_shields(out, actor, current)
+                    }
+                    Projection::AbilityUpdate(ref update) => {
+                        update.append(o.shields.entry(update.source).or_default(), out);
+                    }
+                    Projection::FinishShields => {
+                        for actor in self
+                            .world
+                            .entities
+                            .iter_views()
+                            .filter(|actor| actor.hp() > 0.)
+                        {
+                            o.change_shields(out, actor.id, actor.shield_state());
+                        }
+                        // Death clears the balance locally, without a negative row.
+                        o.shields.retain(|&id, shield| {
+                            *shield != ActorShieldState::default()
+                                && self.world.entities.gameplay_index(id).is_some_and(|i| {
+                                    self.world.entities.hp(i) > 0.
+                                        && self.world.entities.lifecycle(i).alive
+                                })
+                        });
+                    }
                     Projection::Spawn {
                         actor,
+                        shields,
                         ref fallback,
                     } => {
+                        o.shields.insert(actor, shields);
                         if let Some(scene) = o.scene.as_mut() {
                             if let Some(declaration) = scene.declaration(
                                 &self.world,
@@ -1326,16 +1365,43 @@ impl Room {
             true
         });
     }
-    pub(crate) fn publish_observer_actor_if(
+    pub(crate) fn publish_observer_item(
         &mut self,
         actor: u32,
         batch: &[Message],
+        mut deferred: Option<&mut Vec<(Uuid, Batch)>>,
         eligible: impl Fn(&mut tower_aggro::View) -> bool,
     ) {
-        self.project_observer_scenes(|view| {
-            (view.knows(actor) && eligible(view)).then(|| batch.to_vec())
+        let tick = self.world.tick;
+        self.observers.retain(|&grant, observer| {
+            if observer.live.is_none()
+                || observer.scene.is_none()
+                || !observer.view.knows(actor)
+                || !eligible(&mut observer.view)
+            {
+                return true;
+            }
+            // Like seats, reserve same-tick purchases before combat, but
+            // send the activation only after its inventory grant.
+            observer.observe_shields(batch);
+            if let Some(pending) = &mut deferred {
+                pending.push((grant, batch.to_vec()));
+                return true;
+            }
+            observer.record_and_send(tick, batch.to_vec())
         });
     }
+
+    pub(crate) fn publish_deferred_items(&mut self, pending: Vec<(Uuid, Batch)>) {
+        for (grant, batch) in pending {
+            if let Some(o) = self.observers.get(&grant)
+                && !o.record_and_send(self.world.tick, batch)
+            {
+                self.observers.remove(&grant);
+            }
+        }
+    }
+
     pub(crate) fn publish_observer_actor(&mut self, actor: u32, batch: &[Message]) {
         self.publish_observer_actors(&[actor], batch);
     }

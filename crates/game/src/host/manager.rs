@@ -756,7 +756,6 @@ impl Rooms {
             surrender: Default::default(),
             visible: Default::default(),
             next_visible: Default::default(),
-            observer_shields: Default::default(),
             actor_shields: Default::default(),
             visibility_rows: Default::default(),
             visibility_hold_until: Default::default(),

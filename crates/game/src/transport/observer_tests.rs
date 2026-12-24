@@ -42,6 +42,7 @@ impl Room {
         self.observers.insert(
             Uuid::new_v4(),
             Observer {
+                shields: Default::default(),
                 wire_buffs: self.wire_buff_instances.clone(),
                 view,
                 scene,
@@ -97,6 +98,7 @@ async fn caine_observers_restore_only_their_missing_clip_before_its_first_shot()
         room.observers.insert(
             Uuid::new_v4(),
             Observer {
+                shields: Default::default(),
                 wire_buffs,
                 view,
                 scene,
@@ -175,6 +177,7 @@ async fn ringo_observers_spend_one_instance_then_keep_the_next_grant() {
     room.observers.insert(
         key,
         Observer {
+            shields: Default::default(),
             wire_buffs,
             view,
             scene,
@@ -304,6 +307,7 @@ async fn solo_treant_kill_retires_the_child_and_center_only_for_the_original_sub
         room.observers.insert(
             grant,
             Observer {
+                shields: Default::default(),
                 wire_buffs,
                 view,
                 scene: Some(scene),
@@ -448,6 +452,7 @@ async fn solo_shop_observer_retries_only_a_missing_river_slot_and_rejoins_once()
     room.observers.insert(
         grant,
         Observer {
+            shields: Default::default(),
             wire_buffs,
             view,
             scene,
@@ -628,6 +633,7 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
         r.observers.insert(
             Uuid::new_v4(),
             Observer {
+                shields: Default::default(),
                 wire_buffs,
                 view,
                 scene,
@@ -888,6 +894,7 @@ async fn chill_winds_observers_need_declarations_for_each_referenced_actor() {
         room.observers.insert(
             Uuid::new_v4(),
             Observer {
+                shields: Default::default(),
                 wire_buffs,
                 view,
                 scene,
@@ -1433,6 +1440,67 @@ async fn read_next(rd: &mut tokio::net::tcp::OwnedReadHalf, cipher: &MatchCipher
     let mut buf = vec![0u8; usize::from(size)];
     rd.read_exact(&mut buf).await.unwrap();
     cipher.decode(&buf).unwrap()
+}
+
+#[tokio::test]
+async fn rise_observer_without_a_scene_starts_at_the_sent_barrier() {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: vec![Uuid::new_v4()],
+            teams: vec![0],
+            mode: "5v5_pvp_casual".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let actor = {
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.tutorial_paused = true;
+        room.seats[0].locked = true;
+        room.world.entities.set_shield_state(
+            0,
+            halcyon_sim::ActorShieldState {
+                barrier: 50.,
+                ..Default::default()
+            },
+        );
+        room.world.entities[0].id
+    };
+    let (grant, socket, cipher) = connect_spectator(&rooms, id).await;
+    let (mut rd, _wr) = socket.into_split();
+    assert!(
+        read_next(&mut rd, &cipher)
+            .await
+            .is(Opcode::DraftRosterFull)
+    );
+    {
+        let mut room = shared.lock().unwrap();
+        assert!(room.observers[&grant].scene.is_none());
+        room.world.tick += 1;
+        room.tick_observers(&[]);
+        let tick = room.world.tick;
+        room.publish_observers(&[messages::world_clock(tick)]);
+    }
+    let mut barriers = Vec::new();
+    loop {
+        let message = read_next(&mut rd, &cipher).await;
+        if message.is(Opcode::SyncWorldClock) {
+            break;
+        }
+        if let Some(change) = ResourceChange::read(&message)
+            && change.actor == u32::from(wire_id(actor))
+            && change.resource() == ActorResource::Barrier
+        {
+            barriers.push((change.set_mode, change.value));
+        }
+    }
+    assert_eq!(barriers, [(1, 50.)]);
 }
 
 #[tokio::test]
@@ -2006,6 +2074,7 @@ async fn gwen_blitz_b_delivers_native_effects_and_only_earned_cooldown_reset() {
             room.observers.insert(
                 Uuid::new_v4(),
                 Observer {
+                    shields: Default::default(),
                     wire_buffs,
                     view,
                     scene,

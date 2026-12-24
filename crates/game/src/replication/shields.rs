@@ -1,11 +1,10 @@
-//! Hero shield changes in c65272bb and the three casual ARAL streams.
+//! Track live hero shields against each seat’s own declaration and grants.
 //! A Reflex grant can already have reached only some of the declared seats.
 use super::{
     Batch, SeatTickFrame,
     messages::{self, ShieldWrite},
     slots::tower_aggro::View,
 };
-use halcyon_protocol::ce::KnownQueue;
 use halcyon_sim::{ActorShieldState, DamagePresentation, Kind, World};
 
 #[cfg(test)]
@@ -17,12 +16,7 @@ pub(super) struct HeroShields {
 }
 
 impl HeroShields {
-    pub(super) fn for_actor(world: &World, queue: Option<KnownQueue>, target: u32) -> Option<Self> {
-        if !(queue == Some(KnownQueue::CasualAral)
-            || queue == Some(KnownQueue::SoloBots) && world.is_5v5_enabled())
-        {
-            return None;
-        }
+    pub(super) fn for_actor(world: &World, target: u32) -> Option<Self> {
         let index = world.entities.gameplay_index(target)?;
         // c65272bb turrets and VainNodes use the same signed 0x041D additions.
         let shielded = match world.entities[index].kind {

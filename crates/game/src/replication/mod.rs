@@ -1106,21 +1106,18 @@ impl Room {
                                 decls,
                             );
                             messages::append_hero_snapshot(decls, &self.world, e);
-                            // Teammates who already know this actor receive the
-                            // tick's signed changes on the shared stream. Start
-                            // this seat from the same balance as theirs.
-                            if shields::HeroShields::for_actor(&self.world, self.known_queue, id)
-                                .is_none()
-                            {
-                                messages::append_shields(
-                                    decls,
-                                    id,
-                                    e.shield_state(),
-                                    self.actor_shields[team]
-                                        .get(&id)
-                                        .copied()
-                                        .unwrap_or_default(),
-                                );
+                            // Only units on the shared stream need a common
+                            // baseline. Fortified health decays locally, so a
+                            // lower snapshot must never be rewound upward.
+                            if shields::HeroShields::for_actor(&self.world, id).is_none() {
+                                let current = e.shield_state();
+                                let mut previous = self.actor_shields[team]
+                                    .get(&id)
+                                    .copied()
+                                    .unwrap_or_default();
+                                previous.fortified_health =
+                                    previous.fortified_health.min(current.fortified_health);
+                                messages::append_shields(decls, id, current, previous);
                             }
                             fold_blitz::append_blitz_score_snapshot(decls, e);
                             let viewer = team as u8;
@@ -2044,11 +2041,13 @@ impl Room {
         let known = |actor: u32| stream_set.contains(&actor) || fallen_known.contains(&actor);
         let mut attacks = Vec::new();
         let mut phase4_shared = Vec::new();
-        let hero_shields = |id| shields::HeroShields::for_actor(&self.world, self.known_queue, id);
-        // The declaration snapshot already set these balances. Signed changes
-        // must start there or the client credits the same shield twice.
+        let hero_shields = |id| shields::HeroShields::for_actor(&self.world, id);
+        // Hero declarations (including reconnects) already seed the seat
+        // mirror. Only the other units use the shared balance.
         for &id in &newly_declared {
-            if let Some(index) = self.world.entities.gameplay_index(id) {
+            if hero_shields(id).is_none()
+                && let Some(index) = self.world.entities.gameplay_index(id)
+            {
                 self.actor_shields[team].insert(id, self.world.entities.shield_state(index));
             }
         }
@@ -2748,10 +2747,15 @@ impl Room {
                 after,
             }) = *ev
             {
-                if known(source) && (full_broadcast || previous.contains(&source)) {
+                if known(source)
+                    && !newly_declared.contains(&source)
+                    && (full_broadcast || previous.contains(&source))
+                {
                     SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
                     for &seat in &team_seats {
-                        if let Some(actor) = self.scene_views[seat].mirror.get_mut(source) {
+                        if !partial_spawns.contains(&(seat, source))
+                            && let Some(actor) = self.scene_views[seat].mirror.get_mut(source)
+                        {
                             messages::append_fortified_delta(
                                 &mut seat_frames[seat].phase4_impacts_health,
                                 &mut actor.shields,

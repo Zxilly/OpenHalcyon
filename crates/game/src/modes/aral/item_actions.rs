@@ -761,13 +761,13 @@ fn activated_on_purchase(events: &[Event], actor: u32, index: usize) -> bool {
 /// emits the purchase once. Keep the request, 044C and its effects together
 /// after that 043D (ff8a37e1 #84585-84586).
 #[derive(Default)]
-pub(crate) struct AfterPurchases<'a> {
+pub(crate) struct AfterPurchases {
     seats: Vec<(usize, Batch)>,
     hidden_consumables: Vec<(usize, u32, u32)>,
-    observers: Vec<(u32, Batch, &'a Event)>,
+    observers: Vec<(uuid::Uuid, Batch)>,
 }
 
-impl AfterPurchases<'_> {
+impl AfterPurchases {
     pub(crate) fn append(self, room: &mut Room, frames: &mut [SeatTickFrame]) {
         for (seat, batch) in self.seats {
             frames[seat].phase1_declare_aoi.extend(batch);
@@ -786,14 +786,12 @@ impl AfterPurchases<'_> {
                 frames[seat].phase1_declare_aoi.push(remove);
             }
         }
-        for (actor, batch, event) in self.observers {
-            room.publish_observer_actor_if(actor, &batch, |view| witnessed(view, event));
-        }
+        room.publish_deferred_items(self.observers);
     }
 }
 
 impl Room {
-    pub(crate) fn publish_aral_items<'a>(&mut self, events: &'a [Event]) -> AfterPurchases<'a> {
+    pub(crate) fn publish_aral_items(&mut self, events: &[Event]) -> AfterPurchases {
         let mut pending = AfterPurchases::default();
         for (index, event) in events.iter().enumerate() {
             if let Event::Item(ItemEvent::ItemCooldownUpdated {
@@ -988,11 +986,12 @@ impl Room {
                     }
                 }
             }
-            if defer {
-                pending.observers.push((id, batch, event));
-            } else {
-                self.publish_observer_actor_if(id, &batch, |view| witnessed(view, event));
-            }
+            self.publish_observer_item(
+                id,
+                &batch,
+                defer.then_some(&mut pending.observers),
+                |view| witnessed(view, event),
+            );
         }
         for seat in &mut self.seats {
             seat.placement_requests.clear();

@@ -463,7 +463,6 @@ pub(crate) struct Room {
     pub(crate) surrender: [surrender::Ballot; 2],
     pub(crate) visible: [HashSet<u32>; 2],
     pub(crate) next_visible: [HashSet<u32>; 2],
-    pub(crate) observer_shields: HashMap<u32, halcyon_sim::ActorShieldState>,
     pub(crate) actor_shields: [HashMap<u32, halcyon_sim::ActorShieldState>; 2],
     pub(crate) visibility_rows: [HashMap<(u32, u8), crate::replication::VisibilityRow>; 2],
     pub(crate) visibility_hold_until: [HashMap<u32, u64>; 2],

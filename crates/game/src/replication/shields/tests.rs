@@ -509,6 +509,191 @@ async fn casual_aral_accounts_for_reflex_per_recipient_before_a_private_impact()
     );
 }
 
+fn shield_rows(batch: &Batch) -> Vec<(ActorResource, u8, f32)> {
+    batch
+        .iter()
+        .filter_map(ResourceChange::read)
+        .filter(|row| {
+            row.actor == u32::from(messages::wire_id(1))
+                && matches!(
+                    row.resource(),
+                    ActorResource::Barrier | ActorResource::FortifiedHealth
+                )
+        })
+        .map(|row| (row.resource(), row.set_mode, row.value))
+        .collect()
+}
+
+#[tokio::test]
+async fn solo_aral_credits_reflex_and_reim_once_before_the_final_delta() {
+    let (_rooms, _, shared, mut rx, _) = confirm_solo_room("battle_royale_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    replicate(&mut room, state(0., 0.), &[]);
+    collect(&mut rx);
+    let events = [
+        Event::Item(ItemEvent::ReflexActivated {
+            actor: 1,
+            item: 2000,
+            first_effect: 91,
+            barrier: 100.,
+        }),
+        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::ReimFortified {
+            source: 1,
+            amount: 25.,
+            after: 25.,
+        }),
+    ];
+    room.publish_aral_items(&events);
+    assert_eq!(
+        shield_rows(&collect(&mut rx)),
+        [(ActorResource::Barrier, 0, 100.)]
+    );
+    replicate(&mut room, state(100., 25.), &events);
+    assert_eq!(
+        shield_rows(&collect(&mut rx)),
+        [(ActorResource::FortifiedHealth, 0, 25.)]
+    );
+    replicate(&mut room, state(0., 0.), &[]);
+    assert_eq!(
+        shield_rows(&collect(&mut rx)),
+        [(ActorResource::Barrier, 0, -100.)]
+    );
+}
+
+#[tokio::test]
+async fn reflex_observer_receives_one_grant_and_one_expiry_even_on_purchase() {
+    for on_purchase in [false, true] {
+        let shared = room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        let mut witness = room.test_spectator(&[0]);
+        let mut other = room.test_spectator(&[1]);
+        let mut events = Vec::new();
+        let item = if on_purchase {
+            room.world.entities.set_gold(0, 50_000);
+            let receipt = room
+                .world
+                .purchase(1, halcyon_sim::BasicItem::ReflexBlock)
+                .unwrap();
+            let item = receipt.granted.instance;
+            events.push(Event::Item(ItemEvent::Purchase(receipt)));
+            item
+        } else {
+            2000
+        };
+        events.push(Event::Item(ItemEvent::ReflexActivated {
+            actor: 1,
+            item,
+            first_effect: 91,
+            barrier: 100.,
+        }));
+        room.world.entities.set_shield_state(0, state(100., 0.));
+        let pending = room.publish_aral_items(&events);
+        room.tick_observers(&events);
+        pending.append(&mut room, &mut []);
+        room.world.tick += 1;
+        room.world.entities.set_shield_state(0, state(0., 0.));
+        let expiry = [Event::Item(ItemEvent::ReflexExpired {
+            actor: 1,
+            effect: 92,
+        })];
+        room.publish_aral_items(&expiry);
+        room.tick_observers(&expiry);
+        let drain = |rx: &mut mpsc::Receiver<Batch>| {
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flatten()
+                .collect::<Batch>()
+        };
+        let seen = drain(&mut witness);
+        let expected = [
+            (ActorResource::Barrier, 0, 100.),
+            (ActorResource::Barrier, 0, -100.),
+        ];
+        assert_eq!(shield_rows(&seen), expected);
+        // This connection missed the item stream, so its grant must
+        // still be supplied by combat reconciliation.
+        assert_eq!(shield_rows(&drain(&mut other)), expected);
+        assert!(seen.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+    }
+}
+
+fn blitz_room() -> crate::host::manager::Shared {
+    use halcyon_types::{MatchHost, Reservation};
+    use uuid::Uuid;
+    let rooms = crate::Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            match_id: id,
+            mode: "blitz_pvp_pure".into(),
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            difficulty: None,
+            talent_levels: vec![],
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    {
+        let mut room = shared.lock().unwrap();
+        room.world.use_blitz().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        for seat in &mut room.seats {
+            seat.locked = true;
+        }
+    }
+    shared
+}
+
+fn attach_blitz(room: &mut Room, seat: usize) -> (mpsc::Receiver<Delivery>, Batch) {
+    let (tx, rx) = mpsc::channel(64);
+    let (_, channel, _, snapshot) = room
+        .attach(room.players[seat], tx, tokio::sync::watch::channel(false).0)
+        .unwrap();
+    assert_eq!(channel, 1);
+    (rx, snapshot)
+}
+
+#[tokio::test]
+async fn reconnect_uses_snapshot_barrier_after_disconnected_ticks() {
+    let shared = blitz_room();
+    let mut room = shared.lock().unwrap();
+    let (_rx, _) = attach_blitz(&mut room, 0);
+    replicate(&mut room, state(0., 0.), &[]);
+    let generation = room.seats[0].peers[1].as_ref().unwrap().generation;
+    room.detach(0, 1, generation);
+    replicate(&mut room, state(50., 0.), &[]);
+    let (mut rx, snapshot) = attach_blitz(&mut room, 0);
+    assert_eq!(shield_rows(&snapshot), [(ActorResource::Barrier, 1, 50.)]);
+    assert!(room.scene_views[0].knows(1));
+    replicate(&mut room, state(60., 0.), &[]);
+    assert_eq!(
+        shield_rows(&collect(&mut rx)),
+        [(ActorResource::Barrier, 0, 10.)]
+    );
+}
+
+#[tokio::test]
+async fn partial_declaration_keeps_expired_fortification_at_zero() {
+    let shared = blitz_room();
+    let mut room = shared.lock().unwrap();
+    let (mut existing, _) = attach_blitz(&mut room, 0);
+    let (mut late, _) = attach_blitz(&mut room, 1);
+    replicate(&mut room, state(0., 40.), &[]);
+    assert_eq!(
+        shield_rows(&collect(&mut existing)),
+        [(ActorResource::FortifiedHealth, 0, 40.)]
+    );
+    collect(&mut late);
+    room.scene_views[1] = Default::default();
+    replicate(&mut room, state(0., 0.), &[]);
+    assert!(room.scene_views[1].knows(1));
+    assert!(shield_rows(&collect(&mut late)).is_empty());
+    assert_eq!(
+        room.scene_views[1].mirror.get(1).unwrap().shields,
+        state(0., 0.)
+    );
+    assert!(shield_rows(&collect(&mut existing)).is_empty());
+}
+
 #[tokio::test]
 async fn blitz_and_solo_aral_use_signed_additions() {
     for mode in ["blitz_bots_solo", "battle_royale_bots_solo"] {
