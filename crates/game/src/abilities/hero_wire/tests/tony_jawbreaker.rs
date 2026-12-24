@@ -10,8 +10,8 @@ enum Step {
     /// Damage word and type.
     Hit(u16, u8),
     Buff(u16),
-    ClearOverrides,
-    Override(u32),
+    Clear(u32),
+    Override(u32, u32),
 }
 
 fn step(m: &Message, target: u32) -> Option<Step> {
@@ -26,11 +26,12 @@ fn step(m: &Message, target: u32) -> Option<Step> {
             .then_some(Step::Hit(hit.word, hit.byte));
     }
     if m.is(Opcode::ClearAbilityOverride) {
-        return Some(Step::ClearOverrides);
+        let body = ClearAbilityOverrideBody::read_exact_or_padded(&m.body).unwrap();
+        return (body.actor == TONY).then_some(Step::Clear(body.key));
     }
     if m.is(Opcode::OverrideAbility) {
         let body = OverrideAbilityBody::read_exact_or_padded(&m.body).unwrap();
-        return Some(Step::Override(body.replacement));
+        return (body.actor == TONY).then_some(Step::Override(body.key, body.replacement));
     }
     match m.fields() {
         Ok(Fields::BuffApplication(b))
@@ -79,12 +80,18 @@ async fn jawbreaker_punches_send_their_hit_and_next_stage_with_the_play() {
     let mut punches = Vec::new();
     for _ in 0..60 {
         let [sent, _] = tick_peers(&mut room, &mut owner, &mut ally, 1);
-        let mut steps: Vec<_> = sent.iter().filter_map(|m| step(m, wire)).collect();
-        steps.dedup();
-        if steps.iter().any(|s| matches!(s, Step::Play(_))) {
+        let steps: Vec<_> = sent.iter().filter_map(|m| step(m, wire)).collect();
+        if steps
+            .iter()
+            .any(|s| matches!(s, Step::Play(_) | Step::Hit(..)))
+        {
             punches.push(steps);
+            if punches.len() == 3 {
+                break;
+            }
         }
     }
+    assert_eq!(punches.len(), 3, "{punches:?}");
     // The stun shares the third punch's tick. Where it sits relative to the hit
     // is decided by the general status replication.
     let stun = Step::Buff(BuffDefinition::Stunned as u16);
@@ -92,30 +99,26 @@ async fn jawbreaker_punches_send_their_hit_and_next_stage_with_the_play() {
         punches
             .iter()
             .map(|steps| steps.contains(&stun))
-            .collect::<Vec<_>>()[..3],
+            .collect::<Vec<_>>(),
         [false, false, true]
     );
-    for steps in &mut punches {
+    for (steps, (selector, word, next)) in punches.iter_mut().zip([
+        (1, 5, Some((861, [1, 3, 10, 11, 12], 2))),
+        (2, 5, Some((862, [1, 2, 10, 11, 12], 3))),
+        (3, 15, None),
+    ]) {
+        assert_eq!(
+            steps.iter().filter(|s| matches!(s, Step::Hit(..))).count(),
+            1,
+            "{steps:?}"
+        );
         steps.retain(|s| *s != stun);
+        let mut expected = vec![Step::Play(selector), Step::Hit(word, 0)];
+        expected.extend([1, 2, 3, 10, 11, 12].map(Step::Clear));
+        if let Some((buff, keys, replacement)) = next {
+            expected.push(Step::Buff(buff));
+            expected.extend(keys.map(|key| Step::Override(key, replacement)));
+        }
+        assert_eq!(*steps, expected);
     }
-    assert_eq!(
-        punches[..3],
-        [
-            vec![
-                Step::Play(1),
-                Step::Hit(5, 0),
-                Step::ClearOverrides,
-                Step::Buff(861),
-                Step::Override(2),
-            ],
-            vec![
-                Step::Play(2),
-                Step::Hit(5, 0),
-                Step::ClearOverrides,
-                Step::Buff(862),
-                Step::Override(3),
-            ],
-            vec![Step::Play(3), Step::Hit(15, 0), Step::ClearOverrides,],
-        ]
-    );
 }

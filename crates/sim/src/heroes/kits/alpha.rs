@@ -123,11 +123,27 @@ pub(super) fn core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: u3
         return;
     };
     let start = ctx.caster_pos();
-    let distance = start.dist(ctx.room.entities.position(index));
-    let kind = ctx.room.entities[index].kind;
+    let aim = ctx.room.entities.position(index);
+    let distance = start.dist(aim);
     let speed = ctx
         .vars("Ability__Alpha__B", rank)
         .var("Dash Speed", [16.; 5]);
+    let landing = FixedDashKind::CoreCharge { rank, target };
+    if !ctx.room.is_aral_lane() {
+        // Rise and Blitz stop 1.9 m short, including against camp units.
+        // c65272bb: even a standing charge hits at least one tick after release.
+        const TARGET_STANDOFF: f32 = 1.9;
+        let mut goal = start;
+        if distance > TARGET_STANDOFF {
+            let end = start.advance(aim, distance - TARGET_STANDOFF);
+            if ctx.room.spell_motion_clear(start, end) {
+                goal = end;
+            }
+        }
+        Travel::dash(start, goal, speed, 1).launch(ctx, landing);
+        return;
+    }
+    let kind = ctx.room.entities[index].kind;
     // #9507, #40899 and #83836 approach a hero, lane minion and turret.
     // At #43250 and #43579 Alpha stays 4 m from turret 2015.
     let reach = match kind {
@@ -153,8 +169,7 @@ pub(super) fn core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: u3
     );
     // Fourteen of the 18 standing grants arrive within 90-115 ms.
     // Check for Bulwark interruption before each step and the landing.
-    Travel::dash(start, goal, speed, TICK_HZ / 10)
-        .launch(ctx, FixedDashKind::CoreCharge { rank, target });
+    Travel::dash(start, goal, speed, TICK_HZ / 10).launch(ctx, landing);
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize)]

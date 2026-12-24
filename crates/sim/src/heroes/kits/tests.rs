@@ -8887,7 +8887,7 @@ fn caine_triple_tap_deals_full_weapon_damage_to_the_first_unprotected_turret() {
     const TURRET_ARMOR: f32 = 32.;
 
     // Damage and slow count of one volley along x, by victim.
-    let volley = |aimed_at: u32, armor: f32| {
+    let volley = |aimed_at: u32, armor: f32, offset: f32, behind_x: f32| {
         let data = GameData::builtin();
         let mut world = World::from_data(915, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
@@ -8908,8 +8908,12 @@ fn caine_triple_tap_deals_full_weapon_damage_to_the_first_unprotected_turret() {
             .find(|&i| world.entities[i].team != 0 && world.entities[i].id != aimed_at)
             .unwrap();
         world.entities[behind].stats.armor = 0.;
-        for (index, x) in [(0, 0.), (target, 3.), (behind, 6.)] {
-            world.entities.set_position(index, Position { x, y: 30. });
+        for (index, x, y) in [
+            (0, 0., 30.),
+            (target, 3., 30. + offset),
+            (behind, behind_x, 30.),
+        ] {
+            world.entities.set_position(index, Position { x, y });
         }
         let behind = world.entities[behind].id;
         let mut events = vec![];
@@ -8961,22 +8965,31 @@ fn caine_triple_tap_deals_full_weapon_damage_to_the_first_unprotected_turret() {
         let world = World::new(915, 6);
         world.entities.iter().find(|e| e.team == 1).unwrap().id
     };
-    let (bare, slows, _) = volley(enemy_hero, 0.);
+    let (bare, slows, _) = volley(enemy_hero, 0., 0., 6.);
     assert_eq!(slows, [enemy_hero; 3]);
     let raw = bare[0].1;
     assert_eq!(bare, [(enemy_hero, raw); 3]);
 
     let turret = first_enemy + OUTER_TURRET;
-    let (hits, slows, _) = volley(turret, TURRET_ARMOR);
-    assert_eq!(slows, [turret; 3]);
-    assert_eq!(hits.len(), 3, "{hits:?}");
-    for (target, amount) in hits {
-        assert_eq!(target, turret);
-        assert!((amount - raw / 1.32).abs() < 0.01, "{amount}");
+    // At 1 m off center the shot misses the generic 0.85 m contact radius.
+    // At 1.9 m both contacts fall in the second sweep (x = 1.25..2.5).
+    // The hero's center is closer to the sweep start, but the turret edge is first.
+    for (offset, behind_x) in [(0., 6.), (1., 6.), (1.9, 3.1)] {
+        let (hits, slows, behind) = volley(turret, TURRET_ARMOR, offset, behind_x);
+        assert!(
+            !hits.iter().any(|&(target, _)| target == behind),
+            "{offset}: {hits:?}"
+        );
+        assert_eq!(slows, [turret; 3]);
+        assert_eq!(hits.len(), 3, "{hits:?}");
+        for (target, amount) in hits {
+            assert_eq!(target, turret);
+            assert!((amount - raw / 1.32).abs() < 0.01, "{amount}");
+        }
     }
 
     // A guarded turret neither takes nor blocks the bullets.
-    let (hits, slows, behind) = volley(first_enemy + GUARDED_TURRET, TURRET_ARMOR);
+    let (hits, slows, behind) = volley(first_enemy + GUARDED_TURRET, TURRET_ARMOR, 0., 6.);
     assert_eq!(hits, [(behind, raw); 3]);
     assert_eq!(slows, [behind; 3]);
 }

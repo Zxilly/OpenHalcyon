@@ -2466,6 +2466,80 @@ async fn alpha_repeat_charge_refreshes_original_pair_then_stacks_before_splash_a
 }
 
 #[tokio::test]
+async fn rise_alpha_core_charge_starts_immediately_and_hits_only_on_landing() {
+    use halcyon_protocol::{ForcedMoveMode, ImpactBody};
+
+    // c65272bb: 0403 accompanies the play, then 041E follows 45.7–94.7 ms later.
+    // At 16 m/s the two moving charges cover 0.8 and 1.6 m in one and two ticks.
+    for (distance, flight_ticks) in [(1., 1), (2.7, 1), (3.5, 2)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1; 3]);
+        let origin = room.world.entities.position(0);
+        let target = Position {
+            x: origin.x + distance,
+            ..origin
+        };
+        room.world.entities.set_position(5, target);
+        let actor = u32::from(wire_id(room.world.entities[0].id));
+        let victim = u32::from(wire_id(room.world.entities[5].id));
+        let cast = room.world.tick + 1;
+        room.receive(
+            0,
+            1,
+            RequestTargetAbilityBody {
+                target: victim,
+                selector: 1,
+            }
+            .encode_padded(),
+        )
+        .unwrap();
+        let mut plays = Vec::new();
+        let mut dashes = Vec::new();
+        let mut hits = Vec::new();
+        for _ in 0..flight_ticks + 2 {
+            let [sent, _] = conditional_casts::tick_peers(&mut room, &mut owner, &mut ally, 1);
+            let tick = room.world.tick;
+            for msg in sent {
+                if msg.is(Opcode::PlayTargetAbility) {
+                    let play = PlayTargetAbilityBody::read_exact_or_padded(&msg.body).unwrap();
+                    if (play.actor, play.target, play.selector) == (actor, victim, 1) {
+                        plays.push(tick);
+                    }
+                }
+                if let Some(dash) = msg.forced_move().filter(|d| d.actor == actor) {
+                    dashes.push((tick, dash.mode, dash.speed));
+                }
+                if msg.is(Opcode::HealthImpact) {
+                    let hit = ImpactBody::read_body(&msg.body).unwrap();
+                    if (hit.source, hit.target) == (actor, victim) {
+                        assert!(hit.operand < 0.);
+                        hits.push((tick, hit.word, hit.byte));
+                    }
+                }
+            }
+            let position = room.world.entities.position(0);
+            if tick == cast {
+                assert_eq!(position, origin);
+            }
+            if distance > 1.9 {
+                let arrived = (target.x - position.x - 1.9).abs() < 0.001;
+                assert_eq!(arrived, tick >= cast + flight_ticks);
+            }
+        }
+        assert_eq!(plays, [cast]);
+        if distance > 1.9 {
+            assert_eq!(dashes, [(cast, ForcedMoveMode::Dash, 16.)]);
+        } else {
+            assert!(dashes.is_empty());
+        }
+        let landing = cast + flight_ticks;
+        assert_eq!(hits, [(landing, 15, 0), (landing, 3, 1)]);
+    }
+}
+
+#[tokio::test]
 async fn alpha_core_charge_places_world_at_standoff_without_speculative_double_dash() {
     let (shared, mut caster, mut ally, _) =
         setup_5v5_room_with_two_peers(EntityTemplate::Alpha.as_raw(), 244, 243);

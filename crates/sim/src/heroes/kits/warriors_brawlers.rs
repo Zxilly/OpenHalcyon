@@ -278,11 +278,7 @@ fn alpha_b_cast(
     let CastTarget::Entity(target) = target else {
         return Err("missing Core Charge target");
     };
-    if ctx.room.is_aral_lane() {
-        super::alpha::core_charge(ctx, rank, target);
-    } else {
-        land_core_charge(ctx, rank, target);
-    }
+    super::alpha::core_charge(ctx, rank, target);
     Ok(true)
 }
 
@@ -290,9 +286,6 @@ pub(crate) fn land_core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8, targe
     // Two native camp captures independently show splash at a 2.389 m target distance.
     // The full radius is unknown; this bound covers that observed placement.
     const WITNESSED_SPLASH_RADIUS: f32 = 2.4;
-    // Native Core Charge dashes in both recorded rooms stop 1.9 units before
-    // a stationary target, including camp units of different templates.
-    const TARGET_STANDOFF: f32 = 1.9;
     let stacks = ctx.mark_stacks(ctx.caster, marks::CORE_OVERLOAD);
     if let Some(j) = ctx.resolve_target_idx(CastTarget::Entity(target))
         && ctx.room.entities.hp(j) > 0.
@@ -302,11 +295,6 @@ pub(crate) fn land_core_charge(ctx: &mut HeroKitContext<'_, '_>, rank: u8, targe
         && !ctx.room.entities.status(ctx.caster).stun.active(ctx.tick)
     {
         let goal = ctx.room.entities.position(j);
-        let start = ctx.caster_pos();
-        let travel = start.dist(goal) - TARGET_STANDOFF;
-        if !ctx.room.is_aral_lane() && travel > 0. {
-            ctx.move_self(start.advance(goal, travel));
-        }
         let base_dmg = ctx.dmg(
             "Ability__Alpha__B",
             rank,

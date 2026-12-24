@@ -1278,18 +1278,25 @@ impl KitEffect {
                 let solar = matches!(impact, ProjectileImpact::CelesteSolarStar { .. });
                 let arcane = matches!(impact, ProjectileImpact::MagnusAral { .. });
                 let card = matches!(impact, ProjectileImpact::AcesHigh { .. });
-                let swept = mojo || spitfire || solar || arcane || wind || card;
+                // 8033dd36: all 35 Triple Tap contacts with turret 2015 deal
+                // 162.5 weapon damage before armor (#11185: 162.5 / 1.32).
+                let triple_tap = matches!(impact, ProjectileImpact::CaineTripleTap { .. });
+                let swept = mojo || spitfire || solar || arcane || wind || card || triple_tap;
                 let wait_for_it = world.is_aral_lane()
                     && owner_tid == EntityTemplate::Vox.as_raw()
                     && *ability_slot == AbilitySlot::C.idx() as u8;
-                let bottle_contact = |i| {
-                    first_contact(
-                        prev,
-                        next,
-                        world.entities.position(i),
-                        *radius
-                            + crate::ecs::world::basic_attack_collision_radius(&world.entities[i]),
-                    )
+                let swept_contact = |i: usize| {
+                    let actor = &world.entities[i];
+                    // Triple Tap keeps its unit padding, but structures block
+                    // the bullet at the near edge of their full hitbox.
+                    let padding = if triple_tap
+                        && matches!(actor.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
+                    {
+                        PROJECTILE_HIT_PADDING
+                    } else {
+                        crate::ecs::world::basic_attack_collision_radius(actor)
+                    };
+                    first_contact(prev, next, world.entities.position(i), *radius + padding)
                 };
                 let shade = if let ProjectileImpact::BaptisteShade {
                     direction,
@@ -1311,10 +1318,6 @@ impl KitEffect {
                         army,
                     )
                 };
-                // 8033dd36: all 35 Triple Tap contacts with turret 2015 deal
-                // 162.5 weapon damage before armor (#11185: 162.5 / 1.32).
-                let caine_a = owner_tid == EntityTemplate::Caine.as_raw()
-                    && *ability_slot == AbilitySlot::A.idx() as u8;
                 let mut hit_targets = Vec::new();
                 for j in 0..world.entities.len() {
                     let e = &world.entities[j];
@@ -1323,12 +1326,12 @@ impl KitEffect {
                         || world.is_untargetable(j)
                         || (heroes_only_shot && e.kind != Kind::Hero)
                         || (spear && e.kind == Kind::Minion && e.owner.is_none())
-                        || ((card || caine_a) && world.structure_protected(e))
+                        || ((card || triple_tap) && world.structure_protected(e))
                         || !(matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                             || (owner_kestrel_pierce_turrets && e.kind == Kind::Tower)
                             || ((spear
                                 || card
-                                || caine_a
+                                || triple_tap
                                 || mojo
                                 || spitfire
                                 || shade.is_some()
@@ -1354,7 +1357,7 @@ impl KitEffect {
                     let contact = if let Some((direction, army, _)) = shade {
                         shade_contacts(world, j, direction, army) != 0
                     } else if swept || wait_for_it {
-                        bottle_contact(j).is_finite()
+                        swept_contact(j).is_finite()
                     } else {
                         point_to_segment_dist(world.entities.position(j), prev, next)
                             <= *radius + PROJECTILE_HIT_PADDING
@@ -1385,13 +1388,13 @@ impl KitEffect {
                             | ProjectileImpact::ChurnwalkerChain { .. }
                             | ProjectileImpact::YatesHook { .. }
                     )
-                    || caine_a;
+                    || triple_tap;
                 let stops_at_neutral =
                     owner_tid == EntityTemplate::Reza.as_raw() && *ability_slot == 0;
                 if regular_barrage || swept {
                     let contact = |i| {
                         if swept {
-                            bottle_contact(i)
+                            swept_contact(i)
                         } else {
                             skye_barrage_contact(prev, next, world.entities.position(i))
                         }
@@ -1519,7 +1522,7 @@ impl KitEffect {
                                 let v = ctx.vars("Ability__Skaarf__A", *rank);
                                 raw *= 1. - v.var("OutOfTurretRangeDamageReduction", [0.33; 5]);
                             }
-                        } else if mojo || wait_for_it || arcane || wind || caine_a {
+                        } else if mojo || wait_for_it || arcane || wind || triple_tap {
                             // Bad Mojo hits towers and crystals for its full base
                             // value. Both waves of Wait for It also deal full
                             // damage to structures (ARAL 06 #17834 and #17948), as

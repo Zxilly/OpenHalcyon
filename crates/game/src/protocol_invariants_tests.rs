@@ -222,6 +222,7 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
     let mut world_casts = Vec::new();
     let mut wire_casts = Vec::new();
     let mut wire_dashes = Vec::new();
+    let mut charge_hits = Vec::new();
     for _ in 0..8 {
         let events = room.tick_capturing_events();
         let tick = room.world.tick;
@@ -242,15 +243,16 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
                 slot: AbilitySlot::B,
                 target,
                 ..
-            }) if *source == owner => Some((
-                tick,
-                *target,
-                room.world.entities.position(0),
-                target_position,
-            )),
+            }) if *source == owner => Some((tick, *target, target_position)),
             _ => None,
         }));
         for msg in drain(&mut rx) {
+            if msg.is(Opcode::HealthImpact) {
+                let hit = ImpactBody::read_body(&msg.body).unwrap();
+                if (hit.source, hit.target) == (owner_wire, target_wire) && hit.operand < 0. {
+                    charge_hits.push((tick, room.world.entities.position(0)));
+                }
+            }
             if msg.is(Opcode::PlayTargetAbility)
                 && let Ok(body) = PlayTargetAbilityBody::read_exact_or_padded(&msg.body)
                 && body.actor == owner_wire
@@ -272,7 +274,7 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
     }
     let cast_tick = cast_input_tick + 1;
     assert_eq!(world_cast_starts, [(cast_tick, CastTarget::Entity(target))]);
-    let [(world_tick, world_target, endpoint, dash_target)] = world_casts.as_slice() else {
+    let [(world_tick, world_target, dash_target)] = world_casts.as_slice() else {
         panic!("expected one World B: {world_casts:?}");
     };
     assert_eq!(
@@ -281,11 +283,19 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
     );
     // Core Charge has no windup: 0x0415 and the 0x0403 dash share the cast tick.
     assert_eq!(wire_casts, [(cast_tick, target_wire)]);
-    assert_eq!(wire_dashes, [(cast_tick, 16.0, *endpoint)]);
+    let [(dash_tick, speed, endpoint)] = wire_dashes.as_slice() else {
+        panic!("expected one Core Charge dash: {wire_dashes:?}");
+    };
+    assert_eq!((*dash_tick, *speed), (cast_tick, 16.0));
     assert!(
         (dist_2d(*endpoint, *dash_target) - 1.9).abs() < 0.001,
         "endpoint {endpoint:?}, target {dash_target:?}"
     );
+    let [(landing, _), _] = charge_hits.as_slice() else {
+        panic!("expected both Core Charge hits: {charge_hits:?}");
+    };
+    assert!(*landing > cast_tick);
+    assert_eq!(charge_hits, [(*landing, *endpoint); 2]);
 }
 
 fn test_data() -> Option<Arc<GameData>> {
