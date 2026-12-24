@@ -29,6 +29,7 @@ HERO_WIRE_MOD = HERO_WIRE / "mod.rs"
 PROFILES = Path("crates/data/src/ability_profiles.rs")
 SIM_SOURCE = Path("crates/sim/src")
 ENGINE_MOD = SIM_SOURCE / "heroes/engine/mod.rs"
+ENGINE_EFFECTS = ENGINE_MOD.with_name("effects.rs")
 KITS = SIM_SOURCE / "heroes/kits"
 HEROES = SIM_SOURCE / "heroes"
 
@@ -46,15 +47,16 @@ PASSIVE_NAME = re.compile(
     r"AmbientGold_|AttachCamera|Item_\w*Control)",
     re.IGNORECASE,
 )
-# The official server also grants these for a finite time and never cancels them.
-# In Rise c65272bb, all 12 grants of 334 last 0.1 s and none has a 0445.
-OFFICIAL_UNCANCELLED = frozenset({334})
+# Finite grants with neither cancel nor timeout in official captures:
+# 334 (c65272bb, 12/12), 406 (b98d3255, 22/22), 684 (c65272bb + ff8a37e1),
+# 808 (ARAL respawn_pulses.tsv, 2/2).
+OFFICIAL_UNCANCELLED = frozenset({334, 406, 684, 808})
 STARTUP_NAME = re.compile(r"start_?\s*up|(?:pre)?[ _]?cast[ _]?delay", re.IGNORECASE)
 NOT_A_DELAY = re.compile(r"slow|amount", re.IGNORECASE)
 STRUCTURE_NAME = re.compile(r"structure|turret", re.IGNORECASE)
 STRUCTURE_CODE = re.compile(
     r"\bKind::(?:Tower|Crystal|Armory)|Coverage::Attackable|STRUCTURE_DAMAGE|"
-    r"is_structure|structure_|turret_|TURRET_|Turret"
+    r"is_structure|structure_|turret_|TURRET_|Turret|\.with_beam_opts\s*\("
 )
 UNTARGETABLE_CODE = re.compile(r"\buntargetable\b|\binvulnerable\b", re.IGNORECASE)
 
@@ -263,7 +265,8 @@ def parse_buff_enum(tree: Tree) -> list[tuple[str, int, int]]:
     ]
 
 
-def variants_in(source: str, anchor: str, opener: str, path: Path) -> dict[str, int]:
+def variants_in(source: str, anchor: str, opener: str, path: Path) -> tuple[dict[str, int], str]:
+    """Return variant line numbers and the balanced body that contains them."""
     match = re.search(anchor, source)
     if not match:
         raise AuditInputError(f"cannot find /{anchor}/ in {path.as_posix()}")
@@ -272,21 +275,23 @@ def variants_in(source: str, anchor: str, opener: str, path: Path) -> dict[str, 
     return {
         item[1]: line_at(source, item.start())
         for item in re.compile(r"BuffDefinition::(\w+)").finditer(source, start, end)
-    }
+    }, source[start:end]
 
 
-def parse_cancel_sets(tree: Tree) -> tuple[dict[str, int], dict[str, int]]:
+def parse_cancel_sets(tree: Tree) -> tuple[dict[str, int], dict[str, int], bool]:
     source = tree.read(PACKETS)
-    return (
-        variants_in(source, r"fn\s+requires_cancel_on_timeout\s*\([^)]*\)[^{]*", "{", PACKETS),
-        variants_in(source, r"fn\s+is_kit_mark\s*\([^)]*\)[^{]*", "{", PACKETS),
-    )
+    cancels, body = variants_in(source, r"fn\s+requires_cancel_on_timeout\s*\([^)]*\)[^{]*", "{", PACKETS)
+    marks, _ = variants_in(source, r"fn\s+is_kit_mark\s*\([^)]*\)[^{]*", "{", PACKETS)
+    return cancels, marks, bool(re.search(r"\bis_kit_mark\s*\(", body))
 
 
 def parse_cleared_by_death(tree: Tree) -> dict[str, int]:
     source = tree.read(HERO_WIRE_MOD)
-    anchor = r"let\s+cleared_by_death\s*=\s*dead\s*&&\s*matches!\s*"
-    return variants_in(source, anchor, "(", HERO_WIRE_MOD)
+    helper = r"fn\s+cleared_by_death\s*\([^)]*\)[^{]*"
+    if re.search(helper, source):
+        return variants_in(source, helper, "{", HERO_WIRE_MOD)[0]
+    inline = r"let\s+cleared_by_death\s*=\s*dead\s*&&\s*matches!\s*"
+    return variants_in(source, inline, "(", HERO_WIRE_MOD)[0]
 
 
 def is_finite(duration: str) -> bool:
@@ -370,6 +375,18 @@ def direct_grants(source: str, persistent: set[str]) -> Iterator[tuple[int, str,
                   (field.partition(":") for field in fields) if sep}
         if variant := definition.fullmatch(values.get("definition", "")):
             yield match.start(), variant[1], values.get("duration_bits", "duration_bits")
+
+
+def explicit_timeout_buffs(tree: Tree) -> set[str]:
+    """Find finite grants in modules that emit Timeout, including local definition aliases."""
+    persistent = persistent_prefixes(tree)
+    return {
+        variant
+        for _, source in tree.below(GAME_SOURCE)
+        if re.search(r"\bchange\s*:\s*(?:\w+::)*BuffChange::Timeout\b", source)
+        for _, variant, duration in direct_grants(source, persistent)
+        if is_finite(duration)
+    }
 
 
 def parse_grants(tree: Tree) -> Grants:
@@ -489,10 +506,11 @@ def parse_kits(tree: Tree, slots: dict) -> list[AbilitySpec]:
 
 def audit_buffs(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding], dict]:
     enum = parse_buff_enum(tree)
-    cancels, kit_marks = parse_cancel_sets(tree)
-    forced = {**cancels, **kit_marks}
+    cancels, kit_marks, includes_marks = parse_cancel_sets(tree)
+    forced = {**kit_marks, **cancels} if includes_marks else cancels
     cleared = parse_cleared_by_death(tree)
     grants = parse_grants(tree)
+    timeout_managed = explicit_timeout_buffs(tree)
     enum_file, packets_file, mod_file = (p.as_posix() for p in (BUFF_ENUM, PACKETS, HERO_WIRE_MOD))
     findings: list[Finding] = []
     seen: dict[int, str] = {}
@@ -524,6 +542,8 @@ def audit_buffs(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding], dict
                 severity, bucket, where = "info", "passive_permanent", (enum_file, line)
             elif raw in OFFICIAL_UNCANCELLED:
                 severity, bucket, where = "info", "official_uncancelled", (enum_file, line)
+            elif finite and variant in timeout_managed:
+                severity, bucket, where = "info", "explicit_timeout", (finite[0].file, finite[0].line)
             elif finite:
                 severity, bucket, where = "error", "finite_grant", (finite[0].file, finite[0].line)
             elif infinite:
@@ -536,7 +556,7 @@ def audit_buffs(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding], dict
                 severity, bucket, where = "info", "not_granted", (enum_file, line)
             findings.append(Finding("f24_zero_missing_cancel", severity, entity, *where,
                                     "requires_cancel_on_timeout == true (f24=0)",
-                                    f"not in requires_cancel_on_timeout or is_kit_mark; {bucket}",
+                                    f"no forced cancel on timeout; {bucket}",
                                     {**metadata, "bucket": bucket}))
         if row["f24"] == 1 and variant in forced:
             only_infinite = bool(infinite) and not finite
@@ -661,7 +681,8 @@ def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict
             findings.extend(audit_startup(ability, spec, startups, rank, expected, kit_sources, (file, line)))
 
         for variable in variables.values():
-            if not STRUCTURE_NAME.search(variable["name"]):
+            # Incoming turret mitigation (Lance B) does not scale outgoing hits.
+            if not STRUCTURE_NAME.search(variable["name"]) or "mitigation" in variable["name"].casefold():
                 continue
             structure_variables += 1
             reads_variable, handled = structure_handler(ability, spec, variable["name"], handlers)
@@ -751,8 +772,15 @@ def structure_handler(ability: str, spec: Optional[AbilitySpec], variable: str,
     # variable (e.g. Skaarf A). Bind the lookup to the same receiver.
     direct = re.compile(rf'\.var3?\(\s*"{re.escape(ability)}"\s*,[^,;]+,\s*{re.escape(literal)}\s*,')
     selected = re.compile(rf'let\s+(\w+)\s*=\s*\w+\.vars\(\s*"{re.escape(ability)}"[^;]*;')
+    # Kestrel C enables piercing in the kit, but the shared projectile
+    # handler applies the talent multiplier on tower hits.
+    piercing_towers = None
     for entries in handlers.values():
-        for _, _, body in entries:
+        for file, line, body in entries:
+            if file == ENGINE_EFFECTS.as_posix() and "TalentSpecial::KestrelUltPierces" in body:
+                tower = re.search(r'Kind::Tower\s*\{[^{}]*\.talent_mod\(\s*"TURRET_DAMAGE"\s*\)', body)
+                if tower:
+                    piercing_towers = file, line + body.count("\n", 0, tower.start())
             if literal not in body:
                 continue
             if direct.search(body):
@@ -780,6 +808,8 @@ def structure_handler(ability: str, spec: Optional[AbilitySpec], variable: str,
         code = re.sub(r'"[^"]*"', '""', body)
         if STRUCTURE_CODE.search(code) and not branch:
             branch = file, line
+        if "TalentSpecial::KestrelUltPierces" in code and not branch:
+            branch = piercing_towers
         # Follow named helpers. Generic receiver methods can dispatch to an
         # unrelated implementation with the same name.
         for called in re.findall(r"(?<![.\w])(\w+)\s*\(", code):

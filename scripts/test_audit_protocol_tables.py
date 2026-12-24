@@ -1,12 +1,16 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import audit_protocol_tables as audit
+if __package__:
+    from . import audit_protocol_tables as audit
+else:
+    import audit_protocol_tables as audit
 
 SOURCES = {
     audit.BUFF_ENUM: """
@@ -105,7 +109,7 @@ HEROES = [{
     "abilities": [
         ability("A", 5, variable("COOLDOWN", [9.0, 8.0, 7.0, 6.0, 4.0], 44), variable("Energy Cost", [30.0] * 5, 54),
                 variable("Startup Delay", [0.2] * 5)),
-        ability("B", 5, variable("RELOAD", [4.0] * 5), variable("Turret Mitigation", [0.5] * 5),
+        ability("B", 5, variable("RELOAD", [4.0] * 5), variable("Turret Damage", [0.5] * 5),
                 variable("Startup Slow Amount", [0.35] * 5)),
         ability("C", 3, variable("Cooldown", [90.0, 80.0, 70.0], 44), variable("CAST_DELAY", [0.7] * 3),
                 variable("STRUCTURE_DAMAGE_REDUCTION", [0.5] * 3)),
@@ -180,6 +184,20 @@ class AuditProtocolTablesTests(unittest.TestCase):
             with self.subTest(variant=variant):
                 self.assertTrue(any(site.finite and site.file.endswith(path) for site in grants.direct[variant]))
 
+    def test_round_28_against_native_tables(self):
+        root = Path(audit.__file__).resolve().parent.parent
+        buffs = Path(os.environ.get("HALCYON_KINDRED_BUFFS_JSON") or root / audit.BUFFS_FALLBACK)
+        if not buffs.is_file() and not os.environ.get("HALCYON_KINDRED_BUFFS_JSON"):
+            self.skipTest("set HALCYON_KINDRED_BUFFS_JSON to check the native buff table")
+        report = audit.build_report(root, buffs, root / audit.ABILITIES_FALLBACK)
+        self.assertEqual(report["summary"]["counts_by_severity"]["error"], 0)
+        warnings = [f["rule"] for f in report["findings"] if f["severity"] == "warn"]
+        self.assertNotIn("structure_damage_rule_missing", warnings)
+        self.assertEqual(warnings.count("f24_one_redundant_cancel"), 43)
+        cleared = report["summary"]["cleared_by_death"]
+        self.assertEqual(len(cleared), 23)
+        self.assertEqual({row["f2c"] for row in cleared}, {0})
+
     def test_prefix_overrides_mark_deadline_and_only_transformed_direct_calls(self):
         packets = self.root / audit.PACKETS
         packets.write_text(SOURCES[audit.PACKETS] + """
@@ -205,15 +223,56 @@ fn buff_prefix(definition: BuffDefinition, seconds: f32) -> BuffPrefix {
         self.assertEqual(self.find("f24_one_redundant_cancel")["BuffDefinition::Forced (3)"]["severity"], "warn")
 
     def test_grants_the_official_server_leaves_uncancelled_are_info(self):
-        with patch.object(audit, "OFFICIAL_UNCANCELLED", {1}):
-            found = self.find("f24_zero_missing_cancel")["BuffDefinition::Leaky (1)"]
-        self.assertEqual((found["severity"], found["metadata"]["bucket"]), ("info", "official_uncancelled"))
+        for raw in (334, 406, 684, 808):
+            with self.subTest(raw=raw):
+                (self.root / audit.BUFF_ENUM).write_text(
+                    f"enum BuffDefinition {{ Leaky = {raw} }}", encoding="utf-8")
+                self.buffs.write_text(json.dumps([buff(raw, "Buff_Leaky", f24=0)]), encoding="utf-8")
+                found = self.find("f24_zero_missing_cancel")[f"BuffDefinition::Leaky ({raw})"]
+                self.assertEqual((found["severity"], found["metadata"]["bucket"]), ("info", "official_uncancelled"))
+
+    def test_explicit_timeout_matches_grants_in_the_emitting_module(self):
+        path = self.root / audit.GAME_SOURCE / "replication/baptiste.rs"
+        path.parent.mkdir(parents=True)
+        path.write_text("""
+use BuffDefinition as Def;
+fn grant(def: Def, seconds: f32) { BuffPrefix::timed_self(actor, inst, def, seconds); }
+fn empower() { grant(Def::Untracked, 4.); }
+fn end() { BuffMutation { change: BuffChange::Timeout, ..base }; }
+""", encoding="utf-8")
+        found = self.find("f24_zero_missing_cancel")
+        timed = found["BuffDefinition::Untracked (7)"]
+        self.assertEqual((timed["severity"], timed["metadata"]["bucket"]), ("info", "explicit_timeout"))
+        self.assertEqual(found["BuffDefinition::Leaky (1)"]["severity"], "error")
+        self.assertIn("BaptistePerkEmpowered", audit.explicit_timeout_buffs(
+            audit.Tree(Path(audit.__file__).resolve().parent.parent)))
 
     def test_buff_f24_one_in_cancel_list_flags_warn(self):
         found = self.find("f24_one_redundant_cancel")
         self.assertEqual({f["severity"] for f in found.values()}, {"warn"})
         self.assertEqual(set(found), {"BuffDefinition::Forced (3)", "BuffDefinition::KitMark (4)"})
         self.assertIn("finite duration", found["BuffDefinition::Forced (3)"]["actual"])
+
+    def test_kit_mark_outside_timeout_function_does_not_force_cancel(self):
+        source = SOURCES[audit.PACKETS].replace("is_kit_mark(def) || ", "/* is_kit_mark(def) */ ")
+        source += "fn deliver(def: BuffDefinition) { if is_kit_mark(def) { queue(); } }"
+        (self.root / audit.PACKETS).write_text(source, encoding="utf-8")
+        self.assertEqual(set(self.find("f24_one_redundant_cancel")), {"BuffDefinition::Forced (3)"})
+        summary = audit.build_report(self.root, self.buffs, self.abilities)["summary"]
+        self.assertEqual(summary["is_kit_mark"], 1)
+        self.assertEqual(summary["force_cancel_union"], 1)
+
+    def test_cleared_by_death_helper_reads_only_its_own_variants(self):
+        (self.root / audit.HERO_WIRE_MOD).write_text("""
+const fn cleared_by_death(def: BuffDefinition) -> bool {
+    matches!(def, BuffDefinition::Forced | BuffDefinition::KitMark)
+}
+fn end() { let cleared_by_death = dead && cleared_by_death(BuffDefinition::Mapped); }
+""", encoding="utf-8")
+        report = audit.build_report(self.root, self.buffs, self.abilities)
+        self.assertEqual([(row["variant"], row["f2c"]) for row in report["summary"]["cleared_by_death"]],
+                         [("Forced", 0), ("KitMark", 1)])
+        self.assertEqual(self.find("cleared_by_death_flag_mismatch")["BuffDefinition::KitMark (4)"]["line"], 3)
 
     def test_cleared_by_death_with_f2c_one_flags_warn(self):
         found = self.find("cleared_by_death_flag_mismatch")
@@ -251,12 +310,45 @@ fn buff_prefix(definition: BuffDefinition, seconds: f32) -> BuffPrefix {
         self.assertEqual({k: f["severity"] for k, f in found.items()},
                          {"Ability__Hero__B": "info", "Ability__Hero__C": "warn"})
         kit = self.root / audit.KITS / "hero.rs"
-        kit.write_text(kit.read_text(encoding="utf-8") + 'fn cut() { v.var("Turret Mitigation", [0.5; 5]); }',
+        kit.write_text(kit.read_text(encoding="utf-8") + 'fn cut() { v.var("Turret Damage", [0.5; 5]); }',
                        encoding="utf-8")
         self.assertIn("Ability__Hero__B", self.find("structure_damage_rule_missing"))
         source = kit.read_text(encoding="utf-8").replace("scale();", "cut();")
         kit.write_text(source, encoding="utf-8")
         self.assertNotIn("Ability__Hero__B", self.find("structure_damage_rule_missing"))
+
+    def test_incoming_mitigation_is_not_outgoing_structure_damage(self):
+        source = self.abilities.read_text(encoding="utf-8").replace("Turret Damage", "Turret Mitigation")
+        self.abilities.write_text(source, encoding="utf-8")
+        self.assertEqual(set(self.find("structure_damage_rule_missing")), {"Ability__Hero__C"})
+
+    def test_beam_structure_multiplier_is_scoped_to_its_slot(self):
+        kit = self.root / audit.KITS / "hero.rs"
+        beam = "Effect::beam().with_beam_opts(true, false, false, ValueSpec::zero(), 0.5)"
+        with kit.open("a", encoding="utf-8") as source:
+            source.write(f"static HERO_C_EFFS: &[Effect] = &[{beam}];")
+        found = self.find("structure_damage_rule_missing")["Ability__Hero__C"]
+        self.assertEqual(found["severity"], "info")
+
+    def test_piercing_talent_requires_shared_tower_damage_handler(self):
+        kit = self.root / audit.KITS / "hero.rs"
+        source = kit.read_text(encoding="utf-8").replace(
+            "hero_c_cast() {}", "hero_c_cast() { if talent == TalentSpecial::KestrelUltPierces { pierce(); } }")
+        kit.write_text(source, encoding="utf-8")
+        effect = audit.HEROES / "engine/effects.rs"
+        path = self.root / effect
+        path.parent.mkdir(parents=True)
+        body = """
+fn advance_effect() {
+    let pierce = special == TalentSpecial::KestrelUltPierces;
+    if kind == Kind::Tower { damage *= ctx.talent_mod("TURRET_DAMAGE"); }
+}
+"""
+        path.write_text(body.replace("TURRET_DAMAGE", "MINION_DAMAGE"), encoding="utf-8")
+        self.assertEqual(self.find("structure_damage_rule_missing")["Ability__Hero__C"]["severity"], "warn")
+        path.write_text(body, encoding="utf-8")
+        found = self.find("structure_damage_rule_missing")["Ability__Hero__C"]
+        self.assertEqual((found["severity"], found["file"]), ("info", effect.as_posix()))
 
     def test_structure_lookup_must_belong_to_this_hero_and_slot(self):
         kit = self.root / audit.KITS / "hero.rs"
