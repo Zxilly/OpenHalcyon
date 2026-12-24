@@ -352,9 +352,15 @@ pub(in crate::abilities) fn tick(
                 .actor_ability_recast_stage(source, AbilitySlot::B)
                 .is_none()
         {
-            let batch = cleanup.entry(source).or_default();
-            window.close_control(world.tick, batch);
-            window.close_buttons(batch);
+            if world
+                .entities
+                .gameplay_index(source)
+                .is_some_and(|idx| world.entities.hp(idx) > 0.)
+            {
+                let batch = cleanup.entry(source).or_default();
+                window.close_control(world.tick, batch);
+                window.close_buttons(batch);
+            }
             return false;
         }
         // ARAL 01: all seven 971s arrived one 10 Hz resource update after 970.

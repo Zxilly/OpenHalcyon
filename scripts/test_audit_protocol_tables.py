@@ -12,13 +12,6 @@ if __package__:
 else:
     import audit_protocol_tables as audit
 
-# Round 28 native table baseline for f24_one_redundant_cancel warnings.
-KNOWN_OUTSTANDING_IDS = frozenset({
-    43, 373, 382, 387, 390, 400, 445, 446, 470, 474, 506, 545, 555, 557, 576,
-    641, 642, 732, 734, 768, 775, 847, 848, 880, 881, 889, 923, 931, 947, 996,
-    1003, 1005, 1013, 1073, 1096, 1151, 1159, 1183, 1191, 1198, 1240, 1241, 1242,
-})
-
 SOURCES = {
     audit.BUFF_ENUM: """
 #[repr(u16)]
@@ -191,7 +184,7 @@ class AuditProtocolTablesTests(unittest.TestCase):
             with self.subTest(variant=variant):
                 self.assertTrue(any(site.finite and site.file.endswith(path) for site in grants.direct[variant]))
 
-    def test_round_28_against_native_tables(self):
+    def test_buff_rules_against_native_tables(self):
         root = Path(audit.__file__).resolve().parent.parent
         buffs = Path(os.environ.get("HALCYON_KINDRED_BUFFS_JSON") or root / audit.BUFFS_FALLBACK)
         if not buffs.is_file() and not os.environ.get("HALCYON_KINDRED_BUFFS_JSON"):
@@ -200,10 +193,9 @@ class AuditProtocolTablesTests(unittest.TestCase):
         self.assertEqual(report["summary"]["counts_by_severity"]["error"], 0)
         warnings = [f for f in report["findings"] if f["severity"] == "warn"]
         self.assertNotIn("structure_damage_rule_missing", {f["rule"] for f in warnings})
-        reported_ids = {f["metadata"]["id"] for f in warnings if f["rule"] == "f24_one_redundant_cancel"}
-        self.assertLessEqual(reported_ids, KNOWN_OUTSTANDING_IDS)
+        self.assertNotIn("f24_one_redundant_cancel", {f["rule"] for f in warnings})
         cleared = report["summary"]["cleared_by_death"]
-        self.assertEqual(len(cleared), 23)
+        self.assertEqual(len(cleared), 35)
         self.assertEqual({row["f2c"] for row in cleared}, {0})
 
     def test_prefix_overrides_mark_deadline_and_only_transformed_direct_calls(self):

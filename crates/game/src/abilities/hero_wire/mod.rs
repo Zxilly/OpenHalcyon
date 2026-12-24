@@ -505,22 +505,34 @@ pub(crate) const fn cleared_by_death(def: BuffDefinition) -> bool {
             | BuffDefinition::Taunt
             | BuffDefinition::ItemHealingFlask
             | BuffDefinition::ItemSprintBoots
+            | BuffDefinition::ItemSprintBootsSprint
             | BuffDefinition::ItemJourneyBootsSprint
+            | BuffDefinition::ItemHalcyonChargersSprint
+            | BuffDefinition::ItemWarTreadsSpeed
             | BuffDefinition::ItemStormguardBanner
             | BuffDefinition::ItemStormcrown
+            | BuffDefinition::ItemProtectorContractBarrier
+            | BuffDefinition::KoshkaHeroicPerkBloodRush
             | BuffDefinition::RingoAchillesShotSlow
             | BuffDefinition::ArdanASlow
             | BuffDefinition::RonaAttackFasterAfterSecondB
             | BuffDefinition::BaronASlow
             | BuffDefinition::SkyeLockedOnSkye
+            | BuffDefinition::ReimFrostSlow
             | BuffDefinition::AlphaASlow
+            | BuffDefinition::GwenSlow
             | BuffDefinition::IdrisABarrier
             | BuffDefinition::TonyPerkBarrierControl
             | BuffDefinition::TonyPerkBarrier
+            | BuffDefinition::VaryaQuickSpearAvailable
             | BuffDefinition::JungleCrystalOrb5v5
             | BuffDefinition::InaraASlow
             | BuffDefinition::InaraBIsMarkedHero
+            | BuffDefinition::InaraCSpeedBoost
             | BuffDefinition::AmaelPowerReady
+            | BuffDefinition::AmaelAChargeControl
+            | BuffDefinition::AmaelACharged
+            | BuffDefinition::AmaelPowerPoseDamage
     )
 }
 
@@ -4897,6 +4909,13 @@ fn collect_event_frames(
             _ => None,
         })
         .collect();
+    let is_dead = |actor| {
+        dead_actors.contains(&actor)
+            || world
+                .entities
+                .gameplay_index(actor)
+                .is_some_and(|i| !world.entities.lifecycle(i).alive || world.entities.hp(i) <= 0.)
+    };
     let mut sim_spawned_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut churnwalker_cast_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
@@ -6332,10 +6351,7 @@ fn collect_event_frames(
                     // Ordinary death at 99.435s clears both effects locally.
                     // Reboot at 53.826s leaves Alpha alive and sends both 0445s.
                     // Idris's attack window also ends without a 0445 on death.
-                    let dead = dead_actors.contains(&target)
-                        || world.entities.gameplay_index(target).is_some_and(|i| {
-                            !world.entities.lifecycle(i).alive || world.entities.hp(i) <= 0.
-                        });
+                    let dead = is_dead(target);
                     if dead
                         && (alpha::is_overload(active.definition)
                             || idris::is_attack_window(active.definition)
@@ -6522,9 +6538,15 @@ fn collect_event_frames(
                 {
                     let rec = state.recasts.remove(pos);
                     let mut batch = Vec::new();
-                    batch.extend(rec.clear_message(world.tick));
+                    let source_dead = is_dead(source);
+                    if !(source_dead && rec.is_cleared_by_death()) {
+                        batch.extend(rec.clear_message(world.tick));
+                    }
                     let mut window = if slot == AbilitySlot::B {
-                        state.arc_recursions.remove(&source)
+                        state
+                            .arc_recursions
+                            .remove(&source)
+                            .filter(|_| !source_dead)
                     } else {
                         None
                     };
@@ -6682,8 +6704,9 @@ fn collect_event_frames(
                 state.alpha_terminations.remove(&id);
                 state.alpha_scans.remove(&id);
                 state.vanguard_hits.retain(|hit| hit.source != id);
-                arc_recursion::interrupt(state, id, world.tick, &mut batch);
-                batch.extend(varya::consume_quick_spear(state, id));
+                // Death clears both Arc Recursion and Quick Spear locally.
+                state.arc_recursions.remove(&id);
+                varya::take_quick_spear(state, id);
                 let mut keep_buffs = Vec::with_capacity(state.legacy_buffs.len());
                 for b in state.legacy_buffs.drain(..) {
                     if b.target_id == id {
@@ -6704,7 +6727,9 @@ fn collect_event_frames(
                 let mut keep_recasts = Vec::with_capacity(state.recasts.len());
                 for r in state.recasts.drain(..) {
                     if r.caster_id == id {
-                        batch.extend(r.clear_message(world.tick));
+                        if !r.is_cleared_by_death() {
+                            batch.extend(r.clear_message(world.tick));
+                        }
                     } else {
                         keep_recasts.push(r);
                     }
@@ -6774,6 +6799,9 @@ fn collect_event_frames(
                                 packets::end_buff(active.target_wire, active.wire_instance, false)
                         {
                             batch.push(m);
+                        }
+                        if active.definition == BuffDefinition::AmaelPowerPoseDamage {
+                            batch.push(amael::power_delta(active.target_wire, false));
                         }
                         active.undo_attribute(&mut batch);
                     }

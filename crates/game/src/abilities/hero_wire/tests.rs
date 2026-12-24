@@ -5874,17 +5874,11 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
             && matches!(m.fields(), Ok(Fields::BuffAction { key, .. }) if key == dark_inst)
     }));
 
-    // 4. `end_buff_for_def` emits `0x0445` on `timed_out: true` for persistent/barrier/infinite
-    //    buffs, while keeping `0x0446` at zero and suppressing generic timed buff timeouts.
+    // 4. Only grants without client expiry need a cancel on timeout.
     for persistent in [
         BuffDefinition::Untargetable,
-        BuffDefinition::Stasis,
-        BuffDefinition::RonaRupturedGroundFortifiedHealth,
         BuffDefinition::RonaWhirlwindFortification,
         BuffDefinition::MaleneDarkForm,
-        BuffDefinition::MaleneB1MirrorsBlessing,
-        BuffDefinition::MaleneB2ShadowWalk,
-        BuffDefinition::KenseiPassiveBehaviorsBarrier,
     ] {
         let msg = packets::end_buff_for_def(1500, 42, persistent, 2.0, true)
             .expect("persistent visual buff must cancel on timeout");
@@ -5906,12 +5900,37 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
         .is_none(),
         "short timed non-persistent buff must still suppress timeout packet"
     );
-    // The client expires Shroudstep's barrier itself; only an early break is announced.
-    let barrier = |timed_out| {
-        packets::end_buff_for_def(1500, 42, BuffDefinition::IdrisABarrier, 2.0, timed_out)
-    };
-    assert!(barrier(true).is_none());
-    assert!(barrier(false).is_some_and(|m| m.is(Opcode::CancelBuff)));
+    for def in [
+        BuffDefinition::Stasis,
+        BuffDefinition::RonaRupturedGroundFortifiedHealth,
+        BuffDefinition::MaleneB1MirrorsBlessing,
+        BuffDefinition::MaleneB2ShadowWalk,
+        BuffDefinition::KenseiPassiveBehaviorsBarrier,
+        BuffDefinition::IdrisABarrier,
+    ] {
+        assert_client_expiry(def);
+    }
+}
+
+fn assert_client_expiry(def: BuffDefinition) {
+    let end = |timed_out| packets::end_buff_for_def(1500, 42, def, 2., timed_out);
+    assert!(end(true).is_none(), "{def:?}");
+    assert!(
+        end(false).is_some_and(|m| m.is(Opcode::CancelBuff)),
+        "{def:?}"
+    );
+}
+
+#[test]
+fn taka_ki_cancels_on_both_timeout_and_early_removal() {
+    let def = sim_buff_to_wire(SimBuffKind::SayocHouseKamuhaStack).unwrap();
+    assert_eq!(def, BuffDefinition::TakaHeroicPerkKi);
+    for timed_out in [true, false] {
+        let cancel = packets::end_buff_for_def(1500, 42, def, 5., timed_out).unwrap();
+        assert!(cancel.is(Opcode::CancelBuff));
+        let mutation = cancel.buff_mutation().unwrap();
+        assert_eq!((mutation.target, mutation.instance), (1500, 42));
+    }
 }
 
 #[tokio::test]
@@ -6594,7 +6613,8 @@ async fn marksman_buff_packets_apply_stack_and_cancel_in_authoritative_order() {
                         || m.is(Opcode::CancelBuff)
                 })
                 .collect();
-            assert_eq!(ordered.len(), if stacks > 1 { 3 } else { 2 }, "{hero:?}");
+            let expected = 1 + usize::from(stacks > 1) + usize::from(!timed_out);
+            assert_eq!(ordered.len(), expected, "{hero:?} timed_out={timed_out}");
             assert!(matches!(ordered[0].fields(), Ok(Fields::BuffApplication(b))
                 if b.prefix.definition == definition && b.prefix.instance == instance
                    && b.prefix.source == u32::from(wire_id(source)) && b.prefix.target == u32::from(wire_id(target))));
@@ -6605,13 +6625,14 @@ async fn marksman_buff_packets_apply_stack_and_cancel_in_authoritative_order() {
                         .is_some_and(|b| b.instance == instance && b.count == stacks)
                 );
             }
-            assert!(
+            assert_eq!(
                 ordered
                     .last()
                     .unwrap()
                     .buff_mutation()
                     .is_some_and(|b| b.instance == instance
-                        && b.change == halcyon_protocol::BuffChange::Cancel)
+                        && b.change == halcyon_protocol::BuffChange::Cancel),
+                !timed_out
             );
             assert!(!state.sim_buffs.contains_key(&(target, instance)));
         }
@@ -6936,7 +6957,7 @@ async fn batches3_4_buffs_projectiles_and_profile_fixes_match_cff0_spec() {
         assert_ne!(child.default_skin_hash(), EntitySpawnBody::EMPTY_SKIN);
     }
 
-    // 2. Verify Batch 3 & 4 SimBuffKind variants map to exact BuffDefinition IDs and cancel on expiry.
+    // 2. Verify Batch 3 & 4 definition IDs and client-side expiry.
     for (kind, expected_id) in [
         (SimBuffKind::KrulShadowsEmpowerMe, 470u16),
         (SimBuffKind::OzoAcrobounceSpeed, 732),
@@ -6957,10 +6978,7 @@ async fn batches3_4_buffs_projectiles_and_profile_fixes_match_cff0_spec() {
     ] {
         let def = sim_buff_to_wire(kind).expect("mapped Batch 3/4 buff");
         assert_eq!(def.as_raw(), expected_id, "SimBuffKind::{kind:?}");
-        assert!(
-            packets::requires_cancel_on_timeout(def),
-            "Batch 3/4 visual/mark buff {def:?} must cancel cleanly on timeout"
-        );
+        assert_client_expiry(def);
     }
 
     // The sixteen pairs in c65272bb expire on the client. Only an early
@@ -8810,6 +8828,220 @@ async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
 }
 
 #[tokio::test]
+async fn skye_death_clears_only_the_living_targets_lock_and_indicator() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Skye.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let instance = 9001;
+    for removed_first in [false, true] {
+        room.world.entities.set_hp(0, 3000.);
+        let mut state = AbilityWireState::default();
+        let applied = Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
+            buff: ActiveSimBuff {
+                source,
+                target,
+                instance,
+                kind: SimBuffKind::SkyeTargetLock,
+                remaining_seconds: 3.,
+                stacks: 1,
+            },
+        });
+        let grants = tick_messages(&room, &mut state, &[applied]);
+        let granted = |definition: BuffDefinition| {
+            grants
+                .iter()
+                .find_map(|m| match m.fields().ok()? {
+                    Fields::BuffApplication(b) if b.prefix.definition == definition.as_raw() => {
+                        Some((b.prefix.target, b.prefix.instance))
+                    }
+                    _ => None,
+                })
+                .unwrap()
+        };
+        for def in [
+            BuffDefinition::SkyeLockedOnSkye,
+            BuffDefinition::SkyeCircleStrafing,
+        ] {
+            assert_eq!(granted(def).0, u32::from(wire_id(source)));
+        }
+        room.world.entities.set_hp(0, 0.);
+        let mut events = Vec::new();
+        if removed_first {
+            events.push(Event::Combat(CombatEvent::BuffRemoved {
+                target,
+                instance,
+                timed_out: false,
+            }));
+        }
+        events.push(Event::Lifecycle(LifecycleEvent::Death {
+            id: source,
+            killer: target,
+        }));
+        let cancelled: BTreeSet<_> = tick_messages(&room, &mut state, &events)
+            .iter()
+            .filter(|m| m.is(Opcode::CancelBuff))
+            .map(|m| {
+                let b = m.buff_mutation().unwrap();
+                (b.target, b.instance)
+            })
+            .collect();
+        assert_eq!(
+            cancelled,
+            BTreeSet::from([
+                granted(BuffDefinition::SkyeLockedOnTarget),
+                granted(BuffDefinition::SkyeHardLockIndicator),
+            ])
+        );
+    }
+}
+
+#[tokio::test]
+async fn varya_death_retires_arc_recursion_without_cancelling_its_controls() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let mut state = AbilityWireState::default();
+    mage_cast(&mut room, AbilitySlot::B, CastTarget::SelfCast);
+    for _ in 0..6 {
+        mage_tick(&mut room, &mut state);
+    }
+    let mut snapshot = Vec::new();
+    state.arc_recursions[&source].snapshot(room.world.tick, &mut snapshot);
+    for def in [
+        BuffDefinition::VaryaBControl,
+        BuffDefinition::VaryaBComboASwapInIcon,
+        BuffDefinition::VaryaBComboAPressable,
+        BuffDefinition::VaryaBChargingFx,
+    ] {
+        let active = snapshot.iter().any(|m| {
+            matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == def.as_raw())
+        });
+        assert!(active, "{def:?}");
+    }
+    assert!(
+        state
+            .recasts
+            .iter()
+            .any(|r| r.caster_id == source && r.slot == AbilitySlot::B)
+    );
+    varya::quick_spear(&mut state, source, room.world.tick);
+    // Housekeeping can also retire a window without a recast event.
+    let mut expiring = AbilityWireState::default();
+    super::arc_recursion::start(&room.world, &mut expiring, source).unwrap();
+    room.world.entities.set_hp(0, 0.);
+    let close = Event::Combat(CombatEvent::AbilityOverrideChanged {
+        source,
+        slot: AbilitySlot::B,
+        stage: 0,
+        remaining_seconds: 0.,
+    });
+    let death = Event::Lifecycle(LifecycleEvent::Death {
+        id: source,
+        killer: room.world.entities[5].id,
+    });
+    let sent = tick_messages(&room, &mut state, &[close, death]);
+    assert!(state.arc_recursions.is_empty());
+    assert!(state.recasts.is_empty());
+    assert!(varya::take_quick_spear(&mut state, source).is_none());
+    assert!(!sent.iter().any(|m| m.is(Opcode::CancelBuff)));
+
+    room.world.tick += 4 * TICK_HZ;
+    let mut cleanup = BTreeMap::new();
+    super::arc_recursion::tick(&room.world, &mut expiring, &mut cleanup);
+    assert!(expiring.arc_recursions.is_empty());
+    assert!(cleanup.is_empty());
+}
+
+#[tokio::test]
+async fn recast_marker_cancels_on_live_close_but_not_on_same_tick_death() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Amael.as_raw(), 244, 243);
+    let room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let change = |stage| {
+        Event::Combat(CombatEvent::AbilityOverrideChanged {
+            source,
+            slot: AbilitySlot::A,
+            stage,
+            remaining_seconds: 2.,
+        })
+    };
+    let death = Event::Lifecycle(LifecycleEvent::Death {
+        id: source,
+        killer: room.world.entities[5].id,
+    });
+    for (events, expect_cancel) in [
+        (vec![change(0)], true),
+        (vec![change(0), death.clone()], false),
+        (vec![death], false),
+    ] {
+        let mut state = AbilityWireState::default();
+        tick_messages(&room, &mut state, &[change(1)]);
+        // Amael normally signals the charge through a separate sim buff.
+        // Exercise the marker path independently of selector selection.
+        state.recasts[0].signal = recast::Signal::Marker {
+            definition: BuffDefinition::AmaelAChargeControl,
+            instance: 9001,
+        };
+        let sent = tick_messages(&room, &mut state, &events);
+        assert!(state.recasts.is_empty());
+        assert_eq!(sent.iter().any(|m| m.is(Opcode::CancelBuff)), expect_cancel);
+    }
+}
+
+#[tokio::test]
+async fn amael_death_reverses_power_once_without_cancelling_charge_or_power_buffs() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Amael.as_raw(), 244, 243);
+    let room = shared.lock().unwrap();
+    let target = room.world.entities[0].id;
+    let actor = u32::from(wire_id(target));
+    for removed_first in [false, true] {
+        let mut state = AbilityWireState::default();
+        let mut removals = Vec::new();
+        for (instance, kind) in (9001..).zip([
+            SimBuffKind::AmaelChargeControl,
+            SimBuffKind::AmaelCharged,
+            SimBuffKind::AmaelPowerPoseDamage,
+        ]) {
+            let grant = Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
+                buff: ActiveSimBuff {
+                    instance,
+                    target,
+                    source: target,
+                    kind,
+                    remaining_seconds: 4.,
+                    stacks: 1,
+                },
+            });
+            let sent = tick_messages(&room, &mut state, &[grant]);
+            if kind == SimBuffKind::AmaelPowerPoseDamage {
+                assert!(sent.contains(&amael::power_delta(actor, true)));
+            }
+            if removed_first {
+                removals.push(Event::Combat(CombatEvent::BuffRemoved {
+                    target,
+                    instance,
+                    timed_out: false,
+                }));
+            }
+        }
+        assert_eq!(state.sim_buffs.len(), 3);
+        removals.push(Event::Lifecycle(LifecycleEvent::Death {
+            id: target,
+            killer: room.world.entities[5].id,
+        }));
+        let sent = tick_messages(&room, &mut state, &removals);
+        assert!(state.sim_buffs.is_empty());
+        assert!(!sent.iter().any(|m| m.is(Opcode::CancelBuff)));
+        let reversal = amael::power_delta(actor, false);
+        assert_eq!(sent.iter().filter(|m| **m == reversal).count(), 1);
+    }
+}
+
+#[tokio::test]
 async fn hero_death_drains_buffs_and_reverses_attack_speed_without_cancels() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(
         EntityTemplate::Rona.as_raw(),
@@ -8833,6 +9065,15 @@ async fn hero_death_drains_buffs_and_reverses_attack_speed_without_cancels() {
             BuffDefinition::InaraASlow,
             BuffDefinition::Taunt,
             BuffDefinition::ItemStormcrown,
+            BuffDefinition::ItemSprintBootsSprint,
+            BuffDefinition::ItemHalcyonChargersSprint,
+            BuffDefinition::ItemWarTreadsSpeed,
+            BuffDefinition::ItemProtectorContractBarrier,
+            BuffDefinition::KoshkaHeroicPerkBloodRush,
+            BuffDefinition::ReimFrostSlow,
+            BuffDefinition::GwenSlow,
+            BuffDefinition::VaryaQuickSpearAvailable,
+            BuffDefinition::InaraCSpeedBoost,
             BuffDefinition::RonaAttackFasterAfterSecondB,
             BuffDefinition::AlphaCoreOverloadStacksBuff,
             BuffDefinition::AlphaCoreOverloadStacksDebuff,

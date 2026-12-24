@@ -82,6 +82,13 @@ impl ActiveRecast {
         }
     }
 
+    pub(super) fn is_cleared_by_death(&self) -> bool {
+        matches!(
+            self.signal,
+            Signal::Marker { definition, .. } if super::cleared_by_death(definition)
+        )
+    }
+
     pub(super) fn clear_message(&self, tick: u64) -> Option<Message> {
         match self.signal {
             Signal::Direct => None,

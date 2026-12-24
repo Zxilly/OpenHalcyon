@@ -262,8 +262,8 @@ pub(in crate::abilities) fn begin_spear(
     );
     // ff8a37e1 #27508..27509: quick cancels 968 and watches for 0.5s.
     // Normal uses the 1.1s watch.
-    if quick {
-        batch.extend(consume_quick_spear(state, source));
+    if quick && let Some(buff) = take_quick_spear(state, source) {
+        batch.extend(super::packets::end_buff(buff.target, buff.instance, false));
     }
     batch.push(Pulse::start(state, tick, source, source, Effect::Watch { quick }).live());
 }
@@ -471,13 +471,12 @@ pub(super) fn quick_spear(state: &mut AbilityWireState, source: u32, tick: u64) 
     Pulse::start(state, tick, source, source, Effect::QuickSpear).live()
 }
 
-pub(super) fn consume_quick_spear(state: &mut AbilityWireState, source: u32) -> Option<Message> {
+pub(super) fn take_quick_spear(state: &mut AbilityWireState, source: u32) -> Option<BuffPrefix> {
     let pos = state
         .varya_pulses
         .iter()
         .position(|pulse| pulse.source == source && matches!(pulse.effect, Effect::QuickSpear))?;
-    let buff = state.varya_pulses.remove(pos).prefix;
-    super::packets::end_buff(buff.target, buff.instance, false)
+    Some(state.varya_pulses.remove(pos).prefix)
 }
 
 pub(super) fn collect(

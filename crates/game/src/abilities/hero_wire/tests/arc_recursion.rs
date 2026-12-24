@@ -214,7 +214,9 @@ async fn varya_charge_expires_or_interrupts_without_leaking_buttons_or_replaying
         for messages in tick_peers(&mut room, &mut owner, &mut ally, 70) {
             let closed = cancelled(&messages);
             for p in &restored {
-                let expected = usize::from(interrupted || p.definition != 973);
+                let expected = usize::from(
+                    !interrupted && p.definition != BuffDefinition::VaryaBChargingFx.as_raw(),
+                );
                 assert_eq!(
                     closed.iter().filter(|&&id| id == p.instance).count(),
                     expected,

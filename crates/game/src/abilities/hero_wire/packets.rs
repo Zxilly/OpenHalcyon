@@ -413,65 +413,23 @@ pub(super) fn destroy_entity(actor: u32) -> Message {
     DestroyEntityBody { actor }.encode_padded()
 }
 
-/// Finite grants that still need an explicit cancel on expiry. Kit marks
-/// determine grant ordering independently of how the client ends the buff.
+/// Finite grants that need an explicit cancel on expiry (native f24=0).
+/// Kit marks determine grant ordering independently of expiry.
 pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
     matches!(
         def,
         BuffDefinition::Untargetable
             | BuffDefinition::LanceGuardOverdrive
-            | BuffDefinition::Stasis
-            | BuffDefinition::RonaRupturedGroundFortifiedHealth
             | BuffDefinition::RonaWhirlwind
             | BuffDefinition::RonaWhirlwindFortification
+            | BuffDefinition::TakaHeroicPerkKi
             | BuffDefinition::IdrisPathHandler
             | BuffDefinition::IdrisPerkWeaponPath
             | BuffDefinition::IdrisPerkCrystalPath
             | BuffDefinition::IdrisPerkHybridPath
             | BuffDefinition::MaleneDarkForm
-            | BuffDefinition::MaleneB1MirrorsBlessing
-            | BuffDefinition::MaleneB2ShadowWalk
-            | BuffDefinition::KenseiPassiveBehaviorsBarrier
-            | BuffDefinition::KenseiBFortifiedHealth
-            | BuffDefinition::BlackfeatherSlashBarrier
-            | BuffDefinition::CatherineStormguard
-            | BuffDefinition::KoshkaBBarrier
-            | BuffDefinition::GraceAGuardOmni
-            | BuffDefinition::GraceCSelfDuringChannel
-            | BuffDefinition::YatesCBarrier
-            | BuffDefinition::GrumpjawEating
-            | BuffDefinition::GrumpjawEaten
-            | BuffDefinition::OzoRolling
-            | BuffDefinition::ChurnwalkerChainTether
-            | BuffDefinition::VoxResonance
-            | BuffDefinition::MagnusPerkSpellMark
-            | BuffDefinition::SamuelBStandingInDarkField
-            | BuffDefinition::LorelaiWaterSourceEmpowered
-            | BuffDefinition::RingoHellfireBrewBurn
-            | BuffDefinition::TakaMortalWound
-            | BuffDefinition::RezaVolatileSpark
-            | BuffDefinition::BlackfeatherHeartThrob
-            | BuffDefinition::SawHeroicPerkSpinUp
-            | BuffDefinition::SawRoadieRun
-            | BuffDefinition::AnkaADaggerMark
-            | BuffDefinition::MihoPerkExpose
-            | BuffDefinition::MihoPerkMaxStacks
-            | BuffDefinition::KrulShadowsEmpowerMe
-            | BuffDefinition::KrulSpectralSmiteDebuff
-            | BuffDefinition::FortressPrey
-            | BuffDefinition::FortressBleeding
             | BuffDefinition::AmaelACharged
             | BuffDefinition::YlvaACharged
-            | BuffDefinition::KineticChargedPlasma
-            | BuffDefinition::InaraPMarkedTreant
-            | BuffDefinition::MihoPerkExposeCooldown
-            | BuffDefinition::OzoBounceSpeed
-            | BuffDefinition::KenseiBEmpowered
-            | BuffDefinition::LeoPerkSpeedBoost
-            | BuffDefinition::LeoCDashAndEmpower
-            | BuffDefinition::AdagioArcaneFire
-            | BuffDefinition::AdagioAgentOfWrath
-            | BuffDefinition::SanfengASuccessfulCounter
     )
 }
 
@@ -539,9 +497,8 @@ pub(super) fn end_buff(target: u32, instance: u32, timed_out: bool) -> Option<Me
     .ok()
 }
 
-/// Emit `0x0445` `CancelBuff` when a simulation buff ends, ensuring infinite-duration buffs
-/// (`initial_seconds <= 0.0`) and persistent visual/barrier/form buffs are explicitly cancelled
-/// even on natural expiry while still emitting zero `0x0446 TimeoutBuff` frames.
+/// Early removals and indefinite grants always need `CancelBuff`.
+/// For finite grants the native expiry flag decides whether to send it.
 pub(super) fn end_buff_for_def(
     target: u32,
     instance: u32,

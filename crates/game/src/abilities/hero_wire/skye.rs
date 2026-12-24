@@ -536,6 +536,14 @@ impl Projection<'_> {
 
     fn clear(&mut self, source: u32, lock: Lock) {
         self.clear_target(source, lock);
+        let caster_alive = self
+            .world
+            .entities
+            .gameplay_index(source)
+            .is_some_and(|i| self.world.entities.hp(i) > 0.);
+        if !caster_alive {
+            return;
+        }
         let mut ends = vec![cancel(source, lock.owner_mark)];
         if lock.strafe.until > self.world.tick {
             ends.push(cancel(source, lock.strafe.instance));
