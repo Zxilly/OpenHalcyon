@@ -8,7 +8,7 @@
 //! instances.
 
 use crate::modes::scene::hero_passives;
-use halcyon_protocol::{BuffChange, Fields, Message, Opcode};
+use halcyon_protocol::{BuffChange, BuffDefinition, DeathBody, Fields, Message, Opcode};
 use halcyon_sim::TICK_HZ;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -199,6 +199,7 @@ struct WireBuffInstances {
     /// Each viewer walks this tick's replacements independently. The last
     /// grant in each history is the room's current application.
     delivered: HashMap<(Viewer, Key), usize>,
+    fallen_heroes: HashSet<u32>,
     next_sweep: u64,
     next_wire_buff_instance: u32,
     /// In creation order for each key.
@@ -216,6 +217,7 @@ impl Default for WireBuffInstances {
             current_tick: 0,
             sequence: 0,
             delivered: HashMap::new(),
+            fallen_heroes: HashSet::new(),
             next_sweep: GRANT_RETENTION_TICKS,
             next_wire_buff_instance: FIRST_DYNAMIC_INSTANCE,
             grants: HashMap::new(),
@@ -228,6 +230,22 @@ impl Default for WireBuffInstances {
 impl WireBuffInstances {
     fn set_tick(&mut self, tick: u64, anchors: impl Iterator<Item = (u32, u32)>) {
         if tick > self.current_tick {
+            // Death clears these grants without a cancel. Wait until every
+            // viewer has reserved the final references on the death tick.
+            if !self.fallen_heroes.is_empty() {
+                for (key, grants) in &mut self.grants {
+                    if self.fallen_heroes.contains(&key.target)
+                        && let Some(grant) = grants.last_mut()
+                        && grant
+                            .definition
+                            .and_then(BuffDefinition::from_raw)
+                            .is_some_and(crate::abilities::hero_wire::cleared_by_death)
+                    {
+                        grant.released.get_or_insert(self.current_tick);
+                    }
+                }
+                self.fallen_heroes.clear();
+            }
             self.delivered.clear();
             self.current_tick = tick;
         }
@@ -395,6 +413,17 @@ impl WireBuffInstances {
     ) -> BuffReservation {
         let mut bindings = Vec::new();
         for (position, message) in messages.iter().enumerate() {
+            if viewer.is_some()
+                && message.is(Opcode::ActorDeath)
+                && let Ok(death) = DeathBody::read_body(&message.body)
+                && death
+                    .victim
+                    .checked_sub(u32::from(super::messages::wire_id(0)))
+                    .and_then(super::slots::tower_aggro::hero_index)
+                    .is_some()
+            {
+                self.fallen_heroes.insert(death.victim);
+            }
             let Some(subject) = Subject::read(message) else {
                 continue;
             };
@@ -809,6 +838,29 @@ mod tests {
         );
         assert_eq!(send(&table, &[end]), [7_001]);
         assert_eq!(table.lock().next_wire_buff_instance, 7_002);
+    }
+
+    #[test]
+    fn death_retires_only_local_death_grants_and_preserves_earlier_checkpoints() {
+        let table = SharedWireBuffInstances::default();
+        let banner = BuffDefinition::ItemStormguardBanner.as_raw();
+        let boots = BuffDefinition::ItemTravelBoots.as_raw();
+        let batch = [
+            application(1500, 7100, banner, PERMANENT),
+            application(1500, 7101, boots, PERMANENT),
+            application(1501, 7100, banner, PERMANENT),
+        ];
+        let before = send(&table, &batch);
+        let boundary = table.boundary();
+        table.reserve(&[Message::actor_death(1500, 1501)]);
+        let ally = table.reserve_for(Viewer::Peer(1), &batch);
+        assert_eq!(wire(&ally.rewritten(&batch).unwrap()), before);
+        table.set_tick(1);
+        let after = send(&table, &batch);
+        assert_ne!(after[0], before[0]);
+        assert_eq!(after[1..], before[1..]);
+        let snapshot = table.reserve_checkpoint(&batch, boundary);
+        assert_eq!(wire(&snapshot.rewritten(&batch).unwrap()), before);
     }
 
     #[test]

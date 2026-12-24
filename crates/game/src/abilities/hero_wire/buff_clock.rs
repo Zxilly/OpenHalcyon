@@ -22,8 +22,10 @@ impl Reapply {
     pub(super) fn for_definition(def: BuffDefinition) -> Self {
         use BuffDefinition::*;
         match def {
-            // 02 #17472..18701. All 95 grants have different instances.
-            InaraCSpeedBoost => Self::Replace,
+            // 02 #17472..18701. All 95 Inara grants have different instances.
+            // Tony can retrigger on the rounded simulation deadline while
+            // the previous unquantized cooldown is still live on the client.
+            InaraCSpeedBoost | TonyPerkBarrierControl => Self::Replace,
             SpeedDecayingUsingBuffVar
             | AralOnSpawnPlatform
             | SpawnStageMidMatchSpeedBoost
