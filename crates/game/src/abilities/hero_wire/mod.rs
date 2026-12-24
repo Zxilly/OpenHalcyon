@@ -2344,7 +2344,10 @@ fn sync_combat_children(
                 batch.push(
                     halcyon_protocol::TeleportToBody {
                         actor: active.actor_id,
-                        position: [child.position.x, packets::GROUND_Y, child.position.y],
+                        position: crate::replication::messages::movement_point(
+                            world,
+                            child.position,
+                        ),
                         flag: 0,
                     }
                     .encode_padded(),

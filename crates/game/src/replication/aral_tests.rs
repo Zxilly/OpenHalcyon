@@ -321,3 +321,34 @@ async fn aral_crystal_and_surrender_keep_different_credit_rules_until_the_final_
         );
     }
 }
+
+#[tokio::test]
+async fn aral_large_jump_snaps_to_the_ground_height() {
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world
+        .install_map_data(halcyon_data::GameData::builtin())
+        .unwrap();
+    room.world.set_external_bot_driver(true);
+    room.world.tick = 100 * halcyon_sim::TICK_HZ;
+    let mut rx = connect(&mut room, 0);
+    let actor = u32::from(messages::wire_id(room.world.entities[0].id));
+    room.world
+        .entities
+        .set_position(0, halcyon_sim::Position { x: -10., y: 4. });
+    for _ in 0..3 {
+        room.tick();
+    }
+    while rx.try_recv().is_ok() {}
+    let landed = halcyon_sim::Position { x: 0., y: 4. };
+    let ground = messages::movement_point(&room.world, landed);
+    assert_ne!(ground[1], 0.);
+    room.world.entities.set_position(0, landed);
+    room.tick();
+    let snaps: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(Delivery::into_records)
+        .filter(|m| m.is(Opcode::TeleportTo) && m.body.starts_with(&actor.to_be_bytes()))
+        .collect();
+    assert_eq!(snaps, [Message::actor_relocation(actor, ground, 0)]);
+}

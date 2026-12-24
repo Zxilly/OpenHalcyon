@@ -604,7 +604,7 @@ pub(crate) fn encode_forced_move(
         ForcedMoveKind::Blink => {
             out.push(Message::actor_relocation(
                 actor,
-                [destination.x, 0.0, destination.y],
+                super::messages::movement_point(world, destination),
                 1,
             ));
         }
@@ -2106,10 +2106,12 @@ impl ClientActorMirror {
     /// Evaluates whether an actor needs a protective position sync (`0x042E` for `0.6u..=5.0u`,
     /// or `0x0409(flag=0) + 0x042E` for `>5.0u` abnormal hero desync).
     /// Returns `false` when error `< 0.6u`, or when suppressed by same-tick forced-move.
+    /// `elevation` is the ground height at `authoritative`; only the `0x0409` snap carries it.
     pub(crate) fn protective_position_sync(
         &mut self,
         actor_id: u32,
         authoritative: Position,
+        elevation: f32,
         tick: u64,
         out: &mut Batch,
     ) -> bool {
@@ -2166,7 +2168,7 @@ impl ClientActorMirror {
             // Unowned lane minions never emit `0x0409 TeleportTo` (Gate #38).
             out.push(Message::actor_relocation(
                 u32::from(wire),
-                [authoritative.x, 0.0, authoritative.y],
+                [authoritative.x, elevation, authoritative.y],
                 0,
             ));
             out.push(Message::position(wire, authoritative.x, authoritative.y));
@@ -2347,6 +2349,7 @@ mod tests {
         assert!(mirror.protective_position_sync(
             minion_id,
             Position { x: 12.0, y: 0.0 },
+            0.0,
             10,
             &mut out
         ));
@@ -2369,11 +2372,11 @@ mod tests {
 
         let mut out = Vec::new();
         // 0.3u drift -> suppressed
-        assert!(!mirror.protective_position_sync(1, Position { x: 0.3, y: 0.0 }, 1, &mut out));
+        assert!(!mirror.protective_position_sync(1, Position { x: 0.3, y: 0.0 }, 0.0, 1, &mut out));
         assert!(out.is_empty());
 
         // 2.0u drift -> single 0x042E correction
-        assert!(mirror.protective_position_sync(1, Position { x: 2.0, y: 0.0 }, 2, &mut out));
+        assert!(mirror.protective_position_sync(1, Position { x: 2.0, y: 0.0 }, 0.0, 2, &mut out));
         assert_eq!(
             out.iter()
                 .filter_map(Message::known_opcode)
@@ -2383,7 +2386,7 @@ mod tests {
 
         // 9.0u abnormal desync -> 0x0409(flag=0) + 0x042E
         out.clear();
-        assert!(mirror.protective_position_sync(1, Position { x: 11.0, y: 0.0 }, 3, &mut out));
+        assert!(mirror.protective_position_sync(1, Position { x: 11.0, y: 0.0 }, 1.3, 3, &mut out));
         assert_eq!(
             out.iter()
                 .filter_map(Message::known_opcode)
@@ -2392,6 +2395,40 @@ mod tests {
         );
         let (tp, _) = TeleportToBody::read_with_padding(&out[0].body).unwrap();
         assert_eq!(tp.flag, 0);
+        assert_eq!(tp.position, [11.0, 1.3, 0.0]);
+    }
+
+    #[test]
+    fn aral_blink_lands_at_the_ground_height() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world
+            .install_map_data(halcyon_data::GameData::builtin())
+            .unwrap();
+        let id = world.entities[0].id;
+        let origin = world.entities.position(0);
+        let pad = world.aral_hero_pad(id).unwrap();
+        for destination in [pad, Position { x: 0., y: 4. }] {
+            let expected = messages::movement_point(&world, destination);
+            assert_ne!(expected[1], 0.);
+            let mut out = Vec::new();
+            encode_forced_move(
+                &world,
+                id,
+                ForcedMoveKind::Blink,
+                origin,
+                destination,
+                80.,
+                0.,
+                0.1,
+                &mut out,
+            );
+            let relocation = out.iter().find(|m| m.is(Opcode::TeleportTo)).unwrap();
+            let (sent, _) = TeleportToBody::read_with_padding(&relocation.body).unwrap();
+            assert_eq!(sent.position, expected);
+            assert_eq!(sent.flag, 1);
+        }
     }
 
     #[test]
@@ -3333,6 +3370,7 @@ mod tests {
         assert!(mirror.protective_position_sync(
             wolf_id,
             Position { x: 1.0, y: 0.0 },
+            0.0,
             12,
             &mut out
         ));
@@ -3344,12 +3382,14 @@ mod tests {
         assert!(!mirror.protective_position_sync(
             wolf_id,
             Position { x: 0.0, y: 0.0 },
+            0.0,
             14,
             &mut out
         ));
         assert!(!mirror.protective_position_sync(
             wolf_id,
             Position { x: 0.0, y: 0.0 },
+            0.0,
             15,
             &mut out
         ));
@@ -3359,6 +3399,7 @@ mod tests {
         assert!(mirror.protective_position_sync(
             wolf_id,
             Position { x: 0.0, y: 0.0 },
+            0.0,
             16,
             &mut out
         ));
@@ -3371,6 +3412,7 @@ mod tests {
         assert!(mirror.protective_position_sync(
             wolf_id,
             Position { x: 8.0, y: 0.0 },
+            0.0,
             17,
             &mut out
         ));
@@ -3477,13 +3519,14 @@ mod tests {
         assert!(!mirror.protective_position_sync(
             1,
             Position { x: 7.2, y: 0. },
+            0.0,
             start + 24,
             &mut out,
         ));
         assert!(out.is_empty());
         assert!(mirror.in_forced_move(1, start + 29));
         assert!(!mirror.in_forced_move(1, start + 30));
-        assert!(mirror.protective_position_sync(1, dest, start + 30, &mut out));
+        assert!(mirror.protective_position_sync(1, dest, 0.0, start + 30, &mut out));
         assert_eq!(out, [Message::position(1500, dest.x, dest.y)]);
     }
 
@@ -3538,14 +3581,14 @@ mod tests {
         let mut arriving = ClientActorMirror::default();
         arriving.actors.insert(1, actor.clone());
         let mut out = Vec::new();
-        assert!(!arriving.protective_position_sync(1, dest, tick + 6, &mut out));
+        assert!(!arriving.protective_position_sync(1, dest, 0.0, tick + 6, &mut out));
         assert!(out.is_empty());
         // The same coordinate one tick later falls behind the slide.
         mirror.observe_sent(&anchor, tick + 1);
         let actor = mirror.get(1).unwrap();
         assert_eq!(actor.slide_snapshot(tick + 1), None);
         assert_eq!(actor.predicted_pos, origin);
-        assert!(mirror.protective_position_sync(1, dest, tick + 6, &mut out));
+        assert!(mirror.protective_position_sync(1, dest, 0.0, tick + 6, &mut out));
         assert_eq!(out.len(), 2);
         assert!(out[0].is(Opcode::TeleportTo));
     }
@@ -3624,11 +3667,17 @@ mod tests {
 
         // Protective 0x042E is suppressed throughout the entire flight window.
         let mut out = Vec::new();
-        assert!(!mirror.protective_position_sync(1, Position { x: 4.0, y: 0.0 }, 14, &mut out));
+        assert!(!mirror.protective_position_sync(
+            1,
+            Position { x: 4.0, y: 0.0 },
+            0.0,
+            14,
+            &mut out
+        ));
         assert!(out.is_empty());
 
         // After flight completes (tick 20), protective 0x042E works normally again.
-        assert!(mirror.protective_position_sync(1, Position { x: 6.0, y: 0.0 }, 20, &mut out));
+        assert!(mirror.protective_position_sync(1, Position { x: 6.0, y: 0.0 }, 0.0, 20, &mut out));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].known_opcode(), Some(Opcode::MoveToCorrection));
     }

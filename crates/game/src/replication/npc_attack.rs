@@ -524,7 +524,11 @@ pub(super) fn append_landed_positions(
             continue;
         }
         let pos = world.entities.position(index);
-        if !view.mirror.protective_position_sync(id, pos, tick, out) {
+        let elevation = super::messages::movement_point(world, pos)[1];
+        if !view
+            .mirror
+            .protective_position_sync(id, pos, elevation, tick, out)
+        {
             let anchor = Message::position(wire, pos.x, pos.y);
             view.mirror.observe_sent(&anchor, tick);
             out.push(anchor);
@@ -603,6 +607,10 @@ mod tests {
         let mut world = World::new(3, 6);
         world.use_six_human_roster().unwrap();
         world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        dashing_in(world)
+    }
+
+    fn dashing_in(mut world: World) -> (World, View) {
         let origin = Position { x: 0., y: 0. };
         let end = Position { x: 10., y: 0. };
         world.entities.set_position(0, origin);
@@ -747,6 +755,38 @@ mod tests {
             [
                 Message::actor_relocation(1500, [2., 0., 0.], 0),
                 Message::position(1500, 2., 0.),
+            ]
+        );
+    }
+
+    #[test]
+    fn aral_landing_snap_carries_the_ground_height() {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.use_aral_lane().unwrap();
+        world
+            .install_map_data(halcyon_data::GameData::builtin())
+            .unwrap();
+        let (mut world, mut view) = dashing_in(world);
+        let pos = halcyon_protocol::PositionBody {
+            actor: 1500,
+            x: 10.,
+            y: 0.,
+        };
+        assert!(defer_release_position(&mut view, 1, pos, world.tick));
+        world.tick = 110;
+        let landed = Position { x: 0., y: 4. };
+        world.entities.set_position(0, landed);
+        let ground = crate::replication::messages::movement_point(&world, landed);
+        assert_ne!(ground[1], 0.);
+        let mut out = Vec::new();
+        append_landed_positions(&world, &mut view, &HashSet::from([1, 2]), &mut out);
+        assert_eq!(
+            out,
+            [
+                Message::actor_relocation(1500, ground, 0),
+                Message::position(1500, landed.x, landed.y),
             ]
         );
     }

@@ -362,9 +362,11 @@ pub(crate) fn append_movement(
                 // lane minion path/origin frames) to prevent duplicate/backwards same-tick 0x042E.
                 view.mirror
                     .update_active_move_speed(id, world.actor_move_speed_snapshot(index).effective);
-                let corrected =
-                    view.mirror
-                        .protective_position_sync(id, actor.position(), tick, out);
+                let pos = actor.position();
+                let elevation = crate::replication::messages::movement_point(world, pos)[1];
+                let corrected = view
+                    .mirror
+                    .protective_position_sync(id, pos, elevation, tick, out);
                 // When a mid-walk hero correction fires on a tick that did not emit a new route,
                 // re-affirm the currently active route (without bypassing the flip debounce) so
                 // the client continues walking cleanly from the corrected anchor.
@@ -453,7 +455,7 @@ pub(crate) fn append_movement(
                 if snap_before_stop && !corr_emitted_this_tick {
                     out.push(Message::actor_relocation(
                         u32::from(wire),
-                        [pos.x, 0.0, pos.y],
+                        crate::replication::messages::movement_point(world, pos),
                         0,
                     ));
                 }
@@ -803,6 +805,64 @@ mod tests {
     }
 
     #[test]
+    fn aral_walk_and_stop_snaps_carry_the_ground_height() {
+        for stopping in [false, true] {
+            let mut world = World::new(3, 6);
+            world.use_six_human_roster().unwrap();
+            world.use_aral_lane().unwrap();
+            world
+                .install_map_data(halcyon_data::GameData::builtin())
+                .unwrap();
+            // Captured lane point with a 0.037 ground height.
+            let origin = point(0xc12e_fec1, 0x3fad_1f64);
+            world.entities.set_position(0, origin);
+            let mut view = View::default();
+            for index in 0..2 {
+                let mut spawn =
+                    messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+                spawn.slot = 14 + index as u8;
+                view.declarations(&[spawn.encode()]);
+            }
+            let visible = HashSet::from([1, 2]);
+            let goal = Position {
+                x: origin.x + 12.,
+                y: origin.y,
+            };
+            world
+                .command(1, halcyon_sim::Command::MoveTo(goal))
+                .unwrap();
+            world.step();
+            let mut out = Vec::new();
+            append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+            assert!(out.iter().any(|m| m.is(Opcode::MoveTo)));
+
+            let displaced = Position {
+                x: origin.x + 7.,
+                y: origin.y,
+            };
+            world.entities.set_position(0, displaced);
+            if stopping {
+                world.command(1, halcyon_sim::Command::Stop).unwrap();
+            }
+            let mut snaps = Vec::new();
+            for _ in 0..3 {
+                world.step();
+                out.clear();
+                append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+                let ground = messages::movement_point(&world, world.entities.position(0));
+                assert_ne!(ground[1], 0.);
+                snaps.extend(
+                    out.iter()
+                        .filter(|m| m.is(Opcode::TeleportTo))
+                        .map(|m| (m.clone(), Message::actor_relocation(1500, ground, 0))),
+                );
+            }
+            assert_eq!(snaps.len(), 1, "stopping: {stopping}");
+            assert_eq!(snaps[0].0, snaps[0].1);
+        }
+    }
+
+    #[test]
     fn pursuit_keeps_a_straight_leg_but_refreshes_turns_and_short_endpoints() {
         let origin = Position { x: 1., y: 2. };
         let old = Position { x: 5., y: 2. };
@@ -981,10 +1041,13 @@ mod tests {
             .mark_forced_move(id, Bounce, origin, dest, 8., 0.5, tick);
         // The actual landing fell one unit short of the advertised endpoint.
         let landing = Position { x: 4., y: 0. };
-        assert!(
-            view.mirror
-                .protective_position_sync(id, landing, tick + TICK_HZ / 2, &mut out)
-        );
+        assert!(view.mirror.protective_position_sync(
+            id,
+            landing,
+            0.0,
+            tick + TICK_HZ / 2,
+            &mut out
+        ));
         let wire = messages::wire_id(id);
         assert_eq!(out.len(), 3);
         assert_eq!(out[0], Message::actor_bounce(u32::from(wire), 2., 0.5));

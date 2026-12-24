@@ -1945,9 +1945,11 @@ impl Room {
                                 }
                             }
                             if self.scene_views[seat].mirror.get(id).is_some() {
+                                let elevation = messages::movement_point(&self.world, pos)[1];
                                 self.scene_views[seat].mirror.protective_position_sync(
                                     id,
                                     pos,
+                                    elevation,
                                     tick,
                                     &mut seat_frames[seat].phase2_movement,
                                 );
@@ -1989,7 +1991,7 @@ impl Room {
                                 .phase2_movement
                                 .push(Message::actor_relocation(
                                     u32::from(wire_id(*id)),
-                                    [position.x, 0.0, position.y],
+                                    messages::movement_point(&self.world, *position),
                                     0,
                                 ));
                         }

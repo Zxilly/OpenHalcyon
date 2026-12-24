@@ -5834,6 +5834,41 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
     );
 }
 
+#[tokio::test]
+async fn aral_drifting_field_relocates_at_the_ground_height() {
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Samuel, |room, rx| {
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        room.world.entities.set_energy(0, 500.);
+        let aim = CastTarget::Point(Position { x: 2., y: 4. });
+        mage_cast(room, AbilitySlot::B, aim);
+        let mut field = None;
+        let mut moved = Vec::new();
+        for _ in 0..60 {
+            room.tick();
+            field = field.or_else(|| {
+                let active = room.ability_wire.active_children.first()?;
+                Some(active.actor_id)
+            });
+            moved.extend(
+                drain_deliveries(rx)
+                    .into_iter()
+                    .filter(|m| m.is(Opcode::TeleportTo))
+                    .map(|m| {
+                        halcyon_protocol::TeleportToBody::read_exact_or_padded(&m.body).unwrap()
+                    })
+                    .filter(|body| Some(body.actor) == field),
+            );
+        }
+        assert!(moved.len() > 1);
+        for body in moved {
+            let [x, height, y] = body.position;
+            let ground = messages::movement_point(&room.world, Position { x, y });
+            assert_ne!(height, 0.);
+            assert_eq!(body.position, ground);
+        }
+    });
+}
+
 #[test]
 fn combat_status_flyouts_carry_the_recorded_parameter() {
     use crate::modes::aral::fixtures;
