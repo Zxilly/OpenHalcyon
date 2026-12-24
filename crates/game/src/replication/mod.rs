@@ -1340,7 +1340,10 @@ impl Room {
                     && !newly_declared.contains(&actor_id)
                 {
                     let mut snap = Vec::new();
-                    hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
+                    // These clients already hold the live payout and stack grants.
+                    if !self.world.uses_incremental_counters() {
+                        hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
+                    }
                     if !bloodrage_redeclared.contains(&actor_id)
                         && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                     {
@@ -1508,7 +1511,10 @@ impl Room {
                 && kind == Kind::Hero
             {
                 let mut snap = Vec::new();
-                hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
+                // These clients already hold the live payout and stack grants.
+                if !self.world.uses_incremental_counters() {
+                    hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
+                }
                 if !bloodrage_redeclared.contains(&actor_id)
                     && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                 {

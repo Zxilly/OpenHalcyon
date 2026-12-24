@@ -688,3 +688,138 @@ fn aral_minion_uses_separate_credit_damage_and_xp_orders() {
     append_counter_snapshot(&mut replay, &w, 6);
     assert_eq!(replay, [ambient_stacks(6, first, 53)]);
 }
+
+/// Definition, instance and stacks of the lane payouts sent for `id`.
+fn ambient_grants(batch: &[Message], id: u32) -> Vec<(BuffDefinition, u32, u16)> {
+    let actor = u32::from(wire_id(id));
+    batch
+        .iter()
+        .filter_map(|m| match m.fields() {
+            Ok(halcyon_protocol::Fields::BuffApplication(b)) if b.prefix.target == actor => [
+                BuffDefinition::AmbientGoldPayout,
+                BuffDefinition::AmbientGoldStacks,
+            ]
+            .into_iter()
+            .find(|d| d.as_raw() == b.prefix.definition)
+            .map(|d| (d, b.prefix.instance, b.extras.unwrap().stacks)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Pays `earner` for two actual minion kills by `finisher`, then checks that
+/// `reveal` shows the earner again without repeating either live payout.
+fn check_ambient_after_reveal(earner: usize, finisher: usize, reveal: fn(&mut crate::Room, usize)) {
+    use crate::replication::messages::{HeroSnapshot, append_hero_snapshot_for};
+    fn drain(rx: &mut tokio::sync::mpsc::Receiver<crate::transport::Delivery>) -> Vec<Message> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(crate::transport::Delivery::into_records)
+            .collect()
+    }
+    crate::abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Ringo, |r, rx| {
+        let id = r.world.entities[earner].id;
+        let finisher_id = r.world.entities[finisher].id;
+        r.world.entities.set_position(0, Position { x: 2., y: 4. });
+        r.world.tick = 15 * halcyon_sim::TICK_HZ - 1;
+        for _ in 0..=3 * halcyon_sim::TICK_HZ {
+            r.tick();
+        }
+        r.world
+            .entities
+            .set_position(finisher, Position { x: 1., y: 4. });
+        r.world
+            .entities
+            .set_position(earner, Position { x: 1.5, y: 4. });
+        r.tick();
+        assert!(r.visible[0].contains(&id));
+        assert!(r.scene_views[0].knows(id));
+        drain(rx);
+        let team = 1 - r.world.entities[earner].team;
+        let mut live = Vec::new();
+        for paid in 1..=2 {
+            let index = (0..r.world.entities.len())
+                .find(|&i| {
+                    let e = &r.world.entities[i];
+                    e.kind == Kind::Minion && e.team == team && r.world.entities.hp(i) > 0.
+                })
+                .expect("first wave");
+            let target = r.world.entities[index].id;
+            r.world
+                .entities
+                .set_position(index, Position { x: 0., y: 4. });
+            r.world.entities.set_hp(index, 0.1);
+            r.world
+                .command(finisher_id, Command::Attack(target))
+                .unwrap();
+            for _ in 0..60 {
+                r.tick();
+                live.extend(ambient_grants(&drain(rx), id));
+                if live.len() == 2 * paid {
+                    break;
+                }
+            }
+            assert_eq!(live.len(), 2 * paid, "{live:?}");
+        }
+        r.world.command(finisher_id, Command::Stop).unwrap();
+        // 8033dd36 #6988 and #10565. Each payout has its own instance.
+        let instances: std::collections::HashSet<_> = live.iter().map(|g| g.1).collect();
+        assert_eq!(instances.len(), live.len());
+        let stacks: u16 = live
+            .iter()
+            .filter(|g| g.0 == BuffDefinition::AmbientGoldStacks)
+            .map(|g| g.2)
+            .sum();
+
+        reveal(r, earner);
+        assert!(r.visible[0].contains(&id));
+        assert_eq!(ambient_grants(&drain(rx), id), []);
+
+        let account = r.world.ambient_gold(id).unwrap();
+        assert_eq!(account.stacks, stacks);
+        let active = account.active(r.world.tick).count();
+        assert!(active > 0, "the last payout must still be running");
+        let first = u32::from(wire_id(account.first_instance));
+        for target in [HeroSnapshot::Client(None), HeroSnapshot::Recording] {
+            let mut snapshot = Vec::new();
+            let actor = r.world.entities.view(earner);
+            append_hero_snapshot_for(&mut snapshot, &r.world, actor, target);
+            let mut restored = ambient_grants(&snapshot, id);
+            assert_eq!(
+                restored.pop(),
+                Some((BuffDefinition::AmbientGoldStacks, first, stacks))
+            );
+            assert_eq!(restored.len(), active);
+            assert!(
+                restored
+                    .iter()
+                    .all(|g| g.0 == BuffDefinition::AmbientGoldPayout)
+            );
+        }
+    });
+}
+
+#[tokio::test]
+async fn aral_enemy_leaving_fog_does_not_repeat_ambient_payouts() {
+    check_ambient_after_reveal(3, 1, |r, earner| {
+        let id = r.world.entities[earner].id;
+        let seen = r.world.entities.position(earner);
+        let hidden = r.world.entities.position(5);
+        r.world.entities.set_position(earner, hidden);
+        r.tick();
+        assert!(!r.visible[0].contains(&id));
+        r.world.entities.set_position(earner, seen);
+        r.tick();
+    });
+}
+
+#[tokio::test]
+async fn aral_ally_returning_to_sight_does_not_repeat_ambient_payouts() {
+    check_ambient_after_reveal(2, 0, |r, earner| {
+        let id = r.world.entities[earner].id;
+        let mut state = r.world.entities.view(earner).visibility_state();
+        state.stealthed = true;
+        r.world.entities.set_visibility_state(earner, state);
+        assert!(r.visible[0].remove(&id));
+        r.replicate(&[]);
+    });
+}
