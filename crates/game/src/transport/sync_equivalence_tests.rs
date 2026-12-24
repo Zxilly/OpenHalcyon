@@ -629,6 +629,13 @@ impl WireClientModel {
             let stacks = application
                 .extras
                 .map_or(1, |extras| u32::from(extras.stacks));
+            // Forward Barrage pulses an existing lock without renewing its timer.
+            if prefix.definition == BuffDefinition::SkyeLockedOnTarget.as_raw()
+                && prefix.duration() == 0.
+                && stacks == 0
+            {
+                return;
+            }
             // Refresh packets can have fresh IDs. As in recording checkpoints,
             // subsequent cancellations still address the original grant.
             if Reapply::observed(prefix, application.extras, self.solo_rise) == Reapply::Refresh
@@ -1195,11 +1202,12 @@ impl Spectator {
         Self { rx, model }
     }
 
-    fn drain(&mut self, tick: u64) {
+    fn drain(&mut self, tick: u64) -> Batch {
         let batch: Batch = std::iter::from_fn(|| self.rx.try_recv().ok())
             .flatten()
             .collect();
         self.model.ingest(&batch, tick);
+        batch
     }
 }
 
@@ -1663,6 +1671,60 @@ fn death_clears_local_effects_but_preserves_respawn_grants() {
             [3, 4]
         );
     }
+}
+
+#[tokio::test]
+async fn skye_barrage_hit_preserves_the_running_target_lock() {
+    let (_rooms, _, shared, _player, _) = crate::protocol_invariants_tests::confirm_solo_room(
+        "5v5_bots_solo",
+        Some(["Skye", "Idris", "Baron", "Ringo", "Ardan", "Gwen"]),
+        None,
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.tick = 30 * TICK_HZ;
+    let (source, target) = room.setup_skye_duel(5);
+    let victim = u32::from(wire_id(target));
+    let is_lock = |p: BuffPrefix| {
+        p.definition == BuffDefinition::SkyeLockedOnTarget.as_raw()
+            && p.source == u32::from(wire_id(source))
+            && p.target == victim
+    };
+    let mut spectator = Spectator::open(&mut room, &[0, 5], true);
+    room.world.command(source, Command::Attack(target)).unwrap();
+    let lock = (0..TICK_HZ)
+        .find_map(|_| {
+            room.tick_capturing_events();
+            spectator.drain(room.world.tick);
+            spectator.model.actors[&victim]
+                .buffs
+                .values()
+                .find(|b| is_lock(b.prefix))
+                .copied()
+        })
+        .expect("basic attack must grant the lock");
+    room.world.command(source, Command::Stop).unwrap();
+    let aim = room.world.entities.position(5);
+    room.world
+        .command(
+            source,
+            Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(aim),
+            },
+        )
+        .unwrap();
+    let hit = (0..TICK_HZ).any(|_| {
+        room.tick_capturing_events();
+        let batch = spectator.drain(room.world.tick);
+        batch.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+            if is_lock(b.prefix) && b.prefix.duration() == 0. && b.extras.is_some_and(|e| e.stacks == 0)))
+    });
+    assert!(hit, "Forward Barrage must hit the locked target");
+    let active = &spectator.model.actors[&victim].buffs[&lock.prefix.instance];
+    assert!(lock.expires.is_some_and(|end| end > room.world.tick));
+    assert_eq!(active.expires, lock.expires);
+    assert_eq!(active.stacks, lock.stacks);
+    assert_eq!(active.extras, lock.extras);
 }
 
 #[test]

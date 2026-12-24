@@ -159,6 +159,37 @@ pub(crate) fn append_movement(
     native_lane_routes: bool,
     out: &mut Vec<Message>,
 ) {
+    append_routes(
+        world,
+        predicting_actor,
+        view,
+        tracked,
+        |view, id| tracked.contains(&id) && view.knows(id),
+        native_lane_routes,
+        out,
+    );
+}
+
+pub(crate) fn append_observer_movement(world: &World, view: &mut View, out: &mut Vec<Message>) {
+    // Spectators follow hero walks only, but a pursuit can end at any declared actor.
+    let heroes = world
+        .entities
+        .iter()
+        .filter(|actor| actor.kind == Kind::Hero && view.knows(actor.id))
+        .map(|actor| actor.id)
+        .collect();
+    append_routes(world, None, view, &heroes, View::knows, false, out);
+}
+
+fn append_routes(
+    world: &World,
+    predicting_actor: Option<u32>,
+    view: &mut View,
+    tracked: &HashSet<u32>,
+    can_target: impl Fn(&View, u32) -> bool,
+    native_lane_routes: bool,
+    out: &mut Vec<Message>,
+) {
     let tick = world.tick;
     view.movement
         .active
@@ -190,13 +221,11 @@ pub(crate) fn append_movement(
             // Emit the current legal Detour corner (`point`) instead of a cross-wall `route_goal()`
             // so heroes bend cleanly around walls without straight-line dead-reckoning drift.
             raw_step.map(|(point, target)| {
-                let known_target = target.filter(|tid| tracked.contains(tid) && view.knows(*tid));
+                let known_target = target.filter(|&id| can_target(view, id));
                 (point, known_target)
             })
         } else {
-            raw_step.filter(|(_, target)| {
-                target.is_none_or(|tid| tracked.contains(&tid) && view.knows(tid))
-            })
+            raw_step.filter(|(_, target)| target.is_none_or(|id| can_target(view, id)))
         };
         // Stuck-actor guard: if a remote hero's authoritative position made `< 0.05u` forward
         // progress toward a distant waypoint (`> 0.35u`), it is blocked by terrain/collision.
@@ -404,9 +433,7 @@ pub(crate) fn append_movement(
                 // Arrival was corrected on the moving tick. Repeat the contact
                 // waypoint once while the observer can still see the same target.
                 if path.target == actor.attack_target()
-                    && path
-                        .target
-                        .is_some_and(|target| tracked.contains(&target) && view.knows(target))
+                    && path.target.is_some_and(|id| can_target(view, id))
                 {
                     out.push(destination(slot, pos));
                 }
@@ -425,9 +452,7 @@ pub(crate) fn append_movement(
                 && !view.mirror.recent_non_hero_corr(id, tick)
                 && !view.mirror.recent_hero_corr(id, tick);
             if !suppress_minion_stop {
-                let target = actor
-                    .attack_target()
-                    .filter(|target| tracked.contains(target) && view.knows(*target));
+                let target = actor.attack_target().filter(|&id| can_target(view, id));
                 let prediction_error =
                     view.mirror
                         .get_mut(id)

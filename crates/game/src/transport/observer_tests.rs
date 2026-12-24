@@ -7,6 +7,15 @@ use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, Prog
 use halcyon_types::{MatchHost, Reservation};
 
 impl Room {
+    pub(in crate::transport) fn setup_skye_duel(&mut self, opponent: usize) -> (u32, u32) {
+        let actors = &mut self.world.entities;
+        actors[opponent].bot = false;
+        actors.set_position(0, Position { x: 0., y: 0. });
+        actors.set_position(opponent, Position { x: 3., y: 0. });
+        actors.set_ability_ranks(0, [1, 1, 0]);
+        (actors[0].id, actors[opponent].id)
+    }
+
     /// Live observer connection with only the specified actor declarations.
     /// An opposing seat still has team visibility and its own controller.
     pub(crate) fn test_spectator(&mut self, actors: &[usize]) -> mpsc::Receiver<Batch> {
@@ -1610,6 +1619,206 @@ async fn read_barriers(
 }
 
 #[tokio::test]
+async fn bare_rise_spectator_receives_the_ranged_attack_play_and_projectile() {
+    use halcyon_protocol::{PlayTargetAbilityBody, ProjectileAction};
+    use halcyon_sim::{Command, TICK_HZ};
+
+    let (_rooms, _, shared, _player, _) = crate::protocol_invariants_tests::confirm_solo_room(
+        "5v5_bots_solo",
+        Some(["Skye", "Idris", "Baron", "Ringo", "Ardan", "Gwen"]),
+        None,
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.tick = 30 * TICK_HZ;
+    let (source, target) = room.setup_skye_duel(5);
+    let (mut rx, opening) = room.test_spectator_with(&[0, 5], false);
+    let mut view = tower_aggro::View::default();
+    view.declarations(&opening);
+    let a = view.slot(source).unwrap();
+    let b = view.slot(target).unwrap();
+    room.world.command(source, Command::Attack(target)).unwrap();
+    let mut actions = Vec::new();
+    for _ in 0..TICK_HZ {
+        room.tick_capturing_events();
+        for message in std::iter::from_fn(|| rx.try_recv().ok()).flatten() {
+            if message.is(Opcode::PlayTargetAbility) {
+                let play = PlayTargetAbilityBody::read_exact_or_padded(&message.body).unwrap();
+                if (play.actor, play.target) == (wire_id(source).into(), wire_id(target).into()) {
+                    actions.push(Opcode::PlayTargetAbility);
+                }
+            } else if let Ok(Fields::Projectile(ProjectileAction::FireTracked(fire))) =
+                message.fields()
+                && fire.slots == [a, a, b]
+            {
+                actions.push(Opcode::FireProjectile);
+            }
+        }
+        if actions.last() == Some(&Opcode::FireProjectile) {
+            break;
+        }
+    }
+    assert_eq!(actions, [Opcode::PlayTargetAbility, Opcode::FireProjectile]);
+}
+
+fn walking_rise_spectator(room: &mut Room) -> (u32, mpsc::Receiver<Batch>) {
+    use halcyon_protocol::MoveToBody;
+    use halcyon_sim::{Command, TICK_HZ};
+    room.world.tick = 30 * TICK_HZ;
+    let hero = room.world.entities[0].id;
+    let mut rx = room.test_spectator(&[0]);
+    let slot = room
+        .observers
+        .values()
+        .next()
+        .unwrap()
+        .view
+        .slot(hero)
+        .unwrap();
+    room.world
+        .command(hero, Command::MoveTo(Position { x: 0., y: 0. }))
+        .unwrap();
+    let events = room.world.step();
+    room.tick_observers(&events);
+    assert!(
+        rx.try_recv()
+            .unwrap()
+            .iter()
+            .any(|m| m.is(Opcode::MoveTo)
+                && MoveToBody::read_body(&m.body).unwrap().selector == slot)
+    );
+    (hero, rx)
+}
+
+fn observer_stops(rx: &mut mpsc::Receiver<Batch>, hero: u32) -> usize {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .flatten()
+        .filter(|m| {
+            m.is(Opcode::StopActor)
+                && halcyon_protocol::StopActorBody::read_exact_or_padded(&m.body)
+                    .unwrap()
+                    .actor
+                    == u32::from(wire_id(hero))
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn rise_spectator_never_stops_a_pre_death_walk_after_idle_respawn() {
+    let (_rooms, _, shared, _player, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    let (hero, mut rx) = walking_rise_spectator(&mut room);
+    let death = room.world.apply_true_damage(hero, 100_000.);
+    assert!(
+        death.iter().any(
+            |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == hero)
+        )
+    );
+    room.tick_observers(&death);
+    let respawn = room.world.tick + 1;
+    room.world.entities.set_respawn(0, respawn);
+    for _ in 0..4 {
+        let events = room.world.step();
+        room.tick_observers(&events);
+        assert!(room.world.entities.hp(0) > 0.);
+        assert!(
+            room.world
+                .entities
+                .movement_step(0, room.world.tick)
+                .is_none()
+        );
+    }
+    assert_eq!(observer_stops(&mut rx, hero), 0);
+}
+
+#[tokio::test]
+async fn rise_spectator_stops_a_walk_only_once_during_recall() {
+    let (_rooms, _, shared, _player, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    let (hero, mut rx) = walking_rise_spectator(&mut room);
+    room.world
+        .command(hero, halcyon_sim::Command::Recall)
+        .unwrap();
+    let events = room.world.step();
+    assert!(events.iter().any(
+        |e| matches!(e, Event::Lifecycle(LifecycleEvent::RecallStarted { id, .. }) if *id == hero)
+    ));
+    room.tick_observers(&events);
+    assert_eq!(observer_stops(&mut rx, hero), 1);
+    for _ in 0..3 {
+        let events = room.world.step();
+        room.tick_observers(&events);
+    }
+    assert_eq!(observer_stops(&mut rx, hero), 0);
+}
+
+#[tokio::test]
+async fn native_rise_spectator_keeps_a_registered_tower_through_pursuit_and_arrival() {
+    use halcyon_protocol::{MoveAndFaceBody, ServerMoveBody};
+    use halcyon_sim::{Command, Kind, TICK_HZ};
+    let (rooms, id, shared, _player, _) = crate::protocol_invariants_tests::confirm_solo_room(
+        "5v5_bots_solo",
+        Some(["Ardan", "Idris", "Baron", "Ringo", "Skye", "Gwen"]),
+        None,
+    );
+    let (hero, tower) = {
+        let mut room = shared.lock().unwrap();
+        room.tutorial_paused = true;
+        room.world.tick = 30 * TICK_HZ;
+        let actors = &mut room.world.entities;
+        let index = actors
+            .iter()
+            .position(|e| e.kind == Kind::Tower && e.team == 1)
+            .unwrap();
+        actors.set_position(0, Position { x: 0., y: 0. });
+        actors.set_position(index, Position { x: 4., y: 0. });
+        (actors[0].id, actors[index].id)
+    };
+    let (grant, socket, cipher) = connect_spectator(&rooms, id).await;
+    let (mut rd, _wr) = socket.into_split();
+    assert!(
+        read_next(&mut rd, &cipher)
+            .await
+            .is(Opcode::DraftRosterFull)
+    );
+    let mut room = shared.lock().unwrap();
+    let observer = &room.observers[&grant];
+    assert!(observer.scene.is_some() && observer.view.knows(tower));
+    let slot = observer.view.slot(hero).unwrap();
+    let history = observer.history.clone();
+    room.world.command(hero, Command::Attack(tower)).unwrap();
+    let mut pursued = false;
+    let mut faced = false;
+    for _ in 0..TICK_HZ {
+        let events = room.world.step();
+        assert_eq!(room.world.entities.attack_target(0), Some(tower));
+        room.tick_observers(&events);
+        assert!(room.observers[&grant].view.knows(tower));
+        let history = history.lock().unwrap();
+        for m in &history.frames.back().unwrap().batch {
+            if m.is(Opcode::MoveToServerAuthoritative) {
+                pursued |= ServerMoveBody::read_body(&m.body).unwrap().selector == slot;
+            } else if m.is(Opcode::MoveAndFace) {
+                let face = MoveAndFaceBody::read_exact_or_padded(&m.body).unwrap();
+                faced |=
+                    (face.actor, face.reference) == (wire_id(hero).into(), wire_id(tower).into());
+            }
+        }
+        if faced {
+            break;
+        }
+    }
+    assert!(pursued, "no targeted route to the tower");
+    assert!(
+        faced,
+        "no facing update at {:?}, step {:?}",
+        room.world.entities.position(0),
+        room.world.entities.movement_step(0, room.world.tick)
+    );
+}
+
+#[tokio::test]
 async fn rise_observers_restore_ground_height_on_the_first_stop_after_respawn() {
     use halcyon_protocol::{ActorRespawnBody, HeroSpawnBody, MoveToBody, StopActorBody};
     use halcyon_sim::{Command, TICK_HZ};
@@ -1854,6 +2063,83 @@ async fn observers_follow_a_barrier_through_signed_changes_until_death() {
 }
 
 #[tokio::test]
+async fn late_blitz_spectator_without_a_scene_restores_skyes_target_lock() {
+    use halcyon_protocol::BuffDefinition;
+    use halcyon_sim::{Command, SimBuffKind, TICK_HZ};
+    use halcyon_types::KnownQueue;
+
+    let data = halcyon_data::GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        1,
+        Some(data.clone()),
+    );
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            teams: vec![0, 0, 0, 1, 1, 1],
+            mode: KnownQueue::BlitzPvpPure.as_str().into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let (source, target) = {
+        let mut room = shared.lock().unwrap();
+        let room = &mut *room;
+        room.phase(crate::RoomPhase::Running);
+        room.tutorial_paused = true;
+        room.world.use_blitz().unwrap();
+        room.world.select_hero(0, "Skye", data).unwrap();
+        room.picks[0].name = "Skye".into();
+        room.world.tick = room.world.blitz_prep_remaining_ticks() + 1;
+        let (source, target) = room.setup_skye_duel(3);
+        room.world.command(source, Command::Attack(target)).unwrap();
+        let locked = (0..TICK_HZ).any(|_| {
+            let events = room.world.step();
+            abilities::hero_wire::collect_tick_frames(
+                &room.world,
+                &mut room.ability_wire,
+                &room.seats,
+                &room.scene_views,
+                &events,
+            );
+            room.world
+                .active_actor_buffs(target)
+                .iter()
+                .any(|b| b.kind == SimBuffKind::SkyeTargetLock && b.source == source)
+        });
+        assert!(locked, "basic attack must grant the lock before the join");
+        (source, target)
+    };
+    let (grant, socket, cipher) = connect_spectator(&rooms, id).await;
+    let (mut rd, _wr) = socket.into_split();
+    assert!(
+        read_next(&mut rd, &cipher)
+            .await
+            .is(Opcode::DraftRosterFull)
+    );
+    let room = shared.lock().unwrap();
+    let observer = &room.observers[&grant];
+    assert!(observer.scene.is_none());
+    let history = observer.history.lock().unwrap();
+    let opening = &history.frames[0].batch;
+    let mut declared = tower_aggro::View::default();
+    declared.declarations(opening);
+    assert!(declared.knows(source) && declared.knows(target));
+    let locks = opening.iter().filter(|m| matches!(m.fields(),
+        Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::SkyeLockedOnTarget.as_raw()
+            && b.prefix.source == u32::from(wire_id(source))
+            && b.prefix.target == u32::from(wire_id(target))
+            && b.prefix.duration() > 0.
+    )).count();
+    assert_eq!(locks, 1);
+}
+
+#[tokio::test]
 async fn skye_reconnect_and_late_observer_keep_the_live_lock_and_barrage_handles() {
     use crate::protocol_invariants_tests::{confirm_solo_room, run_match};
     use halcyon_protocol::BuffDefinition as Def;
@@ -1872,10 +2158,7 @@ async fn skye_reconnect_and_late_observer_keep_the_live_lock_and_barrage_handles
         Some(["Skye", "Idris", "Baron", "Ringo", "Ardan", "Gwen"]),
         None,
     );
-    let (source, target) = {
-        let room = shared.lock().unwrap();
-        (room.world.entities[0].id, room.world.entities[5].id)
-    };
+    let (source, target) = shared.lock().unwrap().setup_skye_duel(5);
     let handles = |batch: &[Message]| {
         MARKERS.map(|definition| {
             let grants: Vec<_> = batch
@@ -1896,14 +2179,6 @@ async fn skye_reconnect_and_late_observer_keep_the_live_lock_and_barrage_handles
     let (live, lock) = {
         let mut room = shared.lock().unwrap();
         room.world.tick = 30 * TICK_HZ;
-        room.world.entities[5].bot = false;
-        room.world
-            .entities
-            .set_position(0, Position { x: 0., y: 0. });
-        room.world
-            .entities
-            .set_position(5, Position { x: 3., y: 0. });
-        room.world.entities.set_ability_ranks(0, [1, 1, 0]);
         room.world.command(source, Command::Attack(target)).unwrap();
         let mut batch = Batch::new();
         let lock = (0..TICK_HZ)

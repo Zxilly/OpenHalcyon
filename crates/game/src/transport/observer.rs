@@ -191,6 +191,7 @@ enum Projection<'a> {
     AbilityUpdate(crate::abilities::hero_wire::impact_update::Update),
     Contact(contacts::Projection<'a>),
     Movement(&'a crate::replication::motion::Change),
+    RetirePath(u32),
     Attack(&'a npc_attack::Release),
     Ammo(u32, halcyon_sim::CaineAmmo),
     TauntStarted(u32, crate::replication::mirror::TauntStart),
@@ -209,6 +210,10 @@ pub(crate) struct ObserverFrame<'a> {
 }
 
 impl Observer {
+    fn uses_live_view(&self, world: &halcyon_sim::World) -> bool {
+        self.scene.is_some() || world.is_5v5_enabled()
+    }
+
     pub(crate) fn buff_anchors(&self) -> impl Iterator<Item = (u32, u32)> {
         self.view.bonesaw.anchors()
     }
@@ -481,8 +486,8 @@ async fn client(
                 &mut b,
                 false,
             );
-        } else if r.world.is_5v5_enabled() {
-            // Rise still declares the fixed hero slots without a dynamic scene.
+        } else {
+            // Fixed slots in the opening also identify both ends of a restored lock.
             view.declarations_at(&b, r.world.tick);
         }
         view.restore_emotes(&b);
@@ -983,6 +988,7 @@ impl Room {
                 }
                 Event::Combat(CombatEvent::AttackSwingStarted { .. }) => {}
                 Event::Lifecycle(LifecycleEvent::RecallStarted { id, duration_ticks }) => {
+                    projections.push((out.len(), Projection::RetirePath(id)));
                     if let Some(idx) = self.world.entities.gameplay_index(id) {
                         let pos = self.world.entities.position(idx);
                         let type_id = self.world.entities[idx].type_id;
@@ -1125,6 +1131,7 @@ impl Room {
                     let start = out.len();
                     messages::append_combat(&mut out, &self.world, ev, |_| true);
                     if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *ev {
+                        projections.push((out.len(), Projection::RetirePath(id)));
                         aral::death::append_presentation(
                             &self.world,
                             &self.dead_actors,
@@ -1241,6 +1248,9 @@ impl Room {
                     Projection::Movement(change) => {
                         change.deliver_observer(&mut o.view, o.scene.is_some(), out)
                     }
+                    Projection::RetirePath(id) => {
+                        o.view.movement.remove(id);
+                    }
                     Projection::TauntStarted(id, ref start) => {
                         if o.scene.is_none() || o.view.knows(id) {
                             start.deliver(&self.world, &mut o.view, out);
@@ -1256,7 +1266,8 @@ impl Room {
                         );
                     }
                     Projection::Attack(release) => {
-                        release.observe(&self.world, o.scene.as_ref().map(|_| &o.view), out);
+                        let view = o.uses_live_view(&self.world).then_some(&o.view);
+                        release.observe(&self.world, view, out);
                     }
                     Projection::Ammo(actor, change) if o.scene.is_some() => {
                         crate::replication::caine::deliver(
@@ -1323,21 +1334,7 @@ impl Room {
             if legacy_aral || self.world.is_5v5_enabled() {
                 // Planar corrections alone never update a spectator's height.
                 // Project the same hero paths and three-dimensional stops as a seat.
-                let tracked = self
-                    .world
-                    .entities
-                    .iter()
-                    .filter(|actor| actor.kind == halcyon_sim::Kind::Hero && o.view.knows(actor.id))
-                    .map(|actor| actor.id)
-                    .collect();
-                point_move::append_movement(
-                    &self.world,
-                    None,
-                    &mut o.view,
-                    &tracked,
-                    false,
-                    &mut batch,
-                );
+                point_move::append_observer_movement(&self.world, &mut o.view, &mut batch);
             }
             if self.world.is_aral_lane() {
                 aral::item_debuffs::sync(&self.world, &mut o.view, |_| true, &mut batch);
@@ -1396,7 +1393,8 @@ impl Room {
         let tick = self.world.tick;
         self.observers.retain(|_, observer| {
             if observer.live.is_some() {
-                let view = (observer.scene.is_some() || self.world.is_5v5_enabled())
+                let view = observer
+                    .uses_live_view(&self.world)
                     .then_some(&mut observer.view);
                 if let Some(batch) = project(view) {
                     return observer.record_and_send(tick, batch);
