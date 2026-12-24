@@ -666,14 +666,17 @@ const fn baked_into_hero_spawn(stat: halcyon_sim::NativeItemStat) -> bool {
 
 pub(crate) fn append_inventory(out: &mut Vec<Message>, world: &World, entity: ActorView<'_>) {
     let actor = u32::from(wire_id(entity.id));
-    append_shields(
-        out,
-        entity.id,
-        ActorShieldState::default(),
-        entity.shield_state(),
-    );
     let hero_layers_baked =
         entity.kind == Kind::Hero && world.entities.gameplay_index(entity.id).is_some();
+    // `hero_progress::set_spawn` puts the shield balances in `0x03F3`.
+    if !hero_layers_baked {
+        append_shields(
+            out,
+            entity.id,
+            ActorShieldState::default(),
+            entity.shield_state(),
+        );
+    }
     // CE ActionSpawnHero (`0xc03b80`) already equips every item embedded in `0x03F3`
     // (`item_count`, `item_ids`, `item_handles`, `item_stacks`, `item_cooldowns`, `item_charges`).
     // Never follow `0x03F3` with duplicate `0x043D ItemGrant` frames for those items (#253).

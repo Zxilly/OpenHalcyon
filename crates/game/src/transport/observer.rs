@@ -217,8 +217,26 @@ impl Observer {
     // combat stream. Count only the rows addressed to this observer,
     // including Crucible's recipient and snapshots without a native scene.
     fn observe_shields(&mut self, batch: &[Message]) {
-        use halcyon_protocol::{ActorResource, ResourceChange};
-        for row in batch.iter().filter_map(ResourceChange::read) {
+        use halcyon_protocol::{ActorResource, HeroSpawnBody, ResourceChange};
+        for message in batch {
+            // A hero declaration replaces both balances.
+            if message.is(Opcode::HeroSpawn) {
+                if let Ok(spawn) = HeroSpawnBody::read_unpadded_or_padded(&message.body)
+                    && let Some(actor) = spawn.actor.checked_sub(u32::from(wire_id(0)))
+                {
+                    self.shields.insert(
+                        actor,
+                        ActorShieldState {
+                            barrier: spawn.barrier,
+                            fortified_health: spawn.fortified_health,
+                        },
+                    );
+                }
+                continue;
+            }
+            let Some(row) = ResourceChange::read(message) else {
+                continue;
+            };
             let Some(actor) = row.actor.checked_sub(u32::from(wire_id(0))) else {
                 continue;
             };

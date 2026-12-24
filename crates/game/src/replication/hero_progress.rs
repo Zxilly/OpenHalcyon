@@ -137,6 +137,12 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
     }
     if let Some(index) = world.entities.gameplay_index(actor.id) {
         let layers = world.hero_stat_layers(index);
+        let shields = actor.shield_state();
+        // 03F3 carries `resources[4]`, `stat[32]` and `resources[5]`. Official
+        // rosters write live balances there, not in a trailing absolute 041D.
+        body.barrier = shields.barrier;
+        body.max_barrier = shields.barrier;
+        body.fortified_health = shields.fortified_health;
         body.max_hp = layers.max_hp;
         body.max_hp_bonus = layers.max_hp_bonus;
         body.max_energy = layers.max_energy;

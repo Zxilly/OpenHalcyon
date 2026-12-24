@@ -1453,9 +1453,38 @@ async fn read_next(rd: &mut tokio::net::tcp::OwnedReadHalf, cipher: &MatchCipher
     cipher.decode(&buf).unwrap()
 }
 
+/// Reads up to the next world clock. Returns the `(barrier, max_barrier)` pair
+/// of each `0x03F3` for `actor`, then its Barrier `0x041D` rows.
+async fn read_barriers(
+    rd: &mut tokio::net::tcp::OwnedReadHalf,
+    cipher: &MatchCipher,
+    actor: u32,
+) -> (Vec<(f32, f32)>, Vec<(u8, f32, [u8; 2])>) {
+    use halcyon_protocol::{ActorResource, HeroSpawnBody, ResourceChange};
+    let actor = u32::from(wire_id(actor));
+    let mut declared = Vec::new();
+    let mut changes = Vec::new();
+    loop {
+        let message = read_next(rd, cipher).await;
+        if message.is(Opcode::SyncWorldClock) {
+            return (declared, changes);
+        }
+        if message.is(Opcode::HeroSpawn) {
+            let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body).unwrap();
+            if spawn.actor == actor {
+                declared.push((spawn.barrier, spawn.max_barrier));
+            }
+        } else if let Some(change) = ResourceChange::read(&message)
+            && change.actor == actor
+            && change.resource() == ActorResource::Barrier
+        {
+            changes.push((change.set_mode, change.value, change.flags));
+        }
+    }
+}
+
 #[tokio::test]
 async fn rise_observer_without_a_scene_starts_at_the_sent_barrier() {
-    use halcyon_protocol::{ActorResource, ResourceChange};
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
     let id = Uuid::new_v4();
     rooms
@@ -1498,25 +1527,13 @@ async fn rise_observer_without_a_scene_starts_at_the_sent_barrier() {
         let tick = room.world.tick;
         room.publish_observers(&[messages::world_clock(tick)]);
     }
-    let mut barriers = Vec::new();
-    loop {
-        let message = read_next(&mut rd, &cipher).await;
-        if message.is(Opcode::SyncWorldClock) {
-            break;
-        }
-        if let Some(change) = ResourceChange::read(&message)
-            && change.actor == u32::from(wire_id(actor))
-            && change.resource() == ActorResource::Barrier
-        {
-            barriers.push((change.set_mode, change.value));
-        }
-    }
-    assert_eq!(barriers, [(1, 50.)]);
+    let (declared, barriers) = read_barriers(&mut rd, &cipher, actor).await;
+    assert_eq!(declared, [(50., 50.)]);
+    assert_eq!(barriers, []);
 }
 
 #[tokio::test]
 async fn first_observer_gets_only_the_treant_increase_over_the_opening_barrier() {
-    use halcyon_protocol::{ActorResource, ResourceChange};
     use halcyon_sim::{
         ActorShieldState, ObjectiveEvent,
         map_5v5::{TreantBarrier, TreantRewardChange},
@@ -1561,25 +1578,13 @@ async fn first_observer_gets_only_the_treant_increase_over_the_opening_barrier()
         let tick = room.world.tick;
         room.publish_observers(&[messages::world_clock(tick)]);
     }
-    let mut barriers = Vec::new();
-    loop {
-        let message = read_next(&mut rd, &cipher).await;
-        if message.is(Opcode::SyncWorldClock) {
-            break;
-        }
-        if let Some(change) = ResourceChange::read(&message)
-            && change.actor == u32::from(wire_id(actor))
-            && change.resource() == ActorResource::Barrier
-        {
-            barriers.push((change.set_mode, change.value));
-        }
-    }
-    assert_eq!(barriers, [(1, 50.), (0, 50.)]);
+    let (declared, barriers) = read_barriers(&mut rd, &cipher, actor).await;
+    assert_eq!(declared, [(50., 50.)]);
+    assert_eq!(barriers, [(0, 50., [1, 0])]);
 }
 
 #[tokio::test]
 async fn observers_follow_a_barrier_through_signed_changes_until_death() {
-    use halcyon_protocol::{ActorResource, ResourceChange};
     use halcyon_sim::ActorShieldState;
 
     let (rooms, id, shared, _player, _) =
@@ -1621,23 +1626,11 @@ async fn observers_follow_a_barrier_through_signed_changes_until_death() {
         let tick = room.world.tick;
         room.publish_observers(&[messages::world_clock(tick)]);
     }
-    let mut barriers = Vec::new();
-    loop {
-        let message = read_next(&mut rd, &cipher).await;
-        if message.is(Opcode::SyncWorldClock) {
-            break;
-        }
-        if let Some(change) = ResourceChange::read(&message)
-            && change.actor == u32::from(wire_id(actor))
-            && change.resource() == ActorResource::Barrier
-        {
-            barriers.push((change.set_mode, change.value, change.flags));
-        }
-    }
+    let (declared, barriers) = read_barriers(&mut rd, &cipher, actor).await;
+    assert_eq!(declared, [(50., 50.)]);
     assert_eq!(
         barriers,
         [
-            (1, 50., [0, 0]),
             (0, 70., [1, 0]),
             (0, -40., [1, 0]),
             (0, -80., [1, 0]),

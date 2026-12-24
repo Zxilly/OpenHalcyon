@@ -6,7 +6,9 @@ use crate::replication::{
 };
 use crate::transport::{Delivery, recording};
 use crate::{Opcode, Room};
-use halcyon_protocol::{ActorResource, ImpactBody, ReplayReader, ReplayWriter, ResourceChange};
+use halcyon_protocol::{
+    ActorResource, HeroSpawnBody, ImpactBody, ReplayReader, ReplayWriter, ResourceChange,
+};
 use halcyon_sim::{
     ActorDeltaBatch, CombatEvent, DamageOrigin, DamagePresentation, DamageSchool, Event,
     ImpactEffect, ItemEvent, ProjectileId,
@@ -18,6 +20,42 @@ fn state(barrier: f32, fortified_health: f32) -> ActorShieldState {
         barrier,
         fortified_health,
     }
+}
+
+/// The declaration and trailing rows a reconnect sends for hero index 0.
+fn hero_opening(room: &Room) -> Batch {
+    let hero = room.world.entities.view(0);
+    let mut spawn = messages::hero_spawn_body(Some(&room.world), hero, &room.picks, None);
+    spawn.slot = room.hero_slot(&room.world.entities[0]).unwrap();
+    let mut opening = vec![spawn.encode()];
+    messages::append_hero_snapshot(&mut opening, &room.world, hero);
+    opening
+}
+
+/// `0x03F3` must hold both balances, with no Barrier or Fortified Health
+/// `0x041D` after it.
+fn assert_shields_only_in_spawn(batch: &Batch, expected: ActorShieldState) {
+    let spawns: Vec<_> = batch
+        .iter()
+        .filter(|m| m.is(Opcode::HeroSpawn))
+        .filter_map(|m| {
+            let body = HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap();
+            (body.actor == u32::from(messages::wire_id(1))).then_some((m, body))
+        })
+        .collect();
+    let [(message, body)] = &spawns[..] else {
+        panic!("expected one hero declaration, got {}", spawns.len());
+    };
+    assert_eq!(
+        (body.barrier, body.max_barrier, body.fortified_health),
+        (
+            expected.barrier,
+            expected.barrier,
+            expected.fortified_health
+        )
+    );
+    assert!(recording::is_recordable_message((*message).clone()));
+    assert_eq!(shield_rows(batch), []);
 }
 
 #[test]
@@ -139,14 +177,7 @@ async fn casual_aral_keeps_the_fortified_balance_after_a_silent_decay_or_death()
         assert_eq!(rows, expected);
         assert_eq!(room.scene_views[0].mirror.get(1).unwrap().shields, current);
     }
-    let mut snapshot = Vec::new();
-    messages::append_hero_snapshot(&mut snapshot, &room.world, room.world.entities.view(0));
-    let row = snapshot
-        .iter()
-        .filter_map(ResourceChange::read)
-        .find(|r| r.resource() == ActorResource::FortifiedHealth)
-        .unwrap();
-    assert_eq!((row.set_mode, row.value, row.flags), (1, 25., [0, 0]));
+    assert_shields_only_in_spawn(&hero_opening(&room), state(0., 25.));
 
     room.world.entities.set_hp(0, 0.);
     replicate(
@@ -239,15 +270,10 @@ async fn rise_impacts_spend_shields_once_and_only_the_residual_expires() {
     assert_eq!(room.scene_views[0].mirror.get(1).unwrap().shields, third);
     // A reconnect starts with absolute balances. Replaying this opening
     // must not cause the next impact to grant that barrier again.
-    let mut snapshot = Vec::new();
-    messages::append_hero_snapshot(&mut snapshot, &room.world, room.world.entities.view(0));
-    let row = snapshot
-        .iter()
-        .filter_map(ResourceChange::read)
-        .find(|r| r.resource() == ActorResource::Barrier)
-        .unwrap();
-    assert_eq!((row.set_mode, row.value, row.flags), (1, 70.8, [0, 0]));
-    room.scene_views[0].declarations(&snapshot);
+    let opening = hero_opening(&room);
+    assert_shields_only_in_spawn(&opening, third);
+    room.scene_views[0].declarations(&opening);
+    assert_eq!(room.scene_views[0].mirror.get(1).unwrap().shields, third);
     replicate(&mut room, state(0., 0.), &[damage(2, third, fourth, 0.)]);
     batch.extend(collect(&mut rx));
     assert_eq!(batch.len(), 5);
@@ -662,12 +688,41 @@ async fn reconnect_uses_snapshot_barrier_after_disconnected_ticks() {
     room.detach(0, 1, generation);
     replicate(&mut room, state(50., 0.), &[]);
     let (mut rx, snapshot) = attach_blitz(&mut room, 0);
-    assert_eq!(shield_rows(&snapshot), [(ActorResource::Barrier, 1, 50.)]);
+    assert_shields_only_in_spawn(&snapshot, state(50., 0.));
     assert!(room.scene_views[0].knows(1));
+    assert_eq!(
+        room.scene_views[0].mirror.get(1).unwrap().shields,
+        state(50., 0.)
+    );
     replicate(&mut room, state(60., 0.), &[]);
     assert_eq!(
         shield_rows(&collect(&mut rx)),
         [(ActorResource::Barrier, 0, 10.)]
+    );
+}
+
+#[tokio::test]
+async fn reconnect_seeds_both_balances_from_the_hero_declaration() {
+    let shared = blitz_room();
+    let mut room = shared.lock().unwrap();
+    let (_rx, _) = attach_blitz(&mut room, 0);
+    let generation = room.seats[0].peers[1].as_ref().unwrap().generation;
+    room.detach(0, 1, generation);
+    let held = state(90., 40.);
+    replicate(&mut room, held, &[]);
+    let (mut rx, snapshot) = attach_blitz(&mut room, 0);
+    assert_shields_only_in_spawn(&snapshot, held);
+    assert_eq!(room.scene_views[0].mirror.get(1).unwrap().shields, held);
+    // An unchanged balance is not granted a second time.
+    replicate(&mut room, held, &[]);
+    assert_eq!(shield_rows(&collect(&mut rx)), []);
+    replicate(&mut room, state(75., 45.), &[]);
+    assert_eq!(
+        shield_rows(&collect(&mut rx)),
+        [
+            (ActorResource::Barrier, 0, -15.),
+            (ActorResource::FortifiedHealth, 0, 5.),
+        ]
     );
 }
 
@@ -856,12 +911,5 @@ async fn entering_sight_uses_signed_delta_for_barrier() {
         assert_eq!(rows, expected);
         assert_eq!(room.scene_views[0].mirror.get(1).unwrap().shields, current);
     }
-    let mut snapshot = Vec::new();
-    messages::append_hero_snapshot(&mut snapshot, &room.world, room.world.entities.view(0));
-    let row = snapshot
-        .iter()
-        .filter_map(ResourceChange::read)
-        .find(|r| r.resource() == ActorResource::Barrier)
-        .unwrap();
-    assert_eq!((row.set_mode, row.value, row.flags), (1, 60., [0, 0]));
+    assert_shields_only_in_spawn(&hero_opening(&room), state(60., 0.));
 }

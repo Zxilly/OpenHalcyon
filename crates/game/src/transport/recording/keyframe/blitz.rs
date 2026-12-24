@@ -130,6 +130,7 @@ impl Masked {
             body.hp = self.hp;
         }
         body.barrier = self.barrier;
+        body.max_barrier = self.barrier;
         body.fortified_health = self.fortified_health;
         [body.move_speed, body.move_speed_bonus, body.move_speed_pct] = self.speed;
         body.item_ids.fill(0);

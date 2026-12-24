@@ -2,7 +2,7 @@
 use super::*;
 use crate::modes::aral::{fixtures::indexed, opening};
 use crate::transport::{Delivery, recording};
-use halcyon_protocol::{BuffDefinition, Fields, ImpactBody};
+use halcyon_protocol::{BuffDefinition, Fields, HeroSpawnBody, ImpactBody};
 use halcyon_sim::{CombatEvent, Command, HealKind, TICK_HZ};
 use tokio::sync::mpsc;
 
@@ -138,7 +138,14 @@ async fn full_health_flask_reaches_owner_witness_and_observer_once_and_stays_hid
                     .filter(|r| r.actor == ACTOR && r.resource() == ActorResource::Barrier)
                     .map(|r| (r.set_mode, r.value))
                     .collect::<Vec<_>>();
-                assert_eq!(barriers, [(1, 255.)]);
+                assert_eq!(barriers, []);
+                let declared = reconnect
+                    .iter()
+                    .filter(|m| m.is(Opcode::HeroSpawn))
+                    .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+                    .find(|spawn| spawn.actor == ACTOR)
+                    .unwrap();
+                assert_eq!((declared.barrier, declared.max_barrier), (255., 255.));
             }
             assert!(effects(&room.spawn_view(Some(1))).is_empty());
         }
