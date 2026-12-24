@@ -1506,6 +1506,7 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             room.seats[seat].native_abilities.learned_at = Some(room.world.tick);
             let grant = Message::ability_learned(wire, u32::from(operand));
             let mut reply = vec![m, grant];
+            reply.extend(native_abilities::passive_delta(&room.world, id, slot));
             reply.extend(native_abilities::recharge_sync(&room.world, id, slot));
             native_abilities::witness_batch(room, id, None, &reply[1..], None);
             reply

@@ -233,6 +233,10 @@ async fn aral_human_grants_all_183_buttons_once_with_their_own_selectors() {
                     (hero, 2) if hero == EntityTemplate::Varya.as_raw() => 2,
                     (hero, 1) if hero == EntityTemplate::Ardan.as_raw() => 2,
                     (hero, 1) if hero == EntityTemplate::Gwen.as_raw() => 3,
+                    // The passive stat of the new rank.
+                    (hero, 1) if hero == EntityTemplate::Glaive.as_raw() => 1,
+                    (hero, 2) if hero == EntityTemplate::Lyra.as_raw() => 1,
+                    (hero, 2) if hero == EntityTemplate::Baron.as_raw() => 1,
                     _ => 0,
                 };
                 assert_eq!(reply.len(), 2 + effects);

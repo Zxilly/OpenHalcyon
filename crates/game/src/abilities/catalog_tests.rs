@@ -1066,3 +1066,84 @@ fn bot_cast_message_enforces_catalog_input_kind_opcodes() {
     .unwrap();
     assert!(bf_b.is(Opcode::PlayPointAbility));
 }
+
+/// b98d3255 #4184..4185 and #10430..10431, ff8a37e1 #21828..21829. The same
+/// rows follow a human request and a virtual player's Learned event.
+#[tokio::test]
+async fn modern_passive_ranks_send_their_stat_right_after_the_grant() {
+    use halcyon_data::EntityTemplate;
+    const CRIT_FIRST: [u8; 7] = [0x3d, 0xcc, 0xcc, 0xcd, 0x1e, 1, 0];
+    const CRIT_NEXT: [u8; 7] = [0x3d, 0x4c, 0xcc, 0xcd, 0x1e, 1, 0];
+    const LYRA_RANGE: [u8; 7] = [0x3f, 0, 0, 0, 0x10, 1, 0];
+    const BARON_RANGE: [u8; 7] = [0x3f, 0x19, 0x99, 0x9a, 0x10, 1, 0];
+    for (hero, slot, values) in [
+        (
+            EntityTemplate::Glaive,
+            AbilitySlot::B,
+            &[CRIT_FIRST, CRIT_NEXT, CRIT_NEXT, CRIT_NEXT, CRIT_NEXT][..],
+        ),
+        (EntityTemplate::Lyra, AbilitySlot::C, &[LYRA_RANGE; 3][..]),
+        (EntityTemplate::Baron, AbilitySlot::C, &[BARON_RANGE; 3][..]),
+    ] {
+        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: vec![Uuid::new_v4(), Uuid::new_v4()],
+                teams: vec![0, 1],
+                talent_levels: Vec::new(),
+                difficulty: None,
+                mode: KnownQueue::CasualFive.as_str().into(),
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let (tx0, _rx0) = mpsc::channel(32);
+        let (tx1, mut rx1) = mpsc::channel(32);
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        for (seat, tx) in [tx0, tx1].into_iter().enumerate() {
+            room.seats[seat].peers[1] = Some(Peer {
+                wire_buffs: room.wire_buff_instances.clone(),
+                generation: 1,
+                tx,
+                stalled: watch::channel(false).0,
+            });
+        }
+        room.world.enable_builtin_hero_kits();
+        room.world.entities[0].type_id = hero.as_raw();
+        room.world.entities.set_level(0, 12);
+        room.world.entities.set_skill_points(0, 5);
+        let mut spawn = messages::spawn(room.world.entities.view(0), &room.picks, None);
+        spawn.body[745] = 1;
+        for view in &mut room.scene_views {
+            view.declarations(std::slice::from_ref(&spawn));
+        }
+        room.visible[1].insert(1);
+        let selector = learn_operand(hero.as_raw(), slot).unwrap();
+        let learn = Message::known(Opcode::RequestUpgradeAbility, [slot as u8, 0, 0, 0, 0, 0]);
+        for (rank, value) in (1u8..).zip(values) {
+            room.world.tick += 1;
+            let reply = room.receive(0, 1, learn.clone()).unwrap();
+            assert_eq!(
+                room.world.entities.ability_ranks(0)[slot as usize],
+                rank,
+                "{hero:?}"
+            );
+            assert_eq!(reply.len(), 3, "{hero:?} rank {rank}");
+            assert_eq!(reply[1], Message::ability_learned(1500, selector.into()));
+            assert!(reply[2].is(Opcode::ModifyActorAttribute));
+            assert_eq!(reply[2].body[..8], [0, 0, 5, 0xdc, 255, 255, 255, 255]);
+            assert_eq!(&reply[2].body[8..15], value, "{hero:?} rank {rank}");
+            assert_eq!(drain_deliveries(&mut rx1), &reply[1..]);
+
+            room.world.tick += 1;
+            let mut frames: Vec<crate::replication::SeatTickFrame> =
+                room.seats.iter().map(|_| Default::default()).collect();
+            let event = ProgressionEvent::Learned { source: 1, slot }.into();
+            room.collect_modern_abilities_into_frames(&[event], &mut frames);
+            assert_eq!(frames[0].phase1_declare_aoi, &reply[1..]);
+            assert_eq!(frames[1].phase1_declare_aoi, &reply[1..]);
+        }
+    }
+}

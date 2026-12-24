@@ -9,7 +9,9 @@ use halcyon_protocol::{
     ActorResource, AttributeChange, BuffChange, BuffMutation, CooldownMode, ModifyCooldownBody,
     ResourceChange,
 };
-use halcyon_sim::{AbilitySlot, AlphaRebootTimer, Event, Kind, ProgressionEvent};
+use halcyon_sim::{
+    AbilitySlot, AlphaRebootTimer, Event, Kind, NativeItemStat, ProgressionEvent, World,
+};
 
 const ALPHA_C_COOLDOWN_KEY: u32 = halcyon_data::fnv1a_32_const("Ability__Alpha__C");
 
@@ -31,6 +33,7 @@ pub(in crate::abilities) fn append_effects(
     );
     let world = &room.world;
     let hero = &world.entities[index];
+    grant.extend(passive_delta(world, hero.id, slot));
     if slot == AbilitySlot::B
         && hero.type_id == halcyon_data::EntityTemplate::Gwen.as_raw()
         && world.entities.ability_ranks(index)[slot as usize] == 1
@@ -77,14 +80,39 @@ pub(in crate::abilities) fn append_effects(
     }
 }
 
+/// The permanent stat a passive rank adds, sent right after its grant:
+/// Glaive B in b98d3255 (#4184..4185, #10430..10431) and Lyra C in ff8a37e1
+/// (#21828..21829, #56218..56219, #91410..91411). A rank only adds the
+/// difference from the previous one.
+pub(crate) fn passive_delta(world: &World, source: u32, slot: AbilitySlot) -> Option<Message> {
+    use halcyon_data::EntityTemplate;
+    let index = world.entities.gameplay_index(source)?;
+    let rank = world.entities.ability_ranks(index)[slot as usize];
+    let hero = EntityTemplate::from_raw(world.entities[index].type_id)?;
+    let (stat, value) = match (hero, slot, rank) {
+        (EntityTemplate::Glaive, AbilitySlot::B, 1) => (NativeItemStat::CritChance, 0.1),
+        (EntityTemplate::Glaive, AbilitySlot::B, 2..=5) => (NativeItemStat::CritChance, 0.05),
+        (EntityTemplate::Lyra, AbilitySlot::C, 1..=3) => (NativeItemStat::AttackRange, 0.5),
+        (EntityTemplate::Baron, AbilitySlot::C, 1..=3) => (NativeItemStat::AttackRange, 0.6),
+        _ => return None,
+    };
+    Some(
+        AttributeChange {
+            actor: wire_id(source).into(),
+            source: u32::MAX,
+            value,
+            index: stat.wire_index(),
+            layer: 1,
+            set_mode: 0,
+        }
+        .message(),
+    )
+}
+
 /// Learning C during a recharge restates the button's cooldown and the 684
 /// effect with the time left (ff8a37e1 #24836..24840). Learning it while the
 /// reboot is ready sends neither (#63296).
-pub(crate) fn recharge_sync(
-    world: &halcyon_sim::World,
-    source: u32,
-    slot: AbilitySlot,
-) -> Vec<Message> {
+pub(crate) fn recharge_sync(world: &World, source: u32, slot: AbilitySlot) -> Vec<Message> {
     let mut sync = Vec::new();
     if slot == AbilitySlot::C
         && (world.is_aral_lane() || world.is_5v5_enabled())
@@ -161,7 +189,7 @@ pub(in crate::abilities) fn publish_grant(
     let mut visible = None;
     let travel = grant.iter().find(|m| {
         AttributeChange::read(m)
-            .is_some_and(|a| a.index == halcyon_sim::NativeItemStat::MoveSpeedFlat.wire_index())
+            .is_some_and(|a| a.index == NativeItemStat::MoveSpeedFlat.wire_index())
     });
     for (index, (seat, view)) in room.seats.iter().zip(&mut room.scene_views).enumerate() {
         let owner = requester == Some(index);
@@ -224,8 +252,10 @@ mod tests {
         assert_eq!(sent[1].body, bytes("000005dd0000157241d394810000"));
     }
 
-    #[tokio::test]
-    async fn learned_ranks_reach_declared_aral_seats_once_before_paid_plays() {
+    type Streams = Vec<mpsc::Receiver<Delivery>>;
+
+    /// Seats 0, 1 and 4 are connected. Team 0 cannot see actor 5.
+    fn staged_aral() -> (std::sync::Arc<std::sync::Mutex<Room>>, Streams) {
         let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
         let match_id = Uuid::new_v4();
         rooms
@@ -239,20 +269,88 @@ mod tests {
             })
             .unwrap();
         let shared = rooms.room(match_id).unwrap();
-        let mut room = shared.lock().unwrap();
         let mut streams = Vec::new();
-        for i in [0, 1, 4] {
-            let (tx, rx) = mpsc::channel(64);
-            room.seats[i].peers[1] = Some(Peer {
-                wire_buffs: room.wire_buff_instances.clone(),
-                generation: 1,
-                tx,
-                stalled: watch::channel(false).0,
-            });
-            streams.push(rx);
+        {
+            let mut room = shared.lock().unwrap();
+            for i in [0, 1, 4] {
+                let (tx, rx) = mpsc::channel(64);
+                room.seats[i].peers[1] = Some(Peer {
+                    wire_buffs: room.wire_buff_instances.clone(),
+                    generation: 1,
+                    tx,
+                    stalled: watch::channel(false).0,
+                });
+                streams.push(rx);
+            }
+            room.visible[0].clear();
+            room.visible[1].insert(5);
         }
-        room.visible[0].clear();
-        room.visible[1].insert(5);
+        (shared, streams)
+    }
+
+    fn passive_ranks(room: &mut Room, slot: AbilitySlot, rank: u8) {
+        let mut ranks = [0; 3];
+        ranks[slot as usize] = rank;
+        assert!(room.world.entities.set_ability_ranks(4, ranks));
+        room.world.tick += 1;
+    }
+
+    fn assert_passive_rows(template: u16, slot: AbilitySlot, selector: u32, values: &[[u8; 7]]) {
+        let (shared, mut streams) = staged_aral();
+        let mut room = shared.lock().unwrap();
+        room.world.entities[4].type_id = template;
+        let spawn = HeroSpawnBody::new(template.into(), 0, 1504, 2, 20).encode();
+        for i in [0, 4] {
+            room.scene_views[i].declarations(std::slice::from_ref(&spawn));
+        }
+        for (rank, value) in (1..).zip(values) {
+            passive_ranks(&mut room, slot, rank);
+            abilities::publish_before_impacts(&mut room, &[grant(slot)]);
+            let observed = drain(&mut streams[0]);
+            assert_eq!(observed.len(), 2, "rank {rank}");
+            assert_eq!(observed[0], Message::ability_learned(1504, selector));
+            assert!(observed[1].is(Opcode::ModifyActorAttribute));
+            assert_eq!(observed[1].body[..8], [0, 0, 5, 0xe0, 255, 255, 255, 255]);
+            assert_eq!(&observed[1].body[8..15], value, "rank {rank}");
+            assert_eq!(drain(&mut streams[2]), observed);
+            assert!(drain(&mut streams[1]).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn glaive_b_ranks_emit_exact_crit_chance_deltas() {
+        // b98d3255 #4185 and #10431: 3dcccccd, then 3d4ccccd.
+        let next = [0x3d, 0x4c, 0xcc, 0xcd, 0x1e, 1, 0];
+        assert_passive_rows(
+            halcyon_data::EntityTemplate::Glaive.as_raw(),
+            AbilitySlot::B,
+            2,
+            &[[0x3d, 0xcc, 0xcc, 0xcd, 0x1e, 1, 0], next, next, next, next],
+        );
+    }
+
+    #[tokio::test]
+    async fn lyra_c_and_baron_c_ranks_emit_exact_attack_range_deltas() {
+        // ff8a37e1 #21829, #56219 and #91411.
+        for (hero, value) in [
+            (
+                halcyon_data::EntityTemplate::Lyra,
+                [0x3f, 0, 0, 0, 0x10, 1, 0],
+            ),
+            (
+                halcyon_data::EntityTemplate::Baron,
+                [0x3f, 0x19, 0x99, 0x9a, 0x10, 1, 0],
+            ),
+        ] {
+            let selector = catalog::learn_operand(hero.as_raw(), AbilitySlot::C).unwrap();
+            assert_passive_rows(hero.as_raw(), AbilitySlot::C, selector.into(), &[value; 3]);
+        }
+    }
+
+    #[tokio::test]
+    async fn learned_ranks_reach_declared_aral_seats_once_before_paid_plays() {
+        let (shared, mut streams) = staged_aral();
+        let mut room = shared.lock().unwrap();
         // All 13 distinct templates that actually learned in the previews.
         for (template, operands) in [
             (273, [0, 3, 4]),

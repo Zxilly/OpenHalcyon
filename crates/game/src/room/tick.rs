@@ -451,7 +451,7 @@ impl Room {
 
     /// Collects modern ability frames (`collect_tick_frames`), fog-penetrating `0x043A`
     /// ability learns, and `0x0425` basic target updates directly into per-seat causal phases.
-    fn collect_modern_abilities_into_frames(
+    pub(crate) fn collect_modern_abilities_into_frames(
         &mut self,
         events: &[Event],
         seat_frames: &mut [crate::replication::SeatTickFrame],
@@ -522,7 +522,10 @@ impl Room {
                         u32::from(wire_id(source)),
                         u32::from(operand),
                     );
-                    let sync = abilities::recharge_sync(&self.world, source, slot);
+                    let mut sync: Vec<_> = abilities::passive_delta(&self.world, source, slot)
+                        .into_iter()
+                        .collect();
+                    sync.extend(abilities::recharge_sync(&self.world, source, slot));
                     for (idx, (seat, actor)) in
                         self.seats.iter().zip(&self.world.entities).enumerate()
                     {
