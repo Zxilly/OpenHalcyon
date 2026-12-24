@@ -2873,7 +2873,22 @@ fn resolve_sim_buff_for_actor(
             // - Ringo B (`Twirling Silver`, 381) already includes its move-speed visual (`21`).
             // - Glaive Bloodsong (`411`) already represents the stack bonus (`StatBoost`, 5).
             // - Taka Ki (`502`) & Kaku (`507`) already cover self `StatBoost` (`5`) and `FlatSpeedBoost` (`21`).
+            // - Baron Jump Jets (`591`), Tony A (`863`), Rona Foesplitter (`578`) and Varya Arc
+            //   Wind (`974`/`975`) already represent their self `FlatSpeedBoost` (`21`).
             if hero == Some(EntityTemplate::Ringo) && kind == SimBuffKind::MoveSpeedBoost {
+                return None;
+            }
+            if matches!(
+                hero,
+                Some(
+                    EntityTemplate::Baron
+                        | EntityTemplate::Tony
+                        | EntityTemplate::Rona
+                        | EntityTemplate::Varya
+                )
+            ) && target_id == source_id
+                && kind == SimBuffKind::MoveSpeedBoost
+            {
                 return None;
             }
             if hero == Some(EntityTemplate::Glaive) && kind == SimBuffKind::StatBoost {

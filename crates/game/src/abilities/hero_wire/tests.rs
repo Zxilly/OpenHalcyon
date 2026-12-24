@@ -8329,3 +8329,47 @@ async fn baron_mortar_slow_emits_only_its_named_definition() {
         .collect();
     assert_eq!(definitions, [BuffDefinition::BaronASlow.as_raw()]);
 }
+
+#[tokio::test]
+async fn self_speed_boosts_with_a_named_buff_skip_the_generic_mirror() {
+    use SimBuffKind::{BaronJumpJetsHaste, MoveSpeedBoost, TonyASpeedBoostAndDamage};
+    let grant = |hero: EntityTemplate, kind, ally: bool| {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+            hero.as_raw(),
+            EntityTemplate::Glaive.as_raw(),
+            EntityTemplate::Ringo.as_raw(),
+        );
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[usize::from(ally)].id;
+        sim_buff_round_trip(&mut room, target, source, kind)
+    };
+    let named = |definition: BuffDefinition| (vec![definition.as_raw()], 1);
+
+    for hero in [
+        EntityTemplate::Baron,
+        EntityTemplate::Tony,
+        EntityTemplate::Rona,
+        EntityTemplate::Varya,
+    ] {
+        assert_eq!(grant(hero, MoveSpeedBoost, false), (vec![], 0), "{hero:?}");
+        // The guard covers only the hero's own boost.
+        assert_eq!(
+            grant(hero, MoveSpeedBoost, true),
+            named(BuffDefinition::FlatSpeedBoost),
+            "{hero:?} on an ally"
+        );
+    }
+    assert_eq!(
+        grant(EntityTemplate::Glaive, MoveSpeedBoost, false),
+        named(BuffDefinition::FlatSpeedBoost)
+    );
+    assert_eq!(
+        grant(EntityTemplate::Baron, BaronJumpJetsHaste, false),
+        named(BuffDefinition::BaronBQuickAttackAvailable)
+    );
+    assert_eq!(
+        grant(EntityTemplate::Tony, TonyASpeedBoostAndDamage, false),
+        named(BuffDefinition::TonyASpeedBoostAndDamage)
+    );
+}
