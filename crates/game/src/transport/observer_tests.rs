@@ -1,6 +1,7 @@
 use super::*;
 use crate::Peer;
 use crate::abilities;
+use crate::replication::{messages, slots::point_move};
 use halcyon_sim::Position;
 use halcyon_sim::{CombatEvent, HeroAbilityEvent, ItemEvent, LifecycleEvent, ProgressionEvent};
 use halcyon_types::{MatchHost, Reservation};
@@ -43,6 +44,11 @@ impl Room {
                 hero.team.into(),
                 slot,
             );
+            let pos = self.world.entities.position(i);
+            spawn.position = messages::movement_point(&self.world, pos);
+            if self.legacy_aral() {
+                spawn.position[1] = point_move::aral_hero_height(&self.world, hero.team, pos);
+            }
             spawn.hp = self.world.entities.hp(i);
             spawn.max_hp = self.world.entities.max_hp(i);
             declarations.push(spawn.encode());

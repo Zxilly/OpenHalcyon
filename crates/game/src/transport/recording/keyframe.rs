@@ -13,6 +13,7 @@ use crate::modes::{
     aral, fold_blitz,
     scene::{self, spawn_common},
 };
+use crate::replication::slots::point_move;
 use crate::replication::{self, Batch, compact, messages, slots::actor_slots::ActorSlots};
 use halcyon_protocol::{
     AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix,
@@ -144,6 +145,9 @@ impl Snapshot {
                         .and_then(|sent| sent.slide_snapshot(tick))
                 {
                     position[0] = point.x;
+                    if aral && actor.kind == Kind::Hero {
+                        position[1] = point_move::aral_hero_height(&room.world, actor.team, point);
+                    }
                     position[2] = point.y;
                     slide = Some(motion);
                 }
@@ -160,8 +164,12 @@ impl Snapshot {
                     // Retain only the state that this seat could have seen.
                     // Live coordinates and pending routes remain private under fog.
                     if hidden && let Some(last) = view.mirror.get(actor.id) {
-                        hero.position[0] = last.last_known_pos.x;
-                        hero.position[2] = last.last_known_pos.y;
+                        let pos = last.last_known_pos;
+                        hero.position = [
+                            pos.x,
+                            point_move::aral_hero_height(&room.world, actor.team, pos),
+                            pos.y,
+                        ];
                         // The next reveal adds the missed balance relative to
                         // this seat's last 03F3 or 041D, even after a seek.
                         if let Some(sent) = &last.hero
@@ -413,6 +421,20 @@ impl Snapshot {
             );
             if room.world.is_5v5_enabled() {
                 scene::rise_shop::append_checkpoint(view, &mut actors, &mut visible);
+            }
+        }
+        if aral {
+            // Keeper-sourced shop icons need their public source declared on seek.
+            for message in aral::spawn::scenery() {
+                if let Ok(body) = EntitySpawnBody::read_body(&message.body)
+                    && body.template
+                        == u32::from(
+                            halcyon_data::EntityTemplate::NeutralJungleMinionStore.as_raw(),
+                        )
+                    && visible.insert(body.actor)
+                {
+                    actors.push(message);
+                }
             }
         }
         scouts::append(room, viewer.team, &mut actors, &mut visible);

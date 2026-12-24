@@ -1154,6 +1154,7 @@ impl Room {
         } = frame;
         let events = plan.events();
         let aral = reactions.is_some();
+        let legacy_aral = self.legacy_aral();
         let empty = aral::stun::Interruptions::default();
         let interruptions = reactions.map_or(&empty, AralFrame::interruptions);
         let tick = self.world.tick;
@@ -1301,6 +1302,25 @@ impl Room {
                     &o.view,
                     None,
                     |id| o.view.knows(id),
+                );
+            }
+            if legacy_aral {
+                // Planar corrections alone never update a spectator's height.
+                // Project the same hero paths and three-dimensional stops as a seat.
+                let tracked = self
+                    .world
+                    .entities
+                    .iter()
+                    .filter(|actor| actor.kind == halcyon_sim::Kind::Hero && o.view.knows(actor.id))
+                    .map(|actor| actor.id)
+                    .collect();
+                point_move::append_movement(
+                    &self.world,
+                    None,
+                    &mut o.view,
+                    &tracked,
+                    false,
+                    &mut batch,
                 );
             }
             if self.world.is_aral_lane() {

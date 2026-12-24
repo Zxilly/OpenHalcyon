@@ -700,6 +700,21 @@ pub(crate) fn full_spawn(
     full_spawn_body(world, actor, picks, data, legacy_aral).encode()
 }
 
+pub(crate) fn aral_pad_height(team: u8) -> f32 {
+    if team == 0 { 1.297_397_4 } else { 1.777_397_4 }
+}
+
+pub(crate) fn aral_hero_height(world: &World, team: u8, pos: Position) -> f32 {
+    // Keep the exact authored elevation on the opening pads.
+    if world.in_spawn_stage(team, pos) {
+        aral_pad_height(team)
+    } else {
+        world
+            .ground_height(pos)
+            .unwrap_or_else(|| aral_pad_height(team))
+    }
+}
+
 pub(crate) fn full_spawn_body(
     world: &World,
     actor: ActorView<'_>,
@@ -710,13 +725,8 @@ pub(crate) fn full_spawn_body(
     let mut body = messages::hero_spawn_body(Some(world), actor, picks, data);
     if legacy_aral && let Some(slot) = aral_slot(&actor) {
         body.slot = slot;
-        let (height, heading) = if actor.team == 0 {
-            (1.297_397_4_f32, 1.0_f32)
-        } else {
-            (1.777_397_4, -1.0)
-        };
-        body.position[1] = height;
-        body.forward[0] = heading;
+        body.position[1] = aral_hero_height(world, actor.team, actor.position());
+        body.forward[0] = if actor.team == 0 { 1.0 } else { -1.0 };
     }
     body
 }

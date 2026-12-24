@@ -51,8 +51,7 @@ pub(crate) fn roster_hero(
     crate::room::populate_hero_spawn_body(room, actor, &mut body);
     if hidden {
         let pad = room.world.aral_hero_pad(actor.id)?;
-        body.position[0] = pad.x;
-        body.position[2] = pad.y;
+        body.position = [pad.x, point_move::aral_pad_height(actor.team), pad.y];
         if actor.hp() > 0.0 {
             body.hp = body.max_hp;
             body.energy = body.max_energy;
