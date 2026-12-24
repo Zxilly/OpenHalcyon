@@ -338,8 +338,8 @@ fn explicit_then_native_cancel_then_retry_before_tick_keeps_only_live_start() {
     w.command(1, command).unwrap();
     assert!(w.cancel_cast(1, A, target));
     w.command(1, command).unwrap();
-    assert!(w.cancel_native_ability(1, A));
-    assert!(!w.cancel_native_ability(1, A));
+    assert!(w.cancel_native_ability(1, A).is_some());
+    assert!(w.cancel_native_ability(1, A).is_none());
     assert_eq!(w.entities.energy(0), 2000.);
     w.command(1, command).unwrap();
     assert!(matches!(
@@ -372,7 +372,7 @@ fn cancel_before_the_controller_starts_leaves_no_queued_play() {
         let mut w = aral(hero);
         let command = Command::Cast { slot: A, target };
         w.command(1, command).unwrap();
-        assert!(w.cancel_native_ability(1, A));
+        assert!(w.cancel_native_ability(1, A).is_some());
         assert!(w.entities.cast(0).is_none());
         assert!(w.state.pending_item_events.is_empty());
         assert_eq!(w.entities.energy(0), 2000.);

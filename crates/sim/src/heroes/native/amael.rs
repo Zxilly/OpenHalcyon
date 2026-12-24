@@ -93,7 +93,7 @@ fn impact_victim(w: &mut Room<'_>, impact: Impact, j: usize, events: &mut Vec<Ev
     let target = w.entities[j].id;
     w.apply_true_sight_reveal(j, reveal_until);
     if impact.kind == KickKind::SuperKick {
-        w.entities.take_cast(j, tick);
+        w.remove_windup_silently(j, events);
         w.entities.combat_clock_mut(j).winding = None;
         w.entities.set_order(j, Command::Stop);
     } else if w.entities.status(j).blocks_movement_impairment(tick) {

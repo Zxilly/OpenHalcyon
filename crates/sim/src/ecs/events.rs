@@ -684,6 +684,11 @@ pub enum CombatEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         energy_spent: Option<f32>,
     },
+    /// Control removed the windup without a cancellation animation.
+    WindupRemoved {
+        source: u32,
+        slot: AbilitySlot,
+    },
     CastCancelled {
         source: u32,
         slot: AbilitySlot,

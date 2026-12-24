@@ -816,10 +816,8 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
         let located = Message::position(1502, position.x, position.y);
         let marked = |m: &Message| {
             m.is(Opcode::ApplyBuffCompact)
-                && m.body[14..16]
-                    == BuffDefinition::DisplacementInterruption
-                        .as_raw()
-                        .to_be_bytes()
+                && matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                    if b.prefix.definition == BuffDefinition::DisplacementInterruption.as_raw())
         };
         if dashing {
             assert_eq!(records[push + 1], located);
@@ -829,10 +827,13 @@ async fn bulwark_release_reaches_a_registered_visible_opponent_and_registered_ob
             ];
             let marker = &records[push + 2];
             assert!(marked(marker));
-            for actor in [0, 4] {
-                expected[actor..actor + 4].copy_from_slice(&1502_u32.to_be_bytes());
+            const TARGET: std::ops::Range<usize> = 0..4;
+            const SOURCE: std::ops::Range<usize> = 4..8;
+            const INSTANCE: std::ops::Range<usize> = 10..14;
+            for actor in [TARGET, SOURCE] {
+                expected[actor].copy_from_slice(&1502_u32.to_be_bytes());
             }
-            expected[10..14].copy_from_slice(&marker.body[10..14]);
+            expected[INSTANCE].copy_from_slice(&marker.body[INSTANCE]);
             assert_eq!(marker.body.as_slice(), expected);
             assert_eq!(records.iter().filter(|m| **m == located).count(), 1);
         }

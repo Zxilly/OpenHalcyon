@@ -131,6 +131,20 @@ impl Room<'_> {
         }
     }
 
+    pub(crate) fn remove_windup_silently(&mut self, index: usize, events: &mut Vec<Event>) {
+        if let Some(cast) = self.entities.take_cast(index, self.tick)
+            && self.is_5v5_enabled()
+        {
+            events.push(
+                CombatEvent::WindupRemoved {
+                    source: self.entities[index].id,
+                    slot: cast.slot,
+                }
+                .into(),
+            );
+        }
+    }
+
     /// Call after target, immunity and downgrade checks. Only the transition
     /// into a lock stops an action. The other instances remain observable.
     pub(crate) fn stun_control(
@@ -188,7 +202,7 @@ impl Room<'_> {
                         status.channel = 0;
                         status.channel_until = 0;
                     }
-                    self.entities.take_cast(index, tick);
+                    self.remove_windup_silently(index, events);
                 }
                 Response::Marker => unreachable!(),
             }

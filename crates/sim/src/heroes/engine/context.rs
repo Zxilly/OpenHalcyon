@@ -1,3 +1,4 @@
+use super::flight::Displacement;
 use super::{
     AbilityKitSpec, BuffStatKind, EvalInputs, HeroKitBook, HeroKitSpec, HeroKitState, HeroSlot,
     KitEffect, KitEffectKind, KitStatBonus, MarkInstance, RONA_WHIRLWIND_ZONE, ResourceKind,
@@ -1374,7 +1375,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let tpos = self.room.entities.position(target_idx);
         let next = tpos.advance(toward, distance);
         if self.room.spell_motion_clear(tpos, next) {
-            self.supersede_flights(target_idx);
+            self.supersede_flights(target_idx, Displacement::Superseded);
             self.room.place_spell_actor(target_idx, next, self.events);
             let moved_dist = tpos.dist(next);
             if moved_dist > 0.01 {
@@ -2046,6 +2047,30 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         height: f32,
         duration_seconds: f32,
     ) {
+        self.emit_motion(
+            actor,
+            kind,
+            origin,
+            destination,
+            speed,
+            height,
+            duration_seconds,
+            None,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_motion(
+        &mut self,
+        actor: u32,
+        kind: crate::ForcedMoveKind,
+        origin: Position,
+        destination: Position,
+        speed: f32,
+        height: f32,
+        duration_seconds: f32,
+        landing_tick: Option<u64>,
+    ) {
         let source = self.caster_id();
         let mut broke_dash = false;
         if let Some(index) = self.room.index(actor) {
@@ -2065,7 +2090,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             self.room.replace_motion(index, ticks);
             if kind == crate::ForcedMoveKind::Dash {
                 self.room.entities.combat_clock_mut(index).dashing_until =
-                    self.tick + seconds_to_ticks(duration_seconds);
+                    landing_tick.unwrap_or_else(|| self.tick + seconds_to_ticks(duration_seconds));
             }
         }
         // Fearsome Shade starts fear and a knockback on the same impact.
@@ -2105,7 +2130,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if landing <= self.tick {
             return false;
         }
-        self.supersede_flights(index);
+        self.supersede_flights(index, Displacement::Interrupted);
         self.room.release_dash(index, landing);
         true
     }
@@ -2519,7 +2544,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 let until = self.tick + lock_ticks;
                 let k = self.kit_or_insert();
                 k.forced_move_lock_until = k.forced_move_lock_until.max(until);
-                self.supersede_flights(self.caster);
+                self.supersede_flights(self.caster, Displacement::Superseded);
                 self.emit_forced_move(
                     self.caster_id(),
                     kind,
@@ -2537,7 +2562,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
     }
 
     /// Stops an actor's older flights from dragging it back to their own path.
-    fn supersede_flights(&mut self, actor_idx: usize) {
+    fn supersede_flights(&mut self, actor_idx: usize, reason: Displacement) {
         let owner_id = self.room.entities[actor_idx].id;
         // Twister owns its movement and contacts in a native spell. Once
         // displaced, Karas no longer traverses that path or hits along it.
@@ -2550,7 +2575,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 continue;
             }
             match &mut effect.kind {
-                KitEffectKind::FixedDash(flight) => flight.supersede(),
+                KitEffectKind::FixedDash(flight) => flight.supersede(reason),
                 KitEffectKind::DashMotion { superseded, .. } => *superseded = true,
                 _ => {}
             }
@@ -4283,7 +4308,7 @@ impl Room<'_> {
         if self.entities[index].type_id != halcyon_data::EntityTemplate::Ylva.as_raw() {
             return false;
         }
-        if self.cancel_native_windup(index, AbilitySlot::A) {
+        if self.take_windup(index, AbilitySlot::A).is_some() {
             return true;
         }
         let mut events = Vec::new();
@@ -4303,7 +4328,7 @@ impl Room<'_> {
         if self.entities[i].type_id != halcyon_data::EntityTemplate::Saw.as_raw() {
             return false;
         }
-        if self.cancel_native_windup(i, AbilitySlot::B) {
+        if self.take_windup(i, AbilitySlot::B).is_some() {
             return true;
         }
         HeroKitContext::new(self, &mut Vec::new(), i).remove_owned_effects(|effect| {
@@ -4380,7 +4405,7 @@ impl Room<'_> {
         if self.entities[i].type_id != halcyon_data::EntityTemplate::Skye.as_raw() {
             return false;
         }
-        if self.cancel_native_windup(i, AbilitySlot::A) {
+        if self.take_windup(i, AbilitySlot::A).is_some() {
             return true;
         }
         HeroKitContext::new(self, &mut Vec::new(), i).end_skye_barrage()

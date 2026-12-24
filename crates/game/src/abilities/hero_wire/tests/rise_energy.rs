@@ -3,7 +3,7 @@ use super::*;
 use halcyon_protocol::{ActorResource, ResourceChange};
 
 /// `(position, set_mode, value)` of every energy change of the caster.
-fn energy_changes(messages: &[Message]) -> Vec<(usize, u8, f32)> {
+pub(super) fn energy_changes(messages: &[Message]) -> Vec<(usize, u8, f32)> {
     messages
         .iter()
         .enumerate()
@@ -144,4 +144,111 @@ async fn rise_debits_add_up_to_the_energy_every_hero_spends() {
     }
     assert!(wrong.is_empty(), "{wrong:?}");
     assert!(paid > 60, "only {paid} paid casts");
+}
+
+fn balance(initial: f32, messages: &[Message]) -> f32 {
+    energy_changes(messages)
+        .into_iter()
+        .fold(initial, |energy, (_, mode, delta)| {
+            assert_eq!(mode, 0);
+            energy + delta
+        })
+}
+
+#[tokio::test]
+async fn rise_regen_credits_only_the_tick_after_spending_at_full_energy() {
+    let (shared, mut owner, mut ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Inara.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    tick_peers(&mut room, &mut owner, &mut ally, TICK_HZ as usize - 1);
+    let initial = room.world.entities.energy(0);
+    assert_eq!(initial, room.world.entities.max_energy(0));
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
+    let paid = room.world.entities.energy(0);
+    assert!(paid < initial);
+    let [sent, _] = tick_peers(&mut room, &mut owner, &mut ally, 1);
+    let actual = room.world.entities.energy(0);
+    assert!(actual > paid);
+    assert_eq!(balance(initial, &sent), actual);
+}
+
+#[tokio::test]
+async fn rise_seek_during_a_prepaid_windup_matches_uninterrupted_energy() {
+    use crate::transport::recording::keyframe::Snapshot;
+    use halcyon_protocol::HeroSpawnBody;
+    // Celeste can still be in the command queue when a chunk begins.
+    // Lorelai spends several ticks waiting for the release projection.
+    for (hero, elapsed) in [(EntityTemplate::Celeste, 0), (EntityTemplate::Lorelai, 1)] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(hero.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let initial = room.world.entities.energy(0);
+        let aim = room.world.entities.position(5);
+        mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(aim));
+        let [before, _] = tick_peers(&mut room, &mut owner, &mut ally, elapsed);
+        assert!(room.world.entities.energy(0) < initial);
+        assert!(
+            energy_changes(&before).is_empty(),
+            "{:?}",
+            energy_changes(&before)
+        );
+        let seek = Snapshot::capture(&room, 0, room.world.tick + 1).render_observed(&before);
+        let checkpoint = seek
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+            .find(|hero| hero.actor == 1500)
+            .unwrap();
+        let [after, _] = tick_peers(&mut room, &mut owner, &mut ally, TICK_HZ as usize - elapsed);
+        assert!(after.iter().any(is_play));
+        let live = balance(balance(initial, &before), &after);
+        assert_eq!(balance(checkpoint.energy, &after), live);
+        assert_eq!(live, room.world.entities.energy(0));
+    }
+}
+
+#[tokio::test]
+async fn blackclaw_stomp_settles_lyras_debit_without_a_cancel_animation() {
+    let (shared, mut owner, mut ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Lyra.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.tick = halcyon_sim::map_5v5::BLACKCLAW_SPAWN_TICK - 1;
+    tick_peers(&mut room, &mut owner, &mut ally, 1);
+    let boss = room.world.blackclaw_status().unwrap().0.unwrap();
+    let index = room.world.entities.gameplay_index(boss).unwrap();
+    let pit = room.world.entities.position(index);
+    room.world.entities.set_position(0, pit);
+    room.world.entities.set_position(1, pit);
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let actor = room.world.entities[0].id;
+    let before = room.world.entities.energy(0);
+    mage_cast(
+        &mut room,
+        AbilitySlot::A,
+        CastTarget::Point(Position {
+            x: pit.x + 1.,
+            ..pit
+        }),
+    );
+    let cost = before - room.world.entities.energy(0);
+    assert!(cost > 0.);
+    tick_peers(&mut room, &mut owner, &mut ally, 1);
+    assert_eq!(room.ability_wire.deferred_energy(actor), cost);
+    room.world
+        .entities
+        .set_order(index, halcyon_sim::Command::Attack(actor));
+    let events = room.tick_capturing_events();
+    assert!(events.iter().any(|event| matches!(event,
+        Event::Combat(CombatEvent::WindupRemoved { source, slot: AbilitySlot::A }) if *source == actor)));
+    assert_eq!(room.ability_wire.deferred_energy(actor), 0.);
+    for messages in [drain_deliveries(&mut owner), drain_deliveries(&mut ally)] {
+        assert!(
+            !messages
+                .iter()
+                .any(|m| is_play(m) || m.is(Opcode::CancelAbility))
+        );
+        assert_eq!(balance(before, &messages), before - cost);
+    }
 }

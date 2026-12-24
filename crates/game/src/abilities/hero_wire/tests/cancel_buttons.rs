@@ -267,7 +267,11 @@ async fn a_shared_group_does_not_cancel_a_dedicated_windup() {
     assert!(room.receive(0, 1, group).unwrap().is_empty());
     assert_eq!(room.world.state_digest(), digest);
     assert!(room.seats[0].native_abilities.catalog_cast.is_some());
-    assert_eq!(room.receive(0, 1, cancel(0)).unwrap().len(), 2);
+    let replies = room.receive(0, 1, cancel(0)).unwrap();
+    assert_eq!(replies.len(), 3);
+    assert!(replies[0].is(Opcode::ModifyActorResource));
+    assert_eq!(replies[1], cancel(0));
+    assert!(replies[2].is(Opcode::CancelAbility));
 }
 
 #[tokio::test]
@@ -286,7 +290,9 @@ async fn cancel_before_release_suppresses_pending_play_and_damage() {
                 room.receive(0, 1, button(stop)).unwrap().is_empty(),
                 "{hero:?}"
             );
+            let before = room.world.entities.energy(0);
             room.receive(0, 1, aim(primary)).unwrap();
+            let spent = before - room.world.entities.energy(0);
             let unrelated = cancel((primary + 1) % 3);
             assert!(room.receive(0, 1, unrelated).unwrap().is_empty());
             let request = if explicit {
@@ -300,6 +306,15 @@ async fn cancel_before_release_suppresses_pending_play_and_damage() {
             let [mut caster, witness] = tick_peers(&mut room, &mut owner, &mut ally, 18);
             caster.extend(replies);
             for messages in [caster, witness] {
+                if hero == EntityTemplate::Karas {
+                    assert!(spent > 0.);
+                    let debits: Vec<_> = super::rise_energy::energy_changes(&messages)
+                        .into_iter()
+                        .filter(|&(_, _, value)| value < 0.)
+                        .map(|(_, mode, value)| (mode, value))
+                        .collect();
+                    assert_eq!(debits, [(0, -spent)]);
+                }
                 assert_one_confirmation(
                     &messages,
                     if explicit { primary } else { stop },

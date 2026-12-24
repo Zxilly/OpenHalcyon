@@ -8649,6 +8649,107 @@ fn knockback_reports_the_dash_it_breaks_and_nothing_else() {
 }
 
 #[test]
+fn short_core_charge_can_be_knocked_back_after_the_first_step() {
+    use crate::heroes::engine::{FixedDashKind, KitEffect, flight::Travel};
+    let data = GameData::builtin();
+    let mut world = World::from_data(517, 6, data).unwrap();
+    world.use_six_human_roster().unwrap();
+    world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+    world.select_hero(0, "Alpha", data).unwrap();
+    world.use_aral_lane().unwrap();
+    world.enable_builtin_hero_kits();
+    let target = 1;
+    let [id, enemy] = [0, target].map(|i| world.entities[i].id);
+    let start = Position::default();
+    let from = Position { x: 1.8, y: 0. };
+    world.entities.set_position(0, start);
+    world.entities.set_position(target, from);
+    let mut events = vec![];
+    // Core Charge stops 1.6 m short of the target, with a two-tick floor.
+    Travel::dash(start, Position { x: 0.2, y: 0. }, 16., 2).launch(
+        &mut HeroKitContext::new(&mut world, &mut events, 0),
+        FixedDashKind::CoreCharge {
+            rank: 1,
+            target: enemy,
+        },
+    );
+    assert!(events.iter().any(|event| matches!(event,
+        Event::Combat(CombatEvent::ForcedMove { actor, duration_seconds, .. })
+        if *actor == id && *duration_seconds > 0. && *duration_seconds < 1. / crate::TICK_HZ as f32)));
+    world.tick += 1;
+    world.advance_spell_family::<KitEffect>(&mut events);
+    HeroKitContext::new(&mut world, &mut events, target).knockback_with_speed(
+        0,
+        from,
+        3.,
+        0.,
+        Some(20.),
+    );
+    assert!(events.iter().any(|event| matches!(event,
+        Event::Combat(CombatEvent::ForcedMoveInterrupted { actor, reason: crate::ForcedMoveInterruption::Knockback, .. }) if *actor == id)));
+    let pushed = world.entities.position(0);
+    world.tick += 1;
+    world.advance_spell_family::<KitEffect>(&mut events);
+    assert_eq!(world.entities.position(0), pushed);
+}
+
+#[test]
+fn knockback_ends_amael_sweep_after_its_first_contact() {
+    let data = GameData::builtin();
+    for interrupt in [false, true] {
+        let mut w = World::from_data(77, 3, data).unwrap();
+        w.assign_teams(&[0, 1, 1]).unwrap();
+        w.enable_builtin_hero_kits();
+        w.select_hero(0, "Amael", data).unwrap();
+        for (i, x) in [24., 25., 31.].into_iter().enumerate() {
+            w.entities[i].bot = false;
+            w.entities.set_position(i, Position { x, y: 0. });
+        }
+        w.entities.set_ability_ranks(0, [0, 1, 0]);
+        let [source, near, far] = [0, 1, 2].map(|i| w.entities[i].id);
+        w.command(
+            source,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Point(Position { x: 31., y: 0. }),
+            },
+        )
+        .unwrap();
+        let hits = |events: &[Event], id| {
+            events.iter().filter(|event| matches!(event,
+            Event::Combat(CombatEvent::Damage { source: a, target: b, .. }) if *a == source && *b == id)).count()
+        };
+        let mut events = Vec::new();
+        for _ in 0..20 {
+            events.extend(w.step());
+            if hits(&events, near) > 0 {
+                break;
+            }
+        }
+        assert_eq!(hits(&events, near), 1);
+        assert_eq!(hits(&events, far), 0);
+        if interrupt {
+            let origin = w.entities.position(0);
+            HeroKitContext::new(&mut w, &mut events, 1).knockback_with_speed(
+                0,
+                Position {
+                    x: origin.x,
+                    y: -1.,
+                },
+                4.,
+                0.,
+                Some(20.),
+            );
+            assert!(events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::ForcedMoveInterrupted { actor, .. }) if *actor == source)));
+        }
+        events.extend(step_ticks(&mut w, 10));
+        assert_eq!(hits(&events, near), 1);
+        assert_eq!(hits(&events, far), usize::from(!interrupt));
+    }
+}
+
+#[test]
 fn caine_triple_tap_spends_at_launch_and_reduces_once_more_only_on_hit() {
     use crate::heroes::engine::KitEffect;
     use crate::{CaineAmmo, CaineImpact, ProjectileDefinition};

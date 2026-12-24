@@ -2810,6 +2810,9 @@ impl Room<'_> {
 
         // Wing Buffet AoE knockback + 40% slow.
         if tick >= b_ready {
+            let Some(boss) = self.index(boss_id) else {
+                return;
+            };
             let buffet_targets: Vec<(u32, Kind, Position, f32)> = (0..self.entities.len())
                 .filter_map(|j| {
                     let e = &self.entities[j];
@@ -2867,20 +2870,16 @@ impl Room<'_> {
                                 // A correction alone makes the push appear to be
                                 // an ordinary walk at the newly slowed speed. Keep
                                 // its landing separate from the next movement step.
-                                events.push(
-                                    CombatEvent::ForcedMove {
-                                        actor: tid,
-                                        source: boss_id,
-                                        kind: crate::ForcedMoveKind::Knockback,
-                                        lock: None,
-                                        origin: tpos,
-                                        destination: pushed,
-                                        speed: GHOSTWING_KNOCKBACK_SPEED,
-                                        height: 0.,
-                                        duration_seconds: GHOSTWING_KNOCKBACK_SECONDS,
-                                    }
-                                    .into(),
-                                );
+                                crate::heroes::engine::HeroKitContext::new(self, events, boss)
+                                    .emit_forced_move(
+                                        tid,
+                                        crate::ForcedMoveKind::Knockback,
+                                        tpos,
+                                        pushed,
+                                        GHOSTWING_KNOCKBACK_SPEED,
+                                        0.,
+                                        GHOSTWING_KNOCKBACK_SECONDS,
+                                    );
                             }
                             crate::items::actives::apply_slow(
                                 &mut self.entities,
@@ -4256,6 +4255,36 @@ mod tests {
             e,
             Event::Combat(CombatEvent::Damage { source, target, .. }) if *source == cap_id && *target == tower_id
         )));
+    }
+
+    #[test]
+    fn ghostwing_wing_buffet_interrupts_an_active_flight() {
+        use crate::heroes::engine::{FixedDashKind, HeroKitContext, KitEffect, flight::Travel};
+        let (mut world, _) = setup_5v5_world();
+        world.tick = GHOSTWING_SPAWN_TICK;
+        world.advance_5v5(&mut Vec::new());
+        let boss = world.ghostwing_status().unwrap().0.unwrap();
+        let boss_index = world.index(boss).unwrap();
+        let hero = world.entities[0].id;
+        world.entities.set_order(boss_index, Command::Attack(hero));
+        let origin = Position { x: -1., y: 29.77 };
+        world.entities.set_position(0, origin);
+        let mut events = vec![];
+        Travel::timed(origin, Position { x: -3., ..origin }, 0.2, 0.).launch(
+            &mut HeroKitContext::new(&mut world, &mut events, 0),
+            FixedDashKind::Backstep,
+        );
+        world.advance_ghostwing_abilities(boss, &mut events);
+        assert!(events.windows(2).any(|pair| matches!(pair, [
+            Event::Combat(CombatEvent::ForcedMove { actor, source, kind: crate::ForcedMoveKind::Knockback, .. }),
+            Event::Combat(CombatEvent::ForcedMoveInterrupted { actor: victim, reason: crate::ForcedMoveInterruption::Knockback, .. })
+        ] if *actor == hero && *victim == hero && *source == boss)));
+        let pushed = world.entities.position(0);
+        for _ in 0..5 {
+            world.tick += 1;
+            world.advance_spell_family::<KitEffect>(&mut events);
+            assert_eq!(world.entities.position(0), pushed);
+        }
     }
 
     #[test]

@@ -354,7 +354,12 @@ pub(crate) fn append(
             }
         }
         Event::Progression(ProgressionEvent::EnergyRestored { id, amount, .. }) => {
-            if previously_declared(id) && amount >= MIN_INCREMENTAL_RESOURCE_DELTA {
+            // Rise batches passive gains once a second. Even a single tick
+            // of credit is needed to reconstruct the bar from deltas.
+            if previously_declared(id)
+                && (amount >= MIN_INCREMENTAL_RESOURCE_DELTA
+                    || (world.is_5v5_enabled() && amount > 0.))
+            {
                 out.push(
                     ResourceChange {
                         actor: u32::from(wire_id(id)),

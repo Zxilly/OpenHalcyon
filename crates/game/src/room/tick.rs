@@ -471,7 +471,10 @@ impl Room {
         // selector and exact target for a possible single-windup cancel.
         for event in events {
             let (source, slot, target) = match *event {
-                Event::Combat(CombatEvent::CastCancelled { source, slot }) => (source, slot, None),
+                Event::Combat(
+                    CombatEvent::CastCancelled { source, slot }
+                    | CombatEvent::WindupRemoved { source, slot },
+                ) => (source, slot, None),
                 Event::Combat(
                     CombatEvent::CastReleased {
                         source,

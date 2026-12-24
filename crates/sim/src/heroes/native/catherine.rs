@@ -261,7 +261,7 @@ impl Room<'_> {
                 ability.status.silence.apply(src, silence, tick);
                 ability.status.channel = 0;
                 ability.status.channel_until = 0;
-                self.entities.take_cast(j, tick);
+                self.remove_windup_silently(j, events);
             } else {
                 self.blocked_debuff(j, team, events);
             }

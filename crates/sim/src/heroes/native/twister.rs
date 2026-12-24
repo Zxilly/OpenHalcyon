@@ -39,6 +39,8 @@ pub(crate) struct Dash {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     announce: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    landing_tick: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     kit_heal: Option<f32>,
     damage: f32,
     pierce: f32,
@@ -71,6 +73,7 @@ impl Room<'_> {
             goal,
             start_tick: None,
             announce: aral,
+            landing_tick: None,
             kit_heal: None,
             step: distance / (rules.duration[r] * TICK_HZ as f32),
             damage: rules.damage.at(r, e.item_stats.crystal, 0.),
@@ -110,6 +113,7 @@ impl crate::heroes::engine::HeroKitContext<'_, '_> {
             start_tick,
             step: origin.dist(goal) / (duration * TICK_HZ as f32),
             announce: true,
+            landing_tick: Some(until),
             kit_heal: Some(heal_per_hero),
             damage,
             pierce: 0.,
@@ -117,6 +121,16 @@ impl crate::heroes::engine::HeroKitContext<'_, '_> {
         });
     }
 }
+impl Dash {
+    fn finish(&self, world: &mut Room<'_>, i: usize) -> bool {
+        if !self.announce && self.landing_tick == Some(world.entities.combat_clock(i).dashing_until)
+        {
+            world.entities.combat_clock_mut(i).dashing_until = 0;
+        }
+        false
+    }
+}
+
 impl crate::combat::persistent_spells::TimedSpell for Dash {
     fn expired_before_step(&self, _: u64) -> bool {
         false
@@ -137,10 +151,13 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
         let Some(i) = world.index(self.source) else {
             return false;
         };
-        let e = &world.entities[i];
+        let radius = world.entities[i]
+            .stats
+            .physiology
+            .map_or(0., |p| p.collision_radius);
         let s = world.entities.status(i);
         if world.entities.hp(i) <= 0. || s.stun.active(world.tick) || s.root.active(world.tick) {
-            return false;
+            return self.finish(world, i);
         }
         if self.start_tick.is_some_and(|tick| tick > world.tick) {
             return true;
@@ -150,7 +167,7 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
         if (!world.is_aral_lane() && !world.spell_motion_clear(start, next))
             || world.bulwark_blocks_leap(i, next)
         {
-            return false;
+            return self.finish(world, i);
         }
         if std::mem::take(&mut self.announce) && start != next {
             let height = world
@@ -160,19 +177,20 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
             let distance = start.dist(self.goal);
             let duration = distance / (self.step * TICK_HZ as f32);
             let speed = distance.hypot(height) / duration;
-            events.push(
-                crate::CombatEvent::ForcedMove {
-                    actor: self.source,
-                    source: self.source,
-                    origin: start,
-                    destination: self.goal,
-                    kind: crate::ForcedMoveKind::Dash,
-                    lock: None,
-                    speed,
-                    height: 0.,
-                    duration_seconds: duration,
-                }
-                .into(),
+            // The first step runs on the announcement tick. For the native
+            // path without a kit lock, count only the remaining steps.
+            let landing = *self
+                .landing_tick
+                .get_or_insert_with(|| world.tick + (distance / self.step).ceil() as u64 - 1);
+            crate::heroes::engine::HeroKitContext::new(world, events, i).emit_motion(
+                self.source,
+                crate::ForcedMoveKind::Dash,
+                start,
+                self.goal,
+                speed,
+                0.,
+                duration,
+                Some(landing),
             );
             events.push(
                 HeroAbilityEvent::DashProjectile {
@@ -191,7 +209,6 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
                 .into(),
             );
         }
-        let radius = e.stats.physiology.map_or(0., |p| p.collision_radius);
         world.place_spell_actor(i, next, events);
         for j in 0..world.entities.len() {
             let target = &world.entities[j];
@@ -238,7 +255,10 @@ impl crate::combat::persistent_spells::TimedSpell for Dash {
                 events,
             );
         }
-        next != self.goal
+        if next == self.goal {
+            return self.finish(world, i);
+        }
+        true
     }
 }
 
@@ -251,6 +271,36 @@ mod tests {
     use crate::CastTarget;
     use crate::Command;
     use crate::World;
+    #[test]
+    fn knockback_interrupts_twister_and_removes_the_native_path() {
+        use crate::heroes::engine::HeroKitContext;
+        let mut w = World::new(12, 2);
+        w.enable_builtin_hero_kits();
+        w.entities.set_position(0, Position { x: 24., y: 0. });
+        let goal = Position { x: 31., y: 0. };
+        let mut events = vec![];
+        HeroKitContext::new(&mut w, &mut events, 0).launch_twister(goal, 7., 0.32, 100., 0.);
+        w.tick += 1;
+        w.advance_spell_family::<Dash>(&mut events);
+        assert_ne!(w.entities.position(0).x, 24.);
+        HeroKitContext::new(&mut w, &mut events, 1).knockback_with_speed(
+            0,
+            goal,
+            3.,
+            0.,
+            Some(20.),
+        );
+        assert!(events.iter().any(|event| matches!(event,
+            Event::Combat(crate::CombatEvent::ForcedMoveInterrupted { actor, reason: crate::ForcedMoveInterruption::Knockback, .. })
+            if *actor == w.entities[0].id)));
+        assert!(w.entities.spells::<Dash>().next().is_none());
+        assert!(!w.forced_motion_active(0));
+        let pushed = w.entities.position(0);
+        w.tick += 1;
+        w.advance_spell_family::<Dash>(&mut events);
+        assert_eq!(w.entities.position(0), pushed);
+    }
+
     #[test]
     fn twister_traverses_the_requested_path_and_hits_each_crossed_body_once() {
         let data = GameData::builtin();
@@ -296,6 +346,7 @@ mod tests {
         }
         assert_eq!(ev.iter().filter(|e| matches!(e,Event::HeroAbility(HeroAbilityEvent::TwisterDash{source:1,goal,speed}) if *goal==p && (*speed-21.875).abs()<0.001)).count(),1);
         assert_eq!(w.entities.position(0), p);
+        assert_eq!(w.entities.combat_clock(0).dashing_until, 0);
         assert_eq!(w.entities.energy(0), 140.);
         assert_eq!(w.entities.hp(1), 900.);
         assert_eq!(w.entities.hp(3), 900.);

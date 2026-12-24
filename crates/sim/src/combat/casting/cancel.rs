@@ -100,11 +100,7 @@ impl Room<'_> {
 
     // The native request confirms cancellation itself. Suppress just the
     // current unflushed start, keeping any earlier cast/cancel pair intact.
-    pub(crate) fn cancel_native_windup(&mut self, i: usize, slot: AbilitySlot) -> bool {
-        self.take_windup(i, slot).is_some()
-    }
-
-    fn take_windup(&mut self, i: usize, slot: AbilitySlot) -> Option<CancelledWindup> {
+    pub(crate) fn take_windup(&mut self, i: usize, slot: AbilitySlot) -> Option<CancelledWindup> {
         let cast = self.entities.cast(i).filter(|c| c.slot == slot)?;
         let actor = self.entities[i].id;
         self.entities.take_cast(i, self.state.tick);
@@ -141,26 +137,29 @@ impl Room<'_> {
         Some(cancelled)
     }
 
-    /// Cancel a live windup, channel or recast window owned by the selected slot.
-    pub fn cancel_native_ability(&mut self, actor_id: u32, slot: AbilitySlot) -> bool {
-        let Some(i) = self.index(actor_id) else {
-            return false;
-        };
-        match self
+    /// Return the payment of any unflushed start alongside the confirmation.
+    pub fn cancel_native_ability(
+        &mut self,
+        actor_id: u32,
+        slot: AbilitySlot,
+    ) -> Option<CancelledWindup> {
+        let i = self.index(actor_id)?;
+        let mode = self
             .cast_policy(self.entities[i].type_id, slot)
-            .native_cancel
-        {
-            NativeCancel::Unsupported => false,
-            NativeCancel::Windup => self.cancel_native_windup(i, slot),
-            NativeCancel::Barrage => self.cancel_skye_barrage(actor_id),
-            NativeCancel::Charge => self.cancel_ylva_charge(actor_id),
-            NativeCancel::Suppression => self.cancel_saw_suppressing_fire(actor_id),
-            NativeCancel::Whirlwind => {
-                let pending = self.cancel_native_windup(i, slot);
-                self.cancel_rona_whirlwind(actor_id) || pending
+            .native_cancel;
+        if matches!(mode, NativeCancel::Unsupported) {
+            return None;
+        }
+        let pending = self.take_windup(i, slot);
+        let ended = match mode {
+            NativeCancel::Unsupported | NativeCancel::Windup => false,
+            NativeCancel::Barrage => pending.is_none() && self.cancel_skye_barrage(actor_id),
+            NativeCancel::Charge => pending.is_none() && self.cancel_ylva_charge(actor_id),
+            NativeCancel::Suppression => {
+                pending.is_none() && self.cancel_saw_suppressing_fire(actor_id)
             }
+            NativeCancel::Whirlwind => self.cancel_rona_whirlwind(actor_id),
             NativeCancel::Recast => {
-                let pending = self.cancel_native_windup(i, slot);
                 if self.actor_ability_recast_stage(actor_id, slot).is_none() {
                     return pending;
                 }
@@ -169,6 +168,7 @@ impl Room<'_> {
                 self.state.pending_item_events.extend(events);
                 true
             }
-        }
+        };
+        pending.or_else(|| ended.then(CancelledWindup::default))
     }
 }

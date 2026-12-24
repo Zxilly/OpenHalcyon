@@ -2117,6 +2117,10 @@ impl Room<'_> {
                 hash.update(b"displaced until");
                 hash.update(clock.displaced_until.to_be_bytes());
             }
+            if clock.pending_energy_regen > 0. {
+                hash.update(b"pending energy regen");
+                hash.update(clock.pending_energy_regen.to_be_bytes());
+            }
             if clock.dashing_until > self.tick {
                 hash.update(b"dashing until");
                 hash.update(clock.dashing_until.to_be_bytes());
@@ -3915,18 +3919,26 @@ impl Room<'_> {
                 .min(vitals.max_energy);
                 if self.hero_kit_enabled()
                     && !validation_layout
-                    && self.state.tick > 0
-                    && self.state.tick.is_multiple_of(TICK_HZ)
                     && vitals.max_energy > 1.0
-                    && energy_before < vitals.max_energy
-                    && energy_regen_per_sec > 0.0
                     && self.actor_secondary_resource(e.id).is_none()
                 {
-                    let delta = energy_regen_per_sec.min(vitals.max_energy - energy_before);
-                    if delta > 0.0 {
+                    let id = e.id;
+                    let report = self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ);
+                    // Count only passive gains, including a partial final tick at cap.
+                    // Fountain pulses and other discrete credits have their own events.
+                    let delta = if self.is_5v5_enabled() {
+                        let pending = &mut self.entities.combat_clock_mut(i).pending_energy_regen;
+                        *pending += (vitals.energy - energy_before).max(0.);
+                        if report { std::mem::take(pending) } else { 0. }
+                    } else if report {
+                        energy_regen_per_sec.min(vitals.max_energy - energy_before)
+                    } else {
+                        0.
+                    };
+                    if delta > 0. {
                         events.push(
                             ProgressionEvent::EnergyRestored {
-                                id: e.id,
+                                id,
                                 amount: delta,
                                 energy: vitals.energy,
                             }

@@ -694,6 +694,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                     CombatEvent::CastStarted { .. }
                         | CombatEvent::CastReleased { .. }
                         | CombatEvent::CastCancelled { .. }
+                        | CombatEvent::WindupRemoved { .. }
                         | CombatEvent::ProjectileSpawned { .. }
                         | CombatEvent::ProjectileEnded { .. }
                         | CombatEvent::BuffApplied { .. }

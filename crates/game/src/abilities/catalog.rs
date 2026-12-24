@@ -1529,16 +1529,17 @@ pub(crate) fn receive(room: &mut Room, seat: usize, m: Message) -> Vec<Message> 
             };
             match intent {
                 CatalogCastIntent::Cancel { slot, reply } => {
-                    if !room.world.cancel_native_ability(id, slot)
-                        && hero != halcyon_data::EntityTemplate::Skye.as_raw()
-                    {
+                    let mut out = Vec::with_capacity(2);
+                    if let Some(cancelled) = room.world.cancel_native_ability(id, slot) {
+                        cancel::settle(room, id, cancelled, &mut out);
+                    } else if hero != halcyon_data::EntityTemplate::Skye.as_raw() {
                         return Vec::new();
                     }
                     native_abilities::witness(room, id, None, &reply, None);
                     // ARAL 04 #51087 precedes the owner's immediate 61/579
                     // close. The transport enqueues returned replies only
                     // after receive has sent those effects.
-                    let mut out = vec![m, reply];
+                    out.extend([m, reply]);
                     if room.legacy_aral()
                         && hero == halcyon_data::EntityTemplate::Rona.as_raw()
                         && slot == AbilitySlot::C

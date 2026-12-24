@@ -656,6 +656,27 @@ impl Room<'_> {
         }
     }
 
+    /// Checkpoints may run after command acceptance but before the first
+    /// tick delivers the start cue to the wire projector.
+    pub fn pending_cast_energy(&self, actor: u32) -> f32 {
+        self.state
+            .pending_item_events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Combat(CombatEvent::CastStarted {
+                    source,
+                    energy_spent: Some(cost),
+                    ..
+                })
+                | Event::HeroAbility(
+                    HeroAbilityEvent::VaryaStormStarted { source, cost }
+                    | HeroAbilityEvent::VaryaSpearStarted { source, cost, .. },
+                ) if source == actor => Some(cost),
+                _ => None,
+            })
+            .sum()
+    }
+
     pub(crate) fn advance_cast(&mut self, i: usize, events: &mut Vec<Event>) {
         let start = events.len();
         self.release_cast(i, events);

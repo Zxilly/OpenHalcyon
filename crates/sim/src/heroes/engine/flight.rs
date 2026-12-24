@@ -92,7 +92,7 @@ impl Travel {
             kit.forced_move_lock_until = kit.forced_move_lock_until.max(resume);
         }
         if self.origin != self.goal {
-            ctx.emit_forced_move(
+            ctx.emit_motion(
                 ctx.caster_id(),
                 movement,
                 self.origin,
@@ -100,6 +100,7 @@ impl Travel {
                 self.speed,
                 height,
                 self.seconds,
+                Some(impact_tick),
             );
         }
         let mut kind = begin(ctx);
@@ -116,12 +117,20 @@ impl Travel {
                 impact_tick,
                 kind,
                 speed_per_tick,
-                superseded: false,
+                displaced: None,
             }),
             self.origin,
             self.goal,
         );
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub(super) enum Displacement {
+    /// Another motion owns the position, but the cast still resolves.
+    Superseded,
+    /// The dash was broken. Stop contacts along the abandoned path.
+    Interrupted,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -131,14 +140,14 @@ pub(crate) struct Flight {
     pub(super) kind: FixedDashKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     speed_per_tick: Option<f32>,
-    /// A later forced move owns the caster's position. The landing still runs.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    superseded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    displaced: Option<Displacement>,
 }
 
 impl Flight {
-    pub(super) fn supersede(&mut self) {
-        self.superseded = true;
+    pub(super) fn supersede(&mut self, reason: Displacement) {
+        // Only the flight that still owns the actor can be interrupted.
+        self.displaced.get_or_insert(reason);
     }
 
     pub(super) fn advance(
@@ -147,6 +156,11 @@ impl Flight {
         origin: Position,
         goal: Position,
     ) -> bool {
+        if self.displaced == Some(Displacement::Interrupted)
+            && matches!(self.kind, FixedDashKind::Amael(_))
+        {
+            return false;
+        }
         let elapsed = ctx.tick.saturating_sub(self.start_tick);
         let span = self.impact_tick - self.start_tick;
         let aral = ctx.room.is_aral_lane();
@@ -171,13 +185,13 @@ impl Flight {
         } else {
             origin.timed_step(goal, elapsed, span)
         };
-        if !self.superseded && ctx.room.bulwark_blocks_leap(ctx.caster, next) {
+        if self.displaced.is_none() && ctx.room.bulwark_blocks_leap(ctx.caster, next) {
             let resume = self.impact_tick + u64::from(self.speed_per_tick.is_some());
             ctx.room
                 .interrupt_at_bulwark(ctx.caster, resume, ctx.events);
             return false;
         }
-        if !self.superseded
+        if self.displaced.is_none()
             && (self.kind.crosses_terrain(aral)
                 || ctx.room.spell_motion_clear(ctx.caster_pos(), next))
         {

@@ -158,6 +158,9 @@ pub(crate) struct ActorCombatClock {
     /// Landing tick of the actor's own dash. Zero once any other motion owns it.
     #[serde(skip)]
     pub(crate) dashing_until: u64,
+    /// Passive energy restored since the last one-second resource update.
+    #[serde(skip)]
+    pub(crate) pending_energy_regen: f32,
     pub next_attack: u64,
     /// The actor owns one interruptible action. Flights own themselves.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -213,6 +216,7 @@ impl ActorCombatClock {
     }
 
     pub(crate) fn reset_for_spawn(&mut self) {
+        self.pending_energy_regen = 0.;
         self.next_attack = 0;
         self.opening_consumed = false;
         self.opening_contact = None;

@@ -1581,6 +1581,14 @@ impl AbilityWireState {
         }
     }
 
+    /// Costs held for a play that has not yet been projected.
+    pub(crate) fn deferred_energy(&self, source: u32) -> f32 {
+        self.cast_payments
+            .iter()
+            .filter_map(|(&(actor, _), &cost)| (actor == source).then_some(cost))
+            .sum()
+    }
+
     /// The 041D that c65272bb sends right before each paid play. Whoever
     /// sends the play takes it, so no cast can be charged twice.
     pub(super) fn take_payment(&mut self, source: u32, slot: AbilitySlot) -> Option<Message> {
@@ -5631,6 +5639,9 @@ fn collect_event_frames(
                     );
                 }
             }
+            Event::Combat(CombatEvent::WindupRemoved { source, slot }) => {
+                collect_cancel_cleanup(world, state, source, slot, &mut frames);
+            }
             Event::Combat(CombatEvent::CastCancelled { source, slot }) => {
                 let started = state.cast_started.get(&(source, data_slot(slot))).copied();
                 if let Some(actor) = world.entities.iter_views().find(|e| e.id == source) {
@@ -6568,7 +6579,13 @@ fn collect_event_frames(
                     }
                 }
                 state.cast_started.retain(|(caster, _), _| *caster != id);
-                state.cast_payments.retain(|(caster, _), _| *caster != id);
+                state.cast_payments.retain(|(caster, _), cost| {
+                    if *caster != id {
+                        return true;
+                    }
+                    batch.push(super::legacy::energy::payment(id, *cost));
+                    false
+                });
                 state.primary_aim.remove(&id);
                 state.spear_casts.remove(&id);
 
