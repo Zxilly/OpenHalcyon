@@ -28,6 +28,7 @@ enum Height {
     AralPlane,
     AralTerrain,
     Field,
+    Movement,
     Supplied,
 }
 
@@ -115,7 +116,7 @@ impl ChildPresentation {
         use Birth::*;
         use BuffDefinition as Def;
         use Checkpoint::{Flight, Stationary, Visibility};
-        use Height::{AralPlane, AralTerrain, Field, Ground, Supplied};
+        use Height::{AralPlane, AralTerrain, Field, Ground, Movement, Supplied};
         use Lifetime::*;
         // ARAL 01 #3885..4175, #3923..4574 and ARAL 00 #35298..36137.
         let short = Corpse(18 * TICK_HZ / 10);
@@ -165,7 +166,9 @@ impl ChildPresentation {
                 Explicit,
                 Stationary,
             ),
-            Child::SamuelDarkField => (Marked(Def::SamuelDarkField), Ground, Explicit, Stationary),
+            Child::SamuelDarkField => {
+                (Marked(Def::SamuelDarkField), Movement, Explicit, Stationary)
+            }
             Child::MaleneShadowBurst => {
                 (Marked(Def::MaleneShadowBurst), Ground, Explicit, Stationary)
             }
@@ -247,7 +250,10 @@ impl ChildPresentation {
             Height::AralPlane if world.is_aral_lane() => {
                 f32::from_bits(EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS)
             }
-            Height::Field => return crate::replication::messages::movement_point(world, point),
+            // Drifting fields follow the movement mesh even on ARAL.
+            Height::Field | Height::Movement => {
+                return crate::replication::messages::movement_point(world, point);
+            }
             _ => f32::from_bits(EntitySpawnBody::GROUND_HEIGHT_BITS),
         };
         [point.x, height, point.y]
@@ -262,7 +268,9 @@ impl ChildPresentation {
                 height.to_bits(),
                 EntitySpawnBody::GROUND_HEIGHT_BITS | EntitySpawnBody::ARAL_FIELD_HEIGHT_BITS
             ),
-            Height::AralTerrain | Height::Field | Height::Supplied => height.is_finite(),
+            Height::AralTerrain | Height::Field | Height::Movement | Height::Supplied => {
+                height.is_finite()
+            }
         }
     }
 

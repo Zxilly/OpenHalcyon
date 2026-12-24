@@ -2106,12 +2106,12 @@ impl ClientActorMirror {
     /// Evaluates whether an actor needs a protective position sync (`0x042E` for `0.6u..=5.0u`,
     /// or `0x0409(flag=0) + 0x042E` for `>5.0u` abnormal hero desync).
     /// Returns `false` when error `< 0.6u`, or when suppressed by same-tick forced-move.
-    /// `elevation` is the ground height at `authoritative`; only the `0x0409` snap carries it.
+    /// Sample terrain at `authoritative` only when emitting a `0x0409` snap.
     pub(crate) fn protective_position_sync(
         &mut self,
         actor_id: u32,
         authoritative: Position,
-        elevation: f32,
+        elevation: impl FnOnce() -> f32,
         tick: u64,
         out: &mut Batch,
     ) -> bool {
@@ -2168,13 +2168,11 @@ impl ClientActorMirror {
             // Unowned lane minions never emit `0x0409 TeleportTo` (Gate #38).
             out.push(Message::actor_relocation(
                 u32::from(wire),
-                [authoritative.x, elevation, authoritative.y],
+                [authoritative.x, elevation(), authoritative.y],
                 0,
             ));
-            out.push(Message::position(wire, authoritative.x, authoritative.y));
-        } else {
-            out.push(Message::position(wire, authoritative.x, authoritative.y));
         }
+        out.push(Message::position(wire, authoritative.x, authoritative.y));
         mirrored.last_known_pos = authoritative;
         mirrored.predicted_pos = authoritative;
         mirrored.predicted_tick = tick;
@@ -2296,6 +2294,10 @@ mod tests {
     use super::*;
     use halcyon_protocol::Opcode;
 
+    fn unexpected_elevation() -> f32 {
+        panic!("only a hero snap may sample terrain")
+    }
+
     #[test]
     fn visibility_toggle_preserves_continuous_movement_and_never_emits_minion_0409() {
         let mut world = World::new(7, 6);
@@ -2349,7 +2351,7 @@ mod tests {
         assert!(mirror.protective_position_sync(
             minion_id,
             Position { x: 12.0, y: 0.0 },
-            0.0,
+            unexpected_elevation,
             10,
             &mut out
         ));
@@ -2359,6 +2361,34 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Opcode::MoveToCorrection]
         );
+    }
+
+    #[test]
+    fn protective_sync_skips_terrain_for_walking_and_corrections_up_to_five_units() {
+        let world = World::new(3, 2);
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 14;
+        spawn.position = [0.; 3];
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        let speed = 10.;
+        mirror.record_move_issued(1, Position { x: 20., y: 0. }, None, speed, 0);
+        let mut out = Vec::new();
+        let step = speed / TICK_HZ as f32;
+        for tick in 1..=4 {
+            let pos = Position {
+                x: step * tick as f32,
+                y: 0.,
+            };
+            assert!(!mirror.protective_position_sync(1, pos, unexpected_elevation, tick, &mut out));
+        }
+        assert!(out.is_empty());
+        let pos = Position {
+            x: 5. * step + 5.,
+            y: 0.,
+        };
+        assert!(mirror.protective_position_sync(1, pos, unexpected_elevation, 5, &mut out));
+        assert_eq!(out, [Message::position(1500, pos.x, pos.y)]);
     }
 
     #[test]
@@ -2372,11 +2402,23 @@ mod tests {
 
         let mut out = Vec::new();
         // 0.3u drift -> suppressed
-        assert!(!mirror.protective_position_sync(1, Position { x: 0.3, y: 0.0 }, 0.0, 1, &mut out));
+        assert!(!mirror.protective_position_sync(
+            1,
+            Position { x: 0.3, y: 0.0 },
+            unexpected_elevation,
+            1,
+            &mut out
+        ));
         assert!(out.is_empty());
 
         // 2.0u drift -> single 0x042E correction
-        assert!(mirror.protective_position_sync(1, Position { x: 2.0, y: 0.0 }, 0.0, 2, &mut out));
+        assert!(mirror.protective_position_sync(
+            1,
+            Position { x: 2.0, y: 0.0 },
+            unexpected_elevation,
+            2,
+            &mut out
+        ));
         assert_eq!(
             out.iter()
                 .filter_map(Message::known_opcode)
@@ -2386,7 +2428,13 @@ mod tests {
 
         // 9.0u abnormal desync -> 0x0409(flag=0) + 0x042E
         out.clear();
-        assert!(mirror.protective_position_sync(1, Position { x: 11.0, y: 0.0 }, 1.3, 3, &mut out));
+        assert!(mirror.protective_position_sync(
+            1,
+            Position { x: 11.0, y: 0.0 },
+            || 1.3,
+            3,
+            &mut out
+        ));
         assert_eq!(
             out.iter()
                 .filter_map(Message::known_opcode)
@@ -3370,7 +3418,7 @@ mod tests {
         assert!(mirror.protective_position_sync(
             wolf_id,
             Position { x: 1.0, y: 0.0 },
-            0.0,
+            unexpected_elevation,
             12,
             &mut out
         ));
@@ -3382,14 +3430,14 @@ mod tests {
         assert!(!mirror.protective_position_sync(
             wolf_id,
             Position { x: 0.0, y: 0.0 },
-            0.0,
+            unexpected_elevation,
             14,
             &mut out
         ));
         assert!(!mirror.protective_position_sync(
             wolf_id,
             Position { x: 0.0, y: 0.0 },
-            0.0,
+            unexpected_elevation,
             15,
             &mut out
         ));
@@ -3399,7 +3447,7 @@ mod tests {
         assert!(mirror.protective_position_sync(
             wolf_id,
             Position { x: 0.0, y: 0.0 },
-            0.0,
+            unexpected_elevation,
             16,
             &mut out
         ));
@@ -3412,7 +3460,7 @@ mod tests {
         assert!(mirror.protective_position_sync(
             wolf_id,
             Position { x: 8.0, y: 0.0 },
-            0.0,
+            unexpected_elevation,
             17,
             &mut out
         ));
@@ -3519,14 +3567,20 @@ mod tests {
         assert!(!mirror.protective_position_sync(
             1,
             Position { x: 7.2, y: 0. },
-            0.0,
+            unexpected_elevation,
             start + 24,
             &mut out,
         ));
         assert!(out.is_empty());
         assert!(mirror.in_forced_move(1, start + 29));
         assert!(!mirror.in_forced_move(1, start + 30));
-        assert!(mirror.protective_position_sync(1, dest, 0.0, start + 30, &mut out));
+        assert!(mirror.protective_position_sync(
+            1,
+            dest,
+            unexpected_elevation,
+            start + 30,
+            &mut out
+        ));
         assert_eq!(out, [Message::position(1500, dest.x, dest.y)]);
     }
 
@@ -3581,14 +3635,20 @@ mod tests {
         let mut arriving = ClientActorMirror::default();
         arriving.actors.insert(1, actor.clone());
         let mut out = Vec::new();
-        assert!(!arriving.protective_position_sync(1, dest, 0.0, tick + 6, &mut out));
+        assert!(!arriving.protective_position_sync(
+            1,
+            dest,
+            unexpected_elevation,
+            tick + 6,
+            &mut out
+        ));
         assert!(out.is_empty());
         // The same coordinate one tick later falls behind the slide.
         mirror.observe_sent(&anchor, tick + 1);
         let actor = mirror.get(1).unwrap();
         assert_eq!(actor.slide_snapshot(tick + 1), None);
         assert_eq!(actor.predicted_pos, origin);
-        assert!(mirror.protective_position_sync(1, dest, 0.0, tick + 6, &mut out));
+        assert!(mirror.protective_position_sync(1, dest, || 0.0, tick + 6, &mut out));
         assert_eq!(out.len(), 2);
         assert!(out[0].is(Opcode::TeleportTo));
     }
@@ -3670,14 +3730,20 @@ mod tests {
         assert!(!mirror.protective_position_sync(
             1,
             Position { x: 4.0, y: 0.0 },
-            0.0,
+            unexpected_elevation,
             14,
             &mut out
         ));
         assert!(out.is_empty());
 
         // After flight completes (tick 20), protective 0x042E works normally again.
-        assert!(mirror.protective_position_sync(1, Position { x: 6.0, y: 0.0 }, 0.0, 20, &mut out));
+        assert!(mirror.protective_position_sync(
+            1,
+            Position { x: 6.0, y: 0.0 },
+            unexpected_elevation,
+            20,
+            &mut out
+        ));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].known_opcode(), Some(Opcode::MoveToCorrection));
     }

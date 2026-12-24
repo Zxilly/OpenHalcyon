@@ -1945,11 +1945,10 @@ impl Room {
                                 }
                             }
                             if self.scene_views[seat].mirror.get(id).is_some() {
-                                let elevation = messages::movement_point(&self.world, pos)[1];
                                 self.scene_views[seat].mirror.protective_position_sync(
                                     id,
                                     pos,
-                                    elevation,
+                                    || messages::movement_point(&self.world, pos)[1],
                                     tick,
                                     &mut seat_frames[seat].phase2_movement,
                                 );

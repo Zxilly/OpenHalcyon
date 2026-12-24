@@ -5,10 +5,11 @@ use crate::replication::messages;
 use crate::{Opcode, Peer, RoomPhase, Rooms};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    AttributeChange, ClearAbilityOverrideBody, CooldownMode, EntitySpawnBody, Fields, FlyoutText,
-    MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, ModifyAbilityChargesBody, ModifyCooldownBody,
-    OverrideAbilityBody, PlayPointAbilityBody, PlayTargetAbilityBody, ProjectileAction,
-    RequestPointAbilityBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody, ZoneAction,
+    AttributeChange, ClearAbilityOverrideBody, CooldownMode, EntitySpawnBody, Fields, Flyout,
+    FlyoutText, MAX_KINDRED_BUFF_DEF_ID, MAX_PROJECTILE_DEF_IDX, ModifyAbilityChargesBody,
+    ModifyCooldownBody, OverrideAbilityBody, PlayPointAbilityBody, PlayTargetAbilityBody,
+    ProjectileAction, RequestPointAbilityBody, RequestTargetAbilityBody, RequestUpgradeAbilityBody,
+    ZoneAction,
 };
 use halcyon_sim::{
     AbilitySlot, ActiveSimBuff, CastTarget, CombatEvent, Event, ImpactEffect, Position,
@@ -1702,8 +1703,11 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         .filter(|f| f.text() == Some(FlyoutText::Invulnerable))
         .collect();
     assert!(!invulnerable.is_empty());
-    // The caster is not named: every recorded 0440 carries 0xFFFFFFFF.
-    assert!(invulnerable.iter().all(|f| f.parameter == u32::MAX));
+    assert!(
+        invulnerable
+            .iter()
+            .all(|f| f.parameter == Flyout::NO_PARAMETER)
+    );
 
     // Toggle back to Light Form (selector 5 = C2) -> ClearAbilityOverride 0, 2, 4.
     for _ in 0..120 {
@@ -5874,6 +5878,62 @@ async fn aral_drifting_field_relocates_at_the_ground_height() {
     });
 }
 
+#[tokio::test]
+async fn aral_drifting_field_reconnect_keeps_the_last_live_transform_on_a_slope() {
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Samuel, |room, rx| {
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        room.world.entities.set_energy(0, 500.);
+        let origin = Position { x: 56., y: -1. };
+        room.world.entities.set_position(0, origin);
+        let aim = CastTarget::Point(Position { x: 56., y: -3. });
+        mage_cast(room, AbilitySlot::B, aim);
+
+        let mut last = None;
+        for _ in 0..60 {
+            room.tick();
+            let messages = drain_deliveries(rx);
+            let Some(field) = room
+                .ability_wire
+                .active_children
+                .iter()
+                .find(|c| c.template == CombatChildTemplate::SamuelDarkField)
+            else {
+                continue;
+            };
+            if let Some(live) = messages
+                .iter()
+                .filter(|m| m.is(Opcode::TeleportTo))
+                .map(|m| halcyon_protocol::TeleportToBody::read_exact_or_padded(&m.body).unwrap())
+                .find(|body| body.actor == field.actor_id)
+            {
+                last = Some(live.position);
+                continue;
+            }
+            // Rejoin between relocations, while the simulation continues to drift.
+            let Some(position) = last else { continue };
+            let [x, height, y] = position;
+            assert_eq!(height, room.world.ground_height(Position { x, y }).unwrap());
+            assert_ne!(height, room.world.ground_height(origin).unwrap());
+            let mut snapshot = Vec::new();
+            room.ability_wire.resume_children(
+                &room.world,
+                &room.scene_views[0],
+                Some(field.team),
+                &mut snapshot,
+            );
+            let resumed = snapshot
+                .iter()
+                .filter(|m| m.is(Opcode::EntitySpawn))
+                .map(|m| EntitySpawnBody::read_body(&m.body).unwrap())
+                .find(|body| body.actor == field.actor_id)
+                .expect("drifting field in reconnect snapshot");
+            assert_eq!(resumed.position, position);
+            return;
+        }
+        panic!("expected a drifting field on an ARAL slope");
+    });
+}
+
 #[test]
 fn combat_status_flyouts_carry_the_recorded_parameter() {
     use crate::modes::aral::fixtures;
@@ -5893,7 +5953,7 @@ fn combat_status_flyouts_carry_the_recorded_parameter() {
     for text in [FlyoutText::Invulnerable, FlyoutText::Cleansed] {
         let sent = packets::flyout(1500, text).unwrap().flyout().unwrap();
         assert_eq!((sent.actor, sent.text()), (1500, Some(text)));
-        assert_eq!(sent.parameter, u32::MAX);
+        assert_eq!(sent.parameter, Flyout::NO_PARAMETER);
     }
 }
 

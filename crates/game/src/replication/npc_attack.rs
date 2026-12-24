@@ -524,11 +524,13 @@ pub(super) fn append_landed_positions(
             continue;
         }
         let pos = world.entities.position(index);
-        let elevation = super::messages::movement_point(world, pos)[1];
-        if !view
-            .mirror
-            .protective_position_sync(id, pos, elevation, tick, out)
-        {
+        if !view.mirror.protective_position_sync(
+            id,
+            pos,
+            || super::messages::movement_point(world, pos)[1],
+            tick,
+            out,
+        ) {
             let anchor = Message::position(wire, pos.x, pos.y);
             view.mirror.observe_sent(&anchor, tick);
             out.push(anchor);

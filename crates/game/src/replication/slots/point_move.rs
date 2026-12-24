@@ -363,10 +363,13 @@ pub(crate) fn append_movement(
                 view.mirror
                     .update_active_move_speed(id, world.actor_move_speed_snapshot(index).effective);
                 let pos = actor.position();
-                let elevation = crate::replication::messages::movement_point(world, pos)[1];
-                let corrected = view
-                    .mirror
-                    .protective_position_sync(id, pos, elevation, tick, out);
+                let corrected = view.mirror.protective_position_sync(
+                    id,
+                    pos,
+                    || messages::movement_point(world, pos)[1],
+                    tick,
+                    out,
+                );
                 // When a mid-walk hero correction fires on a tick that did not emit a new route,
                 // re-affirm the currently active route (without bypassing the flip debounce) so
                 // the client continues walking cleanly from the corrected anchor.
@@ -1044,7 +1047,7 @@ mod tests {
         assert!(view.mirror.protective_position_sync(
             id,
             landing,
-            0.0,
+            || panic!("minion corrections must not sample terrain"),
             tick + TICK_HZ / 2,
             &mut out
         ));
