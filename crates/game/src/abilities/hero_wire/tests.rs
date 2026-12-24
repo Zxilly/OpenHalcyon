@@ -8342,25 +8342,32 @@ async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
 
 #[tokio::test]
 async fn same_tick_despawn_suppresses_only_the_buffs_cleared_by_death() {
-    let (shared, _rx0, _rx1, _rx_enemy) =
-        setup_5v5_room_with_two_peers(EntityTemplate::Alpha as u16, 273, 413);
+    let (shared, _rx0, _rx1, _rx_enemy) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Alpha.as_raw(),
+        EntityTemplate::Idris.as_raw(),
+        EntityTemplate::Varya.as_raw(),
+    );
     let mut room = shared.lock().unwrap();
     let mut state = AbilityWireState::default();
     let alpha = room.world.entities[0].id;
     let enemy = room.world.entities[5].id;
-    let minions = loop {
-        let minions: Vec<u32> = room
-            .world
-            .entities
-            .iter_views()
-            .filter(|e| e.kind == halcyon_sim::Kind::Minion && e.hp() > 0.)
-            .map(|e| e.id)
-            .collect();
-        if minions.len() >= 2 {
-            break minions;
-        }
-        room.world.step();
-    };
+    const MAX_WAVE_STEPS: u64 = 60 * TICK_HZ;
+    let (despawned, killed) = (0..MAX_WAVE_STEPS)
+        .find_map(|_| {
+            room.world.step();
+            let mut live = room
+                .world
+                .entities
+                .iter_views()
+                .filter(|e| e.kind == halcyon_sim::Kind::Minion && e.hp() > 0.);
+            Some((live.next()?.id, live.next()?.id))
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a wave with two live minions within {MAX_WAVE_STEPS} steps (tick {}, winner {:?})",
+                room.world.tick, room.world.winner
+            )
+        });
     let buffs = [
         (SimBuffKind::Stun, enemy, BuffDefinition::Stunned, true),
         (SimBuffKind::Slow, enemy, BuffDefinition::Slow, true),
@@ -8369,7 +8376,7 @@ async fn same_tick_despawn_suppresses_only_the_buffs_cleared_by_death() {
     ];
     // The world drops a dead minion before its buff removals are encoded, so
     // only the death event can tell a kill from any other despawn.
-    for (target, died) in [(minions[0], false), (minions[1], true)] {
+    for (target, died) in [(despawned, false), (killed, true)] {
         let mut granted = Vec::new();
         for (instance, (kind, source, definition, cleared)) in (9001_u32..).zip(buffs) {
             room.world.tick += 1;

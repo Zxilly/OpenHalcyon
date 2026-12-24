@@ -45,6 +45,8 @@ const LIVE_SPEED_FLAT_EPSILON: f32 = 0.15;
 const LIVE_SPEED_PCT_EPSILON: f32 = 0.02;
 /// Strict epsilon used on Enter-AoI reconciliation or zero-reset.
 const EXACT_SPEED_EPSILON: f32 = 1e-3;
+/// A 0409 with this flag approaches the respawn pad while a death is pending.
+pub(crate) const RESPAWN_APPROACH_FLAG: u8 = 1;
 /// Minimum dead-reckoning drift (`u`) before sending a protective `0x042E` correction.
 pub(crate) const PROTECTIVE_CORRECTION_MIN_DIST: f32 = 0.6;
 /// Maximum drift (`u`) handled by `0x042E` smoothing; larger desyncs snap via `0x0409(0)`.
@@ -763,6 +765,15 @@ pub(crate) struct HeroPresentation {
     pending_respawn_hp: Option<f32>,
 }
 
+impl HeroPresentation {
+    /// Solo Rise c65272bb sends flat 0409 and 0432 pad coordinates, but the
+    /// checkpoint retains elevation. ARAL supplies the actual pad height.
+    fn place_at_respawn_pad(&mut self, [x, y, z]: [f32; 3]) {
+        self.position = [x, if y == 0. { self.position[1] } else { y }, z];
+        self.waypoint = None;
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ForcedSlide {
     kind: ForcedMoveKind,
@@ -1273,8 +1284,12 @@ impl ClientActorMirror {
                         y: body.position[2],
                     };
                     if let Some(hero) = &mut actor.hero {
-                        hero.position = body.position;
-                        hero.waypoint = None;
+                        if actor.client_dead_via_0430 && body.flag == RESPAWN_APPROACH_FLAG {
+                            hero.place_at_respawn_pad(body.position);
+                        } else {
+                            hero.position = body.position;
+                            hero.waypoint = None;
+                        }
                     } else if let Some(unit) = &mut actor.rise_unit {
                         unit.place(pos);
                     }
@@ -1449,11 +1464,7 @@ impl ClientActorMirror {
                     };
                     actor.last_known_hp = -1.0;
                     if let Some(hero) = &mut actor.hero {
-                        // Solo Rise c65272bb sends every 0432 at y = 0, yet its
-                        // keyframes never drop a hero to that height.
-                        let [x, y, z] = body.position;
-                        hero.position = [x, if y == 0. { hero.position[1] } else { y }, z];
-                        hero.waypoint = None;
+                        hero.place_at_respawn_pad(body.position);
                         hero.death = HeroDeathState::Alive;
                         if let Some(hp) = hero.pending_respawn_hp.take() {
                             actor.last_known_hp = hp;
@@ -2547,6 +2558,14 @@ mod tests {
             let seen = mirror.get(hero.id).unwrap().hero.as_ref().unwrap();
             assert_eq!(seen.position, [12., kept, 3.]);
         }
+        // A living hero's blink uses the same flag and can land at zero.
+        let landing = [8., 0., 2.];
+        mirror.observe_sent(
+            &Message::actor_relocation(actor, landing, RESPAWN_APPROACH_FLAG),
+            201,
+        );
+        let seen = mirror.get(hero.id).unwrap().hero.as_ref().unwrap();
+        assert_eq!(seen.position, landing);
     }
 
     #[test]

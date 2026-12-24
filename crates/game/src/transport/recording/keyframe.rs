@@ -2235,41 +2235,68 @@ mod tests {
 
     #[tokio::test]
     async fn rise_seek_keeps_a_hidden_heros_elevation_after_a_flat_respawn() {
-        use halcyon_protocol::ActorRespawnBody;
-        let (_rooms, _, shared, _rx, _) =
+        use crate::transport::Delivery;
+        use halcyon_protocol::{ActorDeadBody, ActorRespawnBody, TeleportToBody};
+
+        let (_rooms, _, shared, mut rx, _) =
             crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
         let mut room = shared.lock().unwrap();
-        let (id, declared) = room
+        let (index, id, elevation) = room
             .world
             .entities
             .iter_views()
             .enumerate()
             .filter(|(i, actor)| actor.kind == Kind::Hero && !room.world.visible_index(0, *i))
-            .find_map(|(_, actor)| {
+            .find_map(|(i, actor)| {
                 let sent = room.scene_views[0].mirror.get(actor.id)?;
-                Some((actor.id, sent.hero.as_ref()?.position))
+                Some((i, actor.id, sent.hero.as_ref()?.position[1]))
             })
             .expect("a declared enemy hero out of sight");
-        assert_ne!(declared[1], 0.);
+        assert_ne!(elevation, 0.);
         let actor = u32::from(messages::wire_id(id));
-        // All six c65272bb 0432s are flat, while all 140 keyframe heroes stay
-        // elevated. An elevated 0432 still moves the hero to its own height.
-        for (tick, sent, kept) in [(100, 0., declared[1]), (200, 1.3, 1.3)] {
-            let position = halcyon_sim::Position { x: 90., y: 1. };
-            let mirror = &mut room.scene_views[0].mirror;
-            mirror.mark_respawn_emitted(id, position, tick, Some(500.));
-            let respawn = ActorRespawnBody {
-                actor,
-                position: [position.x, sent, position.y],
-            };
-            mirror.observe_sent(&respawn.encode_padded(), tick);
-            let snapshot = Snapshot::capture(&room, 0, tick);
-            let hero = checkpoint_heroes(&snapshot.actors)
-                .into_iter()
-                .find(|h| h.actor == actor)
-                .unwrap();
-            assert_eq!(hero.position, [position.x, kept, position.y]);
+        let killer = u32::from(messages::wire_id(room.world.entities[0].id));
+        let tick = room.world.tick;
+        let respawn_tick = tick + TICK_HZ;
+        room.world.entities.set_hp(index, 0.);
+        room.world.entities.set_respawn(index, respawn_tick);
+        let _ = room.world.take_actor_deltas();
+        room.scene_views[0].mirror.observe_flush(
+            &[
+                Message::actor_death(actor, killer),
+                ActorDeadBody { actor }.encode_padded(),
+            ],
+            tick,
+        );
+        for _ in tick..respawn_tick {
+            room.tick();
         }
+
+        // In c65272bb both the approach and the respawn are flat on the wire.
+        let sent: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .filter(|m| {
+                (m.is(Opcode::TeleportTo) || m.is(Opcode::ActorRespawn))
+                    && m.body.starts_with(&actor.to_be_bytes())
+            })
+            .collect();
+        assert_eq!(sent.len(), 2);
+        assert!(sent[0].is(Opcode::TeleportTo));
+        let (approach, _) = TeleportToBody::read_with_padding(&sent[0].body).unwrap();
+        assert_eq!(approach.flag, replication::mirror::RESPAWN_APPROACH_FLAG);
+        let [x, y, z] = approach.position;
+        assert_eq!(y, 0.);
+        assert!(sent[1].is(Opcode::ActorRespawn));
+        let respawn = ActorRespawnBody::read_padded_zero(&sent[1].body).unwrap();
+        assert_eq!(respawn.position, approach.position);
+
+        assert!(!room.world.visible_index(0, index));
+        let snapshot = Snapshot::capture(&room, 0, respawn_tick);
+        let hero = checkpoint_heroes(&snapshot.actors)
+            .into_iter()
+            .find(|h| h.actor == actor)
+            .unwrap();
+        assert_eq!(hero.death_state, HeroDeathState::Alive);
+        assert_eq!(hero.position, [x, elevation, z]);
     }
 
     #[tokio::test]

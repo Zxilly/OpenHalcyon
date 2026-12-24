@@ -277,7 +277,9 @@ async fn amael_tracked_dash_legs_use_aim_and_terrain() {
 async fn amael_dash_ending_beyond_the_lane_edge_keeps_its_elevation() {
     // The two b98d3255 parity dashes near x = -24 leave the lane sideways and
     // stop after the minimum 8 units, at (-24.86, 13.40) and (-23.73, -6.93).
-    const RELEASE_SELECTOR: u8 = 3;
+    let release_selector =
+        catalog::unique_recast_selector(EntityTemplate::Amael.as_raw(), AbilitySlot::A)
+            .expect("Amael Super Punch release selector");
     for (start, heading) in [
         (Position { x: -24.86, y: 5.4 }, 1.),
         (Position { x: -23.73, y: 1.07 }, -1.),
@@ -291,7 +293,7 @@ async fn amael_dash_ending_beyond_the_lane_edge_keeps_its_elevation() {
                 0,
                 RequestPointAbilityBody {
                     coordinates: [start.x, 0., start.y + 12. * heading],
-                    selector: RELEASE_SELECTOR,
+                    selector: release_selector,
                 }
                 .encode_padded(),
             )
