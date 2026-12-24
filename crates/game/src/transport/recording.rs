@@ -231,13 +231,14 @@ impl Recorder {
         batch: Batch,
         snapshot: Option<&keyframe::Snapshot>,
     ) -> Result<(), ReplayStopReason> {
-        self.record_scene_with_settlement(tick, batch, snapshot, None)
+        self.record_scene_with_settlement(tick, batch, None, snapshot, None)
     }
 
     pub(crate) fn record_scene_with_settlement(
         &mut self,
         tick: u64,
         mut batch: Batch,
+        reserved: Option<u64>,
         snapshot: Option<&keyframe::Snapshot>,
         settlement: Option<&keyframe::BlitzSettlement>,
     ) -> Result<(), ReplayStopReason> {
@@ -369,17 +370,19 @@ impl Recorder {
         // The snapshot, the effect cache and the deltas are reconciled by
         // internal instance above. Only the stored bytes use compact IDs.
         let mut checkpoint = checkpoint;
-        if let Some((_, records)) = &mut checkpoint {
+        if let Some((tick, records)) = &mut checkpoint {
             self.wire_buffs.reserve_checkpoint(records);
             self.wire_buffs
-                .rewrite(records)
+                .rewrite_at(records, *tick)
                 .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
         }
         // The live producer already reserved this delivery before the write.
         // An old cancel can reach us after the room has reapplied its buff.
-        self.wire_buffs
-            .rewrite(&mut batch)
-            .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
+        match reserved {
+            Some(tick) => self.wire_buffs.rewrite_at(&mut batch, tick),
+            None => self.wire_buffs.rewrite(&mut batch),
+        }
+        .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
         permit.send(Sample {
             tick,
             checkpoint,
@@ -2145,6 +2148,7 @@ mod offline_ai_replay {
                 .record_scene_with_settlement(
                     tick,
                     messages,
+                    None,
                     checkpoint.as_ref(),
                     settlement.as_ref().filter(|_| ends_match),
                 )

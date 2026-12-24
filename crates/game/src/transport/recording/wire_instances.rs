@@ -1,5 +1,5 @@
-//! One buff keeps one compact instance in the live stream, after a rejoin and
-//! in the recording.
+//! One grant keeps one compact instance in the live stream, after a rejoin and
+//! in the recording. No other grant ever receives it.
 
 use super::*;
 use crate::abilities::aral_input_tests::aral;
@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use tokio::sync::watch;
 
 const COMPACT_LIMIT: u32 = 0x1_0000;
+const FIRST_DYNAMIC_INSTANCE: u32 = 7_000;
 
 fn instance(message: &Message) -> Option<u32> {
     let offset = match message.known_opcode()? {
@@ -39,8 +40,9 @@ fn application(message: &Message) -> Option<((u32, u16), u32)> {
 
 #[derive(Default)]
 struct Ledger {
-    compact: BTreeMap<u32, u32>,
-    internal: BTreeMap<u32, u32>,
+    compact: BTreeMap<u32, BTreeSet<u32>>,
+    /// The buff and internal instance that first used each wire ID.
+    owners: BTreeMap<u32, ((u32, u16), u32)>,
     applied: BTreeMap<(u32, u16), BTreeSet<u32>>,
     actors: BTreeSet<u32>,
 }
@@ -57,14 +59,15 @@ impl Ledger {
                 assert_eq!(from, to, "only instances change");
                 continue;
             };
-            if from < 48_000 {
-                assert_eq!(sent, from);
-            } else {
-                assert!((48_000..65_000).contains(&sent), "{to:?}");
-            }
-            assert_eq!(*self.compact.entry(from).or_insert(sent), sent);
-            assert_eq!(*self.internal.entry(sent).or_insert(from), from);
+            let dynamic = (FIRST_DYNAMIC_INSTANCE..COMPACT_LIMIT).contains(&sent);
+            assert!(
+                dynamic || sent == from && from < FIRST_DYNAMIC_INSTANCE,
+                "{from:#x} {to:?}"
+            );
+            self.compact.entry(from).or_default().insert(sent);
             if let Some((buff, instance)) = application(to) {
+                let owner = *self.owners.entry(instance).or_insert((buff, from));
+                assert_eq!(owner, (buff, from), "{instance} has two owners");
                 self.applied.entry(buff).or_default().insert(instance);
             }
         }
@@ -123,21 +126,22 @@ fn recording_a_delayed_timeout_does_not_expire_the_next_live_application() {
     table.reserve(&[grant(id), timeout.clone()]);
     table.set_tick(1);
     table.reserve(&[grant(id)]);
-    recorder.record_scene(1, vec![timeout], None).unwrap();
+    recorder
+        .record_scene_with_settlement(1, vec![timeout], Some(0), None, None)
+        .unwrap();
     assert_eq!(
         instance(&samples.try_recv().unwrap().records[0]),
-        Some(48_000)
+        Some(FIRST_DYNAMIC_INSTANCE)
     );
 
-    // Force a full turn of the allocator after grace but before the new
-    // infusion ends. A second timeout would make its slot available.
+    // The new infusion outlives thousands of later grants.
     table.set_tick(11 * TICK_HZ);
     for next in 1..=17_000 {
         table.reserve(&[grant(id + next)]);
     }
     let mut current = [grant(id)];
     table.rewrite(&mut current).unwrap();
-    assert_eq!(instance(&current[0]), Some(48_000));
+    assert_eq!(instance(&current[0]), Some(FIRST_DYNAMIC_INSTANCE + 1));
 }
 
 fn check_match(
@@ -218,7 +222,10 @@ fn check_match(
         .actors
         .extend(living.map(|e| u32::from(wire_id(e.id))));
     for (internal, compact) in namespaced {
-        assert!(!ledger.actors.contains(compact), "{internal:#x} {compact}");
+        assert!(
+            ledger.actors.is_disjoint(compact),
+            "{internal:#x} {compact:?}"
+        );
     }
 }
 

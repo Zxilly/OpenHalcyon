@@ -1247,8 +1247,8 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
 
     let drain = |rx: &mut tokio::sync::mpsc::Receiver<transport::Delivery>| -> Vec<u16> {
         let mut ops = Vec::new();
-        while let Ok(transport::Delivery::Private(batch)) = rx.try_recv() {
-            ops.extend(batch.into_iter().map(|m| m.opcode));
+        while let Ok(delivery) = rx.try_recv() {
+            ops.extend(delivery.messages().iter().map(|m| m.opcode));
         }
         ops
     };

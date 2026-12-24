@@ -234,12 +234,12 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
         // Enemy seat 1 does not see caster(1)
         room.visible[1].remove(&1);
 
-        publish(&mut room, 1, 2, 7000 - 1499, KickKind::ElbowDrop, &[]);
+        publish(&mut room, 1, 2, 4000 - 1499, KickKind::ElbowDrop, &[]);
         publish(
             &mut room,
             1,
             minion_visible,
-            7001 - 1499,
+            4001 - 1499,
             KickKind::ElbowDrop,
             &[],
         );
@@ -247,7 +247,7 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
             &mut room,
             1,
             hidden_hero,
-            7002 - 1499,
+            4002 - 1499,
             KickKind::ElbowDrop,
             &[],
         );
@@ -255,7 +255,7 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
             &mut room,
             1,
             minion_hidden,
-            7003 - 1499,
+            4003 - 1499,
             KickKind::ElbowDrop,
             &[],
         );
@@ -263,16 +263,16 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
             &mut room,
             1,
             extra_minion,
-            7004 - 1499,
+            4004 - 1499,
             KickKind::ElbowDrop,
             &[],
         );
     }
 
-    let expected_primary = kick_frames(1500, u32::from(wire_id(2)), 7000);
-    let expected_minion_vis = kick_frames(1500, u32::from(wire_id(minion_visible)), 7001);
-    let expected_minion_hid = kick_frames(1500, u32::from(wire_id(minion_hidden)), 7003);
-    let expected_extra = kick_frames(1500, u32::from(wire_id(extra_minion)), 7004);
+    let expected_primary = kick_frames(1500, u32::from(wire_id(2)), 4000);
+    let expected_minion_vis = kick_frames(1500, u32::from(wire_id(minion_visible)), 4001);
+    let expected_minion_hid = kick_frames(1500, u32::from(wire_id(minion_hidden)), 4003);
+    let expected_extra = kick_frames(1500, u32::from(wire_id(extra_minion)), 4004);
     assert!(
         expected_primary
             .iter()
@@ -304,7 +304,7 @@ async fn elbow_drop_delivers_per_victim_only_when_visible_and_known() {
     // obs_full knew primary(2), hidden_hero(6), minion_visible, minion_hidden, NOT extra_minion!
     let obs_full_msgs =
         wire_kick_messages(recv_observer_messages(&mut obs_full, &mut obs_full_rd, &cipher).await);
-    let expected_hidden_hero = kick_frames(1500, u32::from(wire_id(hidden_hero)), 7002);
+    let expected_hidden_hero = kick_frames(1500, u32::from(wire_id(hidden_hero)), 4002);
     let mut expected_obs_full = Vec::new();
     expected_obs_full.extend(expected_primary);
     expected_obs_full.extend(expected_minion_vis);

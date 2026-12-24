@@ -344,14 +344,14 @@ fn native_replay_and_live_seats_agree_after_a_private_grant() {
         buff.prefix.instance
     };
     let native = instance(&sample.records[0]);
-    assert_eq!(native, 48_001);
+    assert_eq!(native, 7_001);
     for (seat, writer) in live.writers.into_iter().enumerate() {
         let bytes = writer.into_inner();
         let mut reader = ReplayReader::new(bytes.as_slice());
         if seat == 1 {
             assert_eq!(
                 instance(&reader.next_record().unwrap().unwrap().message),
-                48_000
+                7_000
             );
         }
         assert_eq!(

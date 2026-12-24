@@ -373,7 +373,7 @@ mod tests {
 
     #[tokio::test]
     async fn empowered_attack_turns_toward_a_new_opponent_on_the_registered_stream() {
-        use crate::{Peer, Rooms, transport::Delivery};
+        use crate::{Peer, Rooms};
         use halcyon_sim::{Command, Position};
         use halcyon_types::{MatchHost, Reservation};
         use tokio::sync::{mpsc, watch};
@@ -433,10 +433,7 @@ mod tests {
         }
         let mut seen = Vec::new();
         while let Ok(batch) = rx.try_recv() {
-            match batch {
-                Delivery::Private(batch) => seen.extend(batch),
-                Delivery::Team(batch) => seen.extend_from_slice(batch.messages()),
-            }
+            seen.extend(batch.into_records());
         }
         let facing = seen
             .iter()

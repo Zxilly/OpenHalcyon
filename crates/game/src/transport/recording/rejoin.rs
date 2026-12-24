@@ -84,7 +84,7 @@ fn check_scout_camera(
         assert_eq!(prefix.source, 1500);
         assert!(extras.is_none());
     }
-    let assert_snapshot = |batch: &[Message]| {
+    let assert_snapshot = |batch: &[Message], expected: &[(BuffPrefix, _, usize)]| {
         let declarations = batch
             .iter()
             .filter(|m| m.is(Opcode::EntitySpawn))
@@ -132,7 +132,7 @@ fn check_scout_camera(
         .unwrap()],
     );
     let seek = keyframe::Snapshot::capture(room, 0, room.world.tick);
-    assert_snapshot(&seek.render(&effects.lock()));
+    assert_snapshot(&seek.render(&effects.lock()), &expected);
     if !solo_rise {
         let opposing = aral::opening(room, 1, Some(0));
         room.scene_views[1].declarations(&opposing);
@@ -163,13 +163,14 @@ fn check_scout_camera(
         blitz: None,
     };
     recorder.wire_buffs.reserve(&response);
+    let compact = controls(&recorder.wire_buffs.rewritten(&response).unwrap());
     recorder
         .record_scene(room.world.tick, response, Some(&opening.snapshot))
         .unwrap();
     let sample = samples.try_recv().unwrap();
     let mut saved = sample.checkpoint.unwrap().1;
     saved.extend(sample.records);
-    assert_snapshot(&saved);
+    assert_snapshot(&saved, &compact);
     if !solo_rise {
         // The team can still see the camera while its ARAL owner is dead.
         room.world.entities.set_hp(0, 0.);
@@ -177,7 +178,7 @@ fn check_scout_camera(
             .entities
             .set_respawn(0, room.world.tick + 20 * TICK_HZ);
         let seek = keyframe::Snapshot::capture(room, 0, room.world.tick);
-        assert_snapshot(&seek.render(&effects.lock()));
+        assert_snapshot(&seek.render(&effects.lock()), &expected);
     }
     // Miss the live 040B entirely. Old infinite grants must not reappear.
     room.world.tick = 181 * TICK_HZ;

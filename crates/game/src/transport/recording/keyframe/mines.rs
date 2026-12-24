@@ -246,12 +246,16 @@ fn rejoin_replaces_mine_slots_and_drops_declarations_lost_while_disconnected() {
         let mut response = vec![frame.scene.clone(), frame.actors[0].clone()];
         response.extend_from_slice(batch);
         recorder.wire_buffs.reserve(&response);
+        // The recording stores compact instances.
+        let compact = recorder.wire_buffs.rewritten(&response).unwrap();
+        let compact = controllers(&compact[2..]);
         recorder
             .record_scene(frame.tick, response, Some(&frame))
             .unwrap();
         let sample = samples.try_recv().unwrap();
         let mut saved = sample.checkpoint.unwrap().1;
         saved.extend(sample.records);
+        assert_eq!(controllers(&saved), compact);
         saved
     };
     // No placement and no stale 1052 alongside the current 1053.
@@ -261,7 +265,6 @@ fn rejoin_replaces_mine_slots_and_drops_declarations_lost_while_disconnected() {
         saved.iter().filter(|m| m.is(Opcode::EntitySpawn)).count(),
         1
     );
-    assert_eq!(controllers(&saved), controllers(&replacement));
     assert_eq!(
         controllers(&frame.render(&effects.lock())),
         controllers(&replacement)

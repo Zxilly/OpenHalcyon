@@ -186,7 +186,7 @@ fn solo_hero_declarations_keep_identity_separate_from_initial_team_flags() {
 
 #[tokio::test]
 async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
-    use crate::{Peer, host::manager::Rooms, replication::messages::wire_id, transport::Delivery};
+    use crate::{Peer, host::manager::Rooms, replication::messages::wire_id};
     use halcyon_sim::Event;
     use halcyon_types::{MatchHost, Reservation};
     use tokio::sync::{mpsc, watch};
@@ -237,9 +237,7 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
         assert_eq!(room.solo_slots.minion(1000 + u32::from(slot)), Some(slot));
     }
     room.replicate(std::slice::from_ref(&move_event));
-    let Delivery::Private(batch) = rx.try_recv().unwrap() else {
-        panic!()
-    };
+    let batch = rx.try_recv().unwrap().into_records();
     assert!(
         batch
             .iter()
@@ -256,9 +254,7 @@ async fn replication_defers_unregistered_actors_until_a_slot_is_free() {
 
     room.solo_slots.released(1052);
     room.replicate(&[move_event]);
-    let Delivery::Private(batch) = rx.try_recv().unwrap() else {
-        panic!()
-    };
+    let batch = rx.try_recv().unwrap().into_records();
     let birth = &batch[0];
     assert!(birth.is(crate::Opcode::EntitySpawn));
     assert_eq!(birth.body[116], FIRST_MINION_SLOT);

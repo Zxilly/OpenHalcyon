@@ -39,8 +39,8 @@ impl Peer {
     }
 
     pub(crate) fn send(&self, batch: transport::Delivery) {
-        self.wire_buffs.reserve(batch.messages());
-        if self.tx.try_send(batch).is_err() {
+        let tick = self.wire_buffs.reserve(batch.messages());
+        if self.tx.try_send(batch.reserved_in(Some(tick))).is_err() {
             self.stalled.send_replace(true);
         }
     }

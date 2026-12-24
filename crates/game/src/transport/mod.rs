@@ -8,7 +8,11 @@ mod zone_lifecycle;
 use crate::host::admin_views::{EventDetail, EventKind};
 use crate::host::manager::{Manager, Rooms, Shared};
 use crate::modes::aral::inventory as aral_inventory;
-use crate::replication::{Batch, messages::wire_id, wire_buffs::SharedWireBuffInstances};
+use crate::replication::{
+    Batch,
+    messages::wire_id,
+    wire_buffs::{SharedWireBuffInstances, names_an_instance},
+};
 use crate::{Message, Opcode, RoomEndReason};
 use halcyon_protocol::{
     ACK_FRAME, Fields, MatchCipher,
@@ -35,6 +39,11 @@ fn bad(msg: &'static str) -> io::Error {
 
 pub(crate) enum Delivery {
     Private(Batch),
+    /// A private batch whose buff instances were reserved in `tick`.
+    Reserved {
+        tick: u64,
+        messages: Batch,
+    },
     Team(Arc<TeamBatch>),
 }
 
@@ -42,6 +51,7 @@ pub(crate) enum Delivery {
 /// to the same room can share the ciphertext for their common visibility set.
 pub(crate) struct TeamBatch {
     messages: Batch,
+    reserved: OnceLock<u64>,
     bytes: OnceLock<Result<Vec<u8>, io::ErrorKind>>,
 }
 
@@ -49,6 +59,7 @@ impl TeamBatch {
     pub(crate) fn new(messages: Batch) -> Arc<Self> {
         Arc::new(Self {
             messages,
+            reserved: OnceLock::new(),
             bytes: OnceLock::new(),
         })
     }
@@ -59,23 +70,50 @@ impl TeamBatch {
 }
 
 impl Delivery {
+    /// Remember when the room reserved the buff instances. A slow socket or
+    /// the recorder can encode the batch after an effect has been reapplied.
+    pub(crate) fn reserved_in(self, tick: Option<u64>) -> Self {
+        match (self, tick) {
+            (Self::Private(messages), Some(tick)) if names_an_instance(&messages) => {
+                Self::Reserved { tick, messages }
+            }
+            (Self::Team(team), Some(tick)) => {
+                team.reserved.get_or_init(|| tick);
+                Self::Team(team)
+            }
+            (delivery, _) => delivery,
+        }
+    }
+
+    fn reserved_tick(&self) -> Option<u64> {
+        match self {
+            Self::Private(_) => None,
+            Self::Reserved { tick, .. } => Some(*tick),
+            Self::Team(team) => team.reserved.get().copied(),
+        }
+    }
+
     fn bytes<'a>(
         &'a self,
         cipher: &MatchCipher,
         instances: &SharedWireBuffInstances,
         scratch: &'a mut Vec<u8>,
     ) -> io::Result<&'a [u8]> {
+        let rewritten = |messages| match self.reserved_tick() {
+            Some(tick) => instances.rewritten_at(messages, tick),
+            None => instances.rewritten(messages),
+        };
         match self {
-            Self::Private(messages) => {
+            Self::Private(messages) | Self::Reserved { messages, .. } => {
                 scratch.clear();
-                encode(cipher, &instances.rewritten(messages)?, scratch)?;
+                encode(cipher, &rewritten(messages)?, scratch)?;
                 Ok(scratch)
             }
             Self::Team(team) => team
                 .bytes
                 .get_or_init(|| {
                     let mut bytes = Vec::new();
-                    encode(cipher, &instances.rewritten(&team.messages)?, &mut bytes)
+                    encode(cipher, &rewritten(&team.messages)?, &mut bytes)
                         .map_err(|error| error.kind())?;
                     Ok(bytes)
                 })
@@ -86,7 +124,7 @@ impl Delivery {
 
     pub(crate) fn messages(&self) -> &[Message] {
         match self {
-            Self::Private(messages) => messages,
+            Self::Private(messages) | Self::Reserved { messages, .. } => messages,
             Self::Team(team) => team.messages(),
         }
     }
@@ -105,7 +143,7 @@ impl Delivery {
 
     pub(crate) fn into_records(self) -> Batch {
         match self {
-            Self::Private(messages) => messages,
+            Self::Private(messages) | Self::Reserved { messages, .. } => messages,
             Self::Team(team) => Arc::try_unwrap(team).map_or_else(
                 |shared| shared.messages.clone(),
                 |exclusive| exclusive.messages,
@@ -328,7 +366,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     let mut replay_health = recording::health::ReplayHealth::default();
     let mut replay_locomotion = recording::locomotion::ReplayLocomotion::default();
     let replay_dir = manager.0.replay_directory.lock().unwrap().clone();
-    let ((seat, ch, generation, initial), mut replay_root, mut opening, wire_buffs) = {
+    let ((seat, ch, generation, initial), reserved, mut replay_root, mut opening, wire_buffs) = {
         let mut state = room.lock().unwrap();
         let connection = state
             .attach(uuid, tx.clone(), stalled)
@@ -344,8 +382,14 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         let first = (root.is_some()
             && (ch == 1 || initial.iter().any(|m| m.is(Opcode::SceneSettings))))
         .then(|| recording::Opening::capture(&state, seat, initial));
-        state.wire_buff_instances.reserve(initial);
-        (connection, root, first, state.wire_buff_instances.clone())
+        let reserved = state.wire_buff_instances.reserve(initial);
+        (
+            connection,
+            reserved,
+            root,
+            first,
+            state.wire_buff_instances.clone(),
+        )
     };
     // Channel zero sends the scene during 046E/0471, possibly minutes
     // after the draft socket attached. The reader hands off exactly one
@@ -357,7 +401,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
     let connected = Connected(room.clone(), seat, ch, generation);
     let (mut rd, mut wr) = sock.into_split();
     let write_loop = async {
-        let mut next = Some(Delivery::Private(initial));
+        let mut next = Some(Delivery::Private(initial).reserved_in(Some(reserved)));
         let mut bytes = Vec::new();
         let (
             mut waiting_for_scene,
@@ -398,13 +442,15 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         let mut aral_inventory_known = false;
         let mut data_header = ch == 1;
         while let Some(mut batch) = next {
+            // The filters below replace the batch, not its reservations.
+            let reserved = batch.reserved_tick();
             if let Some((actor, slot)) = aral_owner
                 && aral_inventory_known
                 && batch.declares_actor(actor, slot)
                 && let Some(filtered) =
                     aral_inventory::without_existing_baseline(batch.messages(), u32::from(actor))
             {
-                batch = Delivery::Private(filtered);
+                batch = Delivery::Private(filtered).reserved_in(reserved);
             }
             let settlement = batch
                 .contains(crate::wire_opcode::EndMatch)
@@ -426,10 +472,10 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 }
                 let mut terminal = batch.into_records();
                 inventory.reconcile_terminal(&mut terminal, settlement);
-                batch = Delivery::Private(terminal);
+                batch = Delivery::Private(terminal).reserved_in(reserved);
             }
             if let Some(filtered) = zones.project_delivery(batch.messages()) {
-                batch = Delivery::Private(filtered);
+                batch = Delivery::Private(filtered).reserved_in(reserved);
             }
             let wire = batch.bytes(&cipher, &wire_buffs, &mut bytes)?;
             write(&mut wr, &manager.0, wire).await?;
@@ -611,6 +657,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                     if let Err(reason) = recorder.record_scene_with_settlement(
                         tick,
                         records,
+                        reserved,
                         checkpoint,
                         settlement.as_ref(),
                     ) {
@@ -691,8 +738,8 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 {
                     let _ = sender.send(recording::Opening::capture(&state, seat, &out));
                 }
-                state.wire_buff_instances.reserve(&out);
-                tx.try_send(Delivery::Private(out))
+                let reserved = state.wire_buff_instances.reserve(&out);
+                tx.try_send(Delivery::Private(out).reserved_in(Some(reserved)))
                     .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "output queue full"))?;
             }
         }

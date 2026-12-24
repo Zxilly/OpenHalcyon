@@ -12,10 +12,7 @@ use uuid::Uuid;
 fn drain_deliveries(rx: &mut mpsc::Receiver<crate::transport::Delivery>) -> Vec<Message> {
     let mut out = Vec::new();
     while let Ok(delivery) = rx.try_recv() {
-        match delivery {
-            crate::transport::Delivery::Private(batch) => out.extend(batch),
-            crate::transport::Delivery::Team(batch) => out.extend_from_slice(batch.messages()),
-        }
+        out.extend(delivery.into_records());
     }
     out
 }
