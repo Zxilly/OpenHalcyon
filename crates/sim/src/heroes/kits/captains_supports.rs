@@ -1304,7 +1304,14 @@ pub(crate) fn land_lance_dash(
                         end,
                     ) <= 2.5
                     {
-                        ctx.deal_damage(j, damage, DamageSchool::Weapon, 0., false);
+                        ctx.deal_damage_with_effect(
+                            j,
+                            damage,
+                            DamageSchool::Weapon,
+                            0.,
+                            false,
+                            crate::ImpactEffect::LanceRollout,
+                        );
                     }
                 }
             }

@@ -194,3 +194,72 @@ fn lance_roll_splits_weapon_and_crystal_after_all_spear_hits() {
         }
     }
 }
+
+/// ARAL 02 #27860. A bare minion takes 1.56 times the 261.90909 basic at
+/// Rollout level 10. The path hit does not spend the empowered strike.
+#[test]
+fn lance_rollout_path_hit_has_its_own_effect_and_keeps_the_empowered_strike() {
+    let mut w = aral();
+    let mut events = Vec::new();
+    w.set_named_talent(
+        1,
+        Some((
+            "Talent_Lance_Rollout",
+            std::num::NonZeroU8::new(10).unwrap(),
+        )),
+        GameData::builtin(),
+    )
+    .unwrap();
+    let id = w.spawn(1, Kind::Minion, 1, Position { x: 2.5, y: 4. }, false);
+    for index in [w.index(id).unwrap(), 1] {
+        w.entities.set_max_hp(index, 2000.);
+        w.entities.set_hp(index, 2000.);
+        w.entities[index].stats.armor = 0.;
+    }
+    w.entities[0].stats.weapon = 261.909_1;
+    w.kit_execute_release(
+        0,
+        AbilitySlot::C,
+        1,
+        CastTarget::Point(Position { x: 5., y: 4. }),
+        &mut events,
+    )
+    .unwrap();
+    for t in 1..=12 {
+        w.tick = t;
+        w.tick_hero_kits(&mut events);
+        w.advance_spell_family::<KitEffect>(&mut events);
+    }
+    let mut hits = events
+        .iter()
+        .filter_map(|e| match *e {
+            Event::Combat(CombatEvent::Damage {
+                source: 1,
+                target,
+                effect,
+                presentation: Some(p),
+                ..
+            }) => Some((target, effect, p.school, p.critical, p.unclamped_hp_damage)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    hits.sort_by_key(|hit| hit.0);
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    for (hit, target) in hits.into_iter().zip([2, id]) {
+        assert_eq!(
+            (hit.0, hit.1, hit.2, hit.3),
+            (
+                target,
+                ImpactEffect::LanceRollout,
+                DamageSchool::Weapon,
+                false
+            )
+        );
+        assert!((hit.4 - 408.578_2).abs() < 0.001, "{hit:?}");
+    }
+    assert_eq!(w.entities.hero_kit(0).unwrap().empowered_attacks, 1);
+    assert_eq!(
+        w.impact_sight(ImpactEffect::LanceRollout),
+        crate::ImpactSight::Mutual
+    );
+}

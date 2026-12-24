@@ -565,3 +565,120 @@ async fn lance_wall_interrupts_amael_only_on_arrival() {
         },
     );
 }
+
+/// b98d3255 #18419..21 (hero) and #27860 (minion).
+#[tokio::test]
+async fn lance_rollout_reveals_a_hero_but_not_a_minion() {
+    const LANCE: u32 = 1500;
+    const LEVEL_TEN: f32 = 1.56;
+    let f: Original = fixtures::indexed(include_str!(
+        "../../../../modes/aral/fixtures/lance_rollout.tsv"
+    ))
+    .map(|(_, n, m)| (n, m))
+    .collect();
+    let reveals = |m: &Message| {
+        grant(m).is_some_and(|b| b.prefix.definition == Def::RevealToBestowersTeam.as_raw())
+    };
+    for (n, on_hero) in [(18421, true), (27860, false)] {
+        aral_with_opponent(
+            EntityTemplate::Lance,
+            Some(EntityTemplate::Glaive),
+            |r, rx| {
+                r.world
+                    .set_named_talent(
+                        1,
+                        Some((
+                            "Talent_Lance_Rollout",
+                            std::num::NonZeroU8::new(10).unwrap(),
+                        )),
+                        GameData::builtin(),
+                    )
+                    .unwrap();
+                let index = if on_hero {
+                    1
+                } else {
+                    r.world.tick = 15 * TICK_HZ - 1;
+                    advance(r, rx, 2);
+                    let minion = r
+                        .world
+                        .entities
+                        .iter()
+                        .position(|e| e.kind == halcyon_sim::Kind::Minion && e.team == 1)
+                        .expect("first wave");
+                    r.world.entities.set_position(1, Position { x: 45., y: 4. });
+                    declare_victim(r, minion, 52);
+                    minion
+                };
+                r.world.entities.set_position(0, Position { x: 0., y: 4. });
+                r.world
+                    .entities
+                    .set_position(index, Position { x: 2., y: 4. });
+                r.world.entities.set_max_hp(index, 2000.);
+                r.world.entities.set_hp(index, 2000.);
+                r.world.entities[0].item_stats.armor_pierce = 1.;
+                r.world.entities.set_ability_ranks(0, [1; 3]);
+                r.world.entities.set_energy(0, 400.);
+                let power = r.world.entities[0].weapon_power();
+                let victim = u32::from(wire_id(r.world.entities[index].id));
+                r.receive(
+                    0,
+                    0,
+                    RequestPointAbilityBody {
+                        coordinates: [5., 0., 4.],
+                        selector: 2,
+                    }
+                    .encode_padded(),
+                )
+                .unwrap();
+                let sent = advance(r, rx, 20);
+                let hits: Vec<_> = sent
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.is(Opcode::HealthImpact))
+                    .map(|(at, m)| (at, ImpactBody::read_body(&m.body).unwrap()))
+                    .filter(|(_, p)| p.target == victim && p.source == LANCE)
+                    .collect();
+                let [(at, got)] = hits[..] else {
+                    panic!("#{n}: {hits:?}")
+                };
+                let recorded = ImpactBody::read_body(&f[&n].body).unwrap();
+                assert!(
+                    (got.operand + power * LEVEL_TEN).abs() < 0.001,
+                    "{got:?} at {power}"
+                );
+                assert_eq!(
+                    got,
+                    ImpactBody {
+                        source: LANCE,
+                        target: victim,
+                        operand: got.operand,
+                        ..recorded
+                    }
+                );
+                let expected: &[usize] = if on_hero { &[18419, 18420] } else { &[] };
+                assert_eq!(
+                    sent.iter().filter(|m| reveals(m)).count(),
+                    expected.len(),
+                    "#{n}"
+                );
+                let local = |actor| {
+                    if actor == recorded.source {
+                        LANCE
+                    } else {
+                        victim
+                    }
+                };
+                for (actual, original) in sent[at - expected.len()..at].iter().zip(expected) {
+                    assert_eq!(actual.known_opcode(), f[original].known_opcode());
+                    let (got, want) = (grant(actual).unwrap(), grant(&f[original]).unwrap());
+                    assert_eq!(got.extras, want.extras);
+                    let mut want = want.prefix;
+                    want.target = local(want.target);
+                    want.source = local(want.source);
+                    want.instance = got.prefix.instance;
+                    assert_eq!(got.prefix, want, "#{original}");
+                }
+            },
+        );
+    }
+}

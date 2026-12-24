@@ -21,6 +21,7 @@ const TURRET_BASIC: u16 = 0;
 const BONUS_HIT: u16 = 1;
 const SECOND_COMPONENT: u16 = 3;
 const ACHILLES_SHOT: u16 = 8;
+const LANCE_ROLLOUT: u16 = 8;
 const YLVA_CHARGED_SHOT: u16 = 11;
 const EMPOWERED_STRIKE: u16 = 15;
 const PERSISTENT_DAMAGE: u16 = 16;
@@ -253,6 +254,9 @@ impl ImpactStyle {
             LanceRollBonus {
                 follows_weapon: false,
             } => base.word(STANDARD_PRESENTATION),
+            // ARAL 02 #18419..21, #26353..55, #27860 and #28913..15. A hero
+            // gets the pair of short reciprocal sight grants, a minion none.
+            LanceRollout => aral_hit.word(LANCE_ROLLOUT).class(HealthImpactType::Weapon),
             // ARAL 02 #27457..61. Both minions have 74/crystal. Only
             // the hero receives a pair of short reciprocal sight grants.
             InaraBanishingKick | InaraDanceOfLeaves if mode == Aral => aral_hit.word(AREA_IMPACT),
@@ -422,6 +426,72 @@ mod tests {
                     ImpactStyle {
                         word,
                         kind: HealthImpactType::Crystal,
+                        critical: false,
+                        sight,
+                    }
+                );
+            }
+        }
+    }
+
+    /// Original impacts on Glaive, Amael, a minion and Glaive again.
+    #[test]
+    fn lance_rollout_matches_the_recorded_weapon_impacts() {
+        use halcyon_protocol::ImpactBody;
+        use halcyon_sim::{CombatEvent, Event};
+        let mut aral = World::new(3, 6);
+        aral.use_six_human_roster().unwrap();
+        aral.use_aral_lane().unwrap();
+        let id = |wire| wire - u32::from(crate::replication::wire_id(0));
+        let rows: Vec<_> = crate::modes::aral::fixtures::indexed(include_str!(
+            "../modes/aral/fixtures/lance_rollout.tsv"
+        ))
+        .filter(|(_, _, m)| m.is(crate::Opcode::HealthImpact))
+        .collect();
+        assert_eq!(
+            rows.iter().map(|(_, n, _)| *n).collect::<Vec<_>>(),
+            [18421, 26355, 27860, 28915]
+        );
+        for (_, n, original) in rows {
+            let impact = ImpactBody::read_body(&original.body).unwrap();
+            let hit = DamagePresentation {
+                origin: DamageOrigin::Ability,
+                school: DamageSchool::Weapon,
+                source_kind: Some(Kind::Hero),
+                critical: false,
+                basic_projectile_release_tick: None,
+                unclamped_hp_damage: -impact.operand,
+                absorbed: 0.,
+                shield_before: Default::default(),
+                shield_after: Default::default(),
+            };
+            let mut out = Vec::new();
+            crate::replication::messages::append_combat(
+                &mut out,
+                &aral,
+                &Event::Combat(CombatEvent::Damage {
+                    projectile: None,
+                    effect: ImpactEffect::LanceRollout,
+                    presentation: Some(hit),
+                    source: id(impact.source),
+                    target: id(impact.target),
+                    amount: -impact.operand,
+                    hp: 100.,
+                }),
+                |_| true,
+            );
+            let [mut sent]: [_; 1] = out.try_into().unwrap();
+            sent.pad_transport_body();
+            assert_eq!(sent, original, "#{n}");
+            for (mode, sight) in [
+                (ImpactMode::Aral, SightCue::Contact),
+                (ImpactMode::Rise, SightCue::None),
+            ] {
+                assert_eq!(
+                    ImpactStyle::resolve(mode, ImpactEffect::LanceRollout, Some(hit)),
+                    ImpactStyle {
+                        word: LANCE_ROLLOUT,
+                        kind: HealthImpactType::Weapon,
                         critical: false,
                         sight,
                     }

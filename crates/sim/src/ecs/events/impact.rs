@@ -88,6 +88,8 @@ pub enum ImpactEffect {
     LanceRollBonus {
         follows_weapon: bool,
     },
+    /// The path hit of Rollout. It leaves the roll's empowered strike intact.
+    LanceRollout,
     LorelaiFishFood {
         snap: bool,
         reveal: Option<u32>,
@@ -218,6 +220,7 @@ impl Room<'_> {
             | InaraBanishingKick
             | InaraDanceOfLeaves
             | LorelaiFishFood { .. }
+            | LanceRollout
                 if self.is_aral_lane() =>
             {
                 Mutual
@@ -290,6 +293,7 @@ impl Room<'_> {
             | LanceWall
             | LanceStrike { .. }
             | LanceRollBonus { .. }
+            | LanceRollout
             | IdrisChakram
             | IdrisLatch
             | IdrisPulse
