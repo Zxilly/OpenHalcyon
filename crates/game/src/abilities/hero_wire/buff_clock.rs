@@ -68,10 +68,17 @@ impl Reapply {
 impl AbilityWireState {
     /// The scene is built from simulation slots before native frames are
     /// appended. Both feeds must address the same live client grant.
-    pub(crate) fn resume_instance(&self, tick: u64, buff: &mut halcyon_sim::ActiveSimBuff) {
+    /// Compare the resolved definition: Inara's C is a generic speed boost
+    /// on Rise and a dedicated rally pulse on ARAL.
+    pub(crate) fn resume_instance(
+        &self,
+        tick: u64,
+        buff: &mut halcyon_sim::ActiveSimBuff,
+        definition: BuffDefinition,
+    ) {
         if let Some(active) = self.sim_buffs.get(&(buff.target, buff.instance))
             && Reapply::for_definition(active.definition) == Reapply::Replace
-            && super::sim_buff_to_wire(buff.kind) == Some(active.definition)
+            && definition == active.definition
             && active.source_wire == u32::from(wire_id(buff.source))
             && !active.timer.elapsed(tick)
         {

@@ -227,6 +227,7 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
     }
     let mut starter_grants = Vec::new();
     let mut declared_minions = std::collections::HashSet::new();
+    let mut statuses = crate::replication::mirror::StatusSnapshot::default();
     if !shared {
         room.visible[team as usize].clear();
         room.visibility_rows[team as usize].clear();
@@ -320,6 +321,11 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
             if is_hero {
                 hero_passives::append(&room.world, e, &mut out);
             }
+            // A source can be declared after its target. Resolve both from
+            // this opening, never from the previous connection's slots.
+            if !initial && e_hp > 0.0 && (visible || solo_rise) {
+                statuses.declare(e.id);
+            }
             if is_hero && e_hp <= 0.0 {
                 messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
             } else if is_hero {
@@ -336,13 +342,6 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
                     );
                 }
                 if visible || solo_rise {
-                    if !initial {
-                        crate::replication::mirror::append_active_sim_buffs_snapshot(
-                            &room.world,
-                            e.id,
-                            &mut out,
-                        );
-                    }
                     crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
                         &room.world,
                         &room.ability_wire,
@@ -350,12 +349,6 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
                         &mut out,
                     );
                 }
-            } else if !initial {
-                crate::replication::mirror::append_active_sim_buffs_snapshot(
-                    &room.world,
-                    e.id,
-                    &mut out,
-                );
             }
             if visible {
                 spawn_common::record_visible_declaration(&mut room.visible, team, e, &mut out);
@@ -370,6 +363,7 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
             append_initial_structures(room, seat, &mut out);
         }
     } else {
+        statuses.append(&room.world, &room.ability_wire, &mut out);
         crate::replication::captain::snapshot(
             &mut out,
             &room.world,

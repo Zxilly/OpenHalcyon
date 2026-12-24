@@ -1240,18 +1240,15 @@ impl AbilityWireState {
     ) -> Vec<Message> {
         let tick = world.tick;
         let mut out = Vec::new();
-        // Solo Rise broadcasts active effects for the entire living roster.
+        // Allies can retain effects through death. Solo Rise also broadcasts
+        // effects for living opponents outside the viewer's sight.
         let solo_rise = self.queue == Some(KnownQueue::SoloBots) && world.is_5v5_enabled();
         let actor_visible = |actor_id: u32| -> bool {
             if view.slot(actor_id).is_none() {
                 return false;
             }
             world.entities.gameplay_index(actor_id).is_some_and(|idx| {
-                if solo_rise {
-                    world.entities.hp(idx) > 0.0
-                } else {
-                    world.visible_index(viewer_team, idx)
-                }
+                world.visible_index(viewer_team, idx) || (solo_rise && world.entities.hp(idx) > 0.0)
             })
         };
 

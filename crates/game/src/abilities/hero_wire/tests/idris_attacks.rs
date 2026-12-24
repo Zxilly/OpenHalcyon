@@ -44,7 +44,8 @@ async fn idris_crystal_range_tracks_inventory_even_while_dead_without_stacking()
     room.world.entities.set_gold(0, 12_000);
     let spawn = room.world.entities.position(2);
     room.world.entities.set_position(0, spawn);
-    let mut state = AbilityWireState::default();
+    assert!(room.world.is_5v5_enabled());
+    let mut state = AbilityWireState::for_queue(Some(KnownQueue::SoloBots));
     let collect = |room: &Room, state: &mut AbilityWireState, events: &[Event]| {
         let frames =
             collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events);
@@ -72,7 +73,9 @@ async fn idris_crystal_range_tracks_inventory_even_while_dead_without_stacking()
     let marker = gained
         .iter()
         .find_map(|m| match m.fields() {
-            Ok(Fields::BuffApplication(app)) if app.prefix.definition == 823 => {
+            Ok(Fields::BuffApplication(app))
+                if app.prefix.definition == BuffDefinition::IdrisPerkCrystalPath.as_raw() =>
+            {
                 Some(app.prefix.instance)
             }
             _ => None,
@@ -94,7 +97,14 @@ async fn idris_crystal_range_tracks_inventory_even_while_dead_without_stacking()
             .iter()
             .any(|m| m.buff_mutation().is_some_and(|b| b.instance == marker))
     );
-    assert_eq!(ranges(&snapshot(&room, &state)), extend);
+    let rejoin = snapshot(&room, &state);
+    assert_eq!(ranges(&rejoin), extend);
+    assert!(rejoin.iter().any(|m| matches!(
+        m.fields(), Ok(Fields::BuffApplication(app))
+            if app.prefix.target == u32::from(wire_id(actor))
+                && app.prefix.definition == BuffDefinition::IdrisPerkCrystalPath.as_raw()
+                && app.prefix.instance == marker
+    )));
 
     room.world.sell_item(actor, crystal).unwrap();
     let lost = collect(&room, &mut state, &[]);

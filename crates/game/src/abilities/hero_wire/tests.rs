@@ -7895,6 +7895,121 @@ async fn tony_jawbreaker_replaces_punches_and_restores_only_the_live_stage() {
 }
 
 #[tokio::test]
+async fn solo_rise_reconnect_restores_one_live_inara_boost_in_fog() {
+    let (_, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+        KnownQueue::SoloBots.as_str(),
+        Some(&["Tony", "Gwen", "Ringo", "Idris", "Vox", "Inara"]),
+        None,
+        None,
+    );
+    let mut room = shared.lock().unwrap();
+    let team = room.world.entities[0].team;
+    let enemy = 5;
+    let actor = room.world.entities[enemy].id;
+    room.world.entities[enemy].bot = false;
+    room.world.tick = 30 * TICK_HZ;
+    room.world.entities.set_ability_ranks(enemy, [1, 1, 1]);
+    room.world
+        .command(
+            actor,
+            halcyon_sim::Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    room.tick();
+    assert!(!room.world.visible_index(team, enemy));
+    let sim = room
+        .world
+        .active_actor_buffs(actor)
+        .into_iter()
+        .find(|b| b.kind == SimBuffKind::MoveSpeedBoost && b.source == actor)
+        .unwrap();
+    let target = u32::from(wire_id(actor));
+    let definition = BuffDefinition::InaraCSpeedBoost.as_raw();
+    let live = received_grant(&drain_deliveries(&mut rx), target, definition).unwrap();
+    assert_ne!(live, sim.instance);
+    let mut opening = crate::modes::scene::rise_opening(&mut room, 0).unwrap();
+    room.ability_wire
+        .append_reconnect_frames(&room.world, team, &mut opening);
+    let grants: Vec<_> = opening
+        .iter()
+        .filter_map(|m| {
+            let Fields::BuffApplication(app) = m.fields().ok()? else {
+                return None;
+            };
+            (app.prefix.target == target && app.prefix.definition == definition)
+                .then_some(app.prefix.instance)
+        })
+        .collect();
+    assert_eq!(grants, [live]);
+}
+
+#[tokio::test]
+async fn solo_rise_reconnect_omits_root_from_undeclared_treant_in_fog() {
+    use halcyon_sim::{Command, map_5v5::CAMP_SPAWN_TICK};
+    let (_, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+        KnownQueue::SoloBots.as_str(),
+        Some(&["Gwen", "Vox", "Ringo", "Idris", "Inara", "Tony"]),
+        None,
+        None,
+    );
+    let mut room = shared.lock().unwrap();
+    let team = room.world.entities[0].team;
+    let enemy = 5;
+    let actor = room.world.entities[enemy].id;
+    room.world.entities[enemy].bot = false;
+    room.world.tick = CAMP_SPAWN_TICK - 1;
+    room.tick();
+    let camp = room
+        .world
+        .entities
+        .iter()
+        .enumerate()
+        .position(|(i, e)| {
+            e.type_id == EntityTemplate::HealingTreant.as_raw()
+                && !room.world.visible_index(team, i)
+        })
+        .unwrap();
+    let owner = room.world.entities[camp].id;
+    let origin = room.world.entities.position(camp);
+    room.world.entities.set_position(
+        enemy,
+        Position {
+            x: origin.x + 1.35,
+            ..origin
+        },
+    );
+    room.world.command(actor, Command::Attack(owner)).unwrap();
+    let rooted = |room: &Room| {
+        room.world
+            .active_actor_buffs(actor)
+            .iter()
+            .any(|b| b.source == owner && b.kind == SimBuffKind::Root)
+    };
+    for _ in 0..5 * TICK_HZ {
+        room.tick();
+        if rooted(&room) {
+            break;
+        }
+    }
+    assert!(rooted(&room));
+    assert!(!room.world.visible_index(team, enemy));
+    let mut opening = crate::modes::scene::rise_opening(&mut room, 0).unwrap();
+    let mut view = View::default();
+    view.declarations_at(&opening, room.world.tick);
+    assert!(view.knows(actor) && !view.knows(owner));
+    room.ability_wire
+        .append_reconnect_frames(&room.world, team, &mut opening);
+    assert!(!opening.iter().any(|m| matches!(
+        m.fields(), Ok(Fields::BuffApplication(app))
+            if app.prefix.target == u32::from(wire_id(actor))
+                && app.prefix.source == u32::from(wire_id(owner))
+    )));
+}
+
+#[tokio::test]
 async fn only_solo_rise_restores_a_declared_living_enemy_in_fog() {
     let (_, _, shared, _, _) = crate::protocol_invariants_tests::confirm_seeded_solo_room(
         KnownQueue::SoloBots.as_str(),

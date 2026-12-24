@@ -511,21 +511,24 @@ fn append_allowed_buffs(
         {
             continue;
         }
-        if let Some(wire) = wire {
-            wire.resume_instance(world.tick, &mut buff);
-        }
-        if matches!(buff.kind, SimBuffKind::Slow | SimBuffKind::MoveSpeedBoost) {
-            if let Some(definition) = crate::abilities::hero_wire::resolve_sim_buff_for_actor(
-                world,
-                buff.target,
-                buff.source,
-                buff.kind,
-            ) {
-                encode_buff_definition(&buff, definition, out);
+        let definition = match buff.kind {
+            SimBuffKind::Slow | SimBuffKind::MoveSpeedBoost => {
+                crate::abilities::hero_wire::resolve_sim_buff_for_actor(
+                    world,
+                    buff.target,
+                    buff.source,
+                    buff.kind,
+                )
             }
-        } else {
-            encode_active_sim_buff(&buff, out);
+            _ => crate::abilities::sim_buff_to_wire(buff.kind),
+        };
+        let Some(definition) = definition else {
+            continue;
+        };
+        if let Some(wire) = wire {
+            wire.resume_instance(world.tick, &mut buff, definition);
         }
+        encode_buff_definition(&buff, definition, out);
     }
 }
 
@@ -921,7 +924,13 @@ impl MirroredActor {
         let Some(active) = self.active_move else {
             return;
         };
-        let speed = active.speed.max(self.effective_speed()).max(0.0);
+        // A hero's walk sample includes client-local slows and boosts. StatBlock
+        // 18 alone can be faster than the walk (e.g. Grumpjaw's bite).
+        let speed = if self.is_hero {
+            active.speed
+        } else {
+            active.speed.max(self.effective_speed())
+        };
         if speed <= 0.0 {
             return;
         }
@@ -2421,6 +2430,35 @@ mod tests {
                 .collect::<Vec<_>>(),
             [Opcode::MoveToCorrection]
         );
+    }
+
+    #[test]
+    fn hero_prediction_tracks_a_local_slow_and_its_expiry_without_corrections() {
+        let world = World::new(3, 2);
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 14;
+        spawn.position = [0.; 3];
+        spawn.move_speed = 3.9;
+        spawn.move_speed_bonus = 0.;
+        spawn.move_speed_pct = 0.;
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        mirror.record_move_issued(1, Position { x: 20., y: 0. }, None, spawn.move_speed, 0);
+        // Blitz 7576ff74: Grumpjaw A slows Reza by 65% for 2.5s.
+        let mut pos = Position { x: 0., y: 0. };
+        let mut out = Vec::new();
+        for tick in 1..=4 * TICK_HZ {
+            let speed = if tick <= 5 * TICK_HZ / 2 {
+                spawn.move_speed * 0.35
+            } else {
+                spawn.move_speed
+            };
+            mirror.update_active_move_speed(1, speed);
+            pos.x += speed / TICK_HZ as f32;
+            assert!(!mirror.protective_position_sync(1, pos, unexpected_elevation, tick, &mut out));
+        }
+        assert!(out.is_empty());
+        assert!((mirror.get(1).unwrap().predicted_pos.x - pos.x).abs() < 1e-4);
     }
 
     #[test]
