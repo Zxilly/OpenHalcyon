@@ -3211,6 +3211,10 @@ static SHIN_VARIANTS: &[AbilityVariantSpec] = &[
     variant(
         HeroSlot::A2,
         sub("Ability__Shin__A1", CastTargeting::Directional)
+            .with_cost(ValueSpec::var(
+                "Energy Cost",
+                [60.0, 70.0, 80.0, 90.0, 100.0],
+            ))
             .with_range(ValueSpec::var("Range", [8.0, 8.0, 8.0, 8.0, 9.0]))
             .with_cd(ValueSpec::var("Cooldown", [6.0, 5.5, 5.0, 4.5, 3.0]))
             .with_exec(shin_a_cast),
@@ -3218,6 +3222,10 @@ static SHIN_VARIANTS: &[AbilityVariantSpec] = &[
     variant(
         HeroSlot::B2,
         sub("Ability__Shin__B1", CastTargeting::GroundPoint)
+            .with_cost(ValueSpec::var(
+                "Energy Cost",
+                [60.0, 65.0, 70.0, 75.0, 80.0],
+            ))
             .with_range(ValueSpec::var("Range", [6.0; 5]))
             .with_cd(ValueSpec::var("Cooldown", [8.0, 7.5, 7.0, 6.5, 6.0]))
             .with_exec(shin_b_cast),
@@ -3226,6 +3234,7 @@ static SHIN_VARIANTS: &[AbilityVariantSpec] = &[
         HeroSlot::C2,
         sub("Ability__Shin__C2", CastTargeting::GroundPoint)
             .with_max_rank(3)
+            .with_cost(ValueSpec::var3("ENERGY COST", [100.0, 120.0, 140.0]))
             .with_range(ValueSpec::constant(7.5))
             .with_cd(ValueSpec::var3("COOLDOWN", [60.0, 50.0, 40.0]))
             .with_exec(shin_c_cast),

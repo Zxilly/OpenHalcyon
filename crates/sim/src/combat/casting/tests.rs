@@ -936,6 +936,37 @@ fn cast_release_rechecks_the_owner_before_a_prepaid_channel_or_callback() {
 }
 
 #[test]
+fn shin_variants_debit_ranked_energy_on_cast() {
+    for (slot, variant, costs) in [
+        (A, HeroSlot::A2, &[60., 70., 80., 90., 100.][..]),
+        (B, HeroSlot::B2, &[60., 65., 70., 75., 80.][..]),
+        (C, HeroSlot::C2, &[100., 120., 140.][..]),
+    ] {
+        for (rank, cost) in costs.iter().enumerate() {
+            let mut w = aral("Shin");
+            let mut ranks = [1; 3];
+            ranks[slot.idx()] = rank as u8 + 1;
+            w.entities.set_ability_ranks(0, ranks);
+            // Select the alternate form without entering a free recast window.
+            w.entities.hero_kit_or_insert(0).form = 1;
+            let before = w.entities.energy(0);
+            let target = Point(Position { x: 2., y: 4. });
+            w.command(1, Command::Cast { slot, target }).unwrap();
+            let cast = w.entities.cast(0).unwrap();
+            assert_eq!(cast.variant.unwrap().action, variant);
+            w.tick = cast.release;
+            w.advance_cast(0, &mut Vec::new());
+            assert_eq!(
+                before - w.entities.energy(0),
+                *cost,
+                "{variant:?} rank {}",
+                rank + 1
+            );
+        }
+    }
+}
+
+#[test]
 fn cast_rejects_a_changed_recast_stage_even_when_the_ability_id_is_the_same() {
     let mut w = aral("Kensei");
     let deadline = w.tick + 100;

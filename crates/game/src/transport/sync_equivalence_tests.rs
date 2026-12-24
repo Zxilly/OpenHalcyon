@@ -1320,12 +1320,13 @@ fn listed(failure: &Failure) -> bool {
                 && failure.queue == KnownQueue::BlitzBotsSolo
                 && failure.phase == Phase::KeyframeSeek
         }
-        // Hero declarations carry a stale height. A rejoining Rise seat never
-        // showed it, so that case stays strict.
-        Field::Elevation => {
-            failure.queue != KnownQueue::SoloBots
-                || matches!(failure.phase, Phase::Observer | Phase::ObserverWithoutScene)
-        }
+        Field::Elevation => match failure.queue {
+            KnownQueue::CasualAral => false,
+            KnownQueue::SoloBots => {
+                matches!(failure.phase, Phase::Observer | Phase::ObserverWithoutScene)
+            }
+            _ => true,
+        },
         Field::Buff(definition) => LISTED_BUFFS
             .iter()
             .any(|&listed| listed as u16 == definition),
@@ -1400,7 +1401,6 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::Rebooting,
     BuffDefinition::RiverCombatLockout,
     BuffDefinition::SawRoadieRun,
-    BuffDefinition::ShopCanShopIcon,
     BuffDefinition::ShowGloballyVisible,
     BuffDefinition::Silence,
     BuffDefinition::SkaarfBurn,
@@ -1699,7 +1699,6 @@ fn repeat(test: &str, queue: KnownQueue, seed: u64, field: Field) {
 }
 
 #[tokio::test]
-#[ignore = "discovered sync bug: ARAL hero declarations keep the fountain height after a rejoin"]
 async fn sync_equivalence_repro_elevation() {
     repeat(
         "sync_equivalence_repro_elevation",
@@ -1710,7 +1709,6 @@ async fn sync_equivalence_repro_elevation() {
 }
 
 #[tokio::test]
-#[ignore = "discovered sync bug: the live client keeps ShopCanShopIcon that a rejoin does not send"]
 async fn sync_equivalence_repro_shop_icon() {
     repeat(
         "sync_equivalence_repro_shop_icon",

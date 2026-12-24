@@ -202,23 +202,12 @@ fn begin(
             permission = app.to_message().expect("remaining shop permission");
         }
     }
-    let icon = room.allocate_combat_buff_instance();
-    let notification = BuffApplication {
-        prefix: BuffPrefix {
-            target: actor,
-            source,
-            instance: icon,
-            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
-            definition: Buff::ShopCanShopIcon.as_raw(),
-        },
-        extras: opening_pad.map(|_| BuffExtras {
-            stacks: 1,
-            words: [0; 4],
-        }),
-        suffix: &[],
-    }
-    .to_message()
-    .expect("ARAL shop notification");
+    let icon = if opening_pad.is_some() && room.world.tick < OPENING_EXPIRY {
+        opening_icon(actor)
+    } else {
+        room.allocate_combat_buff_instance()
+    };
+    let notification = shop_icon(actor, source, icon, opening_pad.is_some());
     let tick = room.world.tick;
     let visit = Visit {
         icon,
@@ -228,6 +217,34 @@ fn begin(
         opening_pad,
     };
     (visit, [permission, notification])
+}
+
+const OPENING_EXPIRY: u64 = halcyon_sim::ARAL_PREP_TICKS + GRANT_TICKS;
+
+fn opening_icon(actor: u32) -> u32 {
+    super::scene::spawn_stage::periodic_instance(
+        Buff::ShopCanShopIcon,
+        actor - u32::from(wire_id(0)),
+    )
+}
+
+fn shop_icon(actor: u32, source: u32, icon: u32, extended: bool) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix {
+            target: actor,
+            source,
+            instance: icon,
+            duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+            definition: Buff::ShopCanShopIcon.as_raw(),
+        },
+        extras: extended.then_some(BuffExtras {
+            stacks: 1,
+            words: [0; 4],
+        }),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("ARAL shop notification")
 }
 
 /// Seed only the heroes and shops actually sent in this seat's snapshot.
@@ -299,13 +316,38 @@ pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
                 mid,
             ));
         }
-        let on_pad = room.world.in_spawn_stage(team, at);
+        let countdown = room.world.tick <= halcyon_sim::ARAL_PREP_TICKS;
+        let on_pad = countdown || room.world.in_spawn_stage(team, at);
+        let at = if countdown {
+            room.world.aral_hero_pad(id).unwrap_or(at)
+        } else {
+            at
+        };
         let keeper = state.keeper(team, at);
         let grants = on_pad.then(|| {
             let (visit, grants) = begin(room, actor, keeper.unwrap_or(actor), Some(at));
             state.visits[index] = Some(visit);
             grants
         });
+        // Leaving at unlock keeps the public icon until the last pulse expires.
+        // Restore only that icon, without granting new access outside the pad.
+        if !on_pad && room.world.tick < OPENING_EXPIRY {
+            let pad = room.world.aral_hero_pad(id).unwrap_or(at);
+            let icon = opening_icon(actor);
+            effects.push(shop_icon(
+                actor,
+                state.keeper(team, pad).unwrap_or(actor),
+                icon,
+                false,
+            ));
+            state.visits[index] = Some(Visit {
+                icon,
+                expires: OPENING_EXPIRY,
+                stage_due: room.world.tick,
+                keeper_due: room.world.tick,
+                opening_pad: None,
+            });
+        }
         // The two pads within a keeper's radius get their permission
         // before the hero's own stage sequence. See ff8a37e1 #629..685.
         if keeper.is_some()
