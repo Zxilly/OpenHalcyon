@@ -3,7 +3,7 @@
 //! Two rooms run the same seeded match. One keeps its first connection and the
 //! other drops and rejoins the same seat, so private fields are comparable too.
 //! Both sides are judged only by the packets they receive.
-use super::{Delivery, recording::keyframe};
+use super::{Delivery, Viewer, recording::keyframe};
 use crate::host::manager::{Rooms, Shared};
 use crate::protocol_invariants_tests::confirm_seeded_solo_room;
 use crate::replication::{Batch, messages::wire_id};
@@ -11,10 +11,11 @@ use crate::{Message, Opcode, Room, RoomPhase};
 use halcyon_data::{EntityTemplate, GameData};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    ActorResource, ActorRespawnBody, BuffChange, BuffDefinition, ClearAbilityOverrideBody,
-    DeathBody, DestroyEntityBody, EntitySpawnBody, Fields, ForcedMove, HeroDeathState,
-    HeroSpawnBody, ImpactBody, LevelUpBody, MoveAndFaceBody, MoveToBody, OverrideAbilityBody,
-    PositionBody, ResourceChange, ServerMoveBody, StopActorBody, TeleportToBody,
+    ActorDeadBody, ActorResource, ActorRespawnBody, BuffApplication, BuffChange, BuffDefinition,
+    BuffPrefix, ClearAbilityOverrideBody, DeathBody, DestroyEntityBody, EntitySpawnBody, Fields,
+    ForcedMove, HeroDeathState, HeroSpawnBody, ImpactBody, LevelUpBody, MoveAndFaceBody,
+    MoveToBody, OverrideAbilityBody, PositionBody, ResourceChange, ServerMoveBody, StopActorBody,
+    TeleportToBody,
 };
 use halcyon_sim::{AbilitySlot, CastTarget, Command, Kind, Position, TICK_HZ};
 use halcyon_types::{MatchHost, Reservation};
@@ -55,7 +56,7 @@ const SIGHT_REFRESHES: [BuffDefinition; 4] = [
     BuffDefinition::GloballyVisible,
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ClientLifeState {
     Alive,
     Dead,
@@ -63,12 +64,114 @@ enum ClientLifeState {
 
 #[derive(Clone, Copy, Debug)]
 struct ActiveWireBuff {
-    definition: u16,
+    prefix: BuffPrefix,
+    /// Compact handle actually sent to this seat. Allocators are room-local.
+    wire_instance: u32,
     stacks: u32,
     /// `None` persists until a cancellation.
     expires: Option<u64>,
     /// Granted for at most `BRIEF_SECONDS`.
     brief: bool,
+}
+
+impl ActiveWireBuff {
+    fn survives_death(&self) -> bool {
+        let prefix = self.prefix;
+        let Some(definition) = BuffDefinition::from_raw(prefix.definition) else {
+            // An unknown extension needs an explicit end.
+            return true;
+        };
+        // Controllers and timers observed across deaths in recording::keyframe
+        // can outlive the ordinary native death cleanup.
+        crate::modes::scene::hero_passives::persists_through_death(prefix)
+            || crate::abilities::hero_wire::idris::permanent_paths(prefix).is_some()
+            || crate::replication::rise_map::survives_death(prefix)
+            || (prefix.target == prefix.source
+                && match definition {
+                    BuffDefinition::RebootCooldown => self.expires.is_some(),
+                    BuffDefinition::GlaiveAbilityPerkBloodsong => {
+                        self.expires.is_none()
+                            && prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS
+                    }
+                    _ => false,
+                })
+            || survives_native_death(definition)
+    }
+}
+
+/// Known definitions with f2c=1 in kindred_buffs_table.json. All other
+/// known effects (including Stunned and IdrisABarrier) clear locally.
+fn survives_native_death(definition: BuffDefinition) -> bool {
+    use BuffDefinition as Buff;
+    matches!(
+        definition,
+        Buff::AttachCamera
+            | Buff::Invulnerable
+            | Buff::Revealed
+            | Buff::BlitzGloballyVisible
+            | Buff::BlitzTurretStats
+            | Buff::ShopGrantStoreAccessLevelDefaultStore
+            | Buff::ShopGrantStoreAccess5v5Base
+            | Buff::NexusLifeTimePfx
+            | Buff::NexusHitReactKraken
+            | Buff::TurretDamageAmp
+            | Buff::TurretShredsMinions
+            | Buff::TurretAttackableTarget
+            | Buff::TurretBackdoorBarrier
+            | Buff::TurretBackdoorBarrier5v5
+            | Buff::TurretDamageReduction5v5
+            | Buff::TurretGainPowerOverTime5v5
+            | Buff::TurretGainPowerPayload5v5
+            | Buff::TurretHitReactKraken
+            | Buff::TurretInvulnerable
+            | Buff::TurretInvulnerableFlyout
+            | Buff::VainNodeBackdoorBarrier
+            | Buff::ItemBonesawArmorShred
+            | Buff::ItemTeleportBootsStructureBarrier
+            | Buff::ItemSpellfireDamage
+            | Buff::AdagioArcaneFire
+            | Buff::GlaiveCritPfx
+            | Buff::KrulSpectralSmiteDebuff
+            | Buff::SkaarfBurn
+            | Buff::VoxResonanceProc
+            | Buff::VoxHitBySoundwave
+            | Buff::VoxEchoChamberBounce
+            | Buff::SkyeLockedOnTarget
+            | Buff::SkyeHardLockIndicator
+            | Buff::SkyeMissileHit
+            | Buff::BlackfeatherAImpactEffect
+            | Buff::BlackfeatherHeartThrob
+            | Buff::ReimFrostDoT
+            | Buff::KestrelTrapDamage
+            | Buff::LyraSpiritFlameHarm
+            | Buff::LanceGuardImpact
+            | Buff::LanceAutoAttackImpact
+            | Buff::LanceCritAttackImpact
+            | Buff::LanceEmpoweredAutoAttackImpact
+            | Buff::LanceBImpact
+            | Buff::BaptisteBTetherTarget
+            | Buff::BaptisteUltimateDot
+            | Buff::LyraBulwarkImmunity
+            | Buff::MaleneShadowBurst
+            | Buff::VaryaBeamDamage
+            | Buff::VaryaBeamFx
+            | Buff::VaryaChainBeamPrimary
+            | Buff::VaryaChainBeamSecondary
+            | Buff::VaryaSpearImpact
+            | Buff::VaryaSpearBeam
+            | Buff::VaryaBDamageBeam
+            | Buff::MagnusPerkProcDamagePfx
+            | Buff::MagnusCDamagePfx
+            | Buff::AnkaADaggerMark
+            | Buff::CaineCDamage
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct ComparedBuff {
+    definition: u16,
+    stacks: u32,
+    instance: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -119,46 +222,40 @@ impl WireActorView {
     fn impact(&mut self, operand: f32) {
         let mut damage = -operand;
         if damage > 0. {
-            for shield in [&mut self.fortified, &mut self.barrier] {
-                let absorbed = shield.min(damage);
-                *shield -= absorbed;
-                damage -= absorbed;
-            }
+            let blocked = self.barrier.min(damage);
+            self.barrier -= blocked;
+            damage -= blocked;
+            let fortified = self.fortified.min(damage * 0.5);
+            self.fortified -= fortified;
+            damage -= fortified;
         }
         self.hp = (self.hp - damage).max(0.);
     }
 
     /// Persistent instances must match one for one. A timed aura is renewed by
     /// overlapping instances, so only its presence and stacks are comparable.
-    fn definitions(&self, tick: u64) -> Vec<(u16, u32)> {
-        let row = |buff: &ActiveWireBuff| (buff.definition, buff.stacks);
-        let mut timed: Vec<_> = self
-            .buffs
-            .values()
-            // Either side may already have dropped a buff on its last ticks.
-            .filter(|buff| {
-                !buff.brief
-                    && buff
-                        .expires
-                        .is_some_and(|at| at > tick + 2 * EXPIRY_SLACK_TICKS)
+    fn definitions(&self, tick: u64) -> BTreeSet<ComparedBuff> {
+        self.buffs
+            .iter()
+            .filter_map(|(&instance, buff)| {
+                let definition = buff.prefix.definition;
+                // Either side may already have dropped a timed buff on its last ticks.
+                if let Some(at) = buff.expires
+                    && (buff.brief
+                        || at <= tick + 2 * EXPIRY_SLACK_TICKS
+                        || SIGHT_REFRESHES
+                            .iter()
+                            .any(|sight| sight.as_raw() == definition))
+                {
+                    return None;
+                }
+                Some(ComparedBuff {
+                    definition,
+                    stacks: buff.stacks,
+                    instance: buff.expires.is_none().then_some(instance),
+                })
             })
-            .map(row)
-            .collect();
-        timed.sort_unstable();
-        timed.dedup();
-        let persistent = self
-            .buffs
-            .values()
-            .filter(|buff| buff.expires.is_none())
-            .map(row);
-        timed.extend(persistent);
-        timed.retain(|(definition, _)| {
-            SIGHT_REFRESHES
-                .iter()
-                .all(|sight| sight.as_raw() != *definition)
-        });
-        timed.sort_unstable();
-        timed
+            .collect()
     }
 }
 
@@ -193,6 +290,47 @@ impl WireClientModel {
                 buff.expires
                     .is_none_or(|at| at + EXPIRY_SLACK_TICKS >= tick)
             });
+        }
+    }
+
+    /// Twin rooms can allocate different compact IDs. Compare the grant keys
+    /// across rooms, and the actual wire handles across connections to one room.
+    fn ingest_delivery(&mut self, batch: &[Message], wire: &[Message], tick: u64) {
+        self.ingest(batch, tick);
+        for (original, sent) in batch.iter().zip(wire) {
+            if !matches!(
+                original.known_opcode(),
+                Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended)
+            ) {
+                continue;
+            }
+            if let (Ok(Fields::BuffApplication(grant)), Ok(Fields::BuffApplication(encoded))) =
+                (original.fields(), sent.fields())
+                && let Some(buff) = self.buff_mut(grant.prefix.target, grant.prefix.instance)
+            {
+                buff.wire_instance = encoded.prefix.instance;
+            }
+        }
+    }
+
+    fn assert_restored_handles(&self, previous: &Self) {
+        for (&actor, view) in &self.actors {
+            let Some(old) = previous.actors.get(&actor) else {
+                continue;
+            };
+            for (&instance, buff) in &view.buffs {
+                if let Some(prior) = old.buffs.get(&instance)
+                    && prior.prefix.definition == buff.prefix.definition
+                    && prior.expires.is_none()
+                    && buff.expires.is_none()
+                {
+                    assert_eq!(
+                        prior.wire_instance, buff.wire_instance,
+                        "rejoined actor {actor} changed handle for {:?}",
+                        buff.prefix
+                    );
+                }
+            }
         }
     }
 
@@ -326,12 +464,15 @@ impl WireClientModel {
             if let Some(actor) = self.actors.get_mut(&impact.target) {
                 actor.impact(impact.operand);
             }
-        } else if message.is(Opcode::ActorDeath) {
-            if let Some(actor) = self
-                .actors
-                .get_mut(&DeathBody::read_body(body).unwrap().victim)
-            {
+        } else if message.is(Opcode::ActorDeath) || message.is(Opcode::ActorDead) {
+            let victim = if message.is(Opcode::ActorDeath) {
+                DeathBody::read_body(body).unwrap().victim
+            } else {
+                ActorDeadBody::read_body(body).unwrap().actor
+            };
+            if let Some(actor) = self.actors.get_mut(&victim) {
                 actor.life = ClientLifeState::Dead;
+                actor.buffs.retain(|_, buff| buff.survives_death());
                 (actor.hp, actor.barrier, actor.fortified) = (0., 0., 0.);
             }
         } else if message.is(Opcode::ActorRespawn) {
@@ -438,7 +579,8 @@ impl WireClientModel {
             actor.buffs.insert(
                 prefix.instance,
                 ActiveWireBuff {
-                    definition: prefix.definition,
+                    prefix,
+                    wire_instance: prefix.instance,
                     stacks: application
                         .extras
                         .map_or(1, |extras| u32::from(extras.stacks)),
@@ -456,7 +598,7 @@ impl WireClientModel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Field {
-    Declared,
+    Declared(ClientLifeState),
     Life,
     Position,
     Elevation,
@@ -492,7 +634,7 @@ impl Phase {
             Self::Observer => {
                 matches!(
                     field,
-                    Field::Declared | Field::Life | Field::Position | Field::Elevation
+                    Field::Declared(_) | Field::Life | Field::Position | Field::Elevation
                 )
             }
             // Compared with the other spectator, which has the same opening.
@@ -523,22 +665,6 @@ impl fmt::Display for Mismatch {
     }
 }
 
-/// The rows of `left` that have no partner in `right`.
-fn unmatched(left: &[(u16, u32)], right: &[(u16, u32)]) -> Vec<(u16, u32)> {
-    let mut rest = right.to_vec();
-    left.iter()
-        .copied()
-        .filter(|row| match rest.iter().position(|other| other == row) {
-            Some(at) => {
-                rest.swap_remove(at);
-                false
-            }
-            None => true,
-        })
-        .collect()
-}
-
-/// Compare every hero that `expected` declares.
 fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> Vec<Mismatch> {
     let mut out = Vec::new();
     let visible = |actor: &WireActorView| expected.fog.is_none_or(|team| team == actor.team);
@@ -557,7 +683,7 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
             });
         };
         let Some(b) = actual.actors.get(&id) else {
-            push(Field::Declared, "declared".into(), "missing".into());
+            push(Field::Declared(a.life), "declared".into(), "missing".into());
             continue;
         };
         if a.life != b.life {
@@ -623,18 +749,18 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
             }
         }
         let (left, right) = (a.definitions(tick), b.definitions(tick));
-        for (definition, stacks) in unmatched(&left, &right) {
+        for buff in left.difference(&right) {
             push(
-                Field::Buff(definition),
-                format!("{stacks} stacks"),
+                Field::Buff(buff.definition),
+                format!("{buff:?}"),
                 "absent".into(),
             );
         }
-        for (definition, stacks) in unmatched(&right, &left) {
+        for buff in right.difference(&left) {
             push(
-                Field::Buff(definition),
+                Field::Buff(buff.definition),
                 "absent".into(),
-                format!("{stacks} stacks"),
+                format!("{buff:?}"),
             );
         }
         if a.ability_overrides != b.ability_overrides {
@@ -740,13 +866,20 @@ impl Client {
         room.seats[seat].world_actor_written = true;
         room.world_connected(seat, channel);
         let tick = room.world.tick;
+        let reservation = room
+            .wire_buff_instances
+            .reserve_for(Viewer::Peer(generation), &batch);
         drop(room);
         (self.generation, self.rx) = (generation, rx);
-        self.model = WireClientModel {
-            owner: Some(FIRST_HERO_ACTOR),
-            ..Default::default()
-        };
-        self.model.ingest(&batch, tick);
+        let previous = std::mem::replace(
+            &mut self.model,
+            WireClientModel {
+                owner: Some(FIRST_HERO_ACTOR),
+                ..Default::default()
+            },
+        );
+        self.model
+            .ingest_delivery(&batch, &reservation.rewritten(&batch).unwrap(), tick);
         if self.queue == KnownQueue::BlitzBotsSolo {
             self.model.fog = self
                 .model
@@ -756,6 +889,7 @@ impl Client {
         }
         self.history.push((tick, batch));
         self.drain(tick);
+        self.model.assert_restored_handles(&previous);
     }
 
     fn disconnect(&mut self) {
@@ -776,10 +910,24 @@ impl Client {
     }
 
     fn drain(&mut self, tick: u64) {
-        let batch: Batch = std::iter::from_fn(|| self.rx.try_recv().ok())
-            .flat_map(Delivery::into_records)
-            .collect();
-        self.model.ingest(&batch, tick);
+        let mut batch = Batch::new();
+        while let Ok(delivery) = self.rx.try_recv() {
+            let messages = delivery.messages();
+            let wire = match delivery.reservation() {
+                Some(reservation) => reservation.rewritten(messages),
+                None => self
+                    .room
+                    .lock()
+                    .unwrap()
+                    .wire_buff_instances
+                    .rewritten(messages),
+            }
+            .unwrap();
+            self.model.ingest_delivery(messages, &wire, tick);
+            batch.extend(delivery.into_records());
+        }
+        // Advance local expiry even on ticks without packets.
+        self.model.ingest(&[], tick);
         self.history.push((tick, batch));
     }
 }
@@ -958,6 +1106,13 @@ struct Spectator {
 }
 
 impl Spectator {
+    fn open(room: &mut Room, actors: &[usize], native_scene: bool) -> Self {
+        let (rx, declarations) = room.test_spectator_with(actors, native_scene);
+        let mut model = WireClientModel::default();
+        model.ingest(&declarations, room.world.tick);
+        Self { rx, model }
+    }
+
     fn drain(&mut self, tick: u64) {
         let batch: Batch = std::iter::from_fn(|| self.rx.try_recv().ok())
             .flatten()
@@ -984,19 +1139,9 @@ impl Run {
         let spectators = {
             let mut room = continuous.room.lock().unwrap();
             let actors: Vec<_> = heroes(&room).collect();
-            [
-                room.test_spectator(&actors),
-                room.test_spectator_without_scene(&actors),
-            ]
-            .map(|rx| Spectator {
-                rx,
-                // The declarations match the seat's own opening.
-                model: WireClientModel {
-                    owner: None,
-                    ..continuous.model.clone()
-                },
-            })
-            .into()
+            [true, false]
+                .map(|native_scene| Spectator::open(&mut room, &actors, native_scene))
+                .into()
         };
         let mut run = Self {
             spectators,
@@ -1170,8 +1315,10 @@ fn listed(failure: &Failure) -> bool {
     match field {
         Field::Life | Field::Position => false,
         // A Blitz keyframe omits a hero that is dead.
-        Field::Declared => {
-            failure.queue == KnownQueue::BlitzBotsSolo && failure.phase == Phase::KeyframeSeek
+        Field::Declared(life) => {
+            life == ClientLifeState::Dead
+                && failure.queue == KnownQueue::BlitzBotsSolo
+                && failure.phase == Phase::KeyframeSeek
         }
         // Hero declarations carry a stale height. A rejoining Rise seat never
         // showed it, so that case stays strict.
@@ -1367,6 +1514,146 @@ fn assert_equivalent(test: &str, failures: &[Failure]) {
         .filter(|failure| seen.insert((failure.mismatch.field, failure.mismatch.template)))
         .collect();
     report(test, &unlisted);
+}
+
+fn declared_hero() -> WireClientModel {
+    let mut model = WireClientModel::default();
+    let mut spawn = HeroSpawnBody::new(
+        EntityTemplate::Idris.as_raw().into(),
+        0,
+        FIRST_HERO_ACTOR,
+        1,
+        16,
+    );
+    spawn.hp = 100.;
+    spawn.max_hp = 100.;
+    model.ingest(&[spawn.encode()], 0);
+    model
+}
+
+fn grant(definition: BuffDefinition, instance: u32, seconds: f32) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(FIRST_HERO_ACTOR, instance, definition, seconds),
+        extras: None,
+        suffix: &[],
+    }
+    .to_message()
+    .unwrap()
+}
+
+#[test]
+fn impact_spends_barrier_then_fortifies_half_the_remainder() {
+    for (barrier, fortified, remaining) in [
+        (0., 40., (0., 30., 90.)),
+        (8., 40., (0., 34., 94.)),
+        (8., 3., (0., 0., 91.)),
+        (25., 40., (5., 40., 100.)),
+    ] {
+        let mut model = declared_hero();
+        let actor = model.actors.get_mut(&FIRST_HERO_ACTOR).unwrap();
+        (actor.barrier, actor.fortified) = (barrier, fortified);
+        actor.impact(-20.);
+        assert_eq!((actor.barrier, actor.fortified, actor.hp), remaining);
+    }
+}
+
+#[test]
+fn death_clears_local_effects_but_preserves_respawn_grants() {
+    for death in [
+        Message::actor_death(FIRST_HERO_ACTOR, FIRST_HERO_ACTOR + 1),
+        ActorDeadBody {
+            actor: FIRST_HERO_ACTOR,
+        }
+        .encode_padded(),
+    ] {
+        let mut model = declared_hero();
+        model.ingest(
+            &[
+                grant(BuffDefinition::Stunned, 1, 3.),
+                grant(BuffDefinition::IdrisABarrier, 2, -1.),
+                grant(BuffDefinition::Invulnerable, 3, 5.),
+                grant(BuffDefinition::IdrisPerkWeaponPath, 4, -1.),
+                death,
+            ],
+            1,
+        );
+        assert_eq!(
+            model.actors[&FIRST_HERO_ACTOR]
+                .buffs
+                .keys()
+                .copied()
+                .collect::<Vec<_>>(),
+            [3, 4]
+        );
+    }
+}
+
+#[test]
+fn persistent_grants_require_the_same_instance_but_timed_auras_can_overlap() {
+    let mut live = declared_hero();
+    let mut restored = live.clone();
+    let aura = |id, seconds| grant(BuffDefinition::Slow, id, seconds);
+    live.ingest(&[aura(1, 5.), aura(2, 4.)], 1);
+    restored.ingest(&[aura(3, 5.)], 1);
+    assert!(compare(&live, &restored, 1).is_empty());
+    live.ingest(&[aura(4, -1.)], 1);
+    restored.ingest(&[aura(5, -1.)], 1);
+    assert!(
+        compare(&live, &restored, 1)
+            .iter()
+            .any(|m| m.field == Field::Buff(BuffDefinition::Slow.as_raw()))
+    );
+}
+
+#[test]
+#[should_panic(expected = "changed handle")]
+fn reconnect_rejects_a_remapped_persistent_wire_handle() {
+    let mut live = declared_hero();
+    let mut restored = live.clone();
+    let effect = |id| grant(BuffDefinition::IdrisPerkWeaponPath, id, -1.);
+    let internal = [effect(100_000)];
+    live.ingest_delivery(&internal, &[effect(7000)], 1);
+    restored.ingest_delivery(&internal, &[effect(7001)], 2);
+    restored.assert_restored_handles(&live);
+}
+
+#[tokio::test]
+async fn blitz_spectators_start_with_their_own_slots_and_see_both_teams() {
+    let client = Client::open(KnownQueue::BlitzBotsSolo, FIRST_SEED);
+    let mut room = client.room.lock().unwrap();
+    let actors: Vec<_> = heroes(&room).collect();
+    for native_scene in [true, false] {
+        let model = Spectator::open(&mut room, &actors, native_scene).model;
+        assert_eq!(model.slots[&16], FIRST_HERO_ACTOR);
+        assert_eq!(model.owner, None);
+        assert_eq!(model.fog, None);
+        assert!(model.actors.values().all(|actor| actor.buffs.is_empty()));
+        assert_eq!(
+            compare(&model, &WireClientModel::default(), room.world.tick).len(),
+            actors.len()
+        );
+    }
+}
+
+#[test]
+fn blitz_seek_only_allows_missing_dead_heroes() {
+    let mut model = declared_hero();
+    for life in [ClientLifeState::Alive, ClientLifeState::Dead] {
+        model.actors.get_mut(&FIRST_HERO_ACTOR).unwrap().life = life;
+        let mismatch = compare(&model, &WireClientModel::default(), 1)
+            .pop()
+            .unwrap();
+        let mut failure = Failure {
+            queue: KnownQueue::BlitzBotsSolo,
+            seed: FIRST_SEED,
+            tick: 1,
+            phase: Phase::KeyframeSeek,
+            mismatch,
+        };
+        assert_eq!(listed(&failure), life == ClientLifeState::Dead);
+        failure.phase = Phase::PostReconnectSnapshot;
+        assert!(!listed(&failure));
+    }
 }
 
 #[tokio::test]

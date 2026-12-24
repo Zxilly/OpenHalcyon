@@ -9,38 +9,31 @@ impl Room {
     /// Live observer connection with only the specified actor declarations.
     /// An opposing seat still has team visibility and its own controller.
     pub(crate) fn test_spectator(&mut self, actors: &[usize]) -> mpsc::Receiver<Batch> {
-        let scene = tower_aggro::ObserverScene::new(self);
-        assert!(scene.is_some());
-        self.test_spectator_with(actors, scene)
+        self.test_spectator_with(actors, true).0
     }
 
-    /// The same connection without a native scene, as in unsupported queues.
-    pub(crate) fn test_spectator_without_scene(
+    pub(crate) fn test_spectator_with(
         &mut self,
         actors: &[usize],
-    ) -> mpsc::Receiver<Batch> {
-        self.test_spectator_with(actors, None)
-    }
-
-    fn test_spectator_with(
-        &mut self,
-        actors: &[usize],
-        scene: Option<tower_aggro::ObserverScene>,
-    ) -> mpsc::Receiver<Batch> {
-        let mut view = tower_aggro::View::default();
+        native_scene: bool,
+    ) -> (mpsc::Receiver<Batch>, Batch) {
+        let scene = native_scene.then(|| tower_aggro::ObserverScene::new(self).unwrap());
+        let mut declarations = Batch::new();
+        const FIRST_OBSERVER_SLOT: u8 = 16;
         for &i in actors {
+            let slot = FIRST_OBSERVER_SLOT + u8::try_from(i).unwrap();
             let hero = &self.world.entities[i];
             if hero.kind != halcyon_sim::Kind::Hero {
                 let mut spawn = halcyon_protocol::EntitySpawnBody::new(
                     hero.type_id.into(),
                     0,
                     wire_id(hero.id).into(),
-                    16 + u8::try_from(i).unwrap(),
+                    slot,
                     hero.team + 1,
                 );
                 spawn.hp = self.world.entities.hp(i);
                 spawn.max_hp = self.world.entities.max_hp(i);
-                view.declarations_at(&[spawn.encode()], self.world.tick);
+                declarations.push(spawn.encode());
                 continue;
             }
             let mut spawn = halcyon_protocol::HeroSpawnBody::new(
@@ -48,12 +41,14 @@ impl Room {
                 0,
                 wire_id(hero.id).into(),
                 hero.team.into(),
-                16 + i as u8,
+                slot,
             );
             spawn.hp = self.world.entities.hp(i);
             spawn.max_hp = self.world.entities.max_hp(i);
-            view.declarations_at(&[spawn.encode()], self.world.tick);
+            declarations.push(spawn.encode());
         }
+        let mut view = tower_aggro::View::default();
+        view.declarations_at(&declarations, self.world.tick);
         let (tx, rx) = mpsc::channel(512);
         self.observers.insert(
             Uuid::new_v4(),
@@ -72,7 +67,7 @@ impl Room {
                 expires: Instant::now() + Duration::from_secs(60),
             },
         );
-        rx
+        (rx, declarations)
     }
 }
 
