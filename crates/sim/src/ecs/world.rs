@@ -1180,18 +1180,34 @@ impl Room<'_> {
         mut received: impl FnMut(u32, SlowOrigin) -> bool,
     ) -> f32 {
         let status = self.entities.status(index);
+        let mut strongest = 1_f32;
         let mut visible = 1_f32;
         let mut consider = |source, kind, factor: f32| {
+            // Vain Crystal hits affect simulation only. Including them in
+            // either minimum can hide a weaker, unreported hero slow.
+            if self
+                .entities
+                .gameplay_index(source)
+                .is_some_and(|i| self.entities[i].kind == Kind::Crystal)
+            {
+                return false;
+            }
+            strongest = strongest.min(factor);
             if factor < visible && received(source, kind) {
                 visible = factor;
             }
+            true
         };
-        if let Some(slow) = status.generic_slow(self.tick) {
-            consider(
+        // Ordinary slows share a single buff slot. Use its strongest
+        // non-crystal source, even while a stronger crystal hit is active.
+        for slow in status.generic_slows(self.tick) {
+            if consider(
                 slow.source,
                 SlowOrigin::Buff(crate::SimBuffKind::Slow),
                 slow.factor,
-            );
+            ) {
+                break;
+            }
         }
         for slow in status.ability_slows.iter().filter(|s| s.until > self.tick) {
             consider(slow.source, SlowOrigin::Buff(slow.rule.kind()), slow.factor);
@@ -1199,7 +1215,7 @@ impl Room<'_> {
         for slow in status.item_slows.iter().filter(|s| s.until > self.tick) {
             consider(slow.source, SlowOrigin::Equipment(slow.item), slow.factor);
         }
-        status.active_slow_factor(self.tick) / visible * self.fallback_haste(index)
+        strongest / visible * self.fallback_haste(index)
     }
 
     /// Authoritative movement speed breakdown for the actor at `index`.

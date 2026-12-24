@@ -8,6 +8,9 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub(crate) struct Slow {
     pub source: u32,
+    // Derived from the source kind at application.
+    #[serde(skip)]
+    crystal: bool,
     pub factor: f32,
     pub until: u64,
 }
@@ -284,44 +287,64 @@ impl Status {
     pub(crate) fn slow_from_crystal(&mut self, source: u32, tick: u64) {
         const CRYSTAL_SPEED_FACTOR: f32 = 0.4;
         if !self.blocks_movement_impairment(tick) {
-            self.slow_from(source, CRYSTAL_SPEED_FACTOR, tick + crate::TICK_HZ, tick);
+            self.insert_slow(
+                Slow {
+                    source,
+                    factor: CRYSTAL_SPEED_FACTOR,
+                    until: tick + crate::TICK_HZ,
+                    crystal: true,
+                },
+                tick,
+            );
         }
     }
 
-    /// Keep exactly the slows that can win at some future tick. Factors
-    /// increase from strongest to weakest, and deadlines strictly increase.
-    /// An equal or stronger penalty lasting at least as long wins for the
-    /// entire interval. A weaker long effect can still take over later.
     pub(crate) fn slow_from(&mut self, source: u32, factor: f32, until: u64, tick: u64) {
         if until <= tick || !(0. < factor && factor < 1.) {
             return;
         }
-        self.slows.retain(|slow| slow.until > tick);
-        if self
-            .slows
-            .iter()
-            .any(|s| s.factor <= factor && s.until >= until)
-        {
-            return;
-        }
-        self.slows.retain(|s| s.factor < factor || s.until > until);
-        let index = self.slows.partition_point(|s| s.factor < factor);
-        self.slows.insert(
-            index,
+        self.insert_slow(
             Slow {
                 source,
                 factor,
                 until,
+                crystal: false,
             },
+            tick,
         );
     }
 
+    /// Keep only slows that can still win. Crystal hits compete for the
+    /// simulation minimum but cannot displace a client movement correction.
+    fn insert_slow(&mut self, slow: Slow, tick: u64) {
+        self.slows.retain(|s| s.until > tick);
+        let dominates = |a: &Slow, b: &Slow| {
+            a.crystal == b.crystal && a.factor <= b.factor && a.until >= b.until
+        };
+        if self.slows.iter().any(|s| dominates(s, &slow)) {
+            return;
+        }
+        self.slows.retain(|s| !dominates(&slow, s));
+        // Strongest first. Ties favor the later deadline, then the incumbent.
+        let index = self.slows.partition_point(|s| {
+            s.factor < slow.factor || (s.factor == slow.factor && s.until >= slow.until)
+        });
+        self.slows.insert(index, slow);
+    }
+
+    pub(crate) fn generic_slows(&self, tick: u64) -> impl Iterator<Item = Slow> + '_ {
+        self.slows
+            .iter()
+            .copied()
+            .filter(move |slow| slow.until > tick)
+    }
+
     pub(crate) fn generic_slow(&self, tick: u64) -> Option<Slow> {
-        self.slows.iter().find(|slow| slow.until > tick).copied()
+        self.generic_slows(tick).next()
     }
 
     pub(crate) fn generic_slow_until(&self) -> u64 {
-        self.slows.last().map_or(0, |s| s.until)
+        self.slows.iter().map(|s| s.until).max().unwrap_or_default()
     }
 
     pub(crate) fn generic_slow_remaining(&self, tick: u64) -> u64 {

@@ -728,9 +728,11 @@ fn rise_crystal_and_dance_share_the_movement_minimum_but_keep_both_timers() {
             ]
         );
         assert_eq!(w.entities.status(j).active_slow_factor(w.tick), 0.4);
-        let missing = w.actor_unrepresented_pace(j, |source, _| source == inara);
-        assert!((missing * 0.6 - 0.4).abs() < 1e-6);
-        assert_eq!(w.actor_unrepresented_pace(j, |_, _| false), 0.4);
+        assert_eq!(
+            w.actor_unrepresented_pace(j, |source, _| source == inara),
+            1.
+        );
+        assert!((w.actor_unrepresented_pace(j, |_, _| false) - 0.6).abs() < 1e-6);
         w.tick = start + first + TICK_HZ;
         let mut events = vec![];
         w.reconcile_sim_buffs(&mut events);

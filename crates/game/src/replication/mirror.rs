@@ -666,7 +666,6 @@ fn is_slow(def: BuffDefinition) -> bool {
         def,
         Slow | ItemFrostburnSlow
             | ItemPulseweaveSlow
-            | ItemAtlasPauldronSlow
             | RonaStandingOnRupturedGround
             | RingoAchillesShotSlow
             | AdagioArcaneFireSlow
@@ -2027,15 +2026,6 @@ impl ClientActorMirror {
             }
             let pace = world.actor_unrepresented_pace(index, |source, kind| {
                 use halcyon_sim::{ItemSlow, SlowOrigin};
-                // Recorded Vain Crystal hits carry neither a slow buff nor a
-                // speed row, so there is nothing to compensate for.
-                if world
-                    .entities
-                    .gameplay_index(source)
-                    .is_some_and(|i| world.entities[i].kind == Kind::Crystal)
-                {
-                    return true;
-                }
                 let matches_grant = |def| match kind {
                     // Ordinary slows can be upgraded to a field or a hero
                     // marker, but never to an independent equipment or kit slot.
@@ -2750,8 +2740,7 @@ mod tests {
         assert_eq!(view.mirror.get(1).unwrap().active_buffs[&7244], 617);
     }
 
-    #[test]
-    fn crystal_slow_sends_neither_a_buff_nor_a_speed_delta() {
+    fn crystal_slow_world() -> World {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(440, 10, data).unwrap();
         world.use_sovereigns_rise_5v5(Some(data)).unwrap();
@@ -2786,6 +2775,13 @@ mod tests {
                     && b.kind == SimBuffKind::Slow
                     && b.remaining_seconds > 0.)
         );
+        world
+    }
+
+    #[test]
+    fn crystal_slow_sends_neither_a_buff_nor_a_speed_delta() {
+        let world = crystal_slow_world();
+        let victim = world.entities[0].id;
         let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
         spawn.slot = 17;
         // The spawn already carries the item's bonus.
@@ -2811,7 +2807,69 @@ mod tests {
     }
 
     #[test]
-    fn rona_ground_and_atlas_slows_need_no_speed_delta() {
+    fn crystal_slow_does_not_mask_a_missing_dance_of_leaves() {
+        use halcyon_sim::{AbilitySlot, CastTarget, Command};
+        let mut world = crystal_slow_world();
+        let victim = world.entities[0].id;
+        let caster = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team != world.entities[0].team)
+            .unwrap();
+        world.enable_builtin_hero_kits();
+        world.entities[caster].type_id = halcyon_data::EntityTemplate::Inara.as_raw();
+        world.entities.set_ability_ranks(caster, [3, 0, 0]);
+        world.entities.set_energy(caster, 1000.);
+        let position = world.entities.position(0);
+        world.entities.set_position(caster, position);
+        world
+            .command(
+                world.entities[caster].id,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        for _ in 0..TICK_HZ {
+            world.step();
+            if world
+                .active_actor_buffs(victim)
+                .iter()
+                .any(|b| b.kind == SimBuffKind::InaraDanceSlow)
+            {
+                break;
+            }
+        }
+        let buffs = world.active_actor_buffs(victim);
+        assert!(buffs.iter().any(|b| b.kind == SimBuffKind::Slow));
+        assert!(buffs.iter().any(|b| b.kind == SimBuffKind::InaraDanceSlow));
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 17;
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), world.tick, true);
+        let mut out = Vec::new();
+        mirror.reconcile_pace(&world, &mut out);
+        assert_eq!(out.len(), 1);
+        let row = AttributeChange::read(&out[0]).unwrap();
+        assert_eq!(
+            (row.index, row.layer, row.source, row.set_mode),
+            (
+                MOVE_SPEED_ATTRIBUTE_INDEX,
+                MOVE_SPEED_PCT_LAYER,
+                u32::MAX,
+                0
+            )
+        );
+        // The signed layer change scales the existing Pulseweave bonus.
+        assert!(
+            (row.value + 0.4 * (1. + spawn.move_speed_pct)).abs() < 1e-5,
+            "{row:?}"
+        );
+    }
+
+    #[test]
+    fn rona_ground_represents_a_movement_slow_but_atlas_does_not() {
         use halcyon_protocol::{BuffApplication, BuffPrefix};
         use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command};
         const VICTIM: usize = 0;
@@ -2892,6 +2950,12 @@ mod tests {
             let mut marked = ClientActorMirror::default();
             marked.observe_declaration(&spawn, world.tick, true);
             marked.observe_batch(&[marker], world.tick);
+            if definition == BuffDefinition::ItemAtlasPauldronSlow {
+                // Atlas affects attack speed and weapon damage, so a missing
+                // movement slow from the same caster still needs its row.
+                assert_eq!(pct(&mut marked, &world), fallback);
+                continue;
+            }
             assert!(pct(&mut marked, &world).is_empty(), "{definition:?}");
             world.purchase(victim, BasicItem::Pulseweave).unwrap();
             let item = pct(&mut marked, &world);

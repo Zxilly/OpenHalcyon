@@ -398,6 +398,39 @@ fn slow_handoff_replaces_the_owner_while_refresh_keeps_the_instance() {
 }
 
 #[test]
+fn a_crystal_cannot_evict_a_missing_ordinary_hero_slow() {
+    for crystal_first in [true, false] {
+        for duration in [10, 30] {
+            let mut world = World::new(23, 6);
+            let crystal = world
+                .entities
+                .iter()
+                .find(|e| e.kind == crate::Kind::Crystal)
+                .unwrap()
+                .id;
+            let caster = world.entities[1].id;
+            let status = world.entities.status_mut(0);
+            if crystal_first {
+                status.slow_from_crystal(crystal, 0);
+            }
+            status.slow_from(caster, 0.6, duration, 0);
+            if !crystal_first {
+                status.slow_from_crystal(crystal, 0);
+            }
+            assert_eq!(status.active_slow_factor(0), 0.4);
+            assert_eq!(status.generic_slow_until(), duration.max(crate::TICK_HZ));
+            assert_eq!(world.actor_unrepresented_pace(0, |_, _| false), 0.6);
+            assert_eq!(
+                world.actor_unrepresented_pace(0, |source, _| source == caster),
+                1.
+            );
+            world.tick = duration;
+            assert_eq!(world.actor_unrepresented_pace(0, |_, _| false), 1.);
+        }
+    }
+}
+
+#[test]
 fn each_weaker_slow_survives_the_stronger_one_until_its_own_deadline() {
     for order in [
         [0, 1, 2],
