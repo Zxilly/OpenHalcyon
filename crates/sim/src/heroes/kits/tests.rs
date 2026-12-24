@@ -3717,6 +3717,43 @@ fn ishtar_living_blades_attack_with_their_owner() {
 }
 
 #[test]
+fn only_phinn_grants_a_snapshot_buff_with_fortified_health() {
+    use crate::SimBuffKind;
+
+    let data = GameData::builtin();
+    let mut world = World::from_data(137, 2, data).unwrap();
+    world.assign_teams(&[0, 0]).unwrap();
+    world.enable_builtin_hero_kits();
+    world.select_hero(0, "Sanfeng", data).unwrap();
+    world.select_hero(1, "Phinn", data).unwrap();
+    let target = world.entities[0].id;
+    let mut events = Vec::new();
+    HeroKitContext::new(&mut world, &mut events, 0).grant_fortified(0, 100., 2.);
+    assert_eq!(world.entities.shield_state(0).fortified_health, 100.);
+    assert!(
+        !world.active_actor_buffs(target).iter().any(|buff| matches!(
+            buff.kind,
+            SimBuffKind::FortifiedHealth | SimBuffKind::PhinnPoliteCompanyFortify
+        ))
+    );
+
+    HeroKitContext::new(&mut world, &mut events, 1).grant_fortified(0, 200., 3.);
+    let live = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Combat(CombatEvent::BuffApplied { buff, .. })
+                if buff.kind == SimBuffKind::PhinnPoliteCompanyFortify =>
+            {
+                Some(*buff)
+            }
+            _ => None,
+        })
+        .expect("Polite Company must grant a live buff");
+    assert_eq!(live.source, world.entities[1].id);
+    assert!(world.active_actor_buffs(target).contains(&live));
+}
+
+#[test]
 fn ozo_recovery_amplifies_external_and_ability_healing_once() {
     use crate::heroes::engine::context::HeroKitContext;
 

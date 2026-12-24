@@ -257,6 +257,43 @@ impl Room<'_> {
         }
     }
 
+    /// These casts have their own live defense markers (e.g. Rose Offensive
+    /// in ARAL 04 #17562). The live publisher resolves them by caster and
+    /// tracks the result for rejoin. The generic snapshot has no such context.
+    fn live_hero_fortification(&self, idx: usize) -> Option<ActiveSimBuff> {
+        use EntityTemplate as Hero;
+
+        let kit = self.entities.hero_kit(idx)?;
+        if kit.fortified_until <= self.tick || kit.fortified_health <= 0. {
+            return None;
+        }
+        let target = self.entities[idx].id;
+        let source = kit.fortified_by?;
+        let caster = self.entities.gameplay_index(source)?;
+        match Hero::from_raw(self.entities[caster].type_id)? {
+            Hero::Blackfeather
+            | Hero::Adagio
+            | Hero::Fortress
+            | Hero::Kensei
+            | Hero::Ozo
+            | Hero::Reza
+            | Hero::Skaarf
+            | Hero::Yates => {}
+            // ARAL Frostguard has a permanent controller declared at spawn.
+            Hero::Reim if !self.is_aral_lane() => {}
+            _ => return None,
+        }
+        let kind = SimBuffKind::FortifiedHealth;
+        Some(ActiveSimBuff {
+            instance: super::world::sim_buff_instance(target, kind),
+            target,
+            source,
+            kind,
+            remaining_seconds: (kit.fortified_until - self.tick) as f32 / crate::TICK_HZ as f32,
+            stacks: 1,
+        })
+    }
+
     pub(crate) fn reconcile_sim_buffs(&mut self, events: &mut Vec<Event>) {
         let dead_sources: std::collections::BTreeSet<_> = events
             .iter()
@@ -289,7 +326,11 @@ impl Room<'_> {
                         || (alive && !dead_sources.contains(&state.source_id))
                 });
             }
-            for buff in self.active_actor_buffs(actor_id) {
+            let mut buffs = self.active_actor_buffs(actor_id);
+            if alive && let Some(defense) = self.live_hero_fortification(idx) {
+                buffs.push(defense);
+            }
+            for buff in buffs {
                 let policy = Policy::for_kind(buff.kind, self.is_aral_lane());
                 if policy.application != Application::PerHit {
                     current.insert(policy.key(&buff), (buff, policy));

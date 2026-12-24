@@ -1796,14 +1796,9 @@ impl Room<'_> {
                     stacks: u32::from(bs.stacks),
                 });
             }
-            // ARAL Reim's permanent 652 is declared with the hero. Frostguard
-            // changes resource 5 on each hit without refreshing that buff.
-            if kit.fortified_until > tick
-                && kit.fortified_health > 0.0
-                && !(self.is_aral_lane()
-                    && e.type_id == EntityTemplate::Reim.as_raw()
-                    && kit.fortified_by == Some(actor_id))
-            {
+            // Only Phinn's grant_fortified emits a live buff. Other hero
+            // pools replicate through the spawn and fortified health deltas.
+            if kit.fortified_until > tick && kit.fortified_health > 0.0 {
                 // Source the active pool from the grant, not the team draft.
                 // A Phinn teammate need not have cast Polite Company.
                 let source = kit.fortified_by.unwrap_or(actor_id);
@@ -1811,17 +1806,15 @@ impl Room<'_> {
                     .entities
                     .gameplay_index(source)
                     .is_some_and(|i| self.entities[i].type_id == EntityTemplate::Phinn.as_raw());
-                push_timed(
-                    &mut out,
-                    if phinn {
-                        SimBuffKind::PhinnPoliteCompanyFortify
-                    } else {
-                        SimBuffKind::FortifiedHealth
-                    },
-                    source,
-                    kit.fortified_until.saturating_sub(tick),
-                    1,
-                );
+                if phinn {
+                    push_timed(
+                        &mut out,
+                        SimBuffKind::PhinnPoliteCompanyFortify,
+                        source,
+                        kit.fortified_until - tick,
+                        1,
+                    );
+                }
             }
             if kit.unstoppable_until > tick {
                 use crate::heroes::engine::BuffStatKind;
