@@ -83,6 +83,37 @@ async fn varya_storm_expiry_emits_c_cooldown_set_at_10s() {
 }
 
 #[tokio::test]
+async fn varya_death_clears_storm_but_preserves_the_released_storm_cooldown() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let source = room.world.entities[0].id;
+    let start = HeroAbilityEvent::VaryaStormStarted { source, cost: 0. }.into();
+    assert!(storm_started(&tick_messages(&room, &mut state, &[start])));
+    room.world.entities.set_hp(0, 0.);
+    let death = Event::Lifecycle(LifecycleEvent::Death {
+        id: source,
+        killer: room.world.entities[5].id,
+    });
+    let sent = tick_messages(&room, &mut state, &[death]);
+    assert!(cooldowns(&sent).is_empty());
+    assert!(!storm_started(&state.reconnect_frames(
+        &room.world,
+        &room.scene_views[1],
+        0
+    )));
+    room.world.tick += STORM_TICKS;
+    let expiry = HeroAbilityEvent::EffectCooldownStarted {
+        source,
+        slot: AbilitySlot::C,
+        seconds: 90.,
+    }
+    .into();
+    let sent = tick_messages(&room, &mut state, &[expiry]);
+    assert_eq!(cooldowns(&sent).len(), 1);
+}
+
+#[tokio::test]
 async fn varya_storm_expiry_scales_by_rank_and_cdr() {
     check_expiry(2, 0., "000005dc14192931429600000100");
     check_expiry(3, 0.2, "000005dc14192931424000000100");

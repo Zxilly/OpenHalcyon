@@ -1542,7 +1542,6 @@ fn listed(failure: &Failure) -> bool {
 
 /// Buffs that one stream has and the other lacks after a rejoin.
 const LISTED_BUFFS: &[BuffDefinition] = &[
-    BuffDefinition::AlphaSelfDestruct,
     BuffDefinition::AmaelAChargeControl,
     BuffDefinition::AmaelACharged,
     BuffDefinition::AralHeroRegen,
@@ -1562,12 +1561,10 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::LanceStaminaPause,
     BuffDefinition::LeoPerkSpeedBoost,
     BuffDefinition::LyraPortalRecentlyUsed,
-    BuffDefinition::LyraSpiritFlameDetonateAvailable,
     BuffDefinition::MaleneB1MirrorsBlessing,
     BuffDefinition::MaleneDarkForm,
     BuffDefinition::RiverCombatLockout,
     BuffDefinition::SpawnStageMatchStartShoppingDelay,
-    BuffDefinition::SpeedDecayingUsingBuffVar,
     BuffDefinition::TonyASpeedBoostAndDamage,
     BuffDefinition::TonyPerkBarrier,
     BuffDefinition::ViolaAShield,

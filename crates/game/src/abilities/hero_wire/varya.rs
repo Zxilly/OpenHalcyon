@@ -68,7 +68,7 @@ enum Effect {
     Watch { quick: bool },
     Impact,
     StormCast { started: u64 },
-    Storm { committed: bool },
+    Storm,
     EnemyWarning,
     Windup,
     StrikeHit(Def),
@@ -109,7 +109,7 @@ impl Pulse {
             ),
             Effect::Impact => (Def::VaryaSpearImpact, 0x34cc),
             Effect::StormCast { .. } => (Def::VaryaStormCast, 0x40cc),
-            Effect::Storm { .. } => (Def::VaryaStorm, 0x4900),
+            Effect::Storm => (Def::VaryaStorm, 0x4900),
             Effect::EnemyWarning => (Def::VaryaStormWarning, 0x4633),
             Effect::Windup => (Def::VaryaStormWindup, 0x4000),
             Effect::StrikeHit(def) => (def, 0x4000),
@@ -166,7 +166,7 @@ impl Pulse {
             Effect::Impact => Def::VaryaSpearImpact,
             Effect::StrikeHit(def) => def,
             Effect::StormCast { .. }
-            | Effect::Storm { .. }
+            | Effect::Storm
             | Effect::Windup
             | Effect::EnemyWarning
             | Effect::Watch { .. }
@@ -296,10 +296,7 @@ pub(super) fn storm(
         selector,
     ));
     super::field::reveal_cast(source, actor.position(), state, &mut out);
-    for effect in [
-        Effect::StormCast { started },
-        Effect::Storm { committed: false },
-    ] {
+    for effect in [Effect::StormCast { started }, Effect::Storm] {
         out.push(Pulse::start(state, started, source, source, effect).live());
     }
     frames.cast_and_launch.push((
@@ -347,30 +344,16 @@ pub(super) fn advance_storm(
     }
 }
 
-/// A windup stun may leave an older, uncommitted 979 on the same actor.
-pub(super) fn commit_storm(state: &mut AbilityWireState, source: u32) {
-    if let Some(pulse) = state
-        .varya_pulses
-        .iter_mut()
-        .rev()
-        .find(|p| p.source == source && matches!(p.effect, Effect::Storm { .. }))
-    {
-        pulse.effect = Effect::Storm { committed: true };
-    }
-}
-
-/// ff8a37e1 #36651 and #66840. Only the released storm owns this timer.
+/// ff8a37e1 #36651 and #66840. The simulation emits EffectCooldownStarted
+/// only for a released storm, even if death already cleared its buff.
 pub(super) fn finish_storm(
-    state: &AbilityWireState,
+    world: &World,
     source: u32,
-    tick: u64,
     seconds: f32,
     frames: &mut AbilityTickFrames,
 ) {
-    if state.varya_pulses.iter().any(|p| {
-        p.source == source
-            && p.expires == tick
-            && matches!(p.effect, Effect::Storm { committed: true })
+    if world.entities.gameplay_index(source).is_some_and(|idx| {
+        world.entities[idx].type_id == halcyon_data::EntityTemplate::Varya.as_raw()
     }) {
         frames.impact_and_cleanup.push((
             TargetedDelivery::VisibleTo {
@@ -396,10 +379,7 @@ pub(super) fn cancel_storm(
         if p.source != source
             || !matches!(
                 p.effect,
-                Effect::StormCast { .. }
-                    | Effect::Storm { .. }
-                    | Effect::Windup
-                    | Effect::EnemyWarning
+                Effect::StormCast { .. } | Effect::Storm | Effect::Windup | Effect::EnemyWarning
             )
         {
             return true;
@@ -413,16 +393,11 @@ pub(super) fn cancel_storm(
     });
 }
 
-/// This runs before the tick's frames are collected. Barrier and Storm still
-/// have a message to send on their last tick, so they go one tick later.
+/// Barrier settlement still needs the pulse on its last tick.
 pub(in crate::abilities) fn expire(state: &mut AbilityWireState, tick: u64) {
     state.varya_pulses.retain(|pulse| {
         pulse.expires > tick
-            || pulse.expires == tick
-                && matches!(
-                    pulse.effect,
-                    Effect::Barrier { .. } | Effect::Storm { committed: true }
-                )
+            || pulse.expires == tick && matches!(pulse.effect, Effect::Barrier { .. })
     });
 }
 
@@ -477,6 +452,23 @@ pub(super) fn take_quick_spear(state: &mut AbilityWireState, source: u32) -> Opt
         .iter()
         .position(|pulse| pulse.source == source && matches!(pulse.effect, Effect::QuickSpear))?;
     Some(state.varya_pulses.remove(pos).prefix)
+}
+
+/// Only these seven beam and impact definitions survive ActorDeath on their target.
+pub(super) fn clear_on_death(state: &mut AbilityWireState, victim: u32) {
+    state.varya_pulses.retain(|pulse| {
+        pulse.target != victim
+            || matches!(
+                pulse.effect,
+                Effect::Damage
+                    | Effect::Beam
+                    | Effect::Primary
+                    | Effect::Secondary { .. }
+                    | Effect::SpearBeam { .. }
+                    | Effect::ArcBeam
+                    | Effect::Impact
+            )
+    });
 }
 
 pub(super) fn collect(

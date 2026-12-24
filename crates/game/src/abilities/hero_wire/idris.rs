@@ -308,7 +308,39 @@ impl BarrierLockout {
     }
 }
 
+fn lockout_target(world: &World, source: u32, target: u32) -> Option<usize> {
+    let index = world.entities.gameplay_index(target)?;
+    (source != target
+        && source != 0
+        && world.entities[index].kind == Kind::Hero
+        && world.entities[index].type_id == EntityTemplate::Idris.as_raw()
+        && world.entities.ability_ranks(index)[0] > 0)
+        .then_some(index)
+}
+
 impl AbilityWireState {
+    /// Allocate once per hit, even during a disconnect. Otherwise the presence
+    /// of a witness shifts every later persistent buff handle in the room.
+    pub(super) fn prepare_idris_lockout(
+        &mut self,
+        world: &World,
+        event: &Event,
+        event_index: usize,
+    ) {
+        if let Event::Combat(CombatEvent::Damage {
+            source,
+            target,
+            amount,
+            presentation,
+            ..
+        }) = *event
+            && let Some(index) = lockout_target(world, source, target)
+            && presentation.map_or(amount, |damage| world.impact_damage(damage, amount)) > 0.
+        {
+            self.idris_lockout_prefix(world, index, target, event_index);
+        }
+    }
+
     /// Attach the lockout to an actual negative impact in this view. A heal,
     /// a filtered hit or a self-cost cannot create an application by itself.
     pub(crate) fn append_idris_lockout(
@@ -322,15 +354,7 @@ impl AbilityWireState {
         let Event::Combat(CombatEvent::Damage { source, target, .. }) = *event else {
             return None;
         };
-        let index = world.entities.gameplay_index(target)?;
-        if source == target
-            || source == 0
-            || world.entities[index].kind != Kind::Hero
-            || world.entities[index].type_id != EntityTemplate::Idris.as_raw()
-            || world.entities.ability_ranks(index)[0] == 0
-        {
-            return None;
-        }
+        let index = lockout_target(world, source, target)?;
         let actor = u32::from(wire_id(target));
         if !batch.get(start).is_some_and(|hit| {
             hit.is(Opcode::HealthImpact)
@@ -340,7 +364,12 @@ impl AbilityWireState {
             return None;
         }
         let offset = batch.len();
-        batch.push(self.idris_lockout_grant(world, index, target, event_index));
+        batch.push(lockout_message(self.idris_lockout_prefix(
+            world,
+            index,
+            target,
+            event_index,
+        )));
         Some(crate::replication::impact::TargetFeedback {
             event: event_index,
             source,
@@ -358,23 +387,25 @@ impl AbilityWireState {
         event_index: usize,
     ) -> Option<Message> {
         let index = world.entities.gameplay_index(target)?;
-        if world.entities.hp(index) <= 0. {
-            return Some(lockout_message(
+        let prefix = if world.entities.hp(index) <= 0. {
+            lockout_prefix(
                 target,
                 self.alloc_buff(),
                 world.idris_barrier_lockout_ticks(index),
-            ));
-        }
-        Some(self.idris_lockout_grant(world, index, target, event_index))
+            )
+        } else {
+            self.idris_lockout_prefix(world, index, target, event_index)
+        };
+        Some(lockout_message(prefix))
     }
 
-    fn idris_lockout_grant(
+    fn idris_lockout_prefix(
         &mut self,
         world: &World,
         index: usize,
         target: u32,
         event_index: usize,
-    ) -> Message {
+    ) -> BuffPrefix {
         let tick = world.tick;
         self.maybe_reset_for_tick(tick);
         let duration = world.idris_barrier_lockout_ticks(index);
@@ -398,18 +429,22 @@ impl AbilityWireState {
             lock.hits.push((event_index, id));
             id
         });
-        lockout_message(target, instance, duration)
+        lockout_prefix(target, instance, duration)
     }
 }
 
-fn lockout_message(target: u32, instance: u32, duration: u64) -> Message {
+fn lockout_prefix(target: u32, instance: u32, duration: u64) -> BuffPrefix {
+    BuffPrefix::timed_self(
+        u32::from(wire_id(target)),
+        instance,
+        BuffDefinition::IdrisABarrierLockout,
+        duration as f32 / TICK_HZ as f32,
+    )
+}
+
+fn lockout_message(prefix: BuffPrefix) -> Message {
     BuffApplication {
-        prefix: BuffPrefix::timed_self(
-            u32::from(wire_id(target)),
-            instance,
-            BuffDefinition::IdrisABarrierLockout,
-            duration as f32 / TICK_HZ as f32,
-        ),
+        prefix,
         extras: None,
         suffix: &[0; 6],
     }

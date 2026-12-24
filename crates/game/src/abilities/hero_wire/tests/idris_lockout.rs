@@ -208,6 +208,41 @@ async fn each_idris_hit_refreshes_barrier_lockout_after_impact_without_an_extra_
 }
 
 #[tokio::test]
+async fn idris_hit_without_a_witness_keeps_subsequent_buff_handles_in_sync() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    let actor = room.world.entities[0].id;
+    let hit = damage(room.world.entities[5].id, actor, 5.);
+    let next = |witnessed| {
+        let mut state = AbilityWireState::default();
+        contacts::Plan::for_events(
+            &room.world,
+            &mut state,
+            std::slice::from_ref(&hit),
+            false,
+            &[],
+        );
+        let mut batch = Vec::new();
+        messages::append_combat(&mut batch, &room.world, &hit, |_| witnessed);
+        state.append_idris_lockout(&room.world, &hit, 0, &mut batch, 0);
+        if witnessed {
+            let snapshot = state.idris_lockouts[&actor]
+                .snapshot(actor, room.world.tick)
+                .unwrap();
+            assert_eq!(
+                marker(&batch[1]).prefix.instance,
+                marker(&snapshot).prefix.instance
+            );
+        } else {
+            assert!(batch.is_empty());
+        }
+        state.alloc_buff()
+    };
+    assert_eq!(next(true), next(false));
+}
+
+#[tokio::test]
 async fn no_idris_marker_for_unlearned_or_filtered_damage_or_a_positive_impact() {
     let (shared, _owner, _ally, _enemy) =
         setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);

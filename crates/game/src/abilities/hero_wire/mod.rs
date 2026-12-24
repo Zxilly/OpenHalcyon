@@ -478,7 +478,12 @@ impl ActiveReconnectChild {
             }
             out.extend(ring.create(c));
         }
-        if let Some(instance) = c.sigil_recast {
+        if let Some(instance) = c.sigil_recast
+            && world
+                .entities
+                .gameplay_index(c.owner_id)
+                .is_some_and(|idx| world.entities.hp(idx) > 0.)
+        {
             out.extend(lyra::detonate_available(c.owner.wire, instance));
         }
         if c.template == CombatChildTemplate::LyraSigil {
@@ -5460,7 +5465,7 @@ fn collect_event_frames(
                 slot: AbilitySlot::C,
                 seconds,
             }) => {
-                varya::finish_storm(state, source, world.tick, seconds, &mut frames);
+                varya::finish_storm(world, source, seconds, &mut frames);
             }
             Event::HeroAbility(HeroAbilityEvent::VaryaChainSpent { source, amount }) => {
                 frames.impact_and_cleanup.push((
@@ -5987,9 +5992,6 @@ fn collect_event_frames(
                 target,
                 ..
             }) => {
-                if slot == AbilitySlot::C {
-                    varya::commit_storm(state, source);
-                }
                 let dslot = data_slot(slot);
                 if cast_released_slots.insert((source, dslot)) {
                     let emit_play = state.cast_started.remove(&(source, dslot)).is_none();
@@ -6859,9 +6861,8 @@ fn collect_event_frames(
                 state.alpha_terminations.remove(&id);
                 state.alpha_scans.remove(&id);
                 state.vanguard_hits.retain(|hit| hit.source != id);
-                // Death clears both Arc Recursion and Quick Spear locally.
                 state.arc_recursions.remove(&id);
-                varya::take_quick_spear(state, id);
+                varya::clear_on_death(state, id);
                 let mut keep_buffs = Vec::with_capacity(state.legacy_buffs.len());
                 for b in state.legacy_buffs.drain(..) {
                     if b.target_id == id {
@@ -6938,6 +6939,12 @@ fn collect_event_frames(
                 }
                 state.idris_lockouts.remove(&id);
                 state.lyra_slows.retain(|slow| slow.target != id);
+                // ActorDeath clears the recast on Lyra, but her field keeps pulsing.
+                for child in &mut state.active_children {
+                    if child.owner_id == id && child.template == CombatChildTemplate::LyraSigil {
+                        child.sigil_recast = None;
+                    }
+                }
                 let dead_sim_buff_keys: Vec<(u32, u32)> = state
                     .sim_buffs
                     .keys()
@@ -7324,7 +7331,7 @@ fn deliver_hero_batch(room: &mut Room, source: u32, target: Option<u32>, batch: 
         }
     }
     if needs_zone_gate {
-        room.project_observer_scenes(|view| {
+        room.project_observer_views(|view, _| {
             let msgs = filter_for_view(Some(view));
             (!msgs.is_empty()).then_some(msgs)
         });

@@ -452,6 +452,70 @@ fn lyra_sigil_resource_and_extended_effects_match_the_recorded_field() {
 }
 
 #[tokio::test]
+async fn lyra_death_keeps_the_sigil_without_regranting_or_cancelling_its_recast() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lyra.as_raw(),
+        EntityTemplate::Silvernail.as_raw(),
+        EntityTemplate::Petal.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let owner = room.world.entities[0].id;
+    let actor = u32::from(wire_id(owner));
+    let point = room.world.entities.position(1);
+    room.world.entities.set_ability_ranks(0, [1, 0, 1]);
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::Point(point));
+    let template = CombatChildTemplate::LyraSigil;
+    let recast = BuffDefinition::LyraSpiritFlameDetonateAvailable.as_raw();
+    let (sigil, instance) = (0..TICK_HZ)
+        .find_map(|_| {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            let sigil = skin_checked_child(&frames, template)?;
+            Some((sigil, wire_applied(&frames, actor, recast).unwrap()))
+        })
+        .expect("Imperial Sigil and its recast");
+    let reconnect = |room: &Room, state: &AbilityWireState| {
+        let mut opening = room.spawn_view(Some(0));
+        state.append_reconnect_frames(&room.world, 0, &mut opening);
+        assert_eq!(declared_child(&opening, template), Some(sigil));
+        received_grant(&opening, actor, recast)
+    };
+    assert_eq!(reconnect(&room, &state), Some(instance));
+    room.world.entities.set_hp(0, 0.);
+    // A snapshot can see zero HP before the lifecycle event is projected.
+    assert_eq!(reconnect(&room, &state), None);
+    let death = Event::Lifecycle(LifecycleEvent::Death {
+        id: owner,
+        killer: room.world.entities[5].id,
+    });
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &[death],
+    );
+    assert!(!cancelled_buffs(&frames, actor).any(|id| id == instance));
+    assert_eq!(reconnect(&room, &state), None);
+
+    room.world.tick = state
+        .active_children
+        .iter()
+        .find(|c| c.actor_id == sigil)
+        .unwrap()
+        .expires_tick;
+    let mut expiry = AbilityTickFrames::default();
+    expire_children(&room.world, &mut state, &mut expiry);
+    assert!(
+        expiry
+            .impact_and_cleanup
+            .iter()
+            .any(|(_, batch)| batch.contains(&packets::destroy_entity(sigil)))
+    );
+    assert!(!cancelled_buffs(&expiry, actor).any(|id| id == instance));
+}
+
+#[tokio::test]
 async fn lyra_sigil_heals_six_times_then_detonates_with_remaining_charge() {
     let (shared, mut caster, mut teammate, _enemy) = setup_5v5_room_with_two_peers(
         EntityTemplate::Lyra.as_raw(),

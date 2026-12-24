@@ -1931,6 +1931,93 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
 }
 
 #[tokio::test]
+async fn bare_aral_observer_receives_declared_alpha_termination_and_core_charge_cost() {
+    use crate::abilities::{publish_before_impacts, publish_visible};
+    use halcyon_protocol::{ActorResource, ResourceChange};
+
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Alpha, |room, _| {
+        let source = room.world.entities[0].id;
+        let actor = u32::from(wire_id(source));
+        let (mut bare, _) = room.test_spectator_with(&[0], false);
+        let mut scene = room.test_spectator(&[0]);
+        let (mut missing, _) = room.test_spectator_with(&[], false);
+        let mut next = || {
+            let batch = bare.try_recv().unwrap();
+            assert_eq!(batch, scene.try_recv().unwrap());
+            assert!(missing.try_recv().is_err());
+            batch
+        };
+
+        alpha::reserve(&mut room.ability_wire, source, room.world.tick + TICK_HZ);
+        let mut activation = Vec::new();
+        alpha::activate(&room.world, &mut room.ability_wire, source, &mut activation);
+        publish_visible(room, &[source], &activation);
+        let instance = received_grant(&next(), actor, BuffDefinition::AlphaSelfDestruct.as_raw())
+            .expect("Self Destruct activation");
+
+        publish_before_impacts(
+            room,
+            &[HeroAbilityEvent::AlphaCoreChargeStarted {
+                source,
+                health_cost: 12.,
+            }
+            .into()],
+        );
+        let cost = ResourceChange::read(&next()[0]).unwrap();
+        assert_eq!(
+            (cost.actor, cost.resource(), cost.set_mode, cost.value),
+            (actor, ActorResource::Hp, 0, -12.)
+        );
+
+        let blast = alpha::detonate(&mut room.ability_wire, source, room.world.tick);
+        publish_visible(room, &[source], &blast);
+        let detonation = next();
+        let end = detonation[0].buff_mutation().unwrap();
+        assert_eq!(
+            (end.target, end.instance, end.change),
+            (actor, instance, BuffChange::Duration(0.))
+        );
+    });
+}
+
+#[tokio::test]
+async fn bare_observer_gates_only_zone_creations_on_the_declared_source() {
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Ardan, |room, _| {
+        let source = room.world.entities[0].id;
+        let actor = u32::from(wire_id(source));
+        let (mut bare, _) = room.test_spectator_with(&[0], false);
+        let mut scene = room.test_spectator(&[0]);
+        let (mut missing, _) = room.test_spectator_with(&[], false);
+        let batch = vec![
+            packets::zone_create(1, actor, actor, 3., 0.).unwrap(),
+            ZoneAction::Rectangle {
+                id: 2,
+                owner: actor,
+                p0_xz_bits: [0, 0],
+                p1_xz_bits: [1f32.to_bits(), 0],
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap(),
+            packets::apply_buff(actor, actor, 3, BuffDefinition::ArdanBarrier, 1.).unwrap(),
+        ];
+        let delivery = TargetedDelivery::VisibleTo {
+            source,
+            target: None,
+        };
+        deliver_targeted(room, delivery, &batch);
+        let mut frames = AbilityTickFrames::default();
+        frames.cast_and_launch.push((delivery, batch.clone()));
+        room.route_ability_tick_frames(frames, &mut []);
+        for _ in 0..2 {
+            assert_eq!(bare.try_recv().unwrap(), batch);
+            assert_eq!(scene.try_recv().unwrap(), batch);
+            assert_eq!(missing.try_recv().unwrap(), batch[2..]);
+        }
+    });
+}
+
+#[tokio::test]
 async fn unknown_witness_viewer_does_not_receive_projectiles_or_zones() {
     // Ringo (243) firing A (projectile) and Ardan (257) firing C (ring arena zone) when seat 1 has NOT declared caster 1500.
     for (type_id, slot, target) in [
@@ -8973,6 +9060,64 @@ async fn skye_death_clears_only_the_living_targets_lock_and_indicator() {
             ])
         );
     }
+}
+
+#[tokio::test]
+async fn varya_death_clears_allied_reconnect_speed_and_quick_spear_but_keeps_beams() {
+    use BuffDefinition as Def;
+
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Varya.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let mut state = AbilityWireState::default();
+    let events = [
+        HeroAbilityEvent::VaryaSpeed {
+            source,
+            chain_target: None,
+            cooldown_seconds: 0.,
+        }
+        .into(),
+        HeroAbilityEvent::VaryaBasicHit { source, target }.into(),
+        HeroAbilityEvent::VaryaStrikeHit {
+            source,
+            target,
+            template: CombatChildTemplate::VaryaStrikeA,
+        }
+        .into(),
+    ];
+    tick_messages(&room, &mut state, &events);
+    varya::quick_spear(&mut state, source, room.world.tick);
+    let ally_grants = |room: &Room, state: &AbilityWireState| {
+        let join = state.reconnect_frames(&room.world, &room.scene_views[1], 0);
+        [
+            Def::SpeedDecayingUsingBuffVar,
+            Def::VaryaQuickSpearAvailable,
+        ]
+        .map(|def| received_grant(&join, wire_id(source).into(), def.as_raw()))
+    };
+    assert!(ally_grants(&room, &state).iter().all(Option::is_some));
+    room.world.entities.set_hp(0, 0.);
+    let death = |id, killer| Event::Lifecycle(LifecycleEvent::Death { id, killer });
+    tick_messages(&room, &mut state, &[death(source, target)]);
+    assert_eq!(ally_grants(&room, &state), [None, None]);
+
+    // Use a declared observer so enemy fog cannot hide either end of the beam.
+    let on_target = |room: &Room, state: &AbilityWireState| {
+        let mut opening = Vec::new();
+        state.append_observer_frames(&room.world, &room.scene_views[1], &mut opening);
+        [Def::VaryaBeamDamage, Def::VaryaBeamFx, Def::VaryaStrikeHitA]
+            .map(|def| received_grant(&opening, wire_id(target).into(), def.as_raw()))
+    };
+    let hits = on_target(&room, &state);
+    assert!(hits.iter().all(Option::is_some));
+    room.world.entities.set_hp(5, 0.);
+    tick_messages(&room, &mut state, &[death(target, source)]);
+    assert_eq!(on_target(&room, &state), [hits[0], hits[1], None]);
 }
 
 #[tokio::test]

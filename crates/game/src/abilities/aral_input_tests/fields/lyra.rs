@@ -790,7 +790,9 @@ fn expected_cd(index: usize) -> ModifyCooldownBody {
 async fn lyra_sigil_closes_once_at_detonation_or_depletion_using_the_final_rank() {
     for (rank, cdr, index) in [(1, 0.075, 6307), (2, 0.075, 13251), (3, 0.175, 77819)] {
         aral(EntityTemplate::Lyra, |r, rx| {
+            let (mut bare, _) = r.test_spectator_with(&[0], false);
             let (start, id) = sigil(r, rx, rank, cdr);
+            let (mut late, _) = r.test_spectator_with(&[0], false);
             let marker = |def: Def| {
                 start
                     .iter()
@@ -813,6 +815,33 @@ async fn lyra_sigil_closes_once_at_detonation_or_depletion_using_the_final_rank(
                 r.world.entities.set_ability_ranks(0, [4, 0, 0]);
             }
             let sent = advance(r, rx, 4 * TICK_HZ);
+            // Only the observer that saw the field land can retire its recast.
+            let observed: Vec<_> = std::iter::from_fn(|| bare.try_recv().ok())
+                .flatten()
+                .collect();
+            let recast = observed
+                .iter()
+                .filter_map(grant)
+                .find(|b| b.prefix.definition == Def::LyraSpiritFlameDetonateAvailable.as_raw())
+                .unwrap()
+                .prefix;
+            assert_eq!(
+                observed
+                    .iter()
+                    .filter_map(Message::buff_mutation)
+                    .filter(|b| {
+                        b.target == recast.target
+                            && b.instance == recast.instance
+                            && b.change == halcyon_protocol::BuffChange::Cancel
+                    })
+                    .count(),
+                1
+            );
+            assert!(
+                !std::iter::from_fn(|| late.try_recv().ok())
+                    .flatten()
+                    .any(|m| cooldown(&m).is_some())
+            );
             assert_eq!(
                 sent.iter().filter_map(cooldown).collect::<Vec<_>>(),
                 [expected_cd(index)]

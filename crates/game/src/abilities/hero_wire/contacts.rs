@@ -159,6 +159,7 @@ impl<'a> Plan<'a> {
         let mut release = None;
         let mut credit = None;
         for (index, event) in events.iter().enumerate() {
+            state.prepare_idris_lockout(world, event, index);
             // The power grants are synchronous children of the credit.
             // No unrelated event can inherit a previous victim's sight.
             if !matches!(event, Event::Combat(CombatEvent::BuffApplied { buff, .. })
@@ -867,14 +868,23 @@ impl<'a> At<'_, 'a> {
         target: Option<u32>,
         batch: Batch,
     ) {
-        let audience = match target {
-            Some(target) => self
+        if let Some(target) = target {
+            let audience = self
                 .scope
                 .filter(|scope| scope.matches_child(child, target))
-                .unwrap_or_else(|| Audience::field(world, child, target)),
-            None => Audience::resource(child),
-        };
-        self.show(PlacementAt::Before, audience, batch);
+                .unwrap_or_else(|| Audience::field(world, child, target));
+            self.show(PlacementAt::Before, audience, batch);
+        } else {
+            // The field's charge and recast cleanup follow its declaration even
+            // on observers without a native scene.
+            self.schedule(
+                PlacementAt::Before,
+                Action::Status {
+                    audience: Audience::resource(child),
+                    batch,
+                },
+            );
+        }
     }
 
     fn stun(&mut self, placement: PlacementAt, contact: stun::Contact) {
