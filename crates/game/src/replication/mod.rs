@@ -824,6 +824,7 @@ impl Room {
                     hero_progress::reconcile_hp(&self.world, &mut view.mirror, &mut combined);
                 }
                 view.mirror.observe_flush(&cleanup, tick);
+                view.mirror.reconcile_pace(&self.world, &mut combined);
             }
             combined.extend(cleanup);
             if combined.is_empty() {

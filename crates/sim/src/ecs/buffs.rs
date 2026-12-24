@@ -51,6 +51,10 @@ impl Policy {
             Kind::GlaiveBloodsongStack => (Slot, PerHit),
             Kind::Stun
             | Kind::Slow
+            | Kind::SkyeBarrageSlow
+            | Kind::BaronMortarSlow
+            | Kind::LyraHeavySlow
+            | Kind::KineticA2Slow
             | Kind::Root
             | Kind::Silence
             | Kind::MortalWound

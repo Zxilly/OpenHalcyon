@@ -1134,7 +1134,16 @@ impl KitEffect {
                         ctx.apply_sleep_ticks(j, *sleep_ticks, *sleep_unwaking);
                     }
                     if *slow_ticks > 0 && *slow_pct > 0.0 {
-                        ctx.apply_slow_ticks(j, *slow_pct, *slow_ticks);
+                        if matches!(effect, crate::ImpactEffect::BaronMortar) {
+                            super::slows::AbilitySlow::Mortar.apply_ticks(
+                                &mut ctx,
+                                j,
+                                *slow_pct,
+                                *slow_ticks,
+                            );
+                        } else {
+                            ctx.apply_slow_ticks(j, *slow_pct, *slow_ticks);
+                        }
                     }
                     if *reveal_ticks > 0 {
                         let until = tick + *reveal_ticks;
@@ -1680,7 +1689,24 @@ impl KitEffect {
                             && *slow_pct > 0.0
                             && kind != Kind::Tower
                         {
-                            ctx.apply_slow_ticks(j, *slow_pct, *slow_ticks);
+                            use super::slows::AbilitySlow;
+                            if barrage {
+                                AbilitySlow::Barrage.apply_ticks(
+                                    &mut ctx,
+                                    j,
+                                    *slow_pct,
+                                    *slow_ticks,
+                                );
+                            } else if matches!(impact, ProjectileImpact::KineticPlasma { .. }) {
+                                AbilitySlow::ChargedPlasma.apply_ticks(
+                                    &mut ctx,
+                                    j,
+                                    *slow_pct,
+                                    *slow_ticks,
+                                );
+                            } else {
+                                ctx.apply_slow_ticks(j, *slow_pct, *slow_ticks);
+                            }
                         }
                         if kind != Kind::Tower
                             && let Some((m, add, dur_ticks)) = applies_mark

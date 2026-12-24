@@ -4335,6 +4335,46 @@ fn tony_rise_punches_are_single_weapon_hits_and_only_the_live_third_is_special()
 }
 
 #[test]
+fn tony_c_and_allied_rally_have_independent_speed_grants() {
+    use crate::SimBuffKind::MoveSpeedBoost;
+    let (mut world, tony, _, enemy) =
+        prepare_hero_matchup(kit_spec_by_hero_id("Tony").unwrap(), 397);
+    world
+        .kit_execute_release(
+            0,
+            AbilitySlot::C,
+            1,
+            CastTarget::Point(world.entities.position(world.index(enemy).unwrap())),
+            &mut Vec::new(),
+        )
+        .unwrap();
+    assert!(
+        world
+            .active_actor_buffs(tony)
+            .iter()
+            .any(|b| b.kind == MoveSpeedBoost && b.remaining_seconds == 4.)
+    );
+
+    use halcyon_data::EntityTemplate::{Baron, Rona, Tony, Varya};
+    for hero in [Tony, Rona, Baron, Varya] {
+        let (mut world, _, ally, _) =
+            prepare_hero_matchup(kit_spec_by_hero_id("Inara").unwrap(), 440);
+        let index = world.index(ally).unwrap();
+        world.entities[index].type_id = hero.as_raw();
+        world
+            .kit_execute_release(0, AbilitySlot::C, 1, CastTarget::SelfCast, &mut Vec::new())
+            .unwrap();
+        assert!(
+            world
+                .active_actor_buffs(ally)
+                .iter()
+                .any(|b| b.kind == MoveSpeedBoost && b.remaining_seconds == 7.),
+            "{hero:?}"
+        );
+    }
+}
+
+#[test]
 fn tony_jawbreaker_hits_share_a_deadline_and_consume_the_speed_boost() {
     use crate::SimBuffKind::{
         AttackSpeedBoost, MoveSpeedBoost, TonyAChargedAttack1, TonyAChargedAttack2,
@@ -4459,6 +4499,13 @@ fn kinetic_dash_charges_one_plasma_driver_and_survives_an_ordinary_attack() {
     assert_eq!(world.kit_mark_stacks(kinetic, marks::CHARGED_KINETIC), 1);
     let charged = cast_plasma(&mut world);
     assert!((charged - normal * 1.30).abs() < 0.001);
+    let snapshot = world.active_actor_buffs(enemy);
+    assert!(
+        snapshot
+            .iter()
+            .any(|b| b.kind == crate::SimBuffKind::KineticA2Slow)
+    );
+    assert!(!snapshot.iter().any(|b| b.kind == crate::SimBuffKind::Slow));
     assert_eq!(world.kit_mark_stacks(kinetic, marks::CHARGED_KINETIC), 0);
 }
 
@@ -7503,6 +7550,7 @@ mod warrior_captain_mechanics {
                     if buff.kind == SimBuffKind::RonaSecondHitAvailable && buff.target == caster
                     && buff.source == caster && buff.remaining_seconds == 3.0)));
             assert!(has_buff(&world, 0, SimBuffKind::RonaSecondHitAvailable));
+            assert!(!has_buff(&world, 0, SimBuffKind::MoveSpeedBoost));
             if follow_up {
                 step_ticks(&mut world, crate::TICK_HZ as usize);
                 release(&mut world, AbilitySlot::B, target);

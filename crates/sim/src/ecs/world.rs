@@ -83,6 +83,13 @@ pub struct FlatSpeedDecay {
     pub runner_up: f32,
 }
 
+/// Which independently refreshing slow a viewer may have received.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SlowOrigin {
+    Buff(crate::SimBuffKind),
+    Equipment(crate::ItemSlow),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MoveSpeedSnapshot {
     pub base: f32,
@@ -611,7 +618,7 @@ impl Room<'_> {
                 kit.empowered_attacks = 0;
                 kit.empowered_until = 0;
                 kit.buffs
-                    .retain(|b| b.stat != crate::heroes::engine::BuffStatKind::MoveSpeedFlat);
+                    .retain(|b| b.represented_by != Some(crate::SimBuffKind::BaronJumpJetsHaste));
             }
             self.emit_sim_buff_removed(
                 source,
@@ -751,7 +758,7 @@ impl Room<'_> {
                 kit.values[0] = 0.0;
                 kit.empowered_until = 0;
                 kit.buffs
-                    .retain(|b| b.stat != crate::heroes::engine::BuffStatKind::MoveSpeedFlat);
+                    .retain(|b| b.represented_by != Some(crate::SimBuffKind::BaronJumpJetsHaste));
             }
         }
         if remaining > 0 {
@@ -1145,6 +1152,56 @@ impl Room<'_> {
             .map_or(0, |buffs| buffs.homeguard_until.saturating_sub(self.tick))
     }
 
+    // Only the rules-free versions of Twirl and water use percentage haste.
+    // With ability data, both bonuses already contribute to the flat layer.
+    fn fallback_haste(&self, index: usize) -> f32 {
+        let status = self.entities.status(index);
+        if (status.water_speed_until > self.tick && status.water_speed_bonus.is_none())
+            || (status.haste_until > self.tick
+                && (self.state.abilities.ringo_b.is_none() || status.twirl_rank.is_none()))
+        {
+            1.25
+        } else {
+            1.
+        }
+    }
+
+    /// Defer layer 2 until the seat's actual slow grants are known.
+    pub fn actor_has_pace(&self, index: usize) -> bool {
+        self.entities.status(index).active_slow_factor(self.tick) < 1.
+            || self.fallback_haste(index) != 1.
+    }
+
+    /// Compensate only the part of the strongest slow missing from this view.
+    /// A weaker, visible slow may still be running under a hidden one.
+    pub fn actor_unrepresented_pace(
+        &self,
+        index: usize,
+        mut received: impl FnMut(u32, SlowOrigin) -> bool,
+    ) -> f32 {
+        let status = self.entities.status(index);
+        let mut visible = 1_f32;
+        let mut consider = |source, kind, factor: f32| {
+            if factor < visible && received(source, kind) {
+                visible = factor;
+            }
+        };
+        if let Some(slow) = status.generic_slow(self.tick) {
+            consider(
+                slow.source,
+                SlowOrigin::Buff(crate::SimBuffKind::Slow),
+                slow.factor,
+            );
+        }
+        for slow in status.ability_slows.iter().filter(|s| s.until > self.tick) {
+            consider(slow.source, SlowOrigin::Buff(slow.rule.kind()), slow.factor);
+        }
+        for slow in status.item_slows.iter().filter(|s| s.until > self.tick) {
+            consider(slow.source, SlowOrigin::Equipment(slow.item), slow.factor);
+        }
+        status.active_slow_factor(self.tick) / visible * self.fallback_haste(index)
+    }
+
     /// Authoritative movement speed breakdown for the actor at `index`.
     pub fn actor_move_speed_snapshot(&self, index: usize) -> MoveSpeedSnapshot {
         let Some(e) = self.entities.get(index) else {
@@ -1218,14 +1275,7 @@ impl Room<'_> {
                 .twirl_rank
                 .filter(|_| status.haste_until > self.state.tick),
         );
-        let pace = status.active_slow_factor(self.state.tick)
-            * if (status.water_speed_until > self.state.tick && status.water_speed_bonus.is_none())
-                || (twirl.is_none() && status.haste_until > self.state.tick)
-            {
-                1.25
-            } else {
-                1.
-            };
+        let pace = status.active_slow_factor(self.state.tick) * self.fallback_haste(index);
         let mut flat_bonus = river_flat
             + self.ace_minion_bonus(index, crate::AceBuff::MOVE_SPEED)
             + boot_and_travel
@@ -1243,10 +1293,12 @@ impl Room<'_> {
         // the slow twice on the client.
         let mut pct_amp = base_amp;
         let mut flat_decay = kit_bonus.flat_decay;
-        let mut stat18_cap = f32::INFINITY;
+        // Cap the authoritative product once. The unslowed wire layers below
+        // may need clipping even when the slowed movement is below the cap.
+        let mut stat18_effective = ((e.stats.speed + flat_bonus) * (1. + base_amp) * pace).max(0.);
         if e.kind == Kind::Hero {
             let cap = MoveSpeedSnapshot::MAX_HERO_SPEED.max(e.stats.speed);
-            stat18_cap = cap;
+            stat18_effective = stat18_effective.min(cap);
             let mult = 1. + base_amp;
             // Cap `flat_bonus` using `mult.max(1.0)` so `base + flat_bonus <= cap`
             // holds even when the permanent amp is negative (`mult < 1.0`); otherwise
@@ -1268,9 +1320,6 @@ impl Room<'_> {
                 }
             }
         }
-        let stat18_effective = ((e.stats.speed + flat_bonus) * (1. + pct_amp) * pace)
-            .max(0.)
-            .min(stat18_cap);
         // Windup movement is scoped to the pending cast. Interruption and
         // release drop it without installing a dispellable slow or a buff timer.
         let startup_slow = self
@@ -1796,6 +1845,7 @@ impl Room<'_> {
                 // ARAL Lance checks the incoming direction per hit. The
                 // stance is active with zero unconditional mitigation.
                 if b.owner_mark.is_some()
+                    || b.represented_by.is_some()
                     || b.until <= tick
                     || (b.amount <= 0.0 && b.stat != BuffStatKind::LanceGuard)
                 {
@@ -5039,7 +5089,7 @@ impl Room<'_> {
                                 kit.values[0] = 0.0;
                                 kit.empowered_until = 0;
                                 kit.buffs.retain(|b| {
-                                    b.stat != crate::heroes::engine::BuffStatKind::MoveSpeedFlat
+                                    b.represented_by != Some(crate::SimBuffKind::BaronJumpJetsHaste)
                                 });
                             }
                         }
@@ -7532,13 +7582,16 @@ mod tests {
                     (idle.base, idle.flat_bonus, idle.pct_amp, idle.flat_decay),
                     "slow {slow} haste {haste} amp {amp} flat {flat}"
                 );
-                let expected = (idle.effective * pace).min(cap);
+                let expected = ((idle.base + flat) * (1. + amp) * pace).min(cap);
                 assert!(
                     (paced.effective - expected).abs() < 1e-4,
                     "{paced:?} vs {expected}"
                 );
             }
         }
+        let clipped = snapshot(true, false, 0.08, 3.7);
+        assert!((clipped.effective - 3.888).abs() < 1e-5);
+        assert!((clipped.base + clipped.flat_bonus) * (1. + clipped.pct_amp) <= cap);
         assert_eq!(snapshot(true, false, 0., 0.).effective, 1.75);
         assert_eq!(snapshot(false, false, 0.08, 0.).pct_amp, 0.08);
     }

@@ -8227,18 +8227,25 @@ fn sim_buff_round_trip(
 }
 
 #[tokio::test]
-async fn slows_with_a_dedicated_effect_never_fall_back_to_generic_slow() {
+async fn generic_hit_slows_are_distinct_from_named_ability_slows() {
     let generic = (vec![BuffDefinition::Slow.as_raw()], 1);
     let suppressed = (Vec::new(), 0);
-    for (hero, expected) in [
-        (EntityTemplate::Skye, suppressed.clone()),
-        (EntityTemplate::Baron, suppressed.clone()),
+    for (hero, ability, expected) in [
+        (
+            EntityTemplate::Skye,
+            SimBuffKind::SkyeBarrageSlow,
+            suppressed.clone(),
+        ),
+        (
+            EntityTemplate::Baron,
+            SimBuffKind::BaronMortarSlow,
+            suppressed.clone(),
+        ),
         (
             EntityTemplate::Kinetic,
+            SimBuffKind::KineticA2Slow,
             (vec![BuffDefinition::KineticA2Slow.as_raw()], 1),
         ),
-        // A hero without a named slow keeps the generic definition.
-        (EntityTemplate::Sayoc, generic.clone()),
     ] {
         let (shared, _, _, _) = setup_5v5_room_with_two_peers(
             hero.as_raw(),
@@ -8249,8 +8256,13 @@ async fn slows_with_a_dedicated_effect_never_fall_back_to_generic_slow() {
         let source = room.world.entities[0].id;
         let target = room.world.entities[5].id;
         assert_eq!(
-            sim_buff_round_trip(&mut room, target, source, SimBuffKind::Slow),
+            sim_buff_round_trip(&mut room, target, source, ability),
             expected,
+            "{hero:?}"
+        );
+        assert_eq!(
+            sim_buff_round_trip(&mut room, target, source, SimBuffKind::Slow),
+            generic,
             "{hero:?}"
         );
     }
@@ -8331,7 +8343,7 @@ async fn baron_mortar_slow_emits_only_its_named_definition() {
 }
 
 #[tokio::test]
-async fn self_speed_boosts_with_a_named_buff_skip_the_generic_mirror() {
+async fn ordinary_speed_grants_survive_on_heroes_with_named_boosts() {
     use SimBuffKind::{BaronJumpJetsHaste, MoveSpeedBoost, TonyASpeedBoostAndDamage};
     let grant = |hero: EntityTemplate, kind, ally: bool| {
         let (shared, _, _, _) = setup_5v5_room_with_two_peers(
@@ -8352,8 +8364,11 @@ async fn self_speed_boosts_with_a_named_buff_skip_the_generic_mirror() {
         EntityTemplate::Rona,
         EntityTemplate::Varya,
     ] {
-        assert_eq!(grant(hero, MoveSpeedBoost, false), (vec![], 0), "{hero:?}");
-        // The guard covers only the hero's own boost.
+        assert_eq!(
+            grant(hero, MoveSpeedBoost, false),
+            named(BuffDefinition::FlatSpeedBoost),
+            "{hero:?}"
+        );
         assert_eq!(
             grant(hero, MoveSpeedBoost, true),
             named(BuffDefinition::FlatSpeedBoost),

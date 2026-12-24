@@ -1,7 +1,7 @@
 //! Jump Jets. Ability__Baron__B provides the speed and the landing
 //! bonus. The bounce height is an estimate pending a recorded B launch.
 use super::{FixedDashKind, HeroKitContext, Travel};
-use crate::heroes::engine::{BuffStatKind, DistanceDelay, ValueSpec};
+use crate::heroes::engine::{DistanceDelay, ValueSpec};
 use crate::heroes::talents::TalentSpecial;
 use crate::{AbilitySlot, CastTarget};
 
@@ -52,7 +52,7 @@ pub(crate) fn land(ctx: &mut HeroKitContext<'_, '_>, rank: u8) {
         0.,
     );
     let dur = v.var("Quick Attack Duration", [2.1; 5]);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, spd, dur);
+    ctx.add_named_speed(crate::SimBuffKind::BaronJumpJetsHaste, spd, dur);
     // Landing from Jump Jets immediately reloads Baron's rocket launcher so his
     // next basic attack fires a rapid 2-rocket volley (3 rockets with Talent_Baron_TurboJets).
     ctx.reset_attack_cd();

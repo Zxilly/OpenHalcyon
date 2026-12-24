@@ -2551,7 +2551,7 @@ fn resolve_foesplitter(ctx: &mut HeroKitContext<'_, '_>, rank: u8, victim: usize
         ctx.deal_damage(victim, damage, DamageSchool::Weapon, 0., true);
     }
     rona_gain_bloodrage(ctx, rage);
-    ctx.add_buff(ctx.caster, BuffStatKind::MoveSpeedFlat, speed, window);
+    ctx.add_named_speed(crate::SimBuffKind::RonaSecondHitAvailable, speed, window);
     if ctx.room.is_aral_lane() {
         ctx.strike_recovery_on_grant(
             FOESPLITTER_RECOVERY,

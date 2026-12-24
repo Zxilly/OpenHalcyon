@@ -348,6 +348,10 @@ pub(crate) fn encode_active_sim_buff(buff: &ActiveSimBuff, out: &mut Batch) {
     let Some(definition) = crate::abilities::sim_buff_to_wire(buff.kind) else {
         return;
     };
+    encode_buff_definition(buff, definition, out);
+}
+
+fn encode_buff_definition(buff: &ActiveSimBuff, definition: BuffDefinition, out: &mut Batch) {
     let target_wire = wire_id(buff.target);
     if target_wire == u16::MAX {
         return;
@@ -508,7 +512,18 @@ fn append_allowed_buffs(
         if let Some(wire) = wire {
             wire.resume_instance(world.tick, &mut buff);
         }
-        encode_active_sim_buff(&buff, out);
+        if matches!(buff.kind, SimBuffKind::Slow | SimBuffKind::MoveSpeedBoost) {
+            if let Some(definition) = crate::abilities::hero_wire::resolve_sim_buff_for_actor(
+                world,
+                buff.target,
+                buff.source,
+                buff.kind,
+            ) {
+                encode_buff_definition(&buff, definition, out);
+            }
+        } else {
+            encode_active_sim_buff(&buff, out);
+        }
     }
 }
 
@@ -645,6 +660,50 @@ fn forced_move_flight_ticks(
     declared.max(inferred).max(1)
 }
 
+fn is_slow(def: BuffDefinition) -> bool {
+    use BuffDefinition::*;
+    matches!(
+        def,
+        Slow | ItemFrostburnSlow
+            | ItemPulseweaveSlow
+            | RingoAchillesShotSlow
+            | AdagioArcaneFireSlow
+            | SkaarfUltSlow
+            | SkaarfGoopPoolSlow
+            | SkaarfBurningGoopSlow
+            | VoxSoundwaveSlow
+            | BaronASlow
+            | SkyeBarrageHit
+            | SkyeVolleySlow
+            | PhinnGroundSlamSlow
+            | ReimFrostSlow
+            | ReimCSlow
+            | LyraHeavyAttackSlow
+            | GwenSlow
+            | GrumpjawABiteSlow
+            | LyraBulwarkSlow
+            | LorelaiSplashdownSlow
+            | KineticA2Slow
+            | InaraASlow
+            | CaineASlow
+            | KarasGustSlow
+            | JouleRocketLeapSlow
+            | KrulShadowsEmpowerMeSlow
+            | KrulHellrazorSlow
+            | AlphaSelfDestructSelfSlow
+            | AlphaASlow
+            | OzoBounceSlow
+            | KenseiASlow
+            | LeoBSlow
+            | ShinBSlow
+            | ArdanASlow
+            | FortressSlow
+            | FlickerBSlow
+            | YatesCSlow
+            | BaptisteACc
+    )
+}
+
 fn world_move_speed_snapshot(world: &World, index: usize) -> MoveSpeedSnapshot {
     world.actor_move_speed_snapshot(index)
 }
@@ -739,6 +798,9 @@ pub(crate) struct MirroredActor {
     pub(crate) shields: ActorShieldState,
     /// Last advertised expiry by instance. Explicit mutations retire entries.
     pub(crate) active_buffs: HashMap<u32, u64>,
+    /// Actual grants survive loss of sight. Rechecking source visibility
+    /// instead would slow a continuously connected client twice.
+    slow_grants: Vec<(u32, u32, BuffDefinition)>,
     pub(crate) active_move: Option<MirroredMove>,
     pub(crate) stopped_sent: bool,
     pub(crate) last_visible_tick: Option<u64>,
@@ -1074,6 +1136,7 @@ impl ClientActorMirror {
                 inventory_instances: Default::default(),
                 shields: ActorShieldState::default(),
                 active_buffs: HashMap::new(),
+                slow_grants: Vec::new(),
                 active_move: None,
                 stopped_sent: true,
                 last_visible_tick: visible.then_some(tick),
@@ -1425,6 +1488,7 @@ impl ClientActorMirror {
                     actor.active_move = None;
                     actor.stopped_sent = true;
                     actor.active_buffs.clear();
+                    actor.slow_grants.clear();
                     actor.shields = ActorShieldState::default();
                 }
             }
@@ -1492,8 +1556,18 @@ impl ClientActorMirror {
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
                     let seconds = buff.prefix.duration();
+                    let slow = BuffDefinition::from_raw(buff.prefix.definition)
+                        .filter(|&def| actor.is_hero && is_slow(def));
                     let until = if seconds.is_finite() && seconds > 0. {
-                        tick.saturating_add((seconds * TICK_HZ as f32).round() as u64)
+                        // Match buff_clock's advertised timer. A half-float
+                        // 0.15s field grant lasts 0.150024s, so it is still
+                        // present at tick three and renewed at tick four.
+                        let ticks = seconds * TICK_HZ as f32;
+                        tick.saturating_add(if slow.is_some() {
+                            ticks.ceil()
+                        } else {
+                            ticks.round()
+                        } as u64)
                     } else {
                         u64::MAX
                     };
@@ -1505,14 +1579,32 @@ impl ClientActorMirror {
                         unit.revealed_until = until;
                     }
                     actor.active_buffs.insert(buff.prefix.instance, until);
+                    actor.slow_grants.retain(|&(id, _, _)| {
+                        id != buff.prefix.instance
+                            && actor.active_buffs.get(&id).is_some_and(|&end| end > tick)
+                    });
+                    if let Some(def) = slow {
+                        actor
+                            .slow_grants
+                            .push((buff.prefix.instance, buff.prefix.source, def));
+                    }
                 }
             }
-            Some(Opcode::CancelBuff | Opcode::TimeoutBuff) => {
+            Some(Opcode::ModifyBuffDuration | Opcode::CancelBuff | Opcode::TimeoutBuff) => {
                 if let Some(mutation) = message.buff_mutation()
                     && let Some(id) = mutation.target.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
-                    actor.active_buffs.remove(&mutation.instance);
+                    if let BuffChange::Duration(seconds) = mutation.change {
+                        if let Some(end) = actor.active_buffs.get_mut(&mutation.instance) {
+                            *end = tick.saturating_add((seconds * TICK_HZ as f32).ceil() as u64);
+                        }
+                    } else {
+                        actor.active_buffs.remove(&mutation.instance);
+                        actor
+                            .slow_grants
+                            .retain(|&(id, _, _)| id != mutation.instance);
+                    }
                 }
             }
             _ => {}
@@ -1913,6 +2005,71 @@ impl ClientActorMirror {
             );
             mirrored.move_speed_flat = desired_flat;
         }
+        if !world.actor_has_pace(index) {
+            Self::sync_pct(mirrored, wire, desired_pct, pct_eps, out);
+        }
+    }
+
+    /// Run after observing the final applications and cancellations, including
+    /// native replacements. Never put a hidden caster ID on the fallback.
+    pub(crate) fn reconcile_pace(&mut self, world: &World, out: &mut Batch) {
+        for (index, entity) in world.entities.iter().enumerate() {
+            if entity.kind != Kind::Hero || !world.actor_has_pace(index) {
+                continue;
+            }
+            let Some(actor) = self.actors.get_mut(&entity.id) else {
+                continue;
+            };
+            if actor.dead || (world.is_aral_lane() && !actor.visible) {
+                continue;
+            }
+            let pace = world.actor_unrepresented_pace(index, |source, kind| {
+                use halcyon_sim::{ItemSlow, SlowOrigin};
+                let matches_grant = |def| match kind {
+                    // Ordinary slows can be upgraded to a field or a hero
+                    // marker, but never to an independent equipment or kit slot.
+                    SlowOrigin::Buff(SimBuffKind::Slow) => !matches!(
+                        def,
+                        BuffDefinition::ItemFrostburnSlow
+                            | BuffDefinition::ItemPulseweaveSlow
+                            | BuffDefinition::BaronASlow
+                            | BuffDefinition::SkyeBarrageHit
+                            | BuffDefinition::KineticA2Slow
+                            | BuffDefinition::LyraHeavyAttackSlow
+                    ),
+                    SlowOrigin::Buff(SimBuffKind::BaronMortarSlow) => {
+                        def == BuffDefinition::BaronASlow
+                    }
+                    SlowOrigin::Buff(kind) => crate::abilities::sim_buff_to_wire(kind) == Some(def),
+                    SlowOrigin::Equipment(ItemSlow::Frostburn) => {
+                        def == BuffDefinition::ItemFrostburnSlow
+                    }
+                    SlowOrigin::Equipment(ItemSlow::Pulseweave) => {
+                        def == BuffDefinition::ItemPulseweaveSlow
+                    }
+                };
+                actor.slow_grants.iter().any(|&(id, owner, def)| {
+                    owner == u32::from(wire_id(source))
+                        && matches_grant(def)
+                        && actor
+                            .active_buffs
+                            .get(&id)
+                            .is_some_and(|&until| until > world.tick)
+                })
+            });
+            let speed = world.actor_move_speed_snapshot(index);
+            let desired = (1. + speed.pct_amp) * pace - 1.;
+            Self::sync_pct(actor, wire_id(entity.id), desired, EXACT_SPEED_EPSILON, out);
+        }
+    }
+
+    fn sync_pct(
+        mirrored: &mut MirroredActor,
+        wire: u16,
+        desired_pct: f32,
+        pct_eps: f32,
+        out: &mut Batch,
+    ) {
         if (mirrored.move_speed_pct - desired_pct).abs() > pct_eps {
             let delta_pct = desired_pct - mirrored.move_speed_pct;
             out.push(
@@ -2558,6 +2715,182 @@ mod tests {
         assert_eq!(changes[0].value, 0.08);
         assert_eq!(changes[0].set_mode, 0);
         assert_eq!(pct_changes(&world), []);
+    }
+
+    #[test]
+    fn field_slow_remains_advertised_until_its_half_float_deadline() {
+        let world = World::new(7, 6);
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 17;
+        let mut batch = vec![spawn.encode()];
+        encode_active_sim_buff(
+            &ActiveSimBuff {
+                target: 1,
+                source: 4,
+                kind: SimBuffKind::Slow,
+                instance: 7244,
+                remaining_seconds: 0.15,
+                stacks: 1,
+            },
+            &mut batch,
+        );
+        let mut view = View::default();
+        view.declarations_at(&batch, 613);
+        assert_eq!(view.mirror.get(1).unwrap().active_buffs[&7244], 617);
+    }
+
+    #[test]
+    fn crystal_slow_before_expiry_has_only_an_anonymous_speed_delta() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(440, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.tick = 30 * TICK_HZ;
+        let crystal = world
+            .entities
+            .iter_views()
+            .find(|e| e.kind == Kind::Crystal && e.team != world.entities[0].team)
+            .unwrap();
+        let (source, pos) = (crystal.id, crystal.position());
+        world.entities.set_position(0, pos);
+        let victim = world.entities[0].id;
+        for _ in 0..TICK_HZ {
+            world.step();
+            if world
+                .active_actor_buffs(victim)
+                .iter()
+                .any(|b| b.source == source && b.kind == SimBuffKind::Slow)
+            {
+                break;
+            }
+        }
+        assert!(
+            world
+                .active_actor_buffs(victim)
+                .iter()
+                .any(|b| b.source == source
+                    && b.kind == SimBuffKind::Slow
+                    && b.remaining_seconds > 0.)
+        );
+        let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
+        spawn.slot = 17;
+        let mut batch = vec![spawn.encode()];
+        append_active_sim_buffs_snapshot(&world, victim, &mut batch);
+        crate::abilities::AbilityWireState::default().append_reconnect_frames(
+            &world,
+            world.entities[0].team,
+            &mut batch,
+        );
+        assert!(!batch.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::Slow.as_raw())));
+        let pct = batch
+            .iter()
+            .filter_map(AttributeChange::read)
+            .find(|a| a.index == MOVE_SPEED_ATTRIBUTE_INDEX && a.layer == MOVE_SPEED_PCT_LAYER)
+            .unwrap();
+        assert_eq!(pct.source, u32::MAX);
+        assert!((pct.value + 0.6).abs() < 1e-5);
+    }
+
+    #[test]
+    fn aral_reconnect_only_compensates_for_an_omitted_slow() {
+        use halcyon_sim::{AbilitySlot, CastTarget, Command};
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+        world.use_aral_lane().unwrap();
+        world.tick = 30 * TICK_HZ;
+        world.entities.set_position(0, Position { x: 0., y: 4. });
+        world.entities[3].type_id = halcyon_data::EntityTemplate::Ringo.as_raw();
+        world.entities.set_ability_ranks(3, [1, 0, 0]);
+        world.entities.set_energy(3, 1000.);
+        let pos = world.entities.position(0);
+        world.entities.set_position(
+            3,
+            Position {
+                x: pos.x + 3.,
+                y: pos.y,
+            },
+        );
+        world
+            .command(
+                4,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Entity(1),
+                },
+            )
+            .unwrap();
+        for _ in 0..2 * TICK_HZ {
+            world.step();
+            if world.actor_has_pace(0) {
+                break;
+            }
+        }
+        assert!(world.actor_has_pace(0));
+        let wire = crate::abilities::AbilityWireState::default();
+        let opening = |world: &World, include_source| {
+            let mut statuses = StatusSnapshot::default();
+            let mut batch = Vec::new();
+            for i in if include_source {
+                &[0, 3][..]
+            } else {
+                &[0][..]
+            } {
+                let mut spawn =
+                    messages::hero_spawn_body(Some(world), world.entities.view(*i), &[], None);
+                spawn.slot = 17 + *i as u8;
+                batch.push(spawn.encode());
+                statuses.declare(world.entities[*i].id);
+            }
+            statuses.append(world, &wire, &mut batch);
+            wire.append_reconnect_frames(world, 0, &mut batch);
+            batch
+        };
+        let visible = opening(&world, true);
+        assert!(visible.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::RingoAchillesShotSlow.as_raw())));
+        let adjustments = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(AttributeChange::read)
+                .filter(|a| {
+                    a.index == MOVE_SPEED_ATTRIBUTE_INDEX
+                        && a.layer == MOVE_SPEED_PCT_LAYER
+                        && a.actor == u32::from(wire_id(1))
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(adjustments(&visible).is_empty());
+        world.entities.set_position(
+            3,
+            Position {
+                x: pos.x + 100.,
+                y: pos.y,
+            },
+        );
+        // A continuously connected view keeps the already delivered slow.
+        let mut continuous = View::default();
+        continuous.restore_scene(&world, &visible);
+        continuous.mirror.set_visible(4, false, world.tick);
+        let mut delta = Vec::new();
+        continuous.mirror.reconcile_pace(&world, &mut delta);
+        assert!(adjustments(&delta).is_empty());
+
+        let hidden = opening(&world, false);
+        assert!(!hidden.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.source == u32::from(wire_id(4)))));
+        let changes = adjustments(&hidden);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].source, u32::MAX);
+        assert!(changes[0].value < 0.);
+        let mut view = View::default();
+        view.restore_scene(&world, &hidden);
+        let mut out = Vec::new();
+        view.mirror.reconcile_move_speed(&world, 0, false, &mut out);
+        view.mirror.reconcile_pace(&world, &mut out);
+        assert!(adjustments(&out).is_empty());
+        world.tick += 5 * TICK_HZ;
+        view.mirror.reconcile_move_speed(&world, 0, false, &mut out);
+        let restore = adjustments(&out);
+        assert_eq!(restore.len(), 1);
+        assert!((restore[0].value + changes[0].value).abs() < 1e-5);
     }
 
     #[test]

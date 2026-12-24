@@ -225,17 +225,17 @@ impl Snapshot {
                             }
                         }
                     }
-                    // Live 041C updates below the threshold may be deferred.
-                    // The next delta is relative to this viewer's last sent
-                    // layers, even if the simulated value changed meanwhile.
-                    if let Some(sent) = sent
-                        && sent.move_speed_base > 0.
-                    {
-                        body.move_speed = sent.move_speed_base;
-                        body.move_speed_bonus = sent.move_speed_flat;
-                        body.move_speed_pct = sent.move_speed_pct;
-                    }
                     ability_timers.capture(&room.world, index, &body);
+                }
+                // The next additive 041C is relative to this seat's published
+                // layers, including any anonymous slow still awaiting removal.
+                if (solo_rise || room.is_standard_blitz() || (aral && in_sight))
+                    && let Some(sent) = view.mirror.get(actor.id)
+                    && sent.move_speed_base > 0.
+                {
+                    body.move_speed = sent.move_speed_base;
+                    body.move_speed_bonus = sent.move_speed_flat;
+                    body.move_speed_pct = sent.move_speed_pct;
                 }
                 resume(&mut body.position);
                 let mut message = body.encode();
@@ -2850,6 +2850,25 @@ mod tests {
         assert_eq!(hero.move_speed_pct, 0.);
         let restored = hero.move_speed + (hero.move_speed_bonus - 2.5 + 2.5995);
         assert!((restored - 7.4995).abs() < 1e-5);
+    }
+
+    #[tokio::test]
+    async fn blitz_seek_keeps_anonymous_slow_until_the_live_restoration() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("blitz_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let sent = room.scene_views[0].mirror.get_mut(1).unwrap();
+        sent.move_speed_base = 3.7;
+        sent.move_speed_pct = -0.6;
+        let snapshot = Snapshot::capture(&room, 0, 190 * TICK_HZ);
+        let hero = snapshot
+            .actors
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+            .find(|h| h.actor == 1500)
+            .unwrap();
+        assert_eq!(hero.move_speed_pct, -0.6);
     }
 
     #[tokio::test]

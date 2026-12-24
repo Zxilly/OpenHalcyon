@@ -2076,6 +2076,9 @@ pub(crate) struct TimedBuff {
     /// A mark can own several stats and their single visible effect.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_mark: Option<u8>,
+    /// A separate named grant presents this stat without owning its lifetime.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub represented_by: Option<crate::SimBuffKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decay_start: Option<u64>,
 }

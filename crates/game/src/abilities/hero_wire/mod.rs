@@ -145,6 +145,11 @@ pub(crate) const fn sim_buff_to_wire(kind: SimBuffKind) -> Option<BuffDefinition
         SimBuffKind::Stun => BuffDefinition::Stunned,
         SimBuffKind::Root => BuffDefinition::Rooted,
         SimBuffKind::Slow => BuffDefinition::Slow,
+        SimBuffKind::LyraHeavySlow => BuffDefinition::LyraHeavyAttackSlow,
+        SimBuffKind::KineticA2Slow => BuffDefinition::KineticA2Slow,
+        SimBuffKind::SkyeBarrageSlow => BuffDefinition::SkyeBarrageHit,
+        // Mortar needs the accepted strength carried by BaronMortarSlow.
+        SimBuffKind::BaronMortarSlow => return None,
         SimBuffKind::Silence => BuffDefinition::Silence,
         SimBuffKind::Fear => BuffDefinition::Fear,
         SimBuffKind::Sleep => BuffDefinition::Sleep,
@@ -1157,12 +1162,15 @@ impl AbilityWireState {
         use halcyon_protocol::{Fields, Opcode};
         // Use a temporary view. The persistent mirror must observe only
         // what will actually be sent after substituting native grants.
-        let mut view = View::default();
-        view.declarations_at(opening, world.tick);
-        if world.is_aral_lane() {
-            view.mirror.mask_aral_roster(viewer_team);
-        }
-        let frames = self.reconnect_frames(world, &view, viewer_team);
+        let snapshot_view = |batch: &[Message]| {
+            let mut view = View::default();
+            view.declarations_at(batch, world.tick);
+            if world.is_aral_lane() {
+                view.mirror.mask_aral_roster(viewer_team);
+            }
+            view
+        };
+        let frames = self.reconnect_frames(world, &snapshot_view(opening), viewer_team);
         let application_key = |m: &Message| match m.known_opcode()? {
             Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended => {
                 let Fields::BuffApplication(b) = m.fields().ok()? else {
@@ -1185,6 +1193,9 @@ impl AbilityWireState {
             });
         }
         opening.extend(frames);
+        // A native replacement may itself be hidden. Count only the grants
+        // that survived both source filtering and instance substitution.
+        snapshot_view(opening).mirror.reconcile_pace(world, opening);
         for reboot in super::legacy::reboot::Resume::capture(world, Some(viewer_team)) {
             reboot.append(opening);
         }
@@ -2794,7 +2805,7 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
 
 /// Upgrades a generic simulation [`SimBuffKind`] into the hero's exact verified `*KindredBuffs*`
 /// wire definition when available.
-fn resolve_sim_buff_for_actor(
+pub(crate) fn resolve_sim_buff_for_actor(
     world: &World,
     target_id: u32,
     source_id: u32,
@@ -2873,22 +2884,7 @@ fn resolve_sim_buff_for_actor(
             // - Ringo B (`Twirling Silver`, 381) already includes its move-speed visual (`21`).
             // - Glaive Bloodsong (`411`) already represents the stack bonus (`StatBoost`, 5).
             // - Taka Ki (`502`) & Kaku (`507`) already cover self `StatBoost` (`5`) and `FlatSpeedBoost` (`21`).
-            // - Baron Jump Jets (`591`), Tony A (`863`), Rona Foesplitter (`578`) and Varya Arc
-            //   Wind (`974`/`975`) already represent their self `FlatSpeedBoost` (`21`).
             if hero == Some(EntityTemplate::Ringo) && kind == SimBuffKind::MoveSpeedBoost {
-                return None;
-            }
-            if matches!(
-                hero,
-                Some(
-                    EntityTemplate::Baron
-                        | EntityTemplate::Tony
-                        | EntityTemplate::Rona
-                        | EntityTemplate::Varya
-                )
-            ) && target_id == source_id
-                && kind == SimBuffKind::MoveSpeedBoost
-            {
                 return None;
             }
             if hero == Some(EntityTemplate::Glaive) && kind == SimBuffKind::StatBoost {
@@ -2987,14 +2983,6 @@ fn resolve_sim_buff_for_actor(
                 }
                 (EntityTemplate::Leo, SimBuffKind::Root) => {
                     return Some(BuffDefinition::LeoBRoot);
-                }
-                (EntityTemplate::Kinetic, SimBuffKind::Slow) => {
-                    return Some(BuffDefinition::KineticA2Slow);
-                }
-                // `SkyeBarrageHit` (608) and `BaronASlow` (589) come from their own
-                // ability events and already carry these slows.
-                (EntityTemplate::Skye | EntityTemplate::Baron, SimBuffKind::Slow) => {
-                    return None;
                 }
                 (EntityTemplate::Shin, SimBuffKind::Slow) => {
                     return Some(BuffDefinition::ShinBSlow);
@@ -5808,7 +5796,11 @@ fn collect_event_frames(
                 {
                     continue;
                 }
-                if impact_slows.contains(&(buff.target, buff.instance)) {
+                // Each Barrage impact emits its own 608. The simulation slot
+                // retains the remaining slow for a mid-barrage reconnect.
+                if buff.kind == SimBuffKind::SkyeBarrageSlow
+                    || impact_slows.contains(&(buff.target, buff.instance))
+                {
                     continue;
                 }
                 // The semantic status snapshot includes the visibility window

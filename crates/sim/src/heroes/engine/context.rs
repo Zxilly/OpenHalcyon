@@ -1025,26 +1025,6 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         let source = self.caster_id();
         let status = self.room.entities.status_mut(target_idx);
         status.slow_from(source, speed_factor, tick + dur, tick);
-        // Porcupine Mortar is Baron's only kit slow. Preserve the accepted
-        // amount before combining it with other movement effects.
-        if self.caster_type() == halcyon_data::EntityTemplate::Baron.as_raw()
-            && self.room.entities.hp(target_idx) > 0.
-        {
-            let target = self.room.entities[target_idx].id;
-            self.events.push(
-                crate::HeroAbilityEvent::BaronMortarSlow {
-                    source: self.caster_id(),
-                    target,
-                    instance: crate::ecs::world::sim_buff_instance(
-                        target,
-                        crate::SimBuffKind::Slow,
-                    ),
-                    seconds: dur as f32 / TICK_HZ as f32,
-                    amount: eff_slow,
-                }
-                .into(),
-            );
-        }
         true
     }
 
@@ -1421,6 +1401,18 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             amount,
             seconds_to_ticks(duration_sec).max(1),
             true,
+            None,
+        );
+    }
+
+    pub(crate) fn add_named_speed(&mut self, kind: crate::SimBuffKind, amount: f32, seconds: f32) {
+        self.add_buff_internal(
+            self.caster,
+            BuffStatKind::MoveSpeedFlat,
+            amount,
+            seconds_to_ticks(seconds).max(1),
+            false,
+            Some(kind),
         );
     }
 
@@ -1431,7 +1423,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         amount: f32,
         dur: u64,
     ) {
-        self.add_buff_internal(target_idx, stat, amount, dur, false);
+        self.add_buff_internal(target_idx, stat, amount, dur, false, None);
     }
 
     fn add_buff_internal(
@@ -1441,6 +1433,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         amount: f32,
         dur: u64,
         decaying: bool,
+        represented_by: Option<crate::SimBuffKind>,
     ) {
         if dur == 0 || target_idx >= self.room.entities.len() {
             return;
@@ -1454,6 +1447,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         // so recurring small passives never extend the expiry of a larger temporary boost.
         if let Some(existing) = k.buffs.iter_mut().find(|b| {
             b.owner_mark.is_none()
+                && b.represented_by == represented_by
                 && b.stat == stat
                 && b.amount.to_bits() == amount.to_bits()
                 && b.decay_start.is_some() == decaying
@@ -1466,6 +1460,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         if !decaying {
             k.buffs.retain(|b| {
                 b.owner_mark.is_some()
+                    || b.represented_by != represented_by
                     || !(b.stat == stat && b.amount <= amount && b.until <= until)
             });
         }
@@ -1474,6 +1469,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             amount,
             until,
             owner_mark: None,
+            represented_by,
             decay_start,
         });
     }
@@ -1522,6 +1518,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 until,
                 decay_start,
                 owner_mark: Some(mark),
+                represented_by: None,
             }));
     }
 

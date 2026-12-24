@@ -11,6 +11,10 @@ pub(crate) enum AbilitySlow {
     Termination,
     Buckshot,
     Dance,
+    Barrage,
+    Mortar,
+    ChargedPlasma,
+    HeavyMissile,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -29,6 +33,10 @@ impl AbilitySlow {
             Self::Termination => SimBuffKind::AlphaTerminationSlow,
             Self::Buckshot => SimBuffKind::GwenBuckshotSlow,
             Self::Dance => SimBuffKind::InaraDanceSlow,
+            Self::Barrage => SimBuffKind::SkyeBarrageSlow,
+            Self::Mortar => SimBuffKind::BaronMortarSlow,
+            Self::HeavyMissile => SimBuffKind::LyraHeavySlow,
+            Self::ChargedPlasma => SimBuffKind::KineticA2Slow,
         }
     }
 
@@ -51,7 +59,16 @@ impl AbilitySlow {
         strength: f32,
         duration: f32,
     ) {
-        let ticks = seconds_to_ticks(duration);
+        self.apply_ticks(ctx, victim, strength, seconds_to_ticks(duration));
+    }
+
+    pub fn apply_ticks(
+        self,
+        ctx: &mut HeroKitContext<'_, '_>,
+        victim: usize,
+        strength: f32,
+        ticks: u64,
+    ) {
         if ticks == 0 {
             return;
         }
@@ -68,7 +85,20 @@ impl AbilitySlow {
             factor: 1. - amount,
             until: ctx.tick + ticks,
         });
-        ctx.room
-            .emit_sim_buff_applied(self.marker(source, target, duration), ctx.events);
+        let seconds = ticks as f32 / crate::TICK_HZ as f32;
+        let buff = self.marker(source, target, seconds);
+        if self == Self::Mortar && ctx.room.entities.hp(victim) > 0. {
+            ctx.events.push(
+                crate::HeroAbilityEvent::BaronMortarSlow {
+                    source,
+                    target,
+                    instance: buff.instance,
+                    seconds,
+                    amount,
+                }
+                .into(),
+            );
+        }
+        ctx.room.emit_sim_buff_applied(buff, ctx.events);
     }
 }

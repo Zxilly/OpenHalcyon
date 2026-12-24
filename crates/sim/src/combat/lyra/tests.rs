@@ -71,6 +71,37 @@ fn has_slow(events: &[Event]) -> bool {
 }
 
 #[test]
+fn heavy_missile_does_not_share_the_tripwire_movement_instance() {
+    let mut w = setup();
+    *w.entities.bonus_hp_mut(0) = 1800.;
+    start(&mut w);
+    let tick = w.tick;
+    w.entities.status_mut(1).slow_from(3, 0.6, tick + 40, tick);
+    let events = step_effects(&mut w, 24);
+    let heavy = events
+        .iter()
+        .find_map(|event| match event {
+            Event::HeroAbility(HeroAbilityEvent::LyraHeavySlow {
+                movement_instance, ..
+            }) => *movement_instance,
+            _ => None,
+        })
+        .unwrap();
+    let active = w.active_actor_buffs(2);
+    assert!(
+        active
+            .iter()
+            .any(|b| b.kind == crate::SimBuffKind::Slow && b.instance != heavy)
+    );
+    assert!(
+        active
+            .iter()
+            .any(|b| b.kind == crate::SimBuffKind::LyraHeavySlow && b.instance == heavy)
+    );
+    assert!((w.entities.status(1).active_slow_factor(w.tick) - 0.15).abs() < 1e-5);
+}
+
+#[test]
 fn lyra_twin_missiles_retains_bonus_damage_on_each_hit_and_disables_slow() {
     for twin in [false, true] {
         let mut w = setup();

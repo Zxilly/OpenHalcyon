@@ -236,15 +236,17 @@ impl SpellEffect {
             // 701 is present even before the first bonus-health purchase.
             // Its base strength is zero. Only bonus HP changes move speed.
             let slow = ctx.room.entities.bonus_hp(source) * HEAVY_SLOW_PER_BONUS_HP;
-            ctx.apply_slow(target, slow, HEAVY_SLOW_SECONDS);
+            // A change of owner on the ordinary slow slot (e.g. Tripwire)
+            // must not cancel the just-issued heavy missile marker.
+            let rule = crate::heroes::engine::slows::AbilitySlow::HeavyMissile;
+            rule.apply(&mut ctx, target, slow, HEAVY_SLOW_SECONDS);
             let target = ctx.room.entities[target].id;
             events.push(
                 HeroAbilityEvent::LyraHeavySlow {
                     source: self.src,
                     target,
-                    movement_instance: (slow > 0.).then(|| {
-                        crate::ecs::world::sim_buff_instance(target, crate::SimBuffKind::Slow)
-                    }),
+                    movement_instance: (slow > 0.)
+                        .then(|| crate::ecs::world::sim_buff_instance(target, rule.kind())),
                     seconds: HEAVY_SLOW_SECONDS,
                 }
                 .into(),

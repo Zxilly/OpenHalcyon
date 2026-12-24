@@ -238,6 +238,10 @@ pub enum SimBuffKind {
     InaraDanceSlow,
     InaraRally,
     InaraRallySpeed,
+    SkyeBarrageSlow,
+    BaronMortarSlow,
+    KineticA2Slow,
+    LyraHeavySlow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

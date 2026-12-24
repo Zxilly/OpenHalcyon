@@ -3056,6 +3056,41 @@ mod tests {
     }
 
     #[test]
+    fn treant_and_shiversteel_basic_hits_keep_generic_slow_identity() {
+        use crate::{BasicItem, SimBuffKind};
+        use halcyon_data::EntityTemplate::{Baron, Kinetic, Skye};
+
+        for hero in [Skye, Baron, Kinetic] {
+            let (mut world, _) = setup_5v5_world();
+            world.entities[0].type_id = hero.as_raw();
+            let target = world.entities[5].id;
+            let generic = |world: &World| {
+                world
+                    .active_actor_buffs(target)
+                    .iter()
+                    .any(|b| b.source == 1 && b.kind == SimBuffKind::Slow)
+            };
+            world.map_5v5.as_mut().unwrap().heroes[0].weapon_treant_until = world.tick + TICK_HZ;
+            world.on_5v5_basic_hit(1, 5);
+            assert!(generic(&world), "{hero:?} Weapon Treant");
+            world.entities.status_mut(5).clear_slow();
+            world.map_5v5.as_mut().unwrap().heroes[0].weapon_treant_until = 0;
+            world.shop.enable_all_store_for_test();
+            world.entities.set_gold(0, 10000);
+            world.purchase(1, BasicItem::Shiversteel).unwrap();
+            world.basic_hit(
+                1,
+                0,
+                5,
+                10.,
+                crate::ecs::score::DamageSchool::Weapon,
+                &mut Vec::new(),
+            );
+            assert!(generic(&world), "{hero:?} Shiversteel");
+        }
+    }
+
+    #[test]
     fn rise_actor_ids_skip_scene_only_keepers_and_markers_even_mid_range() {
         let (mut world, _) = setup_5v5_world();
         let mut other = World::new(42, 10);
