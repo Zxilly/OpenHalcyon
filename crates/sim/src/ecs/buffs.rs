@@ -257,10 +257,9 @@ impl Room<'_> {
         }
     }
 
-    /// These casts have their own live defense markers (e.g. Rose Offensive
-    /// in ARAL 04 #17562). The live publisher resolves them by caster and
-    /// tracks the result for rejoin. The generic snapshot has no such context.
-    fn live_hero_fortification(&self, idx: usize) -> Option<ActiveSimBuff> {
+    /// Only the caster of the active pool determines its marker. A Phinn
+    /// teammate need not have cast Polite Company.
+    pub(super) fn live_hero_fortification(&self, idx: usize) -> Option<ActiveSimBuff> {
         use EntityTemplate as Hero;
 
         let kit = self.entities.hero_kit(idx)?;
@@ -268,9 +267,13 @@ impl Room<'_> {
             return None;
         }
         let target = self.entities[idx].id;
-        let source = kit.fortified_by?;
+        let source = kit.fortified_by.unwrap_or(target);
         let caster = self.entities.gameplay_index(source)?;
-        match Hero::from_raw(self.entities[caster].type_id)? {
+        let kind = match Hero::from_raw(self.entities[caster].type_id)? {
+            Hero::Phinn => SimBuffKind::PhinnPoliteCompanyFortify,
+            _ if kit.fortified_by.is_none() => return None,
+            // The live publisher resolves these by caster (e.g. Rose
+            // Offensive in ARAL 04 #17562) and tracks the resulting grant.
             Hero::Blackfeather
             | Hero::Adagio
             | Hero::Fortress
@@ -278,12 +281,11 @@ impl Room<'_> {
             | Hero::Ozo
             | Hero::Reza
             | Hero::Skaarf
-            | Hero::Yates => {}
+            | Hero::Yates => SimBuffKind::FortifiedHealth,
             // ARAL Frostguard has a permanent controller declared at spawn.
-            Hero::Reim if !self.is_aral_lane() => {}
+            Hero::Reim if !self.is_aral_lane() => SimBuffKind::FortifiedHealth,
             _ => return None,
-        }
-        let kind = SimBuffKind::FortifiedHealth;
+        };
         Some(ActiveSimBuff {
             instance: super::world::sim_buff_instance(target, kind),
             target,
@@ -326,11 +328,7 @@ impl Room<'_> {
                         || (alive && !dead_sources.contains(&state.source_id))
                 });
             }
-            let mut buffs = self.active_actor_buffs(actor_id);
-            if alive && let Some(defense) = self.live_hero_fortification(idx) {
-                buffs.push(defense);
-            }
-            for buff in buffs {
+            for buff in self.active_actor_buffs(actor_id) {
                 let policy = Policy::for_kind(buff.kind, self.is_aral_lane());
                 if policy.application != Application::PerHit {
                     current.insert(policy.key(&buff), (buff, policy));

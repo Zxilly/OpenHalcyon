@@ -4895,7 +4895,7 @@ fn collect_tick_frames_with_scope(
     );
     dash_projectile::collect(world, state, events, views, seats, scope, &mut frames);
     if scope == ProjectileScope::Aral {
-        lance::strafing(world, state, events, deliveries, &mut frames);
+        lance::strafing(world, state, events, views, deliveries, &mut frames);
     }
     chakram::collect(world, state, events, &mut frames);
     baptiste::advance(world, state, &mut frames);

@@ -5,6 +5,7 @@ use halcyon_protocol::{PlayPointAbilityBody, PlayTargetAbilityBody, PositionBody
 const WALL: &str = include_str!("../../../modes/aral/fixtures/lance_wall.tsv");
 const ATTACKS: &str = include_str!("../../../modes/aral/fixtures/lance_attacks.tsv");
 const GUARD: &str = include_str!("../../../modes/aral/fixtures/lance_guard.tsv");
+const STRAFE_TARGET_WORD: usize = 2;
 
 fn sim_id(wire: u32) -> u32 {
     wire - u32::from(wire_id(0))
@@ -113,7 +114,7 @@ fn lance_strafing_refreshes_keep_the_first_instance_until_interruption() {
                 refresh_stance(
                     &mut state,
                     sim_id(b.prefix.source),
-                    sim_id(b.extras.unwrap().words[2]),
+                    sim_id(b.extras.unwrap().words[STRAFE_TARGET_WORD]),
                     b.prefix.instance,
                     TICK_HZ * 4,
                 );
@@ -153,7 +154,7 @@ async fn lance_reconnect_uses_the_latest_declared_target_and_original_stance() {
                 target: victim,
                 projectile: None,
             };
-            strafing(world, &mut state, &[attack.into()], &[], &mut frames);
+            strafing(world, &mut state, &[attack.into()], &[], &[], &mut frames);
             world.tick += TICK_HZ;
         }
         let original = prefix(&frames.cast_and_launch[0].1[0]).unwrap();
@@ -186,7 +187,7 @@ async fn lance_reconnect_uses_the_latest_declared_target_and_original_stance() {
         assert!(omitted.is_empty());
         let lost = HeroAbilityEvent::LanceStrafeLost { source };
         let mut end = AbilityTickFrames::default();
-        strafing(world, &mut state, &[lost.into()], &[], &mut end);
+        strafing(world, &mut state, &[lost.into()], &[], &[], &mut end);
         let cancels = &end.cast_and_launch[0].1;
         assert_eq!(cancels.len(), 2);
         assert!(cancels.iter().all(|m| m.is(Opcode::CancelBuff)

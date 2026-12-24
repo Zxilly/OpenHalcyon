@@ -1796,26 +1796,7 @@ impl Room<'_> {
                     stacks: u32::from(bs.stacks),
                 });
             }
-            // Only Phinn's grant_fortified emits a live buff. Other hero
-            // pools replicate through the spawn and fortified health deltas.
-            if kit.fortified_until > tick && kit.fortified_health > 0.0 {
-                // Source the active pool from the grant, not the team draft.
-                // A Phinn teammate need not have cast Polite Company.
-                let source = kit.fortified_by.unwrap_or(actor_id);
-                let phinn = self
-                    .entities
-                    .gameplay_index(source)
-                    .is_some_and(|i| self.entities[i].type_id == EntityTemplate::Phinn.as_raw());
-                if phinn {
-                    push_timed(
-                        &mut out,
-                        SimBuffKind::PhinnPoliteCompanyFortify,
-                        source,
-                        kit.fortified_until - tick,
-                        1,
-                    );
-                }
-            }
+            out.extend(self.live_hero_fortification(index));
             if kit.unstoppable_until > tick {
                 use crate::heroes::engine::BuffStatKind;
                 let guard = self.is_aral_lane()

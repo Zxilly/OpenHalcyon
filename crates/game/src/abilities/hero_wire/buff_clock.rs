@@ -74,6 +74,28 @@ impl Reapply {
 }
 
 impl AbilityWireState {
+    /// A fortified pool alone does not imply a Husk grant. Only restore
+    /// the defense marker the live publisher registered for this caster.
+    pub(crate) fn resume_fortification(
+        &self,
+        tick: u64,
+        buff: &halcyon_sim::ActiveSimBuff,
+    ) -> Option<Message> {
+        let active = self.sim_buffs.get(&(buff.target, buff.instance))?;
+        if active.source_wire != u32::from(wire_id(buff.source))
+            || active.definition == BuffDefinition::ItemSlumberingHuskFortifiedHealth
+        {
+            return None;
+        }
+        packets::apply_buff(
+            active.target_wire,
+            active.source_wire,
+            active.wire_instance,
+            active.definition,
+            active.timer.remaining(tick)?,
+        )
+    }
+
     /// The scene is built from simulation slots before native frames are
     /// appended. Both feeds must address the same live client grant.
     /// Compare the resolved definition: Inara's C is a generic speed boost

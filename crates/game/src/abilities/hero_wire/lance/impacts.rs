@@ -41,7 +41,13 @@ fn strafe(actor: u32, target: u32, instance: u32, seconds: f32) -> Message {
     .expect("valid Lance strafing target")
 }
 
-fn refresh_stance(state: &mut AbilityWireState, source: u32, target: u32, instance: u32, end: u64) {
+fn refresh_stance(
+    state: &mut AbilityWireState,
+    source: u32,
+    target: u32,
+    instance: u32,
+    end: u64,
+) -> u32 {
     // Each release advertises a new instance, but all 82 observed
     // interruptions name the first instance of the uninterrupted stance.
     let entry = state.lance_strafing.entry(source).or_insert(Strafe {
@@ -51,6 +57,7 @@ fn refresh_stance(state: &mut AbilityWireState, source: u32, target: u32, instan
     });
     entry.target = target;
     entry.end = end;
+    entry.instance
 }
 
 pub(in crate::abilities::hero_wire) fn resume_strafing(
@@ -83,6 +90,7 @@ pub(in crate::abilities::hero_wire) fn strafing(
     world: &World,
     state: &mut AbilityWireState,
     events: &[Event],
+    views: &[View],
     deliveries: &[crate::replication::SeatTickFrame],
     frames: &mut AbilityTickFrames,
 ) {
@@ -98,27 +106,37 @@ pub(in crate::abilities::hero_wire) fn strafing(
             {
                 let instance = state.alloc_buff();
                 let end = world.tick + (STRAFE_SECONDS * TICK_HZ as f32).round() as u64;
-                refresh_stance(state, source, target, instance, end);
-                let marker = strafe(
-                    wire_id(source).into(),
-                    wire_id(target).into(),
-                    instance,
-                    STRAFE_SECONDS,
-                );
+                let original = refresh_stance(state, source, target, instance, end);
+                let marker = |handle| {
+                    strafe(
+                        wire_id(source).into(),
+                        wire_id(target).into(),
+                        handle,
+                        STRAFE_SECONDS,
+                    )
+                };
                 // The target is also carried inside the extension words.
                 // Reuse the actual release recipients, including fog filters.
                 for (seat, delivery) in deliveries.iter().enumerate() {
                     if delivery.phase3_cast_launch.iter().any(|m| {
                         crate::replication::npc_attack::actors(m) == Some((source, target))
                     }) {
+                        // Fog can hide the opening, including on reconnect.
+                        // Only a viewer holding the original can refresh it.
+                        let held = views
+                            .get(seat)
+                            .and_then(|view| view.mirror.get(source))
+                            .and_then(|actor| actor.active_buffs.get(&original))
+                            .is_some_and(|&end| end > world.tick);
+                        let grant = marker(if held { instance } else { original });
                         frames
                             .cast_and_launch
-                            .push((TargetedDelivery::PrivateSeat(seat), vec![marker.clone()]));
+                            .push((TargetedDelivery::PrivateSeat(seat), vec![grant]));
                     }
                 }
                 frames.cast_and_launch.push((
                     TargetedDelivery::DeclaredObservers { source, target },
-                    vec![marker],
+                    vec![marker(instance)],
                 ));
             }
             // ARAL 00 #5848..5851: the B play lowers the previous stance.

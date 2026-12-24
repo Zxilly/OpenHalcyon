@@ -518,6 +518,10 @@ fn append_allowed_buffs(
             continue;
         }
         let definition = match buff.kind {
+            SimBuffKind::FortifiedHealth => {
+                out.extend(wire.resume_fortification(world.tick, &buff));
+                continue;
+            }
             SimBuffKind::Slow | SimBuffKind::MoveSpeedBoost => {
                 crate::abilities::hero_wire::resolve_sim_buff_for_actor(
                     world,
@@ -819,6 +823,7 @@ pub(crate) struct MirroredActor {
     pub(crate) shields: ActorShieldState,
     /// Last advertised expiry by instance. Explicit mutations retire entries.
     pub(crate) active_buffs: HashMap<u32, u64>,
+    lance_strafing: Option<u32>,
     pub(crate) rise_homeguard: Option<u32>,
     pub(crate) malene_dark_form: Option<u32>,
     // A timed attack buff can expire in fog before its explicit slot clears arrive.
@@ -1180,6 +1185,7 @@ impl ClientActorMirror {
                 inventory_instances: Default::default(),
                 shields: ActorShieldState::default(),
                 active_buffs: HashMap::new(),
+                lance_strafing: None,
                 rise_homeguard: None,
                 malene_dark_form: None,
                 malene_attack: None,
@@ -1554,6 +1560,7 @@ impl ClientActorMirror {
                         id,
                     );
                     actor.active_buffs.retain(|&instance, _| instance == boots);
+                    actor.lance_strafing = None;
                     actor.rise_homeguard = None;
                     actor.malene_dark_form = None;
                     actor.malene_attack = None;
@@ -1670,6 +1677,18 @@ impl ClientActorMirror {
                         unit.revealed_until = until;
                     }
                     match definition {
+                        Some(BuffDefinition::LanceCircleStrafing) => {
+                            // Refreshes extend the first grant this connection
+                            // saw, even after its original deadline.
+                            if let Some(instance) = actor.lance_strafing
+                                && let Some(end) = actor.active_buffs.get_mut(&instance)
+                                && *end > tick
+                            {
+                                *end = until;
+                            } else {
+                                actor.lance_strafing = Some(buff.prefix.instance);
+                            }
+                        }
                         Some(BuffDefinition::SpawnStageMidMatchSpeedBoost) => {
                             actor.rise_homeguard = Some(buff.prefix.instance);
                         }
@@ -1720,6 +1739,9 @@ impl ClientActorMirror {
                         }
                     } else {
                         actor.active_buffs.remove(&mutation.instance);
+                        if actor.lance_strafing == Some(mutation.instance) {
+                            actor.lance_strafing = None;
+                        }
                         if actor.rise_homeguard == Some(mutation.instance) {
                             actor.rise_homeguard = None;
                         }

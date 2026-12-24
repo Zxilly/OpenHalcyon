@@ -1726,6 +1726,93 @@ async fn sanfeng_fortified_health_survives_rejoin_and_spectator_attach_without_a
 }
 
 #[tokio::test]
+async fn blackfeather_spectator_restores_rose_offensive_until_early_cancellation() {
+    let (rooms, room) = aral_room(FIRST_SEED);
+    let (id, actor) = {
+        let mut room = room.lock().unwrap();
+        room.world
+            .select_hero(0, "Blackfeather", GameData::builtin())
+            .unwrap();
+        room.picks[0].name = "Blackfeather".into();
+        room.world.enable_builtin_hero_kits();
+        (room.id, room.world.entities[0].id)
+    };
+    let mut client = Client::from_room(KnownQueue::CasualAral, rooms, room);
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 4. });
+        room.world.entities.set_ability_ranks(0, [3, 3, 1]);
+        room.world.entities.set_energy(0, 400.);
+        room.world
+            .command(
+                actor,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(Position { x: 4., y: 4. }),
+                },
+            )
+            .unwrap();
+    }
+    let defense = BuffDefinition::BlackfeatherUltBonusDefense.as_raw();
+    let live = (0..TICK_HZ)
+        .find_map(|_| {
+            client.step(&[]);
+            client.model.actors[&FIRST_HERO_ACTOR]
+                .buffs
+                .values()
+                .find(|b| b.prefix.definition == defense)
+                .copied()
+        })
+        .expect("Rose Offensive must grant bonus defense");
+    client.step(&[]);
+    let (_socket, history) = client.rooms.attach_test_spectator(id).await;
+    {
+        let history = history.lock().unwrap();
+        let grants: Vec<_> = history.frames[0]
+            .batch
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == FIRST_HERO_ACTOR && b.prefix.definition == defense =>
+                {
+                    Some(b.prefix)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(grants.len(), 1);
+        assert_eq!(grants[0].instance, live.wire_instance);
+        assert!(grants[0].duration() > 0. && grants[0].duration() < live.prefix.duration());
+    }
+    // Spending the pool before its deadline must cancel the same grant.
+    {
+        let mut room = client.room.lock().unwrap();
+        let pool = room.world.entities.shield_state(0).fortified_health;
+        assert!(pool > 0.);
+        room.world.apply_true_damage(actor, pool * 2.);
+    }
+    client.step(&[]);
+    assert!(
+        history
+            .lock()
+            .unwrap()
+            .frames
+            .iter()
+            .skip(1)
+            .flat_map(|f| &f.batch)
+            .any(|m| {
+                m.is(Opcode::CancelBuff)
+                    && m.buff_mutation().is_some_and(|cancel| {
+                        cancel.target == FIRST_HERO_ACTOR && cancel.instance == live.wire_instance
+                    })
+            })
+    );
+}
+
+#[tokio::test]
 async fn skye_barrage_hit_preserves_the_running_target_lock() {
     let (_rooms, _, shared, _player, _) = crate::protocol_invariants_tests::confirm_solo_room(
         "5v5_bots_solo",
@@ -1936,6 +2023,15 @@ async fn lance_strafe_rejoin_and_spectator_attach_keep_the_first_live_handle_unt
             .find(|b| b.prefix.definition == BuffDefinition::LanceCircleStrafing.as_raw())
             .copied()
     };
+    let stance_id = |m: &Message| match m.fields() {
+        Ok(Fields::BuffApplication(b))
+            if b.prefix.target == FIRST_HERO_ACTOR
+                && b.prefix.definition == BuffDefinition::LanceCircleStrafing.as_raw() =>
+        {
+            Some(b.prefix.instance)
+        }
+        _ => None,
+    };
     client.step(&[(source, Command::Attack(target))]);
     let first = (0..TICK_HZ)
         .find_map(|_| {
@@ -1945,10 +2041,23 @@ async fn lance_strafe_rejoin_and_spectator_attach_keep_the_first_live_handle_unt
         .expect("Lance must establish the stance");
     // A refresh advertises a new handle, but interruptions still use the first
     // one even after the initial application would have expired.
-    for _ in client.history.last().unwrap().0..first.expires.unwrap() {
+    for _ in client.history.last().unwrap().0..first.expires.unwrap() + TICK_HZ {
         client.step(&[]);
     }
     client.step(&[(source, Command::Stop)]);
+    let mut grants = BTreeSet::new();
+    for instance in client
+        .history
+        .iter()
+        .flat_map(|(_, batch)| batch)
+        .filter_map(stance_id)
+    {
+        assert!(
+            grants.insert(instance),
+            "reused live Lance grant {instance}"
+        );
+    }
+    assert!(grants.len() > 1);
     let live = stance(&client.model).expect("basic attacks must refresh the stance");
     assert_eq!(live.wire_instance, first.wire_instance);
     assert!(live.expires > first.expires);
@@ -1972,6 +2081,49 @@ async fn lance_strafe_rejoin_and_spectator_attach_keep_the_first_live_handle_unt
         assert_eq!(restored.expires, live.expires);
         assert!(restored.prefix.duration() < first.prefix.duration());
     }
+    // The spectator keeps watching while the seat reconnects with the
+    // target in fog. Restore sight before the next range check.
+    client.disconnect();
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world
+            .entities
+            .set_position(1, Position { x: 50., y: 4. });
+        room.world.clear_attack_reveal(target);
+        assert!(!room.world.visible_index(room.world.entities[0].team, 1));
+    }
+    client.connect();
+    assert!(stance(&client.model).is_none());
+    client
+        .room
+        .lock()
+        .unwrap()
+        .world
+        .entities
+        .set_position(1, Position { x: 1.5, y: 4. });
+    client.step(&[(source, Command::Attack(target))]);
+    for _ in 0..2 * TICK_HZ {
+        if stance(&client.model).is_some() {
+            break;
+        }
+        client.step(&[]);
+    }
+    let resumed = stance(&client.model).expect("first visible swing must restore the stance");
+    assert_eq!(resumed.wire_instance, first.wire_instance);
+    assert!(resumed.expires > live.expires);
+    {
+        let history = history.lock().unwrap();
+        let refresh = history
+            .frames
+            .iter()
+            .skip(1)
+            .flat_map(|f| &f.batch)
+            .find_map(stance_id);
+        assert_ne!(
+            refresh.expect("spectator must see the refresh"),
+            first.wire_instance
+        );
+    }
     client
         .room
         .lock()
@@ -1984,6 +2136,21 @@ async fn lance_strafe_rejoin_and_spectator_attach_keep_the_first_live_handle_unt
         client.step(&[]);
     }
     assert!(stance(&client.model).is_none());
+    assert!(
+        client
+            .history
+            .iter()
+            .rev()
+            .take((TICK_HZ / 10) as usize)
+            .flat_map(|(_, batch)| batch)
+            .any(|m| {
+                m.is(Opcode::CancelBuff)
+                    && m.buff_mutation().is_some_and(|cancel| {
+                        cancel.target == FIRST_HERO_ACTOR
+                            && cancel.instance == resumed.prefix.instance
+                    })
+            })
+    );
     let history = history.lock().unwrap();
     for frame in history.frames.iter().skip(1) {
         observer.ingest(&frame.batch, frame.tick);
