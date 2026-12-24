@@ -408,7 +408,7 @@ async fn rona_foesplitter_consumes_only_the_known_window_for_each_view() {
         let mut batch = Vec::new();
         let mut view = View::default();
         action.observer(&mut view, true, &mut batch);
-        action.observer(&mut r.scene_views[0], false, &mut batch);
+        action.observer(&mut view, false, &mut batch);
         action.seat(
             &r.world,
             &mut r.scene_views[0],
@@ -418,7 +418,10 @@ async fn rona_foesplitter_consumes_only_the_known_window_for_each_view() {
             &mut batch,
         );
         assert!(batch.is_empty());
+        let mut bare = Vec::new();
+        action.observer(&mut r.scene_views[0], false, &mut bare);
         action.observer(&mut r.scene_views[0], true, &mut batch);
+        assert_eq!(bare, batch);
         let [message] = batch.as_slice() else {
             panic!("observer must close 578 once")
         };

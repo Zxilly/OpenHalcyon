@@ -387,7 +387,7 @@ impl<'a> Plan<'a> {
                     Ability::AmaelMeter { source, victim } => {
                         let target = victim.unwrap_or(source);
                         credit = Some((source, target));
-                        at.pair(
+                        at.status(
                             source,
                             target,
                             vec![super::amael::credit(world, state, source)],
@@ -490,10 +490,12 @@ impl<'a> Plan<'a> {
                     }
                     Ability::IdrisContactLockout { target } => {
                         if let Some(m) = state.idris_contact_lockout(world, target, index) {
-                            at.show(
+                            at.schedule(
                                 PlacementAt::Before,
-                                Audience::feedback(at.scope, target),
-                                vec![m],
+                                Action::Status {
+                                    audience: Audience::feedback(at.scope, target),
+                                    batch: vec![m],
+                                },
                             );
                         }
                     }
@@ -606,7 +608,7 @@ impl<'a> Plan<'a> {
                                         },
                                     );
                                 } else {
-                                    at.pair(buff.source, target, vec![message]);
+                                    at.status(buff.source, target, vec![message]);
                                 }
                             }
                         } else if buff.kind == SimBuffKind::GwenBuckshotSlow {
@@ -625,7 +627,7 @@ impl<'a> Plan<'a> {
                         .take_consumed_override(*target, *instance)
                         .or_else(|| super::alpha::consume_cost(world, state, *target, *instance))
                     {
-                        at.pair(*target, *target, vec![end]);
+                        at.status(*target, *target, vec![end]);
                     }
                 }
                 Event::Combat(CombatEvent::ProjectileSpawned { .. }) => {

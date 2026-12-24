@@ -369,7 +369,7 @@ pub(super) fn overload_contact(
     if batch.is_empty() {
         return false;
     }
-    at.pair(actor, actor, batch);
+    at.status(actor, actor, batch);
     true
 }
 

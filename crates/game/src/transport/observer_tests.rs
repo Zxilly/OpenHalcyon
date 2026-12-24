@@ -143,6 +143,103 @@ async fn bare_aral_observer_receives_all_three_public_ability_deliveries() {
     });
 }
 
+fn observer_buff_messages(rx: &mut mpsc::Receiver<Batch>) -> Batch {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .flatten()
+        .filter(|m| {
+            matches!(
+                m.known_opcode(),
+                Some(
+                    Opcode::ApplyBuffCompact
+                        | Opcode::ApplyBuffExtended
+                        | Opcode::ModifyBuffStack
+                        | Opcode::CancelBuff
+                )
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn bare_aral_observer_receives_declared_contact_grants_and_cancellations() {
+    use halcyon_protocol::BuffDefinition as Def;
+    use halcyon_sim::{ActiveSimBuff, SimBuffKind};
+
+    abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Idris, |room, _| {
+        room.world.entities[4].type_id = halcyon_data::EntityTemplate::Rona.as_raw();
+        let actors = [0, 2, 3, 4];
+        let [idris, alpha, lance, rona] = actors.map(|i| room.world.entities[i].id);
+        let (mut bare, _) = room.test_spectator_with(&actors, false);
+        let mut scene = room.test_spectator(&actors);
+        let (mut missing, _) = room.test_spectator_with(&[], false);
+        let grant = |actor, kind, instance| {
+            Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
+                buff: ActiveSimBuff {
+                    source: actor,
+                    target: actor,
+                    kind,
+                    instance,
+                    remaining_seconds: 3.,
+                    stacks: 1,
+                },
+            })
+        };
+        let consume = |target, instance| {
+            Event::Combat(CombatEvent::BuffRemoved {
+                target,
+                instance,
+                timed_out: false,
+            })
+        };
+        room.tick_observers(&[
+            grant(alpha, SimBuffKind::AlphaCoreOverload, 9001),
+            grant(alpha, SimBuffKind::AlphaCoreOverloadCost, 9002),
+            grant(lance, SimBuffKind::LanceGuard, 9003),
+            Event::HeroAbility(HeroAbilityEvent::IdrisContactLockout { target: idris }),
+            grant(rona, SimBuffKind::RonaSecondHitAvailable, 9004),
+        ]);
+        room.world.tick += 1;
+        room.tick_observers(&[consume(alpha, 9002), consume(rona, 9004)]);
+        // Reboot ends the other half of Core Overload.
+        abilities::legacy::reboot::start(room, alpha, 9005);
+        abilities::legacy::reboot::publish(room, alpha, 9006, 85., 1000.);
+
+        let actual = observer_buff_messages(&mut bare);
+        assert_eq!(actual, observer_buff_messages(&mut scene));
+        assert!(observer_buff_messages(&mut missing).is_empty());
+        let grants: Vec<_> = actual
+            .iter()
+            .filter_map(|m| match m.fields().ok()? {
+                Fields::BuffApplication(b) => Some(b.prefix),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            grants.iter().map(|b| b.definition).collect::<Vec<_>>(),
+            [
+                Def::AlphaCoreOverloadStacksBuff,
+                Def::AlphaCoreOverloadStacksDebuff,
+                Def::LanceGuard,
+                Def::IdrisABarrierLockout,
+                Def::RonaSecondHitAvailable,
+                Def::Rebooting,
+                Def::RebootCooldown,
+            ]
+            .map(Def::as_raw)
+        );
+        let cancelled: Vec<_> = actual
+            .iter()
+            .filter_map(Message::buff_mutation)
+            .map(|m| (m.target, m.instance))
+            .collect();
+        assert_eq!(
+            cancelled,
+            [1, 4, 0].map(|i| (grants[i].target, grants[i].instance))
+        );
+    });
+}
+
 #[tokio::test]
 async fn bare_aral_observer_balances_amael_power_pose_across_grant_and_expiry() {
     use halcyon_protocol::AttributeChange;
@@ -196,6 +293,71 @@ async fn bare_aral_observer_balances_amael_power_pose_across_grant_and_expiry() 
         assert_eq!(deltas(&mut bare), [30., -30.]);
         assert_eq!(deltas(&mut amael_only), [30., -30.]);
         assert!(deltas(&mut victim_only).is_empty());
+    });
+}
+
+#[tokio::test]
+async fn bare_aral_observer_tracks_caine_ammo_only_for_declared_actors() {
+    use halcyon_protocol::BuffDefinition as Def;
+    use halcyon_sim::{CaineAmmo, CainePerk};
+
+    abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Caine, |room, _| {
+        let actor = room.world.entities[0].id;
+        let (mut bare, _) = room.test_spectator_with(&[0], false);
+        let mut scene = room.test_spectator(&[0]);
+        let (mut missing, _) = room.test_spectator_with(&[], false);
+        let perk = CainePerk::Standard;
+        let instance = 9001;
+        for change in [
+            CaineAmmo::Controller { instance: 9000 },
+            CaineAmmo::Load {
+                instance,
+                perk,
+                opening: true,
+                clear_empty: true,
+            },
+            CaineAmmo::Fire {
+                instance,
+                remaining: 5,
+                control: 9002,
+                empty: None,
+            },
+            CaineAmmo::OnceMore {
+                instance,
+                perk,
+                rounds: 2,
+                clear_empty: None,
+                fast_cast: 9003,
+                reset_c: false,
+            },
+        ] {
+            room.tick_observers(&[Event::Combat(CombatEvent::CaineAmmo { actor, change })]);
+            room.world.tick += 1;
+        }
+        let actual = observer_buff_messages(&mut bare);
+        assert_eq!(actual, observer_buff_messages(&mut scene));
+        assert!(observer_buff_messages(&mut missing).is_empty());
+        let grants: Vec<_> = actual
+            .iter()
+            .filter_map(|m| match m.fields().ok()? {
+                Fields::BuffApplication(b) => Def::from_raw(b.prefix.definition),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            grants,
+            [
+                Def::CaineAmmoPerk,
+                Def::CaineAmmoControl,
+                Def::CaineAmmoPerk,
+                Def::CaineBFastCast
+            ]
+        );
+        let shot = actual.iter().find_map(Message::buff_stack).unwrap();
+        assert_eq!(
+            (shot.instance, shot.count),
+            (instance + u32::from(wire_id(0)), 5)
+        );
     });
 }
 

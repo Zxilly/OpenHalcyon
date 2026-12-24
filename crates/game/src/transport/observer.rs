@@ -1277,7 +1277,7 @@ impl Room {
                         let view = o.uses_live_view(&self.world).then_some(&o.view);
                         release.observe(&self.world, view, out);
                     }
-                    Projection::Ammo(actor, change) if o.scene.is_some() => {
+                    Projection::Ammo(actor, change) => {
                         crate::replication::caine::deliver(
                             &mut o.view,
                             &self.world,
@@ -1285,10 +1285,6 @@ impl Room {
                             change,
                             out,
                         );
-                    }
-                    Projection::Ammo(actor, change) => {
-                        let event = Event::Combat(CombatEvent::CaineAmmo { actor, change });
-                        messages::append_combat(out, &self.world, &event, |_| true);
                     }
                 });
             if let Some(reactions) = reactions {

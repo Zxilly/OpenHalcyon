@@ -128,7 +128,7 @@ impl AbilityWireState {
         {
             batch.push(recovery(u32::from(wire_id(actor)), *seconds));
         }
-        at.pair(actor, actor, batch);
+        at.status(actor, actor, batch);
     }
 
     pub(super) fn grant_attack_override(
