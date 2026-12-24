@@ -223,9 +223,10 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
     let mut wire_casts = Vec::new();
     let mut wire_dashes = Vec::new();
     for _ in 0..8 {
-        let target_before = room.world.entities.position(target_index);
         let events = room.tick_capturing_events();
         let tick = room.world.tick;
+        // The camp unit takes its last approach step before the cast resolves.
+        let target_position = room.world.entities.position(target_index);
         world_cast_starts.extend(events.iter().filter_map(|event| match event {
             Event::Combat(CombatEvent::CastStarted {
                 source,
@@ -245,7 +246,7 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
                 tick,
                 *target,
                 room.world.entities.position(0),
-                target_before,
+                target_position,
             )),
             _ => None,
         }));
@@ -269,12 +270,8 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
             }
         }
     }
-    let cast_start_tick = cast_input_tick + 1;
-    let cast_tick = cast_input_tick + 6;
-    assert_eq!(
-        world_cast_starts,
-        [(cast_start_tick, CastTarget::Entity(target))]
-    );
+    let cast_tick = cast_input_tick + 1;
+    assert_eq!(world_cast_starts, [(cast_tick, CastTarget::Entity(target))]);
     let [(world_tick, world_target, endpoint, dash_target)] = world_casts.as_slice() else {
         panic!("expected one World B: {world_casts:?}");
     };
@@ -282,8 +279,8 @@ async fn blitz_alpha_owner_turn_attack_and_cast_match_world_and_wire_timing() {
         (*world_tick, *world_target),
         (cast_tick, CastTarget::Entity(target))
     );
-    // 0x0415 fires on the CastStarted windup tick; 0x0403 ForcedMove fires on release.
-    assert_eq!(wire_casts, [(cast_start_tick, target_wire)]);
+    // Core Charge has no windup: 0x0415 and the 0x0403 dash share the cast tick.
+    assert_eq!(wire_casts, [(cast_tick, target_wire)]);
     assert_eq!(wire_dashes, [(cast_tick, 16.0, *endpoint)]);
     assert!(
         (dist_2d(*endpoint, *dash_target) - 1.9).abs() < 0.001,

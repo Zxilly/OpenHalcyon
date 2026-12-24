@@ -472,7 +472,6 @@ pub(super) static ALPHA: HeroKitSpec = HeroKitSpec::new(
         .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]))
         .with_exec(alpha_a_cast),
     slot(T::Alpha, S::B, CastTargeting::TargetEnemy)
-        .with_startup(ValueSpec::constant(0.3))
         .with_range(ValueSpec::constant(5.0))
         .with_start(alpha_start_core_charge)
         .with_exec(alpha_b_cast),

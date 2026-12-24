@@ -404,6 +404,42 @@ async fn bright_bulwark_interrupts_the_announced_charge_before_landing() {
     }
 }
 
+/// The play and the dash share one packet group, with no windup in between.
+/// Only the travel separates them from the two landing hits.
+#[tokio::test]
+async fn the_dash_starts_with_the_play_and_lands_after_its_travel() {
+    aral(EntityTemplate::Alpha, |r, rx| {
+        overload::setup(r, false);
+        r.world.entities.set_position(0, Position { x: 0., y: 0. });
+        r.world.entities.set_position(1, Position { x: 3., y: 0. });
+        request(r, 1501);
+        let opening = advance(r, rx, 1);
+        let start = opening
+            .iter()
+            .position(|m| play(m).is_some_and(|p| (p.actor, p.selector) == (1500, 1)))
+            .expect("play on the cast tick");
+        let dash = opening
+            .iter()
+            .position(|m| {
+                m.forced_move()
+                    .is_some_and(|d| (d.actor, d.mode) == (1500, ForcedMoveMode::Dash))
+            })
+            .expect("dash on the cast tick");
+        assert!(start < dash);
+
+        let hits = |sent: &[Message]| {
+            sent.iter()
+                .filter_map(overload::impact)
+                .filter(|hit| (hit.source, hit.target) == (1500, 1501))
+                .map(|hit| (hit.word, hit.byte))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(hits(&opening), []);
+        let landing = advance(r, rx, TICK_HZ / 10);
+        assert_eq!(hits(&landing), [(15, 0), (3, 1)]);
+    });
+}
+
 #[tokio::test]
 async fn termination_keeps_the_one_hp_launch_without_a_zero_debit() {
     let f = trace();
