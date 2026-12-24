@@ -364,13 +364,12 @@ mod tests {
                     .iter()
                     .any(|m| is_debit(m) || m.is(Opcode::PlayPointAbility))
             );
+            // Sight entry does not rebase a kit whose live rows are deltas.
+            assert!(room.visible[0].contains(&1));
             assert!(
-                frames
-                    .iter()
-                    .any(|m| ResourceChange::read(m).is_some_and(|r| r.actor == 1500
-                        && r.resource() == ActorResource::SecondaryResource
-                        && r.set_mode == 1
-                        && r.value == room.world.kit_resource(1)))
+                !frames.iter().any(|m| ResourceChange::read(m).is_some_and(
+                    |r| r.actor == 1500 && r.resource() == ActorResource::SecondaryResource
+                ))
             );
             let i = events
                 .iter()

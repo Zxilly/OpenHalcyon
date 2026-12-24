@@ -1358,7 +1358,14 @@ impl Room {
                     if !self.world.uses_incremental_counters() {
                         hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
                     }
+                    // Delta kits get no absolute index 3 row on sight entry. b98d3255
+                    // and ff8a37e1 only send signed changes for them.
                     if !bloodrage_redeclared.contains(&actor_id)
+                        && !hero_progress::uses_secondary_deltas(
+                            &self.world,
+                            self.known_queue,
+                            actor_id,
+                        )
                         && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                     {
                         snap.push(hero_progress::secondary_change(actor_id, value, true));
@@ -1529,7 +1536,14 @@ impl Room {
                 if !self.world.uses_incremental_counters() {
                     hero_progress::append_counter_snapshot(&mut snap, &self.world, actor_id);
                 }
+                // Delta kits get no absolute index 3 row on sight entry. b98d3255
+                // and ff8a37e1 only send signed changes for them.
                 if !bloodrage_redeclared.contains(&actor_id)
+                    && !hero_progress::uses_secondary_deltas(
+                        &self.world,
+                        self.known_queue,
+                        actor_id,
+                    )
                     && let Some((value, _)) = self.world.actor_secondary_resource(actor_id)
                 {
                     snap.push(hero_progress::secondary_change(actor_id, value, true));

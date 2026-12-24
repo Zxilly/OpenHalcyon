@@ -108,14 +108,12 @@ fn receive(rx: &mut mpsc::Receiver<Delivery>) -> (Vec<f32>, Vec<ResourceChange>)
     (declarations, changes)
 }
 
-#[tokio::test]
-async fn aral_stamina_replays_each_step_then_rebases_once_on_visibility_and_reconnect() {
-    let data = halcyon_data::GameData::builtin();
+fn casual_aral() -> (Rooms, Uuid, Uuid) {
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
         1,
-        Some(std::sync::Arc::clone(data)),
+        Some(std::sync::Arc::clone(halcyon_data::GameData::builtin())),
     );
     let match_id = Uuid::new_v4();
     let players: Vec<_> = (0..6).map(|_| Uuid::new_v4()).collect();
@@ -130,6 +128,13 @@ async fn aral_stamina_replays_each_step_then_rebases_once_on_visibility_and_reco
             talent_levels: Vec::new(),
         })
         .unwrap();
+    (rooms, match_id, player)
+}
+
+#[tokio::test]
+async fn aral_stamina_replays_each_step_and_rebases_only_on_reconnect() {
+    let data = halcyon_data::GameData::builtin();
+    let (rooms, match_id, player) = casual_aral();
     let shared = rooms.room(match_id).unwrap();
     let mut room = shared.lock().unwrap();
     let (generation, mut rx) = attach(&mut room, player);
@@ -178,16 +183,16 @@ async fn aral_stamina_replays_each_step_then_rebases_once_on_visibility_and_reco
     assert!((42..=43).contains(&(updates[1].0 - spent)), "{updates:?}");
     assert_eq!(&updates[1..], &[(844, 2.5), (846, 2.5)]);
 
-    // On re-entry the post-step total includes that tick's regen already.
+    // Sight entry sends no absolute total. Only a declaration carries one.
     room.visible[team].remove(&source);
     let events = room.world.step();
     room.replicate(&events);
     let (declarations, changes) = receive(&mut rx);
+    assert!(room.visible[team].contains(&source));
     assert!(declarations.is_empty());
-    assert_eq!(changes.len(), 1);
-    assert_eq!(
-        (changes[0].set_mode, changes[0].value),
-        (1, room.world.kit_resource(source))
+    assert!(
+        changes.iter().all(|change| change.set_mode == 0),
+        "{changes:?}"
     );
 
     room.detach(0, 0, generation);
@@ -204,4 +209,64 @@ async fn aral_stamina_replays_each_step_then_rebases_once_on_visibility_and_reco
     assert!(declarations.is_empty());
     assert_eq!(changes.len(), 1);
     assert_eq!(changes[0].set_mode, 0);
+}
+
+/// Allies and enemies re-enter sight on separate paths. Kits without live
+/// deltas still need the absolute balance there.
+#[tokio::test]
+async fn sight_entry_sends_absolute_secondary_balances_only_to_kits_without_deltas() {
+    let data = halcyon_data::GameData::builtin();
+    const VIEWER_TEAM: usize = 0;
+    // Unassigned seats alternate teams.
+    const ALLY: usize = 2;
+    const ENEMY: usize = 5;
+    for (name, index, absolute) in [
+        ("Lance", ALLY, false),
+        ("Lance", ENEMY, false),
+        ("Alpha", ALLY, true),
+        ("Alpha", ENEMY, true),
+    ] {
+        let (rooms, match_id, player) = casual_aral();
+        let shared = rooms.room(match_id).unwrap();
+        let mut room = shared.lock().unwrap();
+        assert_eq!(usize::from(room.world.entities[0].team), VIEWER_TEAM);
+        assert_eq!(
+            usize::from(room.world.entities[index].team) == VIEWER_TEAM,
+            index == ALLY
+        );
+        let (_, mut rx) = attach(&mut room, player);
+        room.phase(RoomPhase::Running);
+        room.world.select_hero(index, name, data).unwrap();
+        room.picks[index].name = name.into();
+        room.world.enable_builtin_hero_kits();
+        room.world.tick = 40 * TICK_HZ;
+        for hero in [0, index] {
+            room.world
+                .entities
+                .set_position(hero, Position { x: 0., y: 0. });
+        }
+        let hero = room.world.entities[index].id;
+        let mut entries = |room: &mut Room| {
+            room.replicate(&[]);
+            std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .filter_map(|m| ResourceChange::read(&m))
+                .filter(|change| {
+                    change.actor == u32::from(crate::replication::messages::wire_id(hero))
+                        && change.resource() == ActorResource::SecondaryResource
+                })
+                .map(|change| (change.set_mode, change.value))
+                .collect::<Vec<_>>()
+        };
+        entries(&mut room);
+        assert!(room.scene_views[0].knows(hero), "{name} {index}");
+        assert!(room.visible[VIEWER_TEAM].contains(&hero), "{name} {index}");
+
+        room.visible[VIEWER_TEAM].remove(&hero);
+        let rows = entries(&mut room);
+        assert!(room.visible[VIEWER_TEAM].contains(&hero));
+        let (balance, _) = room.world.actor_secondary_resource(hero).unwrap();
+        let expected: Vec<(u8, f32)> = absolute.then_some((1, balance)).into_iter().collect();
+        assert_eq!(rows, expected, "{name} {index}");
+    }
 }
