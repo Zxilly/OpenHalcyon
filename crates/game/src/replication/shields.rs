@@ -14,16 +14,10 @@ mod tests;
 #[derive(Clone, Copy)]
 pub(super) struct HeroShields {
     target: u32,
-    write: ShieldWrite,
 }
 
 impl HeroShields {
-    pub(super) fn for_actor(
-        world: &World,
-        queue: Option<KnownQueue>,
-        target: u32,
-        entering_sight: bool,
-    ) -> Option<Self> {
+    pub(super) fn for_actor(world: &World, queue: Option<KnownQueue>, target: u32) -> Option<Self> {
         if !(queue == Some(KnownQueue::CasualAral)
             || queue == Some(KnownQueue::SoloBots) && world.is_5v5_enabled())
         {
@@ -36,14 +30,7 @@ impl HeroShields {
             Kind::Tower | Kind::Armory => world.is_solo_rise(),
             _ => false,
         };
-        shielded.then_some(Self {
-            target,
-            write: if entering_sight {
-                ShieldWrite::Set
-            } else {
-                ShieldWrite::Delta
-            },
-        })
+        shielded.then_some(Self { target })
     }
 
     pub(super) fn change(self, before: ActorShieldState, after: ActorShieldState) -> Change {
@@ -105,18 +92,15 @@ impl Change {
         let Some(actor) = view.mirror.get_mut(self.hero.target) else {
             return;
         };
-        self.hero
-            .write
-            .append(out, self.hero.target, actor.shields, self.before);
+        // All 966 recorded barrier rows are signed, including the ones that
+        // follow a hero back into sight. Only snapshots set a balance.
+        ShieldWrite::Delta.append(out, self.hero.target, actor.shields, self.before);
         actor.shields = self.after;
     }
 
     pub(super) fn append_missed_impact(self, out: &mut Batch, view: &mut View) {
-        // Sight entry gets an absolute balance. Barriers already have signed
-        // reductions in the final pass, even without a 041E.
-        if !matches!(self.hero.write, ShieldWrite::Delta) {
-            return;
-        }
+        // Barriers already have signed reductions in the final pass, even
+        // without a 041E.
         let Some(actor) = view.mirror.get_mut(self.hero.target) else {
             return;
         };

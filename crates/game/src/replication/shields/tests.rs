@@ -495,7 +495,7 @@ async fn casual_aral_accounts_for_reflex_per_recipient_before_a_private_impact()
             .filter_map(ResourceChange::read)
             .map(|c| (c.index, c.set_mode, c.value))
             .collect::<Vec<_>>(),
-        [(4, 1, 10.), (5, 1, 7.)]
+        [(4, 0, 10.), (5, 0, 7.)]
     );
     replicate(&mut room, state(8., 0.), &[]);
     let expire = collect(&mut enemy);
@@ -576,4 +576,51 @@ async fn solo_turret_barrier_uses_recorded_additions_and_spends_impacts() {
         [0, 0, 7, 0xd9, 0xc4, 0xbb, 0x80, 0, 4, 0, 1, 0, 0, 0]
     );
     assert!(recording::is_recordable_message(removal[0].clone()));
+}
+
+#[tokio::test]
+async fn entering_sight_uses_signed_delta_for_barrier() {
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    let mut spawn = messages::hero_spawn_body(
+        Some(&room.world),
+        room.world.entities.view(0),
+        &room.picks,
+        None,
+    );
+    spawn.slot = room.hero_slot(&room.world.entities[0]).unwrap();
+    room.scene_views[0].declarations(&[spawn.encode()]);
+    room.visible[0].insert(1);
+    let mut rx = connect(&mut room, 0);
+    replicate(&mut room, state(90., 0.), &[]);
+    collect(&mut rx);
+    // b98d3255 at 370.55s: the barrier ran out while the hero was in fog.
+    for (current, expected) in [
+        (state(0., 0.), Some(-90.)),
+        (state(0., 0.), None),
+        (state(60., 0.), Some(60.)),
+    ] {
+        room.visible[0].remove(&1);
+        replicate(&mut room, current, &[]);
+        assert!(room.visible[0].contains(&1));
+        let rows: Vec<_> = collect(&mut rx)
+            .iter()
+            .filter_map(ResourceChange::read)
+            .map(|row| (row.resource(), row.value, row.set_mode, row.flags))
+            .collect();
+        let expected: Vec<_> = expected
+            .map(|value| (ActorResource::Barrier, value, 0, [1, 0]))
+            .into_iter()
+            .collect();
+        assert_eq!(rows, expected);
+        assert_eq!(room.scene_views[0].mirror.get(1).unwrap().shields, current);
+    }
+    let mut snapshot = Vec::new();
+    messages::append_hero_snapshot(&mut snapshot, &room.world, room.world.entities.view(0));
+    let row = snapshot
+        .iter()
+        .filter_map(ResourceChange::read)
+        .find(|r| r.resource() == ActorResource::Barrier)
+        .unwrap();
+    assert_eq!((row.set_mode, row.value, row.flags), (1, 60., [0, 0]));
 }

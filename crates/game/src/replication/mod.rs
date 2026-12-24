@@ -2027,14 +2027,7 @@ impl Room {
         let known = |actor: u32| stream_set.contains(&actor) || fallen_known.contains(&actor);
         let mut attacks = Vec::new();
         let mut phase4_shared = Vec::new();
-        let hero_shields = |id| {
-            shields::HeroShields::for_actor(
-                &self.world,
-                self.known_queue,
-                id,
-                !full_broadcast && !previous.contains(&id),
-            )
-        };
+        let hero_shields = |id| shields::HeroShields::for_actor(&self.world, self.known_queue, id);
 
         for &actor in current.difference(previous) {
             let Some(clip) = self.world.caine_magazine(actor) else {
