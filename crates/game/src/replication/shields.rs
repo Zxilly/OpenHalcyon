@@ -33,6 +33,20 @@ impl HeroShields {
         shielded.then_some(Self { target })
     }
 
+    /// A hidden hit never reached this viewer. Set the remaining fortified
+    /// balance on return so local decay is not subtracted a second time.
+    /// Barrier changes still go through the ordinary signed delta path.
+    pub(super) fn reveal(self, out: &mut Batch, view: &mut View, current: ActorShieldState) {
+        let Some(actor) = view.mirror.get_mut(self.target) else {
+            return;
+        };
+        if current.fortified_health < actor.shields.fortified_health {
+            let before = actor.shields;
+            actor.shields.fortified_health = current.fortified_health;
+            ShieldWrite::Set.append(out, self.target, before, actor.shields);
+        }
+    }
+
     pub(super) fn change(self, before: ActorShieldState, after: ActorShieldState) -> Change {
         Change {
             hero: self,

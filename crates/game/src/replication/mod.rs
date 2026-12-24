@@ -2030,6 +2030,34 @@ impl Room {
         let hero_shields = |id| shields::HeroShields::for_actor(&self.world, self.known_queue, id);
 
         for &actor in current.difference(previous) {
+            if !newly_declared.contains(&actor)
+                && let Some(hero) = hero_shields(actor)
+                && let Some(index) = self.world.entities.gameplay_index(actor)
+            {
+                // Re-enter with the balance before this tick's first visible
+                // impact. Its 041E will spend the rest in phase four.
+                let balance = frame
+                    .events
+                    .iter()
+                    .find_map(|event| match event {
+                        Event::Combat(CombatEvent::Damage {
+                            target,
+                            presentation: Some(damage),
+                            ..
+                        }) if *target == actor => Some(damage.shield_before),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| self.world.entities.shield_state(index));
+                for &seat in &team_seats {
+                    if !partial_spawns.contains(&(seat, actor)) {
+                        hero.reveal(
+                            &mut seat_frames[seat].phase1_declare_aoi,
+                            &mut self.scene_views[seat],
+                            balance,
+                        );
+                    }
+                }
+            }
             let Some(clip) = self.world.caine_magazine(actor) else {
                 continue;
             };

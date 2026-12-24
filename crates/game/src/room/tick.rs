@@ -216,7 +216,17 @@ impl Room {
             }
         }
         let next_tick = self.world.tick + 1;
-        self.wire_buff_instances.set_tick(next_tick);
+        self.wire_buff_instances.advance(
+            next_tick,
+            self.scene_views
+                .iter()
+                .flat_map(|view| view.bonesaw.anchors())
+                .chain(
+                    self.observers
+                        .values()
+                        .flat_map(|observer| observer.buff_anchors()),
+                ),
+        );
         if next_tick.is_multiple_of(transport::recording::CHUNK_TICKS)
             && self.replay_bytes.load(std::sync::atomic::Ordering::Relaxed) != 0
         {
@@ -308,6 +318,13 @@ impl Room {
         } else {
             self.publish_legacy_hero_ability_fallbacks(&events);
         }
+        self.wire_buff_instances.despawn(
+            actor_deltas
+                .removed
+                .iter()
+                .map(|&id| u32::from(crate::replication::messages::wire_id(id)))
+                .chain(self.ability_wire.retired_children.drain(..)),
+        );
         if !settling && !outcome_decided {
             self.advance_ballots();
         }
@@ -522,10 +539,8 @@ impl Room {
                         u32::from(wire_id(source)),
                         u32::from(operand),
                     );
-                    let mut sync: Vec<_> = abilities::passive_delta(&self.world, source, slot)
-                        .into_iter()
-                        .collect();
-                    sync.extend(abilities::recharge_sync(&self.world, source, slot));
+                    let passive = abilities::passive_delta(&self.world, source, slot);
+                    let sync = abilities::recharge_sync(&self.world, source, slot);
                     for (idx, (seat, actor)) in
                         self.seats.iter().zip(&self.world.entities).enumerate()
                     {
@@ -540,11 +555,26 @@ impl Room {
                             && self.scene_views[idx].knows(source)
                             && let Some(frame) = seat_frames.get_mut(idx)
                         {
-                            frame.phase1_declare_aoi.push(grant.clone());
-                            frame.phase1_declare_aoi.extend_from_slice(&sync);
+                            // A declaration built earlier in this frame already
+                            // includes the post-learn crit or cumulative range.
+                            let rows = &mut frame.phase1_declare_aoi;
+                            let fresh = passive.is_some()
+                                && rows.iter().any(|row| {
+                                    row.is(crate::Opcode::HeroSpawn)
+                                        && halcyon_protocol::HeroSpawnBody::read_summary_prefix(
+                                            &row.body,
+                                        )
+                                        .is_ok_and(|hero| hero.actor == u32::from(wire_id(source)))
+                                });
+                            rows.push(grant.clone());
+                            if !fresh {
+                                rows.extend(passive.iter().cloned());
+                            }
+                            rows.extend_from_slice(&sync);
                         }
                     }
                     learned_grants.push(grant);
+                    learned_grants.extend(passive);
                     learned_grants.extend(sync);
                 }
                 Event::Combat(CombatEvent::BasicTargetChanged { actor, target }) => {

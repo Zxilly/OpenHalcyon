@@ -9,7 +9,7 @@ use crate::host::manager::now;
 use crate::modes::{aral, draft_5v5, draft_preferences, fold_blitz, scene};
 use crate::replication::slots::{actor_slots, point_move, tower_aggro};
 use crate::replication::structure_effects;
-use crate::replication::wire_buffs::SharedWireBuffInstances;
+use crate::replication::wire_buffs::{SharedWireBuffInstances, Viewer};
 use crate::transport::{self, observer};
 use chrono::{DateTime, Utc};
 use halcyon_data::GameData;
@@ -39,8 +39,14 @@ impl Peer {
     }
 
     pub(crate) fn send(&self, batch: transport::Delivery) {
-        let tick = self.wire_buffs.reserve(batch.messages());
-        if self.tx.try_send(batch.reserved_in(Some(tick))).is_err() {
+        let reservation = self
+            .wire_buffs
+            .reserve_for(Viewer::Peer(self.generation), batch.messages());
+        if self
+            .tx
+            .try_send(batch.reserved_in(Some(reservation)))
+            .is_err()
+        {
             self.stalled.send_replace(true);
         }
     }

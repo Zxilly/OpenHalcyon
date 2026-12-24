@@ -642,6 +642,7 @@ pub(crate) fn append_hero_snapshot_for(
     append_inventory(out, world, entity);
     super::ace::append_snapshot(out, world, entity.id);
     if entity.kind == Kind::Hero {
+        out.extend(crate::abilities::range_snapshot(world, entity.id));
         super::treant_reward::append_snapshot(out, world, entity.id);
         super::baptiste::snapshot(out, world, entity.id);
         super::caine::append_snapshot(out, world, entity.id, &target);

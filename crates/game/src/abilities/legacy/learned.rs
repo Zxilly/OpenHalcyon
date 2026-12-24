@@ -92,21 +92,47 @@ pub(crate) fn passive_delta(world: &World, source: u32, slot: AbilitySlot) -> Op
     let (stat, value) = match (hero, slot, rank) {
         (EntityTemplate::Glaive, AbilitySlot::B, 1) => (NativeItemStat::CritChance, 0.1),
         (EntityTemplate::Glaive, AbilitySlot::B, 2..=5) => (NativeItemStat::CritChance, 0.05),
-        (EntityTemplate::Lyra, AbilitySlot::C, 1..=3) => (NativeItemStat::AttackRange, 0.5),
-        (EntityTemplate::Baron, AbilitySlot::C, 1..=3) => (NativeItemStat::AttackRange, 0.6),
+        (_, AbilitySlot::C, 1..=3) => (NativeItemStat::AttackRange, range_per_rank(hero)?),
         _ => return None,
     };
-    Some(
-        AttributeChange {
-            actor: wire_id(source).into(),
-            source: u32::MAX,
-            value,
-            index: stat.wire_index(),
-            layer: 1,
-            set_mode: 0,
-        }
-        .message(),
-    )
+    Some(passive_modifier(source, stat, value))
+}
+
+fn range_per_rank(hero: halcyon_data::EntityTemplate) -> Option<f32> {
+    use halcyon_data::EntityTemplate;
+    match hero {
+        EntityTemplate::Lyra => Some(0.5),
+        EntityTemplate::Baron => Some(0.6),
+        _ => None,
+    }
+}
+
+/// Crit chance is embedded in HeroSpawnBody. Attack range has no spawn
+/// field, so a fresh declaration needs the total earned across all C ranks.
+pub(crate) fn range_snapshot(world: &World, source: u32) -> Option<Message> {
+    let index = world.entities.gameplay_index(source)?;
+    let hero = halcyon_data::EntityTemplate::from_raw(world.entities[index].type_id)?;
+    let per_rank = range_per_rank(hero)?;
+    let rank = world.entities.ability_ranks(index)[AbilitySlot::C as usize];
+    (1..=3).contains(&rank).then(|| {
+        passive_modifier(
+            source,
+            NativeItemStat::AttackRange,
+            per_rank * f32::from(rank),
+        )
+    })
+}
+
+fn passive_modifier(source: u32, stat: NativeItemStat, value: f32) -> Message {
+    AttributeChange {
+        actor: wire_id(source).into(),
+        source: u32::MAX,
+        value,
+        index: stat.wire_index(),
+        layer: 1,
+        set_mode: 0,
+    }
+    .message()
 }
 
 /// Learning C during a recharge restates the button's cooldown and the 684
@@ -314,6 +340,30 @@ mod tests {
             assert_eq!(&observed[1].body[8..15], value, "rank {rank}");
             assert_eq!(drain(&mut streams[2]), observed);
             assert!(drain(&mut streams[1]).is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn two_baron_ranks_restore_one_cumulative_range_modifier_on_rejoin_and_seek() {
+        let (shared, _streams) = staged_aral();
+        let mut room = shared.lock().unwrap();
+        room.world.entities[4].type_id = halcyon_data::EntityTemplate::Baron.as_raw();
+        passive_ranks(&mut room, AbilitySlot::C, 2);
+        let reconnect = room.spawn_view(Some(1));
+        room.scene_views[4].declarations(&reconnect);
+        let seek =
+            crate::transport::recording::keyframe::Snapshot::capture(&room, 4, room.world.tick)
+                .render_observed(&[]);
+        for snapshot in [reconnect, seek] {
+            let rows: Vec<_> = snapshot
+                .iter()
+                .filter_map(AttributeChange::read)
+                .filter(|row| {
+                    row.actor == 1504 && row.index == NativeItemStat::AttackRange.wire_index()
+                })
+                .map(|row| (row.value, row.layer, row.set_mode))
+                .collect();
+            assert_eq!(rows, [(1.2, 1, 0)]);
         }
     }
 

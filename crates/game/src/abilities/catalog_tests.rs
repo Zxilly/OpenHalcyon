@@ -1114,8 +1114,10 @@ async fn modern_passive_ranks_send_their_stat_right_after_the_grant() {
         room.world.entities[0].type_id = hero.as_raw();
         room.world.entities.set_level(0, 12);
         room.world.entities.set_skill_points(0, 5);
-        let mut spawn = messages::spawn(room.world.entities.view(0), &room.picks, None);
-        spawn.body[745] = 1;
+        let mut spawn =
+            messages::hero_spawn_body(None, room.world.entities.view(0), &room.picks, None);
+        spawn.slot = 1;
+        let spawn = spawn.encode();
         for view in &mut room.scene_views {
             view.declarations(std::slice::from_ref(&spawn));
         }
@@ -1144,6 +1146,29 @@ async fn modern_passive_ranks_send_their_stat_right_after_the_grant() {
             room.collect_modern_abilities_into_frames(&[event], &mut frames);
             assert_eq!(frames[0].phase1_declare_aoi, &reply[1..]);
             assert_eq!(frames[1].phase1_declare_aoi, &reply[1..]);
+
+            if hero == EntityTemplate::Glaive && rank == 1 {
+                let actor = room.world.entities.view(0);
+                let mut fresh =
+                    messages::hero_spawn_body(Some(&room.world), actor, &room.picks, None);
+                fresh.slot = 1;
+                assert_eq!(fresh.crit_chance_bonus, 0.1);
+                let declaration = fresh.encode();
+                frames[0] = Default::default();
+                frames[1] = Default::default();
+                room.scene_views[1] = Default::default();
+                room.scene_views[1].declarations(std::slice::from_ref(&declaration));
+                frames[1].phase1_declare_aoi.push(declaration.clone());
+                room.collect_modern_abilities_into_frames(
+                    &[ProgressionEvent::Learned { source: 1, slot }.into()],
+                    &mut frames,
+                );
+                assert_eq!(frames[0].phase1_declare_aoi, &reply[1..]);
+                assert_eq!(
+                    frames[1].phase1_declare_aoi,
+                    [declaration, reply[1].clone()]
+                );
+            }
         }
     }
 }

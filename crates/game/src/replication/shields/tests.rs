@@ -579,6 +579,46 @@ async fn solo_turret_barrier_uses_recorded_additions_and_spends_impacts() {
 }
 
 #[tokio::test]
+async fn sight_entry_restores_fortification_spent_by_a_hidden_hit() {
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    let mut rx = connect(&mut room, 3);
+    let actor = room.world.entities.view(0);
+    let mut spawn = messages::hero_spawn_body(Some(&room.world), actor, &room.picks, None);
+    spawn.slot = room.hero_slot(&actor).unwrap();
+    room.scene_views[3].declarations(&[spawn.encode()]);
+    let seen = room.world.entities.position(3);
+    let hidden = room.world.entities.position(0);
+    room.world.entities.set_position(0, seen);
+    let before = state(12., 40.);
+    let after = state(0., 25.);
+    replicate(&mut room, before, &[]);
+    assert!(room.visible[1].contains(&1));
+    collect(&mut rx);
+    room.world.entities.set_position(0, hidden);
+    replicate(&mut room, after, &[damage(2, before, after, 15.)]);
+    assert!(!room.visible[1].contains(&1));
+    assert!(collect(&mut rx).is_empty());
+    room.world.entities.set_position(0, seen);
+    replicate(&mut room, after, &[]);
+    let rows: Vec<_> = collect(&mut rx)
+        .iter()
+        .filter_map(ResourceChange::read)
+        .map(|row| (row.resource(), row.value, row.set_mode))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (ActorResource::FortifiedHealth, 25., 1),
+            (ActorResource::Barrier, -12., 0)
+        ]
+    );
+    assert_eq!(room.scene_views[3].mirror.get(1).unwrap().shields, after);
+    replicate(&mut room, after, &[]);
+    assert!(collect(&mut rx).is_empty());
+}
+
+#[tokio::test]
 async fn entering_sight_uses_signed_delta_for_barrier() {
     let shared = room_with_six_seats();
     let mut room = shared.lock().unwrap();
