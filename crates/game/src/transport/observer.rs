@@ -523,6 +523,12 @@ async fn client(
             .resume_skye(r.world.tick, &|id| view.knows(id), &mut b);
         r.ability_wire
             .resume_lance_strafing(r.world.tick, &|id| view.knows(id), &mut b);
+        let added = r
+            .ability_wire
+            .append_observer_frames(&r.world, &view, &mut b);
+        if added > 0 {
+            view.restore_scene(&r.world, &b[b.len() - added..]);
+        }
         for reboot in crate::abilities::legacy::reboot::Resume::capture(&r.world, None) {
             reboot.append(&mut b);
         }

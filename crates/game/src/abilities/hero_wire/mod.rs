@@ -707,25 +707,31 @@ impl EmpoweredAaOverride {
     }
 
     fn emit_apply(self, batch: &mut Vec<Message>) {
+        self.emit_snapshot(true, batch);
+    }
+
+    fn emit_snapshot(self, include_ability_bar: bool, batch: &mut Vec<Message>) {
         if self.afterburn {
             batch.push(attack_range_change(
                 self.actor_wire,
                 halcyon_data::ability_profiles::GLAIVE_AFTERBURN_RANGE_BONUS,
             ));
         }
-        let punch = self.primary_replacement();
-        for &key in self.punch_keys {
-            if key != punch {
-                batch.push(packets::override_ability(self.actor_wire, key, punch, 0));
+        if include_ability_bar {
+            let punch = self.primary_replacement();
+            for &key in self.punch_keys {
+                if key != punch {
+                    batch.push(packets::override_ability(self.actor_wire, key, punch, 0));
+                }
             }
-        }
-        for (key, replacement) in self.pairs {
-            batch.push(packets::override_ability(
-                self.actor_wire,
-                key,
-                replacement,
-                0,
-            ));
+            for (key, replacement) in self.pairs {
+                batch.push(packets::override_ability(
+                    self.actor_wire,
+                    key,
+                    replacement,
+                    0,
+                ));
+            }
         }
         if !self.punch_keys.is_empty() {
             batch.push(attack_range_change(
@@ -1136,7 +1142,12 @@ impl AbilityWireState {
         }
     }
 
-    pub(crate) fn append_boomstick_snapshot(&self, actor_id: u32, out: &mut Vec<Message>) {
+    pub(crate) fn append_boomstick_snapshot(
+        &self,
+        actor_id: u32,
+        include_ability_bar: bool,
+        out: &mut Vec<Message>,
+    ) {
         let Some(&instance) = self.gwen_boomstick.get(&actor_id) else {
             return;
         };
@@ -1150,7 +1161,9 @@ impl AbilityWireState {
         ) {
             out.push(m);
         }
-        EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(out);
+        if include_ability_bar {
+            EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(out);
+        }
     }
 
     pub(crate) fn malene_dark_form(&self, actor_id: u32) -> Option<u32> {
@@ -1159,10 +1172,11 @@ impl AbilityWireState {
 
     /// A viewer can miss both a return to Light and a new Dark grant in fog.
     /// Retire only the instance this viewer received.
-    pub(crate) fn append_malene_form_snapshot(
+    fn append_malene_form_snapshot(
         &self,
         actor_id: u32,
         seen_dark: Option<u32>,
+        include_ability_bar: bool,
         out: &mut Vec<Message>,
     ) {
         const FORM_SLOTS: [(u32, u32); 3] = [(0, 1), (2, 3), (4, 5)];
@@ -1182,10 +1196,12 @@ impl AbilityWireState {
                 BuffDefinition::MaleneDarkForm,
                 -1.0,
             ));
-            for (light, dark) in FORM_SLOTS {
-                out.push(packets::override_ability(actor, light, dark, 0));
+            if include_ability_bar {
+                for (light, dark) in FORM_SLOTS {
+                    out.push(packets::override_ability(actor, light, dark, 0));
+                }
             }
-        } else {
+        } else if include_ability_bar {
             for (light, _) in FORM_SLOTS {
                 out.push(packets::clear_override(actor, light));
             }
@@ -1249,7 +1265,7 @@ impl AbilityWireState {
                 remaining,
             ));
         }
-        self.append_malene_form_snapshot(id, sent.malene_dark_form, out);
+        self.append_malene_form_snapshot(id, sent.malene_dark_form, true, out);
     }
 
     pub(crate) fn for_queue(queue: Option<KnownQueue>) -> Self {
@@ -1356,7 +1372,6 @@ impl AbilityWireState {
         viewer_team: u8,
         opening: &mut Vec<Message>,
     ) {
-        use halcyon_protocol::{Fields, Opcode};
         // Use a temporary view. The persistent mirror must observe only
         // what will actually be sent after substituting native grants.
         let snapshot_view = |batch: &[Message]| {
@@ -1368,6 +1383,41 @@ impl AbilityWireState {
             view
         };
         let frames = self.reconnect_frames(world, &snapshot_view(opening), viewer_team);
+        self.replace_and_extend(world.tick, opening, frames);
+        // A native replacement may itself be hidden. Count only the grants
+        // that survived both source filtering and instance substitution.
+        snapshot_view(opening).mirror.reconcile_pace(world, opening);
+        for reboot in super::legacy::reboot::Resume::capture(world, Some(viewer_team)) {
+            reboot.append(opening);
+        }
+    }
+
+    /// Return the size of the appended tail even when it replaces earlier grants.
+    pub(crate) fn append_observer_frames(
+        &self,
+        world: &World,
+        view: &View,
+        opening: &mut Vec<Message>,
+    ) -> usize {
+        let mut frames = Vec::new();
+        self.collect_active_state_frames(
+            world,
+            view,
+            &|id| view.knows(id),
+            None,
+            false,
+            &mut frames,
+        );
+        self.replace_and_extend(world.tick, opening, frames)
+    }
+
+    fn replace_and_extend(
+        &self,
+        tick: u64,
+        opening: &mut Vec<Message>,
+        frames: Vec<Message>,
+    ) -> usize {
+        use halcyon_protocol::{Fields, Opcode};
         let application_key = |m: &Message| match m.known_opcode()? {
             Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended => {
                 let Fields::BuffApplication(b) = m.fields().ok()? else {
@@ -1378,7 +1428,7 @@ impl AbilityWireState {
             _ => None,
         };
         let replaced = self
-            .movement_instances(world.tick)
+            .movement_instances(tick)
             .map(|(target, instance)| (u32::from(wire_id(target)), instance))
             .chain(frames.iter().filter_map(application_key))
             .collect::<BTreeSet<_>>();
@@ -1389,13 +1439,9 @@ impl AbilityWireState {
                 key.is_none_or(|key| !replaced.contains(&key))
             });
         }
+        let added = frames.len();
         opening.extend(frames);
-        // A native replacement may itself be hidden. Count only the grants
-        // that survived both source filtering and instance substitution.
-        snapshot_view(opening).mirror.reconcile_pace(world, opening);
-        for reboot in super::legacy::reboot::Resume::capture(world, Some(viewer_team)) {
-            reboot.append(opening);
-        }
+        added
     }
 
     /// Reconstructs active combat child entities (`0x03F2`), anchored rings (`0x0421`),
@@ -1407,7 +1453,6 @@ impl AbilityWireState {
         view: &View,
         viewer_team: u8,
     ) -> Vec<Message> {
-        let tick = world.tick;
         let mut out = Vec::new();
         // Allies can retain effects through death. Solo Rise also broadcasts
         // effects for living opponents outside the viewer's sight.
@@ -1423,14 +1468,36 @@ impl AbilityWireState {
 
         crate::replication::aral_towers::resume(world, view, &actor_visible, &mut out);
         self.resume_children(world, view, Some(viewer_team), &mut out);
-        lorelai::resume_power(self, world.tick, actor_visible, &mut out);
-        bloodsong::resume(self, view, &mut out);
-        shimmer_strike::resume(world, self, &actor_visible, &mut out);
-        chakram::resume(world, self, &actor_visible, &mut out);
-        self.resume_lance_strafing(tick, &actor_visible, &mut out);
-        self.append_inara_reconnect(world, view, viewer_team, &mut out);
-        self.append_scout_devices(world, view, Some(viewer_team), &mut out);
+        self.collect_active_state_frames(
+            world,
+            view,
+            &actor_visible,
+            Some(viewer_team),
+            true,
+            &mut out,
+        );
+        out
+    }
 
+    fn collect_active_state_frames(
+        &self,
+        world: &World,
+        view: &View,
+        actor_visible: &impl Fn(u32) -> bool,
+        viewer_team: Option<u8>,
+        include_ability_bar: bool,
+        out: &mut Vec<Message>,
+    ) {
+        let tick = world.tick;
+        lorelai::resume_power(self, tick, actor_visible, out);
+        bloodsong::resume(self, view, out);
+        shimmer_strike::resume(world, self, actor_visible, out);
+        chakram::resume(world, self, actor_visible, out);
+        if let Some(team) = viewer_team {
+            self.resume_lance_strafing(tick, actor_visible, out);
+            self.append_inara_reconnect(world, view, team, out);
+            self.append_scout_devices(world, view, viewer_team, out);
+        }
         for (&source, active) in &self.alpha_scans {
             if actor_visible(source) {
                 out.extend(active.snapshot(source, tick));
@@ -1448,7 +1515,7 @@ impl AbilityWireState {
         }
         for (&source, window) in &self.arc_recursions {
             if actor_visible(source) {
-                window.snapshot(tick, &mut out);
+                window.snapshot(tick, out);
             }
         }
         for slow in &self.lyra_slows {
@@ -1464,7 +1531,7 @@ impl AbilityWireState {
         for effect in &self.vox_effects {
             out.extend(effect.resume(tick, actor_visible));
         }
-        self.karas.resume(tick, actor_visible, &mut out);
+        self.karas.resume(tick, actor_visible, out);
         for mark in &self.magnus_marks {
             if mark.until > tick && actor_visible(mark.source) && actor_visible(mark.target) {
                 out.push(mark.message(tick));
@@ -1482,12 +1549,14 @@ impl AbilityWireState {
                 out.push(message);
             }
         }
-        self.resume_sight(world, view, Some(viewer_team), &mut out);
-        self.resume_skye(tick, &actor_visible, &mut out);
-        // 3. Active authoritative buffs (`0x043E` + `0x0443` stacks).
+        if viewer_team.is_some() {
+            self.resume_sight(world, view, viewer_team, out);
+            self.resume_skye(tick, actor_visible, out);
+        }
+        // Active authoritative buffs (`0x043E` + `0x0443` stacks).
         for (&actor, step) in &self.idris_shroudsteps {
             if actor_visible(actor) {
-                step.snapshot(actor, tick, &mut out);
+                step.snapshot(actor, tick, out);
             }
         }
         for (&(target_id, _), active) in &self.sim_buffs {
@@ -1582,7 +1651,7 @@ impl AbilityWireState {
                 }
             }
         }
-        // 3b. Active Churnwalker chain tethers (`775`); requires living Churnwalker owner in view
+        // Active Churnwalker chain tethers (`775`) require a living Churnwalker owner in view
         // to satisfy the `libGameKindred.so` `0xc9eb64` owner-actor crash invariant.
         for (&(owner_id, target_id), chain) in &self.churnwalker_chains {
             if chain.expires_tick <= tick
@@ -1607,10 +1676,12 @@ impl AbilityWireState {
             }
         }
 
-        // 4. Active ability overrides (`0x041A`: recasts, empowered AA, Gwen Boomstick, Malene form).
-        for r in &self.recasts {
-            if r.expires_tick > tick && actor_visible(r.caster_id) {
-                out.extend(r.open_message(tick));
+        // Observers already receive public recast markers with registered statuses.
+        if include_ability_bar {
+            for r in &self.recasts {
+                if actor_visible(r.caster_id) {
+                    out.extend(r.open_message(tick));
+                }
             }
         }
         for (&actor_id, lockout) in &self.idris_lockouts {
@@ -1626,7 +1697,12 @@ impl AbilityWireState {
                 {
                     out.push(m);
                 }
-                idris::restore_path(&mut out, actor_wire, paths.wp_unlocked, paths.cp_unlocked);
+                idris::restore_path(
+                    out,
+                    actor_wire,
+                    include_ability_bar && paths.wp_unlocked,
+                    paths.cp_unlocked,
+                );
             }
         }
         for (&(actor_id, instance), &ov) in &self.aa_overrides {
@@ -1646,20 +1722,18 @@ impl AbilityWireState {
             }) {
                 continue;
             }
-            ov.emit_apply(&mut out);
+            ov.emit_snapshot(include_ability_bar, out);
         }
         for &actor_id in self.gwen_boomstick.keys() {
             if actor_visible(actor_id) {
-                self.append_boomstick_snapshot(actor_id, &mut out);
+                self.append_boomstick_snapshot(actor_id, include_ability_bar, out);
             }
         }
         for &actor_id in self.malene_dark_form_buff.keys() {
             if actor_visible(actor_id) {
-                self.append_malene_form_snapshot(actor_id, None, &mut out);
+                self.append_malene_form_snapshot(actor_id, None, include_ability_bar, out);
             }
         }
-
-        out
     }
 
     fn alloc_child_actor(&mut self) -> u32 {
@@ -3303,7 +3377,7 @@ fn sync_dual_form_override(
         let inst = state.alloc_buff();
         state.malene_dark_form_buff.insert(actor_id, inst);
     }
-    state.append_malene_form_snapshot(actor_id, previous, batch);
+    state.append_malene_form_snapshot(actor_id, previous, true, batch);
     true
 }
 

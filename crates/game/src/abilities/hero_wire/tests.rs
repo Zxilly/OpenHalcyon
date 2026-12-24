@@ -9700,6 +9700,24 @@ async fn ringo_and_glaive_still_clear_their_attack_overrides() {
     assert_eq!(state.active_aa_override_selector(glaive), Some(1));
     assert_eq!(state.active_aa_override_selector(ringo), Some(3));
 
+    let view = &room.scene_views[0];
+    let mut expected = state.reconnect_frames(&room.world, view, room.world.entities[0].team);
+    assert!(expected.iter().any(|m| m.is(Opcode::OverrideAbility)));
+    expected.retain(|m| !m.is(Opcode::OverrideAbility));
+    assert!(expected.contains(&attack_range_change(
+        u32::from(wire_id(glaive)),
+        halcyon_data::ability_profiles::GLAIVE_AFTERBURN_RANGE_BONUS,
+    )));
+    assert!(
+        expected
+            .iter()
+            .any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+        if b.prefix.definition == BuffDefinition::RingoDoubleDownCritNext.as_raw()))
+    );
+    let mut observer = Vec::new();
+    state.append_observer_frames(&room.world, view, &mut observer);
+    assert_eq!(observer, expected);
+
     let consumed = Event::Combat(CombatEvent::BuffRemoved {
         target: glaive,
         instance: INSTANCE,

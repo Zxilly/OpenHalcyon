@@ -1536,6 +1536,7 @@ impl Room {
                         if self.world.gwen_boomstick_ready(actor_id) {
                             self.ability_wire.append_boomstick_snapshot(
                                 actor_id,
+                                true,
                                 &mut seat_frames[seat].phase1_declare_aoi,
                             );
                         }

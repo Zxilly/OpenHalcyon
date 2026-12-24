@@ -2081,6 +2081,110 @@ async fn observers_follow_a_barrier_through_signed_changes_until_death() {
 }
 
 #[tokio::test]
+async fn late_spectator_restores_malene_and_barons_mortar_without_ability_overrides() {
+    use crate::protocol_invariants_tests::{confirm_solo_room, run_match};
+    use halcyon_protocol::{BuffDefinition as Def, BuffExtras, BuffPrefix};
+    use halcyon_sim::{AbilitySlot, CastTarget, Command, TICK_HZ};
+
+    fn grant(batch: &[Message], target: u32, def: Def) -> (BuffPrefix, Option<BuffExtras>) {
+        let grants: Vec<_> = batch
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == target && b.prefix.definition == def.as_raw() =>
+                {
+                    Some((b.prefix, b.extras))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(grants.len(), 1, "{def:?}: {grants:?}");
+        grants[0]
+    }
+
+    let (rooms, id, shared, mut rx, _) = confirm_solo_room(
+        "5v5_bots_solo",
+        Some(["Malene", "Baron", "Gwen", "Idris", "Ardan", "Ringo"]),
+        None,
+    );
+    let (form, attack, mortar) = {
+        let mut room = shared.lock().unwrap();
+        let room = &mut *room;
+        room.world.tick = 30 * TICK_HZ;
+        let [malene, baron, victim] = [0, 1, 5].map(|i| room.world.entities[i].id);
+        room.world.entities.set_ability_ranks(0, [1; 3]);
+        room.world
+            .command(
+                malene,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        let mut batch = run_match(room, &mut rx, TICK_HZ);
+        // A mortar hit supplies the accepted slow fraction separately from its sim slot.
+        let frames = abilities::hero_wire::collect_tick_frames(
+            &room.world,
+            &mut room.ability_wire,
+            &room.seats,
+            &room.scene_views,
+            &[HeroAbilityEvent::BaronMortarSlow {
+                source: baron,
+                target: victim,
+                instance: 70,
+                seconds: 2.2,
+                amount: 0.22,
+            }
+            .into()],
+        );
+        for (_, messages) in frames.impact_and_cleanup {
+            batch.extend(messages);
+        }
+        room.tutorial_paused = true;
+        let live = room
+            .wire_buff_instances
+            .reserve(&batch)
+            .rewritten(&batch)
+            .unwrap();
+        assert!(live.iter().any(|m| m.is(Opcode::OverrideAbility)));
+        let actor = u32::from(wire_id(malene));
+        (
+            grant(&live, actor, Def::MaleneDarkForm),
+            grant(&live, actor, Def::MaleneDarkEmpAttack),
+            grant(&live, u32::from(wire_id(victim)), Def::BaronASlow),
+        )
+    };
+    let (_socket, history) = rooms.attach_test_spectator(id).await;
+    let history = history.lock().unwrap();
+    let opening = &history.frames[0].batch;
+    assert!(!opening.iter().any(|m| m.is(Opcode::OverrideAbility)));
+    assert_eq!(grant(opening, form.0.target, Def::MaleneDarkForm), form);
+    let restored = grant(opening, attack.0.target, Def::MaleneDarkEmpAttack);
+    assert_eq!(restored.0.instance, attack.0.instance);
+    assert_eq!(grant(opening, mortar.0.target, Def::BaronASlow), mortar);
+    assert_eq!(
+        mortar.1,
+        Some(BuffExtras {
+            stacks: 1,
+            words: [0.22_f32.to_bits(), 0, 0, 0]
+        })
+    );
+    for (prefix, _) in [form, attack, mortar] {
+        assert_eq!(
+            opening
+                .iter()
+                .filter(|m| matches!(m.fields(),
+                    Ok(Fields::BuffApplication(b)) if b.prefix.target == prefix.target
+                        && b.prefix.instance == prefix.instance
+                ))
+                .count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
 async fn late_blitz_spectator_without_a_scene_restores_skyes_target_lock() {
     use halcyon_protocol::BuffDefinition;
     use halcyon_sim::{Command, SimBuffKind, TICK_HZ};
