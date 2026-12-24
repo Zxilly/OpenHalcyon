@@ -593,6 +593,7 @@ pub enum BuffDefinition {
     JungleCrystalOrb5v5 = 1066,
     JungleWeaponOrb5v5 = 1069,
     KineticBasicAttackMiniControl = 1071,
+    KineticA2Slow = 1072,
     KineticChargedPlasma = 1073,
     // Anka (*KindredBuffs* 1094..=1101)
     AnkaPassiveBehaviors = 1093,
@@ -1297,6 +1298,7 @@ impl BuffDefinition {
             1066 => Self::JungleCrystalOrb5v5,
             1069 => Self::JungleWeaponOrb5v5,
             1071 => Self::KineticBasicAttackMiniControl,
+            1072 => Self::KineticA2Slow,
             1073 => Self::KineticChargedPlasma,
             1093 => Self::AnkaPassiveBehaviors,
             1094 => Self::AnkaPerkReady,
@@ -2399,6 +2401,7 @@ mod tests {
             (BuffDefinition::YatesCBarrier, 1151),
             (BuffDefinition::LeoPerkSpeedBoost, 1191),
             (BuffDefinition::LeoABleedDot, 1192),
+            (BuffDefinition::KineticA2Slow, 1072),
             (BuffDefinition::LeoBSlow, 1193),
             (BuffDefinition::LeoBRoot, 1194),
             (BuffDefinition::LeoCShovedHero, 1195),

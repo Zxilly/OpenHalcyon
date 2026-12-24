@@ -2828,6 +2828,15 @@ fn resolve_sim_buff_for_actor(
                 }),
         );
     }
+    // Official captures carry no buff for the slow on a crystal's basic attack.
+    if kind == SimBuffKind::Slow
+        && world
+            .entities
+            .iter_views()
+            .any(|actor| actor.id == source_id && actor.kind == Kind::Crystal)
+    {
+        return None;
+    }
     let source_type_id = world
         .entities
         .iter_views()
@@ -2963,6 +2972,14 @@ fn resolve_sim_buff_for_actor(
                 }
                 (EntityTemplate::Leo, SimBuffKind::Root) => {
                     return Some(BuffDefinition::LeoBRoot);
+                }
+                (EntityTemplate::Kinetic, SimBuffKind::Slow) => {
+                    return Some(BuffDefinition::KineticA2Slow);
+                }
+                // `SkyeBarrageHit` (608) and `BaronASlow` (589) come from their own
+                // ability events and already carry these slows.
+                (EntityTemplate::Skye | EntityTemplate::Baron, SimBuffKind::Slow) => {
+                    return None;
                 }
                 (EntityTemplate::Shin, SimBuffKind::Slow) => {
                     return Some(BuffDefinition::ShinBSlow);

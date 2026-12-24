@@ -8164,3 +8164,168 @@ async fn death_suppresses_cancel_buff_for_timed_stun() {
         assert!(!state.sim_buffs.contains_key(&(target, instance)));
     }
 }
+
+/// Applies and removes one simulated buff. Returns the granted definitions and
+/// the number of cancels sent for `target`.
+fn sim_buff_round_trip(
+    room: &mut Room,
+    target: u32,
+    source: u32,
+    kind: SimBuffKind,
+) -> (Vec<u16>, usize) {
+    const INSTANCE: u32 = 7100;
+    let mut state = AbilityWireState::default();
+    let applied = Event::Combat(CombatEvent::BuffApplied {
+        projectile: None,
+        buff: ActiveSimBuff {
+            target,
+            source,
+            instance: INSTANCE,
+            kind,
+            remaining_seconds: 1.5,
+            stacks: 1,
+        },
+    });
+    let removed = Event::Combat(CombatEvent::BuffRemoved {
+        target,
+        instance: INSTANCE,
+        timed_out: false,
+    });
+    let target_wire = u32::from(wire_id(target));
+    let source_wire = u32::from(wire_id(source));
+    let mut definitions = Vec::new();
+    let mut cancels = 0;
+    for event in [applied, removed] {
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[event],
+        );
+        for message in frames
+            .cast_and_launch
+            .iter()
+            .chain(&frames.impact_and_cleanup)
+            .flat_map(|(_, messages)| messages)
+        {
+            if let Ok(Fields::BuffApplication(b)) = message.fields()
+                && (b.prefix.target, b.prefix.source) == (target_wire, source_wire)
+            {
+                definitions.push(b.prefix.definition);
+            }
+            cancels += usize::from(
+                message.is(Opcode::CancelBuff)
+                    && message
+                        .buff_mutation()
+                        .is_some_and(|change| change.target == target_wire),
+            );
+        }
+        room.world.tick += 1;
+    }
+    (definitions, cancels)
+}
+
+#[tokio::test]
+async fn slows_with_a_dedicated_effect_never_fall_back_to_generic_slow() {
+    let generic = (vec![BuffDefinition::Slow.as_raw()], 1);
+    let suppressed = (Vec::new(), 0);
+    for (hero, expected) in [
+        (EntityTemplate::Skye, suppressed.clone()),
+        (EntityTemplate::Baron, suppressed.clone()),
+        (
+            EntityTemplate::Kinetic,
+            (vec![BuffDefinition::KineticA2Slow.as_raw()], 1),
+        ),
+        // A hero without a named slow keeps the generic definition.
+        (EntityTemplate::Sayoc, generic.clone()),
+    ] {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+            hero.as_raw(),
+            EntityTemplate::Glaive.as_raw(),
+            EntityTemplate::Ringo.as_raw(),
+        );
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[5].id;
+        assert_eq!(
+            sim_buff_round_trip(&mut room, target, source, SimBuffKind::Slow),
+            expected,
+            "{hero:?}"
+        );
+    }
+
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Glaive.as_raw(),
+        EntityTemplate::Glaive.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let target = room.world.entities[0].id;
+    for (kind, expected) in [(Kind::Crystal, suppressed), (Kind::Tower, generic)] {
+        let source = room
+            .world
+            .entities
+            .iter()
+            .find(|e| e.kind == kind)
+            .unwrap()
+            .id;
+        assert_eq!(
+            sim_buff_round_trip(&mut room, target, source, SimBuffKind::Slow),
+            expected,
+            "{kind:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn baron_mortar_slow_emits_only_its_named_definition() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Baron.as_raw(),
+        EntityTemplate::Glaive.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let instance = 7101;
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut AbilityWireState::default(),
+        &room.seats,
+        &room.scene_views,
+        &[
+            Event::HeroAbility(HeroAbilityEvent::BaronMortarSlow {
+                source,
+                target,
+                instance,
+                seconds: 1.5,
+                amount: 0.4,
+            }),
+            Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
+                buff: ActiveSimBuff {
+                    target,
+                    source,
+                    instance,
+                    kind: SimBuffKind::Slow,
+                    remaining_seconds: 1.5,
+                    stacks: 1,
+                },
+            }),
+        ],
+    );
+    let definitions: Vec<_> = frames
+        .cast_and_launch
+        .iter()
+        .chain(&frames.impact_and_cleanup)
+        .flat_map(|(_, messages)| messages)
+        .filter_map(|message| match message.fields() {
+            Ok(Fields::BuffApplication(b)) if b.prefix.target == u32::from(wire_id(target)) => {
+                Some(b.prefix.definition)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(definitions, [BuffDefinition::BaronASlow.as_raw()]);
+}
