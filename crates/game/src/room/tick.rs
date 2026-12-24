@@ -668,7 +668,7 @@ impl Room {
                     }
                     TargetedDelivery::AllDeclared { actor }
                     | TargetedDelivery::AfterBasicHit { actor, .. } => {
-                        if !aral || view_opt.as_deref().is_some_and(|view| view.knows(actor)) {
+                        if !aral || view_opt.as_deref().is_none_or(|view| view.knows(actor)) {
                             batch.extend(msgs.iter().cloned());
                         }
                     }
@@ -683,7 +683,7 @@ impl Room {
                     }
                     TargetedDelivery::VisibleTo { source, target } => {
                         if aral
-                            && !view_opt.as_deref().is_some_and(|view| {
+                            && !view_opt.as_deref().is_none_or(|view| {
                                 view.knows(source) && target.is_none_or(|id| view.knows(id))
                             })
                         {

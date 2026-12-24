@@ -78,6 +78,63 @@ impl Room {
 }
 
 #[tokio::test]
+async fn bare_aral_observer_receives_all_three_public_ability_deliveries() {
+    use abilities::{AbilityTickFrames, TargetedDelivery};
+    use halcyon_protocol::{ClearAbilityOverrideBody, OverrideAbilityBody};
+
+    abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Baron, |room, _| {
+        let actors = [0, 1];
+        let (mut bare, _) = room.test_spectator_with(&actors, false);
+        let (mut scene, _) = room.test_spectator_with(&actors, true);
+        let mut source_only = room.test_spectator(&[0]);
+        let mut target_only = room.test_spectator(&[1]);
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[1].id;
+        let actor = u32::from(wire_id(source));
+        let mut frames = AbilityTickFrames::default();
+        let mut expected = Vec::new();
+        // Give each delivery a distinct Baron attack key so a dropped or
+        // duplicated route cannot be masked by another route.
+        for (key, delivery) in [
+            (
+                8,
+                TargetedDelivery::VisibleTo {
+                    source,
+                    target: Some(target),
+                },
+            ),
+            (9, TargetedDelivery::AllDeclared { actor: source }),
+            (
+                10,
+                TargetedDelivery::AfterBasicHit {
+                    actor: source,
+                    source,
+                    target,
+                },
+            ),
+        ] {
+            let grant = OverrideAbilityBody {
+                actor,
+                key,
+                replacement: 0,
+                flag: 0,
+            }
+            .encode_padded();
+            let clear = ClearAbilityOverrideBody { actor, key }.encode_padded();
+            expected.extend([grant.clone(), clear.clone()]);
+            frames
+                .impact_and_cleanup
+                .push((delivery, vec![grant, clear]));
+        }
+        room.route_ability_tick_frames(frames, &mut []);
+        assert_eq!(bare.try_recv().unwrap(), expected);
+        assert_eq!(scene.try_recv().unwrap(), expected);
+        assert_eq!(source_only.try_recv().unwrap(), expected[2..]);
+        assert!(target_only.try_recv().is_err());
+    });
+}
+
+#[tokio::test]
 async fn caine_observers_restore_only_their_missing_clip_before_its_first_shot() {
     use halcyon_sim::{CAINE_RELOAD_TICKS, CaineAmmo};
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "localhost".into(), 1, None);
@@ -955,11 +1012,18 @@ async fn chill_winds_observers_need_declarations_for_each_referenced_actor() {
         assert!(release[1].is(crate::Opcode::ApplyBuffCompact));
         assert_eq!(release[2].play_pfx_at_location().unwrap().actor, 1500);
     }
-    let root = viewers[0].try_recv().unwrap();
-    let halcyon_protocol::Fields::BuffApplication(buff) = root[0].fields().unwrap() else {
-        panic!("expected root application");
-    };
-    assert_eq!((buff.prefix.source, buff.prefix.target), (1500, 1501));
+    // The release requires a scene. The VisibleTo root also reaches the bare observer.
+    for index in [0, 3] {
+        let root = viewers[index].try_recv().unwrap();
+        let halcyon_protocol::Fields::BuffApplication(buff) = root[0].fields().unwrap() else {
+            panic!("expected root application");
+        };
+        assert_eq!((buff.prefix.source, buff.prefix.target), (1500, 1501));
+        assert_eq!(
+            buff.prefix.definition,
+            halcyon_protocol::BuffDefinition::ReimImmobilize.as_raw()
+        );
+    }
     assert!(viewers.iter_mut().all(|rx| rx.try_recv().is_err()));
 }
 

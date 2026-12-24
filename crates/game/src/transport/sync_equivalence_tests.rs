@@ -1379,23 +1379,6 @@ fn listed(failure: &Failure) -> bool {
         Field::Buff(definition) => LISTED_BUFFS
             .iter()
             .any(|&listed| listed as u16 == definition),
-        // ARAL routes VisibleTo through a registered observer scene. The
-        // bare observer misses these grants even when both seats agree.
-        Field::AbilityOverrides if failure.queue == KnownQueue::CasualAral => {
-            let hero = u16::try_from(template)
-                .ok()
-                .and_then(EntityTemplate::from_raw);
-            failure.phase == Phase::ObserverWithoutScene
-                && matches!(
-                    hero,
-                    Some(
-                        EntityTemplate::Baron
-                            | EntityTemplate::Gwen
-                            | EntityTemplate::Malene
-                            | EntityTemplate::Tony
-                    )
-                )
-        }
         _ => LISTED_HEROES
             .iter()
             .any(|&(hero, listed)| listed == field && u32::from(hero as u16) == template),
