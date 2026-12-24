@@ -3104,7 +3104,7 @@ fn emit_legacy_cast_buffs(
                 });
             }
             if let Some(fly) = b.flyout
-                && let Some(m) = packets::flyout(recv_wire, profiles::to_flyout(fly), caster_wire)
+                && let Some(m) = packets::flyout(recv_wire, profiles::to_flyout(fly))
             {
                 batch.push(m);
             }

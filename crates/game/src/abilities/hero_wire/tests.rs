@@ -1696,10 +1696,14 @@ async fn malene_dual_form_grace_resets_recasts_and_buff_timeouts_emit_typed_fram
         room.tick();
         b2_msgs.extend(drain_deliveries(&mut mrx0));
     }
-    assert!(b2_msgs.iter().any(|m| {
-        m.flyout()
-            .is_some_and(|f| f.text() == Some(FlyoutText::Invulnerable))
-    }));
+    let invulnerable: Vec<_> = b2_msgs
+        .iter()
+        .filter_map(Message::flyout)
+        .filter(|f| f.text() == Some(FlyoutText::Invulnerable))
+        .collect();
+    assert!(!invulnerable.is_empty());
+    // The caster is not named: every recorded 0440 carries 0xFFFFFFFF.
+    assert!(invulnerable.iter().all(|f| f.parameter == u32::MAX));
 
     // Toggle back to Light Form (selector 5 = C2) -> ClearAbilityOverride 0, 2, 4.
     for _ in 0..120 {
@@ -5828,6 +5832,29 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
         .is_none(),
         "short timed non-persistent buff must still suppress timeout packet"
     );
+}
+
+#[test]
+fn combat_status_flyouts_carry_the_recorded_parameter() {
+    use crate::modes::aral::fixtures;
+    let mut checked = 0;
+    for row in fixtures::flyouts() {
+        let Some(text) = row.text else { continue };
+        let body = fixtures::bytes(text);
+        let recorded = Message::known(Opcode::ShowFlyoutText, body.clone())
+            .flyout()
+            .unwrap();
+        let mut sent = packets::flyout(row.actor, recorded.text().unwrap()).unwrap();
+        sent.pad_transport_body();
+        assert_eq!(sent.body, body, "{}", row.line);
+        checked += 1;
+    }
+    assert!(checked > 0);
+    for text in [FlyoutText::Invulnerable, FlyoutText::Cleansed] {
+        let sent = packets::flyout(1500, text).unwrap().flyout().unwrap();
+        assert_eq!((sent.actor, sent.text()), (1500, Some(text)));
+        assert_eq!(sent.parameter, u32::MAX);
+    }
 }
 
 mod alpha_detonation;

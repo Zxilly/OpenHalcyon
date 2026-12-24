@@ -678,9 +678,10 @@ pub(super) fn resource_set(
     .message()
 }
 
-/// Emit `0x0440` `ShowFlyoutText`.
-pub(super) fn flyout(actor: u32, text: FlyoutText, source: u32) -> Option<Message> {
-    Some(Flyout::new(actor, text, source).to_message())
+/// Emit `0x0440` `ShowFlyoutText` with the native `0xFFFFFFFF` parameter. None of the
+/// recorded combat status flyouts names its source.
+pub(super) fn flyout(actor: u32, text: FlyoutText) -> Option<Message> {
+    Some(Flyout::new(actor, text, u32::MAX).to_message())
 }
 
 /// Emit `0x0428` `ModifyCooldown`.
