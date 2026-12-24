@@ -1040,7 +1040,8 @@ impl ShieldWrite {
                 let (value, set_mode, flags) = match self {
                     Self::Set => (new, 1, [0, 0]),
                     Self::Delta if new == old => continue,
-                    // 8033dd36 has 204 fortified gains and no decay or expiry.
+                    // Clients apply decay and expiry locally. A withheld 041E
+                    // is reconciled separately at the damage event.
                     Self::Delta if resource == ActorResource::FortifiedHealth && new < old => {
                         continue;
                     }
@@ -1063,17 +1064,17 @@ impl ShieldWrite {
 
 // ARAL 01 #12109..12: each minion grants 2.1625 immediately before
 // its own 041E. Keep the operand even when accumulated f32 deltas round.
-pub(crate) fn append_reim_fortified(
+pub(super) fn append_fortified_delta(
     out: &mut Vec<Message>,
     shields: &mut ActorShieldState,
-    source: u32,
+    actor: u32,
     amount: f32,
     after: f32,
 ) {
     shields.fortified_health = after;
     out.push(
         ResourceChange {
-            actor: u32::from(wire_id(source)),
+            actor: u32::from(wire_id(actor)),
             value: amount,
             index: ActorResource::FortifiedHealth.raw(),
             set_mode: 0,
@@ -1106,7 +1107,7 @@ pub(crate) fn prepare_shield_impact(
     }) = *event
         && known(source)
     {
-        append_reim_fortified(
+        append_fortified_delta(
             out,
             shields.entry(source).or_default(),
             source,

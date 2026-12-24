@@ -1,6 +1,10 @@
 //! Hero shield changes in c65272bb and the three casual ARAL streams.
 //! A Reflex grant can already have reached only some of the declared seats.
-use super::{Batch, SeatTickFrame, messages::ShieldWrite, slots::tower_aggro::View};
+use super::{
+    Batch, SeatTickFrame,
+    messages::{self, ShieldWrite},
+    slots::tower_aggro::View,
+};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_sim::{ActorShieldState, DamagePresentation, Kind, World};
 
@@ -105,5 +109,31 @@ impl Change {
             .write
             .append(out, self.hero.target, actor.shields, self.before);
         actor.shields = self.after;
+    }
+
+    pub(super) fn append_missed_impact(self, out: &mut Batch, view: &mut View) {
+        // Sight entry gets an absolute balance. Barriers already have signed
+        // reductions in the final pass, even without a 041E.
+        if !matches!(self.hero.write, ShieldWrite::Delta) {
+            return;
+        }
+        let Some(actor) = view.mirror.get_mut(self.hero.target) else {
+            return;
+        };
+        // Exclude decay before the hit and never debit an unsent gain.
+        let before = self
+            .before
+            .fortified_health
+            .min(actor.shields.fortified_health);
+        let after = self.after.fortified_health;
+        if after < before {
+            messages::append_fortified_delta(
+                out,
+                &mut actor.shields,
+                self.hero.target,
+                after - before,
+                after,
+            );
+        }
     }
 }

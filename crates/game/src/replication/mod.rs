@@ -2714,7 +2714,7 @@ impl Room {
                     SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
                     for &seat in &team_seats {
                         if let Some(actor) = self.scene_views[seat].mirror.get_mut(source) {
-                            messages::append_reim_fortified(
+                            messages::append_fortified_delta(
                                 &mut seat_frames[seat].phase4_impacts_health,
                                 &mut actor.shields,
                                 source,
@@ -2806,7 +2806,8 @@ impl Room {
                     }
                     None
                 } else {
-                    // Only the receivers of the private impact below consume this shield.
+                    // The private delivery decision below determines how each
+                    // seat learns about shield consumption.
                     Some(change)
                 }
             } else {
@@ -2896,10 +2897,17 @@ impl Room {
                     for &seat in &team_seats {
                         if let Some(peer) = self.seats[seat].gameplay_peer()
                             && self.scene_views[seat].knows(target)
-                            && self.scene_views[seat].saw_projectile(projectile, peer.generation)
                         {
                             let frame = &mut seat_frames[seat];
                             let batch = &mut frame.phase4_impacts_health;
+                            if !self.scene_views[seat].saw_projectile(projectile, peer.generation) {
+                                if current.contains(&target)
+                                    && let Some(change) = private_shield
+                                {
+                                    change.append_missed_impact(batch, &mut self.scene_views[seat]);
+                                }
+                                continue;
+                            }
                             if let Some(change) = private_shield {
                                 change.append(batch, &mut self.scene_views[seat]);
                             }

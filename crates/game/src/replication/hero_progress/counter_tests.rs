@@ -817,6 +817,21 @@ async fn aral_ally_returning_to_sight_does_not_repeat_ambient_payouts() {
     check_ambient_after_reveal(2, 0, |r, earner| {
         let id = r.world.entities[earner].id;
         let mut state = r.world.entities.view(earner).visibility_state();
+        state.stealthed = false;
+        state.true_sight_mask = 0;
+        r.world.entities.set_visibility_state(earner, state);
+        assert!(!r.world.in_brush(r.world.entities.position(earner)));
+        r.visibility_rows[0].remove(&(id, 0));
+        assert!(r.visible[0].remove(&id));
+        r.replicate(&[]);
+    });
+}
+
+#[tokio::test]
+async fn aral_stealthed_ally_returning_to_sight_does_not_repeat_ambient_payouts() {
+    check_ambient_after_reveal(2, 0, |r, earner| {
+        let id = r.world.entities[earner].id;
+        let mut state = r.world.entities.view(earner).visibility_state();
         state.stealthed = true;
         r.world.entities.set_visibility_state(earner, state);
         assert!(r.visible[0].remove(&id));

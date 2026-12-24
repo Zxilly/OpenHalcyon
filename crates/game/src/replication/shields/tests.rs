@@ -9,7 +9,7 @@ use crate::{Opcode, Room};
 use halcyon_protocol::{ActorResource, ImpactBody, ReplayReader, ReplayWriter, ResourceChange};
 use halcyon_sim::{
     ActorDeltaBatch, CombatEvent, DamageOrigin, DamagePresentation, DamageSchool, Event,
-    ImpactEffect, ItemEvent,
+    ImpactEffect, ItemEvent, ProjectileId,
 };
 use tokio::sync::mpsc;
 
@@ -185,6 +185,20 @@ fn damage(source: u32, before: ActorShieldState, after: ActorShieldState, hp_los
     })
 }
 
+fn projectile_hit(mut hit: Event, projectile: ProjectileId, release_tick: u64) -> Event {
+    let Event::Combat(CombatEvent::Damage {
+        projectile: id,
+        presentation: Some(p),
+        ..
+    }) = &mut hit
+    else {
+        unreachable!()
+    };
+    *id = Some(projectile);
+    p.basic_projectile_release_tick = Some(release_tick);
+    hit
+}
+
 fn replicate(room: &mut Room, current: ActorShieldState, events: &[Event]) {
     room.world.tick += 1;
     room.world.entities.set_shield_state(0, current);
@@ -297,8 +311,65 @@ async fn rise_impact_cannot_credit_a_new_barrier_from_a_damage_callback() {
 }
 
 #[tokio::test]
+async fn aral_only_corrects_fortification_for_the_seat_that_missed_the_impact() {
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    let mut witness = connect(&mut room, 0);
+    let mut late = connect(&mut room, 1);
+    let actor = room.world.entities.view(0);
+    let mut spawn = messages::hero_spawn_body(Some(&room.world), actor, &room.picks, None);
+    spawn.slot = room.hero_slot(&actor).unwrap();
+    for seat in [0, 1] {
+        room.scene_views[seat].declarations(&[spawn.encode()]);
+    }
+    room.visible[0].insert(1);
+    let grant = state(0., 40.);
+    replicate(&mut room, grant, &[]);
+    for rx in [&mut witness, &mut late] {
+        assert_eq!(ResourceChange::read(&collect(rx)[0]).unwrap().value, 40.);
+    }
+
+    let projectile = ProjectileId::Hero(90);
+    room.scene_views[0].remember_projectile(projectile, 1);
+    room.scene_views[1].remember_projectile(projectile, 0);
+    room.world.entities.set_hp(3, 0.);
+    // Decay before and after the hit is local. Only the 10 spent by damage
+    // needs a wire correction when the current connection missed the launch.
+    let hit = projectile_hit(
+        damage(4, state(0., 35.), state(0., 25.), 10.),
+        projectile,
+        room.world.tick,
+    );
+    replicate(&mut room, state(0., 20.), &[hit]);
+    let seen = collect(&mut witness);
+    assert_eq!(seen.len(), 1);
+    assert!(seen[0].is(Opcode::HealthImpact));
+    let missed = collect(&mut late);
+    assert_eq!(missed.len(), 1);
+    let row = ResourceChange::read(&missed[0]).unwrap();
+    assert_eq!(row.resource(), ActorResource::FortifiedHealth);
+    assert_eq!((row.value, row.set_mode, row.flags), (-10., 0, [1, 0]));
+    for seat in [0, 1] {
+        assert_eq!(
+            room.scene_views[seat].mirror.get(1).unwrap().shields,
+            state(0., 20.)
+        );
+    }
+
+    replicate(&mut room, state(0., 23.), &[]);
+    for rx in [&mut witness, &mut late] {
+        let batch = collect(rx);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(ResourceChange::read(&batch[0]).unwrap().value, 3.);
+    }
+    replicate(&mut room, state(0., 0.), &[]);
+    assert!(collect(&mut witness).is_empty());
+    assert!(collect(&mut late).is_empty());
+}
+
+#[tokio::test]
 async fn aral_julias_gift_follows_the_same_private_impact_for_each_connection() {
-    use halcyon_sim::{HeroAbilityEvent, ProjectileId, TICK_HZ};
+    use halcyon_sim::{HeroAbilityEvent, TICK_HZ};
     let shared = room_with_six_seats();
     let mut room = shared.lock().unwrap();
     room.world.tick = 35 * TICK_HZ;
@@ -350,17 +421,11 @@ async fn aral_julias_gift_follows_the_same_private_impact_for_each_connection() 
     room.scene_views[1].remember_projectile(projectile, 0);
     room.world.entities.set_hp(3, 0.);
     let third = state(0., 0.);
-    let mut hit = damage(4, second, third, 25.);
-    let Event::Combat(CombatEvent::Damage {
-        projectile: id,
-        presentation: Some(p),
-        ..
-    }) = &mut hit
-    else {
-        unreachable!()
-    };
-    *id = Some(projectile);
-    p.basic_projectile_release_tick = Some(room.world.tick - 5);
+    let hit = projectile_hit(
+        damage(4, second, third, 25.),
+        projectile,
+        room.world.tick - 5,
+    );
     replicate(&mut room, third, &[hit, gift()]);
     assert_eq!(pair(&mut owner), [(1500, 1503, -85.), (1500, 1503, 3.)]);
     assert!(pair(&mut teammate).is_empty());

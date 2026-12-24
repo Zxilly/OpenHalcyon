@@ -625,7 +625,11 @@ async fn lance_rollout_reveals_a_hero_but_not_a_minion() {
                     0,
                     RequestPointAbilityBody {
                         coordinates: [5., 0., 4.],
-                        selector: 2,
+                        selector: catalog::primary_selector(
+                            EntityTemplate::Lance.as_raw(),
+                            AbilitySlot::C,
+                        )
+                        .expect("Lance Combat Roll selector"),
                     }
                     .encode_padded(),
                 )
