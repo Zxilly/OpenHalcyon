@@ -242,6 +242,142 @@ fn advance(r: &mut Room, rx: &mut mpsc::Receiver<Delivery>, ticks: u64) -> Vec<M
     sent
 }
 
+#[tokio::test]
+async fn malene_reconciles_both_hidden_form_shifts_on_aral_sight_reveal() {
+    use halcyon_protocol::BuffDefinition;
+
+    aral_with_opponent(
+        EntityTemplate::Gwen,
+        Some(EntityTemplate::Malene),
+        |r, rx| {
+            let enemy = 1;
+            let id = r.world.entities[enemy].id;
+            let actor = u32::from(wire_id(id));
+            let pad = r.world.aral_hero_pad(id).unwrap();
+            let lane = r.world.entities.position(enemy);
+            r.world.entities.set_ability_ranks(enemy, [1, 1, 1]);
+            let overrides = |batch: &[Message]| {
+                batch
+                    .iter()
+                    .filter_map(|m| match m.fields().ok()? {
+                        Fields::AbilityOverride {
+                            actor: owner,
+                            key,
+                            replacement,
+                            ..
+                        } if owner == actor => Some((key, replacement)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let grants = |batch: &[Message]| {
+                batch
+                    .iter()
+                    .filter_map(grant)
+                    .map(|b| b.prefix)
+                    .filter(|p| {
+                        p.target == actor && p.definition == BuffDefinition::MaleneDarkForm.as_raw()
+                    })
+                    .map(|p| p.instance)
+                    .collect::<Vec<_>>()
+            };
+            let mut seen_dark = None;
+            for form in [1, 0] {
+                r.world.entities.set_position(enemy, pad);
+                // Let the first empowered attack expire out of sight before C2.
+                advance(r, rx, if form == 1 { 1 } else { 7 * TICK_HZ });
+                assert!(!r.visible[0].contains(&id));
+                r.world.practice_reset_cooldowns(id).unwrap();
+                r.world
+                    .command(
+                        id,
+                        Command::Cast {
+                            slot: AbilitySlot::C,
+                            target: CastTarget::SelfCast,
+                        },
+                    )
+                    .unwrap();
+                let hidden = advance(r, rx, TICK_HZ);
+                assert_eq!(r.world.kit_form(id), form);
+                assert!(overrides(&hidden).is_empty() && grants(&hidden).is_empty());
+                assert_eq!(
+                    r.scene_views[0].mirror.get(id).unwrap().malene_dark_form,
+                    seen_dark
+                );
+
+                r.world.entities.set_position(enemy, lane);
+                let reveal = advance(r, rx, 1);
+                assert!(r.visible[0].contains(&id));
+                let (joined, _peer) = take_scene(r, 2);
+                if form == 1 {
+                    let live = grants(&reveal);
+                    assert_eq!(live.len(), 1);
+                    seen_dark = Some(live[0]);
+                    assert_eq!(grants(&joined), live);
+                    assert_eq!(
+                        overrides(&reveal),
+                        [
+                            (15, Some(7)),
+                            (16, Some(7)),
+                            (17, Some(7)),
+                            (0, Some(1)),
+                            (2, Some(3)),
+                            (4, Some(5)),
+                        ]
+                    );
+                    assert_eq!(overrides(&joined), overrides(&reveal));
+                } else {
+                    let old = seen_dark.take().unwrap();
+                    assert_eq!(
+                        reveal
+                            .iter()
+                            .filter(|m| m.is(Opcode::CancelBuff)
+                                && m.buff_mutation()
+                                    .is_some_and(|b| b.target == actor && b.instance == old))
+                            .count(),
+                        1
+                    );
+                    assert!(overrides(&reveal).ends_with(&[(0, None), (2, None), (4, None)]));
+                    let light = [(15, Some(6)), (16, Some(6)), (17, Some(6))];
+                    assert_eq!(overrides(&joined), light);
+                    assert!(
+                        overrides(&reveal)
+                            .windows(light.len())
+                            .any(|slots| slots == light)
+                    );
+                    assert!(grants(&joined).is_empty() && grants(&reveal).is_empty());
+                }
+                for seat in [0, 2] {
+                    assert_eq!(
+                        r.scene_views[seat].mirror.get(id).unwrap().malene_dark_form,
+                        seen_dark
+                    );
+                }
+            }
+
+            // Death drops the source from the visible set on this very tick.
+            r.world.entities.set_hp(enemy, 0.);
+            let killer = r.world.entities[0].id;
+            r.replicate(&[LifecycleEvent::Death { id, killer }.into()]);
+            let death: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(Delivery::into_records)
+                .collect();
+            assert_eq!(
+                overrides(&death),
+                [(6, None), (15, None), (16, None), (17, None)]
+            );
+            assert!(
+                r.scene_views[0]
+                    .mirror
+                    .get(id)
+                    .unwrap()
+                    .malene_attack
+                    .is_none()
+            );
+        },
+    );
+}
+
 fn replay_fields(hero: EntityTemplate, original: &str) -> (usize, usize) {
     let fixture: BTreeMap<_, _> = fixtures::indexed(original)
         .map(|(_, i, m)| (i, m))

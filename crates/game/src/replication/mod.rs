@@ -35,7 +35,7 @@ use halcyon_protocol::{
 };
 use halcyon_sim::{ActorDeltaBatch, ActorIdentity, ActorView, Entity, Event, Kind, World};
 use messages::{snapshot, wire_id};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 pub(crate) type Batch = Vec<Message>;
 
@@ -1496,13 +1496,25 @@ impl Room {
                         continue;
                     };
                     let masked = sent.last_visible_tick.is_none();
+                    let reveal = &mut seat_frames[seat].phase1_declare_aoi;
+                    let start = reveal.len();
                     if sent.last_known_pos != actor_pos
                         && !view.mirror.in_forced_move(actor_id, tick)
                     {
-                        let pos = Message::position(wire_id(actor_id), actor_pos.x, actor_pos.y);
-                        view.mirror.observe_sent(&pos, tick);
-                        seat_frames[seat].phase1_declare_aoi.push(pos);
+                        reveal.push(Message::position(
+                            wire_id(actor_id),
+                            actor_pos.x,
+                            actor_pos.y,
+                        ));
                     }
+                    // Even a continuous viewer can miss form changes in fog.
+                    if hero.type_id == EntityTemplate::Malene.as_raw()
+                        && self.world.visible_index(viewer_team, idx)
+                    {
+                        self.ability_wire
+                            .reconcile_malene(actor_id, sent, tick, reveal);
+                    }
+                    view.mirror.observe_batch(&reveal[start..], tick);
                     // Only a masked rejoin needs to replace placeholder bars.
                     // Restore them after any impacts on this tick.
                     if masked {
@@ -1718,6 +1730,8 @@ impl Room {
             &current
         };
         let mut pending_motion = motion::Pending::default();
+        // The mirror sees phase 3 grants only when the whole frame flushes.
+        let mut recall_started_this_tick: BTreeSet<(usize, u32)> = BTreeSet::new();
         for (event_index, ev) in frame.events.iter().enumerate() {
             match *ev {
                 Event::Combat(
@@ -1766,6 +1780,7 @@ impl Room {
                                 seat_frames[seat]
                                     .phase3_cast_launch
                                     .extend(cast_and_buffs.iter().cloned());
+                                recall_started_this_tick.insert((seat, id));
                             }
                         }
                     }
@@ -1810,20 +1825,27 @@ impl Room {
                 }
                 Event::Lifecycle(LifecycleEvent::RecallInterrupted { id }) => {
                     let mut cancel_buf = Vec::new();
-                    mirror::encode_recall_cancel_buffs(id, &mut cancel_buf);
                     let pos = self
                         .world
                         .entities
                         .gameplay_index(id)
                         .map(|idx| self.world.entities.position(idx));
                     for &seat in &team_seats {
-                        if self.scene_views[seat].knows(id) || self.seats[seat].peers[1].is_some() {
+                        let view = &mut self.scene_views[seat];
+                        let had_recall = recall_started_this_tick.remove(&(seat, id))
+                            || view.mirror.has_active_recall(id, tick);
+                        if had_recall && (view.knows(id) || self.seats[seat].peers[1].is_some()) {
+                            if cancel_buf.is_empty() {
+                                mirror::encode_recall_cancel_buffs(id, &mut cancel_buf);
+                            }
+                            // A second interruption in this frame must see the grant as ended.
+                            view.mirror.observe_batch(&cancel_buf, tick);
                             seat_frames[seat]
                                 .phase5_cleanup_clock
                                 .extend(cancel_buf.iter().cloned());
                             if stream_set.contains(&id)
                                 && let Some(cur_pos) = pos
-                                && let Some(slot) = self.scene_views[seat].slot(id)
+                                && let Some(slot) = view.slot(id)
                             {
                                 seat_frames[seat]
                                     .phase2_movement
@@ -1843,6 +1865,7 @@ impl Room {
                         &mut complete_buf,
                     );
                     for &seat in &team_seats {
+                        recall_started_this_tick.remove(&(seat, id));
                         if self.scene_views[seat].knows(id) || self.seats[seat].peers[1].is_some() {
                             if stream_set.contains(&id) {
                                 seat_frames[seat]
@@ -3662,6 +3685,100 @@ mod tests {
                 "owned summon 0x042E corrections must be >= 4 ticks apart, got {corr_ticks:?}"
             );
         }
+    }
+
+    fn recall_cancels(rx: &mut mpsc::Receiver<Delivery>, id: u32) -> Vec<u32> {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .filter(|m| m.is(crate::Opcode::CancelBuff))
+            .filter_map(|m| m.buff_mutation().map(|b| b.instance))
+            .filter(|instance| mirror::recall_buff_instances(id).contains(instance))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn rise_recall_interrupt_only_cancels_delivered_grants_once() {
+        let (_, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
+            KnownQueue::SoloBots.as_str(),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        let id = room.world.entities[0].id;
+        let start = || {
+            LifecycleEvent::RecallStarted {
+                id,
+                duration_ticks: 4 * halcyon_sim::TICK_HZ,
+            }
+            .into()
+        };
+        let interrupt = || LifecycleEvent::RecallInterrupted { id }.into();
+        room.replicate(&[start()]);
+        assert!(
+            room.scene_views[0]
+                .mirror
+                .has_active_recall(id, room.world.tick)
+        );
+        room.world.tick += 4;
+        room.replicate(&[interrupt(), interrupt()]);
+        assert_eq!(
+            recall_cancels(&mut rx, id),
+            mirror::recall_buff_instances(id)
+        );
+        room.world.tick += 1;
+        room.replicate(&[interrupt()]);
+        assert!(recall_cancels(&mut rx, id).is_empty());
+
+        room.world.tick += 1;
+        room.replicate(&[start(), interrupt()]);
+        assert_eq!(
+            recall_cancels(&mut rx, id),
+            mirror::recall_buff_instances(id)
+        );
+
+        // A lethal retry skips the grant and must not cancel the old pair again.
+        room.world.tick += 1;
+        room.world.entities.set_hp(0, 0.);
+        let killer = room.world.entities[5].id;
+        room.replicate(&[
+            start(),
+            interrupt(),
+            LifecycleEvent::Death { id, killer }.into(),
+        ]);
+        assert!(room.scene_views[0].mirror.get(id).unwrap().dead);
+        assert!(recall_cancels(&mut rx, id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn rise_recall_started_in_fog_has_no_cancel_on_reveal() {
+        let (_, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
+            KnownQueue::SoloBots.as_str(),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        // A separate gameplay stream receives only actors in team sight.
+        room.seats[0].peers.swap(0, 1);
+        let enemy = 5;
+        let id = room.world.entities[enemy].id;
+        assert!(room.scene_views[0].knows(id));
+        assert!(!room.world.visible_index(0, enemy));
+        room.replicate(&[LifecycleEvent::RecallStarted {
+            id,
+            duration_ticks: 4 * halcyon_sim::TICK_HZ,
+        }
+        .into()]);
+        assert!(
+            !room.scene_views[0]
+                .mirror
+                .has_active_recall(id, room.world.tick)
+        );
+        room.world.tick += 1;
+        let position = room.world.entities.position(0);
+        room.world.entities.set_position(enemy, position);
+        assert!(room.world.visible_index(0, enemy));
+        room.replicate(&[LifecycleEvent::RecallInterrupted { id }.into()]);
+        assert!(recall_cancels(&mut rx, id).is_empty());
     }
 
     #[tokio::test]

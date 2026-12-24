@@ -547,7 +547,7 @@ const fn is_vision_reveal_buff(def: BuffDefinition) -> bool {
 /// (`ba_start = active_count + 4`). Heroes confirmed to have NO standalone AA override slot
 /// (`Grace`, `Kestrel`, `Celeste`, `Ishtar`, `Leo`, `Sayoc`, `Yates`, `Ylva`) intentionally
 /// return `None` and must never emit `0x041A` for basic attacks.
-const fn empowered_aa_override(def: BuffDefinition) -> Option<[(u32, u32); 3]> {
+pub(crate) const fn empowered_aa_override(def: BuffDefinition) -> Option<[(u32, u32); 3]> {
     match def {
         // Observed directly in official captures
         BuffDefinition::BaronBQuickAttackAvailable | BuffDefinition::GwenPerkReady => {
@@ -1134,6 +1134,98 @@ impl AbilityWireState {
         EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(out);
     }
 
+    pub(crate) fn malene_dark_form(&self, actor_id: u32) -> Option<u32> {
+        self.malene_dark_form_buff.get(&actor_id).copied()
+    }
+
+    /// A viewer can miss both a return to Light and a new Dark grant in fog.
+    /// Retire only the instance this viewer received.
+    pub(crate) fn append_malene_form_snapshot(
+        &self,
+        actor_id: u32,
+        seen_dark: Option<u32>,
+        out: &mut Vec<Message>,
+    ) {
+        const FORM_SLOTS: [(u32, u32); 3] = [(0, 1), (2, 3), (4, 5)];
+        let current_dark = self.malene_dark_form(actor_id);
+        if seen_dark == current_dark {
+            return;
+        }
+        let actor = u32::from(wire_id(actor_id));
+        if let Some(old) = seen_dark {
+            out.extend(packets::end_buff(actor, old, false));
+        }
+        if let Some(instance) = current_dark {
+            out.extend(packets::apply_buff(
+                actor,
+                actor,
+                instance,
+                BuffDefinition::MaleneDarkForm,
+                -1.0,
+            ));
+            for (light, dark) in FORM_SLOTS {
+                out.push(packets::override_ability(actor, light, dark, 0));
+            }
+        } else {
+            for (light, _) in FORM_SLOTS {
+                out.push(packets::clear_override(actor, light));
+            }
+        }
+    }
+
+    /// The form and the next empowered attack have independent lifetimes.
+    /// Match the same active attack and remaining timer used on reconnect.
+    pub(crate) fn reconcile_malene(
+        &self,
+        id: u32,
+        sent: &crate::replication::mirror::MirroredActor,
+        tick: u64,
+        out: &mut Vec<Message>,
+    ) {
+        let attack = self
+            .sim_buffs
+            .range((id, 0)..=(id, u32::MAX))
+            .filter(|(_, buff)| {
+                matches!(
+                    buff.definition,
+                    BuffDefinition::MaleneLightEmpAttack | BuffDefinition::MaleneDarkEmpAttack
+                )
+            })
+            .find_map(|(_, buff)| {
+                let overlay = self.aa_overrides.get(&(id, buff.wire_instance))?;
+                Some((buff, overlay, buff.timer.remaining(tick)?))
+            });
+        let current = attack.map(|(buff, _, _)| (buff.wire_instance, buff.definition));
+        // A second cast can reuse the same simulation slot after local expiry.
+        let active = sent.malene_attack.is_some_and(|(instance, _)| {
+            sent.active_buffs
+                .get(&instance)
+                .is_some_and(|&end| end > tick)
+        });
+        if current != sent.malene_attack || (current.is_some() && !active) {
+            if let Some((instance, def)) = sent.malene_attack {
+                let actor = u32::from(wire_id(id));
+                if active {
+                    out.extend(packets::end_buff(actor, instance, false));
+                }
+                if let Some(pairs) = empowered_aa_override(def) {
+                    EmpoweredAaOverride::mapped(actor, pairs).emit_clear(out);
+                }
+            }
+            if let Some((buff, overlay, remaining)) = attack {
+                out.extend(packets::apply_buff(
+                    buff.target_wire,
+                    buff.source_wire,
+                    buff.wire_instance,
+                    buff.definition,
+                    remaining,
+                ));
+                overlay.emit_apply(out);
+            }
+        }
+        self.append_malene_form_snapshot(id, sent.malene_dark_form, out);
+    }
+
     pub(crate) fn for_queue(queue: Option<KnownQueue>) -> Self {
         Self {
             queue,
@@ -1516,23 +1608,9 @@ impl AbilityWireState {
                 self.append_boomstick_snapshot(actor_id, &mut out);
             }
         }
-        for (&actor_id, &form) in &self.last_form {
-            if form != 0 && actor_visible(actor_id) {
-                let actor_wire = u32::from(wire_id(actor_id));
-                if let Some(&inst) = self.malene_dark_form_buff.get(&actor_id)
-                    && let Some(m) = packets::apply_buff(
-                        actor_wire,
-                        actor_wire,
-                        inst,
-                        BuffDefinition::MaleneDarkForm,
-                        -1.0,
-                    )
-                {
-                    out.push(m);
-                }
-                for (primary, shadow) in [(0u32, 1u32), (2, 3), (4, 5)] {
-                    out.push(packets::override_ability(actor_wire, primary, shadow, 0));
-                }
+        for &actor_id in self.malene_dark_form_buff.keys() {
+            if actor_visible(actor_id) {
+                self.append_malene_form_snapshot(actor_id, None, &mut out);
             }
         }
 
@@ -3164,7 +3242,6 @@ fn sync_dual_form_override(
     batch: &mut Vec<Message>,
     state: &mut AbilityWireState,
     actor_id: u32,
-    actor_wire: u32,
     type_id: u16,
     current_form: u8,
 ) -> bool {
@@ -3176,36 +3253,12 @@ fn sync_dual_form_override(
         return false;
     }
     state.last_form.insert(actor_id, current_form);
+    let previous = state.malene_dark_form_buff.remove(&actor_id);
     if current_form != 0 {
-        if let Some(old_inst) = state.malene_dark_form_buff.remove(&actor_id)
-            && let Some(m) = packets::end_buff(actor_wire, old_inst, false)
-        {
-            batch.push(m);
-        }
         let inst = state.alloc_buff();
-        if let Some(m) = packets::apply_buff(
-            actor_wire,
-            actor_wire,
-            inst,
-            BuffDefinition::MaleneDarkForm,
-            -1.0,
-        ) {
-            batch.push(m);
-            state.malene_dark_form_buff.insert(actor_id, inst);
-        }
-        for (primary, shadow) in [(0u32, 1u32), (2, 3), (4, 5)] {
-            batch.push(packets::override_ability(actor_wire, primary, shadow, 0));
-        }
-    } else {
-        if let Some(old_inst) = state.malene_dark_form_buff.remove(&actor_id)
-            && let Some(m) = packets::end_buff(actor_wire, old_inst, false)
-        {
-            batch.push(m);
-        }
-        for primary in [0u32, 2, 4] {
-            batch.push(packets::clear_override(actor_wire, primary));
-        }
+        state.malene_dark_form_buff.insert(actor_id, inst);
     }
+    state.append_malene_form_snapshot(actor_id, previous, batch);
     true
 }
 
@@ -4099,14 +4152,7 @@ fn collect_cast_release_followup(
         }
     }
 
-    sync_dual_form_override(
-        &mut batch,
-        state,
-        source,
-        caster_wire,
-        actor.type_id,
-        new_form,
-    );
+    sync_dual_form_override(&mut batch, state, source, actor.type_id, new_form);
 
     // Rise sends the debit alone: c65272bb never sets the energy bar.
     if !world.is_5v5_enabled()
@@ -4408,7 +4454,7 @@ fn collect_housekeeping(
         if e.type_id == EntityTemplate::Malene.as_raw() && e.hp() > 0.0 {
             let form = world.kit_form(e.id);
             let batch = per_source_cleanup.entry(e.id).or_default();
-            sync_dual_form_override(batch, state, e.id, actor_wire, e.type_id, form);
+            sync_dual_form_override(batch, state, e.id, e.type_id, form);
         }
         if e.type_id == EntityTemplate::Amael.as_raw() && world.is_5v5_enabled() {
             let current = world.amael_empower_meter(e.id);
@@ -4709,6 +4755,22 @@ pub(crate) fn route_aral(
             continue;
         };
         let visible = |id| view.knows(id) && room.visible[usize::from(actor.team)].contains(&id);
+        // Death removes the source from ARAL sight before VisibleTo routes
+        // its cleanup. The owner still gets that batch directly.
+        for event in events {
+            if let Event::Lifecycle(LifecycleEvent::Death { id, .. }) = *event
+                && id != actor.id
+                && let Some(sent) = view.mirror.get(id)
+                && (sent.malene_dark_form.is_some() || sent.malene_attack.is_some())
+            {
+                room.ability_wire.reconcile_malene(
+                    id,
+                    sent,
+                    room.world.tick,
+                    &mut seat.phase5_cleanup_clock,
+                );
+            }
+        }
         contacts.place(
             Some(&mut seat.phase2_movement),
             &mut seat.phase4_impacts_health,
@@ -6668,12 +6730,10 @@ fn collect_event_frames(
                     EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_clear(&mut batch);
                 }
                 if state.last_form.get(&id).is_some_and(|&form| form != 0) {
-                    let actor_wire = u32::from(wire_id(id));
                     sync_dual_form_override(
                         &mut batch,
                         state,
                         id,
-                        actor_wire,
                         EntityTemplate::Malene.as_raw(),
                         0,
                     );

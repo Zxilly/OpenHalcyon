@@ -1385,8 +1385,8 @@ fn listed(failure: &Failure) -> bool {
             let hero = u16::try_from(template)
                 .ok()
                 .and_then(EntityTemplate::from_raw);
-            match failure.phase {
-                Phase::ObserverWithoutScene => matches!(
+            failure.phase == Phase::ObserverWithoutScene
+                && matches!(
                     hero,
                     Some(
                         EntityTemplate::Baron
@@ -1394,12 +1394,7 @@ fn listed(failure: &Failure) -> bool {
                             | EntityTemplate::Malene
                             | EntityTemplate::Tony
                     )
-                ),
-                Phase::PostReconnectSnapshot | Phase::PostReconnectLive => {
-                    hero == Some(EntityTemplate::Malene)
-                }
-                _ => false,
-            }
+                )
         }
         _ => LISTED_HEROES
             .iter()

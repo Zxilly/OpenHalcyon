@@ -5840,13 +5840,11 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
 
     // 3. Malene `sync_dual_form_override` pairs `MaleneDarkForm (874, -1.0)` on Dark shift
     //    and `0x0445 CancelBuff` on Light shift.
-    let malene_wire = u32::from(wire_id(malene));
     let mut malene_batch = Vec::new();
     assert!(sync_dual_form_override(
         &mut malene_batch,
         &mut state,
         malene,
-        malene_wire,
         Hero::Malene.as_raw(),
         1,
     ));
@@ -5867,7 +5865,6 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
         &mut malene_batch,
         &mut state,
         malene,
-        malene_wire,
         Hero::Malene.as_raw(),
         0,
     ));
@@ -6820,6 +6817,104 @@ async fn finite_grants_expire_locally_but_cancel_on_early_removal_in_every_mode(
         );
         check(&mut shared.lock().unwrap(), mode, ProjectileScope::FullMap);
     }
+}
+
+#[tokio::test]
+async fn tony_barrier_control_retrigger_replaces_the_live_handle_and_resumes_it() {
+    // Very Easy compact grants, including the 581.75 s and 1056.05 s windows.
+    for (level, ticks, duration_bits) in [(4, 178, 0x4874), (7, 156, 0x47d1), (11, 127, 0x465d)] {
+        check_tony_retrigger(level, ticks, duration_bits);
+    }
+}
+
+fn check_tony_retrigger(level: u8, ticks: u64, duration_bits: u16) {
+    const CONTROL_SLOT: u32 = 0x40_0101;
+    let (shared, ..) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Tony.as_raw(),
+        EntityTemplate::Gwen.as_raw(),
+        EntityTemplate::Idris.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_level(0, level);
+    let target = room.world.entities[0].id;
+    let actor = u32::from(wire_id(target));
+    let definition = BuffDefinition::TonyPerkBarrierControl;
+    let buff = ActiveSimBuff {
+        instance: CONTROL_SLOT,
+        kind: SimBuffKind::TonyPerkBarrierControl,
+        source: target,
+        target,
+        remaining_seconds: ticks as f32 / TICK_HZ as f32,
+        stacks: 1,
+    };
+    let apply = || {
+        CombatEvent::BuffApplied {
+            projectile: None,
+            buff,
+        }
+        .into()
+    };
+    let timeout = CombatEvent::BuffRemoved {
+        target,
+        instance: buff.instance,
+        timed_out: true,
+    };
+    let mut state = AbilityWireState::default();
+    let mut grant = |room: &Room, events: &[Event]| {
+        let world = &room.world;
+        let table = &room.wire_buff_instances;
+        let frames = collect_tick_frames(world, &mut state, &room.seats, &room.scene_views, events);
+        let mut messages: Vec<_> = frames
+            .cast_and_launch
+            .into_iter()
+            .chain(frames.impact_and_cleanup)
+            .flat_map(|(_, batch)| batch)
+            .collect();
+        assert!(!messages.iter().any(|m| m.is(Opcode::CancelBuff)));
+        let internal = messages
+            .iter()
+            .find_map(|m| {
+                let Fields::BuffApplication(app) = m.fields().ok()? else {
+                    return None;
+                };
+                let prefix = app.prefix;
+                if prefix.target != actor || prefix.definition != definition.as_raw() {
+                    return None;
+                }
+                assert!(m.is(Opcode::ApplyBuffCompact));
+                assert_eq!(prefix.duration_bits, duration_bits);
+                assert!(prefix.duration() > buff.remaining_seconds);
+                Some(prefix.instance)
+            })
+            .unwrap();
+        let reconnect = state.reconnect_frames(world, &room.scene_views[0], world.entities[0].team);
+        assert_eq!(
+            received_grant(&reconnect, actor, definition.as_raw()),
+            Some(internal)
+        );
+        let mut resumed = buff;
+        state.resume_instance(world.tick, &mut resumed, definition);
+        assert_eq!(resumed.instance, internal);
+        table.set_tick(world.tick);
+        table.reserve(&messages).rewrite(&mut messages).unwrap();
+        let wire = received_grant(&messages, actor, definition.as_raw()).unwrap();
+        let mut snapshot = Vec::new();
+        crate::replication::mirror::encode_active_sim_buff(&resumed, &mut snapshot);
+        table
+            .reserve_checkpoint(&snapshot, table.boundary())
+            .rewrite(&mut snapshot)
+            .unwrap();
+        assert_eq!(
+            received_grant(&snapshot, actor, definition.as_raw()),
+            Some(wire)
+        );
+        (internal, wire)
+    };
+    let first = grant(&room, &[apply()]);
+    room.world.tick += ticks;
+    let next = grant(&room, &[timeout.into(), apply()]);
+    assert_ne!(first.0, next.0);
+    assert_ne!(first.1, next.1);
 }
 
 #[tokio::test]

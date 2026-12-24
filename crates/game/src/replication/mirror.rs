@@ -816,6 +816,9 @@ pub(crate) struct MirroredActor {
     /// Last advertised expiry by instance. Explicit mutations retire entries.
     pub(crate) active_buffs: HashMap<u32, u64>,
     pub(crate) rise_homeguard: Option<u32>,
+    pub(crate) malene_dark_form: Option<u32>,
+    // A timed attack buff can expire in fog before its explicit slot clears arrive.
+    pub(crate) malene_attack: Option<(u32, BuffDefinition)>,
     /// Actual grants survive loss of sight. Rechecking source visibility
     /// instead would slow a continuously connected client twice.
     slow_grants: Vec<(u32, u32, BuffDefinition)>,
@@ -1005,6 +1008,17 @@ impl ClientActorMirror {
         self.actors.get(&actor_id)
     }
 
+    pub(crate) fn has_active_recall(&self, actor_id: u32, tick: u64) -> bool {
+        self.get(actor_id).is_some_and(|actor| {
+            recall_buff_instances(actor_id).iter().any(|instance| {
+                actor
+                    .active_buffs
+                    .get(instance)
+                    .is_some_and(|&end| end > tick)
+            })
+        })
+    }
+
     pub(crate) fn get_mut(&mut self, actor_id: u32) -> Option<&mut MirroredActor> {
         self.actors.get_mut(&actor_id)
     }
@@ -1163,6 +1177,8 @@ impl ClientActorMirror {
                 shields: ActorShieldState::default(),
                 active_buffs: HashMap::new(),
                 rise_homeguard: None,
+                malene_dark_form: None,
+                malene_attack: None,
                 slow_grants: Vec::new(),
                 active_move: None,
                 stopped_sent: true,
@@ -1535,6 +1551,8 @@ impl ClientActorMirror {
                     );
                     actor.active_buffs.retain(|&instance, _| instance == boots);
                     actor.rise_homeguard = None;
+                    actor.malene_dark_form = None;
+                    actor.malene_attack = None;
                     actor.slow_grants.clear();
                     actor.shields = ActorShieldState::default();
                 }
@@ -1550,6 +1568,15 @@ impl ClientActorMirror {
                         && hero.death == HeroDeathState::Dead
                     {
                         hero.death = HeroDeathState::CorpseOrPending;
+                    }
+                    for instance in recall_buff_instances(id) {
+                        actor.active_buffs.remove(&instance);
+                    }
+                    if let Some(instance) = actor.malene_dark_form.take() {
+                        actor.active_buffs.remove(&instance);
+                    }
+                    if let Some((instance, _)) = actor.malene_attack.take() {
+                        actor.active_buffs.remove(&instance);
                     }
                     actor.dead = true;
                     actor.slide = None;
@@ -1616,8 +1643,8 @@ impl ClientActorMirror {
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
                     let seconds = buff.prefix.duration();
-                    let slow = BuffDefinition::from_raw(buff.prefix.definition)
-                        .filter(|&def| actor.is_hero && is_slow(def));
+                    let definition = BuffDefinition::from_raw(buff.prefix.definition);
+                    let slow = definition.filter(|&def| actor.is_hero && is_slow(def));
                     let until = if seconds.is_finite() && seconds > 0. {
                         // Match buff_clock's advertised timer. A half-float
                         // 0.15s field grant lasts 0.150024s, so it is still
@@ -1638,10 +1665,20 @@ impl ClientActorMirror {
                     {
                         unit.revealed_until = until;
                     }
-                    if buff.prefix.definition
-                        == BuffDefinition::SpawnStageMidMatchSpeedBoost.as_raw()
-                    {
-                        actor.rise_homeguard = Some(buff.prefix.instance);
+                    match definition {
+                        Some(BuffDefinition::SpawnStageMidMatchSpeedBoost) => {
+                            actor.rise_homeguard = Some(buff.prefix.instance);
+                        }
+                        Some(BuffDefinition::MaleneDarkForm) => {
+                            actor.malene_dark_form = Some(buff.prefix.instance);
+                        }
+                        Some(
+                            def @ (BuffDefinition::MaleneLightEmpAttack
+                            | BuffDefinition::MaleneDarkEmpAttack),
+                        ) => {
+                            actor.malene_attack = Some((buff.prefix.instance, def));
+                        }
+                        _ => {}
                     }
                     // Fresh pulse handles expire locally without an explicit cancel.
                     actor.active_buffs.retain(|_, end| *end > tick);
@@ -1657,6 +1694,17 @@ impl ClientActorMirror {
                     }
                 }
             }
+            Some(Opcode::ClearAbilityOverride) => {
+                if let Ok(Fields::AbilityOverride { actor, key, .. }) = message.fields()
+                    && let Some(id) = actor.checked_sub(u32::from(wire_id(0)))
+                    && let Some(sent) = self.actors.get_mut(&id)
+                    && let Some((_, def)) = sent.malene_attack
+                    && crate::abilities::hero_wire::empowered_aa_override(def)
+                        .is_some_and(|pairs| pairs[0].0 == key)
+                {
+                    sent.malene_attack = None;
+                }
+            }
             Some(Opcode::ModifyBuffDuration | Opcode::CancelBuff | Opcode::TimeoutBuff) => {
                 if let Some(mutation) = message.buff_mutation()
                     && let Some(id) = mutation.target.checked_sub(1499)
@@ -1670,6 +1718,15 @@ impl ClientActorMirror {
                         actor.active_buffs.remove(&mutation.instance);
                         if actor.rise_homeguard == Some(mutation.instance) {
                             actor.rise_homeguard = None;
+                        }
+                        if actor.malene_dark_form == Some(mutation.instance) {
+                            actor.malene_dark_form = None;
+                        }
+                        if actor
+                            .malene_attack
+                            .is_some_and(|(instance, _)| instance == mutation.instance)
+                        {
+                            actor.malene_attack = None;
                         }
                         actor
                             .slow_grants
