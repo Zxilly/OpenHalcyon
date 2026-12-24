@@ -661,6 +661,16 @@ impl ObserverScene {
             let Some(id) = spawn.actor.checked_sub(1499) else {
                 return false;
             };
+            // ARAL roster snapshots already carry the fixed hero slot. The
+            // live wave allocator rejects dead actors, leaving their grants
+            // without a declaration if we try to allocate them again.
+            if !fresh_spawns
+                && matches!(self, Self::Aral(_))
+                && spawn.death_state == halcyon_protocol::HeroDeathState::Dead
+                && world.aral_hero_pad(id).is_some()
+            {
+                return true;
+            }
             let replacement = self.declaration(world, picks, data, id, fresh_spawns);
             if let Some(m) = replacement {
                 *message = m;

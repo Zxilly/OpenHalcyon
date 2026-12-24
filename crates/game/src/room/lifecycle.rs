@@ -477,7 +477,13 @@ impl Room {
                         );
                     }
                 }
-                scene::hero_passives::append(&self.world, e, &mut out);
+                if self.legacy_aral() {
+                    scene::hero_passives::aral(&self.world, e, &mut out);
+                } else if self.is_standard_blitz() {
+                    scene::hero_passives::standard_blitz(&self.world, e, &mut out);
+                } else {
+                    scene::hero_passives::append(&self.world, e, &mut out);
+                }
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(&mut out, &self.world, e.id);
                 } else {

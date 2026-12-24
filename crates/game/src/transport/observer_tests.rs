@@ -2184,18 +2184,12 @@ async fn late_spectator_restores_malene_and_barons_mortar_without_ability_overri
     }
 }
 
-#[tokio::test]
-async fn late_blitz_spectator_without_a_scene_restores_skyes_target_lock() {
-    use halcyon_protocol::BuffDefinition;
-    use halcyon_sim::{Command, SimBuffKind, TICK_HZ};
-    use halcyon_types::KnownQueue;
-
-    let data = halcyon_data::GameData::builtin();
+fn spectator_room(queue: halcyon_types::KnownQueue) -> (Rooms, Uuid) {
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
         1,
-        Some(data.clone()),
+        Some(halcyon_data::GameData::builtin().clone()),
     );
     let id = Uuid::new_v4();
     rooms
@@ -2204,10 +2198,131 @@ async fn late_blitz_spectator_without_a_scene_restores_skyes_target_lock() {
             match_id: id,
             players: (0..6).map(|_| Uuid::new_v4()).collect(),
             teams: vec![0, 0, 0, 1, 1, 1],
-            mode: KnownQueue::BlitzPvpPure.as_str().into(),
+            mode: queue.as_str().into(),
             difficulty: None,
         })
         .unwrap();
+    (rooms, id)
+}
+
+async fn check_late_spectator_passives(
+    queue: halcyon_types::KnownQueue,
+    mode_passives: &[halcyon_protocol::BuffDefinition],
+) {
+    use halcyon_protocol::{BuffDefinition as Def, HeroSpawnBody};
+    use halcyon_types::KnownQueue;
+    use std::collections::HashSet;
+
+    let (rooms, id) = spectator_room(queue);
+    let shared = rooms.room(id).unwrap();
+    let [baron, idris] = {
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.tutorial_paused = true;
+        if queue == KnownQueue::BlitzPvpPure {
+            room.world.use_blitz().unwrap();
+            assert!(room.is_standard_blitz());
+        }
+        for (seat, name) in ["Baron", "Idris"].into_iter().enumerate() {
+            room.world
+                .select_hero(seat, name, halcyon_data::GameData::builtin())
+                .unwrap();
+            room.picks[seat].name = name.into();
+        }
+        room.world.tick = 30 * halcyon_sim::TICK_HZ;
+        room.world.entities.set_hp(1, 0.);
+        [0, 1].map(|seat| u32::from(wire_id(room.world.entities[seat].id)))
+    };
+    let (_socket, history) = rooms.attach_test_spectator(id).await;
+    let history = history.lock().unwrap();
+    let opening = &history.frames[0].batch;
+    let mut handles = HashSet::new();
+    let mut grants = Vec::new();
+    for message in opening {
+        if let Ok(Fields::BuffApplication(buff)) = message.fields() {
+            let prefix = buff.prefix;
+            assert!(
+                handles.insert((prefix.target, prefix.instance)),
+                "duplicate {prefix:?}"
+            );
+            assert_ne!(prefix.definition, Def::Standard5v5HeroTuning.as_raw());
+            if prefix.target == prefix.source {
+                grants.push((prefix.target, prefix.definition));
+            }
+        }
+    }
+    for (actor, alive, passives) in [
+        (
+            baron,
+            true,
+            [
+                Def::BaronPerkRangeBonusControl,
+                Def::BaronPerkAAlternateTubes,
+                Def::BaronPlaySpawnOrRespawnAnimation,
+            ],
+        ),
+        (
+            idris,
+            false,
+            [
+                Def::IdrisPassiveBehaviors,
+                Def::IdrisStamina,
+                Def::IdrisPathHandler,
+            ],
+        ),
+    ] {
+        let spawn = opening
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+            .find(|hero| hero.actor == actor)
+            .expect("spectator roster hero");
+        assert_eq!(spawn.hp > 0., alive);
+        assert_eq!(
+            spawn.death_state == halcyon_protocol::HeroDeathState::Alive,
+            alive
+        );
+        for def in passives.iter().chain(mode_passives) {
+            assert_eq!(
+                grants
+                    .iter()
+                    .filter(|&&grant| grant == (actor, def.as_raw()))
+                    .count(),
+                1,
+                "{queue:?} actor {actor} {def:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn late_aral_spectator_receives_living_and_dead_hero_passives() {
+    use halcyon_protocol::BuffDefinition as Def;
+    check_late_spectator_passives(
+        halcyon_types::KnownQueue::CasualAral,
+        &[Def::AralHeroStats, Def::AralHeroRegen, Def::ItemTravel],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn late_standard_blitz_spectator_receives_living_and_dead_hero_passives() {
+    use halcyon_protocol::BuffDefinition as Def;
+    check_late_spectator_passives(
+        halcyon_types::KnownQueue::BlitzPvpPure,
+        &[Def::ItemTravel, Def::BlitzRegeneration],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn late_blitz_spectator_without_a_scene_restores_skyes_target_lock() {
+    use halcyon_protocol::BuffDefinition;
+    use halcyon_sim::{Command, SimBuffKind, TICK_HZ};
+    use halcyon_types::KnownQueue;
+
+    let data = halcyon_data::GameData::builtin();
+    let (rooms, id) = spectator_room(KnownQueue::BlitzPvpPure);
     let shared = rooms.room(id).unwrap();
     let (source, target) = {
         let mut room = shared.lock().unwrap();
