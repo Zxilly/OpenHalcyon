@@ -375,6 +375,25 @@ async fn idris_replays_each_host_orbit_and_both_leap_paths() {
                 )
             });
             assert_eq!(after.iter().filter(|m| is_leap(m)).count(), 1);
+            // Shimmer Strike's own grants already make Idris untargetable.
+            let sends = |def: Def| {
+                [&sent, &attached, &seek, &held, &after]
+                    .into_iter()
+                    .flatten()
+                    .any(|m| buff(m, def))
+            };
+            for def in [
+                Def::IdrisCAttachmentHandler,
+                role,
+                Def::IdrisCAttached,
+                Def::Invulnerable,
+                Def::IdrisDontCatch,
+                Def::IdrisStaminaPaused,
+                Def::IdrisCAttachedLeapModal,
+            ] {
+                assert!(sends(def), "missing {def:?} #{exit}");
+            }
+            assert!(!sends(Def::Untargetable), "#{exit}");
             assert_eq!(
                 PlayPointAbilityBody::read_exact_or_padded(&after[leap].body).unwrap(),
                 play

@@ -8664,3 +8664,23 @@ async fn ringo_and_glaive_still_clear_their_attack_overrides() {
         assert_eq!(state.active_aa_override_selector(id), None);
     }
 }
+
+#[tokio::test]
+async fn idris_untargetable_is_covered_by_its_own_package() {
+    let round_trip = |hero: EntityTemplate, on_self: bool| {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+            hero.as_raw(),
+            EntityTemplate::Glaive.as_raw(),
+            EntityTemplate::Ringo.as_raw(),
+        );
+        let mut room = shared.lock().unwrap();
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[usize::from(!on_self)].id;
+        sim_buff_round_trip(&mut room, target, source, SimBuffKind::Untargetable)
+    };
+    let generic = (vec![BuffDefinition::Untargetable.as_raw()], 1);
+    // ff8a37e1: eight Shimmer Strikes carry 831/834/27/835 and never 28.
+    assert_eq!(round_trip(EntityTemplate::Idris, true), (Vec::new(), 0));
+    assert_eq!(round_trip(EntityTemplate::Idris, false), generic);
+    assert_eq!(round_trip(EntityTemplate::Glaive, true), generic);
+}
