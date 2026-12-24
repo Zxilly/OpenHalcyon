@@ -209,6 +209,25 @@ struct WireActorView {
 }
 
 impl WireActorView {
+    fn retain_buffs(&mut self, keep: impl Fn(&ActiveWireBuff) -> bool) {
+        self.buffs.retain(|_, buff| {
+            if keep(buff) {
+                return true;
+            }
+            // Lance (ff8a37e1, b98d3255) and Rona (ARAL 06) lose these
+            // replacements with the buff, without a ClearAbilityOverride.
+            let keys = match BuffDefinition::from_raw(buff.prefix.definition) {
+                Some(BuffDefinition::LanceEmpoweredAutoattackAvailable) => [8, 9, 10],
+                Some(BuffDefinition::RonaSecondHitAvailable) => [10, 11, 12],
+                _ => return false,
+            };
+            for key in keys {
+                self.ability_overrides.remove(&key);
+            }
+            false
+        });
+    }
+
     fn place(&mut self, position: [f32; 3], tick: u64) {
         self.position = position;
         self.fixed_at = tick;
@@ -257,6 +276,17 @@ impl WireActorView {
             })
             .collect()
     }
+
+    /// A snapshot advertises only remaining time. A short grant can satisfy
+    /// a longer timed effect from the other stream without itself requiring one.
+    fn has_brief_grant(&self, effect: &ComparedBuff) -> bool {
+        effect.instance.is_none()
+            && self.buffs.values().any(|buff| {
+                buff.brief
+                    && buff.prefix.definition == effect.definition
+                    && buff.stacks == effect.stacks
+            })
+    }
 }
 
 /// Client state reconstructed from the wire alone.
@@ -286,7 +316,7 @@ impl WireClientModel {
             self.apply(message, tick);
         }
         for actor in self.actors.values_mut() {
-            actor.buffs.retain(|_, buff| {
+            actor.retain_buffs(|buff| {
                 buff.expires
                     .is_none_or(|at| at + EXPIRY_SLACK_TICKS >= tick)
             });
@@ -472,7 +502,7 @@ impl WireClientModel {
             };
             if let Some(actor) = self.actors.get_mut(&victim) {
                 actor.life = ClientLifeState::Dead;
-                actor.buffs.retain(|_, buff| buff.survives_death());
+                actor.retain_buffs(ActiveWireBuff::survives_death);
                 (actor.hp, actor.barrier, actor.fortified) = (0., 0., 0.);
             }
         } else if message.is(Opcode::ActorRespawn) {
@@ -568,7 +598,7 @@ impl WireClientModel {
                 }
                 BuffChange::Cancel | BuffChange::Timeout => {
                     if let Some(actor) = self.actors.get_mut(&mutation.target) {
-                        actor.buffs.remove(&mutation.instance);
+                        actor.retain_buffs(|buff| buff.prefix.instance != mutation.instance);
                     }
                 }
             }
@@ -694,10 +724,12 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
             );
             continue;
         }
-        // A packet model does not predict motion between absolute positions.
+        // Moving clients can receive corrections on different ticks. Neither
+        // packet model predicts motion between absolute positions.
         // The owner predicts its own hero, and the server does not echo that order.
         let comparable = a.life == ClientLifeState::Alive
             && (a.settled || a.fixed_at == tick)
+            && (b.settled || b.fixed_at == tick)
             && Some(id) != expected.owner;
         let planar = (a.position[0] - b.position[0])
             .abs()
@@ -749,14 +781,20 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
             }
         }
         let (left, right) = (a.definitions(tick), b.definitions(tick));
-        for buff in left.difference(&right) {
+        for buff in left
+            .difference(&right)
+            .filter(|buff| !b.has_brief_grant(buff))
+        {
             push(
                 Field::Buff(buff.definition),
                 format!("{buff:?}"),
                 "absent".into(),
             );
         }
-        for buff in right.difference(&left) {
+        for buff in right
+            .difference(&left)
+            .filter(|buff| !a.has_brief_grant(buff))
+        {
             push(
                 Field::Buff(buff.definition),
                 "absent".into(),
@@ -1246,7 +1284,18 @@ impl Run {
         };
         let mut model = WireClientModel::default();
         model.ingest(&frame, self.tick());
-        let expected = self.continuous.model.clone();
+        let mut expected = self.continuous.model.clone();
+        if self.queue == KnownQueue::CasualAral {
+            // ARAL checkpoints declare dead heroes without the intrinsic
+            // controllers that a live client keeps through death.
+            for actor in expected.actors.values_mut() {
+                if actor.hero && actor.life == ClientLifeState::Dead {
+                    actor.retain_buffs(|buff| {
+                        !crate::modes::scene::hero_passives::persists_through_death(buff.prefix)
+                    });
+                }
+            }
+        }
         self.check(Phase::KeyframeSeek, &expected, &model);
     }
 
@@ -1330,6 +1379,28 @@ fn listed(failure: &Failure) -> bool {
         Field::Buff(definition) => LISTED_BUFFS
             .iter()
             .any(|&listed| listed as u16 == definition),
+        // ARAL routes VisibleTo through a registered observer scene. The
+        // bare observer misses these grants even when both seats agree.
+        Field::AbilityOverrides if failure.queue == KnownQueue::CasualAral => {
+            let hero = u16::try_from(template)
+                .ok()
+                .and_then(EntityTemplate::from_raw);
+            match failure.phase {
+                Phase::ObserverWithoutScene => matches!(
+                    hero,
+                    Some(
+                        EntityTemplate::Baron
+                            | EntityTemplate::Gwen
+                            | EntityTemplate::Malene
+                            | EntityTemplate::Tony
+                    )
+                ),
+                Phase::PostReconnectSnapshot | Phase::PostReconnectLive => {
+                    hero == Some(EntityTemplate::Malene)
+                }
+                _ => false,
+            }
+        }
         _ => LISTED_HEROES
             .iter()
             .any(|&(hero, listed)| listed == field && u32::from(hero as u16) == template),
@@ -1400,7 +1471,6 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::RebootCooldown,
     BuffDefinition::Rebooting,
     BuffDefinition::RiverCombatLockout,
-    BuffDefinition::SawRoadieRun,
     BuffDefinition::ShowGloballyVisible,
     BuffDefinition::Silence,
     BuffDefinition::SkaarfBurn,
@@ -1430,29 +1500,25 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::ViolaHarmonyNotes,
 ];
 
-/// Pools and overrides that differ after a rejoin.
+/// Resource pools that differ after a rejoin.
 const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
     (EntityTemplate::Alpha, Field::Hp),
     (EntityTemplate::Ardan, Field::Hp),
-    (EntityTemplate::Baron, Field::AbilityOverrides),
     (EntityTemplate::Baron, Field::Energy),
     (EntityTemplate::Baron, Field::Hp),
     (EntityTemplate::Caine, Field::Hp),
     (EntityTemplate::Catherine, Field::Energy),
     (EntityTemplate::Grumpjaw, Field::Energy),
-    (EntityTemplate::Gwen, Field::AbilityOverrides),
     (EntityTemplate::Gwen, Field::Energy),
     (EntityTemplate::Gwen, Field::Hp),
     (EntityTemplate::Idris, Field::Hp),
     (EntityTemplate::Karas, Field::Energy),
     (EntityTemplate::Kestrel, Field::Energy),
     (EntityTemplate::Koshka, Field::Hp),
-    (EntityTemplate::Lance, Field::AbilityOverrides),
     (EntityTemplate::Lance, Field::Hp),
     (EntityTemplate::Leo, Field::Energy),
     (EntityTemplate::Lyra, Field::Energy),
     (EntityTemplate::Lyra, Field::Hp),
-    (EntityTemplate::Malene, Field::AbilityOverrides),
     (EntityTemplate::Malene, Field::Energy),
     (EntityTemplate::Malene, Field::Hp),
     (EntityTemplate::Ozo, Field::Hp),
@@ -1462,10 +1528,8 @@ const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
     (EntityTemplate::Samuel, Field::Energy),
     (EntityTemplate::Samuel, Field::Hp),
     (EntityTemplate::Sanfeng, Field::Fortified),
-    (EntityTemplate::Saw, Field::AbilityOverrides),
     (EntityTemplate::Skaarf, Field::Energy),
     (EntityTemplate::Skye, Field::Energy),
-    (EntityTemplate::Tony, Field::AbilityOverrides),
     (EntityTemplate::Tony, Field::Energy),
     (EntityTemplate::Tony, Field::Hp),
     (EntityTemplate::Varya, Field::Energy),
@@ -1589,6 +1653,70 @@ fn death_clears_local_effects_but_preserves_respawn_grants() {
 }
 
 #[test]
+fn client_owned_attack_replacements_end_with_their_buff() {
+    for (definition, keys) in [
+        (
+            BuffDefinition::LanceEmpoweredAutoattackAvailable,
+            [8, 9, 10],
+        ),
+        (BuffDefinition::RonaSecondHitAvailable, [10, 11, 12]),
+    ] {
+        let mut live = declared_hero();
+        let instance = 42;
+        let mut opening = vec![grant(definition, instance, 1.)];
+        let recast_key = 1;
+        opening.extend(keys.into_iter().chain([recast_key]).map(|key| {
+            OverrideAbilityBody {
+                actor: FIRST_HERO_ACTOR,
+                key,
+                replacement: 3,
+                flag: 0,
+            }
+            .encode_padded()
+        }));
+        live.ingest(&opening, 0);
+        let end = |change| {
+            halcyon_protocol::BuffMutation {
+                target: FIRST_HERO_ACTOR,
+                instance,
+                change,
+                padding: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        for (tick, batch) in [
+            (1, vec![end(BuffChange::Cancel)]),
+            (1, vec![end(BuffChange::Timeout)]),
+            (
+                1,
+                vec![Message::actor_death(FIRST_HERO_ACTOR, FIRST_HERO_ACTOR + 1)],
+            ),
+            (TICK_HZ + EXPIRY_SLACK_TICKS + 1, vec![]),
+        ] {
+            let mut model = live.clone();
+            model.ingest(&batch, tick);
+            assert_eq!(
+                model.actors[&FIRST_HERO_ACTOR].ability_overrides,
+                BTreeMap::from([(recast_key, 3)]),
+                "{definition:?} at tick {tick}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_short_remaining_duration_still_matches_the_original_grant() {
+    let mut live = declared_hero();
+    let mut restored = live.clone();
+    let tick = 2 * TICK_HZ;
+    live.ingest(&[grant(BuffDefinition::SawRoadieRun, 1, 3.)], 0);
+    assert_eq!(compare(&live, &restored, tick).len(), 1);
+    restored.ingest(&[grant(BuffDefinition::SawRoadieRun, 1, 1.)], tick);
+    assert!(compare(&live, &restored, tick).is_empty());
+}
+
+#[test]
 fn persistent_grants_require_the_same_instance_but_timed_auras_can_overlap() {
     let mut live = declared_hero();
     let mut restored = live.clone();
@@ -1615,6 +1743,31 @@ fn reconnect_rejects_a_remapped_persistent_wire_handle() {
     live.ingest_delivery(&internal, &[effect(7000)], 1);
     restored.ingest_delivery(&internal, &[effect(7001)], 2);
     restored.assert_restored_handles(&live);
+}
+
+#[tokio::test]
+async fn running_blitz_opening_restores_boomstick_before_first_tick() {
+    let client = Client::open(KnownQueue::BlitzBotsSolo, FIRST_SEED + 2);
+    let room = client.room.lock().unwrap();
+    assert_eq!((room.phase, room.world.tick), (RoomPhase::Running, 0));
+    let gwen = client
+        .model
+        .actors
+        .values()
+        .find(|actor| {
+            actor.template == u32::from(EntityTemplate::Gwen.as_raw())
+                && Some(actor.team) == client.model.fog
+        })
+        .unwrap();
+    assert!(
+        gwen.buffs
+            .values()
+            .any(|buff| buff.prefix.definition == BuffDefinition::GwenPerkReady.as_raw())
+    );
+    assert_eq!(
+        gwen.ability_overrides,
+        BTreeMap::from([(8, 0), (9, 0), (10, 0)])
+    );
 }
 
 #[tokio::test]
@@ -1719,7 +1872,6 @@ async fn sync_equivalence_repro_shop_icon() {
 }
 
 #[tokio::test]
-#[ignore = "discovered sync bug: a rejoin loses the active SawRoadieRun"]
 async fn sync_equivalence_repro_saw_roadie_run() {
     repeat(
         "sync_equivalence_repro_saw_roadie_run",
@@ -1741,7 +1893,6 @@ async fn sync_equivalence_repro_sanfeng_fortified() {
 }
 
 #[tokio::test]
-#[ignore = "discovered sync bug: ability overrides differ between live play and a rejoin"]
 async fn sync_equivalence_repro_ability_overrides() {
     repeat(
         "sync_equivalence_repro_ability_overrides",

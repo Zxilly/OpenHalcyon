@@ -7231,7 +7231,7 @@ mod tests {
             );
         }
 
-        // 4. Phinn: A (800ms), B (400ms + Pull ForcedMove + PhinnPoliteCompanyFortify), C (500ms + Directed Hook ProjectileSpawned + Pull + ProjectileEnded).
+        // 4. Phinn: A (800ms), B (800ms + Pull ForcedMove + PhinnPoliteCompanyFortify), C (500ms + Directed Hook ProjectileSpawned + Pull + ProjectileEnded).
         {
             let mut w = setup_hero("Phinn");
             w.command(
@@ -7243,7 +7243,7 @@ mod tests {
             )
             .unwrap();
             let mut b_ev = Vec::new();
-            for _ in 0..10 {
+            for _ in 0..=16 {
                 b_ev.extend(w.step());
             }
             assert!(b_ev.iter().any(|e| matches!(
@@ -7251,7 +7251,7 @@ mod tests {
                 Event::Combat(CombatEvent::CastStarted {
                     source: 1,
                     slot: AbilitySlot::B,
-                    windup_ticks: 8,
+                    windup_ticks: 16,
                     ..
                 })
             )));

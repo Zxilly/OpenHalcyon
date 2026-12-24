@@ -1086,6 +1086,23 @@ impl AbilityWireState {
         }
     }
 
+    pub(crate) fn append_boomstick_snapshot(&self, actor_id: u32, out: &mut Vec<Message>) {
+        let Some(&instance) = self.gwen_boomstick.get(&actor_id) else {
+            return;
+        };
+        let actor_wire = u32::from(wire_id(actor_id));
+        if let Some(m) = packets::apply_buff(
+            actor_wire,
+            actor_wire,
+            instance,
+            BuffDefinition::GwenPerkReady,
+            -1.0,
+        ) {
+            out.push(m);
+        }
+        EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(out);
+    }
+
     pub(crate) fn for_queue(queue: Option<KnownQueue>) -> Self {
         Self {
             queue,
@@ -1223,14 +1240,19 @@ impl AbilityWireState {
     ) -> Vec<Message> {
         let tick = world.tick;
         let mut out = Vec::new();
+        // Solo Rise broadcasts active effects for the entire living roster.
+        let solo_rise = self.queue == Some(KnownQueue::SoloBots) && world.is_5v5_enabled();
         let actor_visible = |actor_id: u32| -> bool {
             if view.slot(actor_id).is_none() {
                 return false;
             }
-            world
-                .entities
-                .gameplay_index(actor_id)
-                .is_some_and(|idx| world.visible_index(viewer_team, idx))
+            world.entities.gameplay_index(actor_id).is_some_and(|idx| {
+                if solo_rise {
+                    world.entities.hp(idx) > 0.0
+                } else {
+                    world.visible_index(viewer_team, idx)
+                }
+            })
         };
 
         crate::replication::aral_towers::resume(world, view, &actor_visible, &mut out);
@@ -1443,29 +1465,27 @@ impl AbilityWireState {
             }
         }
         for (&(actor_id, instance), &ov) in &self.aa_overrides {
-            if actor_visible(actor_id) {
-                if let Some(def) = ov.standalone_buff
-                    && let Some(m) =
-                        packets::apply_buff(ov.actor_wire, ov.actor_wire, instance, def, -1.0)
+            if !actor_visible(actor_id) {
+                continue;
+            }
+            if let Some(def) = ov.standalone_buff {
+                if let Some(m) =
+                    packets::apply_buff(ov.actor_wire, ov.actor_wire, instance, def, -1.0)
                 {
                     out.push(m);
                 }
-                ov.emit_apply(&mut out);
+            } else if !self.sim_buffs.iter().any(|(&(target, _), active)| {
+                target == actor_id
+                    && active.wire_instance == instance
+                    && active.timer.remaining(tick).is_some()
+            }) {
+                continue;
             }
+            ov.emit_apply(&mut out);
         }
-        for (&actor_id, &inst) in &self.gwen_boomstick {
+        for &actor_id in self.gwen_boomstick.keys() {
             if actor_visible(actor_id) {
-                let actor_wire = u32::from(wire_id(actor_id));
-                if let Some(m) = packets::apply_buff(
-                    actor_wire,
-                    actor_wire,
-                    inst,
-                    BuffDefinition::GwenPerkReady,
-                    -1.0,
-                ) {
-                    out.push(m);
-                }
-                EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(&mut out);
+                self.append_boomstick_snapshot(actor_id, &mut out);
             }
         }
         for (&actor_id, &form) in &self.last_form {

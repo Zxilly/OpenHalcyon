@@ -219,6 +219,7 @@ pub(crate) fn rise_opening(room: &mut Room, seat: usize) -> std::io::Result<Batc
 /// visibility with every player who stays on the control socket.
 pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) -> Batch {
     let shared = room.shared_rise_scene();
+    let solo_rise = room.known_queue == Some(KnownQueue::SoloBots) && room.world.is_5v5_enabled();
     let team = room.world.entities[seat].team;
     let initial = room.phase != RoomPhase::Running && room.world.tick == 0;
     if initial {
@@ -334,7 +335,7 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
                         &mut out,
                     );
                 }
-                if visible {
+                if visible || solo_rise {
                     if !initial {
                         crate::replication::mirror::append_active_sim_buffs_snapshot(
                             &room.world,

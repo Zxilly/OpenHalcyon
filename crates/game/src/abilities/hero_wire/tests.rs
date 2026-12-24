@@ -7895,6 +7895,103 @@ async fn tony_jawbreaker_replaces_punches_and_restores_only_the_live_stage() {
 }
 
 #[tokio::test]
+async fn only_solo_rise_restores_a_declared_living_enemy_in_fog() {
+    let (_, _, shared, _, _) = crate::protocol_invariants_tests::confirm_seeded_solo_room(
+        KnownQueue::SoloBots.as_str(),
+        None,
+        None,
+        Some(3),
+    );
+    let mut room = shared.lock().unwrap();
+    let team = room.world.entities[0].team;
+    let enemy = room
+        .world
+        .entities
+        .iter()
+        .position(|e| e.kind == Kind::Hero && e.team != team && room.scene_views[0].knows(e.id))
+        .unwrap();
+    assert!(!room.world.visible_index(team, enemy));
+    let actor = room.world.entities[enemy].id;
+    let mut state = AbilityWireState::for_queue(Some(KnownQueue::SoloBots));
+    state.apply_self_buff(
+        &room.world,
+        ActiveSimBuff {
+            target: actor,
+            source: actor,
+            instance: 1,
+            kind: SimBuffKind::SawRoadieRun,
+            remaining_seconds: 2.2,
+            stacks: 1,
+        },
+        1,
+        None,
+        &mut Vec::new(),
+    );
+    let snapshot = |state: &AbilityWireState, room: &Room, view: &View| {
+        let frames = state.reconnect_frames(&room.world, view, team);
+        let roadie = frames.iter().any(|message| {
+            matches!(
+                message.fields(), Ok(Fields::BuffApplication(buff))
+                    if buff.prefix.definition == BuffDefinition::SawRoadieRun.as_raw()
+            )
+        });
+        let overrides = frames
+            .iter()
+            .filter(|m| m.is(Opcode::OverrideAbility))
+            .count();
+        (roadie, overrides)
+    };
+    assert_eq!(snapshot(&state, &room, &room.scene_views[0]), (true, 3));
+    assert_eq!(snapshot(&state, &room, &View::default()), (false, 0));
+    state.queue = Some(KnownQueue::CasualFive);
+    assert_eq!(snapshot(&state, &room, &room.scene_views[0]), (false, 0));
+    state.queue = Some(KnownQueue::SoloBots);
+    room.world.entities.set_hp(enemy, 0.);
+    assert_eq!(snapshot(&state, &room, &room.scene_views[0]), (false, 0));
+}
+
+#[tokio::test]
+async fn reconnect_drops_empowered_attacks_when_the_owning_buff_expires() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Rona.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let actor = room.world.entities[0].id;
+    let mut state = AbilityWireState::default();
+    // The simulation slot and the wire instance need not coincide.
+    let wire_instance = 4122;
+    state.apply_self_buff(
+        &room.world,
+        ActiveSimBuff {
+            target: actor,
+            source: actor,
+            instance: 1,
+            kind: SimBuffKind::RonaSecondHitAvailable,
+            remaining_seconds: 3.,
+            stacks: 1,
+        },
+        wire_instance,
+        None,
+        &mut Vec::new(),
+    );
+    let overrides = |room: &crate::Room| {
+        state
+            .reconnect_frames(&room.world, &room.scene_views[0], 0)
+            .iter()
+            .filter(|message| message.is(Opcode::OverrideAbility))
+            .count()
+    };
+    room.world.tick += 3 * TICK_HZ - 1;
+    assert_eq!(overrides(&room), 3);
+    // No BuffRemoved event has reached the wire state yet.
+    room.world.tick += 1;
+    assert!(state.aa_overrides.contains_key(&(actor, wire_instance)));
+    assert_eq!(overrides(&room), 0);
+}
+
+#[tokio::test]
 async fn rona_second_hit_replaces_attacks_until_consumption_or_timeout() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(
         EntityTemplate::Rona.as_raw(),

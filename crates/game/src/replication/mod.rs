@@ -1506,6 +1506,16 @@ impl Room {
                     // Only a masked rejoin needs to replace placeholder bars.
                     // Restore them after any impacts on this tick.
                     if masked {
+                        // A masked join missed Boomstick's ready transition.
+                        // Restore it only on first sight, before any attack.
+                        if self.world.gwen_boomstick_ready(actor_id)
+                            && self.world.visible_index(viewer_team, idx)
+                        {
+                            self.ability_wire.append_boomstick_snapshot(
+                                actor_id,
+                                &mut seat_frames[seat].phase1_declare_aoi,
+                            );
+                        }
                         hero_progress::append_revealed_bars(
                             &mut seat_frames[seat].phase5_cleanup_clock,
                             hero,

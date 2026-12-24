@@ -344,7 +344,7 @@ impl Room {
             } else {
                 batch.extend(self.spawn_view(Some(team)));
             }
-            if self.world.tick > 0 {
+            if self.world.tick > 0 || self.phase == RoomPhase::Running {
                 crate::abilities::cooldowns::resume_starters(&self.world, idx, &mut batch);
                 self.ability_wire
                     .append_reconnect_frames(&self.world, team, &mut batch);

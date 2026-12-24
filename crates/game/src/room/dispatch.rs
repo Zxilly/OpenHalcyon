@@ -968,7 +968,7 @@ impl Room {
                 scene::announce_control_entry(self, i, &m);
                 aral::opening(self, i, team)
             };
-            if self.world.tick > 0 {
+            if self.world.tick > 0 || self.phase == RoomPhase::Running {
                 let viewer_team = self.world.entities[i].team;
                 self.ability_wire
                     .append_reconnect_frames(&self.world, viewer_team, &mut out);
