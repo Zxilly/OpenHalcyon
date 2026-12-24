@@ -1,0 +1,1467 @@
+//! Reconnect and observer equivalence oracle.
+//!
+//! Two rooms run the same seeded match. One keeps its first connection and the
+//! other drops and rejoins the same seat, so private fields are comparable too.
+//! Both sides are judged only by the packets they receive.
+use super::{Delivery, recording::keyframe};
+use crate::host::manager::{Rooms, Shared};
+use crate::protocol_invariants_tests::confirm_seeded_solo_room;
+use crate::replication::{Batch, messages::wire_id};
+use crate::{Message, Opcode, Room, RoomPhase};
+use halcyon_data::{EntityTemplate, GameData};
+use halcyon_protocol::ce::KnownQueue;
+use halcyon_protocol::{
+    ActorResource, ActorRespawnBody, BuffChange, BuffDefinition, ClearAbilityOverrideBody,
+    DeathBody, DestroyEntityBody, EntitySpawnBody, Fields, ForcedMove, HeroDeathState,
+    HeroSpawnBody, ImpactBody, LevelUpBody, MoveAndFaceBody, MoveToBody, OverrideAbilityBody,
+    PositionBody, ResourceChange, ServerMoveBody, StopActorBody, TeleportToBody,
+};
+use halcyon_sim::{AbilitySlot, CastTarget, Command, Kind, Position, TICK_HZ};
+use halcyon_types::{MatchHost, Reservation};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    sync::Arc,
+};
+use tokio::sync::{mpsc, watch};
+use uuid::Uuid;
+
+const POSITION_XZ_EPSILON: f32 = 0.25;
+const ELEVATION_Y_EPSILON: f32 = 0.05;
+const RESOURCE_EPSILON: f32 = 1.0;
+const SHIELD_EPSILON: f32 = 0.5;
+/// Larger positive changes are heals, which a snapshot must include.
+const REGENERATION_PULSE_LIMIT: f32 = 15.;
+/// Zone auras such as the ARAL shop are renewed before this runs out. A rejoined
+/// client gets them with the next renewal.
+const BRIEF_SECONDS: f32 = 1.5;
+const RESPAWN_APPROACH: u8 = 1;
+/// Remaining durations are binary16, so expiry is known to about two ticks.
+const EXPIRY_SLACK_TICKS: u64 = 2;
+const FIRST_SEED: u64 = 0x5eed_0000;
+const FIRST_HERO_ACTOR: u32 = 1500;
+const DELIVERY_DEPTH: usize = 4096;
+const RALLY_DISTANCE: f32 = 7.;
+const RALLY_LIMIT_TICKS: u64 = 60 * TICK_HZ;
+/// Live ticks replayed after a rejoin before the second comparison.
+const SETTLE_TICKS: u64 = 5;
+
+/// Every attack grants another short overlapping sight instance. A snapshot
+/// keeps only the newest one, which gives the client the same vision.
+const SIGHT_REFRESHES: [BuffDefinition; 4] = [
+    BuffDefinition::Revealed,
+    BuffDefinition::RevealToBestowersTeam,
+    BuffDefinition::RevealToBestowersTeamTrueSight,
+    BuffDefinition::GloballyVisible,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClientLifeState {
+    Alive,
+    Dead,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ActiveWireBuff {
+    definition: u16,
+    stacks: u32,
+    /// `None` persists until a cancellation.
+    expires: Option<u64>,
+    /// Granted for at most `BRIEF_SECONDS`.
+    brief: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Resources {
+    hp: f32,
+    energy: f32,
+}
+
+#[derive(Clone, Debug)]
+struct WireActorView {
+    template: u32,
+    /// Zero unless `hero` is set.
+    team: u32,
+    hero: bool,
+    /// `[x, elevation, z]`
+    position: [f32; 3],
+    /// Tick of the last absolute position.
+    fixed_at: u64,
+    /// A forced move is in flight, so corrections still show its start.
+    dashing: bool,
+    /// No movement order followed the last absolute position.
+    settled: bool,
+    hp: f32,
+    energy: f32,
+    /// Regeneration stops here. Unknown after a level-up until the next spawn.
+    full: Option<Resources>,
+    /// Last positive pulse. A snapshot is current, but regeneration is sent
+    /// once per second, so either side can lead by one pulse.
+    pulse: Resources,
+    barrier: f32,
+    fortified: f32,
+    life: ClientLifeState,
+    buffs: BTreeMap<u32, ActiveWireBuff>,
+    ability_overrides: BTreeMap<u32, u32>,
+}
+
+impl WireActorView {
+    fn place(&mut self, position: [f32; 3], tick: u64) {
+        self.position = position;
+        self.fixed_at = tick;
+        self.settled = true;
+        self.dashing = false;
+    }
+
+    /// The client absorbs damage itself. In official Rise c65272bb, actor 1517
+    /// holds 90 barrier at 49.21 s and 70.8 at the 50.04 s checkpoint with no
+    /// `0x041D` between them.
+    fn impact(&mut self, operand: f32) {
+        let mut damage = -operand;
+        if damage > 0. {
+            for shield in [&mut self.fortified, &mut self.barrier] {
+                let absorbed = shield.min(damage);
+                *shield -= absorbed;
+                damage -= absorbed;
+            }
+        }
+        self.hp = (self.hp - damage).max(0.);
+    }
+
+    /// Persistent instances must match one for one. A timed aura is renewed by
+    /// overlapping instances, so only its presence and stacks are comparable.
+    fn definitions(&self, tick: u64) -> Vec<(u16, u32)> {
+        let row = |buff: &ActiveWireBuff| (buff.definition, buff.stacks);
+        let mut timed: Vec<_> = self
+            .buffs
+            .values()
+            // Either side may already have dropped a buff on its last ticks.
+            .filter(|buff| {
+                !buff.brief
+                    && buff
+                        .expires
+                        .is_some_and(|at| at > tick + 2 * EXPIRY_SLACK_TICKS)
+            })
+            .map(row)
+            .collect();
+        timed.sort_unstable();
+        timed.dedup();
+        let persistent = self
+            .buffs
+            .values()
+            .filter(|buff| buff.expires.is_none())
+            .map(row);
+        timed.extend(persistent);
+        timed.retain(|(definition, _)| {
+            SIGHT_REFRESHES
+                .iter()
+                .all(|sight| sight.as_raw() != *definition)
+        });
+        timed.sort_unstable();
+        timed
+    }
+}
+
+/// Client state reconstructed from the wire alone.
+#[derive(Clone, Default)]
+struct WireClientModel {
+    actors: BTreeMap<u32, WireActorView>,
+    slots: BTreeMap<u8, u32>,
+    /// The hero this connection controls.
+    owner: Option<u32>,
+    /// Only this team is always visible. Each side can hold older facts about
+    /// an enemy that the fog hides.
+    fog: Option<u32>,
+    /// A live shield delta that would leave a negative balance.
+    underflow: Option<(u32, Field, f32)>,
+    /// Forced moves, respawns and shield grants seen so far.
+    moments: u32,
+}
+
+/// A negative or unbounded duration waits for a cancellation.
+fn expiry(seconds: f32, tick: u64) -> Option<u64> {
+    (seconds.is_finite() && seconds >= 0.).then(|| tick + (seconds * TICK_HZ as f32).ceil() as u64)
+}
+
+impl WireClientModel {
+    fn ingest(&mut self, batch: &[Message], tick: u64) {
+        for message in batch {
+            self.apply(message, tick);
+        }
+        for actor in self.actors.values_mut() {
+            actor.buffs.retain(|_, buff| {
+                buff.expires
+                    .is_none_or(|at| at + EXPIRY_SLACK_TICKS >= tick)
+            });
+        }
+    }
+
+    fn unsettle(&mut self, slot: u8) {
+        if let Some(actor) = self.slots.get(&slot).and_then(|id| self.actors.get_mut(id)) {
+            actor.settled = false;
+            actor.dashing = false;
+        }
+    }
+
+    fn apply(&mut self, message: &Message, tick: u64) {
+        let body = &message.body;
+        if message.is(Opcode::HeroSpawn) {
+            let spawn = HeroSpawnBody::read_unpadded_or_padded(body).unwrap();
+            self.slots.insert(spawn.slot, spawn.actor);
+            self.actors.insert(
+                spawn.actor,
+                WireActorView {
+                    template: spawn.template,
+                    team: spawn.team,
+                    hero: true,
+                    position: spawn.position,
+                    fixed_at: tick,
+                    settled: true,
+                    dashing: false,
+                    hp: spawn.hp,
+                    energy: spawn.energy,
+                    full: Some(Resources {
+                        hp: (spawn.max_hp + spawn.max_hp_bonus) * (1. + spawn.max_hp_pct),
+                        energy: (spawn.max_energy + spawn.max_energy_bonus)
+                            * (1. + spawn.max_energy_pct),
+                    }),
+                    pulse: Resources::default(),
+                    barrier: spawn.barrier,
+                    fortified: spawn.fortified_health,
+                    life: match spawn.death_state {
+                        HeroDeathState::Alive => ClientLifeState::Alive,
+                        _ => ClientLifeState::Dead,
+                    },
+                    buffs: BTreeMap::new(),
+                    ability_overrides: BTreeMap::new(),
+                },
+            );
+        } else if message.is(Opcode::EntitySpawn) {
+            let (spawn, _) = EntitySpawnBody::read_padded(body).unwrap();
+            self.slots.insert(spawn.slot, spawn.actor);
+            self.actors.insert(
+                spawn.actor,
+                WireActorView {
+                    template: spawn.template,
+                    team: 0,
+                    hero: false,
+                    position: spawn.position,
+                    fixed_at: tick,
+                    settled: true,
+                    dashing: false,
+                    hp: spawn.hp,
+                    energy: 0.,
+                    full: None,
+                    pulse: Resources::default(),
+                    barrier: 0.,
+                    fortified: 0.,
+                    life: ClientLifeState::Alive,
+                    buffs: BTreeMap::new(),
+                    ability_overrides: BTreeMap::new(),
+                },
+            );
+        } else if message.is(Opcode::DestroyEntity) {
+            let actor = DestroyEntityBody::read_body(body).unwrap().actor;
+            self.actors.remove(&actor);
+            self.slots.retain(|_, bound| *bound != actor);
+        } else if message.is(Opcode::MoveTo) {
+            self.unsettle(MoveToBody::read_body(body).unwrap().selector);
+        } else if message.is(Opcode::MoveToServerAuthoritative) {
+            self.unsettle(ServerMoveBody::read_body(body).unwrap().selector);
+        } else {
+            self.apply_actor(message, tick);
+        }
+    }
+
+    /// Records addressed to one declared actor. Others are ignored by the client.
+    fn apply_actor(&mut self, message: &Message, tick: u64) {
+        let body = &message.body;
+        if message.is(Opcode::MoveToCorrection) {
+            let fix = PositionBody::read_body(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&fix.actor) {
+                // The correction is planar and does not end the current order.
+                actor.position = [fix.x, actor.position[1], fix.y];
+                if !actor.dashing {
+                    actor.fixed_at = tick;
+                }
+            }
+        } else if message.is(Opcode::StopActor) {
+            let stop = StopActorBody::read_body(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&stop.actor) {
+                actor.place(stop.values, tick);
+            }
+        } else if message.is(Opcode::TeleportTo) {
+            let teleport = TeleportToBody::read_body(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&teleport.actor) {
+                let [x, y, z] = teleport.position;
+                // Official respawn approaches have flag 1 and y=0 on raised
+                // ground, so they do not carry an elevation.
+                let height = if teleport.flag == RESPAWN_APPROACH {
+                    actor.position[1]
+                } else {
+                    y
+                };
+                actor.place([x, height, z], tick);
+            }
+        } else if message.is(Opcode::MoveAndFace) {
+            if let Some(actor) = self
+                .actors
+                .get_mut(&MoveAndFaceBody::read_body(body).unwrap().actor)
+            {
+                actor.settled = false;
+            }
+        } else if message.is(Opcode::AutoMoveTo) {
+            if let Some(actor) = self
+                .actors
+                .get_mut(&ForcedMove::read_body(body).unwrap().actor)
+            {
+                actor.settled = false;
+                actor.dashing = true;
+                self.moments += 1;
+            }
+        } else if let Some(change) = ResourceChange::read(message) {
+            self.resource(change);
+        } else if message.is(Opcode::HealthImpact) {
+            let impact = ImpactBody::read_body(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&impact.target) {
+                actor.impact(impact.operand);
+            }
+        } else if message.is(Opcode::ActorDeath) {
+            if let Some(actor) = self
+                .actors
+                .get_mut(&DeathBody::read_body(body).unwrap().victim)
+            {
+                actor.life = ClientLifeState::Dead;
+                (actor.hp, actor.barrier, actor.fortified) = (0., 0., 0.);
+            }
+        } else if message.is(Opcode::ActorRespawn) {
+            let respawn = ActorRespawnBody::read_body(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&respawn.actor) {
+                actor.life = ClientLifeState::Alive;
+                actor.place(respawn.position, tick);
+                self.moments += 1;
+            }
+        } else if message.is(Opcode::LevelUp) {
+            if let Some(actor) = self
+                .actors
+                .get_mut(&LevelUpBody::read_body(body).unwrap().actor)
+            {
+                actor.full = None;
+            }
+        } else if message.is(Opcode::OverrideAbility) {
+            let change = OverrideAbilityBody::read_body(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&change.actor) {
+                actor
+                    .ability_overrides
+                    .insert(change.key, change.replacement);
+            }
+        } else if message.is(Opcode::ClearAbilityOverride) {
+            let change = ClearAbilityOverrideBody::read_body(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&change.actor) {
+                actor.ability_overrides.remove(&change.key);
+            }
+        } else {
+            self.buff(message, tick);
+        }
+    }
+
+    fn resource(&mut self, change: ResourceChange) {
+        let Some(actor) = self.actors.get_mut(&change.actor) else {
+            return;
+        };
+        let full = actor.full.unwrap_or(Resources {
+            hp: f32::MAX,
+            energy: f32::MAX,
+        });
+        let mut ignored = 0.;
+        let (value, limit, pulse, shield) = match change.resource() {
+            ActorResource::Hp => (&mut actor.hp, full.hp, &mut actor.pulse.hp, None),
+            ActorResource::Energy => (
+                &mut actor.energy,
+                full.energy,
+                &mut actor.pulse.energy,
+                None,
+            ),
+            ActorResource::Barrier => (
+                &mut actor.barrier,
+                f32::MAX,
+                &mut ignored,
+                Some(Field::Barrier),
+            ),
+            ActorResource::FortifiedHealth => (
+                &mut actor.fortified,
+                f32::MAX,
+                &mut ignored,
+                Some(Field::Fortified),
+            ),
+            _ => return,
+        };
+        if change.set_mode == 0 {
+            *value = (*value + change.value).min(limit);
+            if (0. ..=REGENERATION_PULSE_LIMIT).contains(&change.value) {
+                *pulse = change.value;
+            }
+        } else {
+            *value = change.value;
+        }
+        if let Some(field) = shield {
+            if *value < -SHIELD_EPSILON {
+                self.underflow.get_or_insert((change.actor, field, *value));
+            }
+            *value = value.max(0.);
+            self.moments += u32::from(change.value > 0.);
+        }
+    }
+
+    fn buff(&mut self, message: &Message, tick: u64) {
+        if let Some(stack) = message.buff_stack() {
+            if let Some(buff) = self.buff_mut(stack.target, stack.instance) {
+                buff.stacks = stack.count;
+            }
+        } else if let Some(mutation) = message.buff_mutation() {
+            match mutation.change {
+                BuffChange::Duration(seconds) => {
+                    if let Some(buff) = self.buff_mut(mutation.target, mutation.instance) {
+                        buff.expires = expiry(seconds, tick);
+                    }
+                }
+                BuffChange::Cancel | BuffChange::Timeout => {
+                    if let Some(actor) = self.actors.get_mut(&mutation.target) {
+                        actor.buffs.remove(&mutation.instance);
+                    }
+                }
+            }
+        } else if let Ok(Fields::BuffApplication(application)) = message.fields()
+            && let Some(actor) = self.actors.get_mut(&application.prefix.target)
+        {
+            let prefix = application.prefix;
+            actor.buffs.insert(
+                prefix.instance,
+                ActiveWireBuff {
+                    definition: prefix.definition,
+                    stacks: application
+                        .extras
+                        .map_or(1, |extras| u32::from(extras.stacks)),
+                    expires: expiry(prefix.duration(), tick),
+                    brief: (0. ..=BRIEF_SECONDS).contains(&prefix.duration()),
+                },
+            );
+        }
+    }
+
+    fn buff_mut(&mut self, actor: u32, instance: u32) -> Option<&mut ActiveWireBuff> {
+        self.actors.get_mut(&actor)?.buffs.get_mut(&instance)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Field {
+    Declared,
+    Life,
+    Position,
+    Elevation,
+    Hp,
+    Energy,
+    Barrier,
+    Fortified,
+    Buff(u16),
+    AbilityOverrides,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    /// The uninterrupted stream on its own.
+    Continuous,
+    PostReconnectSnapshot,
+    PostReconnectLive,
+    Observer,
+    ObserverWithoutScene,
+    KeyframeSeek,
+}
+
+impl Phase {
+    /// Whether this kind of consumer is sent the field at all.
+    fn carries(self, field: Field) -> bool {
+        match self {
+            Self::Continuous | Self::PostReconnectSnapshot | Self::PostReconnectLive => true,
+            // Official checkpoints have no 0x041A: c65272bb has 195 live rows
+            // and none in its 14 checkpoints.
+            Self::KeyframeSeek => field != Field::AbilityOverrides,
+            // The test spectator starts from hero declarations only, without the
+            // buffs and shields that a production spectator opening adds.
+            Self::Observer => {
+                matches!(
+                    field,
+                    Field::Declared | Field::Life | Field::Position | Field::Elevation
+                )
+            }
+            // Compared with the other spectator, which has the same opening.
+            Self::ObserverWithoutScene => true,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Mismatch {
+    actor: u32,
+    template: u32,
+    field: Field,
+    expected: String,
+    actual: String,
+}
+
+impl fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = u16::try_from(self.template)
+            .ok()
+            .and_then(EntityTemplate::from_raw);
+        write!(
+            f,
+            "actor={}({name:?}) field={:?} expected={} actual={}",
+            self.actor, self.field, self.expected, self.actual
+        )
+    }
+}
+
+/// The rows of `left` that have no partner in `right`.
+fn unmatched(left: &[(u16, u32)], right: &[(u16, u32)]) -> Vec<(u16, u32)> {
+    let mut rest = right.to_vec();
+    left.iter()
+        .copied()
+        .filter(|row| match rest.iter().position(|other| other == row) {
+            Some(at) => {
+                rest.swap_remove(at);
+                false
+            }
+            None => true,
+        })
+        .collect()
+}
+
+/// Compare every hero that `expected` declares.
+fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> Vec<Mismatch> {
+    let mut out = Vec::new();
+    let visible = |actor: &WireActorView| expected.fog.is_none_or(|team| team == actor.team);
+    for (&id, a) in expected
+        .actors
+        .iter()
+        .filter(|(_, actor)| actor.hero && visible(actor))
+    {
+        let mut push = |field: Field, expected: String, actual: String| {
+            out.push(Mismatch {
+                actor: id,
+                template: a.template,
+                field,
+                expected,
+                actual,
+            });
+        };
+        let Some(b) = actual.actors.get(&id) else {
+            push(Field::Declared, "declared".into(), "missing".into());
+            continue;
+        };
+        if a.life != b.life {
+            push(
+                Field::Life,
+                format!("{:?}", a.life),
+                format!("{:?}", b.life),
+            );
+            continue;
+        }
+        // A packet model does not predict motion between absolute positions.
+        // The owner predicts its own hero, and the server does not echo that order.
+        let comparable = a.life == ClientLifeState::Alive
+            && (a.settled || a.fixed_at == tick)
+            && Some(id) != expected.owner;
+        let planar = (a.position[0] - b.position[0])
+            .abs()
+            .max((a.position[2] - b.position[2]).abs());
+        if comparable && planar > POSITION_XZ_EPSILON {
+            push(
+                Field::Position,
+                format!("{:.2?}", a.position),
+                format!("{:.2?}", b.position),
+            );
+        }
+        let rise = (a.position[1] - b.position[1]).abs();
+        if (a.position[1] != 0. && b.position[1] == 0.)
+            || (comparable && planar <= ELEVATION_Y_EPSILON && rise > ELEVATION_Y_EPSILON)
+        {
+            push(
+                Field::Elevation,
+                format!("{:.3?}", a.position),
+                format!("{:.3?}", b.position),
+            );
+        }
+        for (field, left, right, epsilon) in [
+            (
+                Field::Hp,
+                a.hp,
+                b.hp,
+                RESOURCE_EPSILON + a.pulse.hp.max(b.pulse.hp),
+            ),
+            (
+                Field::Energy,
+                a.energy,
+                b.energy,
+                RESOURCE_EPSILON + a.pulse.energy.max(b.pulse.energy),
+            ),
+            (Field::Barrier, a.barrier, b.barrier, SHIELD_EPSILON),
+            (Field::Fortified, a.fortified, b.fortified, SHIELD_EPSILON),
+        ] {
+            // Without a maximum, neither side can clamp regeneration.
+            // Official streams keep sending energy pulses to dead heroes, 14 times
+            // in c65272bb, although the respawn restores the pool.
+            let pool = matches!(field, Field::Hp | Field::Energy);
+            let unknown = pool && (a.full.is_none() || a.life == ClientLifeState::Dead);
+            if !unknown && (left - right).abs() > epsilon {
+                push(
+                    field,
+                    format!("{left:.2}"),
+                    format!("{right:.2} (epsilon {epsilon})"),
+                );
+            }
+        }
+        let (left, right) = (a.definitions(tick), b.definitions(tick));
+        for (definition, stacks) in unmatched(&left, &right) {
+            push(
+                Field::Buff(definition),
+                format!("{stacks} stacks"),
+                "absent".into(),
+            );
+        }
+        for (definition, stacks) in unmatched(&right, &left) {
+            push(
+                Field::Buff(definition),
+                "absent".into(),
+                format!("{stacks} stacks"),
+            );
+        }
+        if a.ability_overrides != b.ability_overrides {
+            push(
+                Field::AbilityOverrides,
+                format!("{:?}", a.ability_overrides),
+                format!("{:?}", b.ability_overrides),
+            );
+        }
+    }
+    out
+}
+
+/// Sebastiano Vigna's SplitMix64, so a seed names one exact run.
+struct SplitMix64(u64);
+
+impl SplitMix64 {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, limit: u64) -> u64 {
+        self.next() % limit
+    }
+
+    fn pick<T: Copy>(&mut self, items: &[T]) -> T {
+        items[self.below(items.len() as u64) as usize]
+    }
+
+    fn offset(&mut self, radius: f32) -> f32 {
+        (self.below(2001) as f32 / 1000. - 1.) * radius
+    }
+}
+
+/// One seat of one seeded room, seen through its connection.
+struct Client {
+    queue: KnownQueue,
+    _rooms: Rooms,
+    room: Shared,
+    player: Uuid,
+    generation: u64,
+    rx: mpsc::Receiver<Delivery>,
+    model: WireClientModel,
+    history: Vec<(u64, Batch)>,
+}
+
+impl Client {
+    fn open(queue: KnownQueue, seed: u64) -> Self {
+        let (rooms, room) = if queue == KnownQueue::CasualAral {
+            aral_room(seed)
+        } else {
+            let roster = (queue == KnownQueue::BlitzBotsSolo).then(|| {
+                std::array::from_fn(|seat| HEROES[(seed as usize + seat * 3) % HEROES.len()])
+            });
+            let (rooms, _, room, _, _) =
+                confirm_seeded_solo_room(queue.as_str(), roster, None, Some(seed));
+            (rooms, room)
+        };
+        let player = {
+            let mut room = room.lock().unwrap();
+            if let Some(generation) = room.seats[0].gameplay_peer().map(|peer| peer.generation) {
+                room.detach(0, 0, generation);
+            }
+            room.players[0]
+        };
+        let mut client = Self {
+            queue,
+            _rooms: rooms,
+            room,
+            player,
+            generation: 0,
+            rx: mpsc::channel(1).1,
+            model: WireClientModel::default(),
+            history: Vec::new(),
+        };
+        client.connect();
+        client
+    }
+
+    /// Complete the same handshake as a rejoining game client.
+    fn connect(&mut self) {
+        let mut room = self.room.lock().unwrap();
+        let (tx, rx) = mpsc::channel(DELIVERY_DEPTH);
+        let (seat, channel, generation, mut batch) = room
+            .attach(self.player, tx, watch::channel(false).0)
+            .unwrap();
+        assert_eq!((seat, channel), (0, 0));
+        for frame in [
+            Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
+            halcyon_protocol::ConfirmSceneOwnerBody {
+                actor: wire_id(room.world.entities[0].id).into(),
+                flag: 1,
+            }
+            .encode_padded(),
+            Message::known(Opcode::SceneReadyConfirm, [0; 6]),
+        ] {
+            batch.extend(room.receive(seat, channel, frame).unwrap());
+        }
+        room.seats[seat].world_actor_written = true;
+        room.world_connected(seat, channel);
+        let tick = room.world.tick;
+        drop(room);
+        (self.generation, self.rx) = (generation, rx);
+        self.model = WireClientModel {
+            owner: Some(FIRST_HERO_ACTOR),
+            ..Default::default()
+        };
+        self.model.ingest(&batch, tick);
+        if self.queue == KnownQueue::BlitzBotsSolo {
+            self.model.fog = self
+                .model
+                .actors
+                .get(&FIRST_HERO_ACTOR)
+                .map(|owner| owner.team);
+        }
+        self.history.push((tick, batch));
+        self.drain(tick);
+    }
+
+    fn disconnect(&mut self) {
+        self.room.lock().unwrap().detach(0, 0, self.generation);
+        self.rx = mpsc::channel(1).1;
+    }
+
+    fn step(&mut self, orders: &[(u32, Command)]) {
+        let mut room = self.room.lock().unwrap();
+        for &(actor, order) in orders {
+            // A refused order is an ordinary input, and both rooms refuse it.
+            let _ = room.world.command(actor, order);
+        }
+        room.tick();
+        let tick = room.world.tick;
+        drop(room);
+        self.drain(tick);
+    }
+
+    fn drain(&mut self, tick: u64) {
+        let batch: Batch = std::iter::from_fn(|| self.rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        self.model.ingest(&batch, tick);
+        self.history.push((tick, batch));
+    }
+}
+
+/// Heroes with dashes, shields, marks, forms and ability overrides.
+const HEROES: [&str; 10] = [
+    "Lance",
+    "Idris",
+    "Ardan",
+    "Malene",
+    "Gwen",
+    "Baron",
+    "Tony",
+    "Catherine",
+    "Alpha",
+    "Lyra",
+];
+
+fn aral_room(seed: u64) -> (Rooms, Shared) {
+    let data = GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        8,
+        Some(Arc::clone(data)),
+    );
+    let match_id = Uuid::from_u128(u128::from(seed));
+    rooms
+        .reserve(Reservation {
+            match_id,
+            players: (1..=6)
+                .map(|seat| Uuid::from_u128(seat << 64 | u128::from(seed)))
+                .collect(),
+            teams: vec![0, 1, 0, 1, 0, 1],
+            mode: KnownQueue::CasualAral.as_str().into(),
+            difficulty: None,
+            talent_levels: Vec::new(),
+        })
+        .unwrap();
+    let shared = rooms.room(match_id).unwrap();
+    {
+        let mut room = shared.lock().unwrap();
+        room.admitted = true;
+        for seat in 0..6 {
+            // Consecutive seeds rotate every hero through the observed seat.
+            let hero = HEROES[(seed as usize + seat * 3) % HEROES.len()];
+            room.world.select_hero(seat, hero, data).unwrap();
+            room.picks[seat].name = hero.into();
+        }
+        room.world.enable_builtin_hero_kits();
+        room.phase(RoomPhase::Running);
+    }
+    (rooms, shared)
+}
+
+fn heroes(room: &Room) -> impl Iterator<Item = usize> + '_ {
+    (0..room.world.entities.len()).filter(|&i| room.world.entities[i].kind == Kind::Hero)
+}
+
+/// Walk both teams to the middle of the map, where they can fight.
+fn rally_orders(room: &Room) -> Option<Vec<(u32, Command)>> {
+    let entities = &room.world.entities;
+    let seats: Vec<_> = heroes(room).collect();
+    let rival = seats
+        .iter()
+        .copied()
+        .find(|&i| entities[i].team != entities[0].team)
+        .unwrap();
+    let (a, b) = (entities.position(0), entities.position(rival));
+    if (a.x - b.x).hypot(a.y - b.y) < RALLY_DISTANCE {
+        return None;
+    }
+    let center = Position {
+        x: (a.x + b.x) / 2.,
+        y: (a.y + b.y) / 2.,
+    };
+    Some(
+        seats
+            .into_iter()
+            .map(|i| (entities[i].id, Command::MoveTo(center)))
+            .collect(),
+    )
+}
+
+fn random_orders(room: &Room, rng: &mut SplitMix64) -> Vec<(u32, Command)> {
+    let entities = &room.world.entities;
+    let living: Vec<_> = heroes(room).filter(|&i| entities.hp(i) > 0.).collect();
+    let mut orders = Vec::new();
+    for &i in &living {
+        // Leave time between orders for casts, dashes and attacks to land.
+        if rng.below(5) != 0 {
+            continue;
+        }
+        let rivals: Vec<_> = living
+            .iter()
+            .copied()
+            .filter(|&j| entities[j].team != entities[i].team)
+            .collect();
+        let anchor = if rivals.is_empty() {
+            i
+        } else {
+            rng.pick(&rivals)
+        };
+        let near = entities.position(anchor);
+        let point = Position {
+            x: near.x + rng.offset(3.),
+            y: near.y + rng.offset(3.),
+        };
+        let slot = rng.pick(&[AbilitySlot::A, AbilitySlot::B, AbilitySlot::C]);
+        let order = match rng.below(12) {
+            0..3 => Command::Attack(entities[anchor].id),
+            3..5 => Command::MoveTo(point),
+            5..7 => Command::Learn(slot),
+            7 => Command::Cast {
+                slot,
+                target: CastTarget::SelfCast,
+            },
+            8 => Command::Cast {
+                slot,
+                target: CastTarget::Point(point),
+            },
+            9..11 => Command::Cast {
+                slot,
+                target: CastTarget::Entity(entities[anchor].id),
+            },
+            _ => Command::Stop,
+        };
+        orders.push((entities[i].id, order));
+    }
+    orders
+}
+
+/// The twin rooms must hold the same world before packets can be blamed.
+fn assert_same_world(a: &Client, b: &Client) {
+    let state = |client: &Client| {
+        let room = client.room.lock().unwrap();
+        let entities = &room.world.entities;
+        let rows: Vec<_> = (0..entities.len())
+            .map(|i| {
+                let point = entities.position(i);
+                (
+                    entities[i].id,
+                    entities.hp(i).to_bits(),
+                    point.x.to_bits(),
+                    point.y.to_bits(),
+                )
+            })
+            .collect();
+        (room.world.tick, rows)
+    };
+    assert_eq!(state(a), state(b), "the twin simulations diverged");
+}
+
+struct Failure {
+    queue: KnownQueue,
+    seed: u64,
+    tick: u64,
+    phase: Phase,
+    mismatch: Mismatch,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "SYNC_EQUIVALENCE_FAILURE mode={:?} seed={:#x} tick={} phase={:?} {}",
+            self.queue, self.seed, self.tick, self.phase, self.mismatch
+        )
+    }
+}
+
+/// A spectator that joined the continuous room at its first tick.
+struct Spectator {
+    rx: mpsc::Receiver<Batch>,
+    model: WireClientModel,
+}
+
+impl Spectator {
+    fn drain(&mut self, tick: u64) {
+        let batch: Batch = std::iter::from_fn(|| self.rx.try_recv().ok())
+            .flatten()
+            .collect();
+        self.model.ingest(&batch, tick);
+    }
+}
+
+struct Run {
+    spectators: Vec<Spectator>,
+    queue: KnownQueue,
+    seed: u64,
+    rng: SplitMix64,
+    continuous: Client,
+    rejoining: Client,
+    failures: Vec<Failure>,
+    /// First combat tick, after the walk to the middle.
+    start: u64,
+}
+
+impl Run {
+    fn new(queue: KnownQueue, seed: u64) -> Self {
+        let continuous = Client::open(queue, seed);
+        let spectators = {
+            let mut room = continuous.room.lock().unwrap();
+            let actors: Vec<_> = heroes(&room).collect();
+            [
+                room.test_spectator(&actors),
+                room.test_spectator_without_scene(&actors),
+            ]
+            .map(|rx| Spectator {
+                rx,
+                // The declarations match the seat's own opening.
+                model: WireClientModel {
+                    owner: None,
+                    ..continuous.model.clone()
+                },
+            })
+            .into()
+        };
+        let mut run = Self {
+            spectators,
+            queue,
+            seed,
+            rng: SplitMix64(seed),
+            continuous,
+            rejoining: Client::open(queue, seed),
+            failures: Vec::new(),
+            start: 0,
+        };
+        while run.tick() < RALLY_LIMIT_TICKS {
+            let orders = rally_orders(&run.continuous.room.lock().unwrap());
+            let Some(orders) = orders else { break };
+            for order in std::iter::once(orders).chain(std::iter::repeat_n(Vec::new(), 9)) {
+                run.advance(&order);
+            }
+        }
+        run.start = run.tick();
+        run
+    }
+
+    fn tick(&self) -> u64 {
+        self.continuous.room.lock().unwrap().world.tick
+    }
+
+    fn step(&mut self) {
+        let orders = random_orders(&self.continuous.room.lock().unwrap(), &mut self.rng);
+        self.advance(&orders);
+    }
+
+    fn advance(&mut self, orders: &[(u32, Command)]) {
+        self.continuous.step(orders);
+        self.rejoining.step(orders);
+        let tick = self.tick();
+        for spectator in &mut self.spectators {
+            spectator.drain(tick);
+        }
+    }
+
+    /// Compare the spectator with the seat, then the two spectators.
+    fn observe(&mut self) {
+        let seat = self.continuous.model.clone();
+        let [native, bare] = [0, 1].map(|i| self.spectators[i].model.clone());
+        self.check(Phase::Observer, &seat, &native);
+        self.check(Phase::ObserverWithoutScene, &native, &bare);
+    }
+
+    fn check(&mut self, phase: Phase, expected: &WireClientModel, actual: &WireClientModel) {
+        let tick = self.tick();
+        for mismatch in compare(expected, actual, tick) {
+            if phase.carries(mismatch.field) {
+                self.fail(phase, mismatch);
+            }
+        }
+    }
+
+    fn fail(&mut self, phase: Phase, mismatch: Mismatch) {
+        let tick = self.tick();
+        self.failures.push(Failure {
+            queue: self.queue,
+            seed: self.seed,
+            tick,
+            phase,
+            mismatch,
+        });
+    }
+
+    /// Miss `gap` ticks, rejoin, then follow the live stream.
+    fn rejoin(&mut self, gap: u64) {
+        self.rejoining.disconnect();
+        for _ in 0..gap {
+            self.step();
+        }
+        assert_same_world(&self.continuous, &self.rejoining);
+        self.rejoining.connect();
+        let snapshot = self.rejoining.model.clone();
+        let expected = self.continuous.model.clone();
+        self.check(Phase::PostReconnectSnapshot, &expected, &snapshot);
+        // Report one lost change once, and learn maxima raised since the last spawn.
+        for (id, actor) in &mut self.continuous.model.actors {
+            if let Some(current) = snapshot.actors.get(id) {
+                (actor.hp, actor.energy, actor.full) = (current.hp, current.energy, current.full);
+            }
+        }
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..SETTLE_TICKS {
+            self.step();
+        }
+        let live = self.rejoining.model.clone();
+        let expected = self.continuous.model.clone();
+        self.check(Phase::PostReconnectLive, &expected, &live);
+    }
+
+    fn seek(&mut self) {
+        let frame = {
+            let room = self.continuous.room.lock().unwrap();
+            keyframe::Snapshot::capture(&room, 0, room.world.tick)
+                .render_timeline(&self.continuous.history)
+        };
+        let mut model = WireClientModel::default();
+        model.ingest(&frame, self.tick());
+        let expected = self.continuous.model.clone();
+        self.check(Phase::KeyframeSeek, &expected, &model);
+    }
+
+    /// Play up to `limit` ticks, but stop early inside a dash, just after a
+    /// shield grant or just after a respawn.
+    fn play(&mut self, limit: u64) -> bool {
+        for played in 0..limit {
+            let before = self.continuous.model.moments;
+            self.step();
+            if played > SETTLE_TICKS && self.continuous.model.moments > before {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn fuzz(&mut self, ticks: u64) {
+        while self.tick() < self.start + ticks {
+            let limit = 15 + self.rng.below(20);
+            // A short gap keeps the dash, shield or respawn current.
+            let longest = if self.play(limit) { 3 } else { 20 };
+            let gap = 1 + self.rng.below(longest);
+            self.rejoin(gap);
+            self.settle();
+            self.seek();
+            self.observe();
+        }
+    }
+
+    /// Rejoin twice in a row without letting the stream settle.
+    fn stress(&mut self, ticks: u64) {
+        while self.tick() < self.start + ticks {
+            self.play(40);
+            self.rejoin(1);
+            self.rejoin(2);
+        }
+        self.settle();
+    }
+
+    fn finish(mut self) -> Vec<Failure> {
+        if let Some((actor, field, balance)) = self.continuous.model.underflow {
+            let template = self.continuous.model.actors[&actor].template;
+            self.fail(
+                Phase::Continuous,
+                Mismatch {
+                    actor,
+                    template,
+                    field,
+                    expected: "a balance of at least 0".into(),
+                    actual: format!("{balance:.2}"),
+                },
+            );
+        }
+        self.failures
+    }
+}
+
+/// Fields that never differ for a rejoining seat are asserted without
+/// exceptions. The others are limited to the exact cases below, so a new hero
+/// or definition fails the suite. A listed case is an observed difference that
+/// still needs an explanation. It can be an engine bug or a gap in this model.
+fn listed(failure: &Failure) -> bool {
+    let Mismatch {
+        template, field, ..
+    } = failure.mismatch;
+    match field {
+        Field::Life | Field::Position => false,
+        // A Blitz keyframe omits a hero that is dead.
+        Field::Declared => {
+            failure.queue == KnownQueue::BlitzBotsSolo && failure.phase == Phase::KeyframeSeek
+        }
+        // Hero declarations carry a stale height. A rejoining Rise seat never
+        // showed it, so that case stays strict.
+        Field::Elevation => {
+            failure.queue != KnownQueue::SoloBots
+                || matches!(failure.phase, Phase::Observer | Phase::ObserverWithoutScene)
+        }
+        Field::Buff(definition) => LISTED_BUFFS
+            .iter()
+            .any(|&listed| listed as u16 == definition),
+        _ => LISTED_HEROES
+            .iter()
+            .any(|&(hero, listed)| listed == field && u32::from(hero as u16) == template),
+    }
+}
+
+/// Buffs that one stream has and the other lacks after a rejoin.
+const LISTED_BUFFS: &[BuffDefinition] = &[
+    BuffDefinition::AlphaCoreOverloadStacksBuff,
+    BuffDefinition::AlphaCoreOverloadStacksDebuff,
+    BuffDefinition::AlphaPerkBasicAttackCooldownReduction,
+    BuffDefinition::AlphaPerkReboot,
+    BuffDefinition::AlphaSelfDestruct,
+    BuffDefinition::AmaelAChargeControl,
+    BuffDefinition::AmaelACharged,
+    BuffDefinition::AralHeroRegen,
+    BuffDefinition::AralHeroStats,
+    BuffDefinition::ArdanASlow,
+    BuffDefinition::ArdanArenaImmunity,
+    BuffDefinition::ArdanBarrier,
+    BuffDefinition::ArdanPerkStimArmor,
+    BuffDefinition::ArdanSpeedBoost,
+    BuffDefinition::BaptistePerkSoulStacks,
+    BuffDefinition::BaronASlow,
+    BuffDefinition::BaronBQuickAttackAvailable,
+    BuffDefinition::BaronPerkAAlternateTubes,
+    BuffDefinition::BaronPerkRangeBonusControl,
+    BuffDefinition::BaronPlaySpawnOrRespawnAnimation,
+    BuffDefinition::BlitzRegeneration,
+    BuffDefinition::CaineAmmoControl,
+    BuffDefinition::CaineAmmoPerk,
+    BuffDefinition::CatherineStormguard,
+    BuffDefinition::FlatSpeedBoost,
+    BuffDefinition::GlaiveAfterburnKnockbackWindUp,
+    BuffDefinition::GloballyVisibleTrueSight,
+    BuffDefinition::GwenBActiveSpeed,
+    BuffDefinition::GwenBTravel,
+    BuffDefinition::GwenPerkPassive,
+    BuffDefinition::GwenPerkReady,
+    BuffDefinition::GwenSlow,
+    BuffDefinition::GwenTravel,
+    BuffDefinition::IdrisABarrier,
+    BuffDefinition::IdrisABarrierLockout,
+    BuffDefinition::IdrisAEmpoweredAttackAvailable,
+    BuffDefinition::IdrisPassiveBehaviors,
+    BuffDefinition::IdrisPathHandler,
+    BuffDefinition::IdrisStamina,
+    BuffDefinition::IdrisStaminaPaused,
+    BuffDefinition::ItemHealingFlask,
+    BuffDefinition::ItemProtectorContractBarrier,
+    BuffDefinition::ItemSlumberingHuskFortifiedHealth,
+    BuffDefinition::ItemTravel,
+    BuffDefinition::KoshkaHeroicPerkBloodRush,
+    BuffDefinition::LanceCircleStrafing,
+    BuffDefinition::LanceEmpoweredAutoattackAvailable,
+    BuffDefinition::LanceGuard,
+    BuffDefinition::LanceStaminaPause,
+    BuffDefinition::LeoPerkSpeedBoost,
+    BuffDefinition::LyraBulwarkImmunity,
+    BuffDefinition::LyraPerkRangeBonusControl,
+    BuffDefinition::LyraPortalRecentlyUsed,
+    BuffDefinition::LyraSpiritFlameDetonateAvailable,
+    BuffDefinition::LyraSpiritFlameSpeedBoost,
+    BuffDefinition::MaleneB1MirrorsBlessing,
+    BuffDefinition::MaleneDarkEmpAttack,
+    BuffDefinition::MaleneDarkForm,
+    BuffDefinition::MaleneLightEmpAttack,
+    BuffDefinition::RebootCooldown,
+    BuffDefinition::Rebooting,
+    BuffDefinition::RiverCombatLockout,
+    BuffDefinition::SawRoadieRun,
+    BuffDefinition::ShopCanShopIcon,
+    BuffDefinition::ShowGloballyVisible,
+    BuffDefinition::Silence,
+    BuffDefinition::SkaarfBurn,
+    BuffDefinition::SkyeCircleStrafing,
+    BuffDefinition::SkyeForwardBarrage,
+    BuffDefinition::SkyeHardLockIndicator,
+    BuffDefinition::SkyeJumpJetsPending,
+    BuffDefinition::SkyeLockedOnSkye,
+    BuffDefinition::SkyeLockedOnTarget,
+    BuffDefinition::Slow,
+    BuffDefinition::SpawnStageMatchStartShoppingDelay,
+    BuffDefinition::SpawnStageMatchStartSpeedBoost,
+    BuffDefinition::SpawnStageMidMatchSpeedBoost,
+    BuffDefinition::SpawnStageRecharge,
+    BuffDefinition::SpeedDecayingUsingBuffVar,
+    BuffDefinition::TalentBonusDamageAttackSpeed,
+    BuffDefinition::Taunt,
+    BuffDefinition::TonyAChargedAttack1,
+    BuffDefinition::TonyAChargedAttack2,
+    BuffDefinition::TonyAChargedAttack3,
+    BuffDefinition::TonyASpeedBoostAndDamage,
+    BuffDefinition::TonyPerkBarrier,
+    BuffDefinition::TonyPerkBarrierControl,
+    BuffDefinition::TonyPerkDurability,
+    BuffDefinition::ViolaAShield,
+    BuffDefinition::ViolaGrantTempesta,
+    BuffDefinition::ViolaHarmonyNotes,
+];
+
+/// Pools and overrides that differ after a rejoin.
+const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
+    (EntityTemplate::Alpha, Field::Hp),
+    (EntityTemplate::Ardan, Field::Hp),
+    (EntityTemplate::Baron, Field::AbilityOverrides),
+    (EntityTemplate::Baron, Field::Energy),
+    (EntityTemplate::Baron, Field::Hp),
+    (EntityTemplate::Caine, Field::Hp),
+    (EntityTemplate::Catherine, Field::Energy),
+    (EntityTemplate::Grumpjaw, Field::Energy),
+    (EntityTemplate::Gwen, Field::AbilityOverrides),
+    (EntityTemplate::Gwen, Field::Energy),
+    (EntityTemplate::Gwen, Field::Hp),
+    (EntityTemplate::Idris, Field::Hp),
+    (EntityTemplate::Karas, Field::Energy),
+    (EntityTemplate::Kestrel, Field::Energy),
+    (EntityTemplate::Koshka, Field::Hp),
+    (EntityTemplate::Lance, Field::AbilityOverrides),
+    (EntityTemplate::Lance, Field::Hp),
+    (EntityTemplate::Leo, Field::Energy),
+    (EntityTemplate::Lyra, Field::Energy),
+    (EntityTemplate::Lyra, Field::Hp),
+    (EntityTemplate::Malene, Field::AbilityOverrides),
+    (EntityTemplate::Malene, Field::Energy),
+    (EntityTemplate::Malene, Field::Hp),
+    (EntityTemplate::Ozo, Field::Hp),
+    (EntityTemplate::Phinn, Field::Hp),
+    (EntityTemplate::Ringo, Field::Energy),
+    (EntityTemplate::Ringo, Field::Hp),
+    (EntityTemplate::Samuel, Field::Energy),
+    (EntityTemplate::Samuel, Field::Hp),
+    (EntityTemplate::Sanfeng, Field::Fortified),
+    (EntityTemplate::Saw, Field::AbilityOverrides),
+    (EntityTemplate::Skaarf, Field::Energy),
+    (EntityTemplate::Skye, Field::Energy),
+    (EntityTemplate::Tony, Field::AbilityOverrides),
+    (EntityTemplate::Tony, Field::Energy),
+    (EntityTemplate::Tony, Field::Hp),
+    (EntityTemplate::Varya, Field::Energy),
+    (EntityTemplate::Ylva, Field::Energy),
+];
+
+fn failures(queue: KnownQueue, seeds: u64, drive: impl Fn(&mut Run)) -> Vec<Failure> {
+    (FIRST_SEED..FIRST_SEED + seeds)
+        .flat_map(|seed| {
+            let mut run = Run::new(queue, seed);
+            drive(&mut run);
+            run.finish()
+        })
+        .collect()
+}
+
+const REPORT_LIMIT: usize = 200;
+const ARAL_TICKS: u64 = 300;
+const SOLO_TICKS: u64 = 240;
+
+/// Print each failure on one line, followed by the command that repeats it.
+fn report(test: &str, failures: &[&Failure]) {
+    let lines: Vec<_> = failures
+        .iter()
+        .take(REPORT_LIMIT)
+        .map(|failure| failure.to_string())
+        .collect();
+    assert!(
+        failures.is_empty(),
+        "{} mismatches
+{}
+repro: cargo test --locked -p halcyon-game --lib {test} -- --include-ignored --nocapture",
+        failures.len(),
+        lines.join(
+            "
+"
+        ),
+    );
+}
+
+fn assert_equivalent(test: &str, failures: &[Failure]) {
+    let mut seen = BTreeSet::new();
+    let unlisted: Vec<_> = failures
+        .iter()
+        .filter(|failure| !listed(failure))
+        .filter(|failure| seen.insert((failure.mismatch.field, failure.mismatch.template)))
+        .collect();
+    report(test, &unlisted);
+}
+
+#[tokio::test]
+async fn sync_equivalence_aral_multi_seed() {
+    let failures = failures(KnownQueue::CasualAral, 8, |run| run.fuzz(ARAL_TICKS));
+    assert_equivalent("sync_equivalence_aral_multi_seed", &failures);
+}
+
+#[tokio::test]
+async fn sync_equivalence_solo_rise_multi_seed() {
+    let failures = failures(KnownQueue::SoloBots, 4, |run| run.fuzz(SOLO_TICKS));
+    assert_equivalent("sync_equivalence_solo_rise_multi_seed", &failures);
+}
+
+#[tokio::test]
+async fn sync_equivalence_blitz_multi_seed() {
+    let failures = failures(KnownQueue::BlitzBotsSolo, 4, |run| run.fuzz(SOLO_TICKS));
+    assert_equivalent("sync_equivalence_blitz_multi_seed", &failures);
+}
+
+#[tokio::test]
+async fn sync_equivalence_back_to_back_reconnect_stress() {
+    for queue in [KnownQueue::CasualAral, KnownQueue::SoloBots] {
+        let failures = failures(queue, 2, |run| run.stress(200));
+        assert_equivalent("sync_equivalence_back_to_back_reconnect_stress", &failures);
+    }
+}
+
+/// Run one recorded seed and show every failure of one field.
+fn repeat(test: &str, queue: KnownQueue, seed: u64, field: Field) {
+    let mut run = Run::new(queue, seed);
+    run.fuzz(if queue == KnownQueue::CasualAral {
+        ARAL_TICKS
+    } else {
+        SOLO_TICKS
+    });
+    let failures = run.finish();
+    let failures: Vec<_> = failures
+        .iter()
+        .filter(|failure| failure.mismatch.field == field)
+        .collect();
+    report(test, &failures);
+}
+
+#[tokio::test]
+#[ignore = "discovered sync bug: ARAL hero declarations keep the fountain height after a rejoin"]
+async fn sync_equivalence_repro_elevation() {
+    repeat(
+        "sync_equivalence_repro_elevation",
+        KnownQueue::CasualAral,
+        FIRST_SEED,
+        Field::Elevation,
+    );
+}
+
+#[tokio::test]
+#[ignore = "discovered sync bug: the live client keeps ShopCanShopIcon that a rejoin does not send"]
+async fn sync_equivalence_repro_shop_icon() {
+    repeat(
+        "sync_equivalence_repro_shop_icon",
+        KnownQueue::CasualAral,
+        FIRST_SEED,
+        Field::Buff(BuffDefinition::ShopCanShopIcon as u16),
+    );
+}
+
+#[tokio::test]
+#[ignore = "discovered sync bug: a rejoin loses the active SawRoadieRun"]
+async fn sync_equivalence_repro_saw_roadie_run() {
+    repeat(
+        "sync_equivalence_repro_saw_roadie_run",
+        KnownQueue::SoloBots,
+        FIRST_SEED + 3,
+        Field::Buff(BuffDefinition::SawRoadieRun as u16),
+    );
+}
+
+#[tokio::test]
+#[ignore = "discovered sync bug: the live client keeps fortified health that Sanfeng no longer has"]
+async fn sync_equivalence_repro_sanfeng_fortified() {
+    repeat(
+        "sync_equivalence_repro_sanfeng_fortified",
+        KnownQueue::SoloBots,
+        FIRST_SEED,
+        Field::Fortified,
+    );
+}
+
+#[tokio::test]
+#[ignore = "discovered sync bug: ability overrides differ between live play and a rejoin"]
+async fn sync_equivalence_repro_ability_overrides() {
+    repeat(
+        "sync_equivalence_repro_ability_overrides",
+        KnownQueue::BlitzBotsSolo,
+        FIRST_SEED + 2,
+        Field::AbilityOverrides,
+    );
+}

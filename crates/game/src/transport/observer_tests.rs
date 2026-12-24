@@ -9,6 +9,24 @@ impl Room {
     /// Live observer connection with only the specified actor declarations.
     /// An opposing seat still has team visibility and its own controller.
     pub(crate) fn test_spectator(&mut self, actors: &[usize]) -> mpsc::Receiver<Batch> {
+        let scene = tower_aggro::ObserverScene::new(self);
+        assert!(scene.is_some());
+        self.test_spectator_with(actors, scene)
+    }
+
+    /// The same connection without a native scene, as in unsupported queues.
+    pub(crate) fn test_spectator_without_scene(
+        &mut self,
+        actors: &[usize],
+    ) -> mpsc::Receiver<Batch> {
+        self.test_spectator_with(actors, None)
+    }
+
+    fn test_spectator_with(
+        &mut self,
+        actors: &[usize],
+        scene: Option<tower_aggro::ObserverScene>,
+    ) -> mpsc::Receiver<Batch> {
         let mut view = tower_aggro::View::default();
         for &i in actors {
             let hero = &self.world.entities[i];
@@ -37,8 +55,6 @@ impl Room {
             view.declarations_at(&[spawn.encode()], self.world.tick);
         }
         let (tx, rx) = mpsc::channel(512);
-        let scene = tower_aggro::ObserverScene::new(self);
-        assert!(scene.is_some());
         self.observers.insert(
             Uuid::new_v4(),
             Observer {

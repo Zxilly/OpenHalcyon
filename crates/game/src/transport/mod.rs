@@ -831,5 +831,7 @@ pub(crate) async fn serve(
 }
 
 #[cfg(test)]
+mod sync_equivalence_tests;
+#[cfg(test)]
 #[path = "transport_tests.rs"]
 mod tests;
