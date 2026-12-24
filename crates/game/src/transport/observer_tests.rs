@@ -1551,6 +1551,24 @@ fn spectator_history_buffer_is_bounded_by_frames_and_bytes() {
     assert!(byte_capped.frames.len() <= 8);
 }
 
+impl Rooms {
+    /// Wait for the live opening to reach the socket before inspecting its wire history.
+    pub(in crate::transport) async fn attach_test_spectator(
+        &self,
+        id: Uuid,
+    ) -> (TcpStream, Arc<Mutex<SpectatorHistory>>) {
+        let (grant, socket, cipher) = connect_spectator(self, id).await;
+        let (mut rd, wr) = socket.into_split();
+        assert!(matches!(
+            read_next(&mut rd, &cipher).await.known_opcode(),
+            Some(Opcode::DraftRosterFull | Opcode::DraftRosterAral)
+        ));
+        let room = self.room(id).unwrap();
+        let history = room.lock().unwrap().observers[&grant].history.clone();
+        (rd.reunite(wr).unwrap(), history)
+    }
+}
+
 async fn connect_spectator(rooms: &Rooms, id: Uuid) -> (Uuid, TcpStream, MatchCipher) {
     use halcyon_protocol::{ACK_FRAME, hello_with_port};
     use tokio::io::AsyncReadExt;

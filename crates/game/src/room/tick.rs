@@ -642,12 +642,13 @@ impl Room {
             return;
         }
         let aral = self.legacy_aral();
-        self.project_all_observers(|mut view_opt| {
+        self.project_observer_views(|view, live| {
             let mut batch = Vec::new();
             batch.extend(extra_observer.iter().cloned());
-            if let Some(view) = view_opt.as_deref_mut() {
+            if live {
                 batch.extend(ability_frames.project_observer_launches(view));
             }
+            let view_opt = live.then_some(&*view);
             for (delivery, msgs) in ability_frames
                 .cast_and_launch
                 .iter()
@@ -659,31 +660,30 @@ impl Room {
                 match *delivery {
                     TargetedDelivery::PrivateSeat(_) | TargetedDelivery::PrivateImpact(_) => {}
                     TargetedDelivery::DeclaredChild { slot, actor } => {
-                        if view_opt
-                            .as_deref()
-                            .is_none_or(|v| v.mirror.child_declared(slot, actor, &batch))
-                        {
+                        if view_opt.is_none_or(|v| v.mirror.child_declared(slot, actor, &batch)) {
                             batch.extend_from_slice(msgs);
                         }
                     }
                     TargetedDelivery::AllDeclared { actor }
                     | TargetedDelivery::AfterBasicHit { actor, .. } => {
-                        if !aral || view_opt.as_deref().is_none_or(|view| view.knows(actor)) {
+                        if !aral || view_opt.is_none_or(|view| view.knows(actor)) {
                             batch.extend(msgs.iter().cloned());
+                        }
+                    }
+                    TargetedDelivery::DeclaredObservers { source, target } => {
+                        if view.knows(source) && view.knows(target) {
+                            batch.extend_from_slice(msgs);
                         }
                     }
                     TargetedDelivery::Observers { source, target }
                     | TargetedDelivery::ProjectileEnd { source, target, .. } => {
-                        if let Some(view) = view_opt.as_deref()
-                            && view.knows(source)
-                            && target.is_none_or(|t| view.knows(t))
-                        {
+                        if live && view.knows(source) && target.is_none_or(|t| view.knows(t)) {
                             batch.extend(msgs.iter().cloned());
                         }
                     }
                     TargetedDelivery::VisibleTo { source, target } => {
                         if aral
-                            && !view_opt.as_deref().is_none_or(|view| {
+                            && !view_opt.is_none_or(|view| {
                                 view.knows(source) && target.is_none_or(|id| view.knows(id))
                             })
                         {
@@ -697,7 +697,7 @@ impl Room {
                         });
                         if !needs_zone_gate {
                             batch.extend(msgs.iter().cloned());
-                        } else if let Some(view) = view_opt.as_deref() {
+                        } else if let Some(view) = view_opt {
                             let knows_source = view.knows(source);
                             batch.extend(
                                 msgs.iter()
@@ -717,7 +717,7 @@ impl Room {
                     }
                 }
             }
-            if let Some(view) = view_opt {
+            if live {
                 if let Some(plan) = plan {
                     aral::stun::retain_cancellations(plan, view, &mut batch);
                 }
@@ -854,7 +854,7 @@ impl Room {
                     }
                 }
             }
-            TargetedDelivery::Observers { .. } => {}
+            TargetedDelivery::Observers { .. } | TargetedDelivery::DeclaredObservers { .. } => {}
             TargetedDelivery::ProjectileEnd { recipients, .. } => {
                 for (index, frame) in seat_frames.iter_mut().enumerate() {
                     if recipients & (1u16 << index) != 0 && self.seats[index].scene_events_ready() {

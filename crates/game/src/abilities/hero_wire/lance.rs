@@ -12,7 +12,7 @@ pub(super) fn combat_roll_reset(actor: u32) -> Message {
 
 mod impacts;
 pub(crate) use impacts::Contacts;
-pub(super) use impacts::{strafing, wall_contact};
+pub(super) use impacts::{Strafe, resume_strafing, strafing, wall_contact};
 
 pub(super) fn guard_effect(kind: SimBuffKind) -> bool {
     matches!(

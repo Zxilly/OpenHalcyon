@@ -305,6 +305,11 @@ pub(crate) enum TargetedDelivery {
         source: u32,
         target: Option<u32>,
     },
+    /// Both actors must be declared, even on a connection without a native scene.
+    DeclaredObservers {
+        source: u32,
+        target: u32,
+    },
 }
 
 /// Causally staged ability wire frames returned by [`collect_tick_frames`] for single-flush delivery.
@@ -1031,7 +1036,7 @@ pub(crate) struct AbilityWireState {
     legacy_buffs: Vec<ActiveLegacyBuff>,
     stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
     bloodsong: BTreeMap<u32, bloodsong::Bloodsong>,
-    lance_strafing: BTreeMap<u32, (u32, u64)>,
+    lance_strafing: BTreeMap<u32, lance::Strafe>,
     rona_whirlwinds: BTreeMap<u32, RonaWhirlwindWire>,
     recasts: Vec<ActiveRecast>,
 }
@@ -1312,6 +1317,15 @@ impl AbilityWireState {
         }
     }
 
+    pub(crate) fn resume_lance_strafing(
+        &self,
+        tick: u64,
+        visible: &impl Fn(u32) -> bool,
+        out: &mut Vec<Message>,
+    ) {
+        lance::resume_strafing(self, tick, visible, out);
+    }
+
     pub(crate) fn resume_skye(
         &self,
         tick: u64,
@@ -1413,6 +1427,7 @@ impl AbilityWireState {
         bloodsong::resume(self, view, &mut out);
         shimmer_strike::resume(world, self, &actor_visible, &mut out);
         chakram::resume(world, self, &actor_visible, &mut out);
+        self.resume_lance_strafing(tick, &actor_visible, &mut out);
         self.append_inara_reconnect(world, view, viewer_team, &mut out);
         self.append_scout_devices(world, view, Some(viewer_team), &mut out);
 
@@ -4731,6 +4746,17 @@ pub(crate) fn prepare_aral<'a>(
         seats,
     );
     for event in events {
+        // A new swing advertises its own ID while extending the first
+        // stance. Keep that original wire handle alive for late viewers.
+        if let Event::Combat(CombatEvent::Attack { source, .. }) = *event
+            && let Some(stance) = room.ability_wire.lance_strafing.get(&source)
+        {
+            room.wire_buff_instances.extend_expiry(
+                wire_id(source).into(),
+                stance.instance,
+                stance.end,
+            );
+        }
         if let Event::HeroAbility(
             HeroAbilityEvent::IdrisBlink { source, .. }
             | HeroAbilityEvent::IdrisDetach {
@@ -7065,6 +7091,11 @@ fn deliver_targeted(room: &mut Room, delivery: TargetedDelivery, batch: &[Messag
         }
         TargetedDelivery::VisibleTo { source, target } => {
             deliver_hero_batch(room, source, target, batch);
+        }
+        TargetedDelivery::DeclaredObservers { source, target } => {
+            room.project_observer_views(|view, _| {
+                (view.knows(source) && view.knows(target)).then(|| batch.to_vec())
+            });
         }
         TargetedDelivery::Observers { source, target }
         | TargetedDelivery::ProjectileEnd { source, target, .. } => {

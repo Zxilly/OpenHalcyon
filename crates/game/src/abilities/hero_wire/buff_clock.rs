@@ -40,6 +40,7 @@ impl Reapply {
             | RiverCombatLockout
             | RiverBonus
             | IdrisABarrierLockout
+            | LanceCircleStrafing
             | SkyeLockedOnSkye
             | SkyeLockedOnTarget
             | SkyeCircleStrafing

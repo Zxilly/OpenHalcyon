@@ -107,8 +107,16 @@ fn lance_strafing_refreshes_keep_the_first_instance_until_interruption() {
     while let Some((g, n, m)) = rows.next() {
         match m.known_opcode() {
             Some(Opcode::ApplyBuffExtended) => {
-                let b = prefix(&m).unwrap();
-                refresh_stance(&mut state, sim_id(b.source), b.instance, TICK_HZ * 4);
+                let Fields::BuffApplication(b) = m.fields().unwrap() else {
+                    unreachable!()
+                };
+                refresh_stance(
+                    &mut state,
+                    sim_id(b.prefix.source),
+                    sim_id(b.extras.unwrap().words[2]),
+                    b.prefix.instance,
+                    TICK_HZ * 4,
+                );
             }
             Some(Opcode::PlayPointAbility) => cast = true,
             Some(Opcode::ActorDeath) => state.lance_strafing.clear(),
@@ -131,6 +139,61 @@ fn lance_strafing_refreshes_keep_the_first_instance_until_interruption() {
     assert_eq!(counts, [48, 34]);
 }
 
+#[tokio::test]
+async fn lance_reconnect_uses_the_latest_declared_target_and_original_stance() {
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Lance, |room, _| {
+        let world = &mut room.world;
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        let mut state = AbilityWireState::default();
+        let mut frames = AbilityTickFrames::default();
+        for victim in [world.entities[3].id, target] {
+            let attack = CombatEvent::Attack {
+                source,
+                target: victim,
+                projectile: None,
+            };
+            strafing(world, &mut state, &[attack.into()], &[], &mut frames);
+            world.tick += TICK_HZ;
+        }
+        let original = prefix(&frames.cast_and_launch[0].1[0]).unwrap();
+        let restored = state.reconnect_frames(world, &room.scene_views[0], world.entities[0].team);
+        let grant = restored
+            .iter()
+            .find_map(|m| match m.fields().ok()? {
+                Fields::BuffApplication(b)
+                    if b.prefix.definition == Def::LanceCircleStrafing.as_raw() =>
+                {
+                    Some(b)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(grant.prefix.instance, original.instance);
+        assert_eq!(
+            grant.extras.unwrap().words,
+            [0, 0, wire_id(target).into(), 0]
+        );
+        assert_eq!(
+            grant.prefix.duration_bits,
+            BuffPrefix::truncated_duration_bits(STRAFE_SECONDS - 1.)
+        );
+        let mut omitted = Vec::new();
+        for missing in [source, target] {
+            state.resume_lance_strafing(world.tick, &|id| id != missing, &mut omitted);
+        }
+        state.resume_lance_strafing(state.lance_strafing[&source].end, &|_| true, &mut omitted);
+        assert!(omitted.is_empty());
+        let lost = HeroAbilityEvent::LanceStrafeLost { source };
+        let mut end = AbilityTickFrames::default();
+        strafing(world, &mut state, &[lost.into()], &[], &mut end);
+        let cancels = &end.cast_and_launch[0].1;
+        assert_eq!(cancels.len(), 2);
+        assert!(cancels.iter().all(|m| m.is(Opcode::CancelBuff)
+            && m.buff_mutation().unwrap().instance == grant.prefix.instance));
+    });
+}
+
 #[test]
 fn lance_swing_targets_and_hit_effects_match_archived_bodies() {
     let mut plays = None;
@@ -146,7 +209,7 @@ fn lance_swing_targets_and_hit_effects_match_archived_bodies() {
             Def::LanceCircleStrafing => {
                 let play = plays.take().unwrap();
                 counts[0] += 1;
-                strafe(play.actor, play.target, b.instance)
+                strafe(play.actor, play.target, b.instance, STRAFE_SECONDS)
             }
             Def::LanceAutoAttackImpact | Def::LanceEmpoweredAutoAttackImpact => {
                 counts[if def == Def::LanceAutoAttackImpact {

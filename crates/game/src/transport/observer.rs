@@ -521,6 +521,8 @@ async fn client(
             .resume_children(&r.world, &view, None, &mut b);
         r.ability_wire
             .resume_skye(r.world.tick, &|id| view.knows(id), &mut b);
+        r.ability_wire
+            .resume_lance_strafing(r.world.tick, &|id| view.knows(id), &mut b);
         for reboot in crate::abilities::legacy::reboot::Resume::capture(&r.world, None) {
             reboot.append(&mut b);
         }
@@ -1390,13 +1392,19 @@ impl Room {
         &mut self,
         project: impl Fn(Option<&mut tower_aggro::View>) -> Option<Batch>,
     ) {
+        self.project_observer_views(|view, live| project(live.then_some(view)));
+    }
+
+    /// Even observers without a live scene have the slots declared in their opening.
+    pub(crate) fn project_observer_views(
+        &mut self,
+        project: impl Fn(&mut tower_aggro::View, bool) -> Option<Batch>,
+    ) {
         let tick = self.world.tick;
         self.observers.retain(|_, observer| {
             if observer.live.is_some() {
-                let view = observer
-                    .uses_live_view(&self.world)
-                    .then_some(&mut observer.view);
-                if let Some(batch) = project(view) {
+                let live = observer.uses_live_view(&self.world);
+                if let Some(batch) = project(&mut observer.view, live) {
                     return observer.record_and_send(tick, batch);
                 }
             }

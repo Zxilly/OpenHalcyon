@@ -491,6 +491,22 @@ impl SharedWireBuffInstances {
         self.lock().set_tick(tick, anchors);
     }
 
+    /// A refresh can name a different instance while the original remains
+    /// the handle for cancellation. Never revive an ended grant.
+    pub(crate) fn extend_expiry(&self, target: u32, internal: u32, end: u64) {
+        let mut table = self.lock();
+        let tick = table.current_tick;
+        if let Some(grant) = table
+            .grants
+            .get_mut(&Key { target, internal })
+            .and_then(|g| g.last_mut())
+            && grant.live(tick)
+            && let Some(expires) = &mut grant.expires
+        {
+            *expires = (*expires).max(end);
+        }
+    }
+
     /// Defer retirement until the next tick, even if nobody saw the death.
     pub(crate) fn mark_deaths(&self, fallen: &HashSet<u32>) {
         if !fallen.is_empty() {

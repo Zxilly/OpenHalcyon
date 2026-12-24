@@ -887,7 +887,7 @@ impl SplitMix64 {
 /// One seat of one seeded room, seen through its connection.
 struct Client {
     queue: KnownQueue,
-    _rooms: Rooms,
+    rooms: Rooms,
     room: Shared,
     player: Uuid,
     generation: u64,
@@ -908,6 +908,10 @@ impl Client {
                 confirm_seeded_solo_room(queue.as_str(), roster, None, Some(seed));
             (rooms, room)
         };
+        Self::from_room(queue, rooms, room)
+    }
+
+    fn from_room(queue: KnownQueue, rooms: Rooms, room: Shared) -> Self {
         let player = {
             let mut room = room.lock().unwrap();
             if let Some(generation) = room.seats[0].gameplay_peer().map(|peer| peer.generation) {
@@ -917,7 +921,7 @@ impl Client {
         };
         let mut client = Self {
             queue,
-            _rooms: rooms,
+            rooms,
             room,
             player,
             generation: 0,
@@ -1478,10 +1482,8 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::IdrisStaminaPaused,
     BuffDefinition::ItemHealingFlask,
     BuffDefinition::ItemProtectorContractBarrier,
-    BuffDefinition::ItemSlumberingHuskFortifiedHealth,
     BuffDefinition::ItemTravel,
     BuffDefinition::KoshkaHeroicPerkBloodRush,
-    BuffDefinition::LanceCircleStrafing,
     BuffDefinition::LanceEmpoweredAutoattackAvailable,
     BuffDefinition::LanceGuard,
     BuffDefinition::LanceStaminaPause,
@@ -1674,6 +1676,56 @@ fn death_clears_local_effects_but_preserves_respawn_grants() {
 }
 
 #[tokio::test]
+async fn sanfeng_fortified_health_survives_rejoin_and_spectator_attach_without_a_husk_buff() {
+    let queue = KnownQueue::SoloBots;
+    let (rooms, id, room, _, _) = confirm_seeded_solo_room(
+        queue.as_str(),
+        Some(["Sanfeng", "Idris", "Baron", "Ringo", "Ardan", "Gwen"]),
+        None,
+        Some(FIRST_SEED),
+    );
+    let mut client = Client::from_room(queue, rooms, room);
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+        let actor = room.world.entities[0].id;
+        room.world
+            .command(
+                actor,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+    }
+    for _ in 0..TICK_HZ {
+        client.step(&[]);
+        if client.model.actors[&FIRST_HERO_ACTOR].fortified > 0. {
+            break;
+        }
+    }
+    let fortified = client.model.actors[&FIRST_HERO_ACTOR].fortified;
+    assert!(fortified > 0.);
+    let check = |batch: &[Message]| {
+        let mut snapshot = WireClientModel::default();
+        snapshot.ingest(batch, 0);
+        assert_eq!(snapshot.actors[&FIRST_HERO_ACTOR].fortified, fortified);
+        assert!(!batch.iter().any(|m| matches!(m.fields(),
+            Ok(Fields::BuffApplication(b)) if b.prefix.target == FIRST_HERO_ACTOR
+                && b.prefix.definition == BuffDefinition::ItemSlumberingHuskFortifiedHealth.as_raw()
+        )));
+    };
+    client.disconnect();
+    let opening = client.history.len();
+    client.connect();
+    check(&client.history[opening].1);
+    let (_socket, history) = client.rooms.attach_test_spectator(id).await;
+    check(&history.lock().unwrap().frames[0].batch);
+}
+
+#[tokio::test]
 async fn skye_barrage_hit_preserves_the_running_target_lock() {
     let (_rooms, _, shared, _player, _) = crate::protocol_invariants_tests::confirm_solo_room(
         "5v5_bots_solo",
@@ -1856,6 +1908,87 @@ fn reconnect_rejects_a_remapped_persistent_wire_handle() {
     live.ingest_delivery(&internal, &[effect(7000)], 1);
     restored.ingest_delivery(&internal, &[effect(7001)], 2);
     restored.assert_restored_handles(&live);
+}
+
+#[tokio::test]
+async fn lance_strafe_rejoin_and_spectator_attach_keep_the_first_live_handle_until_loss() {
+    let seed = HEROES.iter().position(|&hero| hero == "Lance").unwrap() as u64;
+    let mut client = Client::open(KnownQueue::CasualAral, seed);
+    let (id, source, target) = {
+        let mut room = client.room.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 4. });
+        room.world
+            .entities
+            .set_position(1, Position { x: 1.5, y: 4. });
+        (
+            room.id,
+            room.world.entities[0].id,
+            room.world.entities[1].id,
+        )
+    };
+    let stance = |model: &WireClientModel| {
+        model.actors[&FIRST_HERO_ACTOR]
+            .buffs
+            .values()
+            .find(|b| b.prefix.definition == BuffDefinition::LanceCircleStrafing.as_raw())
+            .copied()
+    };
+    client.step(&[(source, Command::Attack(target))]);
+    let first = (0..TICK_HZ)
+        .find_map(|_| {
+            client.step(&[]);
+            stance(&client.model)
+        })
+        .expect("Lance must establish the stance");
+    // A refresh advertises a new handle, but interruptions still use the first
+    // one even after the initial application would have expired.
+    for _ in client.history.last().unwrap().0..first.expires.unwrap() {
+        client.step(&[]);
+    }
+    client.step(&[(source, Command::Stop)]);
+    let live = stance(&client.model).expect("basic attacks must refresh the stance");
+    assert_eq!(live.wire_instance, first.wire_instance);
+    assert!(live.expires > first.expires);
+    assert_eq!(
+        live.extras.unwrap().words,
+        [0, 0, wire_id(target).into(), 0]
+    );
+    client.disconnect();
+    client.connect();
+    let (_socket, history) = client.rooms.attach_test_spectator(id).await;
+    let mut observer = WireClientModel::default();
+    {
+        let history = history.lock().unwrap();
+        let opening = &history.frames[0];
+        observer.ingest(&opening.batch, opening.tick);
+    }
+    for model in [&client.model, &observer] {
+        let restored = stance(model).expect("snapshot must restore Lance's stance");
+        assert_eq!(restored.wire_instance, first.wire_instance);
+        assert_eq!(restored.extras, live.extras);
+        assert_eq!(restored.expires, live.expires);
+        assert!(restored.prefix.duration() < first.prefix.duration());
+    }
+    client
+        .room
+        .lock()
+        .unwrap()
+        .world
+        .entities
+        .set_position(1, Position { x: 12., y: 4. });
+    // Lance checks lock range on the 100 ms update.
+    for _ in 0..TICK_HZ / 10 {
+        client.step(&[]);
+    }
+    assert!(stance(&client.model).is_none());
+    let history = history.lock().unwrap();
+    for frame in history.frames.iter().skip(1) {
+        observer.ingest(&frame.batch, frame.tick);
+    }
+    assert!(stance(&observer).is_none());
 }
 
 #[tokio::test]

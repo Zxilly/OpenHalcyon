@@ -15,14 +15,21 @@ const STRAFE_SECONDS: f32 = 4.4;
 #[path = "tests.rs"]
 mod tests;
 
-fn strafe(actor: u32, target: u32, instance: u32) -> Message {
+#[derive(Clone, Copy, Debug)]
+pub(in crate::abilities::hero_wire) struct Strafe {
+    pub(in crate::abilities::hero_wire) instance: u32,
+    target: u32,
+    pub(in crate::abilities::hero_wire) end: u64,
+}
+
+fn strafe(actor: u32, target: u32, instance: u32, seconds: f32) -> Message {
     BuffApplication {
         prefix: BuffPrefix {
             source: actor,
             target: actor,
             definition: Def::LanceCircleStrafing.as_raw(),
             instance,
-            duration_bits: BuffPrefix::truncated_duration_bits(STRAFE_SECONDS),
+            duration_bits: BuffPrefix::truncated_duration_bits(seconds),
         },
         extras: Some(BuffExtras {
             stacks: 1,
@@ -34,19 +41,39 @@ fn strafe(actor: u32, target: u32, instance: u32) -> Message {
     .expect("valid Lance strafing target")
 }
 
-fn refresh_stance(state: &mut AbilityWireState, source: u32, instance: u32, end: u64) {
+fn refresh_stance(state: &mut AbilityWireState, source: u32, target: u32, instance: u32, end: u64) {
     // Each release advertises a new instance, but all 82 observed
     // interruptions name the first instance of the uninterrupted stance.
-    state
-        .lance_strafing
-        .entry(source)
-        .or_insert((instance, end))
-        .1 = end;
+    let entry = state.lance_strafing.entry(source).or_insert(Strafe {
+        instance,
+        target,
+        end,
+    });
+    entry.target = target;
+    entry.end = end;
+}
+
+pub(in crate::abilities::hero_wire) fn resume_strafing(
+    state: &AbilityWireState,
+    tick: u64,
+    visible: &impl Fn(u32) -> bool,
+    out: &mut Vec<Message>,
+) {
+    for (&source, entry) in &state.lance_strafing {
+        if entry.end > tick && visible(source) && visible(entry.target) {
+            out.push(strafe(
+                wire_id(source).into(),
+                wire_id(entry.target).into(),
+                entry.instance,
+                (entry.end - tick) as f32 / TICK_HZ as f32,
+            ));
+        }
+    }
 }
 
 fn end_stance(state: &mut AbilityWireState, source: u32, lost: bool) -> Option<Vec<Message>> {
-    let (instance, _) = state.lance_strafing.remove(&source)?;
-    let cancel = packets::end_buff(wire_id(source).into(), instance, false)?;
+    let entry = state.lance_strafing.remove(&source)?;
+    let cancel = packets::end_buff(wire_id(source).into(), entry.instance, false)?;
     // A cast clears it once. Each of the 48 non-cast removals is an
     // adjacent identical pair (e.g. 00 #6865..6866, 02 #4482..4483).
     Some(vec![cancel; if lost { 2 } else { 1 }])
@@ -59,7 +86,9 @@ pub(in crate::abilities::hero_wire) fn strafing(
     deliveries: &[crate::replication::SeatTickFrame],
     frames: &mut AbilityTickFrames,
 ) {
-    state.lance_strafing.retain(|_, (_, end)| *end > world.tick);
+    state
+        .lance_strafing
+        .retain(|_, entry| entry.end > world.tick);
     for event in events {
         match *event {
             Event::Combat(CombatEvent::Attack { source, target, .. })
@@ -69,8 +98,13 @@ pub(in crate::abilities::hero_wire) fn strafing(
             {
                 let instance = state.alloc_buff();
                 let end = world.tick + (STRAFE_SECONDS * TICK_HZ as f32).round() as u64;
-                refresh_stance(state, source, instance, end);
-                let marker = strafe(wire_id(source).into(), wire_id(target).into(), instance);
+                refresh_stance(state, source, target, instance, end);
+                let marker = strafe(
+                    wire_id(source).into(),
+                    wire_id(target).into(),
+                    instance,
+                    STRAFE_SECONDS,
+                );
                 // The target is also carried inside the extension words.
                 // Reuse the actual release recipients, including fog filters.
                 for (seat, delivery) in deliveries.iter().enumerate() {
@@ -83,10 +117,7 @@ pub(in crate::abilities::hero_wire) fn strafing(
                     }
                 }
                 frames.cast_and_launch.push((
-                    TargetedDelivery::Observers {
-                        source,
-                        target: Some(target),
-                    },
+                    TargetedDelivery::DeclaredObservers { source, target },
                     vec![marker],
                 ));
             }
