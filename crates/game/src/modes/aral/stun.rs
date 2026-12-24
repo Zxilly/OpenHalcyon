@@ -470,16 +470,17 @@ fn collect_change(
     change: BuffChange,
 ) {
     // A lane actor may have despawned. Retire its witnesses regardless
-    // of the slot table. Only heroes carry explicit live updates.
-    let hero = room
-        .world
-        .entities
-        .gameplay_index(target)
-        .is_some_and(|i| room.world.entities[i].kind == Kind::Hero);
+    // of the slot table. Only living heroes carry explicit updates: the
+    // client clears a stun by itself on death.
+    let alive_hero = room.world.entities.gameplay_index(target).is_some_and(|i| {
+        room.world.entities[i].kind == Kind::Hero
+            && room.world.entities.lifecycle(i).alive
+            && room.world.entities.hp(i) > 0.
+    });
     let update = |view: &mut View| {
         if !view.aral_stuns.witnessed(target, instance, change)
             || matches!(change, BuffChange::Timeout)
-            || !hero
+            || !alive_hero
             || !view.knows(target)
         {
             return None;

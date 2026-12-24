@@ -1480,3 +1480,33 @@ async fn charge_cleanup_reaches_the_victim_without_declaring_a_hidden_attacker()
         assert!(room.scene_views[0].aral_stuns.0.is_empty());
     });
 }
+
+#[tokio::test]
+async fn dead_hero_stun_removal_retires_witness_without_cancel_buff() {
+    room_test(|room| {
+        let buff = stun();
+        let mut snapshot = vec![
+            HeroSpawnBody::new(273, 0, 1500, 1, 14).encode(),
+            HeroSpawnBody::new(413, 0, 1504, 2, 18).encode(),
+        ];
+        crate::replication::mirror::encode_active_sim_buff(&buff, &mut snapshot);
+        let removed = Event::Combat(CombatEvent::BuffRemoved {
+            target: buff.target,
+            instance: buff.instance,
+            timed_out: false,
+        });
+        for (hp, cancels) in [(500., 1), (0., 0)] {
+            room.world.entities.set_hp(0, hp);
+            room.scene_views[0].restore_scene(&room.world, &snapshot);
+            let view = &room.scene_views[0];
+            assert!(view.aral_stuns.contains(buff.target, buff.instance));
+            let mut frames = vec![SeatTickFrame::default(); super::super::SEATS];
+            collect(room, std::slice::from_ref(&removed), &mut frames);
+            let sent = &frames[0].phase4_impacts_health;
+            assert_eq!(sent.len(), cancels, "hp {hp}");
+            assert!(sent.iter().all(|m| m.is(Opcode::CancelBuff)));
+            let view = &room.scene_views[0];
+            assert!(!view.aral_stuns.contains(buff.target, buff.instance));
+        }
+    });
+}

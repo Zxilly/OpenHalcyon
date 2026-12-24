@@ -8101,3 +8101,66 @@ async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
         );
     }
 }
+
+#[tokio::test]
+async fn death_suppresses_cancel_buff_for_timed_stun() {
+    let (shared, _rx0, _rx1, _rx_enemy) = setup_5v5_room_with_two_peers(249, 273, 413);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let target = room.world.entities[0].id;
+    let source = room.world.entities[5].id;
+    for (instance, hp, cancels) in [(61_u32, 3000., 1), (62, 0., 0)] {
+        room.world.entities.set_hp(0, 3000.);
+        let applied = Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
+            buff: ActiveSimBuff {
+                instance,
+                source,
+                target,
+                kind: SimBuffKind::Stun,
+                remaining_seconds: 1.,
+                stacks: 1,
+            },
+        });
+        let removed = Event::Combat(CombatEvent::BuffRemoved {
+            target,
+            instance,
+            timed_out: false,
+        });
+        room.world.tick += 1;
+        collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[applied],
+        );
+        let granted = state.sim_buffs.get(&(target, instance)).unwrap();
+        assert_eq!(granted.definition, BuffDefinition::Stunned);
+        let wire_instance = granted.wire_instance;
+
+        room.world.tick += 1;
+        room.world.entities.set_hp(0, hp);
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[removed],
+        );
+        let sent: Vec<_> = frames
+            .impact_and_cleanup
+            .iter()
+            .flat_map(|(_, batch)| batch)
+            .filter_map(Message::buff_mutation)
+            .filter(|b| b.change == halcyon_protocol::BuffChange::Cancel)
+            .map(|b| (b.target, b.instance))
+            .collect();
+        assert_eq!(
+            sent,
+            vec![(u32::from(wire_id(target)), wire_instance); cancels],
+            "hp {hp}"
+        );
+        assert!(!state.sim_buffs.contains_key(&(target, instance)));
+    }
+}

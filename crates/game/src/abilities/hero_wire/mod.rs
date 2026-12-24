@@ -6123,16 +6123,29 @@ fn collect_event_frames(
                     // Ordinary death at 99.435s clears both effects locally.
                     // Reboot at 53.826s leaves Alpha alive and sends both 0445s.
                     // Idris's attack window also ends without a 0445 on death.
-                    if (alpha::is_overload(active.definition)
-                        || idris::is_attack_window(active.definition)
-                        || active.definition == BuffDefinition::GlaiveAfterburnKnockbackWindUp)
-                        && world
-                            .entities
-                            .gameplay_index(target)
-                            .is_some_and(|i| world.entities.hp(i) <= 0.)
+                    let dead = world.entities.gameplay_index(target).is_some_and(|i| {
+                        !world.entities.lifecycle(i).alive || world.entities.hp(i) <= 0.
+                    });
+                    if dead
+                        && (alpha::is_overload(active.definition)
+                            || idris::is_attack_window(active.definition)
+                            || active.definition == BuffDefinition::GlaiveAfterburnKnockbackWindUp)
                     {
                         continue;
                     }
+                    // None of the 108 recorded stuns has a 0445. These icons go
+                    // with the hero too, but their attribute reversal is sent.
+                    let cleared_by_death = dead
+                        && matches!(
+                            active.definition,
+                            BuffDefinition::Stunned
+                                | BuffDefinition::Slow
+                                | BuffDefinition::Untargetable
+                                | BuffDefinition::FlatSpeedBoost
+                                | BuffDefinition::AlphaASlow
+                                | BuffDefinition::InaraBIsMarkedHero
+                                | BuffDefinition::IdrisABarrier
+                        );
                     let mut batch = Vec::new();
                     let consumed_pair = active.definition
                         == BuffDefinition::IdrisRangedEmpoweredAttackAvailable
@@ -6143,10 +6156,11 @@ fn collect_event_frames(
                     if consumed_pair {
                         batch.extend(shroudstep_cooldowns.remove(&target));
                     }
-                    if !(timed_out
-                        && (active.expires_with_attribute()
-                            || scope == ProjectileScope::Aral
-                                && alpha::is_overload(active.definition)))
+                    if !cleared_by_death
+                        && !(timed_out
+                            && (active.expires_with_attribute()
+                                || scope == ProjectileScope::Aral
+                                    && alpha::is_overload(active.definition)))
                         && let Some(m) = packets::end_buff_for_def(
                             active.target_wire,
                             active.wire_instance,
