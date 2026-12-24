@@ -1106,6 +1106,22 @@ impl Room {
                                 decls,
                             );
                             messages::append_hero_snapshot(decls, &self.world, e);
+                            // Teammates who already know this actor receive the
+                            // tick's signed changes on the shared stream. Start
+                            // this seat from the same balance as theirs.
+                            if shields::HeroShields::for_actor(&self.world, self.known_queue, id)
+                                .is_none()
+                            {
+                                messages::append_shields(
+                                    decls,
+                                    id,
+                                    e.shield_state(),
+                                    self.actor_shields[team]
+                                        .get(&id)
+                                        .copied()
+                                        .unwrap_or_default(),
+                                );
+                            }
                             fold_blitz::append_blitz_score_snapshot(decls, e);
                             let viewer = team as u8;
                             let enemy_toggle = uses_visibility_toggle(viewer, &e);
@@ -2029,6 +2045,13 @@ impl Room {
         let mut attacks = Vec::new();
         let mut phase4_shared = Vec::new();
         let hero_shields = |id| shields::HeroShields::for_actor(&self.world, self.known_queue, id);
+        // The declaration snapshot already set these balances. Signed changes
+        // must start there or the client credits the same shield twice.
+        for &id in &newly_declared {
+            if let Some(index) = self.world.entities.gameplay_index(id) {
+                self.actor_shields[team].insert(id, self.world.entities.shield_state(index));
+            }
+        }
 
         for &actor in current.difference(previous) {
             if !newly_declared.contains(&actor)
@@ -3031,7 +3054,7 @@ impl Room {
                     continue;
                 }
                 let seen = shields.insert(id, shield).unwrap_or_default();
-                messages::append_shields(&mut phase4_shared, id, seen, shield);
+                messages::append_shield_delta(&mut phase4_shared, id, seen, shield);
             }
         }
         shields.retain(|id, shield| {

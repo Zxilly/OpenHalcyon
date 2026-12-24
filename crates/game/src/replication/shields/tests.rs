@@ -510,17 +510,33 @@ async fn casual_aral_accounts_for_reflex_per_recipient_before_a_private_impact()
 }
 
 #[tokio::test]
-async fn blitz_and_solo_aral_keep_their_absolute_projection() {
+async fn blitz_and_solo_aral_use_signed_additions() {
     for mode in ["blitz_bots_solo", "battle_royale_bots_solo"] {
         let (_rooms, _, shared, mut rx, _) = confirm_solo_room(mode, None, None);
         let mut room = shared.lock().unwrap();
-        for value in [90., 50., 0.] {
+        let mut step = |value| {
             replicate(&mut room, state(value, value), &[]);
-            let rows = collect(&mut rx);
-            assert_eq!(rows.len(), 2);
-            for row in rows.iter().filter_map(ResourceChange::read) {
-                assert_eq!((row.set_mode, row.value, row.flags), (1, value, [0, 0]));
-            }
+            collect(&mut rx)
+                .iter()
+                .filter_map(ResourceChange::read)
+                .map(|row| (row.resource(), row.value, row.set_mode, row.flags))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            step(90.),
+            [
+                (ActorResource::Barrier, 90., 0, [1, 0]),
+                (ActorResource::FortifiedHealth, 90., 0, [1, 0]),
+            ],
+            "{mode}"
+        );
+        // The client runs the fortified decay itself.
+        for (value, change) in [(50., -40.), (0., -50.)] {
+            assert_eq!(
+                step(value),
+                [(ActorResource::Barrier, change, 0, [1, 0])],
+                "{mode}"
+            );
         }
     }
 }

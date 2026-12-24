@@ -1024,6 +1024,8 @@ impl Room {
                             },
                         ));
                         messages::append_hero_snapshot(&mut out, &self.world, e);
+                        // The snapshot set this balance. Later changes are signed.
+                        self.observer_shields.insert(id, e.shield_state());
                     }
                 }
                 Event::Item(ItemEvent::Purchase(ref receipt)) => {
@@ -1074,6 +1076,11 @@ impl Room {
         }
         out.extend(recall_cleanup);
         for actor in self.world.entities.iter_views() {
+            // The client drops an actor's shields on its death.
+            if actor.hp() <= 0. {
+                self.observer_shields.remove(&actor.id);
+                continue;
+            }
             let current = actor.shield_state();
             let previous = self
                 .observer_shields
@@ -1081,7 +1088,7 @@ impl Room {
                 .copied()
                 .unwrap_or_default();
             if current != previous {
-                messages::append_shields(&mut out, actor.id, previous, current);
+                messages::append_shield_delta(&mut out, actor.id, previous, current);
                 self.observer_shields.insert(actor.id, current);
             }
         }

@@ -1126,7 +1126,7 @@ pub(crate) fn prepare_shield_impact(
         let previous = shields
             .insert(target, damage.shield_after)
             .unwrap_or_default();
-        append_shields(out, target, previous, damage.shield_before);
+        append_shield_delta(out, target, previous, damage.shield_before);
     }
 }
 
@@ -2022,7 +2022,7 @@ mod combat_tests {
         assert_eq!(out.len(), 1);
     }
     #[test]
-    fn expired_shield_resources_precede_typed_critical_health_impact() {
+    fn expired_barrier_is_spent_before_typed_critical_health_impact() {
         let world = World::new(0, 10);
         let shield = ActorShieldState {
             barrier: 50.0,
@@ -2051,19 +2051,14 @@ mod combat_tests {
         let mut out = Vec::new();
         prepare_shield_impact(&mut out, &mut cached, &event, |_| true);
         append_combat(&mut out, &world, &event, |_| true);
-        assert_eq!(out.len(), 3);
+        // The client runs the fortified decay itself.
+        assert_eq!(out.len(), 2);
+        let row = ResourceChange::read(&out[0]).unwrap();
         assert_eq!(
-            out[..2]
-                .iter()
-                .filter_map(ResourceChange::read)
-                .map(|r| (r.resource(), r.value, r.set_mode))
-                .collect::<Vec<_>>(),
-            [
-                (ActorResource::Barrier, 0.0, 1),
-                (ActorResource::FortifiedHealth, 0.0, 1)
-            ]
+            (row.resource(), row.value, row.set_mode, row.flags),
+            (ActorResource::Barrier, -50.0, 0, [1, 0])
         );
-        let body = halcyon_protocol::ImpactBody::read_body(&out[2].body).unwrap();
+        let body = halcyon_protocol::ImpactBody::read_body(&out[1].body).unwrap();
         assert_eq!(body.impact_type(), HealthImpactType::Weapon);
         assert_eq!(body.flag, 1);
         assert_eq!(body.operand, -21.5);
