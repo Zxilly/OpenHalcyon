@@ -199,6 +199,7 @@ pub(super) struct Equipment {
     pub(super) receipts: VecDeque<(u8, Batch)>,
     pub(super) sales: BTreeMap<(u8, u32, u32), Batch>,
     effects: BTreeMap<(u8, u32, u32), u32>,
+    travel: std::collections::BTreeSet<(u8, u32, u32)>,
 }
 
 impl Equipment {
@@ -229,18 +230,33 @@ impl Equipment {
             receipts,
             sales,
             effects: BTreeMap::new(),
+            travel: Default::default(),
         }
     }
 
     pub(super) fn check(&mut self, game: u8, actor: u32, handle: u32, batch: &[Message]) {
         let key = (game, actor, handle);
-        let expected = if batch[0].is(Opcode::SellItem) {
+        let mut expected = if batch[0].is(Opcode::SellItem) {
             self.sales.remove(&key).unwrap()
         } else {
             let (expected_game, receipt) = self.receipts.pop_front().unwrap();
             assert_eq!(expected_game, game);
             receipt
         };
+        // These archived purchases include their own ItemTravel lifecycle.
+        // Our scene owns that controller. Keep every boot-specific row exact.
+        expected.retain(|m| {
+            if let Ok(Fields::BuffApplication(app)) = m.fields()
+                && app.prefix.definition == BuffDefinition::ItemTravel.as_raw()
+            {
+                self.travel.insert((game, actor, app.prefix.instance));
+                return false;
+            }
+            !m.buff_mutation().is_some_and(|b| {
+                b.change == halcyon_protocol::BuffChange::Cancel
+                    && self.travel.remove(&(game, actor, b.instance))
+            })
+        });
         assert_eq!(batch.len(), expected.len(), "{key:?}");
         for (actual, recorded) in batch.iter().zip(&expected) {
             let normalized = match recorded.fields().unwrap() {

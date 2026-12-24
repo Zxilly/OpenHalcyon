@@ -760,7 +760,7 @@ impl Rooms {
             visibility_rows: Default::default(),
             visibility_hold_until: Default::default(),
             attack_swing_parity: HashMap::new(),
-            next_combat_buff_instance: 100_000,
+            next_combat_buff_instance: 100_000.into(),
             replay_bytes: Arc::default(),
             projectile_trace: None,
             replay_keyframe: None,

@@ -1720,7 +1720,7 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
     assert!(saw_173, "expected Buff_Shop_CanShopIcon (173)");
     let allow_inst = allow_inst.expect("expected Buff_Shop_AllowStorePurchase (174)");
 
-    // Staying in shop past the 1s refresh interval must reuse the same stable instance ID.
+    // Overlapping permissions have independent lifetimes.
     for _ in 0..halcyon_sim::TICK_HZ {
         shared.lock().unwrap().tick();
     }
@@ -1735,11 +1735,10 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
             None
         }
     });
-    assert_eq!(
-        refreshed_inst,
-        Some(allow_inst),
-        "1 Hz Buff_Shop_AllowStorePurchase (174) refresh must reuse one stable instance per seat"
-    );
+    let refreshed_inst = refreshed_inst.expect("one second store refresh");
+    assert_ne!(allow_inst, 0);
+    assert_ne!(refreshed_inst, 0);
+    assert_ne!(refreshed_inst, allow_inst);
 
     // Walk outside shop -> expect CancelBuff (0x0445) for the active Buff 174 instance.
     {
@@ -1756,7 +1755,7 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
                 m.buff_mutation(),
                 Some(muta)
                     if muta.target == 1500
-                        && muta.instance == allow_inst
+                        && muta.instance == refreshed_inst
                         && muta.change == halcyon_protocol::BuffChange::Cancel
             )
         }),

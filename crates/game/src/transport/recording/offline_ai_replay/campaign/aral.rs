@@ -2,6 +2,7 @@
 //! receiver. Combat, vision and match duration come from the simulated room.
 use super::super::*;
 use crate::modes::aral::{DRAFT_SECONDS, SEATS};
+use crate::replication::wire_buffs::BuffReservation;
 use crate::transport::Delivery;
 use crate::{Room, RoomPhase};
 use halcyon_data::EntityTemplate::{self, *};
@@ -113,12 +114,19 @@ const REFERENCES: [Reference; 3] = [
 // deliveries separate so an outcome audit can check victim and owner views.
 type Deliveries = [Batch; SEATS];
 
-fn drain(streams: &mut [mpsc::Receiver<Delivery>], out: &mut Deliveries) {
-    for (batch, stream) in out.iter_mut().zip(streams) {
+type Reservations = [Option<BuffReservation>; SEATS];
+
+fn drain(streams: &mut [mpsc::Receiver<Delivery>], out: &mut Deliveries) -> Reservations {
+    let mut reserved = Reservations::default();
+    for ((batch, stream), slot) in out.iter_mut().zip(streams).zip(&mut reserved) {
+        let mut parts = Vec::new();
         while let Ok(delivery) = stream.try_recv() {
+            parts.extend(delivery.reservation().cloned());
             batch.extend(delivery.into_records());
         }
+        *slot = BuffReservation::combine(parts);
     }
+    reserved
 }
 
 fn enter_scene(
@@ -253,17 +261,27 @@ impl LiveStreams {
         recorder: &mut Recorder,
         tick: u64,
         mut deliveries: Deliveries,
+        mut reserved: Reservations,
         checkpoint: Option<&keyframe::Snapshot>,
     ) {
         let time = tick as f32 / TICK_HZ as f32;
         self.live_count += deliveries[self.viewer].len();
-        for (writer, batch) in self.writers.iter_mut().zip(&deliveries) {
+        for ((writer, batch), reservation) in
+            self.writers.iter_mut().zip(&deliveries).zip(&mut reserved)
+        {
             // Direct scene responses bypass Peer::send. From tick one onward
             // the room already reserved all six streams in delivery order.
             if tick == 0 {
-                recorder.wire_buffs.reserve(batch);
+                *reservation = Some(recorder.wire_buffs.reserve(batch));
             }
-            for mut message in recorder.wire_buffs.rewritten(batch).unwrap().into_owned() {
+            // A cancel and its replacement share an internal key. Resolving
+            // both after the tick would bind the cancel to the new grant.
+            let wire = match reservation {
+                Some(ids) => ids.rewritten(batch),
+                None => recorder.wire_buffs.rewritten(batch),
+            }
+            .unwrap();
+            for mut message in wire.into_owned() {
                 if message.is(Opcode::PlayerInfo) {
                     assert!(sanitize(&mut message));
                 }
@@ -277,7 +295,15 @@ impl LiveStreams {
         }
         // Reconcile internal IDs and encode the native sample before another
         // tick can recycle a slot. Checkpoints use the same room assignments.
-        recorder.record_scene(tick, primary, checkpoint).unwrap();
+        recorder
+            .record_scene_with_settlement(
+                tick,
+                primary,
+                reserved[self.viewer].take(),
+                checkpoint,
+                None,
+            )
+            .unwrap();
     }
 
     fn write(self, path: &Path) -> Vec<u8> {
@@ -329,12 +355,12 @@ fn native_replay_and_live_seats_agree_after_a_private_grant() {
     let mut private = Deliveries::default();
     private[1].push(attack_reveal_buff_message(2, 0x50_0001, BuffDefinition::Revealed).unwrap());
     table.reserve(&private[1]);
-    live.record(&mut recorder, 1, private, None);
+    live.record(&mut recorder, 1, private, Reservations::default(), None);
 
     let grant = attack_reveal_buff_message(1, 0x50_0002, BuffDefinition::Revealed).unwrap();
     let shared = std::array::from_fn(|_| vec![grant.clone()]);
     table.reserve(&shared[0]);
-    live.record(&mut recorder, 2, shared, None);
+    live.record(&mut recorder, 2, shared, Reservations::default(), None);
     let sample = samples.try_recv().unwrap();
     assert_eq!(sample.tick, 2);
     let instance = |message: &Message| {
@@ -510,7 +536,13 @@ async fn play(root: &Path, reference: &Reference) {
             Recorder::start_with_metadata(root.to_path_buf(), id, 1, 0, Arc::default(), metadata)
                 .with_wire_buffs(room.wire_buff_instances.clone());
         let snapshot = keyframe::Snapshot::capture(&room, viewer, 0);
-        live_streams.record(&mut recorder, 0, opening, Some(&snapshot));
+        live_streams.record(
+            &mut recorder,
+            0,
+            opening,
+            Reservations::default(),
+            Some(&snapshot),
+        );
         // Rooms::reserve also starts the real-time ticker. Admit ticks only
         // under this producer's lock, including when the writer yields.
         room.admitted = false;
@@ -526,8 +558,8 @@ async fn play(root: &Path, reference: &Reference) {
             // can commit Ending -> Ended while this producer awaits capacity.
             assert!(matches!(room.phase, RoomPhase::Ending | RoomPhase::Ended));
             room.finish_world();
-            drain(&mut streams, &mut deliveries);
-            live_streams.record(&mut recorder, room.world.tick, deliveries, None);
+            let reserved = drain(&mut streams, &mut deliveries);
+            live_streams.record(&mut recorder, room.world.tick, deliveries, reserved, None);
             break room.world.tick;
         }
         assert!(
@@ -540,14 +572,20 @@ async fn play(root: &Path, reference: &Reference) {
             .then(|| keyframe::Snapshot::capture(&room, viewer, next));
         let events = room.tick_capturing_events();
         assert_eq!(room.world.tick, next);
-        drain(&mut streams, &mut deliveries);
+        let reserved = drain(&mut streams, &mut deliveries);
         energy.observe(
             &room.scene_views[viewer],
             &events,
             &deliveries[viewer],
             live_streams.live_count,
         );
-        live_streams.record(&mut recorder, next, deliveries, checkpoint.as_ref());
+        live_streams.record(
+            &mut recorder,
+            next,
+            deliveries,
+            reserved,
+            checkpoint.as_ref(),
+        );
         room.admitted = false;
     };
     drop(recorder);

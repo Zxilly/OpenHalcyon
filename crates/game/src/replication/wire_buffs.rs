@@ -117,6 +117,7 @@ pub(crate) enum Viewer {
     Observer(uuid::Uuid),
 }
 
+#[derive(Clone)]
 struct Binding {
     subject: Subject,
     opcode: Opcode,
@@ -129,6 +130,23 @@ struct Binding {
 pub(crate) struct BuffReservation(Option<Arc<[Binding]>>);
 
 impl BuffReservation {
+    /// The offline recorder groups all deliveries for a seat into one tick.
+    #[cfg(test)]
+    pub(crate) fn combine(parts: Vec<Self>) -> Option<Self> {
+        match parts.len() {
+            0 => None,
+            1 => parts.into_iter().next(),
+            _ => Some(Self(Some(
+                parts
+                    .iter()
+                    .filter_map(|part| part.0.as_deref())
+                    .flatten()
+                    .cloned()
+                    .collect(),
+            ))),
+        }
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_none()
     }
@@ -729,6 +747,12 @@ mod tests {
         // A seat can receive the two halves in separate deliveries.
         assert_eq!(deliver(2, &swap[..1]), [7_000]);
         assert_eq!(deliver(2, &swap[2..]), [7_001, 7_001]);
+        let combined = BuffReservation::combine(vec![
+            table.reserve_for(Viewer::Peer(3), &swap[..2]),
+            table.reserve_for(Viewer::Peer(3), &swap[2..]),
+        ])
+        .unwrap();
+        assert_eq!(wire(&combined.rewritten(&swap).unwrap()), expected);
         table.set_tick(2);
         assert_eq!(send(&table, &swap[..1]), [7_001]);
     }

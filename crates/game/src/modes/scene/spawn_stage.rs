@@ -1,4 +1,4 @@
-//! Spawn-stage buffs use stable instances so reconnects and cancellations address the same effect.
+//! Each timed stage pulse has its own lifetime. Permanent controllers keep stable handles.
 use crate::{Room, replication::messages::wire_id};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix, Message,
@@ -50,28 +50,32 @@ pub(crate) fn periodic_instance(definition: BuffDefinition, hero: u32) -> u32 {
 /// A hidden fountain visit sends no pulses to opponents. Once visible
 /// outside the pad, restore just the live tail of the movement effect.
 pub(crate) fn visible_rise_homeguard(
-    world: &World,
+    room: &Room,
     hero: u32,
     was_visible: bool,
     mirror: &crate::replication::mirror::ClientActorMirror,
 ) -> Option<Message> {
+    let world = &room.world;
     if world.tick < FIVE_LANE_PREP_TICKS + BOOST_TICKS {
         return None;
     }
     let definition = BuffDefinition::SpawnStageMidMatchSpeedBoost;
-    let instance = periodic_instance(definition, hero);
-    let until = mirror
-        .get(hero)?
-        .active_buffs
-        .get(&instance)
-        .copied()
-        .unwrap_or(0);
+    let sent = mirror.get(hero)?;
+    let active = sent.rise_homeguard.and_then(|id| {
+        sent.active_buffs
+            .get(&id)
+            .filter(|&&end| end > world.tick)
+            .map(|&end| (id, end))
+    });
+    let until = active.map_or(0, |(_, end)| end);
     if was_visible && until <= world.tick {
         return None;
     }
     let remaining = world.homeguard_remaining_ticks_5v5(hero);
     let actor = u32::from(wire_id(hero));
-    if remaining == 0 && until > world.tick {
+    if remaining == 0
+        && let Some((instance, _)) = active
+    {
         // Hero combat interrupted the boost before its advertised expiry.
         return Some(
             BuffMutation {
@@ -87,7 +91,7 @@ pub(crate) fn visible_rise_homeguard(
     (!was_visible && remaining > 0 && until < world.tick + remaining).then(|| {
         timed(
             actor,
-            instance,
+            room.allocate_combat_buff_instance(),
             definition,
             remaining as f32 / TICK_HZ as f32,
             actor,
@@ -129,19 +133,19 @@ pub(crate) fn opening_blitz_mode_buffs(world: &World, hero: u32, batch: &mut Vec
 /// 256/254/174/173 block precedes the active shopping countdown (20bfc7d1
 /// and the long six-seat trace). All four effects are self-sourced.
 pub(crate) fn standard_blitz_pad(
+    room: &Room,
     hero: u32,
-    tick: u64,
     include_icon: bool,
     batch: &mut Vec<Message>,
 ) {
     use halcyon_protocol::SoloStructure;
 
     let actor = u32::from(wire_id(hero));
-    let age = (tick % BLITZ_STAGE_SPEED_PULSE_TICKS) as f32 / TICK_HZ as f32;
+    let age = (room.world.tick % BLITZ_STAGE_SPEED_PULSE_TICKS) as f32 / TICK_HZ as f32;
     let recharge = BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost;
     batch.push(timed(
         actor,
-        periodic_instance(recharge, hero),
+        room.allocate_combat_buff_instance(),
         recharge,
         1.5 - age,
         actor,
@@ -156,7 +160,7 @@ pub(crate) fn standard_blitz_pad(
     batch.push(SoloStructure::shop_allow_purchase_for_store(
         actor,
         actor,
-        periodic_instance(BuffDefinition::ShopAllowStorePurchase, hero),
+        room.allocate_combat_buff_instance(),
         SoloStructure::STORE_BLITZ_OPERAND,
     ));
     if include_icon {
@@ -201,7 +205,7 @@ fn standard_blitz_countdown(room: &mut Room, frames: &mut [crate::replication::S
             if start {
                 batch.push(shopping_delay(id, BLITZ_PREP_TICKS as f32 / TICK_HZ as f32));
             } else {
-                standard_blitz_pad(id, tick, false, &mut batch);
+                standard_blitz_pad(room, id, false, &mut batch);
             }
             for ((seat, view), frame) in room
                 .seats
@@ -218,7 +222,8 @@ fn standard_blitz_countdown(room: &mut Room, frames: &mut [crate::replication::S
     }
 }
 
-pub(crate) fn opening(world: &World, hero: u32, batch: &mut Vec<Message>) {
+pub(crate) fn opening(room: &Room, hero: u32, batch: &mut Vec<Message>) {
+    let world = &room.world;
     let Some(end) = prep_ticks(world) else { return };
     let actor = u32::from(wire_id(hero));
     if world.tick < end {
@@ -248,7 +253,7 @@ pub(crate) fn opening(world: &World, hero: u32, batch: &mut Vec<Message>) {
             let definition = BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost;
             batch.push(timed(
                 actor,
-                periodic_instance(definition, hero),
+                room.allocate_combat_buff_instance(),
                 definition,
                 recharge_ticks as f32 / TICK_HZ as f32,
                 actor,
@@ -388,13 +393,12 @@ pub(crate) fn collect_into_frames(
                 .expect("cancel shopping delay"),
             );
             if !refresh_match_start {
-                opening(&room.world, id, &mut frames);
+                opening(room, id, &mut frames);
             }
         }
         let public_prefix = frames.len();
         let mut pulse = |definition: BuffDefinition, duration, source| {
-            // Each periodic definition refreshes its own instance on this hero.
-            let instance = periodic_instance(definition, id);
+            let instance = room.allocate_combat_buff_instance();
             frames.push(timed(actor, instance, definition, duration, source));
         };
         let own_stage = public_spawn || room.world.in_spawn_stage(hero.team, hero.position());
@@ -402,7 +406,7 @@ pub(crate) fn collect_into_frames(
             && room.world.blitz_spawn_speed_remaining_ticks(id) == BLITZ_STAGE_SPEED_DURATION_TICKS;
         if starts_speed {
             // The opening snapshot already includes the overlapping 256.
-            opening(&room.world, id, &mut frames);
+            opening(room, id, &mut frames);
         } else if own_stage {
             if room.world.blitz_state().is_some() {
                 pulse(
@@ -459,6 +463,77 @@ mod tests {
     use halcyon_protocol::Fields;
 
     #[tokio::test]
+    async fn overlapping_stage_pulses_get_fresh_handles_and_interrupt_only_the_latest_boost() {
+        use crate::replication::SeatTickFrame;
+        use BuffDefinition::{
+            ShopAllowStorePurchase, SpawnStageMidMatchSpeedBoost, SpawnStageRecharge,
+            SpawnStageRechargeAndAlwaysSpeedBoost,
+        };
+
+        for mode in ["5v5_bots_solo", "blitz_bots_solo"] {
+            let (_rooms, _, shared, _rx, _) = confirm_solo_room(mode, None, None);
+            let mut room = shared.lock().unwrap();
+            let rise = room.world.is_5v5_enabled();
+            let hero = room.world.entities[0].id;
+            let actor = u32::from(wire_id(hero));
+            let mut instances = std::collections::BTreeSet::new();
+            let mut latest = None;
+            for tick in [40 * TICK_HZ, 40 * TICK_HZ + BLITZ_STAGE_SPEED_PULSE_TICKS] {
+                room.world.tick = tick;
+                let mut frame = SeatTickFrame::default();
+                let definitions = if rise {
+                    collect_into_frames(&mut room, std::slice::from_mut(&mut frame));
+                    [SpawnStageRecharge, SpawnStageMidMatchSpeedBoost]
+                } else {
+                    standard_blitz_pad(&room, hero, false, &mut frame.phase1_declare_aoi);
+                    [
+                        SpawnStageRechargeAndAlwaysSpeedBoost,
+                        ShopAllowStorePurchase,
+                    ]
+                };
+                for definition in definitions {
+                    let instance = frame
+                        .phase1_declare_aoi
+                        .iter()
+                        .find_map(|m| match m.fields() {
+                            Ok(Fields::BuffApplication(app))
+                                if app.prefix.target == actor
+                                    && app.prefix.definition == definition.as_raw() =>
+                            {
+                                Some(app.prefix.instance)
+                            }
+                            _ => None,
+                        })
+                        .expect("stage pulse");
+                    assert!(instance != 0 && instances.insert(instance));
+                    if definition == SpawnStageMidMatchSpeedBoost {
+                        latest = Some(instance);
+                    }
+                }
+                room.scene_views[0]
+                    .mirror
+                    .observe_batch(&frame.phase1_declare_aoi, tick);
+            }
+            if let Some(instance) = latest {
+                // No simulation boost remains, but the last advertised pulse is live.
+                let cancel =
+                    visible_rise_homeguard(&room, hero, true, &room.scene_views[0].mirror).unwrap();
+                let mutation = cancel.buff_mutation().unwrap();
+                assert_eq!(
+                    (mutation.instance, mutation.change),
+                    (instance, BuffChange::Cancel)
+                );
+                let tick = room.world.tick;
+                room.scene_views[0].mirror.observe_sent(&cancel, tick);
+                assert!(
+                    visible_rise_homeguard(&room, hero, true, &room.scene_views[0].mirror)
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn rise_homeguard_reveal_restores_only_the_unseen_tail_once() {
         use crate::transport::Delivery;
         use halcyon_protocol::{ModifyVisibilityBody, Opcode};
@@ -474,7 +549,6 @@ mod tests {
             .unwrap();
         let hero = room.world.entities[enemy].id;
         let actor = u32::from(wire_id(hero));
-        let instance = periodic_instance(BuffDefinition::SpawnStageMidMatchSpeedBoost, hero);
         let mut tick = |room: &mut Room| {
             room.tick();
             std::iter::from_fn(|| rx.try_recv().ok())
@@ -526,7 +600,9 @@ mod tests {
         let Ok(Fields::BuffApplication(app)) = message.fields() else {
             unreachable!()
         };
-        assert_eq!((app.prefix.source, app.prefix.instance), (actor, instance));
+        let instance = app.prefix.instance;
+        assert_ne!(instance, 0);
+        assert_eq!(app.prefix.source, actor);
         assert_eq!(app.prefix.duration_bits, 0x3e9a); // binary16 1.65 s
         assert!(app.extras.is_none());
         assert!(!seen.iter().any(|m| matches!(m.fields(),
@@ -600,7 +676,7 @@ mod tests {
         assert!(cancel < boost);
         room.world.tick += TICK_HZ;
         let mut rejoin = Vec::new();
-        super::opening(&room.world, 1, &mut rejoin);
+        super::opening(&room, 1, &mut rejoin);
         assert!(
             matches!(rejoin[0].fields(), Ok(Fields::BuffApplication(b)) if b.prefix.duration() == 19.)
         );
@@ -644,17 +720,17 @@ mod tests {
         room.world.entities.set_position(0, away);
         room.world.tick += TICK_HZ / 2;
         let mut overlap_snapshot = Vec::new();
-        opening(&room.world, 1, &mut overlap_snapshot);
+        opening(&room, 1, &mut overlap_snapshot);
         assert!(overlap_snapshot.iter().any(|message| matches!(
             message.fields(),
             Ok(Fields::BuffApplication(buff))
                 if buff.prefix.definition == BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost.as_raw()
-                    && buff.prefix.instance == periodic_instance(BuffDefinition::SpawnStageRechargeAndAlwaysSpeedBoost, 1)
+                    && buff.prefix.instance != 0
                     && buff.prefix.duration() == 1.
         )));
         assert!(advance_to(&mut room, 17).is_empty());
         let mut snapshot = Vec::new();
-        opening(&room.world, 1, &mut snapshot);
+        opening(&room, 1, &mut snapshot);
         assert!(
             matches!(snapshot[0].fields(), Ok(Fields::BuffApplication(buff))
             if buff.prefix.instance == SPEED_BOOST_BASE_INSTANCE && buff.prefix.duration() == 18.)
@@ -662,7 +738,7 @@ mod tests {
         assert_eq!(snapshot.len(), 1);
         assert!(advance_to(&mut room, 36).is_empty());
         snapshot.clear();
-        opening(&room.world, 1, &mut snapshot);
+        opening(&room, 1, &mut snapshot);
         assert!(snapshot.is_empty());
         room.world.entities.set_position(0, home);
         // Mid-match fountain return must NOT re-grant the 20s match-start speed boost,
@@ -734,7 +810,7 @@ mod tests {
         let mut room = shared.lock().unwrap();
         room.world.tick = 5 * TICK_HZ;
         let mut mid_prep = Vec::new();
-        opening(&room.world, 1, &mut mid_prep);
+        opening(&room, 1, &mut mid_prep);
         let delay = mid_prep
             .iter()
             .find_map(|m| match m.fields() {

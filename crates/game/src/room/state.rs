@@ -467,7 +467,7 @@ pub(crate) struct Room {
     pub(crate) visibility_rows: [HashMap<(u32, u8), crate::replication::VisibilityRow>; 2],
     pub(crate) visibility_hold_until: [HashMap<u32, u64>; 2],
     pub(crate) attack_swing_parity: HashMap<u32, bool>,
-    pub(crate) next_combat_buff_instance: u32,
+    pub(crate) next_combat_buff_instance: std::sync::atomic::AtomicU32,
     pub(crate) projectile_trace: Option<tokio::sync::broadcast::Sender<crate::ProjectileFrame>>,
     pub(crate) wire_buff_instances: SharedWireBuffInstances,
     pub(crate) replay_bytes: Arc<AtomicU64>,

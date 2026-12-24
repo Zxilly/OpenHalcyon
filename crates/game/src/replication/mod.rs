@@ -633,14 +633,14 @@ impl Room {
         parities
     }
 
-    pub(crate) fn allocate_combat_buff_instance(&mut self) -> u32 {
-        let instance = self.next_combat_buff_instance;
-        self.next_combat_buff_instance = if instance >= 1_000_000 {
-            100_000
-        } else {
-            instance + 1
-        };
-        instance
+    // Snapshot builders also need fresh grants while borrowing the world.
+    pub(crate) fn allocate_combat_buff_instance(&self) -> u32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.next_combat_buff_instance
+            .fetch_update(Relaxed, Relaxed, |id| {
+                Some(if id >= 1_000_000 { 100_000 } else { id + 1 })
+            })
+            .expect("buff instance allocation always advances")
     }
 
     #[cfg(test)]
@@ -1527,18 +1527,17 @@ impl Room {
                     && self.known_queue == Some(KnownQueue::SoloBots)
                     && self.world.is_5v5_enabled();
                 for &seat in &team_seats {
-                    let view = &mut self.scene_views[seat];
-                    if visible_rise_hero && view.knows(actor_id)
-                        && !self.world.in_spawn_stage(actor_team, actor_pos)
-                        && let Some(speed) = crate::modes::scene::spawn_stage::visible_rise_homeguard(
-                            &self.world, actor_id, was_visible, &view.mirror,
-                        )
+                    if visible_rise_hero && self.scene_views[seat].knows(actor_id)
                         // Visibility hold can outlive actual team sight.
                         && self.world.visible_index(viewer_team, idx)
                         && !self.world.in_spawn_stage(actor_team, actor_pos)
+                        && let Some(speed) = crate::modes::scene::spawn_stage::visible_rise_homeguard(
+                            self, actor_id, was_visible, &self.scene_views[seat].mirror,
+                        )
                     {
                         seat_frames[seat].phase1_declare_aoi.push(speed);
                     }
+                    let view = &mut self.scene_views[seat];
                     if hide_human_paths
                         && full_broadcast
                         && kind == Kind::Hero
@@ -1586,11 +1585,12 @@ impl Room {
                                 && self.visible[team].contains(&receipt.actor));
                         if declared || visible_or_fallen {
                             let mut buf = Vec::new();
-                            messages::append_purchase(
+                            messages::append_purchase_for(
                                 &mut buf,
                                 &self.world,
                                 receipt,
                                 !newly_declared.contains(&receipt.actor),
+                                Some(&self.scene_views[seat].mirror),
                             );
                             self.scene_views[seat].mirror.observe_batch(&buf, tick);
                             seat_frames[seat].phase1_declare_aoi.extend(buf);

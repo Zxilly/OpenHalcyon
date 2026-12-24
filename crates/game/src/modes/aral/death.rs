@@ -433,7 +433,7 @@ mod tests {
         let _ = room.world.take_actor_deltas();
         // c65272bb, 43.044s. Actor IDs differ from the dense Solo seat
         // mapping, while the instance and compact payload below are literal.
-        room.next_combat_buff_instance = 0x23a7;
+        room.next_combat_buff_instance = 0x23a7.into();
         let events = [Event::Lifecycle(LifecycleEvent::Death { id, killer: 1 })];
         schedule(&mut room, &events);
         room.replicate(&events);

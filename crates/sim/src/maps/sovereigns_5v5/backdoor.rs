@@ -108,6 +108,44 @@ mod tests {
     }
 
     #[test]
+    fn backdoor_resource_never_grants_or_cancels_an_item_barrier() {
+        let mut world = rise(true);
+        advance(&mut world, 1..=BackdoorBarrier::OPENING);
+        let mut events = Vec::new();
+        world.reconcile_sim_buffs(&mut events);
+        for kind in [Kind::Tower, Kind::Armory] {
+            let i = world.entities.iter().position(|e| e.kind == kind).unwrap();
+            let id = world.entities[i].id;
+            assert!(world.entities.shield_state(i).barrier > 0.);
+            assert!(
+                !world
+                    .active_actor_buffs(id)
+                    .iter()
+                    .any(|b| b.kind == crate::SimBuffKind::Barrier)
+            );
+            world.spawn_lane_minion(
+                1 - world.entities[i].team,
+                crate::ecs::world::Stats::new(
+                    EntityTemplate::MinionRange5v5,
+                    475.,
+                    0.,
+                    100.,
+                    0.,
+                    0.,
+                ),
+                world.entities.position(i),
+                &mut events,
+            );
+            world.tick += BackdoorBarrier::PERIOD;
+            world.advance_backdoor_barriers();
+            assert_eq!(world.entities.shield_state(i).barrier, 0.);
+            world.reconcile_sim_buffs(&mut events);
+            assert!(!events.iter().any(|event| matches!(event,
+                Event::Combat(CombatEvent::BuffRemoved { target, .. }) if *target == id)));
+        }
+    }
+
+    #[test]
     fn opening_growth_matches_the_recorded_checkpoints() {
         // c65272bb keyframes at 0, 5 and 15 seconds.
         let mut world = rise(true);

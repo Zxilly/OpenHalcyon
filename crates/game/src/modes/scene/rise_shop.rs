@@ -1,7 +1,7 @@
 //! Rise's loading snapshot includes fountain effects for every declared hero.
 //! A public base respawn starts a new shop lifetime. Only visible shoppers
 //! can extend it. Hidden movement must never change the icon's expiry.
-use super::spawn_stage::periodic_instance;
+use super::{ShopGrant, respawn_icon, spawn_stage::periodic_instance};
 use crate::Room;
 use crate::replication::{
     Batch, SeatTickFrame,
@@ -33,7 +33,10 @@ pub(crate) struct BaseRespawn {
     next_keeper: u64,
 }
 
-pub(super) fn opening(view: &mut View, hero: u32, out: &mut Batch) {
+pub(super) fn opening(room: &Room, hero: u32, out: &mut Batch) -> ShopGrant {
+    let mut grant = ShopGrant::new(room.allocate_combat_buff_instance(), room.world.tick);
+    // The initial snapshot carries only the remainder of the first pulse.
+    grant.expires = room.world.tick + TICK_HZ * 11 / 10;
     let actor = u32::from(wire_id(hero));
     for (definition, duration_bits, stacks, store) in [
         (
@@ -62,7 +65,11 @@ pub(super) fn opening(view: &mut View, hero: u32, out: &mut Batch) {
                     target: actor,
                     source: actor,
                     duration_bits,
-                    instance: periodic_instance(definition, hero),
+                    instance: match definition {
+                        Buff::ShopCanShopIcon => periodic_instance(definition, hero),
+                        Buff::ShopAllowStorePurchase => grant.instance,
+                        _ => room.allocate_combat_buff_instance(),
+                    },
                     definition: definition.as_raw(),
                 },
                 extras: Some(BuffExtras {
@@ -75,7 +82,7 @@ pub(super) fn opening(view: &mut View, hero: u32, out: &mut Batch) {
             .expect("extended Rise fountain effect"),
         );
     }
-    view.rise_shop_refresh.insert(hero, TICK_HZ);
+    grant
 }
 
 fn compact_icon(actor: u32, instance: u32) -> Message {
@@ -275,6 +282,28 @@ fn recharge_index(frame: &SeatTickFrame, actor: u32) -> Option<usize> {
     })
 }
 
+pub(super) fn restore_respawn(world: &World, index: usize, view: &mut View, out: &mut Batch) {
+    let tick = world.entities.respawn_tick(index);
+    let hero = world.entities[index].id;
+    let prior = view.rise_shop_respawns.remove(&hero);
+    if tick == 0 || tick > world.tick {
+        return;
+    }
+    let actor = u32::from(wire_id(hero));
+    let icon = respawn_icon(actor, tick);
+    let state = prior
+        .filter(|visit| visit.icon == icon)
+        .unwrap_or(BaseRespawn {
+            icon,
+            until: tick + STORE_LIFETIME,
+            next_keeper: tick + KEEPER_INTERVAL,
+        });
+    if world.tick < state.until {
+        out.push(compact_icon(actor, icon));
+        view.rise_shop_respawns.insert(hero, state);
+    }
+}
+
 // c65272bb at 49.119, 51.667 and 63.197: the public 0432 is immediately
 // followed by self-sourced 043F(251), 043F(174) and compact 043E(173).
 fn begin_respawn(
@@ -300,7 +329,7 @@ fn begin_respawn(
         actor,
         room.allocate_combat_buff_instance(),
     );
-    let icon = room.allocate_combat_buff_instance();
+    let icon = respawn_icon(actor, room.world.tick);
     // The regular stage pulse can coincide with a respawn. A phase-one
     // recharge would target the still-dead actor before its declaration.
     if let Some(index) = recharge_index(frame, actor) {
@@ -329,12 +358,6 @@ impl BaseRespawn {
         // Stage recharge and the self-sourced store pulse are a pair.
         // Keeper applications have their own, faster cadence.
         if let Some(index) = recharge_index(frame, actor) {
-            if let Ok(Fields::BuffApplication(mut pulse)) = frame.phase1_declare_aoi[index].fields()
-            {
-                pulse.prefix.instance = room.allocate_combat_buff_instance();
-                frame.phase1_declare_aoi[index] =
-                    pulse.to_message().expect("compact Rise recharge");
-            }
             frame.phase1_declare_aoi.insert(
                 index + 1,
                 SoloStructure::shop_allow_purchase_message(
@@ -399,16 +422,17 @@ pub(super) fn sync(room: &mut Room, seat: usize, frame: &mut SeatTickFrame) {
         let world = &room.world;
         let view = &mut room.scene_views[seat];
         let icon = periodic_instance(Buff::ShopCanShopIcon, hero);
-        let allow = periodic_instance(Buff::ShopAllowStorePurchase, hero);
+
         if let Some(keeper) = keeper {
             let due = view.rise_shop_refresh.get(&hero).copied();
-            if due.is_some_and(|tick| world.tick < tick) {
+            if due.is_some_and(|grant| world.tick < grant.refresh) {
                 continue;
             }
             let source = match keeper {
                 SoloStructure::BASE_SHOP_LEFT_ACTOR | SoloStructure::BASE_SHOP_RIGHT_ACTOR => actor,
                 _ => keeper,
             };
+            let allow = room.allocate_combat_buff_instance();
             out.push(SoloStructure::shop_allow_purchase_message(
                 actor, source, allow,
             ));
@@ -417,12 +441,15 @@ pub(super) fn sync(room: &mut Room, seat: usize, frame: &mut SeatTickFrame) {
                 // carries the same permanent icon with extended stack data.
                 out.push(compact_icon(actor, icon));
             }
-            view.rise_shop_refresh.insert(hero, world.tick + TICK_HZ);
-        } else if view.rise_shop_refresh.remove(&hero).is_some()
-            && (index == seat || view.knows(hero))
+            room.scene_views[seat]
+                .rise_shop_refresh
+                .insert(hero, ShopGrant::new(allow, world.tick));
+        } else if let Some(grant) = view.rise_shop_refresh.remove(&hero)
+            && (index == seat || known)
         {
-            for instance in [icon, allow] {
-                out.push(cancel(actor, instance));
+            out.push(cancel(actor, icon));
+            if world.tick < grant.expires {
+                out.push(cancel(actor, grant.instance));
             }
         }
     }
@@ -633,10 +660,47 @@ mod tests {
         );
     }
 
-    #[test]
-    fn opening_preserves_fountain_order_and_store_operand() {
+    #[tokio::test]
+    async fn store_exit_cancels_only_the_latest_unexpired_permission() {
+        for elapsed in [1, STORE_LIFETIME] {
+            let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+            let mut room = shared.lock().unwrap();
+            let actor = u32::from(wire_id(room.world.entities[0].id));
+            let [first, latest] = [TICK_HZ, 2 * TICK_HZ].map(|tick| {
+                shop_tick(&mut room, tick, actor, None)
+                    .iter()
+                    .find_map(|message| match message.fields() {
+                        Ok(Fields::BuffApplication(app))
+                            if app.prefix.definition == Buff::ShopAllowStorePurchase.as_raw() =>
+                        {
+                            Some(app.prefix.instance)
+                        }
+                        _ => None,
+                    })
+                    .expect("store permission")
+            });
+            assert!(first != 0 && latest != 0 && first != latest);
+            room.world
+                .entities
+                .set_position(0, Position { x: 0., y: 0. });
+            let exit = shop_tick(&mut room, 2 * TICK_HZ + elapsed, actor, None);
+            let cancels: Vec<_> = exit
+                .iter()
+                .filter_map(Message::buff_mutation)
+                .filter(|m| m.change == BuffChange::Cancel)
+                .map(|m| m.instance)
+                .collect();
+            assert!(!cancels.contains(&first));
+            assert_eq!(cancels.contains(&latest), elapsed < STORE_LIFETIME);
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_preserves_fountain_order_and_store_operand() {
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let room = shared.lock().unwrap();
         let mut out = Vec::new();
-        opening(&mut View::default(), 1, &mut out);
+        opening(&room, 1, &mut out);
         let observed = out
             .iter()
             .map(|message| {

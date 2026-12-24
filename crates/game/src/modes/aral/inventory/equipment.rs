@@ -16,6 +16,7 @@ pub(crate) enum Change {
     },
     Consume {
         travel_speed: f32,
+        cancel_travel_boots: bool,
         retained: Option<RemainingEquipment>,
     },
     Sell {
@@ -134,6 +135,10 @@ fn controllers(item: BasicItem) -> &'static [Buff] {
         .iter()
         .find(|(kind, _)| *kind == item)
         .map_or(&[], |(_, defs)| *defs)
+}
+
+pub(crate) fn has_travel_boots(item: BasicItem) -> bool {
+    controllers(item).contains(&ItemTravelBoots)
 }
 
 pub(crate) fn is_controller(buff: Buff) -> bool {
@@ -324,7 +329,20 @@ pub(crate) fn append(
     for &buff in effects {
         // ARAL already owns the shared travel controller at scene opening.
         // A fresh scene redeclares it once through hero_passives::aral.
-        if buff == Buff::ItemTravel && (restore || matches!(change, Change::Sell { .. })) {
+        if buff == ItemTravel {
+            continue;
+        }
+        // Only receivers that saw the component can retire its controller.
+        // The replacement tier supplies its own grant after the item receipt.
+        if buff == ItemTravelBoots
+            && matches!(
+                change,
+                Change::Consume {
+                    cancel_travel_boots: false,
+                    ..
+                }
+            )
+        {
             continue;
         }
         // Multiple items can own one controller. Keep it until its last
@@ -424,6 +442,69 @@ pub(crate) fn append(
                 }
                 .message(),
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::replication::mirror::ClientActorMirror;
+    use halcyon_protocol::{Fields, HeroSpawnBody};
+
+    #[test]
+    fn boot_upgrades_preserve_scene_travel_and_only_cancel_observed_controllers() {
+        for upgrade in [
+            BasicItem::WarTreads,
+            BasicItem::HalcyonChargers,
+            BasicItem::JourneyBoots,
+        ] {
+            let mut world = World::from_data(19, 6, halcyon_data::GameData::builtin()).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.use_aral_lane().unwrap();
+            world.entities.set_gold(0, 50_000);
+            let boots = world.purchase(1, BasicItem::TravelBoots).unwrap();
+            let mut first = Vec::new();
+            messages::append_purchase(&mut first, &world, &boots, true);
+            let next = world.purchase(1, upgrade).unwrap();
+            assert!(next.consumed.contains(&boots.granted));
+            let grants = |batch: &[Message], buff: Buff| {
+                batch
+                    .iter()
+                    .filter(|m| {
+                        matches!(m.fields(),
+                Ok(Fields::BuffApplication(app)) if app.prefix.definition == buff.as_raw())
+                    })
+                    .count()
+            };
+            assert_eq!(grants(&first, ItemTravel), 0);
+            assert_eq!(grants(&first, ItemTravelBoots), 1);
+            for observed in [true, false] {
+                let mut mirror = ClientActorMirror::default();
+                mirror.observe_declaration(
+                    &HeroSpawnBody::new(273, 0, 1500, 1, 16).encode(),
+                    0,
+                    true,
+                );
+                if observed {
+                    mirror.observe_batch(&first, 0);
+                }
+                let mut batch = Vec::new();
+                messages::append_purchase_for(&mut batch, &world, &next, true, Some(&mirror));
+                let shared = upgrade != BasicItem::JourneyBoots;
+                assert_eq!(grants(&batch, ItemTravel), 0);
+                assert_eq!(grants(&batch, ItemTravelBoots), usize::from(shared));
+                let cancels = |buff| {
+                    batch.iter().any(|m| {
+                        m.buff_mutation().is_some_and(|change| {
+                            change.instance == periodic_instance(buff, 1)
+                                && change.change == BuffChange::Cancel
+                        })
+                    })
+                };
+                assert!(!cancels(ItemTravel));
+                assert_eq!(cancels(ItemTravelBoots), observed);
+            }
         }
     }
 }

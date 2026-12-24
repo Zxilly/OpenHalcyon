@@ -812,6 +812,7 @@ pub(crate) struct MirroredActor {
     pub(crate) shields: ActorShieldState,
     /// Last advertised expiry by instance. Explicit mutations retire entries.
     pub(crate) active_buffs: HashMap<u32, u64>,
+    pub(crate) rise_homeguard: Option<u32>,
     /// Actual grants survive loss of sight. Rechecking source visibility
     /// instead would slow a continuously connected client twice.
     slow_grants: Vec<(u32, u32, BuffDefinition)>,
@@ -1152,6 +1153,7 @@ impl ClientActorMirror {
                 inventory_instances: Default::default(),
                 shields: ActorShieldState::default(),
                 active_buffs: HashMap::new(),
+                rise_homeguard: None,
                 slow_grants: Vec::new(),
                 active_move: None,
                 stopped_sent: true,
@@ -1516,7 +1518,14 @@ impl ClientActorMirror {
                     actor.last_known_hp = 0.0;
                     actor.active_move = None;
                     actor.stopped_sent = true;
-                    actor.active_buffs.clear();
+                    // Equipment survives death. Preserve the witnessed Travel Boots
+                    // controller so an upgrade after respawn can retire it.
+                    let boots = crate::modes::scene::spawn_stage::periodic_instance(
+                        BuffDefinition::ItemTravelBoots,
+                        id,
+                    );
+                    actor.active_buffs.retain(|&instance, _| instance == boots);
+                    actor.rise_homeguard = None;
                     actor.slow_grants.clear();
                     actor.shields = ActorShieldState::default();
                 }
@@ -1620,6 +1629,13 @@ impl ClientActorMirror {
                     {
                         unit.revealed_until = until;
                     }
+                    if buff.prefix.definition
+                        == BuffDefinition::SpawnStageMidMatchSpeedBoost.as_raw()
+                    {
+                        actor.rise_homeguard = Some(buff.prefix.instance);
+                    }
+                    // Fresh pulse handles expire locally without an explicit cancel.
+                    actor.active_buffs.retain(|_, end| *end > tick);
                     actor.active_buffs.insert(buff.prefix.instance, until);
                     actor.slow_grants.retain(|&(id, _, _)| {
                         id != buff.prefix.instance
@@ -1643,6 +1659,9 @@ impl ClientActorMirror {
                         }
                     } else {
                         actor.active_buffs.remove(&mutation.instance);
+                        if actor.rise_homeguard == Some(mutation.instance) {
+                            actor.rise_homeguard = None;
+                        }
                         actor
                             .slow_grants
                             .retain(|&(id, _, _)| id != mutation.instance);

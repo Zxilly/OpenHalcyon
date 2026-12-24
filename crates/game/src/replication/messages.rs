@@ -724,6 +724,16 @@ pub(crate) fn append_purchase(
     receipt: &halcyon_sim::Purchase,
     include_item_changes: bool,
 ) {
+    append_purchase_for(out, world, receipt, include_item_changes, None);
+}
+
+pub(crate) fn append_purchase_for(
+    out: &mut Vec<Message>,
+    world: &World,
+    receipt: &halcyon_sim::Purchase,
+    include_item_changes: bool,
+    mirror: Option<&super::mirror::ClientActorMirror>,
+) {
     let actor = u32::from(wire_id(receipt.actor));
     out.push(
         ResourceChange {
@@ -739,6 +749,19 @@ pub(crate) fn append_purchase(
     if !include_item_changes {
         return;
     }
+    let travel_boots_active = match mirror {
+        Some(view) => view.get(receipt.actor).is_some_and(|hero| {
+            hero.active_buffs
+                .contains_key(&crate::modes::scene::spawn_stage::periodic_instance(
+                    halcyon_protocol::BuffDefinition::ItemTravelBoots,
+                    receipt.actor,
+                ))
+        }),
+        None => receipt
+            .consumed
+            .iter()
+            .any(|used| equipment::has_travel_boots(used.kind)),
+    };
     for used in &receipt.consumed {
         equipment::append(
             out,
@@ -747,6 +770,7 @@ pub(crate) fn append_purchase(
             used.kind,
             EquipmentChange::Consume {
                 travel_speed: receipt.removed_travel_speed(),
+                cancel_travel_boots: travel_boots_active,
                 retained: receipt.retained,
             },
         );

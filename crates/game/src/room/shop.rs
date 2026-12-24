@@ -130,7 +130,13 @@ impl Room {
     fn commit_purchase(&mut self, i: usize, actor: u32, item: u32, receipt: Purchase) -> Batch {
         let actor_id = self.world.entities[i].id;
         let mut ack = vec![halcyon_protocol::BuyItemBody { actor, item }.encode()];
-        messages::append_purchase(&mut ack, &self.world, &receipt, true);
+        messages::append_purchase_for(
+            &mut ack,
+            &self.world,
+            &receipt,
+            true,
+            Some(&self.scene_views[i].mirror),
+        );
         let tick = self.world.tick;
         if let Some(view) = self.scene_views.get_mut(i) {
             view.mirror.observe_batch(&ack, tick);

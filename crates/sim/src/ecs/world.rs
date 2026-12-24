@@ -1584,7 +1584,9 @@ impl Room<'_> {
         // Waterwall (ARAL 04 #22193), Vanguard, Arc Recursion and Reinforced
         // Walls and Healing Treants own their barrier marks. Keep independent, longer-lived
         // barriers in the ordinary status stream.
-        if status.barrier_until > tick
+        // Towers and armories already expose their backdoor barrier as a resource.
+        if !matches!(e.kind, Kind::Tower | Kind::Armory)
+            && status.barrier_until > tick
             && status.barrier > 0.0
             && status.waterwall_until != Some(status.barrier_until)
             && !self.active_treant_buffs(actor_id).any(|grant| {

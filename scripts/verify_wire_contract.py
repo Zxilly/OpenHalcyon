@@ -2394,18 +2394,19 @@ def buff_lifecycle_check(records):
         elif op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
             key = struct.unpack_from(">II", body)
             grant = end(key)
-            # A completed Withdraw sends CancelBuff, teleport and TimeoutBuff
-            # on the same tick. Allow that one callback, never a second cancel.
+            # c65272bb at 120.872s sends TimeoutBuff before CancelBuff.
+            # Accept one complementary Withdraw callback in either order.
             callback = withdraw_callbacks.pop(key, None)
             if grant is None:
-                if op == OP_TIMEOUT_BUFF and callback == (ci, t):
+                if callback == (ci, t, op):
                     continue
                 # Only a previously unknown grant can predate the recording.
                 if key in seen or t >= first_time + ORPHAN_GRACE_SECONDS:
                     orphans.append(f"t={t:.2f} actor {key[0]} instance {key[1]}")
                 seen.add(key)
-            elif op == OP_CANCEL_BUFF and grant[0] == WITHDRAW:
-                withdraw_callbacks[key] = ci, t
+            elif grant[0] == WITHDRAW:
+                expected = OP_CANCEL_BUFF if op == OP_TIMEOUT_BUFF else OP_TIMEOUT_BUFF
+                withdraw_callbacks[key] = ci, t, expected
         elif op == OP_DESTROY_ENTITY and len(body) >= 4:
             actor = struct.unpack_from(">I", body)[0]
             for key in [key for key in live if key[0] == actor]:

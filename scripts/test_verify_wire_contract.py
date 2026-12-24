@@ -2238,6 +2238,17 @@ class StatefulInvariantTests(unittest.TestCase):
         self.assertTrue(self.audit(*withdraw, timeout, strict=True)[name]["pass"])
         self.assertFalse(self.audit(*withdraw, timeout, timeout, strict=True)[name]["pass"])
 
+    def test_withdraw_timeout_allows_one_same_tick_cancel(self):
+        name = "buff_instance_lifecycle_valid"
+        grant = self.grant(16.0, 7, definition=25)
+        timeout = frame(20.0, 0x0446, struct.pack(">II", self.ACTOR, 7))
+        cancel = self.cancel(20.0, 7)
+        self.assertTrue(self.audit(grant, timeout, cancel, strict=True)[name]["pass"])
+        for tail in [(cancel, cancel), (timeout,), (self.cancel(20.1, 7),)]:
+            self.assertFalse(self.audit(grant, timeout, *tail, strict=True)[name]["pass"])
+        other = self.grant(16.0, 7, definition=501)
+        self.assertFalse(self.audit(other, timeout, cancel, strict=True)[name]["pass"])
+
     def test_buff_instance_id_out_of_range_and_duplicate_live_fails(self):
         name = "buff_instance_lifecycle_valid"
         self.assertFalse(self.audit(self.grant(5.0, 0))[name]["pass"])

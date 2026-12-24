@@ -94,6 +94,10 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                 super::tick_sync::append_blitz_score_snapshot(&mut out, owner);
                 messages::append_dead_hero_reconnect_state(&mut out, &room.world, owner.id);
             }
+            if owner.hp() > 0. {
+                out.push(scene::owner_shop_icon(room, seat));
+                room.scene_views[seat].shop_can_icon_sent = true;
+            }
         }
         sync_opening_visibility(room, team, Some(&declared), &mut out);
         out.extend(room.recommended_paths(Some(team)));
@@ -599,14 +603,9 @@ fn append_opening_with_slot(
                             scene::spawn_stage::opening_blitz_mode_buffs(&room.world, e.id, batch);
                         }
                         if room.standard_blitz_pvp() && room.world.blitz_prep_active() {
-                            scene::spawn_stage::standard_blitz_pad(
-                                e.id,
-                                room.world.tick,
-                                true,
-                                batch,
-                            );
+                            scene::spawn_stage::standard_blitz_pad(room, e.id, true, batch);
                         }
-                        scene::spawn_stage::opening(&room.world, e.id, batch);
+                        scene::spawn_stage::opening(room, e.id, batch);
                     }
                     let visible_to_viewer = team.is_none_or(|side| room.world.visible(side, &e));
                     if visible_to_viewer {
@@ -663,9 +662,9 @@ fn append_opening_with_slot(
         room.ability_wire.append_boomstick_overrides(batch);
         for hero in initial_roster() {
             if room.standard_blitz_pvp() {
-                scene::spawn_stage::standard_blitz_pad(hero.id, room.world.tick, true, batch);
+                scene::spawn_stage::standard_blitz_pad(room, hero.id, true, batch);
             } else {
-                scene::spawn_stage::opening(&room.world, hero.id, batch);
+                scene::spawn_stage::opening(room, hero.id, batch);
             }
         }
     }

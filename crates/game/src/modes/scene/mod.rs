@@ -322,9 +322,17 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
             if is_hero && e_hp <= 0.0 {
                 messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
             } else if is_hero {
-                spawn_stage::opening(&room.world, e.id, &mut out);
+                spawn_stage::opening(room, e.id, &mut out);
                 if initial && room.known_queue == Some(KnownQueue::SoloBots) {
-                    rise_shop::opening(&mut room.scene_views[seat], e.id, &mut out);
+                    let grant = rise_shop::opening(room, e.id, &mut out);
+                    room.scene_views[seat].rise_shop_refresh.insert(e.id, grant);
+                } else if room.known_queue == Some(KnownQueue::SoloBots) {
+                    rise_shop::restore_respawn(
+                        &room.world,
+                        idx,
+                        &mut room.scene_views[seat],
+                        &mut out,
+                    );
                 }
                 if visible {
                     if !initial {
@@ -492,6 +500,47 @@ pub(super) fn shop_peer_channel(seat: &Seat) -> Option<usize> {
     }
 }
 
+/// Only the newest permission can be interrupted. Earlier pulses time out locally.
+#[derive(Clone, Copy)]
+pub(crate) struct ShopGrant {
+    instance: u32,
+    refresh: u64,
+    expires: u64,
+}
+
+impl ShopGrant {
+    fn new(instance: u32, tick: u64) -> Self {
+        Self {
+            instance,
+            refresh: tick + halcyon_sim::TICK_HZ,
+            expires: tick + 3 * halcyon_sim::TICK_HZ / 2,
+        }
+    }
+}
+
+const SHOP_ICON_INSTANCE_BASE: u32 = 0x10_0000;
+
+// A public respawn names the same icon on every seat and after a reconnect.
+// The simulation retains the spawn tick until the hero dies again.
+pub(super) fn respawn_icon(actor: u32, tick: u64) -> u32 {
+    const RESPAWN_ICON_BASE: u32 = 0x3300_0000;
+    const TICK_BITS: u32 = 20;
+    const TICK_MASK: u32 = (1 << TICK_BITS) - 1;
+    let index = actor - u32::from(messages::wire_id(1));
+    RESPAWN_ICON_BASE | (index << TICK_BITS) | (tick as u32 & TICK_MASK)
+}
+
+pub(super) fn owner_shop_icon(room: &Room, seat: usize) -> Message {
+    let actor = u32::from(messages::wire_id(room.world.entities[seat].id));
+    let tick = room.world.entities.respawn_tick(seat);
+    let instance = if tick != 0 && tick <= room.world.tick {
+        respawn_icon(actor, tick)
+    } else {
+        SHOP_ICON_INSTANCE_BASE + seat as u32
+    };
+    SoloStructure::shop_can_icon_message(actor, instance)
+}
+
 /// Synchronizes shopkeeper declarations (`329`/`330` on 5v5), `Buff_Shop_CanShopIcon` (`173`),
 /// and `Buff_Shop_AllowStorePurchase` (`174`) directly into per-seat `FrameFlush` buffers.
 pub(crate) fn collect_shops_into_frames(
@@ -572,6 +621,14 @@ pub(crate) fn collect_shops_into_frames(
             rise_shop::sync(room, seat_idx, seat_frame);
             continue;
         }
+        if room.known_queue == Some(KnownQueue::BlitzBotsSolo)
+            && room.world.entities.hp(seat_idx) <= 0.
+        {
+            // Death clears the owner's icon. Reissue it on the next living frame.
+            room.scene_views[seat_idx].shop_can_icon_sent = false;
+            room.scene_views[seat_idx].shop_allow_active_instance = None;
+            continue;
+        }
         let wire_actor = u32::from(messages::wire_id(actor_id));
         if room.standard_blitz_pvp()
             && room.scene_views[seat_idx]
@@ -591,10 +648,7 @@ pub(crate) fn collect_shops_into_frames(
         if !room.scene_views[seat_idx].shop_can_icon_sent {
             seat_frame
                 .phase5_cleanup_clock
-                .push(SoloStructure::shop_can_icon_message(
-                    wire_actor,
-                    0x10_0000 + seat_idx as u32,
-                ));
+                .push(owner_shop_icon(room, seat_idx));
             room.scene_views[seat_idx].shop_can_icon_sent = true;
         }
         let allow_msg = match mode {
@@ -608,12 +662,9 @@ pub(crate) fn collect_shops_into_frames(
                 .map(|keeper| (keeper, Some(store_operand))),
         };
         if let Some((keeper_actor, store_operand)) = allow_msg {
-            let due = room.scene_views[seat_idx].shop_allow_next_tick;
-            if due.is_none_or(|tick| room.world.tick >= tick) {
-                // Reuse one stable Buff_Shop_AllowStorePurchase (174) instance per seat so
-                // 1 Hz refreshes overwrite in place instead of accumulating leaked instances.
-                const SHOP_ALLOW_INSTANCE_BASE: u32 = 0x20_0000;
-                let instance = SHOP_ALLOW_INSTANCE_BASE + seat_idx as u32;
+            let due = room.scene_views[seat_idx].shop_allow_active_instance;
+            if due.is_none_or(|grant| room.world.tick >= grant.refresh) {
+                let instance = room.allocate_combat_buff_instance();
                 seat_frame.phase5_cleanup_clock.push(match store_operand {
                     Some(op) => SoloStructure::shop_allow_purchase_for_store(
                         wire_actor,
@@ -627,24 +678,20 @@ pub(crate) fn collect_shops_into_frames(
                         instance,
                     ),
                 });
-                room.scene_views[seat_idx].shop_allow_active_instance = Some(instance);
-                room.scene_views[seat_idx].shop_allow_next_tick =
-                    Some(room.world.tick + halcyon_sim::TICK_HZ);
+                room.scene_views[seat_idx].shop_allow_active_instance =
+                    Some(ShopGrant::new(instance, room.world.tick));
             }
-        } else if let Some(active_instance) =
-            room.scene_views[seat_idx].shop_allow_active_instance.take()
-        {
-            room.scene_views[seat_idx].shop_allow_next_tick = None;
-            if let Ok(cancel) = (BuffMutation {
+        } else if let Some(grant) = room.scene_views[seat_idx].shop_allow_active_instance.take()
+            && room.world.tick < grant.expires
+            && let Ok(cancel) = (BuffMutation {
                 target: wire_actor,
-                instance: active_instance,
+                instance: grant.instance,
                 change: BuffChange::Cancel,
                 padding: &[],
             })
             .to_message()
-            {
-                seat_frame.phase5_cleanup_clock.push(cancel);
-            }
+        {
+            seat_frame.phase5_cleanup_clock.push(cancel);
         }
     }
 }
