@@ -161,6 +161,7 @@ async fn twirling_silver_rejoin_and_death_use_the_original_grant_after_learning_
     let original = samples(2);
     aral(EntityTemplate::Ringo, |r, rx| {
         r.world.entities.set_position(1, Position { x: 1., y: 4. });
+        let baseline = r.world.hero_stat_layers(0).attack_speed_bonus;
         cast(r, 4, AbilitySlot::B);
         let sent = advance(r, rx, 5);
         let mut applied = AttributeChange::read(&original[&22227]).unwrap();
@@ -191,13 +192,10 @@ async fn twirling_silver_rejoin_and_death_use_the_original_grant_after_learning_
             assert_eq!(resume.instance, live.instance);
             assert!(resume.duration() > 0. && resume.duration() < live.duration());
             assert_eq!(
-                opening
-                    .iter()
-                    .filter_map(speed)
-                    .filter(|s| s.source == applied.source)
-                    .collect::<Vec<_>>(),
-                [applied]
+                opening_hero(&opening, 1500).attack_speed_bonus,
+                baseline + applied.value
             );
+            assert!(opening.iter().find_map(speed).is_none());
         }
         r.world.command(2, Command::Attack(1)).unwrap();
         let mut events = Vec::new();

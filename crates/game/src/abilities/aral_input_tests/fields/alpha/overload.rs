@@ -328,6 +328,7 @@ async fn overclock_reapplies_at_cap_and_expires_as_one_four_stack_grant() {
         Some(EntityTemplate::Varya),
         |r, rx| {
             setup(r, true);
+            let baseline = r.world.hero_stat_layers(0).attack_speed_bonus;
             let mut first = [0; 2];
             let mut ids = BTreeSet::new();
             for attempt in 1..=5 {
@@ -387,12 +388,10 @@ async fn overclock_reapplies_at_cap_and_expires_as_one_four_stack_grant() {
                         .collect::<Vec<_>>(),
                     [active.stacks as u16; 2]
                 );
+                assert!(resume.iter().find_map(speed).is_none());
                 assert_eq!(
-                    resume.iter().filter_map(speed).collect::<Vec<_>>(),
-                    [AttributeChange {
-                        value: total,
-                        ..expected
-                    }]
+                    opening_hero(&r.spawn_view(Some(0)), 1500).attack_speed_bonus,
+                    baseline + total
                 );
                 advance(r, rx, TICK_HZ / 2);
             }

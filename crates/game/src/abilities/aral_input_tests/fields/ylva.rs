@@ -408,6 +408,7 @@ async fn ylva_minion_fangs_split_power_and_run_each_talent_at_the_landing() {
             r.world.entities.set_max_hp(i, 3000.);
             r.world.entities.set_hp(i, 3000.);
             let victim = u32::from(wire_id(r.world.entities[i].id));
+            let baseline = r.world.hero_stat_layers(0).attack_speed_bonus;
             let sent = cast(r, rx, i, &f, release, anchor);
             let start = sent
                 .iter()
@@ -451,15 +452,24 @@ async fn ylva_minion_fangs_split_power_and_run_each_talent_at_the_landing() {
                 check_mine_seek(r, 0, actor, &resumed, true);
                 check_mine_seek(r, 0, actor, &observer, true);
             }
-            let speed = resumed
-                .iter()
-                .find(|m| {
-                    AttributeChange::read(m).is_some_and(|c| {
-                        c.actor == 1500 && c.index == NativeItemStat::AttackSpeed.wire_index()
-                    })
-                })
-                .unwrap();
-            check_attribute(speed, &f[&(first + 6 * parts + 1)], 1500);
+            let adrenaline =
+                |m: &Message| marker(m, BuffDefinition::YlvaBAdrenaline).map(|b| b.instance);
+            let live = sent.iter().find_map(adrenaline).unwrap();
+            let bonus = AttributeChange::read(&f[&(first + 6 * parts + 1)]).unwrap();
+            for opening in late_openings(r) {
+                assert_eq!(
+                    opening.iter().filter_map(adrenaline).collect::<Vec<_>>(),
+                    [live]
+                );
+                let spawn = opening_hero(&opening, 1500);
+                assert_eq!(spawn.attack_speed_bonus, baseline + bonus.value);
+                assert!(
+                    !opening
+                        .iter()
+                        .filter_map(AttributeChange::read)
+                        .any(|c| c.actor == 1500 && c.index == bonus.index)
+                );
+            }
             if end != 0 {
                 let expired = advance(r, rx, 3 * TICK_HZ + 2);
                 let change = expired

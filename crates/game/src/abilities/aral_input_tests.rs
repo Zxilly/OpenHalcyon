@@ -64,6 +64,38 @@ pub(crate) fn aral(
     aral_with_opponent(hero, None, test)
 }
 
+/// Exercise both ways of merging native effects with the actor status snapshot.
+fn late_openings(r: &Room) -> [Vec<Message>; 2] {
+    use crate::replication::slots::tower_aggro::{ObserverScene, View};
+    let mut view = View::default();
+    let (mut observer, statuses) = r.spawn_declarations(None);
+    ObserverScene::new(r).unwrap().prepare(
+        &r.world,
+        &r.picks,
+        r.data.as_deref(),
+        &mut view,
+        &mut observer,
+        false,
+    );
+    statuses.append_registered(&r.world, &r.ability_wire, &mut view, &mut observer);
+    r.ability_wire
+        .append_observer_frames(&r.world, &view, &mut observer);
+    let team = r.world.entities[0].team;
+    let mut reconnect = r.spawn_view(Some(team));
+    r.ability_wire
+        .append_reconnect_frames(&r.world, team, &mut reconnect);
+    [observer, reconnect]
+}
+
+fn opening_hero(batch: &[Message], actor: u32) -> HeroSpawnBody {
+    batch
+        .iter()
+        .filter(|m| m.is(Opcode::HeroSpawn))
+        .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+        .find(|spawn| spawn.actor == actor)
+        .unwrap()
+}
+
 fn aral_with_opponent(
     hero: EntityTemplate,
     first: Option<EntityTemplate>,

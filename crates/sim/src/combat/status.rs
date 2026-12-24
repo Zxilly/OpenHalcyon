@@ -244,6 +244,9 @@ pub(crate) struct Status {
     pub(crate) flask_energy_per_tick: f32,
     pub(crate) barrier: f32,
     pub(crate) barrier_until: u64,
+    /// Only an ability whose deadline owns the shared pool can name a caster.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) ability_barrier: Option<AbilityBarrier>,
     /// Earliest tick at which a Solo structure may rebuild its backdoor barrier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) backdoor_return: Option<u64>,
@@ -269,7 +272,20 @@ pub(crate) struct Status {
     pub(crate) attack_reveal_until: [u64; 2],
 }
 
+#[derive(Clone, Copy, Debug, Serialize)]
+pub(crate) struct AbilityBarrier {
+    pub caster: u32,
+    pub until: u64,
+}
+
 impl Status {
+    pub(crate) fn record_ability_barrier(&mut self, caster: u32, until: u64) {
+        if until >= self.barrier_until {
+            self.ability_barrier = Some(AbilityBarrier { caster, until });
+            self.barrier_until = until;
+        }
+    }
+
     pub(crate) fn clear_movement_impairments(&mut self) {
         if let Some(grant) = self.displacement.as_mut() {
             grant.lock.stun = None;

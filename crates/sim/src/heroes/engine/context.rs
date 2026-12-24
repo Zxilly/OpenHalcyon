@@ -826,6 +826,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
                 self.room.entities.level(target_idx),
             );
         let until = self.tick + seconds_to_ticks(duration_sec).max(1);
+        let caster = self.caster_id();
         {
             let status = self.room.entities.status_mut(target_idx);
             let prev = if status.barrier_until > self.tick {
@@ -838,7 +839,7 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
             } else {
                 status.barrier = prev.max(scaled);
             }
-            status.barrier_until = status.barrier_until.max(until);
+            status.record_ability_barrier(caster, until);
         }
         self.room.entities.sync_shield_state(target_idx, self.tick);
     }

@@ -1308,6 +1308,9 @@ pub(crate) fn grant_barrier(
     let final_amount = base_amount * amp * mw * entities.recovery_multiplier(target_idx);
     {
         let status = entities.status_mut(target_idx);
+        if tick + duration >= status.barrier_until {
+            status.ability_barrier = None;
+        }
         if status.barrier_until > tick {
             status.barrier = status.barrier.max(final_amount);
             status.barrier_until = status.barrier_until.max(tick + duration);

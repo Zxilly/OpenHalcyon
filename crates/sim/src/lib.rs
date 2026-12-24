@@ -48,6 +48,7 @@ pub use ecs::score::{
 pub use ecs::world::{
     Command, Entity, FlatSpeedDecay, HeroStatLayers, HeroWireItemSlot, Kind, MoveSpeedSnapshot,
     Position, Room, RoomState, SlowOrigin, TICK_HZ, World, rules_digest, rules_version,
+    sim_buff_instance,
 };
 pub use halcyon_data::RULES_VERSION;
 pub use heroes::engine::spin_up::{SPIN_UP_ATTACK_SPEED, SPIN_UP_MOVE_SPEED};

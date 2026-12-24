@@ -502,6 +502,7 @@ async fn amael_dash_credits_precede_contacts_and_survive_weapon_expiry() {
         let at = verify(&first, &f, 4098);
         marker(&first[at + 3], &f[&4101]);
         assert_eq!(r.world.amael_empower_meter(1), 1);
+        let base = r.world.hero_stat_layers(0).wp_bonus;
         let second = release_b(r, rx, &f);
         let at = verify(&second, &f, 4360);
         for i in [3, 4, 6] {
@@ -516,19 +517,30 @@ async fn amael_dash_credits_precede_contacts_and_survive_weapon_expiry() {
             r.ability_wire
                 .reconnect_frames(&r.world, &r.scene_views[0], 0)
         };
-        let session = reconnect(r);
-        assert_eq!(pose_instances(&session, Def::AmaelPowerPoseDamage), [pose]);
-        assert_eq!(pose_instances(&session, Def::AmaelPowerReady), [ready]);
-        assert_eq!(
-            session
-                .iter()
-                .filter_map(Attribute::read)
-                .filter(|a| *a == bonus)
-                .count(),
-            1
-        );
+        let power = |m: &Message| {
+            Attribute::read(m).filter(|a| {
+                a.actor == bonus.actor && a.index == bonus.index && a.layer == bonus.layer
+            })
+        };
+        let displayed = late_openings(r).map(|opening| {
+            assert_eq!(pose_instances(&opening, Def::AmaelPowerPoseDamage), [pose]);
+            assert_eq!(pose_instances(&opening, Def::AmaelPowerReady), [ready]);
+            let spawn = opening_hero(&opening, bonus.actor);
+            assert_eq!(spawn.weapon_power_bonus, base + bonus.value);
+            assert!(opening.iter().find_map(power).is_none());
+            spawn.weapon_power_bonus
+        });
+        let mut observer = r.test_spectator(&[0]);
         let elapsed = advance(r, rx, 11 * TICK_HZ);
         let refund = pose_delta(&f, 5314);
+        let observed = std::iter::from_fn(|| observer.try_recv().ok())
+            .flatten()
+            .filter_map(|m| power(&m))
+            .collect::<Vec<_>>();
+        assert_eq!(observed, [refund]);
+        assert_eq!(displayed[0] + observed[0].value, base);
+        assert_eq!(displayed[1] + refund.value, base);
+        assert_eq!(r.world.hero_stat_layers(0).wp_bonus, base);
         assert_eq!(
             elapsed
                 .iter()

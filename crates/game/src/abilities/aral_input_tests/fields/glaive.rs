@@ -111,6 +111,42 @@ fn attack(
 }
 
 #[tokio::test]
+async fn late_openings_restore_only_per_hit_bloodsong_grants() {
+    aral(EntityTemplate::Glaive, |r, rx| {
+        setup(r);
+        r.world.entities.set_ability_ranks(0, [0, 0, 1]);
+        let instances = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(grant)
+                .filter(|b| b.prefix.target == 1500 && b.prefix.definition == STACK.as_raw())
+                .map(|b| b.prefix.instance)
+                .collect::<Vec<_>>()
+        };
+        let mut live = instances(&attack(r, rx, 1, 2));
+        live.extend(instances(&attack(r, rx, 1, 2)));
+        assert_eq!(live.len(), 2);
+        assert_ne!(live[0], live[1]);
+        let aggregate = r
+            .world
+            .active_actor_buffs(1)
+            .into_iter()
+            .find(|b| b.kind == halcyon_sim::SimBuffKind::GlaiveBloodsongStack)
+            .unwrap();
+        assert_eq!(aggregate.stacks, 2);
+        for opening in late_openings(r) {
+            assert_eq!(instances(&opening), live);
+            assert!(
+                !opening
+                    .iter()
+                    .filter_map(Message::buff_stack)
+                    .any(|s| s.target == 1500 && s.instance == aggregate.instance)
+            );
+        }
+    });
+}
+
+#[tokio::test]
 async fn glaive_learn_and_clear_match_the_recorded_controller_and_both_stat_layers() {
     let f = fixture();
     aral(EntityTemplate::Glaive, |r, rx| {

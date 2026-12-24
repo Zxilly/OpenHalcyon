@@ -516,12 +516,9 @@ fn append_allowed_buffs(
         {
             continue;
         }
-        let Some(definition) = crate::abilities::hero_wire::resolve_sim_buff_for_actor(
-            world,
-            buff.target,
-            buff.source,
-            buff.kind,
-        ) else {
+        let Some(definition) =
+            crate::abilities::hero_wire::resolve_sim_buff_for_actor(world, &mut buff)
+        else {
             continue;
         };
         if buff.kind == SimBuffKind::FortifiedHealth {
@@ -3030,6 +3027,70 @@ mod tests {
         let mut view = View::default();
         view.declarations_at(&batch, 613);
         assert_eq!(view.mirror.get(1).unwrap().active_buffs[&7244], 617);
+    }
+
+    #[test]
+    fn protector_contract_on_idris_keeps_the_item_barrier() {
+        use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command};
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(7, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.select_hero(0, "Ringo", data).unwrap();
+        world.select_hero(2, "Idris", data).unwrap();
+        world.enable_builtin_hero_kits();
+        world.entities[0].inventory.push(halcyon_sim::HeldItem {
+            kind: BasicItem::ProtectorContract,
+            instance: 9001,
+        });
+        let origin = world.entities.position(0);
+        world.entities.set_position(
+            1,
+            Position {
+                x: origin.x + 2.,
+                ..origin
+            },
+        );
+        world.entities.set_position(2, origin);
+        world.entities.set_ability_ranks(0, [1, 0, 0]);
+        world.entities.set_energy(0, 1000.);
+        world
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Entity(2),
+                },
+            )
+            .unwrap();
+        for _ in 0..TICK_HZ {
+            world.step();
+        }
+        world.command(1, Command::Attack(2)).unwrap();
+        let barrier = (0..2 * TICK_HZ)
+            .find_map(|_| {
+                world.step();
+                world
+                    .active_actor_buffs(3)
+                    .into_iter()
+                    .find(|b| b.kind == SimBuffKind::Barrier)
+            })
+            .expect("Contract granted a barrier to nearby Idris");
+        let mut batch = Batch::new();
+        append_allowed_buffs(&world, &Default::default(), 3, |_| true, &mut batch);
+        let definitions = batch
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b)) if b.prefix.instance == barrier.instance => {
+                    Some(b.prefix.definition)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            definitions,
+            [BuffDefinition::ItemProtectorContractBarrier.as_raw()]
+        );
     }
 
     #[test]

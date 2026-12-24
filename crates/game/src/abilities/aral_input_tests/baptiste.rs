@@ -274,6 +274,72 @@ fn effect(
 }
 
 #[tokio::test]
+async fn late_openings_keep_bad_mojo_separate_from_ordained() {
+    use halcyon_protocol::BuffDefinition as Def;
+    use halcyon_sim::{AbilitySlot, CastTarget, Command};
+
+    for ordained in [false, true] {
+        aral(EntityTemplate::Baptiste, |r, rx| {
+            r.world.entities.set_ability_ranks(0, [1, 1, 0]);
+            r.world.entities.set_energy(0, 1000.);
+            let mut live = Vec::new();
+            let mut tick = |r: &mut Room| {
+                r.tick();
+                while let Ok(batch) = rx.try_recv() {
+                    live.extend(batch.into_records());
+                }
+            };
+            if ordained {
+                r.world
+                    .command(
+                        1,
+                        Command::Cast {
+                            slot: AbilitySlot::B,
+                            target: CastTarget::Entity(2),
+                        },
+                    )
+                    .unwrap();
+                for _ in 0..TICK_HZ {
+                    tick(r);
+                }
+            }
+            let aim = r.world.entities.position(1);
+            r.world
+                .command(
+                    1,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target: CastTarget::Point(aim),
+                    },
+                )
+                .unwrap();
+            for _ in 0..TICK_HZ {
+                tick(r);
+            }
+            assert_eq!(r.world.ordained_center(1, 2).is_some(), ordained);
+            let grants = |batch: &[Message], def| {
+                batch
+                    .iter()
+                    .filter_map(|m| effect(m, def))
+                    .filter(|b| b.prefix.target == 1501)
+                    .map(|b| (b.prefix.instance, b.extras.is_some()))
+                    .collect::<Vec<_>>()
+            };
+            let slow = grants(&live, Def::BaptisteACc);
+            let tether = grants(&live, Def::BaptisteBTetherTarget);
+            assert_eq!(slow.len(), 1);
+            assert!(!slow[0].1);
+            assert_eq!(tether.len(), usize::from(ordained));
+            for opening in late_openings(r) {
+                assert_eq!(grants(&opening, Def::BaptisteACc), slow);
+                assert_eq!(grants(&opening, Def::BaptisteBTetherTarget), tether);
+                assert!(grants(&opening, Def::Slow).is_empty());
+            }
+        });
+    }
+}
+
+#[tokio::test]
 async fn aral_ordained_uses_the_impact_position_and_expires_without_a_second_hit() {
     use halcyon_protocol::{BuffDefinition as Def, ImpactBody, PlayTargetAbilityBody};
     let rows = crate::modes::aral::fixtures::indexed(include_str!(

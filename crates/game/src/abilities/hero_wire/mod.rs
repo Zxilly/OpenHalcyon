@@ -1429,6 +1429,13 @@ impl AbilityWireState {
         };
         let replaced = self
             .movement_instances(tick)
+            // A per-hit grant can supersede a different simulation handle.
+            // Remove only the fallback slot, including its stack update.
+            .chain(bloodsong::aggregate_slots(self))
+            .chain(self.sim_buffs.iter().filter_map(|(&key, active)| {
+                (active.definition == BuffDefinition::BaptisteACc && !active.timer.elapsed(tick))
+                    .then_some(key)
+            }))
             .map(|(target, instance)| (u32::from(wire_id(target)), instance))
             .chain(frames.iter().filter_map(application_key))
             .collect::<BTreeSet<_>>();
@@ -1553,7 +1560,8 @@ impl AbilityWireState {
             self.resume_sight(world, view, viewer_team, out);
             self.resume_skye(tick, actor_visible, out);
         }
-        // Active authoritative buffs (`0x043E` + `0x0443` stacks).
+        // HeroSpawn already includes active weapon power and attack speed.
+        // Restore handles and stacks here. Only live transitions send deltas.
         for (&actor, step) in &self.idris_shroudsteps {
             if actor_visible(actor) {
                 step.snapshot(actor, tick, out);
@@ -1578,10 +1586,7 @@ impl AbilityWireState {
             let Some(rem) = active.timer.remaining(tick) else {
                 continue;
             };
-            if matches!(
-                active.definition,
-                BuffDefinition::BaptisteBTetherTarget | BuffDefinition::BaptisteACc
-            ) {
+            if active.definition == BuffDefinition::BaptisteBTetherTarget {
                 if let Some(caster) = active.source_wire.checked_sub(u32::from(wire_id(0)))
                     && view.knows(caster)
                     && let Some(center) = world.ordained_center(caster, target_id)
@@ -1619,11 +1624,6 @@ impl AbilityWireState {
                     rem,
                     active.last_sent_stacks,
                 ));
-                out.extend(
-                    active
-                        .attribute
-                        .map(|change| change.apply(active.target_wire)),
-                );
                 continue;
             }
             if let Some(m) = packets::apply_buff(
@@ -1634,12 +1634,6 @@ impl AbilityWireState {
                 rem,
             ) {
                 out.push(m);
-                if active.definition == BuffDefinition::AmaelPowerPoseDamage {
-                    out.push(amael::power_delta(active.target_wire, true));
-                }
-                if let Some(change) = active.attribute {
-                    out.push(change.apply(active.target_wire));
-                }
                 if active.last_sent_stacks > 1
                     && let Some(stack_msg) = packets::update_buff_stack(
                         active.target_wire,
@@ -3059,16 +3053,20 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
     }
 }
 
-/// Upgrades a generic simulation [`SimBuffKind`] into the hero's exact verified `*KindredBuffs*`
-/// wire definition when available.
+/// Resolve the definition and display source together for live and snapshot grants.
 pub(crate) fn resolve_sim_buff_for_actor(
     world: &World,
-    target_id: u32,
-    source_id: u32,
-    kind: SimBuffKind,
+    buff: &mut halcyon_sim::ActiveSimBuff,
 ) -> Option<BuffDefinition> {
+    let (target_id, source_id, kind) = (buff.target, buff.source, buff.kind);
     if inara::local_jump_check(world, kind) {
         return None;
+    }
+    if kind == SimBuffKind::Barrier && source_id == 0 {
+        // The recipient displays an unattributed barrier, but their kit
+        // cannot tell us which effect created it.
+        buff.source = target_id;
+        return sim_buff_to_wire(kind);
     }
     if kind == SimBuffKind::Sleep
         && world
@@ -6154,13 +6152,11 @@ fn collect_event_frames(
                 {
                     continue;
                 }
-                // The active effect carries its owner through refresh and
-                // rejoin. A self-sourced effect must remain self-sourced.
-                let source = buff.source;
-                let Some(def) = resolve_sim_buff_for_actor(world, buff.target, source, buff.kind)
-                else {
+                let mut buff = buff;
+                let Some(def) = resolve_sim_buff_for_actor(world, &mut buff) else {
                     continue;
                 };
+                let source = buff.source;
                 // `Buff_Churnwalker_ChainTether (775)` dereferences its owner actor on the client
                 // (`libGameKindred.so` `0xc9eb64`): require a living Churnwalker source hero.
                 if def == BuffDefinition::ChurnwalkerChainTether

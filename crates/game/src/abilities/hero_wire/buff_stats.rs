@@ -61,7 +61,7 @@ impl Attribute {
     }
 
     /// Incremental messages carry the contribution of the new stacks alone.
-    /// Reconnect and removal use the entire value owned by the first instance.
+    /// Removal reverses the entire value owned by the first instance.
     pub(super) fn set_stacks(&mut self, actor: u32, next: u32) -> Option<Message> {
         let previous = std::mem::replace(&mut self.stacks, next);
         (previous != next).then(|| self.delta(actor, next as f32 - previous as f32))

@@ -492,7 +492,8 @@ pub struct RoomState {
     pub(crate) active_buff_cache: super::buffs::Ledger,
 }
 
-pub(crate) const fn sim_buff_instance(target: u32, kind: crate::SimBuffKind) -> u32 {
+/// Stable snapshot slot for an aggregate simulation status.
+pub const fn sim_buff_instance(target: u32, kind: crate::SimBuffKind) -> u32 {
     0x40_0000 + ((target & 0x0FFF) << 8) + (kind as u32)
 }
 impl Entity {
@@ -1611,7 +1612,10 @@ impl Room<'_> {
             push_timed(
                 &mut out,
                 SimBuffKind::Barrier,
-                actor_id,
+                status
+                    .ability_barrier
+                    .filter(|grant| grant.until == status.barrier_until)
+                    .map_or(0, |grant| grant.caster),
                 status.barrier_until.saturating_sub(tick),
                 1,
             );

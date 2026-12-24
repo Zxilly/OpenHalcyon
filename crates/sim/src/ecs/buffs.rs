@@ -49,7 +49,8 @@ impl Policy {
             Kind::MortalWound if aral => (Slot, Wound),
             // Individual 411s can coexist. The hit owns these grants.
             Kind::GlaiveBloodsongStack => (Slot, PerHit),
-            Kind::Stun
+            Kind::Barrier
+            | Kind::Stun
             | Kind::Slow
             | Kind::SkyeBarrageSlow
             | Kind::BaronMortarSlow

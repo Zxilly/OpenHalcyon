@@ -32,6 +32,22 @@ fn clear(actor: u32, instance: u32) -> Message {
     packets::update_buff_stack(actor, instance, 0).expect("Bloodsong reset")
 }
 
+pub(super) fn aggregate_slots(state: &AbilityWireState) -> impl Iterator<Item = (u32, u32)> {
+    state
+        .bloodsong
+        .iter()
+        .filter(|(_, active)| !active.grants.is_empty())
+        .map(|(&actor, _)| {
+            (
+                actor,
+                halcyon_sim::sim_buff_instance(
+                    actor,
+                    halcyon_sim::SimBuffKind::GlaiveBloodsongStack,
+                ),
+            )
+        })
+}
+
 pub(super) fn resume(state: &AbilityWireState, view: &View, out: &mut Vec<Message>) {
     for (&source, active) in &state.bloodsong {
         if !view.knows(source) {

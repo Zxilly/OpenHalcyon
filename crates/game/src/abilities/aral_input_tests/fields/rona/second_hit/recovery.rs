@@ -61,9 +61,10 @@ fn check_second(
         r.ability_wire
             .reconnect_frames(&r.world, &r.scene_views[0], 0)
     };
+    assert!(snapshot().iter().find_map(attr).is_none());
     assert_eq!(
-        snapshot().iter().filter_map(attr).collect::<Vec<_>>(),
-        [expected]
+        opening_hero(&r.spawn_view(Some(0)), actual.target).attack_speed_bonus,
+        r.world.entities[0].item_stats.attack_speed + expected.value
     );
     let mut removal = f
         .range(n + 2..)
