@@ -666,6 +666,8 @@ fn is_slow(def: BuffDefinition) -> bool {
         def,
         Slow | ItemFrostburnSlow
             | ItemPulseweaveSlow
+            | ItemAtlasPauldronSlow
+            | RonaStandingOnRupturedGround
             | RingoAchillesShotSlow
             | AdagioArcaneFireSlow
             | SkaarfUltSlow
@@ -2025,6 +2027,15 @@ impl ClientActorMirror {
             }
             let pace = world.actor_unrepresented_pace(index, |source, kind| {
                 use halcyon_sim::{ItemSlow, SlowOrigin};
+                // Recorded Vain Crystal hits carry neither a slow buff nor a
+                // speed row, so there is nothing to compensate for.
+                if world
+                    .entities
+                    .gameplay_index(source)
+                    .is_some_and(|i| world.entities[i].kind == Kind::Crystal)
+                {
+                    return true;
+                }
                 let matches_grant = |def| match kind {
                     // Ordinary slows can be upgraded to a field or a hero
                     // marker, but never to an independent equipment or kit slot.
@@ -2740,7 +2751,7 @@ mod tests {
     }
 
     #[test]
-    fn crystal_slow_before_expiry_has_only_an_anonymous_speed_delta() {
+    fn crystal_slow_sends_neither_a_buff_nor_a_speed_delta() {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(440, 10, data).unwrap();
         world.use_sovereigns_rise_5v5(Some(data)).unwrap();
@@ -2751,8 +2762,12 @@ mod tests {
             .find(|e| e.kind == Kind::Crystal && e.team != world.entities[0].team)
             .unwrap();
         let (source, pos) = (crystal.id, crystal.position());
-        world.entities.set_position(0, pos);
         let victim = world.entities[0].id;
+        world.entities.set_gold(0, 10_000);
+        world
+            .purchase(victim, halcyon_sim::BasicItem::Pulseweave)
+            .unwrap();
+        world.entities.set_position(0, pos);
         for _ in 0..TICK_HZ {
             world.step();
             if world
@@ -2773,6 +2788,8 @@ mod tests {
         );
         let mut spawn = messages::hero_spawn_body(Some(&world), world.entities.view(0), &[], None);
         spawn.slot = 17;
+        // The spawn already carries the item's bonus.
+        assert!((spawn.move_speed_pct - 0.08).abs() < 1e-5);
         let mut batch = vec![spawn.encode()];
         append_active_sim_buffs_snapshot(&world, victim, &mut batch);
         crate::abilities::AbilityWireState::default().append_reconnect_frames(
@@ -2781,13 +2798,106 @@ mod tests {
             &mut batch,
         );
         assert!(!batch.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::Slow.as_raw())));
-        let pct = batch
+        // The simulation still slows the hero. The client only gets the item.
+        let speed = world.actor_move_speed_snapshot(0);
+        let pace = speed.effective / ((speed.base + speed.flat_bonus) * (1. + speed.pct_amp));
+        assert!((pace - 0.4).abs() < 1e-3, "{pace}");
+        let pct: Vec<_> = batch
             .iter()
             .filter_map(AttributeChange::read)
-            .find(|a| a.index == MOVE_SPEED_ATTRIBUTE_INDEX && a.layer == MOVE_SPEED_PCT_LAYER)
+            .filter(|a| a.index == MOVE_SPEED_ATTRIBUTE_INDEX && a.layer == MOVE_SPEED_PCT_LAYER)
+            .collect();
+        assert!(pct.is_empty(), "{pct:?}");
+    }
+
+    #[test]
+    fn rona_ground_and_atlas_slows_need_no_speed_delta() {
+        use halcyon_protocol::{BuffApplication, BuffPrefix};
+        use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command};
+        const VICTIM: usize = 0;
+        const CASTER: usize = 3;
+
+        for definition in [
+            BuffDefinition::RonaStandingOnRupturedGround,
+            BuffDefinition::ItemAtlasPauldronSlow,
+        ] {
+            let mut world = World::new(7, 6);
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 0, 0, 1, 1, 1]).unwrap();
+            world.entities[CASTER].type_id = halcyon_data::EntityTemplate::Ringo.as_raw();
+            world.entities.set_ability_ranks(CASTER, [1, 0, 0]);
+            world.entities.set_energy(CASTER, 1000.);
+            world.entities.set_gold(VICTIM, 10_000);
+            let pos = world.entities.position(VICTIM);
+            world.entities.set_position(
+                CASTER,
+                Position {
+                    x: pos.x + 3.,
+                    y: pos.y,
+                },
+            );
+            let (victim, caster) = (world.entities[VICTIM].id, world.entities[CASTER].id);
+            // Any ordinary slow from this caster. Only its marker differs.
+            world
+                .command(
+                    caster,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target: CastTarget::Entity(victim),
+                    },
+                )
+                .unwrap();
+            for _ in 0..2 * TICK_HZ {
+                world.step();
+                if world.actor_has_pace(VICTIM) {
+                    break;
+                }
+            }
+            assert!(world.actor_has_pace(VICTIM));
+            let mut spawn =
+                messages::hero_spawn_body(Some(&world), world.entities.view(VICTIM), &[], None);
+            spawn.slot = 17;
+            let spawn = spawn.encode();
+            let marker = BuffApplication {
+                prefix: BuffPrefix {
+                    source: u32::from(wire_id(caster)),
+                    ..BuffPrefix::timed_self(u32::from(wire_id(victim)), 7244, definition, 2.)
+                },
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
             .unwrap();
-        assert_eq!(pct.source, u32::MAX);
-        assert!((pct.value + 0.6).abs() < 1e-5);
+            let pct = |mirror: &mut ClientActorMirror, world: &World| {
+                let mut out = Vec::new();
+                mirror.reconcile_pace(world, &mut out);
+                out.iter()
+                    .filter_map(AttributeChange::read)
+                    .map(|a| {
+                        assert_eq!(
+                            (a.index, a.layer),
+                            (MOVE_SPEED_ATTRIBUTE_INDEX, MOVE_SPEED_PCT_LAYER)
+                        );
+                        a.value
+                    })
+                    .collect::<Vec<_>>()
+            };
+
+            let mut unmarked = ClientActorMirror::default();
+            unmarked.observe_declaration(&spawn, world.tick, true);
+            let fallback = pct(&mut unmarked, &world);
+            assert_eq!(fallback.len(), 1);
+            assert!(fallback[0] < 0.);
+
+            let mut marked = ClientActorMirror::default();
+            marked.observe_declaration(&spawn, world.tick, true);
+            marked.observe_batch(&[marker], world.tick);
+            assert!(pct(&mut marked, &world).is_empty(), "{definition:?}");
+            world.purchase(victim, BasicItem::Pulseweave).unwrap();
+            let item = pct(&mut marked, &world);
+            assert_eq!(item.len(), 1, "{definition:?}");
+            assert!((item[0] - 0.08).abs() < 1e-5, "{definition:?}: {item:?}");
+        }
     }
 
     #[test]
