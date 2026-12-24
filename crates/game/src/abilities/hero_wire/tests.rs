@@ -316,6 +316,114 @@ const DIRECT_RECAST_FIXTURES: [(u16, AbilitySlot, u8, u8); 6] = [
 ];
 
 #[tokio::test]
+async fn cast_start_reveals_once_per_verified_play_and_skips_roll_and_clothesline() {
+    use AbilitySlot::{A, B, C};
+    use EntityTemplate::{Amael, Idris, Inara, Lance, Tony, Varya};
+    use Opcode::{PlayPointAbility as Point, PlayTargetAbility as Target};
+
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(Idris.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let aim = CastTarget::Point(room.world.entities.position(5));
+    let victim = CastTarget::Entity(room.world.entities[5].id);
+    let own = CastTarget::SelfCast;
+    // Selector 0 also plays selector 1 on Shroudstep and the default spear.
+    for (hero, slot, target, opcode, selectors, reveals) in [
+        (Idris, A, aim, Point, &[0, 1][..], true),
+        (Idris, B, aim, Point, &[3], true),
+        (Lance, A, aim, Point, &[0], true),
+        (Lance, B, aim, Point, &[1], true),
+        (Lance, C, aim, Point, &[2], false),
+        (Lance, A, victim, Target, &[3], true),
+        (Varya, A, aim, Point, &[0, 1], true),
+        (Varya, A, aim, Point, &[2], true),
+        (Tony, A, own, Target, &[0], true),
+        (Tony, A, victim, Target, &[1], true),
+        (Tony, A, victim, Target, &[2], true),
+        (Tony, A, victim, Target, &[3], true),
+        (Inara, A, own, Target, &[0], true),
+        (Inara, B, aim, Point, &[1], true),
+        (Inara, C, own, Target, &[2], true),
+        (Inara, C, aim, Point, &[3], true),
+        (Amael, A, own, Target, &[0], true),
+        (Amael, B, aim, Point, &[1], true),
+        (Amael, C, victim, Target, &[2], true),
+        (Amael, A, aim, Point, &[3], false),
+        (Idris, A, aim, Point, &[2], false),
+        (Tony, A, aim, Point, &[0], false),
+        (Inara, B, victim, Target, &[1], false),
+    ] {
+        room.world.entities[0].type_id = hero.as_raw();
+        let start = Event::Combat(CombatEvent::CastStarted {
+            source,
+            slot,
+            target,
+            selector_override: Some(selectors[0]),
+            aim_height: None,
+            windup_ticks: 1,
+            energy_spent: None,
+        });
+        let mut state = AbilityWireState::default();
+        if hero == Idris {
+            state.next_buff_instance = 0x13cc;
+        }
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[start],
+        );
+        let messages: Vec<_> = frames
+            .cast_and_launch
+            .iter()
+            .chain(&frames.impact_and_cleanup)
+            .flat_map(|(_, batch)| batch)
+            .collect();
+        let mut instances = Vec::new();
+        let mut plays = Vec::new();
+        for (index, msg) in messages.iter().enumerate() {
+            if let Some(selector) = catalog::reply_selector(msg) {
+                assert!(msg.is(opcode), "{hero:?} {selector}");
+                plays.push(selector);
+                if reveals {
+                    let reveal = messages[index + 1];
+                    assert!(reveal.is(Opcode::ApplyBuffCompact), "{hero:?} {selector}");
+                    if hero == Idris && selector == 0 {
+                        // ff8a37e1 #9266, including transport padding.
+                        let mut wire = reveal.clone();
+                        wire.pad_transport_body();
+                        assert_eq!(
+                            &wire.body[..],
+                            &[
+                                0, 0, 5, 0xdc, 0, 0, 5, 0xdc, 0x40, 0x66, 0, 0, 0x13, 0xcc, 0,
+                                0x3d, 0, 0, 0, 0, 0, 0,
+                            ]
+                        );
+                    }
+                    assert!(self_reveal(reveal, 1500), "{hero:?} {selector}");
+                }
+            }
+            if let Ok(Fields::BuffApplication(app)) = msg.fields()
+                && app.prefix.definition == BuffDefinition::Revealed.as_raw()
+            {
+                assert_eq!(app.prefix.duration_bits, 0x4066);
+                assert_eq!((app.prefix.target, app.prefix.source), (1500, 1500));
+                assert_eq!(msg.body.len(), 16);
+                instances.push(app.prefix.instance);
+            }
+        }
+        assert_eq!(plays, selectors, "{hero:?}");
+        assert_eq!(
+            instances.len(),
+            if reveals { selectors.len() } else { 0 },
+            "{hero:?} {selectors:?}"
+        );
+        assert!(instances.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+}
+
+#[tokio::test]
 async fn aral_target_and_point_plays_for_amael_and_ardan() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(925, 257, 243);
     let room = shared.lock().unwrap();
@@ -7292,9 +7400,12 @@ async fn mage_wire_varya_default_spear_watches_before_actual_impact() {
         .find(|(_, msgs)| msgs.get(1).and_then(catalog::reply_selector) == Some(0))
         .unwrap();
     assert!(batch.1[0].is(Opcode::ModifyActorResource));
-    assert_eq!(catalog::reply_selector(&batch.1[2]), Some(1));
+    // c65272bb segment 3 #1146..1149, then the spear watch.
+    assert!(self_reveal(&batch.1[2], 1500));
+    assert_eq!(catalog::reply_selector(&batch.1[3]), Some(1));
+    assert!(self_reveal(&batch.1[4], 1500));
     assert!(
-        matches!(batch.1[3].fields(),Ok(Fields::BuffApplication(b)) if
+        matches!(batch.1[5].fields(),Ok(Fields::BuffApplication(b)) if
         b.prefix.definition==965 && b.prefix.duration_bits==0x3c66 && b.prefix.target==1500)
     );
     assert!(wire_applied(&start, 1505, 966).is_none());

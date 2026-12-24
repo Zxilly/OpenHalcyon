@@ -752,6 +752,21 @@ enum SonicZoomAction {
     Volley = 5,
 }
 
+fn self_reveal(message: &Message, actor: u32) -> bool {
+    message.is(crate::Opcode::ApplyBuffCompact)
+        && matches!(message.fields(), Ok(halcyon_protocol::Fields::BuffApplication(b))
+            if b.prefix.target == actor && b.prefix.source == actor
+                && b.prefix.definition == BuffDefinition::Revealed.as_raw())
+}
+
+fn play_before_dash(batch: &mut [Message], actor: u32, dash: usize, play: usize) {
+    batch.swap(dash, play);
+    if batch.get(play + 1).is_some_and(|m| self_reveal(m, actor)) {
+        // Keep the reveal with its play, preserving intervening messages in order.
+        batch[dash + 1..=play + 1].rotate_right(1);
+    }
+}
+
 /// ARAL 01 Shroudstep, ARAL 08 Sonic Zoom and Solo Rise Vanguard play before 0403.
 /// Reorder only the caster's own messages when both records are present.
 pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
@@ -806,15 +821,7 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
                         },
                     )
             }) {
-                let play = i + 1 + offset;
-                batch.swap(i, play);
-                if batch.get(play + 1).is_some_and(|m| {
-                    matches!(m.fields(), Ok(halcyon_protocol::Fields::BuffApplication(b))
-                        if b.prefix.target == motion.actor && b.prefix.source == motion.actor
-                            && b.prefix.definition == BuffDefinition::Revealed.as_raw())
-                }) {
-                    batch.swap(play, play + 1);
-                }
+                play_before_dash(batch, motion.actor, i, i + 1 + offset);
             }
             continue;
         }
@@ -850,7 +857,7 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
                     || (actor.type_id == EntityTemplate::Amael.as_raw()
                         && spec.role == CatalogSlotRole::Primary(AbilitySlot::B))
                 {
-                    batch.swap(i, j);
+                    play_before_dash(batch, motion.actor, i, j);
                 }
                 break;
             }
@@ -3359,6 +3366,36 @@ pub(in crate::abilities) fn varya_dash_messages(
     actions
 }
 
+/// Capture-verified AbilitySet indices. Match the emitted play, since a slot
+/// can have both point and target forms and independently revealing children.
+fn cast_start_reveals(hero: EntityTemplate, msg: &Message) -> bool {
+    use crate::Opcode::{PlayPointAbility as Point, PlayTargetAbility as Target};
+    use DataAbilitySlot::{A, B, C};
+    use EntityTemplate::{Amael, Idris, Inara, Lance, Tony, Varya};
+    use halcyon_data::AbilityEntryKind::{Auxiliary, Primary, SubAbility};
+
+    let (Some(opcode), Some(selector)) = (msg.known_opcode(), catalog::reply_selector(msg)) else {
+        return false;
+    };
+    let Some(entry) =
+        halcyon_data::lookup_hero_ability_slots(hero).and_then(|slots| slots.entry(selector))
+    else {
+        return false;
+    };
+    matches!(
+        (hero, opcode, entry.kind, entry.index),
+        (Idris, Point, Primary(A | B), 0 | 3)
+            | (Idris, Point, SubAbility(A), 1)
+            | (Lance, Point, Primary(A | B), 0 | 1)
+            | (Lance, Target, Auxiliary, 3)
+            | (Varya, Point, Primary(A) | SubAbility(A), 0..=2)
+            | (Tony, Target, Primary(A) | SubAbility(A), 0..=3)
+            | (Inara | Amael, Target, Primary(A | C), 0 | 2)
+            | (Inara | Amael, Point, Primary(B), 1)
+            | (Inara, Point, SubAbility(C), 3)
+    )
+}
+
 /// CE ARAL 01/09/10: each Idris A dash and Varya spear plays the outer ability
 /// followed by a distinct sub-ability at the identical point before the launch.
 pub(in crate::abilities) fn point_sub_ability(
@@ -5239,11 +5276,13 @@ fn collect_event_frames(
                             state.primary_aim.insert(source, play.coordinates);
                         }
                         let followup = point_sub_ability(world, source, actor.type_id, slot, &msg);
+                        let hero = EntityTemplate::from_raw(actor.type_id);
+                        let reveal = hero.is_some_and(|h| cast_start_reveals(h, &msg))
+                            || (hero == Some(EntityTemplate::Ardan)
+                                && slot == AbilitySlot::A
+                                && world.is_5v5_enabled());
                         let mut batch = vec![msg];
-                        if actor.type_id == EntityTemplate::Ardan.as_raw()
-                            && slot == AbilitySlot::A
-                            && world.is_5v5_enabled()
-                        {
+                        if reveal {
                             field::reveal(source, state, &mut batch);
                         }
                         // Bad Mojo's release can follow one frame later. The
@@ -5254,13 +5293,19 @@ fn collect_event_frames(
                             baptiste::cast(source, actor.position(), state, &mut batch);
                         }
                         if let Some(child) = followup {
-                            batch.push(child);
-                            if actor.type_id == EntityTemplate::Varya.as_raw()
+                            let reveal = hero.is_some_and(|h| cast_start_reveals(h, &child));
+                            let spear = if hero == Some(EntityTemplate::Varya)
                                 && slot == AbilitySlot::A
-                                && let Ok(play) = halcyon_protocol::PlayPointAbilityBody::read_body(
-                                    &batch[1].body,
-                                )
                             {
+                                halcyon_protocol::PlayPointAbilityBody::read_body(&child.body).ok()
+                            } else {
+                                None
+                            };
+                            batch.push(child);
+                            if reveal {
+                                field::reveal(source, state, &mut batch);
+                            }
+                            if let Some(play) = spear {
                                 varya::begin_spear(state, source, world.tick, play, &mut batch);
                             }
                         }

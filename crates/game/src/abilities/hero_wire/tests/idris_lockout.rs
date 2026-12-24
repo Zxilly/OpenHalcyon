@@ -72,7 +72,13 @@ async fn shroudstep_dash_orders_both_plays_around_the_native_buffs_and_expires_e
             let first = play(0);
             let follow = play(1);
             assert!(first < follow && follow < dash);
-            assert_eq!(shroudstep_grants(&records[first + 1..follow]), grants);
+            let reveals: Vec<_> = records
+                .iter()
+                .enumerate()
+                .filter_map(|(index, m)| self_reveal(m, 1500).then_some(index))
+                .collect();
+            assert_eq!(reveals, [first + 1, follow + 1]);
+            assert_eq!(shroudstep_grants(&records[first + 2..follow]), grants);
         }
         if consume {
             let source = room.world.entities[0].id;

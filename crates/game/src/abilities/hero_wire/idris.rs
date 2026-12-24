@@ -217,12 +217,15 @@ pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
     };
     let dash_selector = slots.index_of("Ability__Idris__A_Dash");
     let Some(first) = batch[dash + 1..]
-        .windows(2)
-        .position(|pair| {
-            pair.iter().all(|m| m.is(Opcode::PlayPointAbility))
+        .array_windows()
+        .position(|[primary, reveal, child, child_reveal]| {
+            primary.is(Opcode::PlayPointAbility)
+                && child.is(Opcode::PlayPointAbility)
+                && super::self_reveal(reveal, actor)
+                && super::self_reveal(child_reveal, actor)
                 && matches!(
-                    (PlayPointAbilityBody::read_body(&pair[0].body),
-                     PlayPointAbilityBody::read_body(&pair[1].body)),
+                    (PlayPointAbilityBody::read_body(&primary.body),
+                     PlayPointAbilityBody::read_body(&child.body)),
                     (Ok(a), Ok(b)) if a.actor == actor && b.actor == actor
                         && a.selector == slots.a && Some(b.selector) == dash_selector
                         && a.coordinates == b.coordinates
@@ -232,10 +235,11 @@ pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
     else {
         return;
     };
-    let mut follow = first;
-    let mut motion = first + 1;
-    batch.swap(dash, first);
-    batch.swap(first, motion);
+    super::play_before_dash(batch, actor, dash, first);
+    let mut follow = first + 1;
+    let mut reveal = first + 2;
+    let mut motion = first + 3;
+    batch[follow..=motion].rotate_left(1);
     for index in motion + 1..batch.len() {
         if !batch[index].is(Opcode::ApplyBuffCompact) {
             continue;
@@ -256,11 +260,13 @@ pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
                 )
             )
         {
-            // [sub-play, dash, buff] -> [buff, sub-play, dash].
+            // Keep the sub-play and its reveal together after the self buffs.
             let last = app.prefix.definition == BuffDefinition::IdrisStaminaPaused.as_raw();
             batch.swap(follow, index);
+            batch.swap(reveal, index);
             batch.swap(motion, index);
-            follow = motion;
+            follow = reveal;
+            reveal = motion;
             motion = index;
             if last {
                 break;
