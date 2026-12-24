@@ -10,7 +10,7 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verify_wire_contract import (
-    BlitzBoosts, HERO_TEMPLATE_NAMES, RiverBoosts, live_vgr_records, verify_replay, vgr_records,
+    BlitzBoosts, HERO_TEMPLATE_NAMES, RiverBoosts, WalkSlows, live_vgr_records, verify_replay, vgr_records,
 )
 
 
@@ -1436,6 +1436,79 @@ class BlitzLaneArrivalTests(unittest.TestCase):
         ):
             with self.subTest(**case):
                 self.assertIn("1 back-jumps", self.check(**case)["value"])
+
+
+class WalkPaceTests(unittest.TestCase):
+    def test_overlap_uses_strongest_until_each_expiry(self):
+        slows = WalkSlows()
+        slows.apply(1, 10, 1, 0.75)
+        slows.apply(2, 10, 2, 0.25)
+        self.assertAlmostEqual(slows.seconds(10, 13, 0), 2)
+        self.assertAlmostEqual(slows.seconds(12, 13, 0), 1)
+        slows.apply(3, 12, float("nan"), 0.5)
+        self.assertAlmostEqual(slows.seconds(12, 13, 0), 1)
+
+    def drift(self, packets, position, *, forced=False, source="manifest:blitz_bots_solo"):
+        victim = bytearray(hero(275, 1505, 2, 22))
+        caster = bytearray(hero(269, 1500, 1, 17))
+        struct.pack_into(">f", victim, 74, 4.)
+        struct.pack_into(">f", caster, 50, 1800.)
+        move = (frame(11, 0x0403, struct.pack(">Iffff", 1505, 9., 30., 0., 0.))
+                if forced else frame(11, 0x03F8, struct.pack(">Bff", 22, 30., 0.)))
+        data = (frame(10, 0x03F3, caster) + frame(10, 0x03F3, victim)
+                + move + packets + frame(12, 0x042E, struct.pack(">Iff", 1505, position, 0.)))
+        result = replay_chunks(data, source=source)
+        return len(result["metrics"]["movement"]["sample_hero_042e_err1"])
+
+    def test_named_slow_lifecycle_and_forced_move(self):
+        heavy = frame(11, 0x043E, struct.pack(">IIeIH", 1505, 1500, 1., 777, 701))
+        self.assertEqual(self.drift(heavy, 0.6), 0)
+        self.assertEqual(self.drift(heavy, 4.), 1)
+        self.assertEqual(self.drift(heavy, 9., forced=True), 0)
+        self.assertEqual(self.drift(heavy, 0.6, source="single-file"), 1)
+        self.assertEqual(self.drift(heavy + frame(11, 0x043E, struct.pack(
+            ">IIeIH", 1505, 1505, 2., 778, 280)), 2.6), 0)
+        for opcode in (0x0445, 0x0446, 0x0441):
+            mutation = struct.pack(">II", 1505, 777)
+            if opcode == 0x0441:
+                mutation += struct.pack(">f", 0.125)
+            self.assertEqual(self.drift(heavy + frame(11.5, opcode, mutation), 2.3), 0)
+        unrelated = frame(11, 0x043E, struct.pack(">IIeIH", 1505, 1500, 1., 777, 35))
+        self.assertEqual(self.drift(unrelated, 0.6), 1)
+
+    def test_caster_stat_changes_determine_slow_strength(self):
+        for attribute, layer, value, mode, definition, expected in (
+                (4, 0, 350., 1, 810, 1.4), (0, 1, -1000., 0, 701, 2.4),
+                (0, 1, 0., 1, 701, 0.6)):
+            stat = frame(11, 0x041C, struct.pack(">IIfBBB", 1500, 0xffffffff, value, attribute, layer, mode))
+            grant = frame(11, 0x043E, struct.pack(">IIeIH", 1505, 1500, 1., 777, definition))
+            self.assertEqual(self.drift(stat + grant, expected), 0)
+            self.assertEqual(self.drift(stat + grant, 4.), 1)
+
+    def test_crystal_start_and_explicit_compensation_do_not_stack(self):
+        slows = WalkSlows()
+        slows.crystal_until = 12.
+        self.assertAlmostEqual(slows.seconds(11, 12, -0.6), 1.)
+        self.assertAlmostEqual(slows.seconds(11, 12, 0.), 0.4)
+        crystal = bytearray(117)
+        struct.pack_into(">III", crystal, 0, 296, 0, 2007)
+        shot = (frame(11, 0x03F2, crystal)
+                + frame(11, 0x0415, struct.pack(">IIB", 2007, 1505, 0)))
+        self.assertEqual(self.drift(shot, 1.6), 0)
+        self.assertEqual(self.drift(shot, 4.), 1)
+        compensated = frame(11, 0x041C, struct.pack(">IIfBBB", 1505, 0xffffffff, -0.6, 18, 2, 0))
+        self.assertEqual(self.drift(shot + compensated, 1.6), 0)
+
+    def test_devour_follows_carrier_and_still_flags_wrong_corrections(self):
+        carrier = bytearray(hero(396, 1500, 1, 17))
+        struct.pack_into(">f", carrier, 74, 4.)
+        victim = hero(436, 1505, 2, 22)
+        data = (frame(10, 0x03F3, carrier) + frame(10, 0x03F3, victim)
+                + frame(11, 0x043E, struct.pack(">IIeIH", 1505, 1500, 3., 777, 848))
+                + frame(11, 0x03F8, struct.pack(">Bff", 17, 30., 0.)))
+        for x, expected in [(4., 0), (0., 1)]:
+            result = replay_chunks(data + frame(12, 0x042E, struct.pack(">Iff", 1505, x, 0.)))
+            self.assertEqual(len(result["metrics"]["movement"]["sample_hero_042e_err1"]), expected)
 
 
 class BlitzBoostTests(unittest.TestCase):

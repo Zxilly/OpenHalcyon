@@ -250,6 +250,7 @@ IDRIS_TEMPLATE = 273
 AMAEL_TEMPLATE = 925
 VANGUARD_BARRIER = 518
 VANGUARD_SPEED = 519
+MAX_HEALTH = 0
 WEAPON_POWER = 4
 TURRET_WINDUP_TICKS = 4
 BLITZ_TURRET_WINDUP_TICKS = 6
@@ -277,6 +278,116 @@ def hero_template_names() -> dict[int, str]:
 
 
 HERO_TEMPLATE_NAMES = hero_template_names()
+
+
+# Only use movement effects with an identifiable wire operand or a known
+# ability formula. In particular 21 is already included in the flat layer,
+# and generic 35 alone does not identify a slow strength.
+HERO_ACTOR_OFFSET = 8
+HERO_BONUS_HP_OFFSET = 50
+CRYSTAL_ATTACK_SELECTOR = 0
+CRYSTAL_SLOW_SECONDS = 1.
+CRYSTAL_SLOW_STRENGTH = 0.6
+TIMED_BUFF = struct.Struct(">IIeIH")
+HERO_WEAPON_OFFSET = 214
+HERO_RANKS_OFFSET = 566
+VAIN_CRYSTALS = {292, 293, 295, 296}
+GRUMPJAW_EATEN = 848
+BARON_MORTAR = 589
+SKYE_BARRAGE = 608
+ALPHA_SCAN = 691
+LYRA_HEAVY = 701
+LYRA_BULWARK = 710
+GENERIC_SLOW = 35
+LORELAI_TEMPLATE = 409
+POOL_CONTACT_SECONDS = 3 / REPLAY_TICK_HZ
+GWEN_BUCKSHOT = 810
+KINETIC_PLASMA = 1072
+INARA_DANCE = 1161
+LEO_B = 1193
+CAINE_BULLET = 1207
+PHINN_TEMPLATE = 279
+GRUMPJAW_TEMPLATE = 396
+SLOW_OPERAND_OFFSET = BUFF_PREFIX.size + 2  # extended application's stack count
+
+
+class WalkSlows:
+    """Integrate the strongest observed penalty, before local action boosts."""
+
+    def __init__(self):
+        self.active = {}
+        self.crystal_until = 0.
+
+    def apply(self, instance, now, duration, strength):
+        if not (math.isfinite(duration) and duration > 0 and 0 < strength < 1):
+            self.active.pop(instance, None)
+            return
+        self.active = {k: v for k, v in self.active.items() if v[0] > now}
+        self.active[instance] = now + duration, strength
+
+    def seconds(self, start, end, pct):
+        # Older Rise streams have no buff or layer delta for crystal fire.
+        # The one-second penalty starts on 0415, not the later 041E hit.
+        # A compensated layer already includes this penalty.
+        windows = [(t, s) for t, s in self.active.values() if t > start]
+        if self.crystal_until > start and pct >= 0:
+            windows.append((self.crystal_until, CRYSTAL_SLOW_STRENGTH))
+        elapsed = end - start
+        for stop in sorted({min(end, t) for t, _ in windows}):
+            elapsed -= (stop - start) * max(s for t, s in windows if t > start)
+            start = stop
+        return elapsed
+
+
+class SlowStats:
+    """Caster stats from 03F3 and subsequent 041C deltas."""
+
+    def __init__(self, body):
+        self.bonus_hp = struct.unpack_from(">f", body, HERO_BONUS_HP_OFFSET)[0]
+        self.weapon = list(struct.unpack_from(">3f", body, HERO_WEAPON_OFFSET))
+        self.a, self.b, _ = struct.unpack_from(">3I", body, HERO_RANKS_OFFSET)
+
+    def update(self, body):
+        attribute, layer, mode = body[12:15]
+        value = struct.unpack_from(">f", body, 8)[0]
+        if attribute == WEAPON_POWER and layer < 3:
+            self.weapon[layer] = value if mode else self.weapon[layer] + value
+        elif attribute == MAX_HEALTH and layer == 1 and not mode:
+            # The checkpoint folds total HP into layer 0 and sets 1/2 to
+            # zero. Equipment HP survives that normalization. Purchases
+            # and sales are deltas against the last unmasked 03F3.
+            self.bonus_hp += value
+
+    def strength(self, definition, body, template, duration):
+        base, bonus, amp = self.weapon
+        wp = (base + bonus) * (1 + amp)
+        # Splashdown renews a three-tick generic slow. A basic hit
+        # from the same hero (Treant or Shiversteel) has another duration.
+        if (definition == GENERIC_SLOW and template == LORELAI_TEMPLATE
+                and abs(duration - POOL_CONTACT_SECONDS) < 0.0001 and math.isfinite(self.bonus_hp)):
+            return min(0.2 + self.bonus_hp * 0.0002, 0.5)
+        if definition == LYRA_BULWARK and 1 <= self.b <= 5:
+            return 0.5 if self.b == 5 else 0.3
+        if definition == LYRA_HEAVY and math.isfinite(self.bonus_hp):
+            return min(self.bonus_hp * 0.0005, 0.85)
+        if definition == GWEN_BUCKSHOT and math.isfinite(wp):
+            return min(wp * 0.002, 0.65)
+        if definition == LEO_B and math.isfinite(wp):
+            return min(0.1 + wp * 0.003, 0.75)
+        if definition == BARON_MORTAR and len(body) >= SLOW_OPERAND_OFFSET + 4:
+            return struct.unpack_from(">f", body, SLOW_OPERAND_OFFSET)[0]
+        if definition == SKYE_BARRAGE and math.isfinite(bonus):
+            return min(bonus * 0.003, 0.6)
+        if definition == KINETIC_PLASMA and 1 <= self.b <= 5:
+            return 0.3 + 0.05 * (self.b - 1)
+        if 1 <= self.a <= 5:
+            if definition == ALPHA_SCAN:
+                return 0.4 + 0.1 * (self.a - 1)
+            if definition == INARA_DANCE:
+                return 0.3 + 0.05 * (self.a - 1)
+            if definition == CAINE_BULLET:
+                return (0.3, 0.35, 0.4, 0.45, 0.6)[self.a - 1]
+        return None
 
 
 class BlitzBoosts:
@@ -1896,7 +2007,7 @@ class RiverBoosts:
             del self.active[actor]
 
     def apply(self, t, op, body):
-        actor, source, duration, instance, definition = struct.unpack_from(">IIeIH", body)
+        actor, source, duration, instance, definition = TIMED_BUFF.unpack_from(body)
         if source != 0xFFFFFFFF or not instance:
             return
         if definition == 186:
@@ -2532,6 +2643,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
     # Only a known Standard Blitz manifest establishes this movement model.
     # Leave raw captures and other queues on their original prediction path.
     standard_blitz = source_kind in {"manifest:blitz_bots_solo", "manifest:blitz_pvp_pure"}
+    model_pace = standard_blitz or source_kind == "manifest:5v5_bots_solo"
+    slow_stats = {}
+    slows = defaultdict(WalkSlows)
+    carried = {}
     boosts = defaultdict(BlitzBoosts)
     forced = set()
     dash_from_walk = set()
@@ -2584,6 +2699,8 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         dt_s = ts - t_s
         if dt_s > 0.0 and mv_s:
             dist_s = math.hypot(dx_s - sx, dz_s - sz)
+            if actor_id in slows and actor_id not in forced:
+                dt_s = slows[actor_id].seconds(t_s, ts, ms_pct.get(actor_id, 0.))
             step_s = spd_s * dt_s
             if actor_id in boosts and actor_id not in forced:
                 step_s += boosts[actor_id].distance(t_s, ts)
@@ -2658,6 +2775,61 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             actor, instance = struct.unpack_from(">II", body)
             if actor in pending_tony_grants and pending_tony_grants[actor].instance == instance:
                 del pending_tony_grants[actor]
+        if model_pace:
+            if op == OP_HERO_SPAWN and len(body) > HERO_SLOT_OFFSET:
+                actor = struct.unpack_from(">I", body, HERO_ACTOR_OFFSET)[0]
+                stats = SlowStats(body)
+                # Masked roster declarations omit ranks and equipment.
+                if stats.a or stats.b or actor not in slow_stats:
+                    slow_stats[actor] = stats
+            elif op == OP_MOD_ATTR and len(body) >= 15 and body[12] in (MAX_HEALTH, WEAPON_POWER):
+                actor = struct.unpack_from(">I", body)[0]
+                if actor in slow_stats:
+                    slow_stats[actor].update(body)
+            elif op == OP_PLAY_TGT_ABILITY and len(body) >= 9:
+                source, actor, selector = struct.unpack_from(">IIB", body)
+                if (selector == CRYSTAL_ATTACK_SELECTOR and actor in hero_set
+                        and entity_tpl.get(source) in VAIN_CRYSTALS):
+                    if actor not in forced:
+                        advance_hero_sim(actor, t)
+                    slows[actor].crystal_until = t + CRYSTAL_SLOW_SECONDS
+            elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= BUFF_PREFIX.size:
+                actor, source, duration, instance, definition = TIMED_BUFF.unpack_from(body)
+                if actor in hero_set and source in slow_stats and instance:
+                    strength = slow_stats[source].strength(definition, body, entity_tpl[source], duration)
+                    if strength is not None and 0 < strength < 1:
+                        # Mortar's extended operand already includes resistance.
+                        if definition != BARON_MORTAR:
+                            if entity_tpl.get(actor) == PHINN_TEMPLATE:
+                                strength = min(0.4, strength / 2)
+                            else:
+                                strength = max(0.05, min(strength, 0.85))
+                        if actor not in forced:
+                            advance_hero_sim(actor, t)
+                        slows[actor].apply(instance, t, duration, strength)
+                    elif (definition == GRUMPJAW_EATEN and entity_tpl.get(source) == GRUMPJAW_TEMPLATE
+                          and 0 < duration <= 3):
+                        carried[actor] = source, instance, t + duration
+            elif op in (OP_MOD_BUFF_DURATION, OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+                actor, instance = struct.unpack_from(">II", body)
+                if actor in slows and instance in slows[actor].active:
+                    if actor not in forced:
+                        advance_hero_sim(actor, t)
+                    _, strength = slows[actor].active.pop(instance)
+                    if op == OP_MOD_BUFF_DURATION and len(body) >= 12:
+                        slows[actor].apply(instance, t, struct.unpack_from(">f", body, 8)[0], strength)
+                if actor in carried and carried[actor][1] == instance:
+                    carrier, _, _ = carried.pop(actor)
+                    if op == OP_MOD_BUFF_DURATION and len(body) >= 12:
+                        remaining = struct.unpack_from(">f", body, 8)[0]
+                        if 0 < remaining <= 3:
+                            carried[actor] = carrier, instance, t + remaining
+            elif op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
+                actor = struct.unpack_from(">I", body)[0]
+                if actor in slows and actor not in forced:
+                    advance_hero_sim(actor, t)
+                slows.pop(actor, None)
+                carried = {a: row for a, row in carried.items() if a != actor and row[0] != actor}
         if standard_blitz:
             if (
                 op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED)
@@ -2709,7 +2881,7 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             checkpoint_barriers.pop(a, None)
             pending_tony_grants.pop(a, None)
             if entity_tpl.get(a) == TONY_TEMPLATE:
-                bonus_hp = struct.unpack_from(">f", body, 50)[0]
+                bonus_hp = struct.unpack_from(">f", body, HERO_BONUS_HP_OFFSET)[0]
                 tony_stats[a] = (t, level, bonus_hp)
             death_state_03f3 = struct.unpack_from(">I", body, HERO_DEATH_STATE_OFFSET)[0]
             # Both Room::tick_inner and offline recording capture the local
@@ -3325,6 +3497,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
                 dash_landing = on_forced_path(a, t, x, z, checkpoint=False)
                 prev_ev_t = hero_sim[a][7] if a in hero_sim else -999.0
                 sim_pos = advance_hero_sim(a, t)
+                if a in carried and t < carried[a][2]:
+                    # Devour attaches the victim to the caster. Still measure
+                    # the correction against the caster's independent walk.
+                    sim_pos = walking_position(carried[a][0], t) or sim_pos
                 if (
                     not reveal and not orbit_exit and sim_pos is not None
                     and (t - prev_ev_t) <= 2.5
