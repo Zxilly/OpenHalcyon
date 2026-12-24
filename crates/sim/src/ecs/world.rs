@@ -4725,7 +4725,7 @@ impl Room<'_> {
                                 ticks
                             }
                         });
-                    let (damage, was_crit, nominal) = if e.type_id
+                    let (mut damage, was_crit, nominal) = if e.type_id
                         == crate::heroes::native::lorelai::HERO
                     {
                         let raw = 10. + eff_wp + bonus;
@@ -4937,10 +4937,26 @@ impl Room<'_> {
                     let deferred_catherine = standard_blitz
                         && e.kind == Kind::Hero
                         && e.type_id == EntityTemplate::Catherine.as_raw();
+                    // c65272bb, 397: every Jawbreaker punch reports its hit in the
+                    // same packet group as its 0x0415. Only the boosted chain
+                    // skips the swing windup.
+                    let tony_rise_jawbreaker = rise
+                        && e.kind == Kind::Hero
+                        && e.type_id == EntityTemplate::Tony.as_raw()
+                        && self.entities.hero_kit(i).is_some_and(|k| {
+                            use crate::heroes::engine::marks;
+                            let active =
+                                |mark| k.marks.get(&mark).is_some_and(|m| m.until > self.tick);
+                            active(marks::TONY_A_BOOST)
+                                && (active(marks::TONY_A_FIRST)
+                                    || active(marks::TONY_A_SECOND)
+                                    || active(marks::TONY_A_THIRD))
+                        });
                     let deferred_melee = deferred_catherine
                         || deferred_alpha
                         || (e.kind == Kind::Hero
                             && !ranged
+                            && !tony_rise_jawbreaker
                             && !matches!(self.layout, Layout::Validation));
                     let baron_quick_volley = (e.type_id == EntityTemplate::Baron.as_raw()
                         && ranged)
@@ -5265,33 +5281,28 @@ impl Room<'_> {
                             Some(charge) => basic.with_ylva_charge(e_pos, charge),
                             None => basic,
                         });
-                    } else if impact_basic {
-                        self.basic_hit_with_critical(
-                            source,
-                            team,
-                            j,
-                            damage,
-                            crate::ecs::progression::AttackDamage {
-                                nominal,
-                                ..(school, was_crit).into()
-                            },
-                            events,
-                        );
-                        if self.entities[i].kind == Kind::Hero {
-                            self.on_5v5_basic_hit(source, j);
-                        }
                     } else {
-                        self.hurt_basic_with_critical(
-                            source,
-                            team,
-                            j,
-                            damage,
-                            crate::ecs::progression::AttackDamage {
-                                nominal,
-                                ..(school, was_crit).into()
-                            },
-                            events,
-                        );
+                        let mut timing = crate::ecs::progression::AttackDamage {
+                            nominal,
+                            ..(school, was_crit).into()
+                        };
+                        // Without the 5v5 rules the kit perk deals the bonus itself.
+                        if tony_rise_jawbreaker
+                            && self.is_5v5_enabled()
+                            && school == DamageSchool::Weapon
+                            && let Some((bonus, effect)) = crate::heroes::kits::tony_rise_punch(
+                                &crate::heroes::engine::HeroKitContext::new(self, events, i),
+                                j,
+                            )
+                        {
+                            damage += bonus;
+                            timing.effect = effect;
+                        }
+                        if impact_basic {
+                            self.basic_hit_with_critical(source, team, j, damage, timing, events);
+                        } else {
+                            self.hurt_basic_with_critical(source, team, j, damage, timing, events);
+                        }
                         if self.entities[i].kind == Kind::Hero {
                             self.on_5v5_basic_hit(source, j);
                         }

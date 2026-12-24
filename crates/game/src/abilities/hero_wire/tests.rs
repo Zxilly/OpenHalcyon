@@ -5971,6 +5971,7 @@ mod leo;
 mod lyra;
 mod recast_admission;
 mod shin_recasts;
+mod tony_jawbreaker;
 mod varya_cooldown;
 mod ylva_attacks;
 

@@ -2994,6 +2994,103 @@ mod tests {
         }
     }
 
+    /// c65272bb and 397: the hit, the stun and the next punch all belong to
+    /// the tick of the punch's own play.
+    #[test]
+    fn rise_tony_jawbreaker_punches_land_on_their_play_tick() {
+        use crate::ImpactEffect::{Standard, TonyFinalPunch};
+        use crate::heroes::engine::marks;
+
+        let mut w = rise_attack_duel("Tony");
+        w.entities.set_ability_ranks(0, [1, 0, 0]);
+        w.entities[0].stats.weapon = 83.;
+        w.entities[1].stats.armor = 100.;
+        w.kit_execute_release(0, AbilitySlot::A, 1, CastTarget::SelfCast, &mut vec![])
+            .unwrap();
+        // Half of 83, and half of rank one's ten bonus damage.
+        let (plain, boosted) = (41.5, 46.5);
+        let stage = |w: &World| {
+            [
+                marks::TONY_A_FIRST,
+                marks::TONY_A_SECOND,
+                marks::TONY_A_THIRD,
+                marks::TONY_A_BOOST,
+            ]
+            .map(|mark| {
+                w.entities
+                    .hero_kit(0)
+                    .unwrap()
+                    .marks
+                    .get(&mark)
+                    .is_some_and(|m| m.until > w.tick)
+            })
+        };
+        assert_eq!(stage(&w), [true, false, false, true]);
+
+        let mut attacks = Vec::new();
+        let mut late = Vec::new();
+        for _ in 0..60 {
+            let events = w.step();
+            let played = events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Combat(CombatEvent::Attack {
+                        source: 1,
+                        target: 2,
+                        ..
+                    })
+                )
+            });
+            let windup = events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Combat(CombatEvent::AttackSwingStarted { source: 1, .. })
+                )
+            });
+            let hits: Vec<_> = events
+                .iter()
+                .filter_map(|event| match *event {
+                    Event::Combat(CombatEvent::Damage {
+                        source: 1,
+                        target: 2,
+                        amount,
+                        effect,
+                        ..
+                    }) => Some((amount, effect)),
+                    _ => None,
+                })
+                .collect();
+            if !played {
+                late.extend(hits);
+                continue;
+            }
+            let stunned = w.entities.status(1).stun.active(w.tick);
+            attacks.push((windup, hits, stage(&w), stunned));
+        }
+        assert_eq!(attacks.len(), 4);
+        assert_eq!(
+            attacks[..3],
+            [
+                (
+                    false,
+                    vec![(boosted, Standard)],
+                    [false, true, false, true],
+                    false
+                ),
+                (
+                    false,
+                    vec![(boosted, Standard)],
+                    [false, false, true, true],
+                    false
+                ),
+                (false, vec![(boosted, TonyFinalPunch)], [false; 4], true),
+            ]
+        );
+        // The next ordinary attack winds up again.
+        assert!(attacks[3].0 && attacks[3].1.is_empty());
+        assert_eq!(late, [(plain, Standard)]);
+    }
+
     #[test]
     fn rise_baron_dead_target_before_launch_cancels_the_windup() {
         let mut w = rise_attack_duel("Baron");
