@@ -1344,13 +1344,20 @@ impl Run {
         };
         model.ingest(&frame, self.tick());
         let mut expected = self.continuous.model.clone();
-        if self.queue == KnownQueue::CasualAral {
-            // ARAL checkpoints declare dead heroes without the intrinsic
+        if matches!(
+            self.queue,
+            KnownQueue::CasualAral | KnownQueue::BlitzBotsSolo
+        ) {
+            // ARAL and Blitz checkpoints declare dead heroes without the intrinsic
             // controllers that a live client keeps through death.
             for actor in expected.actors.values_mut() {
                 if actor.hero && actor.life == ClientLifeState::Dead {
                     actor.retain_buffs(|buff| {
+                        // Masked Blitz declarations also omit Idris's permanent paths.
                         !crate::modes::scene::hero_passives::persists_through_death(buff.prefix)
+                            && (self.queue != KnownQueue::BlitzBotsSolo
+                                || crate::abilities::hero_wire::idris::permanent_paths(buff.prefix)
+                                    .is_none())
                     });
                 }
             }
@@ -1421,13 +1428,7 @@ fn listed(failure: &Failure) -> bool {
         template, field, ..
     } = failure.mismatch;
     match field {
-        Field::Life | Field::Position => false,
-        // A Blitz keyframe omits a hero that is dead.
-        Field::Declared(life) => {
-            life == ClientLifeState::Dead
-                && failure.queue == KnownQueue::BlitzBotsSolo
-                && failure.phase == Phase::KeyframeSeek
-        }
+        Field::Declared(_) | Field::Life | Field::Position => false,
         Field::Elevation => !matches!(failure.queue, KnownQueue::CasualAral | KnownQueue::SoloBots),
         // Solo Rise still restores a stat boost absent from Viola's live stream.
         Field::Buff(def) if def == BuffDefinition::TalentBonusDamageAttackSpeed.as_raw() => {
@@ -2149,9 +2150,7 @@ async fn lance_strafe_rejoin_and_spectator_attach_keep_the_first_live_handle_unt
     assert!(stance(&observer).is_none());
 }
 
-#[tokio::test]
-async fn blitz_dead_idris_rejoins_with_the_same_passive_controllers() {
-    use BuffDefinition as Def;
+fn blitz_client_with_dead_idris() -> Client {
     let seed = HEROES.iter().position(|&hero| hero == "Idris").unwrap() as u64;
     let mut client = Client::open(KnownQueue::BlitzBotsSolo, seed);
     let (killer, idris) = {
@@ -2176,6 +2175,35 @@ async fn blitz_dead_idris_rejoins_with_the_same_passive_controllers() {
         }
         client.step(&[]);
     }
+    assert_eq!(
+        client.model.actors[&FIRST_HERO_ACTOR].life,
+        ClientLifeState::Dead
+    );
+    client
+}
+
+#[tokio::test]
+async fn blitz_seek_declares_dead_idris_with_zero_hp() {
+    let mut client = blitz_client_with_dead_idris();
+    client.step(&[]);
+    let room = client.room.lock().unwrap();
+    let frame =
+        keyframe::Snapshot::capture(&room, 0, room.world.tick).render_timeline(&client.history);
+    let mut declarations = frame
+        .iter()
+        .filter(|m| m.is(Opcode::HeroSpawn))
+        .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+        .filter(|hero| hero.actor == FIRST_HERO_ACTOR);
+    let idris = declarations.next().expect("dead Idris in Blitz checkpoint");
+    assert_ne!(idris.death_state, HeroDeathState::Alive);
+    assert_eq!(idris.hp, 0.);
+    assert!(declarations.next().is_none());
+}
+
+#[tokio::test]
+async fn blitz_dead_idris_rejoins_with_the_same_passive_controllers() {
+    use BuffDefinition as Def;
+    let mut client = blitz_client_with_dead_idris();
     let controllers = |client: &Client| {
         let actor = &client.model.actors[&FIRST_HERO_ACTOR];
         assert_eq!(actor.life, ClientLifeState::Dead);
@@ -2307,7 +2335,7 @@ async fn blitz_spectators_start_with_their_own_slots_and_see_both_teams() {
 }
 
 #[test]
-fn blitz_seek_only_allows_missing_dead_heroes() {
+fn missing_heroes_are_never_listed_in_any_phase() {
     let mut model = declared_hero();
     for life in [ClientLifeState::Alive, ClientLifeState::Dead] {
         model.actors.get_mut(&FIRST_HERO_ACTOR).unwrap().life = life;
@@ -2321,9 +2349,24 @@ fn blitz_seek_only_allows_missing_dead_heroes() {
             phase: Phase::KeyframeSeek,
             mismatch,
         };
-        assert_eq!(listed(&failure), life == ClientLifeState::Dead);
-        failure.phase = Phase::PostReconnectSnapshot;
-        assert!(!listed(&failure));
+        for queue in [
+            KnownQueue::BlitzBotsSolo,
+            KnownQueue::CasualAral,
+            KnownQueue::SoloBots,
+        ] {
+            failure.queue = queue;
+            for phase in [
+                Phase::Continuous,
+                Phase::PostReconnectSnapshot,
+                Phase::PostReconnectLive,
+                Phase::Observer,
+                Phase::ObserverWithoutScene,
+                Phase::KeyframeSeek,
+            ] {
+                failure.phase = phase;
+                assert!(!listed(&failure), "{queue:?} {phase:?} {life:?}");
+            }
+        }
     }
 }
 

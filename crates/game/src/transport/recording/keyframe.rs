@@ -574,10 +574,18 @@ impl Snapshot {
     #[cfg(test)]
     pub(crate) fn render_timeline(&self, records: &[(u64, Batch)]) -> Batch {
         let mut effects = Effects::default();
-        for (tick, frames) in records {
+        let mut blitz = (!self.masked_blitz.is_empty()).then(blitz::Recording::default);
+        for (i, (tick, frames)) in records.iter().enumerate() {
             effects.observe_for(*tick, frames, self.solo_rise);
+            if let Some(recording) = &mut blitz {
+                if i == 0 {
+                    recording.begin_scene(frames);
+                } else {
+                    recording.observe(frames);
+                }
+            }
         }
-        self.render(&effects)
+        self.render_recorded(&effects, &[], blitz.as_ref())
     }
 
     #[cfg(test)]
