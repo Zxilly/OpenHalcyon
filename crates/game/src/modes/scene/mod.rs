@@ -332,7 +332,13 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
             } else if is_hero {
                 spawn_stage::opening(room, e.id, &mut out);
                 if !initial {
-                    spawn_stage::opening_rise_mid_match_speed(room, e.id, visible, &mut out);
+                    spawn_stage::opening_rise_mid_match_speed(
+                        room,
+                        e.id,
+                        Some(team),
+                        visible,
+                        &mut out,
+                    );
                 }
                 if initial && room.known_queue == Some(KnownQueue::SoloBots) {
                     let grant = rise_shop::opening(room, e.id, &mut out);

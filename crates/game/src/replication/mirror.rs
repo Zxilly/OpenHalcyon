@@ -983,12 +983,15 @@ impl ClientActorMirror {
     }
 
     pub(crate) fn child_declared(&self, slot: u8, actor: u32, pending: &[Message]) -> bool {
-        self.knows_child(slot, actor)
-            || pending.iter().any(|m| {
-                m.is(Opcode::EntitySpawn)
-                    && EntitySpawnBody::read_body(&m.body)
-                        .is_ok_and(|body| body.actor == actor && body.slot == slot)
-            })
+        self.knows_child(slot, actor) || Self::declares_child(pending, slot, actor)
+    }
+
+    pub(crate) fn declares_child(batch: &[Message], slot: u8, actor: u32) -> bool {
+        batch.iter().any(|m| {
+            m.is(Opcode::EntitySpawn)
+                && EntitySpawnBody::read_body(&m.body)
+                    .is_ok_and(|body| body.actor == actor && body.slot == slot)
+        })
     }
 
     /// Observer batches do not pass through the player seat's frame flush.

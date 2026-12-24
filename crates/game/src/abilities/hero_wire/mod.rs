@@ -1552,6 +1552,15 @@ impl AbilityWireState {
             }
         }
         for contact in &self.field_contacts {
+            // A dead roster slot cannot stand in for the mobile wall.
+            // Require this contact's own child in the new player opening.
+            if viewer_team.is_some()
+                && let Some((slot, actor)) = contact.mobile_wall
+                && declared_dead_hero(world, view, contact.source)
+                && !crate::replication::mirror::ClientActorMirror::declares_child(out, slot, actor)
+            {
+                continue;
+            }
             if source_visible(contact.source) && actor_visible(contact.target) {
                 out.extend(contact.message(tick));
             }

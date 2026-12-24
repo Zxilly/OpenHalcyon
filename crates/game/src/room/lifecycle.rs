@@ -491,7 +491,7 @@ impl Room {
                     }
                     if reconnect {
                         scene::spawn_stage::opening_rise_mid_match_speed(
-                            self, e.id, visible, &mut out,
+                            self, e.id, team, visible, &mut out,
                         );
                     }
                     if visible {

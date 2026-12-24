@@ -994,6 +994,23 @@ async fn bulwark_after_lyras_death_locks_only_for_witnesses_of_the_active_wall()
         let unwitnessed = drain(&mut late);
         assert!(unwitnessed.iter().all(|m| child(m).is_none()));
         assert!(marks(&unwitnessed, 1501).is_empty());
+
+        // A new connection has the dead roster slot, but cannot inherit
+        // the wall declaration from the victim's previous connection.
+        for team in [0, 1] {
+            let mut opening = r.spawn_view(Some(team));
+            r.ability_wire
+                .append_reconnect_frames(&r.world, team, &mut opening);
+            assert_eq!(
+                opening.iter().find_map(child).map(|wall| wall.actor),
+                (team == 0).then_some(actor)
+            );
+            assert_eq!(
+                marks(&opening, 1501).iter().any(|m| m.0 == lock.definition),
+                team == 0,
+                "reconnecting team {team}"
+            );
+        }
     });
 }
 

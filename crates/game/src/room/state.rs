@@ -461,6 +461,8 @@ pub(crate) struct Room {
     pub(crate) fun_mode: crate::modes::fun_modes::FunModeState,
     pub(crate) camp_markers: crate::replication::camp_markers::CampMarkers,
     pub(crate) scene_views: Vec<tower_aggro::View>,
+    pub(crate) rise_pulses:
+        tower_aggro::HeroWitnesses<crate::modes::scene::spawn_stage::RisePulses>,
     pub(crate) ability_wire: abilities::AbilityWireState,
     pub(crate) ringo_attacks: ringo::AttackHistory,
     pub(crate) solo_slots: actor_slots::ActorSlots,

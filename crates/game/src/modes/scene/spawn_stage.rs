@@ -1,5 +1,5 @@
 //! Each timed stage pulse has its own lifetime. Permanent controllers keep stable handles.
-use crate::{Room, replication::messages::wire_id};
+use crate::{Room, replication::messages::wire_id, replication::slots::tower_aggro::hero_index};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix, Message,
 };
@@ -11,6 +11,20 @@ const SHOPPING_DELAY_BASE_INSTANCE: u32 = 2250;
 const SPEED_BOOST_BASE_INSTANCE: u32 = 2260;
 pub(crate) const FIVE_LANE_PREP_TICKS: u64 = halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS;
 const BOOST_TICKS: u64 = 20 * TICK_HZ;
+const RISE_RECHARGE_TICKS: u64 = 3 * TICK_HZ / 2;
+
+/// Pad pulses are team-visible even while a player is disconnected. The
+/// simulation refreshes homeguard every tick and can also have a longer
+/// match-start timer, so it cannot tell us when the last pulse was sent.
+#[derive(Default)]
+pub(crate) struct RisePulses {
+    speed_until: [u64; 2],
+    recharge_until: [u64; 2],
+}
+
+pub(super) fn recharge_until(room: &Room, hero: u32, team: u8) -> u64 {
+    hero_index(hero).map_or(0, |i| room.rise_pulses[i].recharge_until[usize::from(team)])
+}
 
 fn refreshes_match_start_boost(world: &World) -> bool {
     world
@@ -286,6 +300,7 @@ pub(crate) fn opening(room: &Room, hero: u32, batch: &mut Vec<Message>) {
 pub(crate) fn opening_rise_mid_match_speed(
     room: &Room,
     hero: u32,
+    team: Option<u8>,
     visible: bool,
     batch: &mut Vec<Message>,
 ) {
@@ -297,18 +312,33 @@ pub(crate) fn opening_rise_mid_match_speed(
     if world.tick > end && !visible {
         return;
     }
-    let remaining = if world.tick < end + BOOST_TICKS {
-        // The longer match-start timer can outlive a pad pulse.
-        if world.tick > end
-            && !world
-                .hero_5v5_status(hero)
-                .is_some_and(|s| s.homeguard_active && s.in_own_spawn_stage)
-        {
-            return;
-        }
+    let remaining = if world.tick <= end {
         HOMEGUARD_DURATION_TICKS - world.tick % BLITZ_STAGE_SPEED_PULSE_TICKS
     } else {
-        world.homeguard_remaining_ticks_5v5(hero)
+        let Some(index) = hero_index(hero) else {
+            return;
+        };
+        // Respawn runs after the simulation's pad update. A pulse can
+        // already be on the wire one tick before homeguard becomes active.
+        let live = world.homeguard_remaining_ticks_5v5(hero);
+        if live == 0 && world.entities.respawn_tick(index) != world.tick {
+            return;
+        }
+        let deadlines = room.rise_pulses[index].speed_until;
+        let latest = deadlines[0].max(deadlines[1]);
+        let until = team.map_or(latest, |t| deadlines[usize::from(t)]);
+        if world.tick >= end + BOOST_TICKS
+            && until < latest
+            && world
+                .hero_5v5_status(hero)
+                .is_some_and(|s| !s.in_own_spawn_stage)
+        {
+            // As in visible_rise_homeguard, a previously hidden visit can
+            // reveal the movement tail when the enemy appears off the pad.
+            live
+        } else {
+            until.saturating_sub(world.tick)
+        }
     };
     if remaining > 0 {
         let actor = u32::from(wire_id(hero));
@@ -366,7 +396,16 @@ pub(crate) fn collect_into_frames(
     {
         for index in 0..room.world.entities.len() {
             let hero = room.world.entities.view(index);
-            if hero.kind != Kind::Hero || hero.hp() <= 0. || hero.team > 1 {
+            if hero.kind != Kind::Hero || hero.team > 1 {
+                continue;
+            }
+            if room.world.is_5v5_enabled()
+                && let Some(i) = hero_index(hero.id)
+                && (hero.hp() <= 0. || room.world.homeguard_remaining_ticks_5v5(hero.id) == 0)
+            {
+                room.rise_pulses[i].speed_until = [0; 2];
+            }
+            if hero.hp() <= 0. {
                 continue;
             }
             let id = hero.id;
@@ -464,8 +503,16 @@ pub(crate) fn collect_into_frames(
                     actor,
                 );
             } else {
-                pulse(BuffDefinition::SpawnStageRecharge, 1.5, actor);
-                pulse(BuffDefinition::SpawnStageMidMatchSpeedBoost, 5., actor);
+                pulse(
+                    BuffDefinition::SpawnStageRecharge,
+                    RISE_RECHARGE_TICKS as f32 / TICK_HZ as f32,
+                    actor,
+                );
+                pulse(
+                    BuffDefinition::SpawnStageMidMatchSpeedBoost,
+                    HOMEGUARD_DURATION_TICKS as f32 / TICK_HZ as f32,
+                    actor,
+                );
             }
         } else if room.world.in_spawn_stage(1 - hero.team, hero.position()) {
             pulse(BuffDefinition::SpawnStageMurder, 0.5, u32::MAX);
@@ -474,6 +521,20 @@ pub(crate) fn collect_into_frames(
             let legacy = room.legacy_aral();
             let private_visit =
                 (solo_rise && !public_spawn && own_stage) || (refresh_match_start && !unlock);
+            let eligible =
+                [0, 1].map(|team| !private_visit || room.world.visible_index(team, index));
+            if room.world.is_5v5_enabled()
+                && own_stage
+                && let Some(i) = hero_index(id)
+            {
+                let pulses = &mut room.rise_pulses[i];
+                for (team, seen) in eligible.into_iter().enumerate() {
+                    if seen {
+                        pulses.recharge_until[team] = room.world.tick + RISE_RECHARGE_TICKS;
+                        pulses.speed_until[team] = room.world.tick + HOMEGUARD_DURATION_TICKS;
+                    }
+                }
+            }
             for (seat_idx, seat) in room.seats.iter().enumerate() {
                 let team = usize::from(room.world.entities[seat_idx].team);
                 if seat.scene_events_ready()
@@ -489,8 +550,7 @@ pub(crate) fn collect_into_frames(
                     if (!legacy || room.visible[team].contains(&id)) && !frames.is_empty() {
                         // The Solo loading snapshot declares all ten heroes. Knowing
                         // an actor does not reveal its subsequent fountain visits.
-                        let sent = if private_visit && !room.world.visible_index(team as u8, index)
-                        {
+                        let sent = if !eligible[team] {
                             &frames[..public_prefix]
                         } else {
                             &frames[..]
@@ -517,6 +577,8 @@ mod tests {
 
         let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
         let mut room = shared.lock().unwrap();
+        room.world.tick = FIVE_LANE_PREP_TICKS;
+        collect_into_frames(&mut room, &mut []);
         let world = &mut room.world;
         let enemy = world
             .entities
@@ -540,9 +602,78 @@ mod tests {
             }
         }
         assert!(!world.hero_5v5_status(hero).unwrap().homeguard_active);
+        collect_into_frames(&mut room, &mut []);
         let mut batch = Vec::new();
         opening(&room, hero, &mut batch);
+        opening_rise_mid_match_speed(&room, hero, Some(0), true, &mut batch);
         assert!(batch.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rise_reconnect_keeps_the_last_speed_pulse_when_an_ally_leaves_the_pad() {
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let ally = (1..room.picks.len())
+            .find(|&i| room.world.entities[i].team == room.world.entities[0].team)
+            .unwrap();
+        let hero = room.world.entities[ally].id;
+        let speed = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(app))
+                        if app.prefix.target == u32::from(wire_id(hero))
+                            && app.prefix.definition
+                                == BuffDefinition::SpawnStageMidMatchSpeedBoost.as_raw() =>
+                    {
+                        Some(app.prefix.duration())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        room.world.tick = FIVE_LANE_PREP_TICKS;
+        let mut frame = crate::replication::SeatTickFrame::default();
+        collect_into_frames(&mut room, std::slice::from_mut(&mut frame));
+        assert_eq!(speed(&frame.phase1_declare_aoi), [5.]);
+        room.world
+            .entities
+            .set_position(ally, halcyon_sim::Position { x: 0., y: 0. });
+        for _ in 0..TICK_HZ {
+            room.world.tick += 1;
+            let mut frame = crate::replication::SeatTickFrame::default();
+            collect_into_frames(&mut room, std::slice::from_mut(&mut frame));
+            assert!(speed(&frame.phase1_declare_aoi).is_empty());
+        }
+        assert_eq!(
+            speed(&super::super::rise_opening(&mut room, 0).unwrap()),
+            [4.]
+        );
+        room.world.tick += 4 * TICK_HZ;
+        assert!(speed(&super::super::rise_opening(&mut room, 0).unwrap()).is_empty());
+    }
+
+    #[tokio::test]
+    async fn rise_reconnect_on_a_respawn_pulse_uses_the_advertised_deadline() {
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let hero = room.world.entities[0].id;
+        let respawn = 31 * TICK_HZ;
+        room.world.tick = respawn;
+        room.world.entities.set_respawn(0, respawn);
+        assert_eq!(room.world.homeguard_remaining_ticks_5v5(hero), 0);
+        collect_into_frames(&mut room, &mut []);
+        for expected in [5., 4.95] {
+            let mut restored = Vec::new();
+            opening_rise_mid_match_speed(&room, hero, Some(0), true, &mut restored);
+            assert_eq!(restored.len(), 1);
+            assert!(
+                matches!(restored[0].fields(), Ok(Fields::BuffApplication(app))
+                if app.prefix.definition == BuffDefinition::SpawnStageMidMatchSpeedBoost.as_raw()
+                    && (app.prefix.duration() - expected).abs() < 0.005)
+            );
+            room.world.step();
+        }
     }
 
     #[tokio::test]
@@ -552,7 +683,7 @@ mod tests {
         let hero = room.world.entities[0].id;
         let speed = |room: &Room, visible| {
             let mut batch = Vec::new();
-            opening_rise_mid_match_speed(room, hero, visible, &mut batch);
+            opening_rise_mid_match_speed(room, hero, Some(0), visible, &mut batch);
             batch
                 .iter()
                 .map(|m| {
@@ -574,11 +705,14 @@ mod tests {
         assert!(speed(&room, true).is_empty());
         room.world.tick = FIVE_LANE_PREP_TICKS - TICK_HZ / 4;
         assert_eq!(speed(&room, false), [4.75]);
+        room.world.tick = FIVE_LANE_PREP_TICKS;
+        collect_into_frames(&mut room, &mut []);
         room.world.tick = FIVE_LANE_PREP_TICKS + TICK_HZ / 4;
         assert!(speed(&room, false).is_empty());
         assert_eq!(speed(&room, true), [4.75]);
         room.world.tick = 40 * TICK_HZ - 1;
         room.world.step();
+        collect_into_frames(&mut room, &mut []);
         room.world
             .entities
             .set_position(0, halcyon_sim::Position { x: 0., y: 0. });
@@ -733,6 +867,14 @@ mod tests {
         assert_eq!(app.prefix.source, actor);
         assert_eq!(app.prefix.duration_bits, 0x3e9a); // binary16 1.65 s
         assert!(app.extras.is_none());
+        let mut reconnect = Vec::new();
+        opening_rise_mid_match_speed(&room, hero, Some(0), true, &mut reconnect);
+        assert_eq!(reconnect.len(), 1);
+        assert!(
+            matches!(reconnect[0].fields(), Ok(Fields::BuffApplication(restored))
+            if restored.prefix.definition == app.prefix.definition
+                && restored.prefix.duration_bits == app.prefix.duration_bits)
+        );
         assert!(!seen.iter().any(|m| matches!(m.fields(),
             Ok(Fields::BuffApplication(b)) if b.prefix.target == actor && matches!(b.prefix.definition, 251 | 254))));
 

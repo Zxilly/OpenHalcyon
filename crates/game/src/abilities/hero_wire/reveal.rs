@@ -214,11 +214,15 @@ pub(super) fn true_sight(
     duration: f32,
     indicator: bool,
 ) -> Vec<Message> {
-    let tick = world
-        .entities
-        .gameplay_index(target)
-        .filter(|&i| world.entities.hp(i) > 0.)
-        .map(|_| world.tick);
+    // A later public death identifies the source, but cannot establish
+    // that either team saw the original hit.
+    let participants = [source, target].map(|id| world.entities.gameplay_index(id));
+    let visible = [0, 1].map(|team| {
+        participants
+            .iter()
+            .all(|index| index.is_some_and(|i| seen(world, team, i)))
+    });
+    let tick = visible.contains(&true).then_some(world.tick);
     let grants = if indicator {
         &[Def::GloballyVisibleTrueSight, Def::ShowGloballyVisible][..]
     } else {
@@ -230,7 +234,7 @@ pub(super) fn true_sight(
     });
     grants
         .iter()
-        .map(|&def| apply(state, tick, source, target, def, duration, [true; 2]))
+        .map(|&def| apply(state, tick, source, target, def, duration, visible))
         .collect()
 }
 

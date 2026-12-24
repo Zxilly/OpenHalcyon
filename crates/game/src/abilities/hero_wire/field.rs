@@ -381,6 +381,7 @@ pub(in crate::abilities) fn reveal(
 pub(super) struct Contact {
     pub(super) source: u32,
     pub(super) target: u32,
+    pub(super) mobile_wall: Option<(u8, u32)>,
     timed: Timed,
     stacks: u32,
     // The first extended word is a supernova angle or a Pulse slow fraction.
@@ -483,6 +484,7 @@ pub(super) fn wall_contact(
         let contact = Contact {
             source,
             target,
+            mobile_wall: None,
             timed,
             stacks: 1,
             extra_value: None,
@@ -512,6 +514,7 @@ fn frost_contacts(event: &super::HeroAbilityEvent, tick: u64) -> impl Iterator<I
     let contact = move |definition, instance, duration, movement_instance| Contact {
         source,
         target,
+        mobile_wall: None,
         timed: Timed {
             definition,
             instance,
@@ -626,6 +629,7 @@ impl Slow {
         Contact {
             source,
             target,
+            mobile_wall: None,
             timed: Timed::new(
                 state,
                 definition,
@@ -827,6 +831,12 @@ pub(super) fn contact(
     Some(Contact {
         source,
         target,
+        mobile_wall: match definition {
+            Def::LyraBulwarkSlow | Def::LyraBulwarkImmunity | Def::LyraPortalRecentlyUsed => {
+                super::bulwark::active(state, source).map(|wall| (wall.slot, wall.actor_id))
+            }
+            _ => None,
+        },
         timed,
         stacks,
         extra_value: match *e {

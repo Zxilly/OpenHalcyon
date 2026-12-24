@@ -9625,6 +9625,59 @@ async fn aral_mortar_slow_requires_a_visible_or_declared_dead_caster() {
 }
 
 #[tokio::test]
+async fn true_sight_after_caster_death_requires_both_actors_at_impact() {
+    for hero in [EntityTemplate::Gwen, EntityTemplate::Celeste] {
+        crate::abilities::aral_input_tests::aral(hero, |room, _| {
+            let source = room.world.entities[0].id;
+            let target = room.world.entities[1].id;
+            room.world
+                .entities
+                .set_position(0, Position { x: -90., y: 0. });
+            room.world
+                .entities
+                .set_position(2, Position { x: 2., y: 4. });
+            assert!(!room.world.visible_index(1, 0));
+            assert!(room.world.visible_index(0, 1));
+            let event = if hero == EntityTemplate::Gwen {
+                HeroAbilityEvent::GwenBuckshotSight {
+                    source,
+                    target,
+                    duration: 3.,
+                }
+            } else {
+                HeroAbilityEvent::CelesteJuliasLightSight {
+                    source,
+                    target,
+                    duration: 3.,
+                }
+            };
+            contacts::Plan::prepare(room, &[Event::HeroAbility(event)]);
+            room.world.entities.set_hp(0, 0.);
+            room.world.tick += TICK_HZ;
+            for team in [0, 1] {
+                let mut restored = Vec::new();
+                room.ability_wire.resume_sight(
+                    &room.world,
+                    &room.scene_views[0],
+                    Some(team),
+                    &mut restored,
+                );
+                if team == 1 {
+                    assert!(restored.is_empty(), "{hero:?} unseen by victim's team");
+                } else {
+                    assert_eq!(restored.len(), 2);
+                    assert!(restored.iter().any(|m| matches!(m.fields(),
+                        Ok(Fields::BuffApplication(app))
+                            if app.prefix.definition == BuffDefinition::GloballyVisibleTrueSight.as_raw()
+                                && app.prefix.duration() == 2.
+                    )));
+                }
+            }
+        });
+    }
+}
+
+#[tokio::test]
 async fn buckshot_sight_survives_only_a_declared_casters_death() {
     crate::abilities::aral_input_tests::aral(EntityTemplate::Gwen, |room, _| {
         let source = room.world.entities[0].id;

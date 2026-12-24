@@ -747,6 +747,7 @@ impl Rooms {
             ringo_attacks: Default::default(),
             camp_markers: Default::default(),
             scene_views: (0..req.players.len()).map(|_| Default::default()).collect(),
+            rise_pulses: Default::default(),
             ability_wire: crate::abilities::AbilityWireState::for_queue(known_queue),
             solo_slots: actor_slots::ActorSlots::from_roster(&world.entities),
             solo_structure_snapshot: Default::default(),

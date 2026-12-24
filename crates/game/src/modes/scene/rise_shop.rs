@@ -314,8 +314,12 @@ pub(super) fn restore_respawn(room: &mut Room, seat: usize, index: usize, out: &
         out.push(compact_icon(actor, icon));
         visits.insert(hero, state);
     }
-    // The public recharge outlasts the unrefreshed shop icon.
-    let remaining = RESPAWN_RECHARGE_TICKS.saturating_sub(world.tick - tick);
+    // Keeper-only store grants do not extend recharge. Only a compact
+    // pulse visible to this team can outlast the public respawn grant.
+    let refresh = super::spawn_stage::recharge_until(room, hero, world.entities[seat].team);
+    let remaining = (tick + RESPAWN_RECHARGE_TICKS)
+        .max(refresh)
+        .saturating_sub(world.tick);
     if remaining > 0 {
         out.push(recharge(room, actor, remaining));
     }
@@ -516,6 +520,47 @@ mod tests {
         for (keeper, store) in [(6532, 451), (6533, 451), (1500, 452), (1500, 453)] {
             let grant = SoloStructure::shop_allow_purchase_for_store(1500, keeper, 1, store);
             assert_eq!(refreshed_base_grant(application(&grant)), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn reconnect_extends_respawn_recharge_only_with_visible_pad_pulses() {
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let enemy = (0..room.picks.len())
+            .find(|&i| room.world.entities[i].team == 1)
+            .unwrap();
+        let respawn = 45 * TICK_HZ;
+        for index in [0, enemy] {
+            room.world.entities.set_respawn(index, respawn);
+            let base = room.world.entities.position(index);
+            let actor = u32::from(wire_id(room.world.entities[index].id));
+            assert_eq!(room.world.visible_index(0, index), index == 0);
+            assert!(
+                room.world
+                    .in_spawn_stage(room.world.entities[index].team, base)
+            );
+            shop_tick(&mut room, respawn, actor, Some(base));
+        }
+        let owner = u32::from(wire_id(room.world.entities[0].id));
+        for offset in 1..=21 * TICK_HZ / 10 {
+            shop_tick(&mut room, respawn + offset, owner, None);
+        }
+        for index in [0, enemy] {
+            let mut out = Batch::new();
+            restore_respawn(&mut room, 0, index, &mut out);
+            let grants = out
+                .iter()
+                .map(application)
+                .filter(|b| b.prefix.definition == Buff::SpawnStageRecharge.as_raw())
+                .collect::<Vec<_>>();
+            if index == 0 {
+                assert_eq!(grants.len(), 1);
+                assert_eq!(grants[0].extras, Some(RECHARGE));
+                assert!((grants[0].prefix.duration() - 1.4).abs() < 0.001);
+            } else {
+                assert!(grants.is_empty());
+            }
         }
     }
 
