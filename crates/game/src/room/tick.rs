@@ -706,7 +706,7 @@ impl Room {
                         });
                         if !needs_zone_gate {
                             batch.extend(msgs.iter().cloned());
-                        } else if let Some(view) = view_opt {
+                        } else {
                             let knows_source = view.knows(source);
                             batch.extend(
                                 msgs.iter()
@@ -726,12 +726,11 @@ impl Room {
                     }
                 }
             }
-            if live {
-                if let Some(plan) = plan {
-                    aral::stun::retain_cancellations(plan, view, &mut batch);
-                }
-                view.mirror.observe_child_lifecycle(&batch);
+            if live && let Some(plan) = plan {
+                aral::stun::retain_cancellations(plan, view, &mut batch);
             }
+            // Bare observers also need the exact child slot for later field updates.
+            view.mirror.observe_child_lifecycle(&batch);
             (!batch.is_empty()).then_some(batch)
         });
     }

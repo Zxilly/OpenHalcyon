@@ -551,7 +551,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
     legacy::followups::tick(room);
 }
 
-/// All actor references must belong to the recipient's registered scene (and visible in legacy ARAL).
+/// All actors must be declared in the recipient's view and visible to legacy ARAL seats.
 pub(crate) fn publish_visible(room: &mut Room, actors: &[u32], frames: &[Message]) {
     publish_projected(room, actors, frames, |_| None);
 }
@@ -564,7 +564,7 @@ fn publish_projected(
     project: impl Fn(&crate::replication::slots::tower_aggro::View) -> Option<Batch>,
 ) {
     publish_projected_to_seats(room, actors, frames, &project);
-    room.project_observer_scenes(|view| {
+    room.project_observer_views(|view, _| {
         actors
             .iter()
             .all(|&id| view.knows(id))

@@ -161,6 +161,58 @@ fn observer_buff_messages(rx: &mut mpsc::Receiver<Batch>) -> Batch {
 }
 
 #[tokio::test]
+async fn bare_aral_observer_receives_arc_recursion_only_for_declared_varya() {
+    use halcyon_protocol::BuffDefinition as Def;
+    use halcyon_sim::{AbilitySlot, CastTarget, Command, TICK_HZ};
+
+    abilities::aral_input_tests::aral(halcyon_data::EntityTemplate::Varya, |room, _| {
+        let source = room.world.entities[0].id;
+        let (mut bare, _) = room.test_spectator_with(&[0], false);
+        let mut scene = room.test_spectator(&[0]);
+        let (mut missing, _) = room.test_spectator_with(&[], false);
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        room.world.entities.set_energy(0, 400.);
+        room.world
+            .command(
+                source,
+                Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        for _ in 0..TICK_HZ {
+            let events = room.world.step();
+            abilities::publish_before_impacts(room, &events);
+            if room
+                .world
+                .actor_ability_recast_stage(source, AbilitySlot::B)
+                .is_some()
+            {
+                break;
+            }
+        }
+        let grants = observer_buff_messages(&mut bare);
+        assert_eq!(grants, observer_buff_messages(&mut scene));
+        assert!(observer_buff_messages(&mut missing).is_empty());
+        let actor = u32::from(wire_id(source));
+        for def in [
+            Def::VaryaBControl,
+            Def::VaryaBChargingFx,
+            Def::VaryaBMoveAvailable,
+        ] {
+            assert!(
+                grants.iter().any(|m| {
+                    matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                        if b.prefix.target == actor && b.prefix.definition == def.as_raw())
+                }),
+                "{def:?}"
+            );
+        }
+    });
+}
+
+#[tokio::test]
 async fn bare_aral_observer_receives_declared_contact_grants_and_cancellations() {
     use halcyon_protocol::BuffDefinition as Def;
     use halcyon_sim::{ActiveSimBuff, SimBuffKind};
@@ -1302,13 +1354,14 @@ async fn chill_winds_observers_need_declarations_for_each_referenced_actor() {
         &mut frames,
     );
 
-    for index in [0, 1] {
+    // The release references only the caster, including for the bare observer.
+    for index in [0, 1, 3] {
         let release = viewers[index].try_recv().unwrap();
         assert_eq!(release[0], Message::ability_target_used(1500, u32::MAX, 1));
         assert!(release[1].is(crate::Opcode::ApplyBuffCompact));
         assert_eq!(release[2].play_pfx_at_location().unwrap().actor, 1500);
     }
-    // The release requires a scene. The VisibleTo root also reaches the bare observer.
+    // The root references both actors.
     for index in [0, 3] {
         let root = viewers[index].try_recv().unwrap();
         let halcyon_protocol::Fields::BuffApplication(buff) = root[0].fields().unwrap() else {
