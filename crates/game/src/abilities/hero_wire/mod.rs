@@ -493,6 +493,37 @@ impl ActiveReconnectChild {
     }
 }
 
+/// The client clears these icons on death (f2c=0 in the native table).
+/// Attribute deltas owned by the grant still need to be reversed.
+const fn cleared_by_death(def: BuffDefinition) -> bool {
+    matches!(
+        def,
+        BuffDefinition::Stunned
+            | BuffDefinition::Slow
+            | BuffDefinition::Untargetable
+            | BuffDefinition::FlatSpeedBoost
+            | BuffDefinition::Taunt
+            | BuffDefinition::ItemHealingFlask
+            | BuffDefinition::ItemSprintBoots
+            | BuffDefinition::ItemJourneyBootsSprint
+            | BuffDefinition::ItemStormguardBanner
+            | BuffDefinition::ItemStormcrown
+            | BuffDefinition::RingoAchillesShotSlow
+            | BuffDefinition::ArdanASlow
+            | BuffDefinition::RonaAttackFasterAfterSecondB
+            | BuffDefinition::BaronASlow
+            | BuffDefinition::SkyeLockedOnSkye
+            | BuffDefinition::AlphaASlow
+            | BuffDefinition::IdrisABarrier
+            | BuffDefinition::TonyPerkBarrierControl
+            | BuffDefinition::TonyPerkBarrier
+            | BuffDefinition::JungleCrystalOrb5v5
+            | BuffDefinition::InaraASlow
+            | BuffDefinition::InaraBIsMarkedHero
+            | BuffDefinition::AmaelPowerReady
+    )
+}
+
 /// Returns `true` for vision/reveal buffs whose simulation timers refresh continuously while
 /// an actor stays in sight; these must not emit per-tick `0x0441 ModifyBuffDuration` floods.
 const fn is_vision_reveal_buff(def: BuffDefinition) -> bool {
@@ -6224,15 +6255,6 @@ fn collect_event_frames(
                     if timed_out && active.definition == BuffDefinition::SkaarfBurn {
                         continue;
                     }
-                    // Both self and ally shields expire locally in ARAL 04.
-                    // Rise c65272bb has one ally cast (15917/15918).
-                    if timed_out
-                        && active.definition == BuffDefinition::ArdanBarrier
-                        && (world.is_aral_lane() || active.source_wire != active.target_wire)
-                        && active.timer.elapsed(world.tick)
-                    {
-                        continue;
-                    }
                     if active.definition == BuffDefinition::BaptisteBTetherTarget
                         && (timed_out || active.timer.elapsed(world.tick))
                     {
@@ -6252,19 +6274,7 @@ fn collect_event_frames(
                     {
                         continue;
                     }
-                    // None of the 108 recorded stuns has a 0445. These icons go
-                    // with the hero too, but their attribute reversal is sent.
-                    let cleared_by_death = dead
-                        && matches!(
-                            active.definition,
-                            BuffDefinition::Stunned
-                                | BuffDefinition::Slow
-                                | BuffDefinition::Untargetable
-                                | BuffDefinition::FlatSpeedBoost
-                                | BuffDefinition::AlphaASlow
-                                | BuffDefinition::InaraBIsMarkedHero
-                                | BuffDefinition::IdrisABarrier
-                        );
+                    let cleared_by_death = dead && cleared_by_death(active.definition);
                     let mut batch = Vec::new();
                     let consumed_pair = active.definition
                         == BuffDefinition::IdrisRangedEmpoweredAttackAvailable
@@ -6276,10 +6286,7 @@ fn collect_event_frames(
                         batch.extend(shroudstep_cooldowns.remove(&target));
                     }
                     if !cleared_by_death
-                        && !(timed_out
-                            && (active.expires_with_attribute()
-                                || scope == ProjectileScope::Aral
-                                    && alpha::is_overload(active.definition)))
+                        && !(timed_out && active.expires_with_attribute())
                         && let Some(m) = packets::end_buff_for_def(
                             active.target_wire,
                             active.wire_instance,
@@ -6693,6 +6700,9 @@ fn collect_event_frames(
                 for key in dead_sim_buff_keys {
                     if let Some(active) = state.sim_buffs.remove(&key) {
                         if !idris::is_attack_window(active.definition)
+                            && !alpha::is_overload(active.definition)
+                            && active.definition != BuffDefinition::GlaiveAfterburnKnockbackWindUp
+                            && !cleared_by_death(active.definition)
                             && let Some(m) =
                                 packets::end_buff(active.target_wire, active.wire_instance, false)
                         {

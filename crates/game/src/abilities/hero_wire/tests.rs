@@ -6732,6 +6732,97 @@ async fn stacking_kit_marks_emit_0443_without_per_hit_0441_flood() {
 }
 
 #[tokio::test]
+async fn finite_grants_expire_locally_but_cancel_on_early_removal_in_every_mode() {
+    // Rise c65272bb and ARAL 01/04/06. Seed tracked grants directly because
+    // ARAL presents some of them at contact instead of BuffApplied.
+    let check = |room: &mut Room, mode, scope| {
+        let target = room.world.entities[0].id;
+        let actor = u32::from(wire_id(target));
+        for timed_out in [true, false] {
+            let mut state = AbilityWireState::for_queue(Some(mode));
+            let mut events = Vec::new();
+            let mut expected = Vec::new();
+            for (kind, id) in [
+                (SimBuffKind::ArdanVanguard, 518),
+                (SimBuffKind::SkyeTargetLock, 602),
+                (SimBuffKind::AlphaCoreOverload, 689),
+                (SimBuffKind::AlphaCoreOverloadCost, 690),
+                (SimBuffKind::YlvaChargeControl, 1047),
+                (SimBuffKind::YlvaCharging, 1048),
+                (SimBuffKind::InaraBanishMark, 1162),
+                (SimBuffKind::CaineOutOfAmmo, 1208),
+                (SimBuffKind::RonaAttackFasterAfterSecondB, 572),
+                (SimBuffKind::SkaarfBurn, 493),
+                (SimBuffKind::BaptisteOrdainedTether, 939),
+            ] {
+                let def = sim_buff_to_wire(kind).unwrap();
+                assert_eq!(def.as_raw(), id);
+                let instance = u32::from(id);
+                let end =
+                    |seconds| packets::end_buff_for_def(actor, instance, def, seconds, timed_out);
+                assert_eq!(end(2.).is_none(), timed_out, "{def:?}");
+                assert!(end(-1.).is_some_and(|m| m.is(Opcode::CancelBuff)));
+                state.apply_self_buff(
+                    &room.world,
+                    ActiveSimBuff {
+                        instance,
+                        source: target,
+                        target,
+                        kind,
+                        remaining_seconds: 2.,
+                        stacks: 1,
+                    },
+                    instance,
+                    None,
+                    &mut Vec::new(),
+                );
+                events.push(Event::Combat(CombatEvent::BuffRemoved {
+                    target,
+                    instance,
+                    timed_out,
+                }));
+                if !timed_out {
+                    expected.push(instance);
+                }
+            }
+            assert_eq!(state.sim_buffs.len(), events.len());
+            room.world.tick += if timed_out { 2 * TICK_HZ } else { 1 };
+            let frames = collect_tick_frames_with_scope(
+                &room.world,
+                &mut state,
+                &room.seats,
+                &room.scene_views,
+                &events,
+                scope,
+                &[],
+            );
+            let cancels: Vec<_> = frames
+                .cast_and_launch
+                .iter()
+                .chain(&frames.impact_and_cleanup)
+                .flat_map(|(_, batch)| batch)
+                .filter(|m| m.is(Opcode::CancelBuff))
+                .map(|m| m.buff_mutation().unwrap().instance)
+                .collect();
+            assert_eq!(cancels, expected, "{mode:?} timed_out={timed_out}");
+            assert!(state.sim_buffs.is_empty());
+        }
+    };
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Ardan, |room, _| {
+        check(room, KnownQueue::CasualAral, ProjectileScope::Aral);
+    });
+    for mode in [KnownQueue::CasualFive, KnownQueue::BlitzBotsSolo] {
+        let (shared, _, _, _) = setup_room_with_two_peers(
+            mode,
+            EntityTemplate::Ardan.as_raw(),
+            EntityTemplate::Rona.as_raw(),
+            EntityTemplate::Alpha.as_raw(),
+        );
+        check(&mut shared.lock().unwrap(), mode, ProjectileScope::FullMap);
+    }
+}
+
+#[tokio::test]
 async fn batches3_4_buffs_projectiles_and_profile_fixes_match_cff0_spec() {
     use halcyon_data::CombatChildTemplate;
     use halcyon_sim::ProjectileDefinition as Def;
@@ -6753,18 +6844,14 @@ async fn batches3_4_buffs_projectiles_and_profile_fixes_match_cff0_spec() {
     // 2. Verify Batch 3 & 4 SimBuffKind variants map to exact BuffDefinition IDs and cancel on expiry.
     for (kind, expected_id) in [
         (SimBuffKind::KrulShadowsEmpowerMe, 470u16),
-        (SimBuffKind::AlphaCoreOverload, 689),
-        (SimBuffKind::AlphaCoreOverloadCost, 690),
         (SimBuffKind::OzoAcrobounceSpeed, 732),
         (SimBuffKind::OzoBangarangRoll, 734),
         (SimBuffKind::KenseiEmpowered, 1003),
         (SimBuffKind::GrumpjawEating, 847),
         (SimBuffKind::GrumpjawEaten, 848),
-        (SimBuffKind::BaptisteOrdainedTether, 939),
         (SimBuffKind::LeoPerkSpeed, 1191),
         (SimBuffKind::LeoEmpowered, 1198),
         (SimBuffKind::CatherineStormguard, 373),
-        (SimBuffKind::ArdanVanguard, 518),
         (SimBuffKind::AdagioArcaneFire, 387),
         (SimBuffKind::AdagioAgentOfWrath, 390),
         (SimBuffKind::GraceHolyShield, 923),
@@ -8623,6 +8710,83 @@ async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
             room.world
                 .actor_ability_recast_stage(source, AbilitySlot::C)
                 .is_none()
+        );
+    }
+}
+
+#[tokio::test]
+async fn hero_death_drains_buffs_and_reverses_attack_speed_without_cancels() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Rona.as_raw(),
+        EntityTemplate::Ardan.as_raw(),
+        EntityTemplate::Alpha.as_raw(),
+    );
+    let room = shared.lock().unwrap();
+    let target = room.world.entities[0].id;
+    let target_wire = u32::from(wire_id(target));
+    let killer = room.world.entities[5].id;
+    // The sim can drop the entire status list without individual removals.
+    // Both event sequences must reverse the same grant exactly once.
+    for removed_first in [false, true] {
+        let mut state = AbilityWireState::default();
+        let mut events = Vec::new();
+        for (instance, definition) in (9001..).zip([
+            BuffDefinition::Slow,
+            BuffDefinition::Stunned,
+            BuffDefinition::AlphaASlow,
+            BuffDefinition::BaronASlow,
+            BuffDefinition::InaraASlow,
+            BuffDefinition::Taunt,
+            BuffDefinition::ItemStormcrown,
+            BuffDefinition::RonaAttackFasterAfterSecondB,
+            BuffDefinition::AlphaCoreOverloadStacksBuff,
+            BuffDefinition::AlphaCoreOverloadStacksDebuff,
+            BuffDefinition::GlaiveAfterburnKnockbackWindUp,
+            BuffDefinition::IdrisAEmpoweredAttackAvailable,
+        ]) {
+            let seconds = if definition == BuffDefinition::ItemStormcrown {
+                -1.
+            } else {
+                4.
+            };
+            state.sim_buffs.insert(
+                (target, instance),
+                ActiveSimBuffWire {
+                    target_wire,
+                    source_wire: target_wire,
+                    wire_instance: instance,
+                    definition,
+                    attribute: (definition == BuffDefinition::RonaAttackFasterAfterSecondB)
+                        .then(|| buff_stats::Attribute::attack_speed(0.5)),
+                    baron_slow_amount: None,
+                    initial_seconds: seconds,
+                    timer: super::buff_clock::Timer::new(room.world.tick, seconds, seconds),
+                    last_sent_stacks: 1,
+                },
+            );
+            if removed_first {
+                events.push(Event::Combat(CombatEvent::BuffRemoved {
+                    target,
+                    instance,
+                    timed_out: false,
+                }));
+            }
+        }
+        events.push(Event::Lifecycle(LifecycleEvent::Death {
+            id: target,
+            killer,
+        }));
+        let sent = tick_messages(&room, &mut state, &events);
+        assert!(state.sim_buffs.is_empty());
+        assert!(!sent.iter().any(|m| m.is(Opcode::CancelBuff)));
+        let deltas: Vec<_> = sent
+            .iter()
+            .filter_map(AttributeChange::read)
+            .map(|a| (a.actor, a.index, a.value))
+            .collect();
+        assert_eq!(
+            deltas,
+            [(target_wire, NativeItemStat::AttackSpeed.wire_index(), -0.5)]
         );
     }
 }

@@ -413,41 +413,66 @@ pub(super) fn destroy_entity(actor: u32) -> Message {
     DestroyEntityBody { actor }.encode_padded()
 }
 
-/// Returns `true` for persistent/looping visual buffs (barriers, forms, untargetable/stasis,
-/// fortified auras, Idris path markers) that must emit an explicit `0x0445 CancelBuff` even
-/// when the simulation reports natural expiry so client visuals never linger.
+/// Finite grants that still need an explicit cancel on expiry. Kit marks
+/// determine grant ordering independently of how the client ends the buff.
 pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
-    is_kit_mark(def)
-        || matches!(
-            def,
-            BuffDefinition::Untargetable
-                | BuffDefinition::LanceGuardOverdrive
-                | BuffDefinition::Stasis
-                | BuffDefinition::RonaRupturedGroundFortifiedHealth
-                | BuffDefinition::RonaWhirlwind
-                | BuffDefinition::RonaWhirlwindFortification
-                | BuffDefinition::IdrisPathHandler
-                | BuffDefinition::IdrisPerkWeaponPath
-                | BuffDefinition::IdrisPerkCrystalPath
-                | BuffDefinition::IdrisPerkHybridPath
-                | BuffDefinition::MaleneDarkForm
-                | BuffDefinition::MaleneB1MirrorsBlessing
-                | BuffDefinition::MaleneB2ShadowWalk
-                | BuffDefinition::KenseiPassiveBehaviorsBarrier
-                | BuffDefinition::KenseiBFortifiedHealth
-                | BuffDefinition::BlackfeatherSlashBarrier
-                | BuffDefinition::CatherineStormguard
-                | BuffDefinition::ArdanBarrier
-                | BuffDefinition::KoshkaBBarrier
-                | BuffDefinition::GraceAGuardOmni
-                | BuffDefinition::GraceCSelfDuringChannel
-                | BuffDefinition::YatesCBarrier
-                | BuffDefinition::GrumpjawEating
-                | BuffDefinition::GrumpjawEaten
-                | BuffDefinition::OzoRolling
-                | BuffDefinition::ChurnwalkerChainTether
-                | BuffDefinition::BaptisteBTetherTarget
-        )
+    matches!(
+        def,
+        BuffDefinition::Untargetable
+            | BuffDefinition::LanceGuardOverdrive
+            | BuffDefinition::Stasis
+            | BuffDefinition::RonaRupturedGroundFortifiedHealth
+            | BuffDefinition::RonaWhirlwind
+            | BuffDefinition::RonaWhirlwindFortification
+            | BuffDefinition::IdrisPathHandler
+            | BuffDefinition::IdrisPerkWeaponPath
+            | BuffDefinition::IdrisPerkCrystalPath
+            | BuffDefinition::IdrisPerkHybridPath
+            | BuffDefinition::MaleneDarkForm
+            | BuffDefinition::MaleneB1MirrorsBlessing
+            | BuffDefinition::MaleneB2ShadowWalk
+            | BuffDefinition::KenseiPassiveBehaviorsBarrier
+            | BuffDefinition::KenseiBFortifiedHealth
+            | BuffDefinition::BlackfeatherSlashBarrier
+            | BuffDefinition::CatherineStormguard
+            | BuffDefinition::KoshkaBBarrier
+            | BuffDefinition::GraceAGuardOmni
+            | BuffDefinition::GraceCSelfDuringChannel
+            | BuffDefinition::YatesCBarrier
+            | BuffDefinition::GrumpjawEating
+            | BuffDefinition::GrumpjawEaten
+            | BuffDefinition::OzoRolling
+            | BuffDefinition::ChurnwalkerChainTether
+            | BuffDefinition::VoxResonance
+            | BuffDefinition::MagnusPerkSpellMark
+            | BuffDefinition::SamuelBStandingInDarkField
+            | BuffDefinition::LorelaiWaterSourceEmpowered
+            | BuffDefinition::RingoHellfireBrewBurn
+            | BuffDefinition::TakaMortalWound
+            | BuffDefinition::RezaVolatileSpark
+            | BuffDefinition::BlackfeatherHeartThrob
+            | BuffDefinition::SawHeroicPerkSpinUp
+            | BuffDefinition::SawRoadieRun
+            | BuffDefinition::AnkaADaggerMark
+            | BuffDefinition::MihoPerkExpose
+            | BuffDefinition::MihoPerkMaxStacks
+            | BuffDefinition::KrulShadowsEmpowerMe
+            | BuffDefinition::KrulSpectralSmiteDebuff
+            | BuffDefinition::FortressPrey
+            | BuffDefinition::FortressBleeding
+            | BuffDefinition::AmaelACharged
+            | BuffDefinition::YlvaACharged
+            | BuffDefinition::KineticChargedPlasma
+            | BuffDefinition::InaraPMarkedTreant
+            | BuffDefinition::MihoPerkExposeCooldown
+            | BuffDefinition::OzoBounceSpeed
+            | BuffDefinition::KenseiBEmpowered
+            | BuffDefinition::LeoPerkSpeedBoost
+            | BuffDefinition::LeoCDashAndEmpower
+            | BuffDefinition::AdagioArcaneFire
+            | BuffDefinition::AdagioAgentOfWrath
+            | BuffDefinition::SanfengASuccessfulCounter
+    )
 }
 
 pub(super) const fn is_kit_mark(def: BuffDefinition) -> bool {
