@@ -13,6 +13,7 @@ ACTOR = struct.Struct(">I")
 HERO = struct.Struct(">I4xII")
 ENTITY = struct.Struct(">I4xI")
 TIMER = struct.Struct(">If")
+F32 = struct.Struct(">f")
 GUARD = struct.Struct(">IIHIHH")
 OVERRIDE = struct.Struct(">III2x")
 DECREMENT = struct.Struct(">III2x")
@@ -53,6 +54,7 @@ class TowerRewards:
     guards: dict = field(default_factory=dict)
     fallen: set = field(default_factory=set)
     dead: dict = field(default_factory=dict)
+    due_respawns: set = field(default_factory=set)
     expected: deque = field(default_factory=deque)
     tower: int = 0
     when: float | None = None
@@ -74,8 +76,21 @@ class TowerRewards:
         for hero in attackers:
             self.expected.append((wire.OP_MOD_RES, ACTOR.pack(hero) + GOLD[self.towers[actor]]))
         for hero in sorted(self.dead, reverse=True):
-            if self.heroes[hero][1] == team:
-                self.expected.append((wire.OP_RESPAWN_TIMER, hero))
+            if self.heroes[hero][1] != team:
+                continue
+            # Hosted 8033dd36 at 320.65 s. Rewards can precede the respawn
+            # step. The fractional timer expires on the first tick at or
+            # after its deadline, so no positive 0433 remains for that hero.
+            countdown = self.dead[hero]
+            if t is not None and countdown is not None:
+                start, seconds, _ = countdown
+                first, now = wire.simulation_tick(start), wire.simulation_tick(t)
+                # Match the f32 multiplication in aral::respawn_ticks before ceil.
+                ticks, = F32.unpack(F32.pack(seconds * wire.REPLAY_TICK_HZ))
+                if first is not None and now == first + math.ceil(ticks):
+                    self.due_respawns.add(hero)
+                    continue
+            self.expected.append((wire.OP_RESPAWN_TIMER, hero))
         for local in GUARDED[slot]:
             target = FIRST_STRUCTURE + side * SIDE_SLOTS + local
             if target not in self.guards:
@@ -124,6 +139,8 @@ class TowerRewards:
             raise ValueError(f"incorrect ARAL tower {self.tower} {op:04X}")
 
     def observe(self, t, op, body):
+        if self.due_respawns and t != self.when:
+            raise ValueError(f"missing same-tick ARAL respawn for {sorted(self.due_respawns)}")
         if self.expected:
             self.accept(t, op, body)
             return
@@ -164,7 +181,9 @@ class TowerRewards:
             elif actor in self.towers:
                 self.fall(t, actor, killer)
         elif op == wire.OP_ACTOR_RESPAWN:
-            self.dead.pop(ACTOR.unpack_from(body)[0], None)
+            actor = ACTOR.unpack_from(body)[0]
+            self.due_respawns.discard(actor)
+            self.dead.pop(actor, None)
         elif op == wire.OP_RESPAWN_TIMER:
             actor, seconds = timer(body)
             if actor not in self.dead or self.dead[actor] is not None:
@@ -174,6 +193,8 @@ class TowerRewards:
             raise ValueError("unexpected ARAL guard decrement")
 
     def finish(self):
+        if self.due_respawns:
+            raise ValueError(f"missing same-tick ARAL respawn for {sorted(self.due_respawns)}")
         if self.expected:
             raise ValueError(f"incomplete ARAL tower rewards for {self.tower}")
 

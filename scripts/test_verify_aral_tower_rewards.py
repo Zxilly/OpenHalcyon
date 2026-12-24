@@ -92,6 +92,46 @@ class TowerEconomy(unittest.TestCase):
             with self.subTest(extra=extra), self.assertRaises(ValueError):
                 list(checked(preview([*FALL[:11], extra, *FALL[11:]])))
 
+    def test_8033dd36_tower_before_respawn_on_the_expiry_tick(self):
+        # Seat 1500, records 25137..25145 and the initial death timers.
+        fall = [
+            (0x0430, "000007d6000005dd000000000000"),
+            (0x043E, "000007d6000007d6406600000d10003d000000000000"),
+            (0x041D, "000005e143960000060001000000"),
+            (0x041D, "000005df43960000060001000000"),
+            (0x041D, "000005dd43960000060001000000"),
+            (0x0433, "000005e0414cdb04000000000000"),
+            (0x0433, "000005dc3fde0b60000000000000"),
+            (0x0447, "000007d5000007f7000000010000"),
+            (0x0432, "000005dec2a39eb83fa666663ffc28f6000000000000"),
+        ]
+        def timestamp(value):
+            return struct.unpack(">f", struct.pack(">f", value))[0]
+
+        when = timestamp(320.65)
+        for delay in (0, 0.05, None):
+            audit = TowerRewards()
+            for seat in range(6):
+                audit.observe(0, 0x03F3, struct.pack(">I4xII", 260, 1500 + seat, 1 + seat % 2))
+            audit.observe(0, 0x03F2, struct.pack(">I4xI", 300, 2006))
+            audit.observe(0, 0x043F, bytes.fromhex("000007d5000007d5bc00000007f700cd0001") + bytes(20))
+            for t, actor, body in ((290.45, 1502, "000005de41f15c72000000000000"),
+                                   (292.1, 1500, "000005dc41f2471c000000000000"),
+                                   (302.45, 1504, "000005e041f8071c000000000000")):
+                audit.observe(timestamp(t), 0x0430, struct.pack(">II6x", actor, 1501))
+                audit.observe(timestamp(t), 0x0433, bytes.fromhex(body))
+            for op, body in fall[:-1]:
+                audit.observe(when, op, bytes.fromhex(body))
+            op, body = fall[-1]
+            if delay == 0:
+                audit.observe(when, op, bytes.fromhex(body))
+                audit.finish()
+            else:
+                with self.assertRaisesRegex(ValueError, "same-tick ARAL respawn"):
+                    if delay:
+                        audit.observe(timestamp(320.65 + delay), op, bytes.fromhex(body))
+                    audit.finish()
+
     def test_hosted_countdown_keeps_the_initial_deadline_and_one_tick(self):
         for change in ("normal", "wrong side", "late", "reset", "wrong deadline", "respawn"):
             with self.subTest(change=change):
