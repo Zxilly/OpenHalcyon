@@ -595,6 +595,7 @@ impl Snapshot {
             reboot.append(&mut out);
         }
         if self.solo_rise {
+            promote_rise_grants(&mut out);
             scene::rise_snapshot::order(&mut out);
         }
         out.push(Message::known(Opcode::SceneLoadedDismiss, [0]));
@@ -1220,6 +1221,9 @@ impl Effects {
         solo_rise: bool,
     ) {
         self.append_observed(tick, visible, &BTreeSet::new(), out, solo_rise);
+        if solo_rise {
+            promote_rise_grants(out);
+        }
     }
 
     fn append_observed(
@@ -1232,20 +1236,6 @@ impl Effects {
     ) {
         let now = seconds(tick);
         let devices = scouts::declared(out);
-        if solo_rise {
-            // A direct scene grant can also arrive on the control stream.
-            // All 3,111 c65272bb checkpoint applications use 34-byte 043F.
-            for message in out.iter_mut().filter(|m| m.is(Opcode::ApplyBuffCompact)) {
-                if let Ok(Fields::BuffApplication(mut app)) = message.fields()
-                    && single_stack_grant(app.prefix, &devices)
-                    && app.suffix.iter().all(|&b| b == 0)
-                {
-                    app.extras = Some(SINGLE_STACK);
-                    app.suffix = &[];
-                    *message = app.to_message().expect("checkpoint grant");
-                }
-            }
-        }
         for buff in self.buffs.values() {
             let meter = buff.bloodsong()
                 || matches!(
@@ -1270,7 +1260,7 @@ impl Effects {
             let mut prefix = buff.prefix;
             let mut extras = buff.extras;
             let mut stacks = buff.stacks;
-            // All 3,111 Solo checkpoint effects are extended. ARAL mines
+            // All Solo checkpoint effects are extended. ARAL mines
             // use the compact declarations from their live reconnect.
             let extended =
                 solo_rise || tower_ramp(prefix) || self.children.extended_grant(prefix.target);
@@ -1352,10 +1342,19 @@ fn tower_ramp(prefix: BuffPrefix) -> bool {
     prefix.target == prefix.source && prefix.definition == BuffDefinition::TurretDamageAmp.as_raw()
 }
 
-fn single_stack_grant(prefix: BuffPrefix, devices: &BTreeSet<u32>) -> bool {
-    control_grant(prefix)
-        || (prefix.target == prefix.source && prefix.definition == BuffDefinition::Ace.as_raw())
-        || (devices.contains(&prefix.target) && scouts::controller(prefix))
+/// c65272bb reserves compact applications for new live instances. Normalize
+/// the completed checkpoint, including grants supplied directly by the scene.
+fn promote_rise_grants(batch: &mut [Message]) {
+    for message in batch {
+        if message.is(Opcode::ApplyBuffCompact)
+            && let Ok(Fields::BuffApplication(mut app)) = message.fields()
+            && app.suffix.iter().all(|&b| b == 0)
+        {
+            app.extras = Some(SINGLE_STACK);
+            app.suffix = &[];
+            *message = app.to_message().expect("checkpoint grant");
+        }
+    }
 }
 
 /// A rejoin response and its checkpoint describe the same instant. Suppress
@@ -1374,10 +1373,7 @@ pub(super) fn remove_restored_effects(checkpoint: &[Message], opening: &mut Batc
             let Fields::BuffApplication(app) = m.fields().ok()? else {
                 return None;
             };
-            (single_stack_grant(app.prefix, &devices)
-                && app.extras == Some(SINGLE_STACK)
-                && app.suffix.is_empty())
-            .then_some(app.prefix)
+            (app.extras == Some(SINGLE_STACK) && app.suffix.is_empty()).then_some(app.prefix)
         })
         .collect::<Vec<_>>();
     let effect = |message: &Message| {
@@ -2456,6 +2452,131 @@ mod tests {
             assert!(room.scene_views[0].release_effect(id));
             assert!(declarations(&replay(&room)).is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn solo_rise_checkpoints_extend_passives_minion_ace_and_active_reboots() {
+        use halcyon_sim::{AceBuff, AceChange, AceEffect, AlphaRebootTimer};
+
+        let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+            "5v5_bots_solo",
+            Some(&["Alpha"]),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 60 * TICK_HZ;
+        room.world.apply_true_damage(1, 50000.);
+        let Some(AlphaRebootTimer::Rebooting { instance, .. }) = room.world.alpha_reboot_timer(1)
+        else {
+            panic!("expected active Alpha reboot");
+        };
+        let mut live = reboot::start_messages(1, instance).unwrap();
+        live.push(
+            BuffApplication {
+                prefix: BuffPrefix::timed_self(1500, 2142, BuffDefinition::AlphaPerkReboot, -1.),
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap(),
+        );
+        replication::ace::append(
+            &mut live,
+            6971,
+            AceEffect {
+                instance: 8963,
+                buff: AceBuff::Minion,
+                remaining_ticks: 5 * TICK_HZ,
+            },
+            AceChange::Apply { level_up: false },
+        );
+        let grant = |m: &Message| {
+            let Fields::BuffApplication(app) = m.fields().ok()? else {
+                return None;
+            };
+            let p = app.prefix;
+            Some((
+                (p.target, p.instance, p.definition),
+                app.extras,
+                m.body.len(),
+            ))
+        };
+        let expected: Vec<_> = live
+            .iter()
+            .filter_map(grant)
+            .map(|(key, extras, _)| {
+                assert!(extras.is_none());
+                key
+            })
+            .collect();
+        assert_eq!(expected.len(), 3);
+        for first in [true, false] {
+            let mut snapshot = Snapshot::capture(&room, 0, room.world.tick);
+            assert!(!snapshot.reboots.is_empty());
+            snapshot.actors.extend(live.iter().cloned());
+            let checkpoint = snapshot.render_recorded(&Effects::default(), &[], None);
+            assert!(!checkpoint.iter().any(|m| m.is(Opcode::ApplyBuffCompact)));
+            let restored: Vec<_> = checkpoint.iter().filter_map(grant).collect();
+            for &key in &expected {
+                let matching: Vec<_> = restored.iter().copied().filter(|g| g.0 == key).collect();
+                assert_eq!(matching, [(key, Some(SINGLE_STACK), 34)]);
+            }
+            let mut opening = live.clone();
+            remove_restored_effects(&checkpoint, &mut opening);
+            assert!(!opening.iter().any(|m| m.is(Opcode::ActorUndead)));
+            // On the next tick the original reboot has a different duration.
+            let remaining: Vec<_> = opening
+                .iter()
+                .filter_map(grant)
+                .map(|((_, _, definition), _, _)| definition)
+                .collect();
+            if first {
+                assert!(remaining.is_empty());
+            } else {
+                assert_eq!(remaining, [BuffDefinition::Rebooting.as_raw()]);
+            }
+            room.world.tick += 1;
+        }
+    }
+
+    #[test]
+    fn remove_restored_effects_deduplicates_promoted_solo_rise_grants() {
+        // c65272bb segment 5 #268 restores segment 4 #2440 with less time left.
+        let compact = Message::known(
+            Opcode::ApplyBuffCompact,
+            [
+                0, 0, 0x23, 0xf3, 0, 0, 5, 0xed, 0x3f, 0x21, 0, 0, 0x25, 0x12, 0, 0x3e, 0, 0, 0, 0,
+                0, 0,
+            ],
+        );
+        let mut checkpoint = vec![compact.clone()];
+        Effects::default().append_snapshot(0, &BTreeSet::new(), &mut checkpoint, true);
+        assert_eq!(
+            checkpoint[0],
+            Message::known(
+                Opcode::ApplyBuffExtended,
+                [
+                    0, 0, 0x23, 0xf3, 0, 0, 5, 0xed, 0x3f, 0x21, 0, 0, 0x25, 0x12, 0, 0x3e, 0, 1,
+                    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                ]
+            )
+        );
+        let Fields::BuffApplication(mut refresh) = compact.fields().unwrap() else {
+            unreachable!()
+        };
+        refresh.prefix.set_duration(2.2);
+        let mut extension = compact.clone();
+        *extension.body.last_mut().unwrap() = 1;
+        let mut opening = vec![
+            compact.clone(),
+            refresh.to_message().unwrap(),
+            extension.clone(),
+        ];
+        remove_restored_effects(&checkpoint, &mut opening);
+        assert_eq!(opening, [refresh.to_message().unwrap(), extension.clone()]);
+        promote_rise_grants(&mut opening);
+        assert_eq!(opening[1], extension);
     }
 
     #[tokio::test]
