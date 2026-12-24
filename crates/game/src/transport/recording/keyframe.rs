@@ -798,6 +798,8 @@ impl SharedEffects {
 pub(super) struct Effects {
     children: children::CombatChildren,
     buffs: BTreeMap<(u32, u32), ActiveBuff>,
+    // Core Charge may deliver the compact increment separately from 0441.
+    overload_refreshes: BTreeMap<(u32, u32), u64>,
     tower_increments: BTreeSet<(u32, u32)>,
     // The 5v5 recording keeps each hero's 048A presets in declaration order
     // after its 03F3, even when the remaining time has reached zero.
@@ -813,6 +815,10 @@ struct ActiveBuff {
 }
 
 impl ActiveBuff {
+    fn active_at(&self, now: f64) -> bool {
+        self.end.is_none_or(|end| end > now)
+    }
+
     // ARAL 02 #14390..27951. Each hit adds a separate application.
     // The first handle receives all three resets, even across death.
     fn bloodsong(&self) -> bool {
@@ -894,14 +900,12 @@ impl Effects {
         self.children.expire(tick, |actor| {
             self.buffs.retain(|(target, _), _| *target != actor);
         });
-        // A duration update can renew a grant on its final tick. Discard
-        // earlier deadlines first in case the recording skipped ticks.
+        // An addressed renewal or cancel can arrive in any delivery on the
+        // deadline tick. Fresh applications only match grants still active.
         self.buffs.retain(|_, b| b.end.is_none_or(|end| end >= now));
+        self.overload_refreshes.retain(|_, at| *at == tick);
         self.standalone_timers.retain(|_, until| *until >= now);
 
-        // Core Charge refreshes the original instance and applies a second
-        // compact ID in one live batch. A seek restores only the first ID.
-        let mut overload_refreshes = Vec::new();
         for message in batch {
             // Celeste's indefinite death effect is applied after ActorDeath.
             // Some streams resume without the intervening corpse cleanup.
@@ -991,7 +995,8 @@ impl Effects {
                         continue;
                     }
                     if let Some(active) = self.buffs.values_mut().find(|b| {
-                        b.prefix.target == app.prefix.target
+                        b.active_at(now)
+                            && b.prefix.target == app.prefix.target
                             && replication::rise_map::power_payload(b.prefix)
                     }) {
                         if active.prefix.instance != app.prefix.instance {
@@ -1009,7 +1014,8 @@ impl Effects {
                     // Compact increments have their own untimed handles. Merge
                     // them into the original counter instead of replaying heals.
                     if let Some(counter) = self.buffs.values_mut().find(|b| {
-                        b.prefix.target == app.prefix.target
+                        b.active_at(now)
+                            && b.prefix.target == app.prefix.target
                             && b.prefix.definition == app.prefix.definition
                     }) {
                         let n = counter
@@ -1058,9 +1064,10 @@ impl Effects {
                     && app.prefix.target == app.prefix.source
                     && BuffDefinition::from_raw(app.prefix.definition)
                         .is_some_and(alpha::is_overload)
-                    && let Some(key) = overload_refreshes.iter().find(|&&key| {
+                    && let Some(key) = self.overload_refreshes.keys().find(|&&key| {
                         self.buffs.get(&key).is_some_and(|b| {
-                            b.prefix.target == app.prefix.target
+                            b.active_at(now)
+                                && b.prefix.target == app.prefix.target
                                 && b.prefix.source == app.prefix.source
                                 && b.prefix.definition == app.prefix.definition
                                 && b.prefix.instance != app.prefix.instance
@@ -1078,14 +1085,16 @@ impl Effects {
                     // During a public respawn only the icon is cancelled.
                     // c65272bb at 50.042 folds self and keeper pulses into
                     // the first permission and preserves seven recharge stacks.
-                    let replace =
-                        app.prefix.definition == BuffDefinition::ShopAllowStorePurchase.as_raw()
-                            && app.prefix.source == actor
-                            && !self.buffs.range(range.clone()).any(|(_, b)| {
-                                scene::rise_shop::respawn_recharge(b.prefix, b.extras)
-                            });
+                    let replace = app.prefix.definition
+                        == BuffDefinition::ShopAllowStorePurchase.as_raw()
+                        && app.prefix.source == actor
+                        && !self.buffs.range(range.clone()).any(|(_, b)| {
+                            b.active_at(now)
+                                && scene::rise_shop::respawn_recharge(b.prefix, b.extras)
+                        });
                     if let Some((&key, active)) = self.buffs.range_mut(range).find(|(_, b)| {
-                        b.prefix.source == actor
+                        b.active_at(now)
+                            && b.prefix.source == actor
                             && b.prefix.definition == app.prefix.definition
                             && b.extras == Some(original)
                     }) {
@@ -1109,7 +1118,7 @@ impl Effects {
                         .buffs
                         .range_mut((app.prefix.target, 0)..=(app.prefix.target, u32::MAX))
                         .map(|(_, b)| b)
-                        .find(|b| tower_ramp(b.prefix))
+                        .find(|b| b.active_at(now) && tower_ramp(b.prefix))
                 {
                     if active.prefix.instance != app.prefix.instance {
                         let count = active
@@ -1127,7 +1136,8 @@ impl Effects {
                         .buffs
                         .range_mut((app.prefix.target, 0)..=(app.prefix.target, u32::MAX))
                         .find(|(_, b)| {
-                            b.prefix.source == app.prefix.source
+                            b.active_at(now)
+                                && b.prefix.source == app.prefix.source
                                 && b.prefix.definition == app.prefix.definition
                                 && (app.prefix.definition != BuffDefinition::RiverBonus.as_raw()
                                     || b.extras == app.extras)
@@ -1142,8 +1152,10 @@ impl Effects {
                     // A replacement's subsequent mutations address the new ID.
                     self.buffs.remove(&key);
                 }
+                let key = (app.prefix.target, app.prefix.instance);
+                self.overload_refreshes.remove(&key);
                 self.buffs.insert(
-                    (app.prefix.target, app.prefix.instance),
+                    key,
                     ActiveBuff {
                         prefix: app.prefix,
                         extras: app.extras,
@@ -1162,7 +1174,7 @@ impl Effects {
                             if BuffDefinition::from_raw(buff.prefix.definition)
                                 .is_some_and(alpha::is_overload)
                             {
-                                overload_refreshes.push(key);
+                                self.overload_refreshes.insert(key, tick);
                             }
                         }
                     }
@@ -1173,7 +1185,9 @@ impl Effects {
                 continue;
             }
             if let Some(stack) = message.buff_stack() {
-                if let Some(buff) = self.buffs.get_mut(&(stack.target, stack.instance)) {
+                if let Some(buff) = self.buffs.get_mut(&(stack.target, stack.instance))
+                    && buff.active_at(now)
+                {
                     buff.stacks = Some(stack.count);
                     if stack.count == 0 && buff.bloodsong() {
                         self.buffs.retain(|&(target, instance), other| {
@@ -1189,6 +1203,7 @@ impl Effects {
                 && let Ok(delta) =
                     halcyon_protocol::DecrementBuffStackBody::read_exact_or_padded(&message.body)
                 && let Some(buff) = self.buffs.get_mut(&(delta.target, delta.instance))
+                && buff.active_at(now)
             {
                 let initial = buff.extras.map_or(1, |extras| u32::from(extras.stacks));
                 buff.stacks = Some(buff.stacks.unwrap_or(initial).saturating_sub(delta.count));
@@ -1238,6 +1253,7 @@ impl Effects {
                         || buff.bloodsong()
                         || idris::permanent_paths(buff.prefix).is_some()
                         || replication::rise_map::survives_death(buff.prefix)
+                        || buff.prefix.definition == BuffDefinition::LyraBulwarkImmunity.as_raw()
                         // c65272bb Alpha keeps instance 10202 through the
                         // next death, with the same deadline as Reboot 048A.
                         || (buff.prefix.definition == BuffDefinition::RebootCooldown.as_raw()
@@ -1255,7 +1271,6 @@ impl Effects {
                     .retain(|(target, _), _| *target != body.actor);
             }
         }
-        self.buffs.retain(|_, b| b.end.is_none_or(|end| end > now));
         self.standalone_timers.retain(|_, until| *until > now);
     }
 
@@ -1370,15 +1385,21 @@ impl Effects {
                 stacks = None;
             }
             if let Some(end) = buff.end {
-                let remaining = (end - now) as f32;
+                let mut remaining = (end - now) as f32;
                 let shopping_delay = prefix.definition
                     == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw();
-                // Only a pre-tick checkpoint still needs the instance for
-                // 0445. A disconnected recorder may have missed that cancel.
-                if remaining < 0.
-                    || (remaining == 0. && !(shopping_delay && phase == TickPhase::Before))
-                {
+                if remaining < 0. || (remaining == 0. && phase == TickPhase::After) {
                     continue;
+                }
+                // A pre-tick seek must declare the handle before this tick's
+                // 0445 (shopping delay) or 0441 (Core Overload). Give the
+                // latter one tick to receive the renewal, even if split.
+                if remaining == 0. && !shopping_delay {
+                    if !BuffDefinition::from_raw(prefix.definition).is_some_and(alpha::is_overload)
+                    {
+                        continue;
+                    }
+                    remaining = 1. / TICK_HZ as f32;
                 }
                 if shopping_delay {
                     // c65272bb.1 keeps the original 10.0 s operand once the
@@ -1654,7 +1675,7 @@ mod tests {
                 assert!(opening.is_empty(), "{body}");
             }
             assert!(snapshot(start + ticks).is_empty(), "{body}");
-            effects.observe(start + ticks, &[]);
+            effects.observe(start + ticks + 1, &[]);
             assert!(effects.buffs.is_empty(), "{body}");
         }
     }
@@ -2490,6 +2511,57 @@ mod tests {
             .unwrap();
         assert_eq!(hero.death_state, HeroDeathState::Alive);
         assert_eq!(hero.position, [x, elevation, z]);
+    }
+
+    #[tokio::test]
+    async fn rise_seek_keeps_bulwark_immunity_on_a_dead_ally_until_expiry() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+
+        let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+            "5v5_bots_solo",
+            Some(&["Lyra", "Alpha"]),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        let (caster, ally) = (1500, 1501);
+        let immunity = BuffDefinition::LyraBulwarkImmunity;
+        let grant = apply_buff(ally, caster, 9188, immunity, 4.).unwrap();
+        let seek = 30 * TICK_HZ;
+        let death = Message::actor_death(ally, 2009);
+        room.world.tick = seek;
+        room.world.entities.set_hp(1, 0.);
+        room.world.entities.set_respawn(1, seek + 7 * TICK_HZ);
+        room.scene_views[0].mirror.observe_sent(&death, seek);
+        let mut effects = Effects::default();
+        effects.observe_for(seek - TICK_HZ, &[grant], true);
+        effects.observe_for(seek, &[death], true);
+        let checkpoint = Snapshot::capture(&room, 0, seek).render(&effects);
+        assert!(
+            checkpoint_heroes(&checkpoint)
+                .iter()
+                .any(|hero| hero.actor == ally && hero.death_state == HeroDeathState::Dead)
+        );
+        let contacts = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b)) if b.prefix.definition == immunity.as_raw() => {
+                        Some((
+                            b.prefix.target,
+                            b.prefix.source,
+                            b.prefix.instance,
+                            b.prefix.duration(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(contacts(&checkpoint), [(ally, caster, 9188, 3.)]);
+        room.world.tick = seek + 3 * TICK_HZ;
+        let expired = Snapshot::capture(&room, 0, room.world.tick).render(&effects);
+        assert!(contacts(&expired).is_empty());
     }
 
     #[tokio::test]
@@ -3805,14 +3877,31 @@ mod tests {
             .collect();
         assert_eq!(instances, [(9188, 3), (9781, 1)]);
         out.clear();
-        effects.append_snapshot(1163, &visible, &mut out, true);
+        effects.append_observed(
+            1163,
+            TickPhase::After,
+            &visible,
+            &BTreeSet::new(),
+            &mut out,
+            true,
+        );
         assert!(out.is_empty());
+    }
+
+    fn overload_change(target: u32, instance: u32, change: BuffChange) -> Message {
+        halcyon_protocol::BuffMutation {
+            target,
+            instance,
+            change,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap()
     }
 
     #[test]
     fn core_charge_duration_updates_can_renew_both_overloads_on_the_expiry_tick() {
         use crate::abilities::hero_wire::packets::apply_buff;
-        use halcyon_protocol::BuffMutation;
 
         let actor = 1520;
         let overloads = [
@@ -3820,22 +3909,24 @@ mod tests {
             (9189, BuffDefinition::AlphaCoreOverloadStacksDebuff),
         ];
         let grants = overloads.map(|(id, def)| apply_buff(actor, actor, id, def, 8.).unwrap());
-        let refreshes = overloads.map(|(instance, _)| {
-            BuffMutation {
-                target: actor,
-                instance,
-                change: BuffChange::Duration(8.),
-                padding: &[],
-            }
-            .to_message()
-            .unwrap()
-        });
+        let refreshes =
+            overloads.map(|(id, _)| overload_change(actor, id, BuffChange::Duration(8.)));
         let start = 100;
         let deadline = start + 8 * TICK_HZ;
         let mut effects = Effects::default();
         effects.observe(start, &grants);
-        effects.observe(deadline, &refreshes);
+        effects.observe_for(deadline, &[messages::world_clock(deadline)], false);
         let mut out = Vec::new();
+        effects.append_observed(
+            deadline,
+            TickPhase::After,
+            &BTreeSet::from([actor]),
+            &BTreeSet::new(),
+            &mut out,
+            false,
+        );
+        assert!(out.is_empty());
+        effects.observe_for(deadline, &refreshes, false);
         effects.append_snapshot(deadline + 5, &BTreeSet::from([actor]), &mut out, true);
         assert_eq!(out.len(), overloads.len());
         for (message, (instance, definition)) in out.iter().zip(overloads) {
@@ -3847,14 +3938,101 @@ mod tests {
             assert_eq!(app.prefix.duration(), 7.75);
         }
 
-        let mut expired = Effects::default();
-        expired.observe(start, &grants);
-        expired.observe(deadline, &[]);
-        assert!(expired.buffs.is_empty());
         let mut skipped = Effects::default();
         skipped.observe(start, &grants);
         skipped.observe(deadline + 1, &refreshes);
         assert!(skipped.buffs.is_empty());
+    }
+
+    #[test]
+    fn core_charge_folds_a_separate_delivery_only_on_the_renewal_tick() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+
+        let actor = 1520;
+        let cost = BuffDefinition::AlphaCoreOverloadStacksDebuff;
+        let grant = |id| apply_buff(actor, actor, id, cost, 8.).unwrap();
+        let change = |change| overload_change(actor, 9189, change);
+        let deadline = 8 * TICK_HZ;
+        for offset in [0, 1] {
+            let mut effects = Effects::default();
+            effects.observe_for(0, &[grant(9189)], true);
+            effects.observe_for(deadline, &[change(BuffChange::Duration(8.))], true);
+            effects.observe_for(deadline + offset, &[grant(9422)], true);
+            let checkpoint = |effects: &Effects| {
+                let mut out = Vec::new();
+                effects.append_snapshot(deadline + 2, &BTreeSet::from([actor]), &mut out, true);
+                out.iter()
+                    .map(|m| {
+                        let Fields::BuffApplication(app) = m.fields().unwrap() else {
+                            panic!()
+                        };
+                        (app.prefix.instance, app.extras.unwrap().stacks)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            if offset == 0 {
+                assert_eq!(checkpoint(&effects), [(9189, 2)]);
+                effects.observe_for(deadline + 2, &[change(BuffChange::Cancel)], true);
+                assert!(checkpoint(&effects).is_empty());
+            } else {
+                assert_eq!(checkpoint(&effects), [(9189, 1), (9422, 1)]);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn core_charge_seek_declares_the_overload_before_the_first_delta_renews_it() {
+        use crate::abilities::hero_wire::packets::apply_buff;
+        use crate::transport::recording::CHUNK_TICKS;
+
+        let (_rooms, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
+            "5v5_bots_solo",
+            Some(&["Alpha"]),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        let boundary = 3 * CHUNK_TICKS;
+        room.world.tick = boundary - 1;
+        let actor = 1500;
+        let cost = BuffDefinition::AlphaCoreOverloadStacksDebuff;
+        let grant = apply_buff(actor, actor, 9189, cost, 8.).unwrap();
+        let delta = [overload_change(actor, 9189, BuffChange::Duration(8.))];
+        let mut effects = Effects::default();
+        effects.observe_for(boundary - 8 * TICK_HZ, &[grant], true);
+        let checkpoint = Snapshot::capture(&room, 0, boundary).render_before(&effects, &delta);
+        let overload = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b)) if b.prefix.definition == cost.as_raw() => {
+                        assert!(crate::transport::recording::is_recordable_message(
+                            m.clone()
+                        ));
+                        Some(b.prefix)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let declared = overload(&checkpoint);
+        assert_eq!(declared.len(), 1);
+        assert_eq!((declared[0].target, declared[0].instance), (actor, 9189));
+        let duration = declared[0].duration();
+        assert!(duration > 0. && duration <= 1. / TICK_HZ as f32);
+        let mut seek = Effects::default();
+        seek.observe_for(boundary, &checkpoint, true);
+        let visible = BTreeSet::from([actor]);
+        let mut later = Vec::new();
+        seek.append_snapshot(boundary + 1, &visible, &mut later, true);
+        assert!(overload(&later).is_empty());
+        seek.observe_for(boundary, &delta, true);
+        later.clear();
+        seek.append_snapshot(boundary + TICK_HZ, &visible, &mut later, true);
+        assert_eq!(
+            overload(&later),
+            [BuffPrefix::timed_self(actor, 9189, cost, 7.)]
+        );
     }
 
     #[test]
@@ -4213,6 +4391,30 @@ mod tests {
             effects.append_snapshot(tick * TICK_HZ, &BTreeSet::from([2013]), &mut out, true);
             assert_eq!(out.len(), count);
         }
+    }
+
+    #[test]
+    fn rise_river_lockout_starts_a_new_handle_on_the_previous_deadline() {
+        use halcyon_sim::map_5v5::{RiverBuff, RiverEffect};
+
+        let mut effects = Effects::default();
+        let deadline = RiverBuff::LOCKOUT_TICKS;
+        for (tick, instance) in [(0, 8742), (deadline, 8781)] {
+            let mut batch = Vec::new();
+            let lock = RiverEffect {
+                buff: RiverBuff::CombatLockout,
+                instance,
+                until: tick + deadline,
+            };
+            replication::rise_map::append_river(&mut batch, 23, lock, None, tick, false);
+            effects.observe_for(tick, &batch, true);
+        }
+        let mut out = Vec::new();
+        effects.append_snapshot(deadline, &BTreeSet::from([1522]), &mut out, true);
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0].fields(), Ok(Fields::BuffApplication(b))
+            if b.prefix.definition == BuffDefinition::RiverCombatLockout.as_raw()
+                && b.prefix.instance == 8781 && b.prefix.duration() == 5.));
     }
 
     #[test]
