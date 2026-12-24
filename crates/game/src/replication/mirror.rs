@@ -1842,6 +1842,7 @@ impl ClientActorMirror {
     /// speed. Client-local `ActionSpeedBoost` buffs (`def=254/253/278..282`, applied via
     /// `MovementComponent::MAX()` in `libGameKindred.so`) are already excluded from
     /// `target.flat_bonus` so they are never double-counted or spammed during decay.
+    /// Slow and haste are excluded from `target.pct_amp` for the same reason.
     /// Non-hero units (minions/neutrals) retain their spawn/lane speed attributes and are
     /// never overwritten here.
     pub(crate) fn reconcile_move_speed(
@@ -2461,6 +2462,102 @@ mod tests {
             "client-local def=254 decay over t=15..35s must emit zero 0x041C[18] spam, got {}",
             after_travel_ramp.len()
         );
+    }
+
+    #[test]
+    fn reconcile_move_speed_excludes_client_local_slow_and_haste() {
+        use halcyon_data::EntityTemplate;
+        use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command};
+        const RINGO: usize = 0;
+        const VICTIM: usize = 1;
+
+        let mut world = World::new(7, 6);
+        world.use_six_human_roster().unwrap();
+        world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        world.entities[RINGO].type_id = EntityTemplate::Ringo.as_raw();
+        world.entities.set_ability_ranks(RINGO, [1, 1, 0]);
+        world.entities.set_energy(RINGO, 1000.);
+        world.entities.set_gold(VICTIM, 10_000);
+        let victim_position = world.entities.position(VICTIM);
+        world.entities.set_position(
+            RINGO,
+            Position {
+                x: victim_position.x - 3.,
+                y: victim_position.y,
+            },
+        );
+        let victim = world.entities[VICTIM].id;
+        let ringo = world.entities[RINGO].id;
+
+        let mut mirror = ClientActorMirror::default();
+        for (index, slot) in [(RINGO, 14), (VICTIM, 15)] {
+            let mut body =
+                messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+            body.slot = slot;
+            mirror.observe_declaration(&body.encode(), world.tick, true);
+        }
+        let mut pct_changes = |world: &World| {
+            let mut batch = Vec::new();
+            for index in [RINGO, VICTIM] {
+                mirror.reconcile_move_speed(world, index, false, &mut batch);
+            }
+            batch
+                .iter()
+                .map(|message| AttributeChange::read(message).expect("0x041C change"))
+                .filter(|change| {
+                    (change.index, change.layer)
+                        == (MOVE_SPEED_ATTRIBUTE_INDEX, MOVE_SPEED_PCT_LAYER)
+                })
+                .collect::<Vec<_>>()
+        };
+        let pace = |world: &World, index| {
+            let speed = world.actor_move_speed_snapshot(index);
+            speed.effective / (speed.base + speed.flat_bonus)
+        };
+
+        // Achilles Shot slows the victim by a percentage. The client derives it from
+        // the buff, so neither edge may reach the wire.
+        let shot = Command::Cast {
+            slot: AbilitySlot::A,
+            target: CastTarget::Entity(victim),
+        };
+        world.command(ringo, shot).unwrap();
+        let mut slowed_ticks = 0;
+        for _ in 0..5 * TICK_HZ {
+            world.step();
+            slowed_ticks += u32::from(pace(&world, VICTIM) < 0.95);
+            assert_eq!(pct_changes(&world), [], "slow at tick {}", world.tick);
+        }
+        assert!(slowed_ticks > 0, "Achilles Shot must slow the victim");
+        assert!(
+            (pace(&world, VICTIM) - 1.).abs() < 1e-3,
+            "the loop must also cover the slow's expiry"
+        );
+
+        // Twirling Silver's haste is a flat bonus and must not touch this layer either.
+        let idle = world.actor_move_speed_snapshot(RINGO).effective;
+        let twirl = Command::Cast {
+            slot: AbilitySlot::B,
+            target: CastTarget::SelfCast,
+        };
+        world.command(ringo, twirl).unwrap();
+        let mut hasted_ticks = 0;
+        for _ in 0..8 * TICK_HZ {
+            world.step();
+            let speed = world.actor_move_speed_snapshot(RINGO).effective;
+            hasted_ticks += u32::from(speed > idle + 0.1);
+            assert_eq!(pct_changes(&world), [], "haste at tick {}", world.tick);
+        }
+        assert!(hasted_ticks > 0, "Twirling Silver must speed Ringo up");
+
+        // Permanent item amps still replicate on the same layer.
+        world.purchase(victim, BasicItem::Pulseweave).unwrap();
+        let changes = pct_changes(&world);
+        assert_eq!(changes.len(), 1, "{changes:?}");
+        assert_eq!(changes[0].actor, u32::from(wire_id(victim)));
+        assert_eq!(changes[0].value, 0.08);
+        assert_eq!(changes[0].set_mode, 0);
+        assert_eq!(pct_changes(&world), []);
     }
 
     #[test]

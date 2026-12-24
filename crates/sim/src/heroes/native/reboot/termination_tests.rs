@@ -95,7 +95,7 @@ fn aral_termination_protocol_swaps_speed_once_and_reboots_after_the_delayed_cont
                 assert_eq!(movement.effective, base + 2.);
             }
             30..=59 => {
-                assert_eq!(movement.pct_amp, -0.5);
+                assert_eq!(movement.pct_amp, 0.);
                 assert_eq!(movement.effective, base * 0.5);
             }
             _ => assert_eq!(movement.effective, base),

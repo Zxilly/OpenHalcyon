@@ -87,6 +87,8 @@ pub struct FlatSpeedDecay {
 pub struct MoveSpeedSnapshot {
     pub base: f32,
     pub flat_bonus: f32,
+    /// Permanent percentage amp only. Slow and haste are client-local and appear
+    /// only in `effective`.
     pub pct_amp: f32,
     pub effective: f32,
     /// Replication metadata only. The instantaneous amount is already in `flat_bonus`.
@@ -1235,16 +1237,21 @@ impl Room<'_> {
             + item_active_ms
             + kit_bonus.move_speed_flat;
         let base_amp = e.item_stats.move_speed_amp + kit_bonus.move_speed_pct;
-        let mut pct_amp = (1. + base_amp) * pace - 1.;
-        let mut stat18_effective = ((e.stats.speed + flat_bonus) * (1. + base_amp) * pace).max(0.);
+        // The client derives slow and haste locally from the buff it was sent, so
+        // `pace` stays out of the replicated layers. Folding it into `pct_amp`
+        // emitted a 0x041C(attr=18, layer=2) delta on every slow edge and applied
+        // the slow twice on the client.
+        let mut pct_amp = base_amp;
         let mut flat_decay = kit_bonus.flat_decay;
+        let mut stat18_cap = f32::INFINITY;
         if e.kind == Kind::Hero {
             let cap = MoveSpeedSnapshot::MAX_HERO_SPEED.max(e.stats.speed);
-            let mult = (1. + base_amp) * pace;
+            stat18_cap = cap;
+            let mult = 1. + base_amp;
             // Cap `flat_bonus` using `mult.max(1.0)` so `base + flat_bonus <= cap`
-            // holds even when a percentage slow (`mult < 1.0`) is active; otherwise
+            // holds even when the permanent amp is negative (`mult < 1.0`); otherwise
             // replication emitting `sub=1` before `sub=2` spikes mid-tick StatBlock[18].
-            if e.stats.speed + flat_bonus > cap || stat18_effective > cap {
+            if e.stats.speed + flat_bonus > cap || (e.stats.speed + flat_bonus) * mult > cap {
                 flat_decay = None;
                 let eff_mult = mult.max(1.0);
                 let mut max_flat = ((cap / eff_mult) - e.stats.speed).max(0.);
@@ -1252,17 +1259,18 @@ impl Room<'_> {
                     max_flat = f32::from_bits(max_flat.to_bits() - 1);
                 }
                 flat_bonus = flat_bonus.min(max_flat);
-                stat18_effective = ((e.stats.speed + flat_bonus) * mult).max(0.);
-                if stat18_effective > cap && e.stats.speed + flat_bonus > 0. {
+                if (e.stats.speed + flat_bonus) * mult > cap && e.stats.speed + flat_bonus > 0. {
                     let mut capped_pct = (cap / (e.stats.speed + flat_bonus)) - 1.;
                     while (e.stats.speed + flat_bonus) * (1. + capped_pct) > cap {
                         capped_pct -= 1e-5;
                     }
                     pct_amp = capped_pct;
-                    stat18_effective = ((e.stats.speed + flat_bonus) * (1. + pct_amp)).max(0.);
                 }
             }
         }
+        let stat18_effective = ((e.stats.speed + flat_bonus) * (1. + pct_amp) * pace)
+            .max(0.)
+            .min(stat18_cap);
         // Windup movement is scoped to the pending cast. Interruption and
         // release drop it without installing a dispellable slow or a buff timer.
         let startup_slow = self
@@ -7490,6 +7498,52 @@ mod tests {
     }
 
     #[test]
+    fn slow_and_haste_only_change_effective_move_speed() {
+        let snapshot = |slow: bool, haste: bool, amp: f32, flat: f32| {
+            let mut w = World::new(7, 6);
+            w.entities[0].stats.speed = 3.5;
+            w.entities[0].item_stats.move_speed_amp = amp;
+            w.entities[0].item_stats.boot_speed = flat;
+            let tick = w.tick;
+            if slow {
+                w.entities.status_mut(0).slow_from(2, 0.5, tick + 40, tick);
+            }
+            if haste {
+                w.entities.status_mut(0).haste_until = tick + 40;
+            }
+            w.actor_move_speed_snapshot(0)
+        };
+        let cap = MoveSpeedSnapshot::MAX_HERO_SPEED;
+        // Unamped, Pulseweave with boots, and past the StatBlock[18] cap.
+        for (amp, flat) in [(0., 0.), (0.08, 0.5), (0.5, 4.)] {
+            let idle = snapshot(false, false, amp, flat);
+            assert!((idle.base + idle.flat_bonus) * (1. + idle.pct_amp) <= cap);
+            for (slow, haste, pace) in
+                [(true, false, 0.5), (false, true, 1.25), (true, true, 0.625)]
+            {
+                let paced = snapshot(slow, haste, amp, flat);
+                assert_eq!(
+                    (
+                        paced.base,
+                        paced.flat_bonus,
+                        paced.pct_amp,
+                        paced.flat_decay
+                    ),
+                    (idle.base, idle.flat_bonus, idle.pct_amp, idle.flat_decay),
+                    "slow {slow} haste {haste} amp {amp} flat {flat}"
+                );
+                let expected = (idle.effective * pace).min(cap);
+                assert!(
+                    (paced.effective - expected).abs() < 1e-4,
+                    "{paced:?} vs {expected}"
+                );
+            }
+        }
+        assert_eq!(snapshot(true, false, 0., 0.).effective, 1.75);
+        assert_eq!(snapshot(false, false, 0.08, 0.).pct_amp, 0.08);
+    }
+
+    #[test]
     fn shin_move_speed_buffs_dedup_and_cap_stat18_at_7_5() {
         let data = halcyon_data::GameData::builtin();
         let mut w = World::from_data(13, 2, data).unwrap();
@@ -10249,22 +10303,26 @@ mod tests {
         let t0 = wb.tick;
         wb.entities.status_mut(0).slow_from(2, 0.60, t0 + 40, t0);
         wb.entities.status_mut(0).slow_from(2, 0.85, t0 + 100, t0);
+        let pace = |s: MoveSpeedSnapshot| {
+            assert_eq!(s.pct_amp, 0., "slows must stay out of pct_amp: {s:?}");
+            s.effective / (s.base + s.flat_bonus)
+        };
         let during_strong = wb.actor_move_speed_snapshot(0);
         assert!(
-            (during_strong.pct_amp + 0.40).abs() < 0.01,
+            (pace(during_strong) - 0.60).abs() < 0.01,
             "strong -40% slow must dominate while active: {during_strong:?}"
         );
         wb.tick = t0 + 45;
         let after_strong = wb.actor_move_speed_snapshot(0);
         assert!(
-            (after_strong.pct_amp + 0.15).abs() < 0.01,
+            (pace(after_strong) - 0.85).abs() < 0.01,
             "after -40% expires, only weaker -15% fallback must remain: {after_strong:?}"
         );
         wb.tick = t0 + 105;
         let after_all = wb.actor_move_speed_snapshot(0);
         assert!(
-            after_all.pct_amp.abs() < 1e-4,
-            "after all slows expire, pct_amp must return to 0.0: {after_all:?}"
+            (pace(after_all) - 1.).abs() < 1e-4,
+            "after all slows expire, effective speed must be unslowed: {after_all:?}"
         );
 
         // 3. Hero death immediately clears active -40% slow and emits BuffRemoved(Slow).
