@@ -486,6 +486,7 @@ impl Room {
                         if reconnect && !deferred_status {
                             crate::replication::mirror::append_active_sim_buffs_snapshot(
                                 &self.world,
+                                &self.ability_wire,
                                 e.id,
                                 &mut out,
                             );
@@ -501,6 +502,7 @@ impl Room {
             } else if reconnect && !deferred_status {
                 crate::replication::mirror::append_active_sim_buffs_snapshot(
                     &self.world,
+                    &self.ability_wire,
                     e.id,
                     &mut out,
                 );

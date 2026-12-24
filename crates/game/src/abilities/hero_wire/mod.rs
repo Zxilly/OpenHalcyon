@@ -1196,12 +1196,10 @@ impl AbilityWireState {
                 Some((buff, overlay, buff.timer.remaining(tick)?))
             });
         let current = attack.map(|(buff, _, _)| (buff.wire_instance, buff.definition));
-        // A second cast can reuse the same simulation slot after local expiry.
-        let active = sent.malene_attack.is_some_and(|(instance, _)| {
-            sent.active_buffs
-                .get(&instance)
-                .is_some_and(|&end| end > tick)
-        });
+        let deadline = sent
+            .malene_attack
+            .and_then(|(instance, _)| sent.active_buffs.get(&instance).copied());
+        let active = deadline.is_some_and(|end| end > tick);
         if current != sent.malene_attack || (current.is_some() && !active) {
             if let Some((instance, def)) = sent.malene_attack {
                 let actor = u32::from(wire_id(id));
@@ -1222,6 +1220,15 @@ impl AbilityWireState {
                 ));
                 overlay.emit_apply(out);
             }
+        } else if let Some((buff, _, remaining)) = attack
+            && deadline != buff.timer.expires()
+        {
+            // A hidden BuffUpdated extended the same, still-live grant.
+            out.extend(packets::update_buff_duration(
+                buff.target_wire,
+                buff.wire_instance,
+                remaining,
+            ));
         }
         self.append_malene_form_snapshot(id, sent.malene_dark_form, out);
     }

@@ -1741,6 +1741,64 @@ fn reconnect_rejects_a_remapped_persistent_wire_handle() {
 }
 
 #[tokio::test]
+async fn blitz_rejoin_declares_tonys_live_barrier_cooldown_once() {
+    let seed = HEROES.iter().position(|&hero| hero == "Tony").unwrap() as u64;
+    let mut client = Client::open(KnownQueue::BlitzBotsSolo, seed);
+    let (attacker, tony) = {
+        let mut room = client.room.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        let enemy = heroes(&room)
+            .find(|&i| room.world.entities[i].team != room.world.entities[0].team)
+            .unwrap();
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 0. });
+        room.world
+            .entities
+            .set_position(enemy, Position { x: 1., y: 0. });
+        (room.world.entities[enemy].id, room.world.entities[0].id)
+    };
+    let cooldown = |client: &Client| {
+        client.model.actors[&FIRST_HERO_ACTOR]
+            .buffs
+            .values()
+            .filter(|b| b.prefix.definition == BuffDefinition::TonyPerkBarrierControl.as_raw())
+            .map(|b| b.wire_instance)
+            .collect::<Vec<_>>()
+    };
+    client.step(&[(attacker, Command::Attack(tony))]);
+    for _ in 0..3 * TICK_HZ {
+        if !cooldown(&client).is_empty() {
+            break;
+        }
+        client.step(&[]);
+    }
+    let live = cooldown(&client);
+    assert_eq!(live.len(), 1);
+    client.disconnect();
+    let opening = client.history.len();
+    client.connect();
+    let grants = client.history[opening]
+        .1
+        .iter()
+        .filter_map(|m| match m.fields() {
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.target == FIRST_HERO_ACTOR
+                    && b.prefix.definition == BuffDefinition::TonyPerkBarrierControl.as_raw() =>
+            {
+                Some(b.prefix.instance)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(grants.len(), 1);
+    assert_eq!(cooldown(&client), live);
+}
+
+#[tokio::test]
 async fn running_blitz_opening_restores_boomstick_before_first_tick() {
     let client = Client::open(KnownQueue::BlitzBotsSolo, FIRST_SEED + 2);
     let room = client.room.lock().unwrap();

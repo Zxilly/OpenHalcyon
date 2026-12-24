@@ -25,7 +25,12 @@ impl Reapply {
             // 02 #17472..18701. All 95 Inara grants have different instances.
             // Tony can retrigger on the rounded simulation deadline while
             // the previous unquantized cooldown is still live on the client.
-            InaraCSpeedBoost | TonyPerkBarrierControl => Self::Replace,
+            // Malene can consume and replace her attack in fog while a
+            // viewer still holds the previous grant for the same sim slot.
+            InaraCSpeedBoost
+            | TonyPerkBarrierControl
+            | MaleneLightEmpAttack
+            | MaleneDarkEmpAttack => Self::Replace,
             SpeedDecayingUsingBuffVar
             | AralOnSpawnPlatform
             | SpawnStageMidMatchSpeedBoost
@@ -77,15 +82,21 @@ impl AbilityWireState {
         tick: u64,
         buff: &mut halcyon_sim::ActiveSimBuff,
         definition: BuffDefinition,
-    ) {
+    ) -> BuffDefinition {
         if let Some(active) = self.sim_buffs.get(&(buff.target, buff.instance))
             && Reapply::for_definition(active.definition) == Reapply::Replace
-            && definition == active.definition
+            // The generic EmpowerAttacks snapshot lacks the original form.
+            // A refresh can retain that attack even after Malene shifts.
+            && (definition == active.definition
+                || (buff.kind == halcyon_sim::SimBuffKind::EmpowerAttacks
+                    && matches!(active.definition, BuffDefinition::MaleneLightEmpAttack | BuffDefinition::MaleneDarkEmpAttack)))
             && active.source_wire == u32::from(wire_id(buff.source))
             && !active.timer.elapsed(tick)
         {
             buff.instance = active.wire_instance;
+            return active.definition;
         }
+        definition
     }
 }
 
@@ -153,6 +164,10 @@ impl Timer {
             advertised_at: tick,
             advertised_seconds: advertised,
         }
+    }
+
+    pub(super) fn expires(self) -> Option<u64> {
+        self.expires
     }
 
     pub(super) fn elapsed(self, tick: u64) -> bool {

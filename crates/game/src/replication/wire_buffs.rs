@@ -8,7 +8,7 @@
 //! instances.
 
 use crate::modes::scene::hero_passives;
-use halcyon_protocol::{BuffChange, BuffDefinition, DeathBody, Fields, Message, Opcode};
+use halcyon_protocol::{BuffChange, BuffDefinition, Fields, Message, Opcode};
 use halcyon_sim::TICK_HZ;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -89,6 +89,8 @@ struct Grant {
     wire: u32,
     /// None while only references have named the instance.
     definition: Option<u16>,
+    /// Inventory controllers can share a definition with a simulation grant.
+    cleared_by_death: bool,
     created: u64,
     sequence: u64,
     /// Local expiry on the client. None is an indefinite effect.
@@ -236,10 +238,7 @@ impl WireBuffInstances {
                 for (key, grants) in &mut self.grants {
                     if self.fallen_heroes.contains(&key.target)
                         && let Some(grant) = grants.last_mut()
-                        && grant
-                            .definition
-                            .and_then(BuffDefinition::from_raw)
-                            .is_some_and(crate::abilities::hero_wire::cleared_by_death)
+                        && grant.cleared_by_death
                     {
                         grant.released.get_or_insert(self.current_tick);
                     }
@@ -269,11 +268,11 @@ impl WireBuffInstances {
             .retain(|&internal, &mut target| grants.contains_key(&Key { target, internal }));
     }
 
-    fn deadline(&self, seconds: f32) -> Option<u64> {
+    fn deadline(tick: u64, seconds: f32) -> Option<u64> {
         // Includes the binary16 infinite duration (-1, 0xBC00).
         (seconds.is_finite() && seconds >= 0.).then(|| {
             let ticks = (seconds * TICK_HZ as f32).ceil() as u64;
-            self.current_tick.saturating_add(ticks)
+            tick.saturating_add(ticks)
         })
     }
 
@@ -383,6 +382,7 @@ impl WireBuffInstances {
             sequence: self.sequence,
             wire,
             definition,
+            cleared_by_death: false,
             created: self.current_tick,
             expires: None,
             released: None,
@@ -392,17 +392,21 @@ impl WireBuffInstances {
         Some(slot)
     }
 
-    fn applied_deadline(&self, message: &Message) -> Option<u64> {
+    fn application_lifetime(tick: u64, message: &Message) -> (Option<u64>, bool) {
         let Ok(Fields::BuffApplication(buff)) = message.fields() else {
-            return None;
+            return (None, false);
         };
-        if hero_passives::increment_capacity(&buff).is_some()
+        let expires = if hero_passives::increment_capacity(&buff).is_some()
             || hero_passives::transient_launcher(buff.prefix)
         {
-            Some(self.current_tick)
+            Some(tick)
         } else {
-            self.deadline(buff.prefix.duration())
-        }
+            Self::deadline(tick, buff.prefix.duration())
+        };
+        let cleared = BuffDefinition::from_raw(buff.prefix.definition)
+            .is_some_and(crate::abilities::hero_wire::cleared_by_death)
+            && !hero_passives::persists_through_death(buff.prefix);
+        (expires, cleared)
     }
 
     fn reserve(
@@ -413,17 +417,6 @@ impl WireBuffInstances {
     ) -> BuffReservation {
         let mut bindings = Vec::new();
         for (position, message) in messages.iter().enumerate() {
-            if viewer.is_some()
-                && message.is(Opcode::ActorDeath)
-                && let Ok(death) = DeathBody::read_body(&message.body)
-                && death
-                    .victim
-                    .checked_sub(u32::from(super::messages::wire_id(0)))
-                    .and_then(super::slots::tower_aggro::hero_index)
-                    .is_some()
-            {
-                self.fallen_heroes.insert(death.victim);
-            }
             let Some(subject) = Subject::read(message) else {
                 continue;
             };
@@ -455,27 +448,25 @@ impl WireBuffInstances {
                 continue;
             }
             let tick = self.current_tick;
-            let expires = match subject.role {
-                Role::Application { .. } => Some(self.applied_deadline(message)),
-                Role::Duration => match message.buff_mutation().map(|m| m.change) {
-                    Some(BuffChange::Duration(seconds)) => Some(self.deadline(seconds)),
-                    _ => None,
-                },
-                // A stack or attribute reference does not change the timer.
-                Role::End | Role::Reference => None,
-            };
-            let Some(grant) = self.grants.get_mut(&key).and_then(|g| g.get_mut(index)) else {
-                continue;
-            };
-            if let Some(expires) = expires {
-                grant.expires = expires;
-            }
+            let grant = &mut self.grants.get_mut(&key).unwrap()[index];
             match subject.role {
-                Role::Application { definition } => grant.definition = Some(definition),
+                Role::Application { definition } => {
+                    let (expires, cleared) = Self::application_lifetime(tick, message);
+                    grant.definition = Some(definition);
+                    grant.expires = expires;
+                    grant.cleared_by_death = cleared;
+                }
+                Role::Duration => {
+                    if let Some(BuffChange::Duration(seconds)) =
+                        message.buff_mutation().map(|m| m.change)
+                    {
+                        grant.expires = Self::deadline(tick, seconds);
+                    }
+                }
                 Role::End => {
                     grant.released.get_or_insert(tick);
                 }
-                Role::Duration | Role::Reference => {}
+                Role::Reference => {}
             }
         }
         BuffReservation((!bindings.is_empty()).then(|| bindings.into()))
@@ -498,6 +489,18 @@ impl SharedWireBuffInstances {
 
     pub(crate) fn advance(&self, tick: u64, anchors: impl Iterator<Item = (u32, u32)>) {
         self.lock().set_tick(tick, anchors);
+    }
+
+    /// Defer retirement until the next tick, even if nobody saw the death.
+    pub(crate) fn mark_deaths(&self, fallen: &HashSet<u32>) {
+        if !fallen.is_empty() {
+            self.lock()
+                .fallen_heroes
+                .extend(fallen.iter().filter_map(|&id| {
+                    super::slots::tower_aggro::hero_index(id)?;
+                    Some(u32::from(super::messages::wire_id(id)))
+                }));
+        }
     }
 
     /// Only the room can retire an actor. A viewer-local DestroyEntity may
@@ -841,6 +844,77 @@ mod tests {
     }
 
     #[test]
+    fn inventory_banner_keeps_its_handle_when_the_simulation_banner_dies() {
+        let table = SharedWireBuffInstances::default();
+        let banner = BuffDefinition::ItemStormguardBanner;
+        let controller = crate::modes::scene::spawn_stage::periodic_instance(banner, 1);
+        let batch = [controller, 0x40_0101].map(|instance| {
+            BuffApplication {
+                prefix: BuffPrefix::timed_self(1500, instance, banner, -1.),
+                extras: None,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        });
+        let before = send(&table, &batch);
+        table.mark_deaths(&HashSet::from([1]));
+        table.set_tick(1);
+        let reconnect = table.reserve_for(Viewer::Peer(2), &batch);
+        let after = wire(&reconnect.rewritten(&batch).unwrap());
+        assert_eq!(before[0], after[0]);
+        assert_ne!(before[1], after[1]);
+    }
+
+    #[tokio::test]
+    async fn empty_room_death_retires_the_grant_before_respawn_and_rejoin() {
+        use halcyon_sim::{Command, Event, LifecycleEvent, Position};
+        let shared = super::super::aral_tests::room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.world.use_aral_lane().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 4. });
+        room.world
+            .entities
+            .set_position(3, Position { x: 1., y: 4. });
+        room.world.entities.set_hp(0, 1.);
+        let victim = room.world.entities[0].id;
+        let killer = room.world.entities[3].id;
+        let table = room.wire_buff_instances.clone();
+        table.set_tick(room.world.tick);
+        let batch = [application(
+            1500,
+            7100,
+            BuffDefinition::ItemStormguardBanner.as_raw(),
+            PERMANENT,
+        )];
+        let before = send(&table, &batch);
+        assert!(room.seats.iter().all(|seat| seat.gameplay_peer().is_none()));
+        assert!(room.observers.is_empty());
+        room.world.command(killer, Command::Attack(victim)).unwrap();
+        assert!(
+            (0..3 * TICK_HZ).any(|_| room.tick_capturing_events().iter().any(
+                |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == victim)
+            ))
+        );
+        let respawn = room.world.tick + 2;
+        room.world.entities.set_respawn(0, respawn);
+        assert!((0..3).any(|_| room.tick_capturing_events().iter().any(
+            |e| matches!(e, Event::Lifecycle(LifecycleEvent::Respawn { id, .. }) if *id == victim)
+        )));
+        let player = room.players[0];
+        let (tx, _rx) = tokio::sync::mpsc::channel(64);
+        let (_, _, generation, _) = room
+            .attach(player, tx, tokio::sync::watch::channel(false).0)
+            .unwrap();
+        let reconnect = table.reserve_for(Viewer::Peer(generation), &batch);
+        assert_ne!(wire(&reconnect.rewritten(&batch).unwrap()), before);
+    }
+
+    #[test]
     fn death_retires_only_local_death_grants_and_preserves_earlier_checkpoints() {
         let table = SharedWireBuffInstances::default();
         let banner = BuffDefinition::ItemStormguardBanner.as_raw();
@@ -852,7 +926,7 @@ mod tests {
         ];
         let before = send(&table, &batch);
         let boundary = table.boundary();
-        table.reserve(&[Message::actor_death(1500, 1501)]);
+        table.mark_deaths(&HashSet::from([1]));
         let ally = table.reserve_for(Viewer::Peer(1), &batch);
         assert_eq!(wire(&ally.rewritten(&batch).unwrap()), before);
         table.set_tick(1);

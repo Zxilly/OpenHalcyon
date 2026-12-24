@@ -28,6 +28,7 @@ mod karas;
 mod lorelai;
 mod lyra;
 mod magnus;
+mod malene;
 mod recast_points;
 mod reim;
 mod ringo;

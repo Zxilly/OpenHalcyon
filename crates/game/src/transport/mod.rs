@@ -86,7 +86,7 @@ impl Delivery {
         }
     }
 
-    fn reservation(&self) -> Option<&BuffReservation> {
+    pub(crate) fn reservation(&self) -> Option<&BuffReservation> {
         match self {
             Self::Private(_) => None,
             Self::Reserved { reservation, .. } => Some(reservation),

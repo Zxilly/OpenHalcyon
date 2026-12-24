@@ -136,6 +136,7 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
                     if !initial {
                         crate::replication::mirror::append_active_sim_buffs_snapshot(
                             &room.world,
+                            &room.ability_wire,
                             e.id,
                             &mut out,
                         );
@@ -614,6 +615,7 @@ fn append_opening_with_slot(
                         if reconnect {
                             crate::replication::mirror::append_active_sim_buffs_snapshot(
                                 &room.world,
+                                &room.ability_wire,
                                 e.id,
                                 batch,
                             );
@@ -636,6 +638,7 @@ fn append_opening_with_slot(
             if reconnect {
                 crate::replication::mirror::append_active_sim_buffs_snapshot(
                     &room.world,
+                    &room.ability_wire,
                     e.id,
                     batch,
                 );

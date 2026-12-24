@@ -727,6 +727,7 @@ impl Room {
                 _ => None,
             })
             .collect();
+        self.wire_buff_instances.mark_deaths(&fallen);
         let profile = ReplicationModeProfile::for_room(self);
         let postgame = result_frames::lost_crystal(&self.world);
         let facing_targets = if profile.uses_legacy_aral() {
@@ -1476,13 +1477,20 @@ impl Room {
             // ARAL 01 #3431..3433 and #3466..3469 put the current
             // position before the reveal. A rejoining client may only
             // know the enemy's public pad, even if the hero is at rest.
-            if legacy_aral
-                && enemy_toggle
-                && kind == Kind::Hero
+            let aral_enemy = legacy_aral && enemy_toggle && kind == Kind::Hero;
+            let masked = |view: &slots::tower_aggro::View| {
+                view.mirror
+                    .get(actor_id)
+                    .is_some_and(|sent| sent.last_visible_tick.is_none())
+            };
+            let needs_sight = aral_enemy
                 && now_visible
-                && !was_visible
-                && !newly_declared.contains(&actor_id)
-            {
+                && (!was_visible
+                    || team_seats
+                        .iter()
+                        .any(|&seat| masked(&self.scene_views[seat])));
+            let held = needs_sight && !self.world.visible_index(viewer_team, idx);
+            if needs_sight && !held && !newly_declared.contains(&actor_id) {
                 let hero = self.world.entities.view(idx);
                 // A kick reveals the victim at the launch point. Its
                 // simulated destination still belongs to the upcoming trip.
@@ -1496,6 +1504,9 @@ impl Room {
                         continue;
                     };
                     let masked = sent.last_visible_tick.is_none();
+                    if was_visible && !masked {
+                        continue;
+                    }
                     let reveal = &mut seat_frames[seat].phase1_declare_aoi;
                     let start = reveal.len();
                     if sent.last_known_pos != actor_pos
@@ -1508,11 +1519,13 @@ impl Room {
                         ));
                     }
                     // Even a continuous viewer can miss form changes in fog.
-                    if hero.type_id == EntityTemplate::Malene.as_raw()
-                        && self.world.visible_index(viewer_team, idx)
-                    {
+                    if hero.type_id == EntityTemplate::Malene.as_raw() {
                         self.ability_wire
                             .reconcile_malene(actor_id, sent, tick, reveal);
+                    }
+                    // The team row can be unchanged across a visibility hold.
+                    if masked && vis_msgs.is_empty() {
+                        reveal.push(row.message(actor_id, viewer_team));
                     }
                     view.mirror.observe_batch(&reveal[start..], tick);
                     // Only a masked rejoin needs to replace placeholder bars.
@@ -1520,9 +1533,7 @@ impl Room {
                     if masked {
                         // A masked join missed Boomstick's ready transition.
                         // Restore it only on first sight, before any attack.
-                        if self.world.gwen_boomstick_ready(actor_id)
-                            && self.world.visible_index(viewer_team, idx)
-                        {
+                        if self.world.gwen_boomstick_ready(actor_id) {
                             self.ability_wire.append_boomstick_snapshot(
                                 actor_id,
                                 &mut seat_frames[seat].phase1_declare_aoi,
@@ -1537,6 +1548,9 @@ impl Room {
             }
             if !vis_msgs.is_empty() {
                 for &seat in &team_seats {
+                    if held && masked(&self.scene_views[seat]) {
+                        continue;
+                    }
                     seat_frames[seat]
                         .phase1_declare_aoi
                         .extend(vis_msgs.iter().cloned());
@@ -1575,7 +1589,11 @@ impl Room {
                         view.mirror.observe_sent(&pos, tick);
                         seat_frames[seat].phase1_declare_aoi.push(pos);
                     }
-                    view.mirror.set_visible(actor_id, now_visible, tick);
+                    // The team hold extends prior sight. A masked reconnect
+                    // has never seen this actor and still needs first sight.
+                    if !held || !masked(view) {
+                        view.mirror.set_visible(actor_id, now_visible, tick);
+                    }
                 }
             }
             if !full_broadcast

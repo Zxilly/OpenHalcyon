@@ -421,8 +421,13 @@ fn encode_buff_definition(buff: &ActiveSimBuff, definition: BuffDefinition, out:
 
 /// Encodes all live runtime [`ActiveSimBuff`]s on `actor_id` (excluding spawn-stage opening buffs)
 /// with remaining durations for mid-match reconnect recovery.
-pub(crate) fn append_active_sim_buffs_snapshot(world: &World, actor_id: u32, out: &mut Batch) {
-    append_allowed_buffs(world, None, actor_id, |_| true, out);
+pub(crate) fn append_active_sim_buffs_snapshot(
+    world: &World,
+    wire: &crate::abilities::AbilityWireState,
+    actor_id: u32,
+    out: &mut Batch,
+) {
+    append_allowed_buffs(world, wire, actor_id, |_| true, out);
 }
 
 /// Actors whose current state was actually declared on this connection.
@@ -446,7 +451,7 @@ impl StatusSnapshot {
         for &target in &self.0 {
             append_allowed_buffs(
                 world,
-                Some(wire),
+                wire,
                 target,
                 |source| source == 0 || self.0.contains(&source),
                 out,
@@ -476,7 +481,7 @@ impl StatusSnapshot {
 
 fn append_allowed_buffs(
     world: &World,
-    wire: Option<&crate::abilities::AbilityWireState>,
+    wire: &crate::abilities::AbilityWireState,
     actor_id: u32,
     allowed: impl Fn(u32) -> bool,
     out: &mut Batch,
@@ -525,9 +530,7 @@ fn append_allowed_buffs(
         let Some(definition) = definition else {
             continue;
         };
-        if let Some(wire) = wire {
-            wire.resume_instance(world.tick, &mut buff, definition);
-        }
+        let definition = wire.resume_instance(world.tick, &mut buff, definition);
         encode_buff_definition(&buff, definition, out);
     }
 }
@@ -3060,12 +3063,9 @@ mod tests {
         // The spawn already carries the item's bonus.
         assert!((spawn.move_speed_pct - 0.08).abs() < 1e-5);
         let mut batch = vec![spawn.encode()];
-        append_active_sim_buffs_snapshot(&world, victim, &mut batch);
-        crate::abilities::AbilityWireState::default().append_reconnect_frames(
-            &world,
-            world.entities[0].team,
-            &mut batch,
-        );
+        let wire = crate::abilities::AbilityWireState::default();
+        append_active_sim_buffs_snapshot(&world, &wire, victim, &mut batch);
+        wire.append_reconnect_frames(&world, world.entities[0].team, &mut batch);
         assert!(!batch.iter().any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b)) if b.prefix.definition == BuffDefinition::Slow.as_raw())));
         // The simulation still slows the hero. The client only gets the item.
         let speed = world.actor_move_speed_snapshot(0);
@@ -3373,7 +3373,7 @@ mod tests {
                     .collect::<Vec<_>>()
             };
             let mut reconnect = Vec::new();
-            append_active_sim_buffs_snapshot(world, 1, &mut reconnect);
+            append_active_sim_buffs_snapshot(world, &Default::default(), 1, &mut reconnect);
             assert_eq!(effects(&out), effects(&reconnect));
             (view, effects(&out))
         };
