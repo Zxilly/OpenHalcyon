@@ -349,6 +349,7 @@ pub(crate) fn opening(room: &mut Room, seat: usize, team: Option<u8>) -> Batch {
         };
         messages::append_hero_snapshot_for(&mut batch, &room.world, actor, target);
         if actor.hp() <= 0.0 {
+            statuses.declare_dead_hero(actor.id);
             messages::append_dead_hero_reconnect_state(&mut batch, &room.world, actor.id);
             continue;
         }

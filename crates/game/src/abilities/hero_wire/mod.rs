@@ -1420,14 +1420,8 @@ impl AbilityWireState {
         opening: &mut Vec<Message>,
     ) -> usize {
         let mut frames = Vec::new();
-        self.collect_active_state_frames(
-            world,
-            view,
-            &|id| view.knows(id),
-            None,
-            false,
-            &mut frames,
-        );
+        let declared = |id| view.knows(id);
+        self.collect_active_state_frames(world, view, &declared, &declared, None, &mut frames);
         self.replace_and_extend(world.tick, opening, frames)
     }
 
@@ -1447,17 +1441,21 @@ impl AbilityWireState {
             }
             _ => None,
         };
+        let frame_keys: BTreeSet<_> = frames.iter().filter_map(application_key).collect();
         let replaced = self
             .movement_instances(tick)
             // A per-hit grant can supersede a different simulation handle.
             // Remove only the fallback slot, including its stack update.
             .chain(bloodsong::aggregate_slots(self))
             .chain(self.sim_buffs.iter().filter_map(|(&key, active)| {
-                (active.definition == BuffDefinition::BaptisteACc && !active.timer.elapsed(tick))
-                    .then_some(key)
+                // Keep the fallback if visibility suppressed the native grant.
+                (key.1 != active.wire_instance
+                    && !active.timer.elapsed(tick)
+                    && frame_keys.contains(&(active.target_wire, active.wire_instance)))
+                .then_some(key)
             }))
             .map(|(target, instance)| (u32::from(wire_id(target)), instance))
-            .chain(frames.iter().filter_map(application_key))
+            .chain(frame_keys.iter().copied())
             .collect::<BTreeSet<_>>();
         if !replaced.is_empty() {
             opening.retain(|m| {
@@ -1493,14 +1491,16 @@ impl AbilityWireState {
             })
         };
 
+        // A public death can identify a caster without making it a new target.
+        let source_visible = |id| actor_visible(id) || declared_dead_hero(world, view, id);
         crate::replication::aral_towers::resume(world, view, &actor_visible, &mut out);
         self.resume_children(world, view, Some(viewer_team), &mut out);
         self.collect_active_state_frames(
             world,
             view,
             &actor_visible,
+            &source_visible,
             Some(viewer_team),
-            true,
             &mut out,
         );
         out
@@ -1511,11 +1511,12 @@ impl AbilityWireState {
         world: &World,
         view: &View,
         actor_visible: &impl Fn(u32) -> bool,
+        source_visible: &impl Fn(u32) -> bool,
         viewer_team: Option<u8>,
-        include_ability_bar: bool,
         out: &mut Vec<Message>,
     ) {
         let tick = world.tick;
+        let include_ability_bar = viewer_team.is_some();
         lorelai::resume_power(self, tick, actor_visible, out);
         bloodsong::resume(self, view, out);
         shimmer_strike::resume(world, self, actor_visible, out);
@@ -1546,12 +1547,12 @@ impl AbilityWireState {
             }
         }
         for slow in &self.lyra_slows {
-            if slow.expires > tick && actor_visible(slow.source) && actor_visible(slow.target) {
+            if slow.expires > tick && source_visible(slow.source) && actor_visible(slow.target) {
                 out.push(slow.application(tick, false));
             }
         }
         for contact in &self.field_contacts {
-            if actor_visible(contact.source) && actor_visible(contact.target) {
+            if source_visible(contact.source) && actor_visible(contact.target) {
                 out.extend(contact.message(tick));
             }
         }
@@ -1560,7 +1561,7 @@ impl AbilityWireState {
         }
         self.karas.resume(tick, actor_visible, out);
         for mark in &self.magnus_marks {
-            if mark.until > tick && actor_visible(mark.source) && actor_visible(mark.target) {
+            if mark.until > tick && source_visible(mark.source) && actor_visible(mark.target) {
                 out.push(mark.message(tick));
             }
         }
@@ -1593,13 +1594,16 @@ impl AbilityWireState {
             }
             // A slot in the masked ARAL roster cannot authorize a new
             // disclosure. Match the fallback status snapshot's source gate.
+            let source = active.source_wire.checked_sub(u32::from(wire_id(0)));
             if active.source_wire != active.target_wire
                 && active.source_wire != u32::MAX
                 && active.source_wire != u32::from(wire_id(0))
-                && !active
-                    .source_wire
-                    .checked_sub(u32::from(wire_id(0)))
-                    .is_some_and(actor_visible)
+                && !source.is_some_and(source_visible)
+            {
+                continue;
+            }
+            if active.definition == BuffDefinition::ChurnwalkerChainTether
+                && !source.is_some_and(|id| living_churnwalker(world, id))
             {
                 continue;
             }
@@ -1607,7 +1611,7 @@ impl AbilityWireState {
                 continue;
             };
             if active.definition == BuffDefinition::BaptisteBTetherTarget {
-                if let Some(caster) = active.source_wire.checked_sub(u32::from(wire_id(0)))
+                if let Some(caster) = source
                     && view.knows(caster)
                     && let Some(center) = world.ordained_center(caster, target_id)
                 {
@@ -3078,12 +3082,31 @@ fn buff_kind_definition(caster_type_id: u16, kind: BuffKind) -> BuffDefinition {
     }
 }
 
+fn declared_dead_hero(world: &World, view: &View, id: u32) -> bool {
+    view.knows(id)
+        && world
+            .entities
+            .gameplay_index(id)
+            .is_some_and(|i| world.entities[i].kind == Kind::Hero && world.entities.hp(i) <= 0.)
+}
+
+// The native tether dereferences its owner (libGameKindred.so 0xc9eb64).
+fn living_churnwalker(world: &World, id: u32) -> bool {
+    world.entities.gameplay_index(id).is_some_and(|i| {
+        world.entities[i].type_id == EntityTemplate::Churnwalker.as_raw()
+            && world.entities.hp(i) > 0.
+    })
+}
+
 /// Resolve the definition and display source together for live and snapshot grants.
 pub(crate) fn resolve_sim_buff_for_actor(
     world: &World,
     buff: &mut halcyon_sim::ActiveSimBuff,
 ) -> Option<BuffDefinition> {
     let (target_id, source_id, kind) = (buff.target, buff.source, buff.kind);
+    if kind == SimBuffKind::ChurnwalkerChain && !living_churnwalker(world, source_id) {
+        return None;
+    }
     if inara::local_jump_check(world, kind) {
         return None;
     }
@@ -6183,17 +6206,6 @@ fn collect_event_frames(
                     continue;
                 };
                 let source = buff.source;
-                // `Buff_Churnwalker_ChainTether (775)` dereferences its owner actor on the client
-                // (`libGameKindred.so` `0xc9eb64`): require a living Churnwalker source hero.
-                if def == BuffDefinition::ChurnwalkerChainTether
-                    && !world.entities.iter_views().any(|e| {
-                        e.id == source
-                            && e.type_id == EntityTemplate::Churnwalker.as_raw()
-                            && e.hp() > 0.0
-                    })
-                {
-                    continue;
-                }
                 let target_wire = u32::from(wire_id(buff.target));
                 let source_wire = u32::from(wire_id(source));
                 let timing = if scope == ProjectileScope::Aral {

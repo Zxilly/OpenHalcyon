@@ -492,8 +492,8 @@ async fn client(
         }
         view.restore_emotes(&b);
         statuses.append_registered(&r.world, &r.ability_wire, &mut view, &mut b);
+        r.ability_wire.resume_sight(&r.world, &view, None, &mut b);
         if matches!(scene, Some(tower_aggro::ObserverScene::Aral(_))) {
-            r.ability_wire.resume_sight(&r.world, &view, None, &mut b);
             view.observer_guard_links(&r.world, &mut b);
         } else {
             r.solo_structure_snapshot.append(&mut b);

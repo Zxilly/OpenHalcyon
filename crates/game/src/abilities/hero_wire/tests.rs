@@ -4610,6 +4610,18 @@ async fn sprint6_churnwalker_chains_apply_775_pull_777_cancel_on_c_and_reconnect
                 && (b.prefix.duration() - 6.0).abs() < 0.25
     )));
 
+    // Even a declared owner cannot keep the native tether alive through death.
+    let hp = room.world.entities.hp(0);
+    room.world.entities.set_hp(0, 0.);
+    assert!(
+        !state
+            .reconnect_frames(&room.world, &room.scene_views[5], 1)
+            .iter()
+            .any(|m| matches!(m.fields(), Ok(Fields::BuffApplication(b))
+            if b.prefix.definition == BuffDefinition::ChurnwalkerChainTether.as_raw()))
+    );
+    room.world.entities.set_hp(0, hp);
+
     // 4. Churnwalker B on chained target emits Buff_Churnwalker_ChainTetherPull (777).
     room.world.tick += 5;
     let b_frames = collect_tick_frames(
@@ -9572,6 +9584,212 @@ async fn baron_mortar_slow_emits_only_its_named_definition() {
         })
         .collect();
     assert_eq!(definitions, [BuffDefinition::BaronASlow.as_raw()]);
+}
+
+#[tokio::test]
+async fn aral_mortar_slow_requires_a_visible_or_declared_dead_caster() {
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Baron, |room, _| {
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[1].id;
+        let mut state = AbilityWireState::default();
+        let event = HeroAbilityEvent::BaronMortarSlow {
+            source,
+            target,
+            instance: 7101,
+            seconds: 2.2,
+            amount: 0.1,
+        };
+        tick_messages(room, &mut state, &[event.into()]);
+        let restored = |room: &Room| {
+            state
+                .reconnect_frames(&room.world, &room.scene_views[0], 1)
+                .iter()
+                .any(|m| {
+                    matches!(m.fields(), Ok(Fields::BuffApplication(b))
+                    if b.prefix.definition == BuffDefinition::BaronASlow.as_raw()
+                        && b.prefix.source == u32::from(wire_id(source))
+                        && b.prefix.target == u32::from(wire_id(target)))
+                })
+        };
+        assert!(restored(room));
+        room.world
+            .entities
+            .set_position(0, Position { x: -90., y: 0. });
+        assert!(!room.world.visible_index(1, 0));
+        assert!(!restored(room));
+        room.world.entities.set_hp(0, 0.);
+        assert!(restored(room));
+        room.scene_views[0].release_effect(source);
+        assert!(!restored(room));
+    });
+}
+
+#[tokio::test]
+async fn buckshot_sight_survives_only_a_declared_casters_death() {
+    crate::abilities::aral_input_tests::aral(EntityTemplate::Gwen, |room, _| {
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[1].id;
+        contacts::Plan::prepare(
+            room,
+            &[Event::HeroAbility(HeroAbilityEvent::GwenBuckshotSight {
+                source,
+                target,
+                duration: 3.,
+            })],
+        );
+        let sight = |room: &Room, view: &View, team| {
+            let mut batch = Vec::new();
+            room.ability_wire
+                .resume_sight(&room.world, view, team, &mut batch);
+            batch
+                .iter()
+                .map(|m| {
+                    let Ok(Fields::BuffApplication(b)) = m.fields() else {
+                        panic!("sight grant")
+                    };
+                    assert_eq!(b.prefix.source, u32::from(wire_id(source)));
+                    assert_eq!(b.prefix.target, u32::from(wire_id(target)));
+                    (b.prefix.definition, b.prefix.instance, b.prefix.duration())
+                })
+                .collect::<Vec<_>>()
+        };
+        room.world.tick += TICK_HZ;
+        let expected = sight(room, &room.scene_views[0], Some(1));
+        assert_eq!(
+            expected
+                .iter()
+                .map(|&(def, _, rem)| (def, rem))
+                .collect::<Vec<_>>(),
+            [
+                (BuffDefinition::GloballyVisibleTrueSight.as_raw(), 2.),
+                (BuffDefinition::ShowGloballyVisible.as_raw(), 2.),
+            ]
+        );
+        room.world
+            .entities
+            .set_position(0, Position { x: -90., y: 0. });
+        assert!(sight(room, &room.scene_views[0], Some(1)).is_empty());
+        room.world.entities.set_hp(0, 0.);
+        room.world.tick += 1;
+        reveal::collect(
+            &room.world,
+            &mut room.ability_wire,
+            &room.scene_views,
+            &[],
+            &mut AbilityTickFrames::default(),
+        );
+        for team in [Some(1), None] {
+            let restored = sight(room, &room.scene_views[0], team);
+            assert_eq!(restored.len(), expected.len());
+            for ((def, id, rem), &(original, instance, _)) in restored.into_iter().zip(&expected) {
+                assert_eq!((def, id), (original, instance));
+                assert!((rem - 1.95).abs() < 0.001);
+            }
+        }
+        let mut partial = View::default();
+        partial.declarations(&room.spawn_view(None));
+        partial.release_effect(source);
+        assert!(sight(room, &partial, None).is_empty());
+        room.world.entities.set_hp(1, 0.);
+        assert!(sight(room, &room.scene_views[0], None).is_empty());
+    });
+}
+
+#[tokio::test]
+async fn allocated_slows_replace_only_their_own_fallback_on_reconnect_and_attach() {
+    use BuffDefinition::{BaronASlow, Slow};
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Baron.as_raw(),
+        EntityTemplate::Glaive.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.tick = 40 * TICK_HZ;
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let aim = CastTarget::Point(room.world.entities.position(5));
+    let slows = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b)) if b.prefix.target == u32::from(wire_id(target)) => {
+                    let def = BuffDefinition::from_raw(b.prefix.definition)?;
+                    matches!(def, BaronASlow | Slow).then_some((def, b.prefix.instance))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut state = AbilityWireState::default();
+    mage_cast(&mut room, AbilitySlot::A, aim);
+    let mut live = Vec::new();
+    for _ in 0..2 * TICK_HZ {
+        let events = room.world.step();
+        live.extend(slows(&tick_messages(&room, &mut state, &events)));
+        if !live.is_empty() {
+            break;
+        }
+    }
+    assert!(matches!(live.as_slice(), [(BaronASlow, _)]), "{live:?}");
+    let opening = room.spawn_view(None);
+    let mut view = View::default();
+    view.declarations_at(&opening, room.world.tick);
+    let check = |state: &AbilityWireState, opening: &[Message], expected: &[_]| {
+        let mut rejoin = opening.to_vec();
+        state.append_reconnect_frames(&room.world, 1, &mut rejoin);
+        assert_eq!(slows(&rejoin), expected);
+        let mut observer = opening.to_vec();
+        state.append_observer_frames(&room.world, &view, &mut observer);
+        assert_eq!(slows(&observer), expected);
+    };
+    check(&state, &opening, &live);
+    // The current sim tags mortar separately. Also exercise the generic
+    // movement fallback at the same simulation handle.
+    let mut mortar = room
+        .world
+        .active_actor_buffs(target)
+        .into_iter()
+        .find(|b| b.kind == SimBuffKind::BaronMortarSlow)
+        .unwrap();
+    mortar.kind = SimBuffKind::Slow;
+    let mut generic = opening.clone();
+    crate::replication::mirror::encode_active_sim_buff(&mortar, &mut generic);
+    assert_eq!(slows(&generic), [(Slow, mortar.instance)]);
+    check(&state, &generic, &live);
+
+    let zero = ActiveSimBuff {
+        source,
+        target,
+        instance: 0,
+        kind: SimBuffKind::Slow,
+        remaining_seconds: 2.,
+        stacks: 2,
+    };
+    let mut state = AbilityWireState::default();
+    let live = tick_messages(
+        &room,
+        &mut state,
+        &[Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
+            buff: zero,
+        })],
+    );
+    let allocated = slows(&live);
+    assert!(matches!(allocated.as_slice(), [(Slow, id)] if *id != 0));
+    let mut fallback = opening;
+    crate::replication::mirror::encode_active_sim_buff(&zero, &mut fallback);
+    assert_eq!(slows(&fallback), [(Slow, 0)]);
+    check(&state, &fallback, &allocated);
+    let mut filtered = fallback.clone();
+    state.replace_and_extend(room.world.tick, &mut filtered, Vec::new());
+    assert_eq!(filtered, fallback);
+    state.replace_and_extend(room.world.tick, &mut fallback, live);
+    assert!(
+        !fallback
+            .iter()
+            .any(|m| m.buff_stack().is_some_and(|s| s.instance == 0))
+    );
 }
 
 #[tokio::test]

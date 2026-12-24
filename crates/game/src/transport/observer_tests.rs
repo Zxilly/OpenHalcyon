@@ -2509,6 +2509,82 @@ async fn skye_reconnect_and_late_observer_keep_the_live_lock_and_barrage_handles
 }
 
 #[tokio::test]
+async fn late_rise_observer_restores_true_sight_from_a_defeated_caster() {
+    use halcyon_protocol::BuffDefinition;
+    use halcyon_sim::TICK_HZ;
+
+    let (rooms, id, shared, _player, _) =
+        crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+    let (source, target) = {
+        let mut room = shared.lock().unwrap();
+        let room = &mut *room;
+        room.tutorial_paused = true;
+        room.world.tick = 40 * TICK_HZ;
+        let enemy = (0..room.picks.len())
+            .find(|&i| room.world.entities[i].team == 1)
+            .unwrap();
+        room.world.entities[0].type_id = halcyon_data::EntityTemplate::Varya.as_raw();
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 0. });
+        room.world
+            .entities
+            .set_position(enemy, Position { x: 1., y: 0. });
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[enemy].id;
+        let hit = HeroAbilityEvent::VaryaSpearHit {
+            source,
+            target,
+            projectile: None,
+        }
+        .into();
+        abilities::hero_wire::collect_tick_frames(
+            &room.world,
+            &mut room.ability_wire,
+            &room.seats,
+            &room.scene_views,
+            &[hit],
+        );
+        room.world.entities.set_hp(0, 0.);
+        room.world.tick += TICK_HZ / 2;
+        abilities::hero_wire::collect_tick_frames(
+            &room.world,
+            &mut room.ability_wire,
+            &room.seats,
+            &room.scene_views,
+            &[],
+        );
+        (source, target)
+    };
+    let (grant, socket, cipher) = connect_spectator(&rooms, id).await;
+    let (mut rd, _wr) = socket.into_split();
+    assert!(
+        read_next(&mut rd, &cipher)
+            .await
+            .is(Opcode::DraftRosterFull)
+    );
+    let room = shared.lock().unwrap();
+    let history = room.observers[&grant].history.lock().unwrap();
+    let grants = history.frames[0]
+        .batch
+        .iter()
+        .filter_map(|m| match m.fields() {
+            Ok(Fields::BuffApplication(b))
+                if b.prefix.definition
+                    == BuffDefinition::RevealToBestowersTeamTrueSight.as_raw() =>
+            {
+                Some((b.prefix.source, b.prefix.target, b.prefix.duration()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        grants,
+        [(u32::from(wire_id(source)), u32::from(wire_id(target)), 0.5)]
+    );
+}
+
+#[tokio::test]
 async fn late_rise_observer_receives_the_active_tower_ramp_before_its_reset() {
     use crate::replication::aral_towers::tests::{active_rise_ramp, ramp_changes};
     use halcyon_protocol::{BuffDefinition, EntitySpawnBody};

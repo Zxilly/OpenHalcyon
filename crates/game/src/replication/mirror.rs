@@ -435,11 +435,19 @@ pub(crate) fn append_active_sim_buffs_snapshot(
 /// scoreboard, but they do not authorize another player's live effects.
 /// Finalize after both hero and lane declarations so every source exists.
 #[derive(Default)]
-pub(crate) struct StatusSnapshot(std::collections::BTreeSet<u32>);
+pub(crate) struct StatusSnapshot {
+    targets: std::collections::BTreeSet<u32>,
+    dead_sources: std::collections::BTreeSet<u32>,
+}
 
 impl StatusSnapshot {
     pub(crate) fn declare(&mut self, actor: u32) {
-        self.0.insert(actor);
+        self.targets.insert(actor);
+    }
+
+    /// Only a roster declaration in this opening can name a defeated caster.
+    pub(crate) fn declare_dead_hero(&mut self, actor: u32) {
+        self.dead_sources.insert(actor);
     }
 
     pub(crate) fn append(
@@ -448,12 +456,16 @@ impl StatusSnapshot {
         wire: &crate::abilities::AbilityWireState,
         out: &mut Batch,
     ) {
-        for &target in &self.0 {
+        for &target in &self.targets {
             append_allowed_buffs(
                 world,
                 wire,
                 target,
-                |source| source == 0 || self.0.contains(&source),
+                |source| {
+                    source == 0
+                        || self.targets.contains(&source)
+                        || self.dead_sources.contains(&source)
+                },
                 out,
             );
         }
@@ -468,12 +480,13 @@ impl StatusSnapshot {
         view: &mut crate::replication::slots::tower_aggro::View,
         out: &mut Batch,
     ) {
-        if self.0.is_empty() {
+        if self.targets.is_empty() {
             return;
         }
-        self.0.retain(|&id| view.knows(id));
+        self.targets.retain(|&id| view.knows(id));
+        self.dead_sources.retain(|&id| view.knows(id));
         let start = out.len();
-        wire.resume_markers(world.tick, |id| self.0.contains(&id), out);
+        wire.resume_markers(world.tick, |id| self.targets.contains(&id), out);
         self.append(world, wire, out);
         view.restore_scene(world, &out[start..]);
     }
@@ -3475,8 +3488,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn aral_reconnect_only_compensates_for_an_omitted_slow() {
+    fn aral_world_with_ringo_slow() -> World {
         use halcyon_sim::{AbilitySlot, CastTarget, Command};
         let mut world = World::new(7, 6);
         world.use_six_human_roster().unwrap();
@@ -3511,6 +3523,36 @@ mod tests {
             }
         }
         assert!(world.actor_has_pace(0));
+        world
+    }
+
+    #[test]
+    fn aral_reconnect_restores_a_slow_from_a_declared_dead_hero_only() {
+        let mut world = aral_world_with_ringo_slow();
+        world.entities.set_hp(3, 0.);
+        let target = world.entities[0].id;
+        let source = world.entities[3].id;
+        for declared in [false, true] {
+            let mut statuses = StatusSnapshot::default();
+            statuses.declare(target);
+            if declared {
+                statuses.declare_dead_hero(source);
+            }
+            let mut batch = Batch::new();
+            statuses.append(&world, &Default::default(), &mut batch);
+            let grants = batch.iter().filter(|m| matches!(m.fields(),
+                Ok(Fields::BuffApplication(b)) if b.prefix.source == u32::from(wire_id(source))
+                    && b.prefix.target == u32::from(wire_id(target))
+                    && b.prefix.definition == BuffDefinition::RingoAchillesShotSlow.as_raw()
+            )).count();
+            assert_eq!(grants, usize::from(declared));
+        }
+    }
+
+    #[test]
+    fn aral_reconnect_only_compensates_for_an_omitted_slow() {
+        let mut world = aral_world_with_ringo_slow();
+        let pos = world.entities.position(0);
         let wire = crate::abilities::AbilityWireState::default();
         let opening = |world: &World, include_source| {
             let mut statuses = StatusSnapshot::default();

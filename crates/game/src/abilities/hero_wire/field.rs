@@ -587,7 +587,7 @@ pub(super) fn buckshot(
     });
     state.field_contacts.push(grant);
     batch.extend(grant.message(tick));
-    at.pair(buff.source, buff.target, batch);
+    at.status(buff.source, buff.target, batch);
 }
 
 pub(super) fn record_slow(

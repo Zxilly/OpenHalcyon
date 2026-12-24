@@ -76,6 +76,11 @@ enum Action<'a> {
         audience: Audience,
         batch: Batch,
     },
+    /// A contact status can be delivered with just its declared participants.
+    Status {
+        audience: Audience,
+        batch: Batch,
+    },
     /// Seats need sight of the contact. Observers receive the grant
     /// wherever the actor's VisibleTo cleanup will reverse it.
     ActorGrant {
@@ -443,7 +448,13 @@ impl<'a> Plan<'a> {
                         {
                             let audience =
                                 Audience::bulwark(world, state, marker.source, marker.target);
-                            at.show(PlacementAt::Before, audience, vec![message]);
+                            at.schedule(
+                                PlacementAt::Before,
+                                Action::Status {
+                                    audience,
+                                    batch: vec![message],
+                                },
+                            );
                             state.field_contacts.push(marker);
                         }
                     }
@@ -531,7 +542,7 @@ impl<'a> Plan<'a> {
                                     | Ability::CelesteJuliasLightSight { .. }
                             )
                         );
-                        at.pair(
+                        at.status(
                             source,
                             target,
                             reveal::true_sight(world, state, source, target, duration, indicator),
@@ -835,6 +846,16 @@ impl<'a> At<'_, 'a> {
         );
     }
 
+    pub(super) fn status(&mut self, source: u32, target: u32, batch: Batch) {
+        self.schedule(
+            PlacementAt::Before,
+            Action::Status {
+                audience: Audience::pair(source, target, [true; 2]),
+                batch,
+            },
+        );
+    }
+
     /// A field can spend charge after its owner dies. Its resource belongs
     /// to the declared child alone. A pulse shares its own contact's sight.
     pub(super) fn child(
@@ -1004,6 +1025,7 @@ impl Projection<'_> {
                 }
             }
             Action::Show { audience, batch }
+            | Action::Status { audience, batch }
             | Action::ActorGrant {
                 audience, batch, ..
             } => {
@@ -1060,8 +1082,9 @@ impl Projection<'_> {
                     view.witnessed_guard_death(*slot, out);
                 }
             }
-            Action::Show { audience, batch } => {
-                if scene && audience.permits(view, None, |_| true, self.2) {
+            Action::Show { .. } if !scene => {}
+            Action::Show { audience, batch } | Action::Status { audience, batch } => {
+                if audience.permits(view, None, |_| true, self.2) {
                     out.extend_from_slice(batch);
                 }
             }

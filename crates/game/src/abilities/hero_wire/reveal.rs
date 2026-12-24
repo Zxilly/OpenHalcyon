@@ -113,15 +113,18 @@ fn seen(world: &World, team: u8, index: usize) -> bool {
 
 impl Active {
     fn snapshot(self, world: &World, view: &View, team: Option<u8>) -> Option<Message> {
+        let visible = |side, id| {
+            view.knows(id)
+                && world
+                    .entities
+                    .gameplay_index(id)
+                    .is_some_and(|i| seen(world, side, i))
+        };
         let eligible = |side| {
             self.visible.get(usize::from(side)) == Some(&true)
-                && [self.source, self.target].into_iter().all(|id| {
-                    view.knows(id)
-                        && world
-                            .entities
-                            .gameplay_index(id)
-                            .is_some_and(|i| seen(world, side, i))
-                })
+                && visible(side, self.target)
+                && (visible(side, self.source)
+                    || super::declared_dead_hero(world, view, self.source))
         };
         // A spectator can witness either side's complete contact. Never
         // combine two partial views or depend on a rejected declaration.
@@ -728,13 +731,20 @@ pub(super) fn collect(
     frames: &mut AbilityTickFrames,
 ) {
     state.rise_reveals.retain(|active| {
+        // A witnessed grant outlives its caster. Snapshot delivery still
+        // requires both slots and a living, visible target.
         active.expires > world.tick
-            && [active.source, active.target].into_iter().all(|id| {
-                world
-                    .entities
-                    .gameplay_index(id)
-                    .is_some_and(|i| world.entities.hp(i) > 0. && !world.is_stealthed(i))
-            })
+            && world
+                .entities
+                .gameplay_index(active.target)
+                .is_some_and(|i| world.entities.hp(i) > 0. && !world.is_stealthed(i))
+            && world
+                .entities
+                .gameplay_index(active.source)
+                .is_some_and(|i| {
+                    (world.entities.hp(i) > 0. && !world.is_stealthed(i))
+                        || (world.entities[i].kind == Kind::Hero && world.entities.hp(i) <= 0.)
+                })
     });
     // The 101 Rise true-sight applications and ARAL 00/07 agree on
     // basic hits and primary/secondary hops. Storm hits only get 62.
