@@ -38,6 +38,8 @@ pub(crate) struct Plan<'a> {
     /// A movement still owns its event in the ordinary timeline. Seats
     /// also visit these transitions early, during the movement pass.
     movements: Vec<(usize, motion::Change)>,
+    /// Allocate each play's reveal once for both teams and all observers.
+    stamina_plays: Vec<(usize, Batch)>,
     /// A respawn suffix is conditional on the view actually publishing
     /// that respawn. A hidden or duplicate event cannot reset a HUD.
     respawns: Vec<(usize, Message)>,
@@ -129,6 +131,7 @@ impl<'a> Plan<'a> {
             order: Vec::new(),
             fatal_sight: Vec::new(),
             movements: Vec::new(),
+            stamina_plays: Vec::new(),
             respawns: Vec::new(),
         };
         let rise = world.is_5v5_enabled();
@@ -165,6 +168,18 @@ impl<'a> Plan<'a> {
                 endings: &mut endings,
             };
             match event {
+                Event::Progression(halcyon_sim::ProgressionEvent::SecondaryResource { .. })
+                    if legacy =>
+                {
+                    if let Some(batch) = crate::abilities::legacy::stamina::after_debit(
+                        world,
+                        state,
+                        seats,
+                        &events[..=index],
+                    ) {
+                        plan.stamina_plays.push((index, batch));
+                    }
+                }
                 Event::Lifecycle(halcyon_sim::LifecycleEvent::Respawn { id, .. }) if legacy => {
                     if let Some(reset) = super::amael::respawn(state, *id) {
                         plan.respawns.push((index, reset));
@@ -677,6 +692,13 @@ impl<'a> Plan<'a> {
             .binary_search_by_key(&event, |(i, _)| *i)
             .ok()
             .map(|i| &self.movements[i].1)
+    }
+
+    pub(crate) fn stamina_plays(&self, event: usize) -> Option<&[Message]> {
+        self.stamina_plays
+            .iter()
+            .find(|(i, _)| *i == event)
+            .map(|(_, batch)| batch.as_slice())
     }
 
     pub(crate) fn events(&self) -> &'a [Event] {

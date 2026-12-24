@@ -853,7 +853,14 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                         movement,
                     )
                 } else {
-                    vec![movement]
+                    // Super Kick already reveals at its launch position.
+                    // Elbow Drop has no position cue of its own.
+                    let mut batch = Vec::with_capacity(2);
+                    if hero_wire::cast_start_reveals(EntityTemplate::Amael, &message) {
+                        hero_wire::field::reveal(source, &mut room.ability_wire, &mut batch);
+                    }
+                    batch.push(movement);
+                    batch
                 }
             }
             _ => Vec::new(),

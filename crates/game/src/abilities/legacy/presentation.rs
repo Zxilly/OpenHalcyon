@@ -174,6 +174,15 @@ impl Cast {
         }
         match cue {
             Cue::Play(motion, sight) => {
+                // Existing anchored and global cues already include a self reveal.
+                let sight = match sight {
+                    Sight::None
+                        if hero.is_some_and(|h| hero_wire::cast_start_reveals(h, &play)) =>
+                    {
+                        Sight::Reveal
+                    }
+                    other => other,
+                };
                 if matches!(motion, Motion::StopAndPosition) {
                     hero_wire::field::stop_for_cast(room, index, &mut batch);
                 }

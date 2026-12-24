@@ -857,14 +857,8 @@ impl Room {
             {
                 if !spawned(id) {
                     out.push(message);
-                    if aral
-                        && let Some(plays) = crate::abilities::legacy::stamina::after_debit(
-                            &self.world,
-                            &self.seats,
-                            &events[..=ev_idx],
-                        )
-                    {
-                        out.extend(plays);
+                    if let Some(plays) = plan.stamina_plays(ev_idx) {
+                        out.extend_from_slice(plays);
                     }
                 }
                 continue;

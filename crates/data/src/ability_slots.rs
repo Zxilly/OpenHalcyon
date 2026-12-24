@@ -61,6 +61,45 @@ pub struct AbilitySetEntry {
     pub kind: AbilityEntryKind,
 }
 
+/// Actions distinguished by play consumers beyond the slot and form.
+/// In particular, a single slot can have several different sub-abilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbilityAction {
+    Primary(AbilitySlot),
+    IdrisDash,
+    IdrisBlink,
+    LanceEmpoweredAttack,
+    VaryaDefaultSpear,
+    VaryaQuickSpear,
+    VaryaQueuedSpear,
+    TonyFirstPunch,
+    TonySecondPunch,
+    TonyThirdPunch,
+    InaraSecondCast,
+}
+
+impl AbilitySetEntry {
+    pub fn action(&self) -> Option<AbilityAction> {
+        use AbilityAction::*;
+        if let AbilityEntryKind::Primary(slot) = self.kind {
+            return Some(Primary(slot));
+        }
+        Some(match self.ability_id {
+            "Ability__Idris__A_Dash" => IdrisDash,
+            "Ability__Idris__A_Blink" => IdrisBlink,
+            "Ability__Lance__EmpoweredAttack" => LanceEmpoweredAttack,
+            "Ability__Varya__A_Default" => VaryaDefaultSpear,
+            "Ability__Varya__A_Quick" => VaryaQuickSpear,
+            "Ability__Varya__A_Queue" => VaryaQueuedSpear,
+            "Ability__Tony__A1" => TonyFirstPunch,
+            "Ability__Tony__A2" => TonySecondPunch,
+            "Ability__Tony__A3" => TonyThirdPunch,
+            "Ability__Inara__C2" => InaraSecondCast,
+            _ => return None,
+        })
+    }
+}
+
 /// AbilityController::init appends these entries after the hero's own
 /// CFF0 abilities and before any BasicAttackSet (including empowered sets).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

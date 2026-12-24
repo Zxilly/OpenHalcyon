@@ -43,6 +43,20 @@ async fn amael_super_punch_charge_ends_on_release_or_timeout() {
         aral(EntityTemplate::Amael, |r, rx| {
             super_punch(r, 3, true);
             let opening = advance(r, rx, elapsed);
+            let play = opening
+                .iter()
+                .position(|m| *m == Message::ability_target_used(1500, u32::MAX, 0))
+                .unwrap();
+            let reveals = opening
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let b = grant(m)?.prefix;
+                    (b.source == 1500 && b.target == 1500 && b.definition == Def::Revealed.as_raw())
+                        .then_some(i)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(reveals, [play + 1]);
             let marks: Vec<_> = opening
                 .iter()
                 .filter(|m| {

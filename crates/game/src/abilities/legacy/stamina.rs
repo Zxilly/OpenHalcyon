@@ -15,11 +15,12 @@ pub(in crate::abilities) fn plays_after_debit(hero: u16, slot: AbilitySlot) -> b
 /// The kit commits stamina directly after the validated release and cast.
 /// Keep that debit, including rank and talent adjustments, as the only charge.
 /// A regen, a replayed balance or a different actor's cast cannot start a play.
-pub(crate) fn after_debit(
+pub(in crate::abilities) fn after_debit(
     world: &World,
+    state: &mut hero_wire::AbilityWireState,
     seats: &[crate::Seat],
     through_debit: &[Event],
-) -> Option<impl Iterator<Item = Message>> {
+) -> Option<Vec<Message>> {
     let [
         ..,
         Event::Combat(CombatEvent::CastReleased {
@@ -61,7 +62,16 @@ pub(crate) fn after_debit(
     // ff8a37e1 #9264 and #9270 reuse the identical aim. A weapon-path
     // blink already has its own selector and must not launch a dash too.
     let dash = hero_wire::point_sub_ability(world, *id, hero, *slot, &play);
-    Some(std::iter::once(play).chain(dash))
+    let template = EntityTemplate::from_raw(hero)?;
+    let mut batch = Vec::with_capacity(if dash.is_some() { 4 } else { 2 });
+    for message in std::iter::once(play).chain(dash) {
+        let reveal = hero_wire::cast_start_reveals(template, &message);
+        batch.push(message);
+        if reveal {
+            hero_wire::field::reveal(*id, state, &mut batch);
+        }
+    }
+    Some(batch)
 }
 
 #[cfg(test)]
@@ -186,12 +196,43 @@ mod tests {
                 let (index, debit) = debits[0];
                 assert_eq!(&debit.body[4..8], &bits.to_be_bytes());
                 assert_eq!(&debit.body[8..], &[3, 0, 1, 0, 0, 0]);
+                use halcyon_protocol::{BuffDefinition, Fields};
+                let applied = |id: BuffDefinition| {
+                    frames
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(pos, m)| {
+                            let Ok(Fields::BuffApplication(b)) = m.fields() else {
+                                return None;
+                            };
+                            (b.prefix.definition == id.as_raw() && b.prefix.source == 1500)
+                                .then_some((pos, b.prefix))
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let reveals = applied(BuffDefinition::Revealed);
+                let revealing = slot != AbilitySlot::C;
+                assert_eq!(reveals.len(), if revealing { selectors.len() } else { 0 });
+                assert!(
+                    reveals
+                        .windows(2)
+                        .all(|pair| pair[0].1.instance != pair[1].1.instance)
+                );
                 let mut actual = Vec::new();
+                let mut next = index + 1;
                 for (j, message) in frames.iter().enumerate() {
                     if message.is(Opcode::PlayPointAbility) {
                         let play = PlayPointAbilityBody::read_body(&message.body).unwrap();
                         if play.actor == 1500 {
-                            assert_eq!(j, index + 1 + actual.len());
+                            assert_eq!(j, next);
+                            next += 1;
+                            if revealing {
+                                let (pos, grant) = reveals[actual.len()];
+                                assert_eq!(pos, next);
+                                assert!(frames[pos].is(Opcode::ApplyBuffCompact));
+                                assert_eq!((grant.target, grant.duration_bits), (1500, 0x4066));
+                                next += 1;
+                            }
                             let reach = if hero == "Lance" && slot == AbilitySlot::A {
                                 4.5
                             } else {
@@ -205,28 +246,12 @@ mod tests {
                     if message.is(Opcode::AutoMoveTo)
                         && message.body.starts_with(&1500_u32.to_be_bytes())
                     {
-                        assert!(j > index + selectors.len());
+                        assert_eq!(actual, selectors);
+                        assert!(j >= next);
                     }
                 }
                 assert_eq!(actual, selectors);
                 if hero == "Lance" {
-                    use halcyon_protocol::{BuffDefinition, Fields};
-                    let applied = |id: BuffDefinition| {
-                        frames
-                            .iter()
-                            .enumerate()
-                            .filter_map(|(pos, m)| {
-                                if let Ok(Fields::BuffApplication(b)) = m.fields()
-                                    && b.prefix.definition == id.as_raw()
-                                    && b.prefix.source == 1500
-                                {
-                                    Some((pos, b.prefix))
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect::<Vec<_>>()
-                    };
                     let pauses = applied(BuffDefinition::LanceStaminaPause);
                     if slot == AbilitySlot::B {
                         assert!(pauses.is_empty());
@@ -354,7 +379,15 @@ mod tests {
                 ProgressionEvent::SecondaryResource { id: 1, delta, .. }) if *delta < 0.)
                 })
                 .unwrap();
-            assert!(after_debit(&room.world, &room.seats, &events[..=i]).is_some());
+            assert!(
+                after_debit(
+                    &room.world,
+                    &mut room.ability_wire,
+                    &room.seats,
+                    &events[..=i]
+                )
+                .is_some()
+            );
             for (id, delta) in [(2, -70.), (1, 0.5)] {
                 events[i] = ProgressionEvent::SecondaryResource {
                     origin: halcyon_sim::SecondaryOrigin::Effect,
@@ -364,7 +397,15 @@ mod tests {
                     delta,
                 }
                 .into();
-                assert!(after_debit(&room.world, &room.seats, &events[..=i]).is_none());
+                assert!(
+                    after_debit(
+                        &room.world,
+                        &mut room.ability_wire,
+                        &room.seats,
+                        &events[..=i]
+                    )
+                    .is_none()
+                );
             }
         });
     }

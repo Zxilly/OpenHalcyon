@@ -2261,21 +2261,14 @@ impl Room {
                     && !newly_declared.contains(&id)
                     && !bloodrage_redeclared.contains(&id)
                 {
-                    if legacy_aral
-                        && let Some(plays) = crate::abilities::legacy::stamina::after_debit(
-                            &self.world,
-                            &self.seats,
-                            &frame.events[..=ev_idx],
-                        )
-                    {
+                    if let Some(plays) = frame.contacts.stamina_plays(ev_idx) {
                         // Keep the debit and its plays together, after the
                         // declarations and before this cast's forced movement.
-                        let batch: Batch = std::iter::once(msg).chain(plays).collect();
                         for &seat in &team_seats {
                             if self.scene_views[seat].knows(id) {
-                                seat_frames[seat]
-                                    .phase1_declare_aoi
-                                    .extend(batch.iter().cloned());
+                                let out = &mut seat_frames[seat].phase1_declare_aoi;
+                                out.push(msg.clone());
+                                out.extend_from_slice(plays);
                             }
                         }
                     } else {

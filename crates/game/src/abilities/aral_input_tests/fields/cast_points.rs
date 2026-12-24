@@ -292,16 +292,22 @@ async fn bot_impale_keeps_the_accepted_point_across_a_position_correction() {
             }) if *delta < 0.)
             })
             .unwrap();
-        let sent = legacy::stamina::after_debit(&r.world, &r.seats, &events[..=debit])
-            .unwrap()
-            .collect::<Vec<_>>();
+        let sent = legacy::stamina::after_debit(
+            &r.world,
+            &mut r.ability_wire,
+            &r.seats,
+            &events[..=debit],
+        )
+        .unwrap();
         // A bot names no height of its own, so the point rests on the surface.
         let CastTarget::Point(point) = target else {
             unreachable!()
         };
         let height = r.world.placement_height(point).unwrap();
         let coordinates = [aim[0], height, aim[2]];
-        assert_eq!(sent, [Message::ability_point_used(1500, coordinates, 0)]);
+        assert_eq!(sent[0], Message::ability_point_used(1500, coordinates, 0));
+        assert_eq!(sent.len(), 2);
+        assert!(sent[1].is(Opcode::ApplyBuffCompact));
     });
 }
 

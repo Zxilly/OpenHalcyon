@@ -656,7 +656,20 @@ async fn amael_elbow_drop_delivers_owner_release_visible_observer_and_gates_hidd
             .position(|m| *m == Message::ability_target_used(1500, 1501, 2))
             .unwrap();
         assert_amael_payment(&messages[play - 1]);
-        assert!(messages[play + 1].forced_move().is_some());
+        let Ok(halcyon_protocol::Fields::BuffApplication(grant)) = messages[play + 1].fields()
+        else {
+            panic!("missing Elbow Drop reveal");
+        };
+        assert_eq!(
+            (
+                grant.prefix.source,
+                grant.prefix.target,
+                grant.prefix.definition,
+                grant.prefix.duration_bits
+            ),
+            (1500, 1500, 61, 0x4066)
+        );
+        assert!(messages[play + 2].forced_move().is_some());
         assert_eq!(messages.iter().filter(|m| **m == owner_msgs[0]).count(), 1);
     }
 

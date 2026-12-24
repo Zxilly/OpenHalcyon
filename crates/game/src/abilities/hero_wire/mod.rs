@@ -3366,33 +3366,41 @@ pub(in crate::abilities) fn varya_dash_messages(
     actions
 }
 
-/// Capture-verified AbilitySet indices. Match the emitted play, since a slot
+/// Match the capture-verified action on the emitted play, since a slot
 /// can have both point and target forms and independently revealing children.
-fn cast_start_reveals(hero: EntityTemplate, msg: &Message) -> bool {
+pub(in crate::abilities) fn cast_start_reveals(hero: EntityTemplate, msg: &Message) -> bool {
     use crate::Opcode::{PlayPointAbility as Point, PlayTargetAbility as Target};
     use DataAbilitySlot::{A, B, C};
     use EntityTemplate::{Amael, Idris, Inara, Lance, Tony, Varya};
-    use halcyon_data::AbilityEntryKind::{Auxiliary, Primary, SubAbility};
+    use halcyon_data::AbilityAction::*;
 
     let (Some(opcode), Some(selector)) = (msg.known_opcode(), catalog::reply_selector(msg)) else {
         return false;
     };
-    let Some(entry) =
-        halcyon_data::lookup_hero_ability_slots(hero).and_then(|slots| slots.entry(selector))
+    let Some(action) = halcyon_data::lookup_hero_ability_slots(hero)
+        .and_then(|slots| slots.entry(selector))
+        .and_then(halcyon_data::AbilitySetEntry::action)
     else {
         return false;
     };
     matches!(
-        (hero, opcode, entry.kind, entry.index),
-        (Idris, Point, Primary(A | B), 0 | 3)
-            | (Idris, Point, SubAbility(A), 1)
-            | (Lance, Point, Primary(A | B), 0 | 1)
-            | (Lance, Target, Auxiliary, 3)
-            | (Varya, Point, Primary(A) | SubAbility(A), 0..=2)
-            | (Tony, Target, Primary(A) | SubAbility(A), 0..=3)
-            | (Inara | Amael, Target, Primary(A | C), 0 | 2)
-            | (Inara | Amael, Point, Primary(B), 1)
-            | (Inara, Point, SubAbility(C), 3)
+        (hero, opcode, action),
+        (Idris, Point, Primary(A | B) | IdrisDash)
+            | (Lance, Point, Primary(A | B))
+            | (Lance, Target, LanceEmpoweredAttack)
+            | (
+                Varya,
+                Point,
+                Primary(A) | VaryaDefaultSpear | VaryaQuickSpear
+            )
+            | (
+                Tony,
+                Target,
+                Primary(A) | TonyFirstPunch | TonySecondPunch | TonyThirdPunch
+            )
+            | (Inara | Amael, Target, Primary(A | C))
+            | (Inara | Amael, Point, Primary(B))
+            | (Inara, Point, InaraSecondCast)
     )
 }
 
