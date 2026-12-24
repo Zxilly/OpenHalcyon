@@ -8499,3 +8499,168 @@ async fn ordinary_speed_grants_survive_on_heroes_with_named_boosts() {
         named(BuffDefinition::TonyASpeedBoostAndDamage)
     );
 }
+
+/// Runs one tick and returns every message it sends, in either stage.
+fn tick_messages(room: &Room, state: &mut AbilityWireState, events: &[Event]) -> Vec<Message> {
+    let frames = collect_tick_frames(&room.world, state, &room.seats, &room.scene_views, events);
+    frames
+        .cast_and_launch
+        .into_iter()
+        .chain(frames.impact_and_cleanup)
+        .flat_map(|(_, messages)| messages)
+        .collect()
+}
+
+fn cleared_override_keys(messages: &[Message]) -> Vec<u32> {
+    messages
+        .iter()
+        .filter(|m| m.is(Opcode::ClearAbilityOverride))
+        .map(|m| {
+            ClearAbilityOverrideBody::read_with_padding(&m.body)
+                .unwrap()
+                .0
+                .key
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn lance_empowered_attack_ends_without_clearing_its_overrides() {
+    const INSTANCE: u32 = 7200;
+    const SECONDS: f32 = 2.;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Ending {
+        Consumed,
+        Expired,
+        Died,
+    }
+
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lance.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Glaive.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let lance = room.world.entities[0].id;
+    let killer = room.world.entities[5].id;
+    for ending in [Ending::Consumed, Ending::Expired, Ending::Died] {
+        let mut state = AbilityWireState::default();
+        let granted = tick_messages(
+            &room,
+            &mut state,
+            &[Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
+                buff: ActiveSimBuff {
+                    target: lance,
+                    source: lance,
+                    instance: INSTANCE,
+                    kind: SimBuffKind::EmpowerAttacks,
+                    remaining_seconds: SECONDS,
+                    stacks: 1,
+                },
+            })],
+        );
+        assert!(granted.iter().any(|m| matches!(
+            m.fields(),
+            Ok(Fields::BuffApplication(b)) if b.prefix.definition
+                == BuffDefinition::LanceEmpoweredAutoattackAvailable.as_raw()
+        )));
+        let overrides: Vec<_> = granted
+            .iter()
+            .filter(|m| m.is(Opcode::OverrideAbility))
+            .map(|m| {
+                let (b, _) = OverrideAbilityBody::read_with_padding(&m.body).unwrap();
+                (b.key, b.replacement)
+            })
+            .collect();
+        assert_eq!(overrides, [(8, 3), (9, 3), (10, 3)]);
+        assert_eq!(state.active_aa_override_selector(lance), Some(3));
+
+        room.world.tick += if ending == Ending::Expired {
+            seconds_to_ticks(SECONDS)
+        } else {
+            1
+        };
+        let removed = |timed_out| {
+            Event::Combat(CombatEvent::BuffRemoved {
+                target: lance,
+                instance: INSTANCE,
+                timed_out,
+            })
+        };
+        let event = match ending {
+            Ending::Consumed => removed(false),
+            Ending::Expired => removed(true),
+            Ending::Died => Event::Lifecycle(LifecycleEvent::Death { id: lance, killer }),
+        };
+        let ended = tick_messages(&room, &mut state, &[event]);
+        assert_eq!(cleared_override_keys(&ended), [0_u32; 0], "{ending:?}");
+        assert_eq!(state.active_aa_override_selector(lance), None, "{ending:?}");
+        // An expiry stays local to the client. Only an early end is cancelled.
+        if ending != Ending::Died {
+            assert_eq!(
+                ended.iter().filter(|m| m.is(Opcode::CancelBuff)).count(),
+                usize::from(ending == Ending::Consumed),
+                "{ending:?}"
+            );
+        }
+        assert!(!ended.iter().any(|m| m.is(Opcode::TimeoutBuff)));
+    }
+}
+
+#[tokio::test]
+async fn ringo_and_glaive_still_clear_their_attack_overrides() {
+    const INSTANCE: u32 = 7201;
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Glaive.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Lance.as_raw(),
+    );
+    let room = shared.lock().unwrap();
+    let glaive = room.world.entities[0].id;
+    let ringo = room.world.entities[1].id;
+    let mut state = AbilityWireState::default();
+    let double_down = |attack_target| {
+        Event::HeroAbility(HeroAbilityEvent::DoubleDown {
+            source: ringo,
+            instance: 55,
+            attack_target,
+        })
+    };
+    let grant = [
+        Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
+            buff: ActiveSimBuff {
+                target: glaive,
+                source: glaive,
+                instance: INSTANCE,
+                kind: SimBuffKind::GlaiveAfterburnEmpower,
+                remaining_seconds: 3.,
+                stacks: 1,
+            },
+        }),
+        double_down(None),
+    ];
+    tick_messages(&room, &mut state, &grant);
+    assert_eq!(state.active_aa_override_selector(glaive), Some(1));
+    assert_eq!(state.active_aa_override_selector(ringo), Some(3));
+
+    let consumed = Event::Combat(CombatEvent::BuffRemoved {
+        target: glaive,
+        instance: INSTANCE,
+        timed_out: false,
+    });
+    let ended = tick_messages(&room, &mut state, &[consumed]);
+    assert_eq!(cleared_override_keys(&ended), [1, 9, 10, 11]);
+    let ended = tick_messages(&room, &mut state, &[double_down(Some(glaive))]);
+    assert_eq!(cleared_override_keys(&ended), [3, 8, 9, 10]);
+
+    // Death takes the same path for both heroes.
+    tick_messages(&room, &mut state, &grant);
+    for (id, keys) in [(glaive, [1, 9, 10, 11]), (ringo, [3, 8, 9, 10])] {
+        let death = Event::Lifecycle(LifecycleEvent::Death { id, killer: 6 });
+        let ended = tick_messages(&room, &mut state, &[death]);
+        assert_eq!(cleared_override_keys(&ended), keys);
+        assert_eq!(state.active_aa_override_selector(id), None);
+    }
+}

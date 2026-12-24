@@ -143,6 +143,11 @@ impl AbilityWireState {
         };
         let mut overlay = super::EmpoweredAaOverride::mapped(u32::from(wire_id(actor)), pairs);
         overlay.afterburn = def == BuffDefinition::GlaiveAfterburnKnockbackWindUp;
+        overlay.clear_on_end = !matches!(
+            def,
+            BuffDefinition::RonaSecondHitAvailable
+                | BuffDefinition::LanceEmpoweredAutoattackAvailable
+        );
         if matches!(
             def,
             BuffDefinition::TonyAChargedAttack1

@@ -605,6 +605,8 @@ struct EmpoweredAaOverride {
     // Tony also replaces the other two punches with the currently available one.
     punch_keys: &'static [u32],
     afterburn: bool,
+    // False when the client drops the replacements with the buff itself.
+    clear_on_end: bool,
     // HeroAbility events (Double Down) have no corresponding CombatEvent::BuffApplied.
     standalone_buff: Option<BuffDefinition>,
 }
@@ -629,6 +631,7 @@ impl EmpoweredAaOverride {
             actor_wire,
             punch_keys: &[],
             afterburn: false,
+            clear_on_end: true,
             standalone_buff: None,
             pairs: [
                 (keys[0], replacement),
@@ -643,6 +646,7 @@ impl EmpoweredAaOverride {
             actor_wire,
             punch_keys: &[],
             afterburn: false,
+            clear_on_end: true,
             pairs,
             standalone_buff: None,
         }
@@ -6288,8 +6292,9 @@ fn collect_event_frames(
                     active.undo_attribute(&mut batch);
                     // Rona's second-hit window owns its AA replacements. ARAL-06
                     // cancels 578 on B2 (otherwise expires locally), with no 041B.
+                    // Lance's 739 does the same: 39/39 in ff8a37e1 and b98d3255.
                     if let Some(ov) = state.aa_overrides.remove(&(target, active.wire_instance))
-                        && active.definition != BuffDefinition::RonaSecondHitAvailable
+                        && ov.clear_on_end
                     {
                         ov.emit_clear(&mut batch);
                     }
@@ -6617,7 +6622,9 @@ fn collect_event_frames(
                         {
                             batch.push(m);
                         }
-                        ov.emit_clear(&mut batch);
+                        if ov.clear_on_end {
+                            ov.emit_clear(&mut batch);
+                        }
                     }
                 }
                 if let Some(inst) = state.gwen_boomstick.remove(&id) {
