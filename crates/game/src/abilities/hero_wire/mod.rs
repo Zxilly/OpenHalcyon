@@ -4772,6 +4772,14 @@ fn collect_event_frames(
     deliveries: &[crate::replication::SeatTickFrame],
     mut frames: AbilityTickFrames,
 ) -> AbilityTickFrames {
+    // Dead minions leave the world before their buff removals are encoded.
+    let dead_actors: BTreeSet<u32> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Lifecycle(LifecycleEvent::Death { id, .. }) => Some(*id),
+            _ => None,
+        })
+        .collect();
     let mut sim_spawned_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut cast_released_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
     let mut churnwalker_cast_slots: BTreeSet<(u32, DataAbilitySlot)> = BTreeSet::new();
@@ -6216,9 +6224,10 @@ fn collect_event_frames(
                     // Ordinary death at 99.435s clears both effects locally.
                     // Reboot at 53.826s leaves Alpha alive and sends both 0445s.
                     // Idris's attack window also ends without a 0445 on death.
-                    let dead = world.entities.gameplay_index(target).is_some_and(|i| {
-                        !world.entities.lifecycle(i).alive || world.entities.hp(i) <= 0.
-                    });
+                    let dead = dead_actors.contains(&target)
+                        || world.entities.gameplay_index(target).is_some_and(|i| {
+                            !world.entities.lifecycle(i).alive || world.entities.hp(i) <= 0.
+                        });
                     if dead
                         && (alpha::is_overload(active.definition)
                             || idris::is_attack_window(active.definition)

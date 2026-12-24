@@ -8341,6 +8341,86 @@ async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
 }
 
 #[tokio::test]
+async fn same_tick_despawn_suppresses_only_the_buffs_cleared_by_death() {
+    let (shared, _rx0, _rx1, _rx_enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Alpha as u16, 273, 413);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let alpha = room.world.entities[0].id;
+    let enemy = room.world.entities[5].id;
+    let minions = loop {
+        let minions: Vec<u32> = room
+            .world
+            .entities
+            .iter_views()
+            .filter(|e| e.kind == halcyon_sim::Kind::Minion && e.hp() > 0.)
+            .map(|e| e.id)
+            .collect();
+        if minions.len() >= 2 {
+            break minions;
+        }
+        room.world.step();
+    };
+    let buffs = [
+        (SimBuffKind::Stun, enemy, BuffDefinition::Stunned, true),
+        (SimBuffKind::Slow, enemy, BuffDefinition::Slow, true),
+        (SimBuffKind::Slow, alpha, BuffDefinition::AlphaASlow, true),
+        (SimBuffKind::Silence, enemy, BuffDefinition::Silence, false),
+    ];
+    // The world drops a dead minion before its buff removals are encoded, so
+    // only the death event can tell a kill from any other despawn.
+    for (target, died) in [(minions[0], false), (minions[1], true)] {
+        let mut granted = Vec::new();
+        for (instance, (kind, source, definition, cleared)) in (9001_u32..).zip(buffs) {
+            room.world.tick += 1;
+            let applied = Event::Combat(CombatEvent::BuffApplied {
+                projectile: None,
+                buff: ActiveSimBuff {
+                    instance,
+                    source,
+                    target,
+                    kind,
+                    remaining_seconds: 5.,
+                    stacks: 1,
+                },
+            });
+            tick_messages(&room, &mut state, &[applied]);
+            let active = state.sim_buffs.get(&(target, instance)).unwrap();
+            assert_eq!(active.definition, definition);
+            granted.push((instance, active.wire_instance, definition, cleared));
+        }
+        room.world.tick += 1;
+        room.world.entities.retain(|e| e.id != target);
+        assert!(room.world.entities.gameplay_index(target).is_none());
+        let mut events: Vec<Event> = granted
+            .iter()
+            .map(|&(instance, ..)| {
+                Event::Combat(CombatEvent::BuffRemoved {
+                    target,
+                    instance,
+                    timed_out: false,
+                })
+            })
+            .collect();
+        if died {
+            events.push(Event::Lifecycle(LifecycleEvent::Death {
+                id: target,
+                killer: enemy,
+            }));
+        }
+        let sent = tick_messages(&room, &mut state, &events);
+        for (_, wire_instance, definition, cleared) in granted {
+            let cancelled = sent.iter().any(|m| {
+                m.is(Opcode::CancelBuff)
+                    && m.buff_mutation()
+                        .is_some_and(|b| b.instance == wire_instance)
+            });
+            assert_eq!(cancelled, !(died && cleared), "{definition:?} died={died}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn death_suppresses_cancel_buff_for_timed_stun() {
     let (shared, _rx0, _rx1, _rx_enemy) = setup_5v5_room_with_two_peers(249, 273, 413);
     let mut room = shared.lock().unwrap();
