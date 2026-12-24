@@ -1,4 +1,4 @@
-use crate::abilities::{cooldowns, publish_visible};
+use crate::abilities::{cooldowns, publish_projected_to_seats};
 use crate::replication::{Batch, messages::wire_id};
 use crate::{Message, Room};
 use halcyon_data::EntityTemplate;
@@ -107,6 +107,13 @@ fn is_alpha(room: &Room, actor: u32) -> bool {
         })
 }
 
+/// Both transitions refer only to Alpha's registered actor, including on
+/// observers without a native scene. Seats retain their team visibility gate.
+fn publish_transition(room: &mut Room, actor: u32, batch: &[Message]) {
+    publish_projected_to_seats(room, &[actor], batch, |_| None);
+    room.project_observer_views(|view, _| view.knows(actor).then(|| batch.to_vec()));
+}
+
 pub(crate) fn start(room: &mut Room, actor: u32, instance: u32) {
     if is_alpha(room, actor)
         && let Some(mut batch) = start_messages(actor, instance)
@@ -118,7 +125,7 @@ pub(crate) fn start(room: &mut Room, actor: u32, instance: u32) {
                 &mut batch,
             );
         }
-        publish_visible(room, &[actor], &batch);
+        publish_transition(room, actor, &batch);
     }
 }
 
@@ -164,9 +171,8 @@ pub(crate) struct Resume {
 
 impl Resume {
     pub(crate) fn capture(world: &World, viewer_team: Option<u8>) -> Vec<Self> {
-        if !(world.is_aral_lane() || world.is_5v5_enabled()) {
-            return Vec::new();
-        }
+        // Solo Rise publishes live reboot transitions for both teams, even in fog.
+        let viewer_team = viewer_team.filter(|_| !world.is_solo_rise());
         world
             .entities
             .iter()
@@ -265,9 +271,9 @@ pub(crate) fn publish(room: &mut Room, actor: u32, instance: u32, seconds: f32, 
         return;
     };
     if is_alpha(room, actor) {
-        publish_visible(
+        publish_transition(
             room,
-            &[actor],
+            actor,
             &recovery(u32::from(wire_id(actor)), instance, seconds, hp),
         );
     }
@@ -318,6 +324,104 @@ pub(crate) fn recordable(m: &Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol_invariants_tests::confirm_solo_roster;
+    use crate::transport::recording::keyframe::Snapshot;
+
+    fn check_snapshots(room: &mut Room, opening: &Batch, actor: u32, definition: BuffDefinition) {
+        let world = &room.world;
+        let team = world.entities[0].team;
+        let owner = u32::from(wire_id(actor));
+        let timer = world.alpha_reboot_timer(actor).unwrap();
+        let (instance, remaining) = match timer {
+            AlphaRebootTimer::Rebooting {
+                instance,
+                remaining,
+            }
+            | AlphaRebootTimer::Recharging {
+                instance,
+                remaining,
+            } => (instance, remaining),
+        };
+        let expected = BuffPrefix {
+            duration_bits: BuffPrefix::truncated_duration_bits(remaining),
+            ..BuffPrefix::timed_self(
+                owner,
+                instance + u32::from(wire_id(0)),
+                definition,
+                remaining,
+            )
+        };
+        let mut spectator = room.spawn_view(None);
+        for resume in Resume::capture(world, None) {
+            resume.append(&mut spectator);
+        }
+        let seek = Snapshot::capture(room, 0, world.tick).render_timeline(&[(0, opening.clone())]);
+        let mut reconnect = crate::modes::scene::solo_opening(room, 0).unwrap();
+        room.ability_wire
+            .append_reconnect_frames(&room.world, team, &mut reconnect);
+        for (route, batch) in [
+            ("reconnect", reconnect),
+            ("spectator", spectator),
+            ("seek", seek),
+        ] {
+            let effects: Vec<_> = batch
+                .iter()
+                .filter_map(|m| {
+                    let halcyon_protocol::Fields::BuffApplication(b) = m.fields().ok()? else {
+                        return None;
+                    };
+                    (b.prefix.target == owner
+                        && matches!(
+                            BuffDefinition::from_raw(b.prefix.definition),
+                            Some(BuffDefinition::Rebooting | BuffDefinition::RebootCooldown)
+                        ))
+                    .then_some(b.prefix)
+                })
+                .collect();
+            assert_eq!(effects, [expected], "{route}");
+        }
+    }
+
+    #[tokio::test]
+    async fn blitz_snapshots_restore_both_reboot_phases_after_missed_transitions() {
+        let (_rooms, _, shared, _rx, opening) =
+            confirm_solo_roster("blitz_bots_solo", Some(&["Alpha"]), None, None);
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 60 * halcyon_sim::TICK_HZ;
+        room.world.apply_true_damage(1, 50000.);
+        room.world.tick += 4;
+        check_snapshots(&mut room, &opening, 1, BuffDefinition::Rebooting);
+        room.world.apply_true_damage(1, 50000.);
+        room.world.tick += 7;
+        check_snapshots(&mut room, &opening, 1, BuffDefinition::RebootCooldown);
+    }
+
+    #[tokio::test]
+    async fn solo_rise_snapshots_restore_a_hidden_then_dead_opposing_alpha() {
+        let (_rooms, _, shared, _rx, opening) = confirm_solo_roster(
+            "5v5_bots_solo",
+            Some(&["Baron", "Idris", "Sanfeng", "Ringo", "Ardan", "Alpha"]),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 60 * halcyon_sim::TICK_HZ;
+        let actor = room.world.entities[5].id;
+        assert_ne!(room.world.entities[0].team, room.world.entities[5].team);
+        room.world.apply_true_damage(actor, 50000.);
+        room.world.tick += 4;
+        assert!(!room.world.visible_index(room.world.entities[0].team, 5));
+        check_snapshots(&mut room, &opening, actor, BuffDefinition::Rebooting);
+        room.world.apply_true_damage(actor, 50000.);
+        // A Rise seek only declares a dead hero after the recorder saw the death.
+        let death = Message::actor_death(u32::from(wire_id(actor)), u32::from(wire_id(1)));
+        let tick = room.world.tick;
+        room.scene_views[0].mirror.observe_sent(&death, tick);
+        room.world.tick += 7;
+        assert_eq!(room.world.entities.hp(5), 0.);
+        check_snapshots(&mut room, &opening, actor, BuffDefinition::RebootCooldown);
+    }
+
     #[test]
     fn all_eight_solo_reboot_checkpoints_keep_one_registration_and_one_truncated_timer() {
         let original =
