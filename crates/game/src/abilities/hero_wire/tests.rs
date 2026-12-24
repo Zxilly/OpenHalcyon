@@ -5804,7 +5804,6 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
     for persistent in [
         BuffDefinition::Untargetable,
         BuffDefinition::Stasis,
-        BuffDefinition::IdrisABarrier,
         BuffDefinition::RonaRupturedGroundFortifiedHealth,
         BuffDefinition::RonaWhirlwindFortification,
         BuffDefinition::MaleneDarkForm,
@@ -5832,6 +5831,12 @@ async fn sprint10_residual_effects_cleaned_child_040b_rona_580_malene_874_and_pe
         .is_none(),
         "short timed non-persistent buff must still suppress timeout packet"
     );
+    // The client expires Shroudstep's barrier itself; only an early break is announced.
+    let barrier = |timed_out| {
+        packets::end_buff_for_def(1500, 42, BuffDefinition::IdrisABarrier, 2.0, timed_out)
+    };
+    assert!(barrier(true).is_none());
+    assert!(barrier(false).is_some_and(|m| m.is(Opcode::CancelBuff)));
 }
 
 #[tokio::test]

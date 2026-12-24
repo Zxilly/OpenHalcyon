@@ -278,3 +278,81 @@ async fn idris_weapon_path_blink_starts_its_cooldown_once_on_release() {
         }
     }
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum BarrierEnd {
+    Expiry,
+    Break,
+    Death,
+}
+
+#[tokio::test]
+async fn idris_barrier_is_cancelled_only_when_it_breaks_early() {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    for end in [BarrierEnd::Expiry, BarrierEnd::Break, BarrierEnd::Death] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world.set_external_bot_driver(true);
+        room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+        if end == BarrierEnd::Expiry {
+            // Out of reach of the enemy turret that breaks the barrier in lane.
+            let shop = room.world.entities.position(2);
+            room.world.entities.set_position(0, shop);
+        }
+        let from = room.world.entities.position(0);
+        room.tick();
+        drain_deliveries(&mut owner);
+        drain_deliveries(&mut ally);
+        let request = RequestPointAbilityBody {
+            coordinates: [from.x + 12., 0., from.y],
+            selector: 0,
+        }
+        .encode_padded();
+        room.receive(0, 1, request).unwrap();
+        let mut sent = step(&mut room, &mut owner);
+        let mut seen = drain_deliveries(&mut ally);
+        let expiry = room.world.tick + 2 * TICK_HZ;
+        for _ in 0..3 * TICK_HZ {
+            let shielded = room.world.entities.shield_state(0).barrier > 0.;
+            if end == BarrierEnd::Death {
+                room.world.entities.set_hp(0, 1.);
+            }
+            sent.extend(step(&mut room, &mut owner));
+            seen.extend(drain_deliveries(&mut ally));
+            if room.world.entities.hp(0) <= 0. {
+                assert!(shielded && room.world.tick < expiry);
+                break;
+            }
+        }
+        assert_eq!(room.world.entities.hp(0) <= 0., end == BarrierEnd::Death);
+        for messages in [&sent, &seen] {
+            let barrier = messages
+                .iter()
+                .find_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(app))
+                        if app.prefix.definition == BuffDefinition::IdrisABarrier.as_raw() =>
+                    {
+                        Some(app.prefix.instance)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let cancelled = messages.iter().filter(|m| cancels(m, barrier)).count();
+            // The client clears the buff itself when its hero dies.
+            assert_eq!(cancelled, usize::from(end == BarrierEnd::Break));
+            if end == BarrierEnd::Expiry {
+                // The expiry still takes the unspent barrier back.
+                let deltas: Vec<_> = messages
+                    .iter()
+                    .filter_map(ResourceChange::read)
+                    .filter(|row| row.actor == 1500 && row.resource() == ActorResource::Barrier)
+                    .map(|row| (row.set_mode, row.value))
+                    .collect();
+                assert_eq!(deltas.len(), 2, "{deltas:?}");
+                assert!(deltas[0].1 > 0.);
+                assert_eq!(deltas[1], (0, -deltas[0].1));
+            }
+        }
+    }
+}

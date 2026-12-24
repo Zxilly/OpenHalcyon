@@ -430,7 +430,6 @@ pub(super) const fn requires_cancel_on_timeout(def: BuffDefinition) -> bool {
                 | BuffDefinition::IdrisPerkWeaponPath
                 | BuffDefinition::IdrisPerkCrystalPath
                 | BuffDefinition::IdrisPerkHybridPath
-                | BuffDefinition::IdrisABarrier
                 | BuffDefinition::MaleneDarkForm
                 | BuffDefinition::MaleneB1MirrorsBlessing
                 | BuffDefinition::MaleneB2ShadowWalk
