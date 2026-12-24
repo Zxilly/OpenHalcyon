@@ -3305,8 +3305,7 @@ mod tests {
         w.command(actor, cast).unwrap();
     }
 
-    #[test]
-    fn standard_blitz_ringo_resumes_the_existing_basic_target_after_achilles() {
+    fn standard_blitz_ringo() -> World {
         let data = GameData::builtin();
         let mut world = World::from_data(3, 6, data).unwrap();
         world.use_six_human_roster().unwrap();
@@ -3322,6 +3321,41 @@ mod tests {
         world.entities.set_position(0, Position { x: -3., y: 4.5 });
         world.entities.set_position(1, Position { x: 2., y: 4.5 });
         world.step();
+        world
+    }
+
+    #[test]
+    fn standard_blitz_achilles_only_reveals_the_attacker_after_contact() {
+        let mut world = standard_blitz_ringo();
+        let source = world.entities[0].id;
+        let target = world.entities[1].id;
+        world
+            .command(source, Command::Learn(AbilitySlot::A))
+            .unwrap();
+        world
+            .command(
+                source,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Entity(target),
+                },
+            )
+            .unwrap();
+        let hit = |event: &Event| {
+            matches!(event, Event::Combat(CombatEvent::Damage {
+                source: actor, target: victim, effect: crate::ImpactEffect::RingoAchillesShot, ..
+            }) if (*actor, *victim) == (source, target))
+        };
+        assert!((0..TICK_HZ).any(|_| world.step().iter().any(hit)));
+        assert!(world.visible_index(0, 1));
+        world.entities.set_position(1, Position { x: 25., y: 4.5 });
+        assert!(!world.visible_index(0, 1));
+        assert!(world.visible_index(1, 0));
+    }
+
+    #[test]
+    fn standard_blitz_ringo_resumes_the_existing_basic_target_after_achilles() {
+        let mut world = standard_blitz_ringo();
         let source = world.entities[0].id;
         let target = world.entities[1].id;
         let is_basic = |event: &Event| {

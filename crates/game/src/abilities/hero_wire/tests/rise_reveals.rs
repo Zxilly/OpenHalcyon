@@ -996,6 +996,79 @@ async fn inara_dance_of_leaves_and_idris_chakram_emit_def62_on_solo_rise_turrets
 }
 
 #[tokio::test]
+async fn rise_casts_grant_reciprocal_short_sight_on_the_release_hit() {
+    use halcyon_protocol::ImpactBody;
+    use halcyon_sim::Command;
+    for (hero, slot, effect, word) in [
+        (
+            EntityTemplate::Lance,
+            AbilitySlot::B,
+            ImpactEffect::LanceWall,
+            10,
+        ),
+        (
+            EntityTemplate::Ringo,
+            AbilitySlot::A,
+            ImpactEffect::RingoAchillesShot,
+            8,
+        ),
+        (
+            EntityTemplate::Inara,
+            AbilitySlot::B,
+            ImpactEffect::InaraBanishingKick,
+            10,
+        ),
+    ] {
+        let (shared, _caster, _ally, _victim) =
+            setup_5v5_room_with_two_peers(hero.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        let target = if hero == EntityTemplate::Ringo {
+            CastTarget::Entity(room.world.entities[5].id)
+        } else {
+            CastTarget::Point(room.world.entities.position(5))
+        };
+        room.world.command(1, Command::Learn(slot)).unwrap();
+        room.world
+            .command(1, Command::Cast { slot, target })
+            .unwrap();
+        let events = (0..TICK_HZ)
+            .map(|_| room.world.step())
+            .find(|events| {
+                events.iter().any(|event| {
+                    matches!(event, Event::Combat(CombatEvent::CastReleased {
+                        source: 1, slot: released, ..
+                    }) if *released == slot)
+                })
+            })
+            .unwrap_or_else(|| panic!("missing {hero:?} release"));
+        assert!(
+            events.iter().any(|event| {
+                matches!(event, Event::Combat(CombatEvent::Damage {
+                    source: 1, target: 6, effect: actual, projectile: None, ..
+                }) if *actual == effect)
+            }),
+            "{hero:?} {events:?}"
+        );
+        let frames = project_damage(&mut room, &mut AbilityWireState::default(), &events);
+        for seat in [0, 5] {
+            let messages = &frames[seat].phase4_impacts_health;
+            let [first, second, impact] = messages.as_slice() else {
+                panic!("{hero:?} seat {seat}: {messages:?}");
+            };
+            for (grant, pair) in [(first, (1505, 1500)), (second, (1500, 1505))] {
+                assert!(grant.is(Opcode::ApplyBuffCompact));
+                let prefix = buff(grant).prefix;
+                assert_eq!((prefix.source, prefix.target), pair);
+                assert_eq!((prefix.definition, prefix.duration_bits), (62, 0x3e00));
+            }
+            assert!(impact.is(Opcode::HealthImpact));
+            let body = ImpactBody::read_body(&impact.body).unwrap();
+            assert_eq!((body.source, body.target, body.word), (1500, 1505, word));
+        }
+    }
+}
+
+#[tokio::test]
 async fn rise_gythian_wall_components_share_one_pair_of_grants() {
     let (shared, _rx0, _rx1, _rx5) =
         setup_5v5_room_with_two_peers(EntityTemplate::Lance.as_raw(), 244, 243);

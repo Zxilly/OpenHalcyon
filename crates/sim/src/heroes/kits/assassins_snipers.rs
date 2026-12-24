@@ -2184,8 +2184,10 @@ fn achilles_route(room: &crate::Room<'_>) -> crate::heroes::engine::strike::Deli
     } else if room.uses_standard_blitz_basic_attack_phases() {
         // Normal Standard Blitz: two ticks at five units.
         Delivery::Timed { speed: 50., effect }
+    } else if room.is_5v5_enabled() {
+        Delivery::Now(effect)
     } else {
-        Delivery::Now
+        Delivery::Now(crate::ImpactEffect::Standard)
     }
 }
 

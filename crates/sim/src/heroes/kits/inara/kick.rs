@@ -128,7 +128,19 @@ impl Kick {
                 return true;
             }
             let scale = if kind == Kind::Minion { 0.6 } else { 1. };
-            ctx.deal_damage(i, self.damage * scale, DamageSchool::Crystal, 0., false);
+            let effect = if kind == Kind::Hero && ctx.room.is_5v5_enabled() {
+                ImpactEffect::InaraBanishingKick
+            } else {
+                ImpactEffect::Standard
+            };
+            ctx.deal_damage_with_effect(
+                i,
+                self.damage * scale,
+                DamageSchool::Crystal,
+                0.,
+                false,
+                effect,
+            );
             if ctx.room.entities.hp(i) > 0. {
                 ctx.knockback(i, self.origin, self.reach, self.stun);
                 if matches!(kind, Kind::Hero | Kind::Neutral) {

@@ -1439,8 +1439,13 @@ fn lance_b_cast(
         wall.sweep(ctx, rank, d_mult, (dx, dy));
     } else {
         let damage = v.var_scaled("Damage", super::lance::WALL_DAMAGE, 0.8, 0.6, 0., 0.) * d_mult;
+        let effect = if ctx.room.is_5v5_enabled() {
+            crate::ImpactEffect::LanceWall
+        } else {
+            crate::ImpactEffect::Standard
+        };
         for j in ctx.enemies_in_radius(aim, 3.0, false) {
-            ctx.deal_damage(j, damage, DamageSchool::Weapon, 0.0, false);
+            ctx.deal_damage_with_effect(j, damage, DamageSchool::Weapon, 0., false, effect);
             ctx.knockback_with_speed(j, origin, wall.distance, wall.stun, Some(wall.speed));
         }
     }

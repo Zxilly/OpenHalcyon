@@ -11,7 +11,7 @@ use serde::Serialize;
 pub(crate) type Route = fn(&Room<'_>) -> Delivery;
 
 pub(crate) enum Delivery {
-    Now,
+    Now(ImpactEffect),
     /// Bound to the actor, with a deadline based on the launch distance.
     Timed {
         speed: f32,
@@ -44,8 +44,10 @@ impl Strike {
         victim: usize,
         route: Option<Route>,
     ) {
-        match route.map_or(Delivery::Now, |select| select(ctx.room)) {
-            Delivery::Now => self.apply(ctx, victim, ImpactEffect::Standard, None),
+        match route.map_or(Delivery::Now(ImpactEffect::Standard), |select| {
+            select(ctx.room)
+        }) {
+            Delivery::Now(effect) => self.apply(ctx, victim, effect, None),
             Delivery::Timed { speed, effect } => {
                 let target = ctx.room.entities[victim].id;
                 let distance = ctx.caster_pos().dist(ctx.room.entities.position(victim));

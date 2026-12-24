@@ -216,11 +216,6 @@ impl Room<'_> {
             // ARAL 04 #65614..16, #65640..41. A late entrant to Fish
             // Food changes both opposing sight rows from 01 to 03.
             LorelaiFishFood { .. } if self.is_aral_lane() => Mutual,
-            // 8033dd36: all 44 hero and 35 turret hits of Caine's bullet.
-            // ff8a37e1 and b98d3255: all 18 Impale hits. Solo Rise c65272bb
-            // has the same grant for Dance of Leaves.
-            CaineBullet | LanceImpale | RingoAchillesShot | IdrisChakram | InaraBanishingKick
-            | InaraDanceOfLeaves | LanceRollout => Mutual,
             // ARAL 00 #35921..29 (Spear), #6145..48, #13171..73 and
             // #87868..71 (Sigil). There are two reveals even when the
             // victim dies in this frame and the pulse has no health impact.
@@ -236,7 +231,17 @@ impl Room<'_> {
             {
                 return ImpactTrigger::Contact(Mutual);
             }
-            LanceWall => Mutual,
+            // 8033dd36: all 44 hero and 35 turret hits of Caine's bullet.
+            // ff8a37e1 and b98d3255: all 18 Impale hits. Solo Rise c65272bb
+            // has the same grant for Dance of Leaves.
+            CaineBullet | LanceImpale | RingoAchillesShot | IdrisChakram | InaraBanishingKick
+            | InaraDanceOfLeaves | LanceRollout | LanceWall => {
+                if self.is_aral_lane() || self.is_5v5_enabled() {
+                    Mutual
+                } else {
+                    Attack
+                }
+            }
             ChillWinds if self.is_aral_lane() => Caster,
             CelesteField { .. }
             | LorelaiFishFood { .. }
