@@ -512,6 +512,7 @@ fn append_allowed_buffs(
                 SimBuffKind::SpawnStageMatchStartSpeedBoost
                     | SimBuffKind::BaptisteOrdainedTether
                     | SimBuffKind::SpawnStageRechargeAndSpeed
+                    | SimBuffKind::SkyeTargetLock
             )
         {
             continue;

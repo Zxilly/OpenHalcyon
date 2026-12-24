@@ -232,6 +232,14 @@ pub(crate) fn populate_hero_spawn_body(
         return;
     }
     crate::replication::messages::populate_hero_world_fields(Some(&room.world), entity, body);
+    // Without a dynamic scene both the opening and respawn declarations
+    // must name the fixed Rise slot addressed by subsequent paths.
+    if body.slot == 0
+        && room.world.is_5v5_enabled()
+        && let Some(slot) = room.hero_slot(&entity)
+    {
+        body.slot = slot;
+    }
     if let Some(combat) = entity
         .id
         .checked_sub(1)

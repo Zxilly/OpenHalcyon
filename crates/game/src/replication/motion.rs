@@ -213,15 +213,14 @@ impl Change {
         }
     }
 
-    pub(crate) fn deliver(&self, view: &mut View, out: &mut Batch) {
-        if self.admit(view) {
+    pub(crate) fn deliver_observer(&self, view: &mut View, native_scene: bool, out: &mut Batch) {
+        // Bare Rise observers track fixed hero slots, but still receive
+        // unslotted actors' movement directly.
+        if !native_scene && !view.knows(self.actor) {
+            self.emit(|_| true, out);
+        } else if self.admit(view) {
             self.emit(|actor| view.knows(actor), out);
         }
-    }
-
-    /// A non-native observer has no slot table or motion mirror.
-    pub(crate) fn untracked(&self, out: &mut Batch) {
-        self.emit(|_| true, out);
     }
 }
 

@@ -481,6 +481,9 @@ async fn client(
                 &mut b,
                 false,
             );
+        } else if r.world.is_5v5_enabled() {
+            // Rise still declares the fixed hero slots without a dynamic scene.
+            view.declarations_at(&b, r.world.tick);
         }
         view.restore_emotes(&b);
         statuses.append_registered(&r.world, &r.ability_wire, &mut view, &mut b);
@@ -511,6 +514,8 @@ async fn client(
         }
         r.ability_wire
             .resume_children(&r.world, &view, None, &mut b);
+        r.ability_wire
+            .resume_skye(r.world.tick, &|id| view.knows(id), &mut b);
         for reboot in crate::abilities::legacy::reboot::Resume::capture(&r.world, None) {
             reboot.append(&mut b);
         }
@@ -1233,10 +1238,9 @@ impl Room {
                         };
                         action.observe(&mut o.view, scene, interruptions, out);
                     }
-                    Projection::Movement(change) if o.scene.is_some() => {
-                        change.deliver(&mut o.view, out)
+                    Projection::Movement(change) => {
+                        change.deliver_observer(&mut o.view, o.scene.is_some(), out)
                     }
-                    Projection::Movement(change) => change.untracked(out),
                     Projection::TauntStarted(id, ref start) => {
                         if o.scene.is_none() || o.view.knows(id) {
                             start.deliver(&self.world, &mut o.view, out);
@@ -1316,7 +1320,7 @@ impl Room {
                     |id| o.view.knows(id),
                 );
             }
-            if legacy_aral {
+            if legacy_aral || self.world.is_5v5_enabled() {
                 // Planar corrections alone never update a spectator's height.
                 // Project the same hero paths and three-dimensional stops as a seat.
                 let tracked = self
@@ -1356,6 +1360,8 @@ impl Room {
                         scene::rise_shop::KeeperPhase::Live,
                     );
                 }
+            } else if self.world.is_5v5_enabled() {
+                o.view.declarations_at(&batch, tick);
             }
             batch.retain(|m| {
                 if aral
@@ -1390,7 +1396,8 @@ impl Room {
         let tick = self.world.tick;
         self.observers.retain(|_, observer| {
             if observer.live.is_some() {
-                let view = observer.scene.is_some().then_some(&mut observer.view);
+                let view = (observer.scene.is_some() || self.world.is_5v5_enabled())
+                    .then_some(&mut observer.view);
                 if let Some(batch) = project(view) {
                     return observer.record_and_send(tick, batch);
                 }
@@ -1498,8 +1505,8 @@ impl Room {
         });
     }
     pub(crate) fn publish_observer_projectiles(&mut self, shots: &[npc_projectile::Shot]) {
-        self.project_observer_scenes(|view| {
-            let batch = npc_projectile::batch(shots, view, |_| true);
+        self.project_all_observers(|view| {
+            let batch = npc_projectile::batch(shots, view?, |_| true);
             (!batch.is_empty()).then_some(batch)
         });
     }

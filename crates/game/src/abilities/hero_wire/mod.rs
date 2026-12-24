@@ -1312,6 +1312,17 @@ impl AbilityWireState {
         }
     }
 
+    pub(crate) fn resume_skye(
+        &self,
+        tick: u64,
+        visible: &impl Fn(u32) -> bool,
+        out: &mut Vec<Message>,
+    ) {
+        for (&source, perk) in &self.skye {
+            perk.snapshot(source, tick, visible, out);
+        }
+    }
+
     fn movement_instances(&self, tick: u64) -> impl Iterator<Item = (u32, u32)> {
         self.field_contacts
             .iter()
@@ -1457,6 +1468,7 @@ impl AbilityWireState {
             }
         }
         self.resume_sight(world, view, Some(viewer_team), &mut out);
+        self.resume_skye(tick, &actor_visible, &mut out);
         // 3. Active authoritative buffs (`0x043E` + `0x0443` stacks).
         for (&actor, step) in &self.idris_shroudsteps {
             if actor_visible(actor) {
@@ -1554,9 +1566,6 @@ impl AbilityWireState {
                     out.push(stack_msg);
                 }
             }
-        }
-        for (&source, perk) in &self.skye {
-            perk.snapshot(source, tick, &actor_visible, &mut out);
         }
         // 3b. Active Churnwalker chain tethers (`775`); requires living Churnwalker owner in view
         // to satisfy the `libGameKindred.so` `0xc9eb64` owner-actor crash invariant.

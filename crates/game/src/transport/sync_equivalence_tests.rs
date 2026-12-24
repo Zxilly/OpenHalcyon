@@ -65,6 +65,7 @@ enum ClientLifeState {
 #[derive(Clone, Copy, Debug)]
 struct ActiveWireBuff {
     prefix: BuffPrefix,
+    extras: Option<halcyon_protocol::BuffExtras>,
     /// Compact handle actually sent to this seat. Allocators are room-local.
     wire_instance: u32,
     stacks: u32,
@@ -292,6 +293,7 @@ impl WireActorView {
 /// Client state reconstructed from the wire alone.
 #[derive(Clone, Default)]
 struct WireClientModel {
+    solo_rise: bool,
     actors: BTreeMap<u32, WireActorView>,
     slots: BTreeMap<u8, u32>,
     /// The hero this connection controls.
@@ -598,23 +600,61 @@ impl WireClientModel {
                 }
                 BuffChange::Cancel | BuffChange::Timeout => {
                     if let Some(actor) = self.actors.get_mut(&mutation.target) {
-                        actor.retain_buffs(|buff| buff.prefix.instance != mutation.instance);
+                        // c65272bb #11004-11005: target death ends the pair with
+                        // just the indicator cancellation. A live retarget ends both.
+                        let dropped_lock = actor
+                            .buffs
+                            .get(&mutation.instance)
+                            .filter(|buff| {
+                                actor.life == ClientLifeState::Dead
+                                    && buff.prefix.definition
+                                        == BuffDefinition::SkyeHardLockIndicator.as_raw()
+                            })
+                            .map(|buff| buff.prefix.source);
+                        actor.retain_buffs(|buff| {
+                            buff.prefix.instance != mutation.instance
+                                && !(dropped_lock == Some(buff.prefix.source)
+                                    && buff.prefix.definition
+                                        == BuffDefinition::SkyeLockedOnTarget.as_raw())
+                        });
                     }
                 }
             }
         } else if let Ok(Fields::BuffApplication(application)) = message.fields()
             && let Some(actor) = self.actors.get_mut(&application.prefix.target)
         {
+            use crate::abilities::hero_wire::Reapply;
             let prefix = application.prefix;
+            let expires = expiry(prefix.duration(), tick);
+            let stacks = application
+                .extras
+                .map_or(1, |extras| u32::from(extras.stacks));
+            // Refresh packets can have fresh IDs. As in recording checkpoints,
+            // subsequent cancellations still address the original grant.
+            if Reapply::observed(prefix, application.extras, self.solo_rise) == Reapply::Refresh
+                && let Some(active) = actor.buffs.values_mut().find(|buff| {
+                    buff.prefix.definition == prefix.definition
+                        && buff.prefix.source == prefix.source
+                        && buff.expires.is_none_or(|end| end > tick)
+                        && (prefix.definition != BuffDefinition::RiverBonus.as_raw()
+                            || buff.extras == application.extras)
+                        && Reapply::observed(buff.prefix, buff.extras, self.solo_rise)
+                            == Reapply::Refresh
+                })
+            {
+                active.expires = expires;
+                active.extras = application.extras;
+                active.stacks = stacks;
+                return;
+            }
             actor.buffs.insert(
                 prefix.instance,
                 ActiveWireBuff {
                     prefix,
+                    extras: application.extras,
                     wire_instance: prefix.instance,
-                    stacks: application
-                        .extras
-                        .map_or(1, |extras| u32::from(extras.stacks)),
-                    expires: expiry(prefix.duration(), tick),
+                    stacks,
+                    expires,
                     brief: (0. ..=BRIEF_SECONDS).contains(&prefix.duration()),
                 },
             );
@@ -912,6 +952,7 @@ impl Client {
         let previous = std::mem::replace(
             &mut self.model,
             WireClientModel {
+                solo_rise: self.queue == KnownQueue::SoloBots,
                 owner: Some(FIRST_HERO_ACTOR),
                 ..Default::default()
             },
@@ -1146,7 +1187,10 @@ struct Spectator {
 impl Spectator {
     fn open(room: &mut Room, actors: &[usize], native_scene: bool) -> Self {
         let (rx, declarations) = room.test_spectator_with(actors, native_scene);
-        let mut model = WireClientModel::default();
+        let mut model = WireClientModel {
+            solo_rise: room.known_queue == Some(KnownQueue::SoloBots),
+            ..Default::default()
+        };
         model.ingest(&declarations, room.world.tick);
         Self { rx, model }
     }
@@ -1282,7 +1326,10 @@ impl Run {
             keyframe::Snapshot::capture(&room, 0, room.world.tick)
                 .render_timeline(&self.continuous.history)
         };
-        let mut model = WireClientModel::default();
+        let mut model = WireClientModel {
+            solo_rise: self.queue == KnownQueue::SoloBots,
+            ..Default::default()
+        };
         model.ingest(&frame, self.tick());
         let mut expected = self.continuous.model.clone();
         if self.queue == KnownQueue::CasualAral {
@@ -1369,13 +1416,7 @@ fn listed(failure: &Failure) -> bool {
                 && failure.queue == KnownQueue::BlitzBotsSolo
                 && failure.phase == Phase::KeyframeSeek
         }
-        Field::Elevation => match failure.queue {
-            KnownQueue::CasualAral => false,
-            KnownQueue::SoloBots => {
-                matches!(failure.phase, Phase::Observer | Phase::ObserverWithoutScene)
-            }
-            _ => true,
-        },
+        Field::Elevation => !matches!(failure.queue, KnownQueue::CasualAral | KnownQueue::SoloBots),
         Field::Buff(definition) => LISTED_BUFFS
             .iter()
             .any(|&listed| listed as u16 == definition),
@@ -1452,12 +1493,6 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::ShowGloballyVisible,
     BuffDefinition::Silence,
     BuffDefinition::SkaarfBurn,
-    BuffDefinition::SkyeCircleStrafing,
-    BuffDefinition::SkyeForwardBarrage,
-    BuffDefinition::SkyeHardLockIndicator,
-    BuffDefinition::SkyeJumpJetsPending,
-    BuffDefinition::SkyeLockedOnSkye,
-    BuffDefinition::SkyeLockedOnTarget,
     BuffDefinition::Slow,
     BuffDefinition::SpawnStageMatchStartShoppingDelay,
     BuffDefinition::SpawnStageMatchStartSpeedBoost,
@@ -1628,6 +1663,44 @@ fn death_clears_local_effects_but_preserves_respawn_grants() {
             [3, 4]
         );
     }
+}
+
+#[test]
+fn skye_refresh_keeps_the_first_lock_until_the_dead_targets_indicator_is_cancelled() {
+    use BuffDefinition::{SkyeHardLockIndicator, SkyeLockedOnTarget};
+    let mut model = declared_hero();
+    let lock = 9154;
+    let indicator = 9156;
+    let cancel = halcyon_protocol::BuffMutation {
+        target: FIRST_HERO_ACTOR,
+        instance: indicator,
+        change: BuffChange::Cancel,
+        padding: &[],
+    }
+    .to_message()
+    .unwrap();
+    model.ingest(
+        &[
+            grant(SkyeLockedOnTarget, lock, 4.),
+            grant(SkyeHardLockIndicator, indicator, -1.),
+        ],
+        0,
+    );
+    model.ingest(&[grant(SkyeLockedOnTarget, 9200, 4.)], TICK_HZ);
+    let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
+    assert_eq!(buffs.len(), 2);
+    assert_eq!(buffs[&lock].expires, Some(5 * TICK_HZ));
+    let mut living = model.clone();
+    living.ingest(std::slice::from_ref(&cancel), 2 * TICK_HZ);
+    assert!(living.actors[&FIRST_HERO_ACTOR].buffs.contains_key(&lock));
+    model.ingest(
+        &[
+            Message::actor_death(FIRST_HERO_ACTOR, FIRST_HERO_ACTOR + 1),
+            cancel,
+        ],
+        2 * TICK_HZ,
+    );
+    assert!(model.actors[&FIRST_HERO_ACTOR].buffs.is_empty());
 }
 
 #[test]
