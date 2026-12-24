@@ -249,11 +249,17 @@ pub(crate) fn controller_stack(hero: u32, definition: Buff, count: u32) -> Messa
     .expect("hero controller stack")
 }
 
-/// Solo 1500 has a one-stack declaration followed by 0443 count=0 directly
-/// after 03EF. A reconnect declares the current count without replaying the reset.
+/// Rise and Blitz declare one stack before StartMatch, then reset the same
+/// controller. A reconnect declares the current count without replaying the reset.
 pub(crate) fn match_started(world: &World, out: &mut Vec<Message>) {
-    if world.is_5v5_enabled() {
-        reset_amael_meters(world, out);
+    if world.is_aral_lane() || world.tick != 0 {
+        return;
+    }
+    reset_amael_meters(world, out);
+    for hero in world.entities.iter_views() {
+        if hero.type_id == Hero::Baptiste.as_raw() {
+            out.push(controller_stack(hero.id, Buff::BaptistePerkSoulStacks, 0));
+        }
     }
 }
 
@@ -512,6 +518,57 @@ mod tests {
         };
         assert_eq!(current.prefix, initial.prefix);
         assert_eq!(current.extras.unwrap().stacks, 0);
+    }
+
+    #[tokio::test]
+    async fn rise_and_blitz_reset_baptiste_and_amael_after_start_match_only() {
+        use crate::protocol_invariants_tests::confirm_solo_roster;
+
+        for mode in ["5v5_bots_solo", "blitz_bots_solo"] {
+            let (_rooms, _, shared, _rx, opening) =
+                confirm_solo_roster(mode, Some(&["Baptiste", "Amael"]), None, None);
+            let start = opening
+                .iter()
+                .position(|m| m.is(Opcode::StartMatch))
+                .unwrap();
+            let mut room = shared.lock().unwrap();
+            room.world.tick = 200;
+            let reconnect = super::super::solo_opening(&mut room, 0).unwrap();
+            let mut updates = Vec::new();
+            match_started(&room.world, &mut updates);
+            assert!(updates.is_empty());
+
+            for (seat, definition) in [
+                (0, Buff::BaptistePerkSoulStacks),
+                (1, Buff::AmaelEmpowerMeter),
+            ] {
+                let target = u32::from(wire_id(room.world.entities[seat].id));
+                let meter = |batch: &[Message]| {
+                    batch
+                        .iter()
+                        .find_map(|m| match m.fields().ok()? {
+                            Fields::BuffApplication(b)
+                                if b.prefix.target == target
+                                    && b.prefix.definition == definition.as_raw() =>
+                            {
+                                Some((b.prefix.instance, b.extras?.stacks))
+                            }
+                            _ => None,
+                        })
+                        .unwrap()
+                };
+                let (instance, stacks) = meter(&opening[..start]);
+                assert_eq!(stacks, 1);
+                let resets: Vec<_> = opening[start + 1..]
+                    .iter()
+                    .filter_map(Message::buff_stack)
+                    .filter(|s| s.target == target && s.instance == instance)
+                    .map(|s| s.count)
+                    .collect();
+                assert_eq!(resets, [0], "{mode} {definition:?}");
+                assert_eq!(meter(&reconnect), (instance, 0));
+            }
+        }
     }
 
     #[tokio::test]

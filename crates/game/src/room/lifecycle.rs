@@ -106,7 +106,7 @@ impl Room {
         }
         aral::inventory::append_starters(self, &mut records);
         records.push(halcyon_protocol::StartMatchBody.encode());
-        if self.shared_rise_scene() {
+        if self.shared_rise_scene() || self.is_standard_blitz() {
             scene::hero_passives::match_started(&self.world, &mut records);
         }
         let marker = transport::TeamBatch::new(records.clone());
