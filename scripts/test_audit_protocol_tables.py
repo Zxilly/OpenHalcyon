@@ -149,6 +149,61 @@ class AuditProtocolTablesTests(unittest.TestCase):
             "BuffDefinition::Codec (8)": ("info", "not_granted"),
         })
 
+    def test_game_grants_outside_hero_wire_exclude_test_only_modules(self):
+        sources = {
+            "abilities/legacy/reboot.rs": "BuffPrefix::timed_self(actor, id, BuffDefinition::Untracked, seconds)",
+            "replication/extra.rs": "use BuffDefinition as Def; packets::apply_buff(a, b, c, Def::Untracked, 1.)",
+            "modes/opening.rs": """BuffPrefix { definition: BuffDefinition::Untracked.as_raw(),
+                                 duration_bits: BuffApplication::INFINITE_DURATION_BITS, ..base }""",
+            "transport/recording.rs": "#[cfg(test)] mod wire_instances;",
+            "transport/recording/wire_instances.rs": "BuffPrefix::timed_self(a, b, BuffDefinition::Untracked, 2.)",
+            "modes/scene.rs": "#[test] fn fixture() { apply_buff(a, b, c, BuffDefinition::Untracked, 3.); }",
+        }
+        for name, body in sources.items():
+            path = self.root / audit.GAME_SOURCE / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(body, encoding="utf-8")
+        sites = audit.parse_grants(audit.Tree(self.root)).direct["Untracked"]
+        self.assertEqual({(Path(s.file).name, s.finite) for s in sites},
+                         {("reboot.rs", True), ("extra.rs", True), ("opening.rs", False)})
+
+    def test_checked_in_grants_match_their_advertised_lifetimes(self):
+        tree = audit.Tree(Path(audit.__file__).resolve().parent.parent)
+        grants = audit.parse_grants(tree)
+        for variant in ("AmaelACharged", "YlvaACharged", "LanceGuardOverdrive", "AlphaPerkReboot"):
+            with self.subTest(variant=variant):
+                self.assertTrue(grants.direct[variant])
+                self.assertFalse(any(site.finite for site in grants.direct[variant]))
+        for variant, path in (("RebootCooldown", "abilities/legacy/reboot.rs"),
+                              ("GwenPerkTimer", "replication/npc_projectile.rs"),
+                              ("BaptistePerkEmpowered", "replication/baptiste.rs")):
+            with self.subTest(variant=variant):
+                self.assertTrue(any(site.finite and site.file.endswith(path) for site in grants.direct[variant]))
+
+    def test_prefix_overrides_mark_deadline_and_only_transformed_direct_calls(self):
+        packets = self.root / audit.PACKETS
+        packets.write_text(SOURCES[audit.PACKETS] + """
+fn buff_prefix(definition: BuffDefinition, seconds: f32) -> BuffPrefix {
+    let seconds = if matches!(definition, BuffDefinition::Forced | BuffDefinition::Mapped) {
+        -1.0
+    } else { seconds };
+    raw_prefix(target, source, instance, definition.as_raw(), seconds)
+}
+""", encoding="utf-8")
+        engine = self.root / audit.ENGINE_MOD
+        engine.parent.mkdir(parents=True, exist_ok=True)
+        engine.write_text("match kind { marks::ACTIVE => SimBuffKind::Marked }", encoding="utf-8")
+        (self.root / audit.KITS / "mark.rs").write_text(
+            "ctx.add_mark(actor, marks::ACTIVE, 1, 1, 3.0);", encoding="utf-8")
+        forced = self.find("f24_one_redundant_cancel")["BuffDefinition::Forced (3)"]
+        self.assertEqual(forced["severity"], "info")
+        mapped = self.find("f24_zero_missing_cancel")["BuffDefinition::Mapped (6)"]["metadata"]
+        self.assertEqual(mapped["bucket"], "infinite_grant")
+        self.assertTrue(any("mark.rs:1 (-1.0)" in site for site in mapped["infinite_grants"]))
+        with packets.open("a", encoding="utf-8") as source:
+            source.write("BuffPrefix::timed_self(actor, id, BuffDefinition::Forced, 2.);")
+        self.assertEqual(self.find("f24_one_redundant_cancel")["BuffDefinition::Forced (3)"]["severity"], "warn")
+
     def test_grants_the_official_server_leaves_uncancelled_are_info(self):
         with patch.object(audit, "OFFICIAL_UNCANCELLED", {1}):
             found = self.find("f24_zero_missing_cancel")["BuffDefinition::Leaky (1)"]
@@ -183,6 +238,14 @@ class AuditProtocolTablesTests(unittest.TestCase):
         self.assertEqual(set(self.find("unknown_ability_id")), {"Ability__Hero__Gone"})
         self.assertEqual(self.find("energy_cost_mismatch"), {})
 
+    def test_cost_bound_to_a_matching_non_energy_curve_is_still_wrong(self):
+        path = audit.KITS / "hero.rs"
+        (self.root / path).write_text(SOURCES[path].replace('"Energy Cost", [30.0; 5]',
+                                                           '"COOLDOWN", [9., 8., 7., 6., 4.]'), encoding="utf-8")
+        found = self.find("energy_cost_mismatch")["Ability__Hero__A"]
+        self.assertIn("Energy Cost", found["expected"])
+        self.assertIn("COOLDOWN", found["actual"])
+
     def test_structure_damage_rule_check(self):
         found = self.find("structure_damage_rule_missing")
         self.assertEqual({k: f["severity"] for k, f in found.items()},
@@ -190,7 +253,27 @@ class AuditProtocolTablesTests(unittest.TestCase):
         kit = self.root / audit.KITS / "hero.rs"
         kit.write_text(kit.read_text(encoding="utf-8") + 'fn cut() { v.var("Turret Mitigation", [0.5; 5]); }',
                        encoding="utf-8")
+        self.assertIn("Ability__Hero__B", self.find("structure_damage_rule_missing"))
+        source = kit.read_text(encoding="utf-8").replace("scale();", "cut();")
+        kit.write_text(source, encoding="utf-8")
         self.assertNotIn("Ability__Hero__B", self.find("structure_damage_rule_missing"))
+
+    def test_structure_lookup_must_belong_to_this_hero_and_slot(self):
+        kit = self.root / audit.KITS / "hero.rs"
+        shared = 'fn reduce() { v.var("STRUCTURE_DAMAGE_REDUCTION", [0.5; 3]); }'
+        source = SOURCES[audit.KITS / "hero.rs"] + shared + "fn rival_c_cast() { reduce(); }"
+        source = source.replace("scale();", "reduce();").replace("hero_c_cast() {}", "hero_c_cast() { DamageKind::Crystal; }")
+        kit.write_text(source, encoding="utf-8")
+        self.assertEqual(self.find("structure_damage_rule_missing")["Ability__Hero__C"]["severity"], "warn")
+        kit.write_text(source.replace("DamageKind::Crystal;", "reduce();"), encoding="utf-8")
+        self.assertNotIn("Ability__Hero__C", self.find("structure_damage_rule_missing"))
+
+    def test_cli_uses_abilities_under_repo_root_without_override(self):
+        fallback = self.root / "crates/data/assets/extra/abilities.json"
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        fallback.write_bytes(self.abilities.read_bytes())
+        with patch.dict("os.environ", {"HALCYON_ABILITIES_JSON": ""}):
+            self.assertEqual(self.run_cli("--buffs-table", self.buffs), (0, ""))
 
     def run_cli(self, *extra):
         out, err = io.StringIO(), io.StringIO()

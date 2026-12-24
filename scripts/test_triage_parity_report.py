@@ -62,6 +62,25 @@ class TriageParityReportTests(unittest.TestCase):
             "prelude_and_session_ids": 1, "low_sample_one_off_bytes": 1,
         })
 
+    def test_surrender_votes_are_human_traffic_but_draft_opcodes_remain_visible(self):
+        self.report(reviews=[
+            ("ARAL", "shapes", "reference only", code + " / 8", ONE_SIDED, "a, b")
+            for code in ("0456", "0457", "0458", "0472", "0473")
+        ])
+        result = self.run_triage()
+        self.assertEqual({f.context for f in result.findings}, {"0456 / 8", "0457 / 8", "0458 / 8"})
+        self.assertEqual(result.filtered, {"human_ui_traffic": 2})
+
+    def test_prelude_filter_requires_exact_reroll_shape(self):
+        shapes = {"0006 / 3", "03E8 / 72", "0480 / 80", "0480 / 880", "0481 / 88"}
+        self.report(reviews=[
+            ("ARAL", "prelude", "reference only", shape, ONE_SIDED, "a, b")
+            for shape in shapes | {"0480 / 88"}
+        ])
+        result = self.run_triage()
+        self.assertEqual({f.context for f in result.findings}, shapes)
+        self.assertEqual(result.filtered, {"prelude_and_session_ids": 1})
+
     def test_byte_offsets_need_samples_or_a_corroborating_field(self):
         offset = ("ARAL", "bytes", "variable only locally", "041E / 24 / 12", triage.OFFSET_CANDIDATE, "a")
         counts = ("a", "bytes", "variable only locally", "041E / 24 / 12", 9, 4)

@@ -79,7 +79,7 @@ ITEM_DEFINITION_FIELD = r"^04(?:3E|3F|45) / \S+ / (?:25[7-9]|2[6-9]\d|3[0-4]\d|3
 
 DEFAULT_RULES = (
     NoiseRule("human_ui_traffic", "human_ui_traffic", ("fields", "bytes", "shapes", "transitions"),
-              r"(?:^|/ )(?:044E|044F|0456|0457|0458)\b", "pings, quick messages and surrender votes come from people"),
+              r"(?:^|/ )(?:044E|044F|0472|0473)\b", "pings, quick messages and surrender votes come from people"),
     NoiseRule("human_emotes", "human_ui_traffic", ("heroes", "fields"),
               r"\bdef=4[12]\b|\bbuff/4[12]\b|^04(?:3E|3F|45) / \S+ / 4[12](?:/|$)", "emotes and taunts come from people"),
     NoiseRule("item_packets", "bot_build_and_item_variance", ("fields", "bytes", "shapes", "transitions"),
@@ -94,7 +94,7 @@ DEFAULT_RULES = (
     NoiseRule("match_stats_048d", "match_stats_048d", ("fields", "bytes", "shapes"),
               r"048[dD]", "score totals differ between two different matches", contrasts=True),
     NoiseRule("prelude_and_session_ids", "prelude_and_session_ids", ("prelude",),
-              r"", "session, match and clock identifiers are unique per match"),
+              r"^0480 / 88$", "ARAL draft reroll state has an 86-byte padded body plus opcode"),
 )
 
 

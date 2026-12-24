@@ -22,7 +22,8 @@ SCHEMA_VERSION = 1
 SEVERITIES = ("error", "warn", "info")
 
 BUFF_ENUM = Path("crates/protocol/src/packets/combat/buffs.rs")
-HERO_WIRE = Path("crates/game/src/abilities/hero_wire")
+GAME_SOURCE = Path("crates/game/src")
+HERO_WIRE = GAME_SOURCE / "abilities/hero_wire"
 PACKETS = HERO_WIRE / "packets.rs"
 HERO_WIRE_MOD = HERO_WIRE / "mod.rs"
 PROFILES = Path("crates/data/src/ability_profiles.rs")
@@ -32,7 +33,7 @@ KITS = SIM_SOURCE / "heroes/kits"
 HEROES = SIM_SOURCE / "heroes"
 
 BUFFS_FALLBACK = Path("assets/kindred_buffs_table.json")
-ABILITIES_FALLBACK = Path("crates/data/assets/abilities.json")
+ABILITIES_FALLBACK = Path("crates/data/assets/extra/abilities.json")
 
 COOLDOWN_TOLERANCE = 0.05
 ENERGY_TOLERANCE = 0.5
@@ -52,13 +53,16 @@ STARTUP_NAME = re.compile(r"start_?\s*up|(?:pre)?[ _]?cast[ _]?delay", re.IGNORE
 NOT_A_DELAY = re.compile(r"slow|amount", re.IGNORECASE)
 STRUCTURE_NAME = re.compile(r"structure|turret", re.IGNORECASE)
 STRUCTURE_CODE = re.compile(
-    r"Kind::(?:Tower|Crystal|Armory)|Coverage::Attackable|STRUCTURE_DAMAGE|"
+    r"\bKind::(?:Tower|Crystal|Armory)|Coverage::Attackable|STRUCTURE_DAMAGE|"
     r"is_structure|structure_|turret_|TURRET_|Turret"
 )
 UNTARGETABLE_CODE = re.compile(r"\buntargetable\b|\binvulnerable\b", re.IGNORECASE)
 
 # Function name -> index of the BuffDefinition argument. Duration follows it.
-GRANT_CALLS = {"apply_buff": 3, "grant_effect": 3, "buff_prefix": 3, "timed_self": None}
+GRANT_CALLS = {
+    "apply_buff": 3, "grant_effect": 3, "buff_prefix": 3, "timed_self": 2,
+    "apply_buff_raw": 3, "raw_prefix": 3,
+}
 MARK_CALLS = {
     "add_mark": (1, 4),
     "add_mark_ticks": (1, 4),
@@ -122,8 +126,13 @@ def strip_comments(source: str) -> str:
 
 
 def strip_tests(source: str) -> str:
-    """Blank inline `#[cfg(test)] mod name { ... }` bodies."""
-    for match in re.finditer(r"#\[cfg\(test\)\]\s*(?:pub\S*\s+)?mod\s+\w+\s*\{", source):
+    """Blank test modules and standalone test functions, preserving line numbers."""
+    item = (r"#\[(?:cfg\(test\)|(?:tokio::)?test)\]\s*(?:#\[[^\n]*\]\s*)*"
+            r"(?:pub\S*\s+)?(?:async\s+)?(?:mod\s+\w+|fn\s+\w+[^{;]*)\s*\{")
+    end = 0
+    for match in re.finditer(item, source):
+        if match.start() < end:
+            continue
         end = closing(source, match.end() - 1)
         source = source[: match.start()] + re.sub(r"[^\n]", " ", source[match.start() : end]) + source[end:]
     return source
@@ -189,11 +198,21 @@ class Tree:
         return self.cache[relative]
 
     def below(self, relative: Path) -> Iterator[tuple[str, str]]:
+        sources = {}
+        excluded = set()
         for path in sorted((self.root / relative).rglob("*.rs")):
-            if "test" in path.stem or any("test" in part for part in path.relative_to(self.root).parts):
-                continue
             name = path.relative_to(self.root)
-            yield name.as_posix(), self.read(name)
+            if any(re.search(r"(?:^|_)tests?(?:_|$)", part) for part in name.with_suffix("").parts):
+                continue
+            source = self.read(name)
+            sources[name] = source
+            # External test modules can have ordinary names such as recording/wire_instances.rs.
+            base = name.parent if name.stem in ("lib", "main", "mod") else name.with_suffix("")
+            for module in re.findall(r"#\[cfg\(test\)\]\s*(?:pub\S*\s+)?mod\s+(\w+)\s*;", source):
+                excluded.add(base / module)
+        for name, source in sources.items():
+            if name.with_suffix("") not in excluded and excluded.isdisjoint(name.parents):
+                yield name.as_posix(), source
 
 
 def numbers(expression: str) -> Optional[list[float]]:
@@ -294,31 +313,101 @@ def calls_in(source: str, names: Iterable[str]) -> Iterator[tuple[re.Match, list
             yield match, arguments(source, match.end() - 1)[0]
 
 
+def persistent_prefixes(tree: Tree) -> set[str]:
+    """Read the -1.0 override from the encoder, independently of simulation deadlines."""
+    if not (tree.root / PACKETS).is_file():
+        return set()
+    source = tree.read(PACKETS)
+    function = re.search(r"fn\s+buff_prefix\s*\([^)]*\)[^{]*\{", source)
+    if not function:
+        return set()
+    body = source[function.end():closing(source, function.end() - 1)]
+    override = re.search(r"if\s+matches!\s*\(\s*definition\s*,([^)]*)\)\s*\{\s*-1(?:\.0*)?\s*\}", body)
+    return set(re.findall(r"BuffDefinition::(\w+)", override[1])) if override else set()
+
+
+def direct_grants(source: str, persistent: set[str]) -> Iterator[tuple[int, str, str]]:
+    """Yield literal grants, including local aliases and explicit BuffPrefix initializers."""
+    aliases = ["BuffDefinition", *re.findall(r"\bBuffDefinition\s+as\s+(\w+)", source)]
+    definition = re.compile(r"(?:\b\w+::)*(?:" + "|".join(aliases) + r")::(\w+)(?:\.as_raw\(\)|\s+as\s+u16)?")
+    spans = None
+    for match, args in calls_in(source, GRANT_CALLS):
+        index = GRANT_CALLS[match[1]]
+        if len(args) <= index + 1 or (match[1] == "timed_self" and args[:2] == ["0", "0"]):
+            continue
+        argument, duration = args[index:index + 2]
+        overrides = persistent if match[1] in ("apply_buff", "buff_prefix") else ()
+        if variant := definition.fullmatch(argument):
+            yield match.start(), variant[1], "-1.0" if variant[1] in overrides else duration
+            continue
+
+        # Follow a local packet helper that forwards definition and seconds,
+        # e.g. replication/baptiste.rs grant(actor, instance, def, seconds).
+        if not argument.isidentifier():
+            continue
+        if spans is None:
+            spans = function_spans(source)
+        span = enclosing(spans, match.start())
+        if not span:
+            continue
+        helper = re.match(r"fn\s+(\w+)\s*\(", source[slice(*span)])
+        if not helper or helper[1] in GRANT_CALLS:
+            continue
+        params, _ = arguments(source, span[0] + helper.end() - 1)
+        names = [param.partition(":")[0].strip() for param in params]
+        if argument not in names or (duration not in names and not numbers(duration)):
+            continue
+        for call, values in calls_in(source, [helper[1]]):
+            if len(values) != len(names):
+                continue
+            bound = dict(zip(names, values))
+            if variant := definition.fullmatch(bound[argument]):
+                yield call.start(), variant[1], "-1.0" if variant[1] in overrides else bound.get(duration, duration)
+
+    for match in re.finditer(r"(?<!-> )\bBuffPrefix\s*\{", source):
+        fields, _ = arguments(source, match.end() - 1)
+        values = {key.strip(): value.strip() for key, sep, value in
+                  (field.partition(":") for field in fields) if sep}
+        if variant := definition.fullmatch(values.get("definition", "")):
+            yield match.start(), variant[1], values.get("duration_bits", "duration_bits")
+
+
 def parse_grants(tree: Tree) -> Grants:
     grants = Grants()
+    persistent = persistent_prefixes(tree)
     kinds: dict[str, set[str]] = defaultdict(set)
-    for name, source in tree.below(HERO_WIRE):
-        spans = function_spans(source)
-        for match, args in calls_in(source, GRANT_CALLS):
-            # `timed_self(0, 0, ...)` only borrows the duration codec.
-            if args and args[0] == "0":
-                continue
-            for i, argument in enumerate(args[:-1]):
-                exact = re.fullmatch(r"BuffDefinition::(\w+)", argument)
-                if not exact:
-                    continue
-                line = line_at(source, match.start())
-                duration = " ".join(args[i + 1].split())
-                grants.direct[exact[1]].append(Site(name, line, duration, is_finite(duration)))
-                span = enclosing(spans, match.start())
-                body = re.sub(r"BuffDefinition::\w+", "", source[slice(*span)]) if span else ""
-                if UNTARGETABLE_CODE.search(body):
-                    grants.untargetable.setdefault(exact[1], (name, line))
+    for name, source in tree.below(GAME_SOURCE):
+        spans = None
+        for offset, variant, expression in direct_grants(source, persistent):
+            line = line_at(source, offset)
+            duration = " ".join(expression.split())
+            grants.direct[variant].append(Site(name, line, duration, is_finite(duration)))
+            if spans is None:
+                spans = function_spans(source)
+            span = enclosing(spans, offset)
+            body = re.sub(r"\b\w+::\w+", "", source[slice(*span)]) if span else ""
+            if UNTARGETABLE_CODE.search(body):
+                grants.untargetable.setdefault(variant, (name, line))
+        # The scene emits every entry in PASSIVES through declaration() with
+        # an infinite duration, including controllers with no individual call.
+        if name == (GAME_SOURCE / "modes/scene/hero_passives.rs").as_posix():
+            table = re.search(r"const PASSIVES:[^=]+=\s*&\[", source)
+            if table and "duration_bits: BuffApplication::INFINITE_DURATION_BITS" in source:
+                end = closing(source, table.end() - 1)
+                for entry in re.compile(r"Buff::(\w+)").finditer(source, table.end(), end):
+                    grants.direct[entry[1]].append(Site(name, line_at(source, entry.start()), "-1.0", False))
+
         arms = r"((?:SimBuffKind::\w+\s*\|?\s*)+)=>\s*(?:Some\()?\s*BuffDefinition::(\w+)"
         for arm in re.finditer(arms, source):
             for kind in re.findall(r"SimBuffKind::(\w+)", arm[1]):
                 kinds[kind].add(arm[2])
             grants.mapped.setdefault(arm[2], (name, line_at(source, arm.start())))
+
+    # Even a mapped kind without a traceable add_mark call has a known
+    # advertised lifetime when buff_prefix unconditionally overrides it.
+    for variant in persistent & grants.mapped.keys():
+        name, line = grants.mapped[variant]
+        grants.direct[variant].append(Site(name, line, "-1.0", False))
 
     if not (tree.root / ENGINE_MOD).is_file():
         return grants
@@ -335,7 +424,8 @@ def parse_grants(tree: Tree) -> Grants:
             mark = re.fullmatch(r"(?:\w+::)*marks::(\w+)", args[mark_at])
             duration = " ".join(args[duration_at].split())
             for variant in marks.get(mark[1], ()) if mark else ():
-                site = Site(name, line_at(source, match.start()), duration, is_finite(duration))
+                advertised = "-1.0" if variant in persistent else duration
+                site = Site(name, line_at(source, match.start()), advertised, is_finite(advertised))
                 grants.direct[variant].append(site)
     return grants
 
@@ -537,6 +627,7 @@ def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict
                                     {"ambiguous": len(matches) > 1}))
 
     kit_sources = list(tree.below(HEROES))
+    handlers = hero_handlers(kit_sources)
     startup_variables = structure_variables = 0
     for ability, (hero, native) in abilities.items():
         spec = by_ability.get(ability)
@@ -546,16 +637,17 @@ def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict
 
         costs = [v for v in variables.values()
                  if v.get("stat_label_id") == ENERGY_LABEL or v["name"].casefold().replace("_", " ") == "energy cost"]
+        # Other resources (e.g. Miho's Focus) can coexist with an all-zero energy placeholder.
         if spec and any(any(ranks_of(v, rank)) for v in costs):
             expression, cost_line = spec.calls.get("with_cost", (None, line))
             name, curve = value_spec(expression) if expression is not None else (None, None)
-            wanted = variables.get(name) if name else costs[0]
+            wanted = next((v for v in costs if v["name"] == name), None) if name is not None else costs[0]
             if expression is None:
                 findings.append(Finding("energy_cost_mismatch", "warn", ability, file, line,
                                         f"{costs[0]['name']} {ranks_of(costs[0], rank)}", "no .with_cost(...)"))
             elif wanted is None:
                 findings.append(Finding("energy_cost_mismatch", "warn", ability, file, cost_line,
-                                        f"variable {costs[0]['name']!r}", f"looks up unknown variable {name!r}"))
+                                        f"energy cost variable in {[v['name'] for v in costs]}", f"looks up {name!r}"))
             elif curve and differs(curve, ranks_of(wanted, rank), ENERGY_TOLERANCE):
                 findings.append(Finding("energy_cost_mismatch", "warn", ability, file, cost_line,
                                         f"{wanted['name']} {ranks_of(wanted, rank)}", f"fallback {curve[:rank]}"))
@@ -572,10 +664,9 @@ def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict
             if not STRUCTURE_NAME.search(variable["name"]):
                 continue
             structure_variables += 1
-            literal = f'"{variable["name"]}"'
-            if any(literal in source for _, source in kit_sources):
+            reads_variable, handled = structure_handler(ability, spec, variable["name"], handlers)
+            if reads_variable:
                 continue
-            handled = structure_handler(ability, spec, kit_sources)
             findings.append(Finding(
                 "structure_damage_rule_missing", "info" if handled else "warn", ability,
                 *(handled or (file, line)), f"{variable['name']}={ranks_of(variable, rank)[0]:g}",
@@ -627,18 +718,77 @@ def audit_startup(ability: str, spec: Optional[AbilitySpec], startups: list[dict
                     "no .with_startup(...) or .with_distance_delay(...)")]
 
 
-def structure_handler(ability: str, spec: Optional[AbilitySpec],
-                      sources: list[tuple[str, str]]) -> Optional[tuple[str, int]]:
-    """Find ability-owned code that branches on structures."""
-    _, hero, slot = (ability.split("__") + ["", ""])[:3]
-    prefix = f"{hero}_{slot}".lower()
-    handler = spec.calls.get("with_exec", ("", 0))[0].split("::")[-1] if spec else ""
+def hero_handlers(sources: list[tuple[str, str]]) -> dict[str, list[tuple[str, int, str]]]:
+    """Index function bodies and static effect arrays once, keeping ambiguous names distinct."""
+    handlers = defaultdict(list)
     for file, source in sources:
         for start, end in function_spans(source):
-            name = re.match(r"fn\s+(\w+)", source[start:])[1].lower()
-            if (name == handler.lower() or name.startswith(prefix)) and STRUCTURE_CODE.search(source, start, end):
-                return file, line_at(source, start)
-    return None
+            name = re.match(r"fn\s+(\w+)", source[start:end])[1]
+            handlers[name].append((file, line_at(source, start), source[start:end]))
+        for match in re.finditer(r"\b(?:static|const)\s+(\w+)\s*:[^=;]+=\s*&?\[", source):
+            end = closing(source, match.end() - 1)
+            handlers[match[1]].append((file, line_at(source, match.start()), source[match.start():end]))
+    return handlers
+
+
+def structure_handler(ability: str, spec: Optional[AbilitySpec], variable: str,
+                      handlers: dict) -> tuple[bool, Optional[tuple[str, int]]]:
+    """Look only in this slot's code, its helpers and explicit ability variable lookups."""
+    _, hero, slot = (ability.split("__") + ["", ""])[:3]
+    prefix = f"{hero}_{slot}".lower()
+    literal = f'"{variable}"'
+    pending = [(name, None) for name in handlers
+               if name.lower() == prefix or name.lower().startswith(prefix + "_")]
+    if spec:
+        for method in ("with_exec", "with_effects"):
+            if method in spec.calls:
+                expression, _ = spec.calls[method]
+                if literal in expression:
+                    return True, None
+                pending.append((expression.split("::")[-1], spec.file))
+
+    # Shared engine handlers can select a specific ability before reading its
+    # variable (e.g. Skaarf A). Bind the lookup to the same receiver.
+    direct = re.compile(rf'\.var3?\(\s*"{re.escape(ability)}"\s*,[^,;]+,\s*{re.escape(literal)}\s*,')
+    selected = re.compile(rf'let\s+(\w+)\s*=\s*\w+\.vars\(\s*"{re.escape(ability)}"[^;]*;')
+    for entries in handlers.values():
+        for _, _, body in entries:
+            if literal not in body:
+                continue
+            if direct.search(body):
+                return True, None
+            for lookup in selected.finditer(body):
+                following = body[lookup.end():].lstrip()
+                if re.match(rf'[^;{{}}]*\b{lookup[1]}\.var\(\s*{re.escape(literal)}\s*,', following):
+                    return True, None
+
+    branch = None
+    visited = set()
+    while pending:
+        name, caller = pending.pop()
+        entries = handlers.get(name, ())
+        if len(entries) > 1:
+            entries = [entry for entry in entries if entry[0] == caller]
+        if len(entries) != 1:
+            continue
+        file, line, body = entries[0]
+        if (file, line, name) in visited:
+            continue
+        visited.add((file, line, name))
+        if literal in body:
+            return True, None
+        code = re.sub(r'"[^"]*"', '""', body)
+        if STRUCTURE_CODE.search(code) and not branch:
+            branch = file, line
+        # Follow named helpers. Generic receiver methods can dispatch to an
+        # unrelated implementation with the same name.
+        for called in re.findall(r"(?<![.\w])(\w+)\s*\(", code):
+            if called in handlers and called != name:
+                pending.append((called, file))
+        # Summon effects dispatch through a species-specific helper in engine/summon.rs.
+        for species in re.findall(r"species:\s*Species::(\w+)", code):
+            pending.append((f"for_{species.lower()}", file))
+    return False, branch
 
 
 # ---------------------------------------------------------------------- Reports
