@@ -13,6 +13,7 @@ mod alpha;
 mod ardan_strike;
 mod ardan_vanguard;
 mod bulwark;
+mod caine;
 mod cast_points;
 mod celeste;
 mod chakram;

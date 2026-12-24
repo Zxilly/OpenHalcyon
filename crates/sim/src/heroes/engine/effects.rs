@@ -1311,6 +1311,10 @@ impl KitEffect {
                         army,
                     )
                 };
+                // 8033dd36: all 35 Triple Tap contacts with turret 2015 deal
+                // 162.5 weapon damage before armor (#11185: 162.5 / 1.32).
+                let caine_a = owner_tid == EntityTemplate::Caine.as_raw()
+                    && *ability_slot == AbilitySlot::A.idx() as u8;
                 let mut hit_targets = Vec::new();
                 for j in 0..world.entities.len() {
                     let e = &world.entities[j];
@@ -1319,11 +1323,12 @@ impl KitEffect {
                         || world.is_untargetable(j)
                         || (heroes_only_shot && e.kind != Kind::Hero)
                         || (spear && e.kind == Kind::Minion && e.owner.is_none())
-                        || (card && world.structure_protected(e))
+                        || ((card || caine_a) && world.structure_protected(e))
                         || !(matches!(e.kind, Kind::Hero | Kind::Minion | Kind::Neutral)
                             || (owner_kestrel_pierce_turrets && e.kind == Kind::Tower)
                             || ((spear
                                 || card
+                                || caine_a
                                 || mojo
                                 || spitfire
                                 || shade.is_some()
@@ -1380,8 +1385,7 @@ impl KitEffect {
                             | ProjectileImpact::ChurnwalkerChain { .. }
                             | ProjectileImpact::YatesHook { .. }
                     )
-                    || owner_tid == EntityTemplate::Caine.as_raw()
-                        && *ability_slot == AbilitySlot::A.idx() as u8;
+                    || caine_a;
                 let stops_at_neutral =
                     owner_tid == EntityTemplate::Reza.as_raw() && *ability_slot == 0;
                 if regular_barrage || swept {
@@ -1515,10 +1519,11 @@ impl KitEffect {
                                 let v = ctx.vars("Ability__Skaarf__A", *rank);
                                 raw *= 1. - v.var("OutOfTurretRangeDamageReduction", [0.33; 5]);
                             }
-                        } else if mojo || wait_for_it || arcane || wind {
+                        } else if mojo || wait_for_it || arcane || wind || caine_a {
                             // Bad Mojo hits towers and crystals for its full base
                             // value. Both waves of Wait for It also deal full
-                            // damage to structures (ARAL 06 #17834 and #17948).
+                            // damage to structures (ARAL 06 #17834 and #17948), as
+                            // does Triple Tap.
                             if matches!(kind, Kind::Minion | Kind::Neutral) {
                                 raw *= *minion_mult;
                             }

@@ -8875,6 +8875,113 @@ fn caine_triple_tap_spends_at_launch_and_reduces_once_more_only_on_hit() {
 }
 
 #[test]
+fn caine_triple_tap_deals_full_weapon_damage_to_the_first_unprotected_turret() {
+    use crate::heroes::engine::KitEffect;
+    use crate::{ARAL_FIRST_STATIC_ACTOR, ARAL_SIDE_SLOTS, CaineImpact, ImpactEffect};
+
+    // Per-side ARAL slots: the outer turret guards the next one inward.
+    const OUTER_TURRET: u32 = 7;
+    const GUARDED_TURRET: u32 = 6;
+    // 8033dd36 #11185 and #14849: 162.5 on a bare minion, 123.11 on turret
+    // 2015 with 32 armor.
+    const TURRET_ARMOR: f32 = 32.;
+
+    // Damage and slow count of one volley along x, by victim.
+    let volley = |aimed_at: u32, armor: f32| {
+        let data = GameData::builtin();
+        let mut world = World::from_data(915, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.select_hero(0, "Caine", data).unwrap();
+        world.enable_builtin_hero_kits();
+        let caine = world.entities[0].id;
+        world.start_aral_caine(caine).unwrap();
+        // Past the two-second opening reload.
+        world.tick = 60;
+        world.entities[0].item_stats.bonus_weapon = 100.;
+        let target = world.index(aimed_at).unwrap();
+        world.entities[target].stats.armor = armor;
+        // Empty space, one structure or hero in front of Caine and another
+        // enemy hero in line behind it.
+        let behind = (1..6)
+            .rev()
+            .find(|&i| world.entities[i].team != 0 && world.entities[i].id != aimed_at)
+            .unwrap();
+        world.entities[behind].stats.armor = 0.;
+        for (index, x) in [(0, 0.), (target, 3.), (behind, 6.)] {
+            world.entities.set_position(index, Position { x, y: 30. });
+        }
+        let behind = world.entities[behind].id;
+        let mut events = vec![];
+        world
+            .kit_execute_release(
+                0,
+                AbilitySlot::A,
+                1,
+                CastTarget::Point(Position { x: 8., y: 30. }),
+                &mut events,
+            )
+            .unwrap();
+        for _ in 0..20 {
+            world.tick += 1;
+            world.advance_spell_family::<KitEffect>(&mut events);
+        }
+        let hits: Vec<_> = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Combat(CombatEvent::Damage {
+                    source,
+                    target,
+                    amount,
+                    effect,
+                    ..
+                }) if source == caine => {
+                    assert_eq!(effect, ImpactEffect::CaineBullet);
+                    Some((target, amount))
+                }
+                _ => None,
+            })
+            .collect();
+        let slows: Vec<_> = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Combat(CombatEvent::CaineImpact {
+                    source,
+                    target,
+                    effect: CaineImpact::Slow { ticks: 40, .. },
+                }) if source == caine => Some(target),
+                _ => None,
+            })
+            .collect();
+        (hits, slows, behind)
+    };
+
+    let first_enemy = ARAL_FIRST_STATIC_ACTOR + u32::from(ARAL_SIDE_SLOTS);
+    let enemy_hero = {
+        let world = World::new(915, 6);
+        world.entities.iter().find(|e| e.team == 1).unwrap().id
+    };
+    let (bare, slows, _) = volley(enemy_hero, 0.);
+    assert_eq!(slows, [enemy_hero; 3]);
+    let raw = bare[0].1;
+    assert_eq!(bare, [(enemy_hero, raw); 3]);
+
+    let turret = first_enemy + OUTER_TURRET;
+    let (hits, slows, _) = volley(turret, TURRET_ARMOR);
+    assert_eq!(slows, [turret; 3]);
+    assert_eq!(hits.len(), 3, "{hits:?}");
+    for (target, amount) in hits {
+        assert_eq!(target, turret);
+        assert!((amount - raw / 1.32).abs() < 0.01, "{amount}");
+    }
+
+    // A guarded turret neither takes nor blocks the bullets.
+    let (hits, slows, behind) = volley(first_enemy + GUARDED_TURRET, TURRET_ARMOR);
+    assert_eq!(hits, [(behind, raw); 3]);
+    assert_eq!(slows, [behind; 3]);
+}
+
+#[test]
 fn caine_short_volleys_finish_on_their_last_bullet_and_an_emptied_clip_does_not() {
     use crate::CaineAmmo;
     use crate::heroes::engine::KitEffect;
