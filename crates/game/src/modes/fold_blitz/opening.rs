@@ -596,15 +596,17 @@ fn append_opening_with_slot(
                 declared.insert(e.id);
                 messages::append_hero_snapshot(batch, &room.world, e);
                 super::tick_sync::append_blitz_score_snapshot(batch, e);
+                if !initial {
+                    if standard_blitz {
+                        scene::hero_passives::standard_blitz(&room.world, e, batch);
+                    } else if blitz {
+                        scene::spawn_stage::opening_blitz_mode_buffs(&room.world, e.id, batch);
+                    }
+                }
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(batch, &room.world, e.id);
                 } else {
                     if !initial {
-                        if standard_blitz {
-                            scene::hero_passives::standard_blitz(&room.world, e, batch);
-                        } else if blitz {
-                            scene::spawn_stage::opening_blitz_mode_buffs(&room.world, e.id, batch);
-                        }
                         if room.standard_blitz_pvp() && room.world.blitz_prep_active() {
                             scene::spawn_stage::standard_blitz_pad(room, e.id, true, batch);
                         }

@@ -1429,6 +1429,12 @@ fn listed(failure: &Failure) -> bool {
                 && failure.phase == Phase::KeyframeSeek
         }
         Field::Elevation => !matches!(failure.queue, KnownQueue::CasualAral | KnownQueue::SoloBots),
+        // Solo Rise still restores a stat boost absent from Viola's live stream.
+        Field::Buff(def) if def == BuffDefinition::TalentBonusDamageAttackSpeed.as_raw() => {
+            failure.queue == KnownQueue::SoloBots
+                && failure.phase == Phase::PostReconnectSnapshot
+                && template == u32::from(EntityTemplate::Viola.as_raw())
+        }
         Field::Buff(definition) => LISTED_BUFFS
             .iter()
             .any(|&listed| listed as u16 == definition),
@@ -1442,8 +1448,6 @@ fn listed(failure: &Failure) -> bool {
 const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::AlphaCoreOverloadStacksBuff,
     BuffDefinition::AlphaCoreOverloadStacksDebuff,
-    BuffDefinition::AlphaPerkBasicAttackCooldownReduction,
-    BuffDefinition::AlphaPerkReboot,
     BuffDefinition::AlphaSelfDestruct,
     BuffDefinition::AmaelAChargeControl,
     BuffDefinition::AmaelACharged,
@@ -1452,15 +1456,11 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::ArdanASlow,
     BuffDefinition::ArdanArenaImmunity,
     BuffDefinition::ArdanBarrier,
-    BuffDefinition::ArdanPerkStimArmor,
     BuffDefinition::ArdanSpeedBoost,
     BuffDefinition::BaptistePerkSoulStacks,
     BuffDefinition::BaronASlow,
     BuffDefinition::BaronBQuickAttackAvailable,
     BuffDefinition::BaronPerkAAlternateTubes,
-    BuffDefinition::BaronPerkRangeBonusControl,
-    BuffDefinition::BaronPlaySpawnOrRespawnAnimation,
-    BuffDefinition::BlitzRegeneration,
     BuffDefinition::CaineAmmoControl,
     BuffDefinition::CaineAmmoPerk,
     BuffDefinition::CatherineStormguard,
@@ -1469,27 +1469,20 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::GloballyVisibleTrueSight,
     BuffDefinition::GwenBActiveSpeed,
     BuffDefinition::GwenBTravel,
-    BuffDefinition::GwenPerkPassive,
     BuffDefinition::GwenPerkReady,
     BuffDefinition::GwenSlow,
     BuffDefinition::GwenTravel,
     BuffDefinition::IdrisABarrier,
     BuffDefinition::IdrisABarrierLockout,
     BuffDefinition::IdrisAEmpoweredAttackAvailable,
-    BuffDefinition::IdrisPassiveBehaviors,
-    BuffDefinition::IdrisPathHandler,
-    BuffDefinition::IdrisStamina,
     BuffDefinition::IdrisStaminaPaused,
     BuffDefinition::ItemHealingFlask,
-    BuffDefinition::ItemProtectorContractBarrier,
-    BuffDefinition::ItemTravel,
     BuffDefinition::KoshkaHeroicPerkBloodRush,
     BuffDefinition::LanceEmpoweredAutoattackAvailable,
     BuffDefinition::LanceGuard,
     BuffDefinition::LanceStaminaPause,
     BuffDefinition::LeoPerkSpeedBoost,
     BuffDefinition::LyraBulwarkImmunity,
-    BuffDefinition::LyraPerkRangeBonusControl,
     BuffDefinition::LyraPortalRecentlyUsed,
     BuffDefinition::LyraSpiritFlameDetonateAvailable,
     BuffDefinition::LyraSpiritFlameSpeedBoost,
@@ -1509,7 +1502,6 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::SpawnStageMidMatchSpeedBoost,
     BuffDefinition::SpawnStageRecharge,
     BuffDefinition::SpeedDecayingUsingBuffVar,
-    BuffDefinition::TalentBonusDamageAttackSpeed,
     BuffDefinition::Taunt,
     BuffDefinition::TonyAChargedAttack1,
     BuffDefinition::TonyAChargedAttack2,
@@ -1517,7 +1509,6 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::TonyASpeedBoostAndDamage,
     BuffDefinition::TonyPerkBarrier,
     BuffDefinition::TonyPerkBarrierControl,
-    BuffDefinition::TonyPerkDurability,
     BuffDefinition::ViolaAShield,
     BuffDefinition::ViolaGrantTempesta,
     BuffDefinition::ViolaHarmonyNotes,
@@ -2156,6 +2147,62 @@ async fn lance_strafe_rejoin_and_spectator_attach_keep_the_first_live_handle_unt
         observer.ingest(&frame.batch, frame.tick);
     }
     assert!(stance(&observer).is_none());
+}
+
+#[tokio::test]
+async fn blitz_dead_idris_rejoins_with_the_same_passive_controllers() {
+    use BuffDefinition as Def;
+    let seed = HEROES.iter().position(|&hero| hero == "Idris").unwrap() as u64;
+    let mut client = Client::open(KnownQueue::BlitzBotsSolo, seed);
+    let (killer, idris) = {
+        let mut room = client.room.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        let enemy = heroes(&room)
+            .find(|&i| room.world.entities[i].team != room.world.entities[0].team)
+            .unwrap();
+        let actors = &mut room.world.entities;
+        for seat in 0..6 {
+            actors[seat].bot = false;
+        }
+        actors.set_position(0, Position { x: 0., y: 0. });
+        actors.set_position(enemy, Position { x: 1., y: 0. });
+        actors.set_hp(0, 1.);
+        (actors[enemy].id, actors[0].id)
+    };
+    client.step(&[(killer, Command::Attack(idris))]);
+    for _ in 0..3 * TICK_HZ {
+        if client.model.actors[&FIRST_HERO_ACTOR].life == ClientLifeState::Dead {
+            break;
+        }
+        client.step(&[]);
+    }
+    let controllers = |client: &Client| {
+        let actor = &client.model.actors[&FIRST_HERO_ACTOR];
+        assert_eq!(actor.life, ClientLifeState::Dead);
+        [
+            Def::IdrisPassiveBehaviors,
+            Def::IdrisStamina,
+            Def::IdrisPathHandler,
+            Def::ItemTravel,
+            Def::BlitzRegeneration,
+        ]
+        .map(|def| {
+            let mut buffs = actor
+                .buffs
+                .values()
+                .filter(|b| b.prefix.definition == def.as_raw());
+            let buff = buffs.next().unwrap_or_else(|| panic!("missing {def:?}"));
+            assert!(crate::modes::scene::hero_passives::persists_through_death(
+                buff.prefix
+            ));
+            assert!(buffs.next().is_none(), "duplicate {def:?}");
+            (buff.prefix, buff.wire_instance)
+        })
+    };
+    let live = controllers(&client);
+    client.disconnect();
+    client.connect();
+    assert_eq!(controllers(&client), live);
 }
 
 #[tokio::test]
