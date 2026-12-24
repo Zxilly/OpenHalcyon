@@ -302,7 +302,7 @@ fn test_data() -> Option<Arc<GameData>> {
     Some(Arc::clone(GameData::builtin()))
 }
 
-fn drain(rx: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
+pub(crate) fn drain(rx: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
     let mut out = Vec::new();
     while let Ok(d) = rx.try_recv() {
         out.extend(d.into_records());
@@ -310,6 +310,7 @@ fn drain(rx: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
     out
 }
 
+type LockedRoom = (Rooms, Uuid, Arc<Mutex<Room>>, mpsc::Receiver<Delivery>);
 type ConfirmedRoom = (
     Rooms,
     Uuid,
@@ -317,6 +318,22 @@ type ConfirmedRoom = (
     mpsc::Receiver<Delivery>,
     Vec<Message>,
 );
+
+/// Lock on the control stream and receive the opening on a separate data stream.
+pub(crate) fn attach_solo_data(mode: &str, heroes: &[&str]) -> ConfirmedRoom {
+    let (rooms, id, shared, _control_rx) =
+        lock_solo_roster(mode, Some(heroes), None, None, vec![0]);
+    let (data, rx) = mpsc::channel(32);
+    let opening = {
+        let mut room = shared.lock().unwrap();
+        let player = room.players[0];
+        let (_, channel, _, batch) = room.attach(player, data, watch::channel(false).0).unwrap();
+        assert_eq!(channel, 1);
+        assert_eq!(room.phase, RoomPhase::Running);
+        batch
+    };
+    (rooms, id, shared, rx, opening)
+}
 
 pub(crate) fn confirm_solo_room(
     mode: &str,
@@ -365,13 +382,13 @@ pub(crate) fn confirm_solo_roster(
     confirm_solo_roster_with_teams(mode, team_heroes, difficulty, seed_offset, Vec::new())
 }
 
-fn confirm_solo_roster_with_teams(
+fn lock_solo_roster(
     mode: &str,
     team_heroes: Option<&[&str]>,
     difficulty: Option<BotDifficulty>,
     seed_offset: Option<u64>,
     teams: Vec<u8>,
-) -> ConfirmedRoom {
+) -> LockedRoom {
     let rooms = Rooms::new(
         "127.0.0.1".parse().unwrap(),
         "127.0.0.1".into(),
@@ -402,8 +419,8 @@ fn confirm_solo_roster_with_teams(
         })
         .unwrap();
     let shared = rooms.room(id).unwrap();
-    let (tx, mut rx) = mpsc::channel(4096);
-    let opening = {
+    let (tx, rx) = mpsc::channel(4096);
+    {
         let mut room = shared.lock().unwrap();
         room.admitted = true;
         room.attach(player, tx, watch::channel(false).0).unwrap();
@@ -450,6 +467,21 @@ fn confirm_solo_roster_with_teams(
                 room.picks[seat].name = (*hero_name).into();
             }
         }
+    }
+    (rooms, id, shared, rx)
+}
+
+fn confirm_solo_roster_with_teams(
+    mode: &str,
+    team_heroes: Option<&[&str]>,
+    difficulty: Option<BotDifficulty>,
+    seed_offset: Option<u64>,
+    teams: Vec<u8>,
+) -> ConfirmedRoom {
+    let (rooms, id, shared, mut rx) =
+        lock_solo_roster(mode, team_heroes, difficulty, seed_offset, teams);
+    let opening = {
+        let mut room = shared.lock().unwrap();
         room.seats[0].loading_roster_sent = true;
         let _ = room.receive(0, 0, Message::known(Opcode::RequestSceneSnapshot, [0; 6]));
         let wire_hero = u32::from(wire_id(room.world.entities[0].id));

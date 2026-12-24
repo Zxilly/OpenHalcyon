@@ -233,9 +233,10 @@ pub(crate) fn populate_hero_spawn_body(
     }
     crate::replication::messages::populate_hero_world_fields(Some(&room.world), entity, body);
     // Without a dynamic scene both the opening and respawn declarations
-    // must name the fixed Rise slot addressed by subsequent paths.
+    // must name the fixed Rise or solo ARAL slot used by the live view.
     if body.slot == 0
-        && room.world.is_5v5_enabled()
+        && (room.world.is_5v5_enabled()
+            || room.known_queue == Some(KnownQueue::BattleRoyaleBotsSolo))
         && let Some(slot) = room.hero_slot(&entity)
     {
         body.slot = slot;

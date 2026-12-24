@@ -905,7 +905,7 @@ impl Room {
         if snapshot_tick.is_none() || !(self.is_standard_blitz() || self.legacy_aral()) {
             out.push(halcyon_protocol::StartMatchBody.encode());
             if solo {
-                scene::hero_passives::match_started(&self.world, out);
+                scene::hero_passives::match_started(self, out);
             }
         }
         if let Some(tick) = snapshot_tick {

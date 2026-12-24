@@ -171,8 +171,9 @@ pub(crate) struct Resume {
 
 impl Resume {
     pub(crate) fn capture(world: &World, viewer_team: Option<u8>) -> Vec<Self> {
-        // Solo Rise publishes live reboot transitions for both teams, even in fog.
-        let viewer_team = viewer_team.filter(|_| !world.is_solo_rise());
+        // Only ARAL masks opposing timers. Elsewhere the HeroSpawn check in
+        // append mirrors live delivery to seats that know the actor.
+        let viewer_team = viewer_team.filter(|_| world.is_aral_lane());
         world
             .entities
             .iter()
@@ -324,7 +325,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol_invariants_tests::confirm_solo_roster;
+    use crate::protocol_invariants_tests::{confirm_solo_roster, drain};
     use crate::transport::recording::keyframe::Snapshot;
 
     fn check_snapshots(room: &mut Room, opening: &Batch, actor: u32, definition: BuffDefinition) {
@@ -382,18 +383,76 @@ mod tests {
         }
     }
 
+    fn check_live_cooldown(room: &mut Room, actor: u32, live: &[Message]) {
+        let owner = u32::from(wire_id(actor));
+        let effects = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(|m| match m.fields().ok()? {
+                    halcyon_protocol::Fields::BuffApplication(b)
+                        if b.prefix.target == owner
+                            && b.prefix.definition == BuffDefinition::RebootCooldown.as_raw() =>
+                    {
+                        Some(b.prefix)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let applied = effects(live);
+        assert_eq!(applied.len(), 1);
+        let team = room.world.entities[0].team;
+        let mut restored = crate::modes::scene::solo_opening(room, 0).unwrap();
+        room.ability_wire
+            .append_reconnect_frames(&room.world, team, &mut restored);
+        assert_eq!(effects(&restored), applied);
+        let timers: Vec<_> = restored
+            .iter()
+            .filter(|m| m.is(Opcode::InitCooldown))
+            .filter_map(|m| InitCooldownBody::read_exact_or_padded(&m.body).ok())
+            .filter(|row| row.owner == owner && row.key == cooldowns::ALPHA_REBOOT_KEY)
+            .map(|row| row.value)
+            .collect();
+        assert_eq!(timers, [applied[0].duration()]);
+    }
+
     #[tokio::test]
     async fn blitz_snapshots_restore_both_reboot_phases_after_missed_transitions() {
-        let (_rooms, _, shared, _rx, opening) =
+        let (_rooms, _, shared, mut rx, opening) =
             confirm_solo_roster("blitz_bots_solo", Some(&["Alpha"]), None, None);
         let mut room = shared.lock().unwrap();
         room.world.tick = 60 * halcyon_sim::TICK_HZ;
         room.world.apply_true_damage(1, 50000.);
         room.world.tick += 4;
         check_snapshots(&mut room, &opening, 1, BuffDefinition::Rebooting);
-        room.world.apply_true_damage(1, 50000.);
+        let death = room.world.apply_true_damage(1, 50000.);
+        room.replicate(&death);
+        let live = drain(&mut rx);
+        let killed = live.iter().position(|m| m.is(Opcode::ActorDeath)).unwrap();
+        check_live_cooldown(&mut room, 1, &live[killed + 1..]);
         room.world.tick += 7;
         check_snapshots(&mut room, &opening, 1, BuffDefinition::RebootCooldown);
+    }
+
+    #[tokio::test]
+    async fn blitz_rejoin_keeps_a_declared_opponents_recovery_in_fog() {
+        let (_rooms, _, shared, mut rx, _) = confirm_solo_roster(
+            "blitz_bots_solo",
+            Some(&["Baron", "Idris", "Sanfeng", "Alpha"]),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        let team = room.world.entities[0].team;
+        let actor = room.world.entities[3].id;
+        assert_ne!(team, room.world.entities[3].team);
+        assert!(room.scene_views[0].knows(actor));
+        room.world.tick = 60 * halcyon_sim::TICK_HZ;
+        room.world.apply_true_damage(actor, 50000.);
+        room.world.tick += 7 * halcyon_sim::TICK_HZ / 2 - 1;
+        room.tick();
+        assert!(!room.world.visible_index(team, 3));
+        check_live_cooldown(&mut room, actor, &drain(&mut rx));
     }
 
     #[tokio::test]

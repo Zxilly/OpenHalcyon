@@ -249,10 +249,11 @@ pub(crate) fn controller_stack(hero: u32, definition: Buff, count: u32) -> Messa
     .expect("hero controller stack")
 }
 
-/// Rise and Blitz declare one stack before StartMatch, then reset the same
-/// controller. A reconnect declares the current count without replaying the reset.
-pub(crate) fn match_started(world: &World, out: &mut Vec<Message>) {
-    if world.is_aral_lane() || world.tick != 0 {
+/// Rise and Standard Blitz declare one stack, then reset the same controller.
+/// A reconnect declares the current count without replaying the reset.
+pub(crate) fn match_started(room: &crate::Room, out: &mut Vec<Message>) {
+    let world = &room.world;
+    if world.tick != 0 || !(world.is_5v5_enabled() || room.is_standard_blitz()) {
         return;
     }
     reset_amael_meters(world, out);
@@ -394,7 +395,9 @@ fn declaration(world: &World, hero: ActorView<'_>, mode: Mode, definition: Buff)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol_invariants_tests::confirm_solo_room;
+    use crate::protocol_invariants_tests::{
+        attach_solo_data, confirm_solo_room, confirm_solo_roster,
+    };
     use halcyon_protocol::{Fields, Opcode};
     use std::collections::BTreeSet;
 
@@ -502,7 +505,7 @@ mod tests {
             (1371, 1)
         );
         let mut updates = Vec::new();
-        match_started(&room.world, &mut updates);
+        match_started(&room, &mut updates);
         let reset = updates[0].buff_stack().unwrap();
         assert_eq!(
             (reset.target, reset.instance, reset.count),
@@ -511,7 +514,7 @@ mod tests {
         room.world.tick = 200;
         let mut reconnect = Vec::new();
         append(&room.world, room.world.entities.view(0), &mut reconnect);
-        match_started(&room.world, &mut reconnect);
+        match_started(&room, &mut reconnect);
         assert_eq!(reconnect.len(), 2);
         let Fields::BuffApplication(current) = reconnect[0].fields().unwrap() else {
             panic!("meter")
@@ -521,9 +524,52 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rise_and_blitz_reset_baptiste_and_amael_after_start_match_only() {
-        use crate::protocol_invariants_tests::confirm_solo_roster;
+    async fn solo_fold_starts_without_baptiste_or_amael_meter_resets() {
+        let (_rooms, _, shared, _rx, opening) = confirm_solo_roster(
+            "standard_bots_solo",
+            Some(&["Baptiste", "Amael"]),
+            None,
+            None,
+        );
+        let room = shared.lock().unwrap();
+        assert_eq!(room.world.entities[0].type_id, Hero::Baptiste.as_raw());
+        assert_eq!(room.world.entities[1].type_id, Hero::Amael.as_raw());
+        assert!(opening.iter().any(|m| m.is(Opcode::StartMatch)));
+        assert!(!opening.iter().any(|m| m.is(Opcode::ModifyBuffStack)));
+    }
 
+    #[tokio::test]
+    async fn blitz_data_opening_resets_declared_meters_without_start_match() {
+        let (_rooms, _, _, _rx, opening) =
+            attach_solo_data("blitz_bots_solo", &["Baptiste", "Amael"]);
+        assert!(!opening.iter().any(|m| m.is(Opcode::StartMatch)));
+        for definition in [Buff::BaptistePerkSoulStacks, Buff::AmaelEmpowerMeter] {
+            let (index, meter) = opening
+                .iter()
+                .enumerate()
+                .find_map(|(i, m)| {
+                    let Fields::BuffApplication(b) = m.fields().ok()? else {
+                        return None;
+                    };
+                    (b.prefix.definition == definition.as_raw()).then_some((i, b))
+                })
+                .unwrap();
+            assert_eq!(meter.extras.unwrap().stacks, 1);
+            let resets: Vec<_> = opening
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| {
+                    let stack = m.buff_stack()?;
+                    (stack.target == meter.prefix.target && stack.instance == meter.prefix.instance)
+                        .then_some((i > index, stack.count))
+                })
+                .collect();
+            assert_eq!(resets, [(true, 0)], "{definition:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn rise_and_blitz_reset_baptiste_and_amael_after_start_match_only() {
         for mode in ["5v5_bots_solo", "blitz_bots_solo"] {
             let (_rooms, _, shared, _rx, opening) =
                 confirm_solo_roster(mode, Some(&["Baptiste", "Amael"]), None, None);
@@ -535,7 +581,7 @@ mod tests {
             room.world.tick = 200;
             let reconnect = super::super::solo_opening(&mut room, 0).unwrap();
             let mut updates = Vec::new();
-            match_started(&room.world, &mut updates);
+            match_started(&room, &mut updates);
             assert!(updates.is_empty());
 
             for (seat, definition) in [

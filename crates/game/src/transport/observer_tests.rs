@@ -362,6 +362,75 @@ async fn bare_aral_observer_tracks_caine_ammo_only_for_declared_actors() {
 }
 
 #[tokio::test]
+async fn solo_aral_data_socket_registers_caine_for_bare_observer_ammo() {
+    use halcyon_protocol::{BuffDefinition, HeroSpawnBody};
+    use halcyon_sim::{CaineAmmo, CainePerk};
+
+    let (rooms, id, shared, _rx, _) =
+        crate::protocol_invariants_tests::attach_solo_data("battle_royale_bots_solo", &["Caine"]);
+    {
+        let mut room = shared.lock().unwrap();
+        room.tutorial_paused = true;
+        assert!(tower_aggro::ObserverScene::new(&room).is_none());
+    }
+    let (_socket, history) = rooms.attach_test_spectator(id).await;
+    let mut room = shared.lock().unwrap();
+    let actor = room.world.entities[0].id;
+    let owner = u32::from(wire_id(actor));
+    let instance = 9001;
+    for change in [
+        CaineAmmo::Load {
+            instance,
+            perk: CainePerk::Standard,
+            opening: true,
+            clear_empty: true,
+        },
+        CaineAmmo::Fire {
+            instance,
+            remaining: 5,
+            control: 9002,
+            empty: None,
+        },
+    ] {
+        room.world.tick += 1;
+        room.tick_observers(&[Event::Combat(CombatEvent::CaineAmmo { actor, change })]);
+    }
+    let slot = point_move::aral_slot(&room.world.entities[0]).unwrap();
+    drop(room);
+    let history = history.lock().unwrap();
+    let spawn = history.frames[0]
+        .batch
+        .iter()
+        .filter(|m| m.is(Opcode::HeroSpawn))
+        .filter_map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).ok())
+        .find(|hero| hero.actor == owner)
+        .unwrap();
+    assert_eq!(
+        spawn.template,
+        u32::from(halcyon_data::EntityTemplate::Caine.as_raw())
+    );
+    assert_eq!(spawn.slot, slot);
+    let mut ammo = history.frames.iter().skip(1).flat_map(|frame| &frame.batch);
+    let loaded = ammo
+        .find_map(|m| match m.fields().ok()? {
+            Fields::BuffApplication(b)
+                if b.prefix.target == owner
+                    && b.prefix.definition == BuffDefinition::CaineAmmoPerk.as_raw() =>
+            {
+                Some(b)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(loaded.extras.unwrap().stacks, 6);
+    let shot = ammo
+        .filter_map(Message::buff_stack)
+        .find(|s| s.target == owner && s.instance == loaded.prefix.instance)
+        .unwrap();
+    assert_eq!(shot.count, 5);
+}
+
+#[tokio::test]
 async fn caine_observers_restore_only_their_missing_clip_before_its_first_shot() {
     use halcyon_sim::{CAINE_RELOAD_TICKS, CaineAmmo};
     let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "localhost".into(), 1, None);

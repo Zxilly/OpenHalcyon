@@ -1509,7 +1509,7 @@ pub(crate) fn append_combat_with_source(
     if let halcyon_sim::Event::Lifecycle(LifecycleEvent::Death { id, killer }) = *event
         && (1..=10).contains(&id)
     {
-        if (world.is_5v5_enabled() || world.is_aral_lane())
+        if (world.is_5v5_enabled() || world.is_aral_lane() || world.blitz_state().is_some())
             && let Some((instance, seconds)) = world.alpha_failed_reboot(id)
         {
             crate::abilities::legacy::reboot::append_failed(out, id, instance, seconds);

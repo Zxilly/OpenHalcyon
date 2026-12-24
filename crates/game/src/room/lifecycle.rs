@@ -106,9 +106,7 @@ impl Room {
         }
         aral::inventory::append_starters(self, &mut records);
         records.push(halcyon_protocol::StartMatchBody.encode());
-        if self.shared_rise_scene() || self.is_standard_blitz() {
-            scene::hero_passives::match_started(&self.world, &mut records);
-        }
+        scene::hero_passives::match_started(self, &mut records);
         let marker = transport::TeamBatch::new(records.clone());
         for (index, seat) in self.seats.iter().enumerate() {
             if echo_seat != Some(index)
@@ -348,6 +346,9 @@ impl Room {
                 crate::abilities::cooldowns::resume_starters(&self.world, idx, &mut batch);
                 self.ability_wire
                     .append_reconnect_frames(&self.world, team, &mut batch);
+            } else {
+                // The data header replaces the control stream's StartMatch.
+                scene::hero_passives::match_started(self, &mut batch);
             }
             self.scene_views[idx] = crate::replication::slots::tower_aggro::View::default();
             self.scene_views[idx].restore_scene(&self.world, &batch);
