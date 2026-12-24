@@ -1353,12 +1353,14 @@ fn land_impale(
     let hit = !hits.is_empty();
     // All the damage rows precede the immobilizations for a multi-target hit.
     for &j in &hits {
-        let effect = if ctx.room.is_aral_lane() {
-            crate::ImpactEffect::LanceImpale
-        } else {
-            crate::ImpactEffect::Standard
-        };
-        ctx.deal_damage_with_effect(j, damage, DamageSchool::Weapon, 0., false, effect);
+        ctx.deal_damage_with_effect(
+            j,
+            damage,
+            DamageSchool::Weapon,
+            0.,
+            false,
+            crate::ImpactEffect::LanceImpale,
+        );
     }
     for j in hits {
         if ctx.room.entities.hp(j) > 0. && !ctx.room.structure_protected(&ctx.room.entities[j]) {

@@ -860,3 +860,155 @@ async fn rise_only_observed_area_impacts_reveal_heroes_and_towers() {
         }
     }
 }
+
+/// Sight grants written before one impact, as source, target and duration.
+fn short_sight(world: &World, effect: ImpactEffect, target: u32) -> Vec<(u32, u32, u16)> {
+    let mut state = AbilityWireState::default();
+    let Some(envelope) =
+        reveal::Contacts::default().damage(world, &mut state, &damage(1, target, effect))
+    else {
+        return Vec::new();
+    };
+    assert!(envelope.after.is_none());
+    envelope
+        .before
+        .iter()
+        .map(|message| {
+            assert!(message.is(Opcode::ApplyBuffCompact));
+            assert_eq!(message.body.len(), 22);
+            let prefix = buff(message).prefix;
+            assert_eq!(
+                prefix.definition,
+                BuffDefinition::RevealToBestowersTeam.as_raw()
+            );
+            (prefix.source, prefix.target, prefix.duration_bits)
+        })
+        .collect()
+}
+
+#[test]
+fn caine_bullet_and_lance_impale_emit_def62_on_heroes_and_turrets() {
+    for (hero, effect) in [
+        (EntityTemplate::Caine, ImpactEffect::CaineBullet),
+        (EntityTemplate::Lance, ImpactEffect::LanceImpale),
+    ] {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.entities[0].type_id = hero.as_raw();
+        let enemy = |kind| {
+            world
+                .entities
+                .iter()
+                .position(|e| e.kind == kind && e.team != world.entities[0].team)
+                .unwrap()
+        };
+        let (rival, turret) = (enemy(Kind::Hero), enemy(Kind::Tower));
+        let at = world.entities.position(0);
+        for index in [rival, turret] {
+            world.entities.set_position(index, at);
+        }
+        let [rival, turret] = [rival, turret].map(|index| world.entities[index].id);
+        let [rival_wire, turret_wire] = [rival, turret].map(|id| u32::from(wire_id(id)));
+        // The victim's grant on the attacker comes first in every pair.
+        assert_eq!(
+            short_sight(&world, effect, rival),
+            [(rival_wire, 1500, 0x3e00), (1500, rival_wire, 0x3e00)],
+            "{effect:?}"
+        );
+        assert_eq!(
+            short_sight(&world, effect, turret),
+            [(1500, turret_wire, 0x3e00)],
+            "{effect:?}"
+        );
+    }
+}
+
+/// 8033dd36 #11184, Caine 1500 against turret 2015.
+#[test]
+fn turret_short_sight_matches_the_recorded_compact_grant() {
+    let recorded = Message::new(
+        Opcode::ApplyBuffCompact.into(),
+        vec![
+            0, 0, 7, 0xdf, 0, 0, 5, 0xdc, 0x3e, 0, 0, 0, 0x14, 0xee, 0, 0x3e, 0, 0, 0, 0, 0, 0,
+        ],
+    );
+    let mut out = Vec::new();
+    impact_sight(&mut out, 1, 516, 0x14ee, Kind::Tower);
+    let [grant]: [Message; 1] = out.try_into().unwrap();
+    let (sent, original) = (buff(&grant).prefix, buff(&recorded).prefix);
+    assert_eq!(
+        (
+            sent.source,
+            sent.target,
+            sent.duration_bits,
+            sent.definition
+        ),
+        (
+            original.source,
+            original.target,
+            original.duration_bits,
+            original.definition
+        )
+    );
+}
+
+#[tokio::test]
+async fn inara_dance_of_leaves_and_idris_chakram_emit_def62_on_solo_rise_turrets() {
+    for (hero, effect) in [
+        (EntityTemplate::Inara, ImpactEffect::InaraDanceOfLeaves),
+        (EntityTemplate::Inara, ImpactEffect::InaraBanishingKick),
+        (EntityTemplate::Idris, ImpactEffect::IdrisChakram),
+        (EntityTemplate::Lance, ImpactEffect::LanceImpale),
+        (EntityTemplate::Lance, ImpactEffect::LanceWall),
+        (EntityTemplate::Lance, ImpactEffect::LanceRollout),
+        (EntityTemplate::Ringo, ImpactEffect::RingoAchillesShot),
+        (EntityTemplate::Caine, ImpactEffect::CaineBullet),
+    ] {
+        let (shared, _rx0, _rx1, _rx5) = setup_5v5_room_with_two_peers(hero.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        assert!(room.world.impact_sight(effect).is_short(), "{effect:?}");
+        for (kind, pairs) in [
+            (Kind::Hero, vec![(1505, 1500), (1500, 1505)]),
+            (Kind::Tower, vec![(1500, 1505)]),
+            (Kind::Minion, vec![]),
+        ] {
+            room.world.entities[5].kind = kind;
+            let mut state = AbilityWireState::default();
+            let frames = project_damage(&mut room, &mut state, &[damage(1, 6, effect)]);
+            let messages = &frames[0].phase4_impacts_health;
+            let (impact, grants) = messages.split_last().unwrap();
+            assert!(impact.is(Opcode::HealthImpact), "{effect:?} {kind:?}");
+            assert_eq!(
+                grants
+                    .iter()
+                    .map(|message| {
+                        let prefix = buff(message).prefix;
+                        assert_eq!((prefix.definition, prefix.duration_bits), (62, 0x3e00));
+                        (prefix.source, prefix.target)
+                    })
+                    .collect::<Vec<_>>(),
+                pairs,
+                "{effect:?} {kind:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn rise_gythian_wall_components_share_one_pair_of_grants() {
+    let (shared, _rx0, _rx1, _rx5) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Lance.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let hit = damage(1, 6, ImpactEffect::LanceWall);
+    let frames = project_damage(&mut room, &mut state, &[hit.clone(), hit]);
+    let messages = &frames[0].phase4_impacts_health;
+    assert_eq!(messages.len(), 4);
+    assert!(
+        messages[..2]
+            .iter()
+            .all(|m| buff(m).prefix.definition == 62)
+    );
+    assert!(messages[2..].iter().all(|m| m.is(Opcode::HealthImpact)));
+}

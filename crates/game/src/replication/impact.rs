@@ -220,6 +220,12 @@ impl ImpactStyle {
         } else {
             base
         };
+        // Short sight that ARAL and Solo Rise share.
+        let sighted_hit = if matches!(mode, Aral | Rise) {
+            base.cue(SightCue::Contact)
+        } else {
+            base
+        };
         match effect {
             YlvaCrimsonFang => aral_hit.word(CRYSTAL_ABILITY_PRESENTATION),
             YlvaCrimsonFangFollowup | AmaelDash { reveal: None } => {
@@ -244,9 +250,13 @@ impl ImpactStyle {
             LanceStrike {
                 secondary: true, ..
             } => base.word(LANCE_SPEAR_SECONDARY),
-            LanceImpale => base.word(AREA_IMPACT),
+            // ff8a37e1 #32388, #93769. One grant on a turret, a pair on a hero.
+            LanceImpale => sighted_hit.word(AREA_IMPACT),
             // ARAL 04 #70725..70733 includes both snap and piranha hits.
             LorelaiFishFood { .. } => base.word(LORELAI_FISH_FOOD),
+            // ARAL opens its contact before the damage. Elsewhere both
+            // components of one hit share a single pair of grants.
+            LanceWall if mode == Rise => base.word(LANCE_WALL).cue(SightCue::OncePerPair),
             LanceWall => base.word(LANCE_WALL),
             LanceRollBonus {
                 follows_weapon: true,
@@ -256,12 +266,13 @@ impl ImpactStyle {
             } => base.word(STANDARD_PRESENTATION),
             // ARAL 02 #18419..21, #26353..55, #27860 and #28913..15. A hero
             // gets the pair of short reciprocal sight grants, a minion none.
-            LanceRollout => aral_hit.word(LANCE_ROLLOUT).class(HealthImpactType::Weapon),
+            LanceRollout => sighted_hit
+                .word(LANCE_ROLLOUT)
+                .class(HealthImpactType::Weapon),
             // ARAL 02 #27457..61. Both minions have 74/crystal. Only
             // the hero receives a pair of short reciprocal sight grants.
             InaraBanishingKick | InaraDanceOfLeaves if mode == Aral => aral_hit.word(AREA_IMPACT),
-            IdrisChakram if mode != Rise => base.word(CHAKRAM_PRESENTATION).cue(SightCue::Contact),
-            IdrisChakram => base.word(CHAKRAM_PRESENTATION),
+            IdrisChakram => base.word(CHAKRAM_PRESENTATION).cue(SightCue::Contact),
             CelesteSolarStorm { .. } => base.word(SOLAR_STORM),
             SkyeVolley => base.word(SKYE_VOLLEY),
             RingoHellfireBurn => base
@@ -282,7 +293,9 @@ impl ImpactStyle {
             GlaiveTwistedBonus | ArdanStrikeCrystal | FoesplitterCrystal | VoxZoomCrystal => {
                 base.word(SECOND_COMPONENT)
             }
-            CaineBullet | GlaiveTwistedStroke | GlaiveAfterburn => base.word(EMPOWERED_STRIKE),
+            // 8033dd36 #11184..85.
+            CaineBullet => sighted_hit.word(EMPOWERED_STRIKE),
+            GlaiveTwistedStroke | GlaiveAfterburn => base.word(EMPOWERED_STRIKE),
             TonyFinalPunch if mode == Rise => base.word(EMPOWERED_STRIKE),
             // ARAL 00 #8419..26 and Rise c65272bb share all three words.
             AlphaCoreStrike if matches!(mode, Rise | Aral) => base.word(EMPOWERED_STRIKE),
@@ -310,7 +323,7 @@ impl ImpactStyle {
             RonaIntoTheFray | RonaRupturedGround | RonaRedMist | SkyeMissile => {
                 base.word(AREA_IMPACT)
             }
-            RingoAchillesShot => aral_hit
+            RingoAchillesShot => sighted_hit
                 .word(ACHILLES_SHOT)
                 .class(HealthImpactType::Crystal),
             Magnus { trigger, .. } => {
@@ -336,6 +349,7 @@ impl ImpactStyle {
                 .word(BONUS_HIT)
                 .class(HealthImpactType::StructureOrJungle),
             KarasWind { gust_ticks, .. } if mode == Aral => base.cue(SightCue::Gust(gust_ticks)),
+            InaraBanishingKick => sighted_hit,
             VoxWave | ArdanVanguard => aral_hit,
             Standard
             | LyraSigilPulse { .. }
@@ -350,7 +364,6 @@ impl ImpactStyle {
             | VaryaStrike
             | BaronMortar
             | InaraDanceOfLeaves
-            | InaraBanishingKick
             | LanceStrike {
                 secondary: false, ..
             }
@@ -485,7 +498,7 @@ mod tests {
             assert_eq!(sent, original, "#{n}");
             for (mode, sight) in [
                 (ImpactMode::Aral, SightCue::Contact),
-                (ImpactMode::Rise, SightCue::None),
+                (ImpactMode::Rise, SightCue::Contact),
             ] {
                 assert_eq!(
                     ImpactStyle::resolve(mode, ImpactEffect::LanceRollout, Some(hit)),
