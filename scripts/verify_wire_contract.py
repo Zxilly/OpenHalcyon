@@ -150,6 +150,7 @@ OP_CANCEL_ABILITY = 0x043C
 OP_ITEM_GRANT = 0x043D
 OP_APPLY_BUFF_COMPACT = 0x043E
 OP_APPLY_BUFF_EXTENDED = 0x043F
+OP_SHOW_FLYOUT = 0x0440
 OP_MOD_BUFF_DURATION = 0x0441
 OP_CANCEL_BUFF = 0x0445
 OP_TIMEOUT_BUFF = 0x0446
@@ -2246,7 +2247,218 @@ def aral_pad_reveals(records):
     return reveals
 
 
-def verify_replay(target: Path, include_partial: bool = False) -> dict:
+RESOURCE_BARRIER = 4
+RESOURCE_FORTIFIED = 5
+HERO_FORTIFIED_OFFSET = 342
+HERO_ELEVATION_OFFSET = 22
+SHIELD_TOLERANCE = 1.0
+BUFF_INSTANCE_ADVISORY = 1 << 16
+UNBOUNDED_GRANT = float("inf")
+ORPHAN_GRACE_SECONDS = 15.0
+RESPAWN_APPROACH_FLAG = 1
+ELEVATED_MODES = (b"GameMode_Aral_", b"GameMode_5v5_")
+FLYOUT = struct.Struct(">IHI")
+FLYOUT_NO_PARAMETER = 0xFFFFFFFF
+FLYOUT_LAST_STATUS = 19
+FLYOUT_LAST_SELECTOR = 24
+
+
+def snapshot_rows(records):
+    """Yield records with a flag for rows that belong to a chunk checkpoint.
+
+    A checkpoint is every row at the first timestamp of a chunk, up to 0470.
+    Rows after 0470 in the same tick are live again.
+    """
+    chunk = start = None
+    snapshot = False
+    for ci, t, op, body in records:
+        if ci != chunk:
+            chunk, start, snapshot = ci, t, True
+        snapshot = snapshot and t == start
+        yield ci, t, op, body, snapshot
+        if op == OP_SCENE_LOADED_DISMISS:
+            snapshot = False
+
+
+def shield_balance_check(records):
+    """Follow both shield pools through grants, absorbed damage and checkpoints.
+
+    The client absorbs 041E damage itself. In official Rise c65272bb actor 1517
+    holds 90 barrier at 49.21 s and 70.8 at the 50.04 s checkpoint, without a
+    041D between them. Fortified health absorbs before the barrier.
+    """
+    pools = {}
+    barrier_sets, underflows, changes = [], [], 0
+    for ci, t, op, body, snapshot in snapshot_rows(records):
+        if op == OP_HERO_SPAWN and len(body) >= HERO_FORTIFIED_OFFSET + 4:
+            actor = struct.unpack_from(">I", body, HERO_ACTOR_OFFSET)[0]
+            barrier, fortified = struct.unpack_from(">ff", body, HERO_BARRIER_OFFSET)
+            pools[actor] = {RESOURCE_BARRIER: barrier, RESOURCE_FORTIFIED: fortified}
+        elif op == OP_ACTOR_DEATH and len(body) >= 4:
+            actor = struct.unpack_from(">I", body)[0]
+            if actor in pools:
+                pools[actor] = {RESOURCE_BARRIER: 0.0, RESOURCE_FORTIFIED: 0.0}
+        elif op == OP_HEALTH_IMPACT and len(body) >= 12:
+            actor, _, operand = struct.unpack_from(">IIf", body)
+            if actor in pools:
+                damage = max(0.0, -operand)
+                for index in (RESOURCE_FORTIFIED, RESOURCE_BARRIER):
+                    absorbed = min(pools[actor][index], damage)
+                    pools[actor][index] -= absorbed
+                    damage -= absorbed
+        elif op == OP_MOD_RES and len(body) >= 10:
+            actor, value, index, mode = struct.unpack_from(">IfBB", body)
+            # Only a hero declaration supplies a complete opening balance.
+            if actor not in pools or index not in (RESOURCE_BARRIER, RESOURCE_FORTIFIED):
+                continue
+            changes += 1
+            if mode == 1:
+                if index == RESOURCE_BARRIER and not snapshot and not (ci == 0 and t < 1.0):
+                    barrier_sets.append(f"t={t:.2f} actor {actor} = {value:.1f}")
+                pools[actor][index] = value
+                continue
+            balance = pools[actor][index] + value
+            if balance < -SHIELD_TOLERANCE:
+                name = "barrier" if index == RESOURCE_BARRIER else "fortified"
+                underflows.append(f"t={t:.2f} actor {actor} {name} {balance:.1f}")
+            pools[actor][index] = max(0.0, balance)
+    return {
+        "pass": not barrier_sets and not underflows,
+        "value": (f"{changes} changes, live_set_mode_1={len(barrier_sets)}, underflows={len(underflows)}"
+                  + (f" {(barrier_sets + underflows)[:3]}" if barrier_sets or underflows else "")),
+        "samples": (barrier_sets + underflows)[:6],
+    }
+
+
+def buff_lifecycle_check(records):
+    """Check that a buff instance names one live grant on one actor.
+
+    The wire field is 32 bits wide. The official counter also grows with the
+    match: c65272bb reaches 17396 in 134 s. IDs past 16 bits are therefore
+    counted, not rejected.
+
+    c65272bb never grants a live instance again and never cancels an unknown one.
+    Every r24 recording does both, so these known defects are advisories. Use
+    `--strict-advisories` to reject them.
+    """
+    live, seen = {}, set()
+    invalid, renewed, orphans = [], [], []
+    highest = wide = 0
+    first_time = records[0][1] if records else 0.0
+    for ci, t, op, body, snapshot in snapshot_rows(records):
+        if op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= BUFF_PREFIX.size:
+            actor, _, bits, instance, definition = BUFF_PREFIX.unpack_from(body)
+            if instance == 0:
+                invalid.append(f"t={t:.2f} actor {actor} def {definition}")
+            highest = max(highest, instance)
+            wide += instance >= BUFF_INSTANCE_ADVISORY
+            seconds = struct.unpack(">e", struct.pack(">H", bits))[0]
+            # The client drops a finite grant itself. Allow the final ticks.
+            expires = t + seconds + 0.5 if 0 <= seconds < UNBOUNDED_GRANT else UNBOUNDED_GRANT
+            previous = live.get((actor, instance))
+            if not snapshot and previous and t <= previous[1]:
+                row = f"t={t:.2f} actor {actor} instance {instance} def {previous[0]}->{definition}"
+                (renewed if previous[0] == definition else invalid).append(row)
+            live[actor, instance] = definition, expires
+            seen.add((actor, instance))
+        elif op == OP_MOD_BUFF_DURATION and len(body) >= 12:
+            actor, instance, seconds = struct.unpack_from(">IIf", body)
+            if (actor, instance) in live:
+                expires = t + seconds + 0.5 if seconds >= 0 else UNBOUNDED_GRANT
+                live[actor, instance] = live[actor, instance][0], expires
+        elif op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+            key = struct.unpack_from(">II", body)
+            # A recording can open after some of its buffs were granted.
+            if key not in seen and t >= first_time + ORPHAN_GRACE_SECONDS:
+                orphans.append(f"t={t:.2f} actor {key[0]} instance {key[1]}")
+            live.pop(key, None)
+        elif op == OP_DESTROY_ENTITY and len(body) >= 4:
+            actor = struct.unpack_from(">I", body)[0]
+            for key in [key for key in live if key[0] == actor]:
+                del live[key]
+    known = renewed + orphans
+    return {
+        "pass": not invalid,
+        "value": (f"{len(seen)} instances, invalid={len(invalid)}, renewed_live={len(renewed)}, "
+                  f"orphan_cancels={len(orphans)}, max_id={highest}, wide_ids={wide}"
+                  + (f" {invalid[:3]}" if invalid else "")),
+        "advisory": (f"{len(renewed)} grants reuse a live instance, {len(orphans)} cancels name an unknown one: "
+                     f"{(renewed[:2] + orphans[:2])}") if known else None,
+        "samples": (invalid + known)[:6],
+    }
+
+
+def elevation_check(records):
+    """Reject a zero ground height for heroes on raised ARAL and 5v5 maps.
+
+    Official 5v5 respawn approaches are 0409 rows with flag 1 and y=0 (6 of 6 in
+    c65272bb), so only other relocations must carry the terrain height.
+    """
+    elevated = False
+    heights, collapses, checked = {}, [], 0
+    # In ARAL the lane is at 0.037. A declaration that still has the fountain
+    # height after a stop at the same place restored an old elevation.
+    stops, stale = {}, []
+    for ci, t, op, body, _ in snapshot_rows(records):
+        if op == OP_MATCH_SETTINGS:
+            elevated = any(mode in body for mode in ELEVATED_MODES)
+            continue
+        flag = None
+        if op == OP_HERO_SPAWN and len(body) >= 30:
+            actor = struct.unpack_from(">I", body, HERO_ACTOR_OFFSET)[0]
+            x, y, z = struct.unpack_from(">fff", body, HERO_ELEVATION_OFFSET - 4)
+            heights.setdefault(actor, y)
+            stop = stops.get(actor)
+            if stop and max(abs(stop[0] - x), abs(stop[2] - z)) < 0.05 and abs(stop[1] - y) > 0.2:
+                stale.append(f"t={t:.2f} actor {actor} y={y:.3f}, stopped at y={stop[1]:.3f}")
+        elif op in (OP_AUTO_MOVE, OP_TELEPORT_TO, OP_DETONATE_PROJ, OP_STOP_ACTOR, OP_MOVE_CORR) and len(body) >= 12:
+            actor = struct.unpack_from(">I", body)[0]
+            if op == OP_STOP_ACTOR and len(body) >= 16:
+                stops[actor] = struct.unpack_from(">fff", body, 4)
+                continue
+            if op == OP_MOVE_CORR:
+                stops.pop(actor, None)
+                continue
+            stops.pop(actor, None)
+            offset = 12 if op == OP_AUTO_MOVE else 8
+            if len(body) < offset + 4:
+                continue
+            y = struct.unpack_from(">f", body, offset)[0]
+            flag = body[16] if op == OP_TELEPORT_TO and len(body) > 16 else None
+        else:
+            continue
+        if actor not in heights or not elevated:
+            continue
+        checked += 1
+        if y == 0.0 and not (op == OP_TELEPORT_TO and flag == RESPAWN_APPROACH_FLAG):
+            collapses.append(f"t={t:.2f} actor {actor} {op:04X}")
+    return {
+        "pass": not collapses,
+        "value": (f"{checked} hero heights on raised ground, {len(collapses)} at y=0"
+                  + (f" {collapses[:3]}" if collapses else "")) if elevated else "flat map",
+        "advisory": f"{len(stale)} hero declarations keep an old elevation: {stale[:3]}" if stale else None,
+        "samples": collapses[:6],
+    }
+
+
+def status_flyout_check(records):
+    """0440 status text has no parameter. Score and end-of-game text can have one."""
+    total, invalid = 0, []
+    for _, t, op, body in records:
+        if op != OP_SHOW_FLYOUT or len(body) < FLYOUT.size:
+            continue
+        actor, selector, parameter = FLYOUT.unpack_from(body)
+        total += 1
+        if selector > FLYOUT_LAST_SELECTOR or selector <= FLYOUT_LAST_STATUS and parameter != FLYOUT_NO_PARAMETER:
+            invalid.append(f"t={t:.2f} actor {actor} selector {selector} parameter {parameter:#x}")
+    return {
+        "pass": not invalid,
+        "value": f"{total} flyouts, {len(invalid)} invalid" + (f" {invalid[:3]}" if invalid else ""),
+        "samples": invalid[:6],
+    }
+
+
+def verify_replay(target: Path, include_partial: bool = False, strict_advisories: bool = False) -> dict:
     source_kind, files = resolve_vgr_files(target, include_partial=include_partial)
     records = read_all_records(files)
     if not records:
@@ -4517,6 +4729,10 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
             "threshold": "<= 5.0% placeholder operand==14",
         },
         "checkpoint_attack_reveals_unique": attack_reveal_checkpoint_check(records),
+        "barrier_fortified_delta_conservation": shield_balance_check(records),
+        "buff_instance_lifecycle_valid": buff_lifecycle_check(records),
+        "terrain_elevation_preserved": elevation_check(records),
+        "flyout_0440_status_parameter_valid": status_flyout_check(records),
         "buff_0441_no_flood": {
             "pass": buff_0441_non_stack_per_min <= 15.0 and buff_0441_def61 == 0,
             "value": f"{buff_0441_non_stack} non-stack ({buff_0441_non_stack_per_min:.1f}/min, def61={buff_0441_def61}, raw={buff_0441_total})",
@@ -4733,6 +4949,9 @@ def verify_replay(target: Path, include_partial: bool = False) -> dict:
         checks["rise_scene_actors"] = rise_scene_check(
             records, rise_scene_chunks, simulation_clock=source_kind == "manifest:5v5_bots_solo",
         )
+    if strict_advisories:
+        for check in checks.values():
+            check["pass"] = check["pass"] and not check.get("advisory")
     overall_pass = all(c["pass"] for c in checks.values())
     passed_count = sum(1 for c in checks.values() if c["pass"])
 
@@ -4945,6 +5164,8 @@ def print_report(result: dict) -> None:
     for name, info in result["checks"].items():
         tag = "PASS" if info["pass"] else "FAIL"
         print(f"  [{tag}] {name:<32} {info['value']}")
+        if info.get("advisory"):
+            print(f"  [NOTE] {name:<32} {info['advisory']}")
 
     mv = result["metrics"]["movement"]
     if mv["top_fast_segments"]:
@@ -5077,10 +5298,15 @@ def main() -> int:
     parser.add_argument("targets", nargs="+", type=Path, help="One or more replay directories or `.vgr` files")
     parser.add_argument("--include-partial", action="store_true", help="Include .vgr.partial chunks when scanning directories")
     parser.add_argument("--json", type=str, default=None, help="Write JSON report to file path (or '-' for stdout)")
+    parser.add_argument("--strict-advisories", action="store_true",
+                        help="Treat known protocol defects reported as advisories as failed checks")
     parser.add_argument("--strict", action="store_true", help="Exit non-zero if any target fails any check")
     args = parser.parse_args()
 
-    results = [verify_replay(t, include_partial=args.include_partial) for t in args.targets]
+    results = [
+        verify_replay(t, include_partial=args.include_partial, strict_advisories=args.strict_advisories)
+        for t in args.targets
+    ]
 
     if args.json == "-":
         print(json.dumps(results if len(results) > 1 else results[0], indent=2))

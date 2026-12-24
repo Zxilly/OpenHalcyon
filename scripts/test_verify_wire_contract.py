@@ -2153,5 +2153,111 @@ class RangedBonusTests(unittest.TestCase):
                 self.check_bonus(replay(native=True, **change), 1)
 
 
+
+class StatefulInvariantTests(unittest.TestCase):
+    ACTOR = 1500
+    NO_PARAMETER = 0xFFFFFFFF
+    INFINITE = 0xBC00
+
+    def audit(self, *frames, mode=b"*GameMode_Aral_Casual*", height=1.3, strict=False):
+        settings = bytearray(101)
+        settings[60:60 + len(mode)] = mode
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "synthetic.0.vgr"
+            path.write_bytes(b"".join([
+                frame(0.0, 0x03E9, bytes(settings)), self.spawn(0.0, height), frame(0.0, 0x0470, b""), *frames,
+            ]))
+            return verify_replay(path, strict_advisories=strict)["checks"]
+
+    def spawn(self, t, height, barrier=0.0, fortified=0.0):
+        body = bytearray(hero(257, self.ACTOR, 1, 16))
+        struct.pack_into(">fff", body, 18, 1.0, height, 2.0)
+        struct.pack_into(">ff", body, 338, barrier, fortified)
+        return frame(t, 0x03F3, bytes(body))
+
+    def resource(self, t, value, index=4, mode=0):
+        return frame(t, 0x041D, struct.pack(">IfBB4x", self.ACTOR, value, index, mode))
+
+    def grant(self, t, instance, definition=500, bits=INFINITE):
+        return frame(t, 0x043E, struct.pack(">IIHIH", self.ACTOR, self.ACTOR, bits, instance, definition))
+
+    def cancel(self, t, instance):
+        return frame(t, 0x0445, struct.pack(">II", self.ACTOR, instance))
+
+    def flyout(self, selector, parameter):
+        return frame(5.0, 0x0440, struct.pack(">IHI", self.ACTOR, selector, parameter))
+
+    def test_barrier_live_set_mode_1_fails(self):
+        name = "barrier_fortified_delta_conservation"
+        self.assertFalse(self.audit(self.resource(5.0, 90.0, mode=1))[name]["pass"])
+        self.assertTrue(self.audit(self.resource(0.5, 90.0, mode=1))[name]["pass"])
+        # Fortified health may be set absolutely.
+        self.assertTrue(self.audit(self.resource(5.0, 90.0, index=5, mode=1))[name]["pass"])
+
+    def test_barrier_delta_underflow_fails_and_valid_deltas_pass(self):
+        name = "barrier_fortified_delta_conservation"
+        hit = frame(6.0, 0x041E, struct.pack(">IIfHBB6x", self.ACTOR, 1501, -30.0, 5, 0, 0))
+        # The hit absorbs 30, so only 60 of the 90 points are left to remove.
+        self.assertTrue(self.audit(self.resource(5.0, 90.0), hit, self.resource(7.0, -60.0))[name]["pass"])
+        self.assertFalse(self.audit(self.resource(5.0, 90.0), hit, self.resource(7.0, -90.0))[name]["pass"])
+        self.assertFalse(self.audit(self.resource(5.0, -20.0, index=5))[name]["pass"])
+
+    def test_buff_instance_id_out_of_range_and_duplicate_live_fails(self):
+        name = "buff_instance_lifecycle_valid"
+        self.assertFalse(self.audit(self.grant(5.0, 0))[name]["pass"])
+        self.assertFalse(self.audit(self.grant(5.0, 7), self.grant(6.0, 7, definition=501))[name]["pass"])
+        self.assertTrue(self.audit(self.grant(5.0, 7), self.cancel(5.5, 7), self.grant(6.0, 7))[name]["pass"])
+        # One second in binary16 has expired before the instance is used again.
+        self.assertTrue(self.audit(self.grant(5.0, 7, bits=0x3C00), self.grant(7.0, 7, definition=501))[name]["pass"])
+        renewed = self.grant(5.0, 7), self.grant(6.0, 7)
+        self.assertTrue(self.audit(*renewed)[name]["advisory"])
+        self.assertFalse(self.audit(*renewed, strict=True)[name]["pass"])
+        # Official IDs are 32-bit counters, so a wide ID alone is valid.
+        self.assertIsNone(self.audit(self.grant(5.0, 70_000), strict=True)[name]["advisory"])
+
+    def test_buff_cancel_unknown_instance_fails_and_keyframe_redeclare_passes(self):
+        name = "buff_instance_lifecycle_valid"
+        self.assertFalse(self.audit(self.cancel(20.0, 9), strict=True)[name]["pass"])
+        self.assertTrue(self.audit(self.cancel(5.0, 9), strict=True)[name]["pass"])
+        with TemporaryDirectory() as directory:
+            for chunk, grant in enumerate((self.grant(5.0, 7), self.grant(10.0, 7))):
+                start = 10.0 * chunk
+                rows = self.spawn(start, 1.3) + (grant if chunk else b"") + frame(start, 0x0470, b"")
+                (Path(directory) / f"match.{chunk}.vgr").write_bytes(rows + (b"" if chunk else grant))
+            checks = verify_replay(Path(directory), strict_advisories=True)["checks"]
+        self.assertTrue(checks[name]["pass"], checks[name])
+
+    def test_terrain_elevation_collapse_fails_on_aral_and_ignores_flat_blitz(self):
+        name = "terrain_elevation_preserved"
+        dash = frame(5.0, 0x0403, struct.pack(">IffffH", self.ACTOR, 9.0, 4.0, 0.0, 5.0, 0))
+        teleport = [frame(6.0, 0x0409, struct.pack(">IfffB", self.ACTOR, 4.0, 0.0, 5.0, flag)) for flag in (0, 1)]
+        self.assertFalse(self.audit(dash)[name]["pass"])
+        self.assertFalse(self.audit(teleport[0])[name]["pass"])
+        self.assertFalse(self.audit(self.spawn(5.0, 0.0), mode=b"*GameMode_5v5_SoloBots*")[name]["pass"])
+        # Official respawn approaches have flag 1 and y=0.
+        self.assertTrue(self.audit(teleport[1])[name]["pass"])
+        self.assertTrue(self.audit(dash, teleport[0], mode=b"*GameMode_Blitz_3v3*", height=0.0)[name]["pass"])
+
+    def test_declaration_with_the_elevation_before_the_last_stop_is_reported(self):
+        name = "terrain_elevation_preserved"
+        stop = frame(5.0, 0x03FB, struct.pack(">IfffB", self.ACTOR, 1.0, 0.037, 2.0, 0))
+        self.assertTrue(self.audit(stop, self.spawn(6.0, 1.297))[name]["advisory"])
+        self.assertIsNone(self.audit(stop, self.spawn(6.0, 0.037))[name]["advisory"])
+
+    def test_flyout_0440_status_requires_0xffffffff_parameter(self):
+        name = "flyout_0440_status_parameter_valid"
+        for selector in (0, 7, 19):
+            self.assertTrue(self.audit(self.flyout(selector, self.NO_PARAMETER))[name]["pass"])
+            self.assertFalse(self.audit(self.flyout(selector, 0))[name]["pass"])
+
+    def test_flyout_0440_score_and_gameover_allow_numeric_parameter(self):
+        frames = [self.flyout(selector, 3) for selector in range(20, 25)]
+        self.assertTrue(self.audit(*frames)["flyout_0440_status_parameter_valid"]["pass"])
+
+    def test_flyout_0440_invalid_selector_fails(self):
+        check = self.audit(self.flyout(25, self.NO_PARAMETER))["flyout_0440_status_parameter_valid"]
+        self.assertFalse(check["pass"])
+
+
 if __name__ == "__main__":
     unittest.main()
