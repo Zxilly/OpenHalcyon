@@ -3193,6 +3193,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn viola_notes_keep_their_cooldown_bonus_without_a_generic_stat_boost_snapshot() {
+        use halcyon_sim::{AbilitySlot, CastTarget, Command};
+
+        let data = halcyon_data::GameData::builtin();
+        for slot in [AbilitySlot::A, AbilitySlot::B] {
+            let mut world = World::from_data(7, 2, data).unwrap();
+            world.select_hero(0, "Viola", data).unwrap();
+            world.enable_builtin_hero_kits();
+            world.entities.set_ability_ranks(0, [1; 3]);
+            world.entities.set_energy(0, 1000.);
+            let source = world.entities[0].id;
+            let target = if slot == AbilitySlot::A {
+                CastTarget::Entity(source)
+            } else {
+                CastTarget::Point(Position { x: 0., y: 0. })
+            };
+            world
+                .command(source, Command::Cast { slot, target })
+                .unwrap();
+            assert!(
+                (0..TICK_HZ).any(|_| {
+                    world.step();
+                    world
+                        .active_actor_buffs(source)
+                        .iter()
+                        .any(|buff| buff.source == source && buff.kind == SimBuffKind::StatBoost)
+                }),
+                "{slot:?} should grant cooldown reduction"
+            );
+
+            let mut batch = Batch::new();
+            append_active_sim_buffs_snapshot(&world, &Default::default(), source, &mut batch);
+            assert!(!batch.iter().any(|message| matches!(
+                message.fields(), Ok(Fields::BuffApplication(buff))
+                    if buff.prefix.definition == BuffDefinition::TalentBonusDamageAttackSpeed.as_raw()
+            )), "{slot:?} restored a generic stat boost");
+        }
+    }
+
     fn crystal_slow_world() -> World {
         let data = halcyon_data::GameData::builtin();
         let mut world = World::from_data(440, 10, data).unwrap();

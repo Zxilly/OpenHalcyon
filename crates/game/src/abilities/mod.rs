@@ -558,6 +558,21 @@ fn publish_projected(
     frames: &[Message],
     project: impl Fn(&crate::replication::slots::tower_aggro::View) -> Option<Batch>,
 ) {
+    publish_projected_to_seats(room, actors, frames, &project);
+    room.project_observer_scenes(|view| {
+        actors
+            .iter()
+            .all(|&id| view.knows(id))
+            .then(|| project(view).unwrap_or_else(|| frames.to_vec()))
+    });
+}
+
+fn publish_projected_to_seats(
+    room: &Room,
+    actors: &[u32],
+    frames: &[Message],
+    project: impl Fn(&crate::replication::slots::tower_aggro::View) -> Option<Batch>,
+) {
     let legacy = room.legacy_aral();
     let mut shared = None;
     for (i, seat) in room.seats.iter().enumerate() {
@@ -579,12 +594,6 @@ fn publish_projected(
             peer.send(Delivery::Team(records));
         }
     }
-    room.project_observer_scenes(|view| {
-        actors
-            .iter()
-            .all(|&id| view.knows(id))
-            .then(|| project(view).unwrap_or_else(|| frames.to_vec()))
-    });
 }
 
 /// Encodes an `0x0425 ModifyBasicAttackTarget` frame, using `u32::MAX` to clear the lock.

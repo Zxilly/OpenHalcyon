@@ -1031,6 +1031,7 @@ pub(crate) struct AbilityWireState {
     rise_reveals: Vec<reveal::Active>,
     aa_overrides: BTreeMap<(u32, u32), EmpoweredAaOverride>,
     gwen_boomstick: BTreeMap<u32, u32>,
+    pub(in crate::abilities) skedaddle: BTreeMap<u32, super::legacy::skedaddle::Speed>,
     malene_dark_form_buff: BTreeMap<u32, u32>,
     idris_paths: BTreeMap<u32, IdrisPathWireState>,
     idris_swings: BTreeMap<u32, halcyon_data::IdrisBasicAttack>,
@@ -1103,6 +1104,7 @@ impl Default for AbilityWireState {
             rise_reveals: Vec::new(),
             aa_overrides: BTreeMap::new(),
             gwen_boomstick: BTreeMap::new(),
+            skedaddle: BTreeMap::new(),
             malene_dark_form_buff: BTreeMap::new(),
             idris_paths: BTreeMap::new(),
             idris_swings: BTreeMap::new(),
@@ -1721,6 +1723,11 @@ impl AbilityWireState {
         for &actor_id in self.gwen_boomstick.keys() {
             if actor_visible(actor_id) {
                 self.append_boomstick_snapshot(actor_id, include_ability_bar, out);
+            }
+        }
+        for (&source, speed) in &self.skedaddle {
+            if actor_visible(source) {
+                out.extend(speed.resume(source, tick, viewer_team));
             }
         }
         for &actor_id in self.malene_dark_form_buff.keys() {
@@ -3138,6 +3145,7 @@ pub(crate) fn resolve_sim_buff_for_actor(
             // - Ringo B (`Twirling Silver`, 381) already includes its move-speed visual (`21`).
             // - Glaive Bloodsong (`411`) already represents the stack bonus (`StatBoost`, 5).
             // - Taka Ki (`502`) & Kaku (`507`) already cover self `StatBoost` (`5`) and `FlatSpeedBoost` (`21`).
+            // - Viola's notes and Ballata grant cooldown reduction without a generic stat visual.
             if hero == Some(EntityTemplate::Ringo) && kind == SimBuffKind::MoveSpeedBoost {
                 return None;
             }
@@ -3147,6 +3155,12 @@ pub(crate) fn resolve_sim_buff_for_actor(
             if hero == Some(EntityTemplate::Sayoc)
                 && target_id == source_id
                 && matches!(kind, SimBuffKind::StatBoost | SimBuffKind::MoveSpeedBoost)
+            {
+                return None;
+            }
+            if hero == Some(EntityTemplate::Viola)
+                && target_id == source_id
+                && kind == SimBuffKind::StatBoost
             {
                 return None;
             }
@@ -5032,6 +5046,7 @@ fn collect_event_frames(
     let mut grace_slam_pfx_emitted: BTreeSet<u32> = BTreeSet::new();
     let mut varya_dashes = BTreeMap::new();
     state.lyra_slows.retain(|slow| slow.expires > world.tick);
+    state.skedaddle.retain(|_, speed| speed.until > world.tick);
     state.alpha_scans.retain(|_, scan| scan.active(world.tick));
     varya::expire(state, world.tick);
     state.vanguard_hits.retain(|hit| hit.until > world.tick);
@@ -6806,6 +6821,7 @@ fn collect_event_frames(
             Event::Lifecycle(LifecycleEvent::Death { id, .. }) => {
                 let mut batch = Vec::new();
                 state.idris_shroudsteps.remove(&id);
+                state.skedaddle.remove(&id);
                 batch.extend(shroudstep_cooldowns.remove(&id));
                 state.idris_swings.remove(&id);
                 state.alpha_terminations.remove(&id);

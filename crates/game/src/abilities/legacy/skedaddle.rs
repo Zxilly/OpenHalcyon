@@ -2,13 +2,46 @@ use crate::abilities::deliver_registered;
 use crate::replication::{Batch, messages::wire_id};
 use crate::{Message, Room};
 use halcyon_data::EntityTemplate;
-use halcyon_protocol::{BuffApplication, BuffPrefix, CooldownMode, Flyout, FlyoutText};
+use halcyon_protocol::{
+    BuffApplication, BuffDefinition, BuffPrefix, CooldownMode, Flyout, FlyoutText,
+};
 use halcyon_sim::Event;
 use halcyon_sim::HeroAbilityEvent;
 
 const BUCKSHOT_BONANZA: u32 = 0x35421f5b;
-const SELF_CLEANSE: u16 = 806;
-const ACTIVE_SPEED: u16 = 813;
+const SELF_CLEANSE: u16 = BuffDefinition::GwenSelfCleanse.as_raw();
+const ACTIVE_SPEED: u16 = BuffDefinition::GwenBActiveSpeed.as_raw();
+
+/// Skedaddle's action speed is client-owned. Rejoining restores only the
+/// remaining speed grant, without replaying the cleanse or talent reset.
+pub(in crate::abilities) struct Speed {
+    instance: u32,
+    pub(in crate::abilities) until: u64,
+    enemy_only: Option<u8>,
+}
+
+impl Speed {
+    pub(in crate::abilities) fn resume(
+        &self,
+        source: u32,
+        tick: u64,
+        viewer_team: Option<u8>,
+    ) -> Option<Message> {
+        if tick >= self.until
+            || matches!((self.enemy_only, viewer_team), (Some(a), Some(b)) if a != b)
+        {
+            return None;
+        }
+        let actor = u32::from(wire_id(source));
+        crate::abilities::hero_wire::packets::apply_buff(
+            actor,
+            actor,
+            self.instance,
+            BuffDefinition::GwenBActiveSpeed,
+            (self.until - tick) as f32 / halcyon_sim::TICK_HZ as f32,
+        )
+    }
+}
 
 pub(crate) fn publish(room: &mut Room, event: &Event, events: &[Event]) {
     let Event::HeroAbility(HeroAbilityEvent::Skedaddle {
@@ -41,17 +74,33 @@ pub(crate) fn publish(room: &mut Room, event: &Event, events: &[Event]) {
     ) else {
         return;
     };
-    if room.legacy_aral() {
-        let batch: Batch = super::energy::before_play(events, source, halcyon_sim::AbilitySlot::B)
+    let aral = room.legacy_aral();
+    if hero.hp() > 0. {
+        room.ability_wire.skedaddle.insert(
+            source,
+            Speed {
+                instance: speed_instance + u32::from(wire_id(0)),
+                until: room.world.tick
+                    + crate::abilities::hero_wire::seconds_to_ticks(speed_seconds),
+                enemy_only: aral.then_some(enemy),
+            },
+        );
+    }
+    let legacy_batch: Batch;
+    let observed = if aral {
+        legacy_batch = super::energy::before_play(events, source, halcyon_sim::AbilitySlot::B)
             .into_iter()
             .chain(batch)
             .collect();
-        deliver_registered(room, source, enemy, None, &batch);
-        room.publish_observer_actor(source, &batch);
+        deliver_registered(room, source, enemy, None, &legacy_batch);
+        legacy_batch.as_slice()
     } else {
         // The catalog carries the existing release notice and B cooldown in modern rooms.
-        crate::abilities::publish_visible(room, &[source], &batch[1..]);
-    }
+        let effects = &batch[1..];
+        crate::abilities::publish_projected_to_seats(room, &[source], effects, |_| None);
+        effects
+    };
+    room.project_observer_views(|view, _| view.knows(source).then(|| observed.to_vec()));
 }
 
 fn observed_batch(
@@ -69,7 +118,7 @@ fn observed_batch(
                 target: actor,
                 source: actor,
                 duration_bits,
-                instance: instance.checked_add(1499)?,
+                instance: instance.checked_add(u32::from(wire_id(0)))?,
                 definition,
             },
             extras: None,
@@ -246,5 +295,28 @@ mod tests {
             observed_batch(1, 700, 701, 0.5, 2.2, true).unwrap()
         );
         assert!(streams.iter_mut().all(|rx| rx.try_recv().is_err()));
+
+        let speed = &room.ability_wire.skedaddle[&1];
+        let tick = room.world.tick + halcyon_sim::TICK_HZ;
+        let restored = speed.resume(1, tick, Some(enemy as u8)).unwrap();
+        let halcyon_protocol::Fields::BuffApplication(grant) = restored.fields().unwrap() else {
+            panic!("missing Skedaddle speed grant");
+        };
+        assert_eq!(
+            grant.prefix,
+            BuffPrefix::timed_self(
+                wire_id(1).into(),
+                701 + u32::from(wire_id(0)),
+                BuffDefinition::GwenBActiveSpeed,
+                1.2,
+            )
+        );
+        assert_eq!(speed.resume(1, tick, None), Some(restored));
+        assert!(
+            speed
+                .resume(1, tick, Some(room.world.entities[0].team))
+                .is_none()
+        );
+        assert!(speed.resume(1, speed.until, None).is_none());
     }
 }

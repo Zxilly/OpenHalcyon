@@ -238,7 +238,9 @@ pub(in crate::abilities) fn publish_grant(
             view.mirror.observe_sent(delta, room.world.tick);
         }
     }
-    room.publish_observer_actor(source, grant);
+    // A public rank and its controller changes also apply to observers
+    // whose opening declared the hero without a native scene.
+    room.project_observer_views(|view, _| view.knows(source).then(|| grant.to_vec()));
 }
 
 #[cfg(test)]

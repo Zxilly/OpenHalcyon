@@ -5,6 +5,7 @@
 //! Both sides are judged only by the packets they receive.
 use super::{Delivery, Viewer, recording::keyframe};
 use crate::host::manager::{Rooms, Shared};
+use crate::modes::scene::{hero_passives, spawn_stage::periodic_instance};
 use crate::protocol_invariants_tests::confirm_seeded_solo_room;
 use crate::replication::{Batch, messages::wire_id};
 use crate::{Message, Opcode, Room, RoomPhase};
@@ -12,10 +13,10 @@ use halcyon_data::{EntityTemplate, GameData};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     ActorDeadBody, ActorResource, ActorRespawnBody, BuffApplication, BuffChange, BuffDefinition,
-    BuffPrefix, ClearAbilityOverrideBody, DeathBody, DestroyEntityBody, EntitySpawnBody, Fields,
-    ForcedMove, HeroDeathState, HeroSpawnBody, ImpactBody, LevelUpBody, MoveAndFaceBody,
-    MoveToBody, OverrideAbilityBody, PositionBody, ResourceChange, ServerMoveBody, StopActorBody,
-    TeleportToBody,
+    BuffExtras, BuffPrefix, ClearAbilityOverrideBody, DeathBody, DestroyEntityBody,
+    EntitySpawnBody, Fields, ForcedMove, HeroDeathState, HeroSpawnBody, ImpactBody, LevelUpBody,
+    MoveAndFaceBody, MoveToBody, OverrideAbilityBody, PositionBody, ResourceChange, ServerMoveBody,
+    StopActorBody, TeleportToBody,
 };
 use halcyon_sim::{AbilitySlot, CastTarget, Command, Kind, Position, TICK_HZ};
 use halcyon_types::{MatchHost, Reservation};
@@ -65,7 +66,7 @@ enum ClientLifeState {
 #[derive(Clone, Copy, Debug)]
 struct ActiveWireBuff {
     prefix: BuffPrefix,
-    extras: Option<halcyon_protocol::BuffExtras>,
+    extras: Option<BuffExtras>,
     /// Compact handle actually sent to this seat. Allocators are room-local.
     wire_instance: u32,
     stacks: u32,
@@ -94,7 +95,7 @@ impl ActiveWireBuff {
                 return true;
             }
         }
-        !crate::modes::scene::hero_passives::persists_through_death(self.prefix)
+        !hero_passives::persists_through_death(self.prefix)
     }
 
     fn survives_death(&self) -> bool {
@@ -105,7 +106,7 @@ impl ActiveWireBuff {
         };
         // Controllers and timers observed across deaths in recording::keyframe
         // can outlive the ordinary native death cleanup.
-        crate::modes::scene::hero_passives::persists_through_death(prefix)
+        hero_passives::persists_through_death(prefix)
             || crate::abilities::hero_wire::idris::permanent_paths(prefix).is_some()
             || crate::replication::rise_map::survives_death(prefix)
             || (prefix.target == prefix.source
@@ -646,6 +647,21 @@ impl WireClientModel {
         {
             use crate::abilities::hero_wire::Reapply;
             let prefix = application.prefix;
+            if hero_passives::transient_launcher(prefix) {
+                return;
+            }
+            // Compact increments carry fresh handles, but resets address the
+            // original extended controller.
+            if let Some(capacity) = hero_passives::increment_capacity(&application) {
+                if let Some(counter) = actor.buffs.values_mut().find(|buff| {
+                    buff.prefix.definition == prefix.definition
+                        && buff.prefix.source == prefix.source
+                        && buff.extras.is_some()
+                }) {
+                    counter.stacks = counter.stacks.saturating_add(1).min(capacity);
+                }
+                return;
+            }
             let expires = expiry(prefix.duration(), tick);
             let stacks = application
                 .extras
@@ -1038,7 +1054,22 @@ impl Client {
         let mut room = self.room.lock().unwrap();
         for &(actor, order) in orders {
             // A refused order is an ordinary input, and both rooms refuse it.
-            let _ = room.world.command(actor, order);
+            if room.world.command(actor, order).is_ok()
+                && let Command::Learn(slot) = order
+            {
+                // Direct commands bypass the wire request handler. Publish the
+                // same learned event as a bot before the next simulation tick.
+                let learned = [halcyon_sim::ProgressionEvent::Learned {
+                    source: actor,
+                    slot,
+                }
+                .into()];
+                if room.legacy_aral() {
+                    crate::abilities::publish_before_impacts(&mut room, &learned);
+                } else {
+                    crate::abilities::publish(&mut room, &learned);
+                }
+            }
         }
         room.tick();
         let tick = room.world.tick;
@@ -1447,14 +1478,7 @@ fn listed(failure: &Failure) -> bool {
         template, field, ..
     } = failure.mismatch;
     match field {
-        Field::Declared(_) | Field::Life | Field::Position => false,
-        Field::Elevation => !matches!(failure.queue, KnownQueue::CasualAral | KnownQueue::SoloBots),
-        // Solo Rise still restores a stat boost absent from Viola's live stream.
-        Field::Buff(def) if def == BuffDefinition::TalentBonusDamageAttackSpeed.as_raw() => {
-            failure.queue == KnownQueue::SoloBots
-                && failure.phase == Phase::PostReconnectSnapshot
-                && template == u32::from(EntityTemplate::Viola.as_raw())
-        }
+        Field::Declared(_) | Field::Life | Field::Position | Field::Elevation => false,
         Field::Buff(definition) => LISTED_BUFFS
             .iter()
             .any(|&listed| listed as u16 == definition),
@@ -1480,18 +1504,14 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::BaptistePerkSoulStacks,
     BuffDefinition::BaronASlow,
     BuffDefinition::BaronBQuickAttackAvailable,
-    BuffDefinition::BaronPerkAAlternateTubes,
     BuffDefinition::CaineAmmoControl,
     BuffDefinition::CaineAmmoPerk,
     BuffDefinition::CatherineStormguard,
     BuffDefinition::FlatSpeedBoost,
     BuffDefinition::GlaiveAfterburnKnockbackWindUp,
     BuffDefinition::GloballyVisibleTrueSight,
-    BuffDefinition::GwenBActiveSpeed,
-    BuffDefinition::GwenBTravel,
     BuffDefinition::GwenPerkReady,
     BuffDefinition::GwenSlow,
-    BuffDefinition::GwenTravel,
     BuffDefinition::IdrisABarrier,
     BuffDefinition::IdrisABarrierLockout,
     BuffDefinition::IdrisAEmpoweredAttackAvailable,
@@ -1630,13 +1650,108 @@ fn declared_hero() -> WireClientModel {
 }
 
 fn grant(definition: BuffDefinition, instance: u32, seconds: f32) -> Message {
+    grant_with_extras(definition, instance, seconds, None)
+}
+
+fn grant_with_extras(
+    definition: BuffDefinition,
+    instance: u32,
+    seconds: f32,
+    extras: Option<BuffExtras>,
+) -> Message {
     BuffApplication {
         prefix: BuffPrefix::timed_self(FIRST_HERO_ACTOR, instance, definition, seconds),
-        extras: None,
+        extras,
         suffix: &[],
     }
     .to_message()
     .unwrap()
+}
+
+#[test]
+fn baron_shots_leave_only_the_periodic_tube_controller() {
+    let mut model = declared_hero();
+    let tubes = BuffDefinition::BaronPerkAAlternateTubes;
+    let controller = periodic_instance(tubes, 1);
+    let extended = Some(BuffExtras {
+        stacks: 1,
+        words: [0, 0, 1, 0],
+    });
+    model.ingest(
+        &[
+            grant_with_extras(tubes, controller, -1., extended),
+            grant(tubes, 30_000, -1.),
+            grant_with_extras(tubes, 30_001, -1., extended),
+        ],
+        1,
+    );
+    let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
+    assert_eq!(buffs.len(), 1);
+    assert_eq!(buffs[&controller].extras, extended);
+}
+
+#[test]
+fn compact_increments_stack_on_the_original_controller_up_to_capacity() {
+    for (definition, capacity) in [
+        (
+            BuffDefinition::BaptistePerkSoulStacks,
+            u32::from(halcyon_sim::REAP_CAPACITY),
+        ),
+        (
+            BuffDefinition::AmaelEmpowerMeter,
+            halcyon_data::ability_profiles::AMAEL_PUMP_HITS,
+        ),
+    ] {
+        let mut model = declared_hero();
+        let controller = periodic_instance(definition, 1);
+        let empty = Some(BuffExtras {
+            stacks: 0,
+            words: [0; 4],
+        });
+        model.ingest(&[grant_with_extras(definition, controller, -1., empty)], 0);
+        for count in 1..=capacity + 1 {
+            model.ingest(&[grant(definition, 30_000 + count, -1.)], u64::from(count));
+            let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
+            assert_eq!(buffs.len(), 1);
+            assert_eq!(buffs[&controller].stacks, count.min(capacity));
+        }
+    }
+}
+
+#[tokio::test]
+async fn aral_learning_skedaddle_replaces_gwens_travel_controller_across_seek_and_rejoin() {
+    let seed = HEROES.iter().position(|&hero| hero == "Gwen").unwrap() as u64;
+    let mut client = Client::open(KnownQueue::CasualAral, seed);
+    let source = client.room.lock().unwrap().world.entities[0].id;
+    let mut bare = Spectator::open(&mut client.room.lock().unwrap(), &[0], false);
+    let travel = |model: &WireClientModel| {
+        model.actors[&FIRST_HERO_ACTOR]
+            .buffs
+            .values()
+            .filter(|b| {
+                matches!(
+                    BuffDefinition::from_raw(b.prefix.definition),
+                    Some(BuffDefinition::GwenBTravel | BuffDefinition::GwenTravel)
+                )
+            })
+            .map(|b| (b.prefix.definition, b.prefix.instance))
+            .collect::<Vec<_>>()
+    };
+    let controller = |def: BuffDefinition| [(def.as_raw(), periodic_instance(def, source))];
+    assert_eq!(
+        travel(&client.model),
+        controller(BuffDefinition::GwenBTravel)
+    );
+    client.step(&[(source, Command::Learn(AbilitySlot::B))]);
+    let learned = controller(BuffDefinition::GwenTravel);
+    assert_eq!(travel(&client.model), learned);
+    bare.drain(client.room.lock().unwrap().world.tick);
+    assert_eq!(travel(&bare.model), learned);
+    let (_, seek) = client.keyframe_models();
+    assert_eq!(travel(&seek), learned);
+    client.disconnect();
+    client.connect();
+    assert_eq!(travel(&client.model), learned);
 }
 
 #[test]
@@ -2266,9 +2381,7 @@ async fn blitz_dead_idris_rejoins_with_the_same_passive_controllers() {
                 .values()
                 .filter(|b| b.prefix.definition == def.as_raw());
             let buff = buffs.next().unwrap_or_else(|| panic!("missing {def:?}"));
-            assert!(crate::modes::scene::hero_passives::persists_through_death(
-                buff.prefix
-            ));
+            assert!(hero_passives::persists_through_death(buff.prefix));
             assert!(buffs.next().is_none(), "duplicate {def:?}");
             (buff.prefix, buff.wire_instance)
         })
