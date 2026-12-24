@@ -964,7 +964,10 @@ impl Effects {
                     && f32::from_bits(extras.words[0]).is_finite()
                     && f32::from_bits(extras.words[0]) > 0.
                 {
-                    Some(now + f64::from(f32::from_bits(extras.words[0])))
+                    // The unlock lands on a tick. Rounding a partial f32
+                    // countdown keeps that boundary exact.
+                    let countdown = f32::from_bits(extras.words[0]) * TICK_HZ as f32;
+                    Some(seconds(tick.saturating_add(countdown.round() as u64)))
                 } else if app.prefix.duration_bits == BuffApplication::INFINITE_DURATION_BITS {
                     app.extras
                         .is_none()
@@ -1278,13 +1281,20 @@ impl Effects {
             }
             if let Some(end) = buff.end {
                 let remaining = (end - now) as f32;
-                if remaining <= 0. {
+                let shopping_delay = prefix.definition
+                    == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw();
+                // The delay never expires locally. A checkpoint on the unlock
+                // tick precedes that tick's 0445, so it must still declare the
+                // instance those cancels address.
+                if remaining < 0. || (remaining == 0. && !shopping_delay) {
                     continue;
                 }
-                if prefix.definition
-                    == halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw()
-                {
-                    if let Some(extra) = extras.as_mut() {
+                if shopping_delay {
+                    // c65272bb.1 keeps the original 10.0 s operand once the
+                    // countdown is spent. Zero seconds is not recordable.
+                    if remaining > 0.
+                        && let Some(extra) = extras.as_mut()
+                    {
                         extra.words[0] = remaining.to_bits();
                     }
                 } else if prefix.definition == BuffDefinition::RebootCooldown.as_raw() {
@@ -4147,9 +4157,131 @@ mod tests {
 
         let mut at_15s = Vec::new();
         effects.append(15 * halcyon_sim::TICK_HZ, &visible, &mut at_15s);
-        assert!(
-            at_15s.is_empty(),
-            "expired ShoppingDelay must be omitted at t=15.0s"
+        assert_eq!(
+            at_15s.len(),
+            1,
+            "the unlock tick's keyframe precedes its 0445 cancel"
         );
+        let Fields::BuffApplication(buff) = at_15s[0].fields().unwrap() else {
+            panic!("expected extended BuffApplication");
+        };
+        assert_eq!(
+            f32::from_bits(buff.extras.expect("shopping delay extras").words[0]),
+            15.0
+        );
+        assert!(crate::transport::recording::is_recordable_message(
+            at_15s[0].clone()
+        ));
+
+        let mut after_expiry = Vec::new();
+        effects.append(15 * halcyon_sim::TICK_HZ + 1, &visible, &mut after_expiry);
+        assert!(
+            after_expiry.is_empty(),
+            "ShoppingDelay must be omitted strictly past its expiry"
+        );
+    }
+
+    /// c65272bb.1 declares definition 255 for all ten heroes at 10.042 s. The
+    /// 0445 rows later in the same chunk address those ten instances.
+    #[test]
+    fn solo_rise_unlock_keyframe_declares_every_shopping_delay_before_its_cancel() {
+        const PREP_SECONDS: f32 = 10.0;
+        const PREP_TICKS: u64 = 10 * halcyon_sim::TICK_HZ;
+        const FIRST_ACTOR: u32 = 1500;
+        const FIRST_INSTANCE: u32 = 2250;
+        const HEROES: u32 = 10;
+
+        let mut effects = Effects::default();
+        let grants: Vec<_> = (0..HEROES)
+            .map(|hero| {
+                BuffApplication::shopping_delay(
+                    FIRST_ACTOR + hero,
+                    FIRST_INSTANCE + hero,
+                    PREP_SECONDS,
+                )
+                .to_message()
+                .expect("shopping delay message")
+            })
+            .collect();
+        effects.observe(0, &grants);
+
+        let visible: BTreeSet<u32> = (FIRST_ACTOR..FIRST_ACTOR + HEROES).collect();
+        let masked = BTreeSet::new();
+        let mut keyframe = Vec::new();
+        effects.append_observed(PREP_TICKS, &visible, &masked, &mut keyframe, true);
+        let mut declared = BTreeSet::new();
+        for message in &keyframe {
+            assert!(crate::transport::recording::is_recordable_message(
+                message.clone()
+            ));
+            let Fields::BuffApplication(buff) = message.fields().unwrap() else {
+                panic!("expected extended BuffApplication");
+            };
+            assert_eq!(
+                buff.prefix.definition,
+                halcyon_protocol::BuffDefinition::SpawnStageMatchStartShoppingDelay.as_raw()
+            );
+            assert_eq!(
+                buff.prefix.duration_bits,
+                BuffApplication::INFINITE_DURATION_BITS
+            );
+            let extras = buff.extras.expect("shopping delay extras");
+            assert_eq!(
+                (extras.stacks, extras.words[0]),
+                (1, PREP_SECONDS.to_bits())
+            );
+            declared.insert((buff.prefix.target, buff.prefix.instance));
+        }
+        assert_eq!(keyframe.len(), HEROES as usize);
+
+        let cancels: Vec<_> = (0..HEROES)
+            .map(|hero| halcyon_protocol::BuffMutation {
+                target: FIRST_ACTOR + hero,
+                instance: FIRST_INSTANCE + hero,
+                change: halcyon_protocol::BuffChange::Cancel,
+                padding: &[],
+            })
+            .collect();
+        assert_eq!(
+            cancels
+                .iter()
+                .map(|cancel| (cancel.target, cancel.instance))
+                .collect::<BTreeSet<_>>(),
+            declared
+        );
+        let cancels: Vec<_> = cancels
+            .iter()
+            .map(|cancel| cancel.to_message().expect("cancel shopping delay"))
+            .collect();
+        effects.observe(PREP_TICKS, &cancels);
+        for tick in [PREP_TICKS, PREP_TICKS + 1, 2 * PREP_TICKS] {
+            let mut later = Vec::new();
+            effects.append_observed(tick, &visible, &masked, &mut later, true);
+            assert!(later.is_empty(), "cancelled delay redeclared at {tick}");
+        }
+    }
+
+    #[test]
+    fn partial_shopping_delay_survives_to_the_exact_unlock_tick() {
+        let unlock = 10 * halcyon_sim::TICK_HZ;
+        let visible: BTreeSet<u32> = [1500].into_iter().collect();
+        // A recording can first see the declaration midway through preparation.
+        for start in 1..unlock {
+            let mut effects = Effects::default();
+            let remaining = (unlock - start) as f32 / halcyon_sim::TICK_HZ as f32;
+            let grant = BuffApplication::shopping_delay(1500, 2250, remaining)
+                .to_message()
+                .expect("shopping delay message");
+            effects.observe(start, &[grant]);
+            for (tick, expected) in [(unlock, 1), (unlock + 1, 0)] {
+                let mut out = Vec::new();
+                effects.append(tick, &visible, &mut out);
+                assert_eq!(out.len(), expected, "declared at {start}, read at {tick}");
+                assert!(
+                    out.into_iter()
+                        .all(crate::transport::recording::is_recordable_message)
+                );
+            }
+        }
     }
 }
