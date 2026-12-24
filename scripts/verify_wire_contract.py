@@ -172,6 +172,19 @@ VISIBILITY_BUFF_DEFS = {61, 62, 65, 66, 67, 68, 69, 70}
 ATTACK_REVEAL_DEFS = {61, 66}
 ATTACK_REVEAL_DURATION_BITS = 0x4066
 BUFF_PREFIX = struct.Struct(">IIHIH")
+# Native f2c=0 definitions, matching abilities::hero_wire::cleared_by_death.
+BUFF_DEFS_CLEARED_BY_DEATH = frozenset({
+    21, 22, 28, 35, 46, 259, 274, 278, 280, 281, 282, 333, 335, 347,
+    380, 396, 520, 572, 589, 601, 656, 691, 810, 827, 857, 858, 968,
+    1066, 1161, 1162, 1164, 1165, 1363, 1364, 1365, 1366, 1372,
+})
+# Sprint Boots, Stormguard Banner and Stormcrown also have inventory controllers.
+DEATH_CLEAR_INVENTORY_DEFS = frozenset({274, 333, 335})
+INFINITE_DURATION_BITS = 0xBC00
+WIRE_ACTOR_BASE = 1499
+ARAL_SEATS = 6
+PERIODIC_INSTANCE_BASE = 0x30_0000
+PERIODIC_HERO_SHIFT = 12
 SINGLE_STACK_EXTRAS = struct.pack(">H4I", 1, 0, 0, 0, 0)
 RISE_TURRET_TEMPLATES = {339, 340, 341}
 TURRET_TEMPLATES = RISE_TURRET_TEMPLATES | {299, 300, 301, 369, 370, 371, 372}
@@ -2337,6 +2350,20 @@ def shield_balance_check(records):
     }
 
 
+def buff_cleared_by_death(actor, source, bits, instance, definition):
+    if definition not in BUFF_DEFS_CLEARED_BY_DEATH:
+        return False
+    # Match equipment::restored_by_inventory. A simulation grant can share
+    # the controller's definition, source and lifetime, but not its handle.
+    hero = actor - WIRE_ACTOR_BASE
+    return not (
+        definition in DEATH_CLEAR_INVENTORY_DEFS
+        and actor == source and bits == INFINITE_DURATION_BITS
+        and 1 <= hero <= ARAL_SEATS
+        and instance == PERIODIC_INSTANCE_BASE + (hero << PERIODIC_HERO_SHIFT) + definition
+    )
+
+
 def buff_lifecycle_check(records):
     """Check that a buff instance names one live grant on one actor.
 
@@ -2350,6 +2377,7 @@ def buff_lifecycle_check(records):
     """
     live, owners, seen = {}, {}, set()
     withdraw_callbacks = {}
+    pending_deaths = {}
 
     def end(key):
         grant = live.pop(key, None)
@@ -2357,12 +2385,23 @@ def buff_lifecycle_check(records):
             del owners[key[1]]
         return grant
 
+    def flush_deaths(now):
+        # The death tick can still contain explicit cancels for these grants.
+        ready = {actor for actor, death in pending_deaths.items() if now > death}
+        if ready:
+            for actor in ready:
+                del pending_deaths[actor]
+            for key in [k for k, (_, _, clears) in live.items() if clears and k[0] in ready]:
+                end(key)
+
     invalid, renewed, orphans = [], [], []
     highest = wide = 0
     first_time = records[0][1] if records else 0.0
     for ci, t, op, body, snapshot in snapshot_rows(records):
+        if pending_deaths:
+            flush_deaths(t)
         if op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= BUFF_PREFIX.size:
-            actor, _, bits, instance, definition = BUFF_PREFIX.unpack_from(body)
+            actor, source, bits, instance, definition = BUFF_PREFIX.unpack_from(body)
             if instance == 0:
                 invalid.append(f"t={t:.2f} actor {actor} def {definition}")
             highest = max(highest, instance)
@@ -2373,7 +2412,7 @@ def buff_lifecycle_check(records):
             key = actor, instance
             owner = owners.get(instance)
             if owner is not None:
-                previous, deadline = live[owner, instance]
+                previous, deadline, _ = live[owner, instance]
                 if t > deadline:
                     end((owner, instance))
                 elif owner != actor:
@@ -2382,7 +2421,8 @@ def buff_lifecycle_check(records):
                 elif previous != definition or not snapshot:
                     row = f"t={t:.2f} actor {actor} instance {instance} def {previous}->{definition}"
                     (renewed if previous == definition else invalid).append(row)
-            live[key] = definition, expires
+            clears = buff_cleared_by_death(actor, source, bits, instance, definition)
+            live[key] = definition, expires, clears
             owners[instance] = actor
             seen.add(key)
             withdraw_callbacks.pop(key, None)
@@ -2390,7 +2430,8 @@ def buff_lifecycle_check(records):
             actor, instance, seconds = struct.unpack_from(">IIf", body)
             if (actor, instance) in live:
                 expires = t + seconds + 0.5 if seconds >= 0 else UNBOUNDED_GRANT
-                live[actor, instance] = live[actor, instance][0], expires
+                definition, _, clears = live[actor, instance]
+                live[actor, instance] = definition, expires, clears
         elif op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
             key = struct.unpack_from(">II", body)
             grant = end(key)
@@ -2407,8 +2448,12 @@ def buff_lifecycle_check(records):
             elif grant[0] == WITHDRAW:
                 expected = OP_CANCEL_BUFF if op == OP_TIMEOUT_BUFF else OP_TIMEOUT_BUFF
                 withdraw_callbacks[key] = ci, t, expected
+        elif op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD) and len(body) >= 4:
+            actor = struct.unpack_from(">I", body)[0]
+            pending_deaths[actor] = t
         elif op == OP_DESTROY_ENTITY and len(body) >= 4:
             actor = struct.unpack_from(">I", body)[0]
+            pending_deaths.pop(actor, None)
             for key in [key for key in live if key[0] == actor]:
                 end(key)
     known = renewed + orphans

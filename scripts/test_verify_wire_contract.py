@@ -10,7 +10,8 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verify_wire_contract import (
-    BlitzBoosts, HERO_TEMPLATE_NAMES, RiverBoosts, WalkSlows, absorb_damage, live_vgr_records, verify_replay, vgr_records,
+    BlitzBoosts, HERO_TEMPLATE_NAMES, OP_ACTOR_DEAD, OP_ACTOR_DEATH, OP_DESTROY_ENTITY,
+    RiverBoosts, WalkSlows, absorb_damage, live_vgr_records, verify_replay, vgr_records,
 )
 
 
@@ -2273,6 +2274,51 @@ class StatefulInvariantTests(unittest.TestCase):
                 (Path(directory) / f"match.{chunk}.vgr").write_bytes(rows + (b"" if chunk else grant))
             checks = verify_replay(Path(directory), strict_advisories=True)["checks"]
         self.assertTrue(checks[name]["pass"], checks[name])
+
+    def test_death_releases_only_the_fallen_actors_death_cleared_grants(self):
+        name = "buff_instance_lifecycle_valid"
+        for opcode in (OP_ACTOR_DEATH, OP_ACTOR_DEAD):
+            with self.subTest(opcode=opcode):
+                death = frame(6.0, opcode, struct.pack(">I", self.ACTOR))
+                banner = self.grant(5.0, 7, definition=333)
+                for actor in (self.ACTOR, 1501):
+                    renewed = self.grant(6.05, 7, definition=333, actor=actor)
+                    check = self.audit(banner, death, renewed, strict=True)[name]
+                    self.assertTrue(check["pass"], check)
+                for actor, definition in [(self.ACTOR, 1061), (1501, 333)]:
+                    first = self.grant(5.0, 7, definition=definition, actor=actor)
+                    again = self.grant(6.05, 7, definition=definition, actor=actor)
+                    check = self.audit(first, death, again, strict=True)[name]
+                    self.assertFalse(check["pass"])
+                    self.assertIn("renewed_live=1", check["value"])
+
+    def test_death_allows_same_tick_cancel_but_not_a_later_one(self):
+        name = "buff_instance_lifecycle_valid"
+        death = frame(6.0, OP_ACTOR_DEATH, struct.pack(">I", self.ACTOR))
+        grant = self.grant(5.0, 7, definition=335)
+        self.assertTrue(self.audit(grant, death, self.cancel(6.0, 7), strict=True)[name]["pass"])
+        late = self.audit(grant, death, self.cancel(6.05, 7), strict=True)[name]
+        self.assertFalse(late["pass"])
+        self.assertIn("orphan_cancels=1", late["value"])
+
+    def test_death_preserves_inventory_controllers_with_shared_definitions(self):
+        name = "buff_instance_lifecycle_valid"
+        death = frame(6.0, OP_ACTOR_DEATH, struct.pack(">I", self.ACTOR))
+        # Hero 1's periodic handles for Sprint Boots, Stormguard Banner and Stormcrown.
+        for definition, handle in [(274, 0x301112), (333, 0x30114D), (335, 0x30114F)]:
+            with self.subTest(definition=definition):
+                controller = self.grant(5.0, handle, definition)
+                sim = self.grant(5.0, 7, definition)
+                check = self.audit(controller, sim, death, self.grant(6.05, 7, definition),
+                                   self.cancel(6.05, handle), strict=True)[name]
+                self.assertTrue(check["pass"], check)
+
+    def test_destroy_discards_pending_death_before_actor_reuse(self):
+        death = frame(6.0, OP_ACTOR_DEAD, struct.pack(">I", self.ACTOR))
+        destroy = frame(6.0, OP_DESTROY_ENTITY, struct.pack(">I", self.ACTOR))
+        check = self.audit(death, destroy, self.grant(6.0, 7, definition=333),
+                           self.cancel(6.05, 7), strict=True)["buff_instance_lifecycle_valid"]
+        self.assertTrue(check["pass"], check)
 
     def test_terrain_elevation_collapse_fails_on_aral_and_ignores_flat_blitz(self):
         name = "terrain_elevation_preserved"
