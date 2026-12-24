@@ -13,7 +13,8 @@ use crate::host::admin_views::ReplayStopReason;
 use crate::host::manager::Rooms;
 use crate::modes::{aral, scene};
 use crate::replication::{
-    Batch, npc_attack, npc_projectile, structure_effects, wire_buffs::SharedWireBuffInstances,
+    Batch, npc_attack, npc_projectile, structure_effects,
+    wire_buffs::{BuffReservation, SharedWireBuffInstances},
 };
 use crate::{Message, Opcode};
 use halcyon_protocol::{
@@ -238,7 +239,7 @@ impl Recorder {
         &mut self,
         tick: u64,
         mut batch: Batch,
-        reserved: Option<u64>,
+        reserved: Option<BuffReservation>,
         snapshot: Option<&keyframe::Snapshot>,
         settlement: Option<&keyframe::BlitzSettlement>,
     ) -> Result<(), ReplayStopReason> {
@@ -370,16 +371,16 @@ impl Recorder {
         // The snapshot, the effect cache and the deltas are reconciled by
         // internal instance above. Only the stored bytes use compact IDs.
         let mut checkpoint = checkpoint;
-        if let Some((tick, records)) = &mut checkpoint {
-            self.wire_buffs.reserve_checkpoint(records);
+        if let (Some((_, records)), Some(snapshot)) = (&mut checkpoint, snapshot) {
             self.wire_buffs
-                .rewrite_at(records, *tick)
+                .reserve_checkpoint(records, snapshot.buff_boundary)
+                .rewrite(records)
                 .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
         }
         // The live producer already reserved this delivery before the write.
         // An old cancel can reach us after the room has reapplied its buff.
         match reserved {
-            Some(tick) => self.wire_buffs.rewrite_at(&mut batch, tick),
+            Some(reservation) => reservation.rewrite(&mut batch),
             None => self.wire_buffs.rewrite(&mut batch),
         }
         .map_err(|_| ReplayStopReason::UnmappedBuffInstance)?;
@@ -2143,12 +2144,12 @@ mod offline_ai_replay {
             let ends_match = messages.iter().any(|frame| frame.is(Opcode::EndMatch));
             // Standalone offline runs produce the ordered stream themselves.
             recorder.wire_buffs.set_tick(tick);
-            recorder.wire_buffs.reserve(&messages);
+            let reserved = recorder.wire_buffs.reserve(&messages);
             recorder
                 .record_scene_with_settlement(
                     tick,
                     messages,
-                    None,
+                    Some(reserved),
                     checkpoint.as_ref(),
                     settlement.as_ref().filter(|_| ends_match),
                 )

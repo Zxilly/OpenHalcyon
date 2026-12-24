@@ -19,6 +19,21 @@ struct Witness {
 }
 
 impl State {
+    /// A delayed reversal still names the original armor modifier, even
+    /// when the first stack expired minutes ago.
+    pub(crate) fn anchors(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.active
+            .iter()
+            .map(|(&target, witness)| (u32::from(wire_id(target)), witness.anchor))
+            .chain(
+                self.deferred
+                    .values()
+                    .flatten()
+                    .filter_map(AttributeChange::read)
+                    .map(|change| (change.actor, change.source)),
+            )
+    }
+
     pub(crate) fn forget(&mut self, target: u32) {
         self.active.remove(&target);
         self.deferred.remove(&target);
@@ -190,6 +205,33 @@ mod tests {
             instances: effects.iter().map(|id| id - 1499).collect(),
             per_stack: 0.1,
         }
+    }
+
+    #[test]
+    fn armor_anchor_survives_sweeps_while_active_and_then_deferred() {
+        use crate::replication::wire_buffs::SharedWireBuffInstances;
+        let table = SharedWireBuffInstances::default();
+        let mut view = view();
+        let mut out = Vec::new();
+        let anchor = 0x50_0001;
+        append(&mut view, |_| true, &apply(anchor, None), &mut out);
+        let wire = table.reserve(&out).rewritten(&out).unwrap();
+        let source = AttributeChange::read(&wire[1]).unwrap().source;
+        assert_ne!(source, anchor);
+        out.clear();
+        for minute in 1..=3 {
+            table.advance(minute * 60 * TICK_HZ, view.bonesaw.anchors());
+        }
+        append(&mut view, |_| false, &expire(&[anchor]), &mut out);
+        assert!(out.is_empty());
+        for minute in 4..=6 {
+            table.advance(minute * 60 * TICK_HZ, view.bonesaw.anchors());
+        }
+        resume(&mut view, |_| true, &mut out);
+        table.reserve(&out).rewrite(&mut out).unwrap();
+        let reversal = AttributeChange::read(&out[0]).unwrap();
+        assert_eq!((reversal.source, reversal.value), (source, 0.1));
+        assert_eq!(view.bonesaw.anchors().count(), 0);
     }
 
     #[test]

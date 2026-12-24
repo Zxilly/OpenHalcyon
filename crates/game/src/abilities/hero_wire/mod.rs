@@ -930,6 +930,7 @@ pub(crate) struct AbilityWireState {
     active_projectiles: HashMap<ProjectileId, projectile::Active>,
     untracked_projectiles: Vec<ActiveUntrackedProjectile>,
     active_children: Vec<ActiveReconnectChild>,
+    pub(crate) retired_children: Vec<u32>,
     lyra_portals: Vec<lyra::PortalPair>,
     shades: Vec<baptiste::Wave>,
     volleys: Vec<skye_volley::Volley>,
@@ -1001,6 +1002,7 @@ impl Default for AbilityWireState {
             active_projectiles: HashMap::new(),
             untracked_projectiles: Vec::new(),
             active_children: Vec::new(),
+            retired_children: Vec::new(),
             lyra_portals: Vec::new(),
             shades: Vec::new(),
             volleys: Vec::new(),
@@ -4102,6 +4104,7 @@ fn expire_children(world: &World, state: &mut AbilityWireState, frames: &mut Abi
                     c.expires_tick = tick + TICK_HZ / 10;
                     keep_children.push(c);
                 } else {
+                    state.retired_children.push(c.actor_id);
                     destroy_batch.push(packets::destroy_entity(c.actor_id));
                 }
                 frames.impact_and_cleanup.push((delivery, destroy_batch));
@@ -4117,12 +4120,15 @@ fn expire_children(world: &World, state: &mut AbilityWireState, frames: &mut Abi
                         && u32::from(wire_id(arena.owner)) == c.owner.wire
                 })
             {
+                state.retired_children.push(c.actor_id);
                 continue;
             }
             if c.template == CombatChildTemplate::ArdanArena {
                 let delivery = c.delivery();
                 if ring::expire(state, &mut c, tick, &mut destroy_batch) {
                     keep_children.push(c);
+                } else {
+                    state.retired_children.push(c.actor_id);
                 }
                 frames.impact_and_cleanup.push((delivery, destroy_batch));
                 continue;
@@ -4134,6 +4140,8 @@ fn expire_children(world: &World, state: &mut AbilityWireState, frames: &mut Abi
                 let delivery = c.delivery();
                 if skaarf::expire(state, &mut c, tick, &mut destroy_batch) {
                     keep_children.push(c);
+                } else {
+                    state.retired_children.push(c.actor_id);
                 }
                 frames.impact_and_cleanup.push((delivery, destroy_batch));
                 continue;
@@ -4148,7 +4156,10 @@ fn expire_children(world: &World, state: &mut AbilityWireState, frames: &mut Abi
                         c.expires_tick = tick + delay;
                         keep_children.push(c);
                     }
-                    field::Stage::Dead => field::remove(c.actor_id, &mut destroy_batch),
+                    field::Stage::Dead => {
+                        state.retired_children.push(c.actor_id);
+                        field::remove(c.actor_id, &mut destroy_batch);
+                    }
                 }
                 frames.impact_and_cleanup.push((delivery, destroy_batch));
                 continue;
@@ -4168,6 +4179,7 @@ fn expire_children(world: &World, state: &mut AbilityWireState, frames: &mut Abi
             if let Some(inst) = c.sigil_recast {
                 destroy_batch.extend(packets::end_buff(c.owner.wire, inst, false));
             }
+            state.retired_children.push(c.actor_id);
             destroy_batch.push(packets::destroy_entity(c.actor_id));
             frames
                 .impact_and_cleanup

@@ -28,6 +28,7 @@ use std::{
 
 /// Closed, seat-scoped scene state captured before the boundary tick advances.
 pub(crate) struct Snapshot {
+    pub(super) buff_boundary: u64,
     pub(crate) tick: u64,
     solo_rise: bool,
     ability_timers: RiseAbilityTimers,
@@ -426,6 +427,7 @@ impl Snapshot {
             &mut actors,
         );
         Self {
+            buff_boundary: room.wire_buff_instances.boundary(),
             tick,
             solo_rise,
             ability_timers,
@@ -1395,7 +1397,21 @@ pub(super) fn remove_restored_effects(checkpoint: &[Message], opening: &mut Batc
         .filter(|m| effect(m))
         .map(|m| (m.opcode, m.body.as_slice()))
         .collect::<BTreeSet<_>>();
+    // The reconnect declaration carries the same cumulative C bonus as
+    // the checkpoint. Consume only its first copy, preserving later learns.
+    let range = |m: &Message| {
+        let row = AttributeChange::read(m)?;
+        (row.index == halcyon_sim::NativeItemStat::AttackRange.wire_index()
+            && row.source == u32::MAX
+            && row.layer == 1
+            && row.set_mode == 0)
+            .then_some((row.actor, row.value.to_bits()))
+    };
+    let mut range_baselines: BTreeSet<_> = checkpoint.iter().filter_map(range).collect();
     opening.retain(|m| {
+        if range(m).is_some_and(|bonus| range_baselines.remove(&bonus)) {
+            return false;
+        }
         if let Some(hp) = halcyon_protocol::ResourceChange::read(m)
             && hp.resource() == halcyon_protocol::ActorResource::Hp
             && hp.set_mode == 1
@@ -2744,6 +2760,7 @@ mod tests {
         let hero = HeroSpawnBody::new(261, 0, first.owner, 1, 1).encode();
         let teammate = HeroSpawnBody::new(0, 0, other.owner, 1, 2).encode();
         let snapshot = Snapshot {
+            buff_boundary: 0,
             tick: TICK_HZ,
             solo_rise: false,
             ability_timers: RiseAbilityTimers::default(),

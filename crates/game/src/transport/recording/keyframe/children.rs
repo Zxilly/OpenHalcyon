@@ -477,6 +477,7 @@ mod tests {
 
     fn snapshot() -> Snapshot {
         Snapshot {
+            buff_boundary: 0,
             tick: 10 * TICK_HZ,
             solo_rise: true,
             ability_timers: RiseAbilityTimers::default(),

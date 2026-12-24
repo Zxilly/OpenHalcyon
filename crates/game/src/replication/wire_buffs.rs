@@ -23,8 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 const FIRST_DYNAMIC_INSTANCE: u32 = 7_000;
 /// An 041C without an owning buff carries this instead of an instance.
 const NO_INSTANCE: u32 = u32::MAX;
-/// Output queues hold less than 13 seconds of deliveries. An ended grant stays
-/// known for longer than that, then leaves the table for good.
+/// Retain ended grants for delayed checkpoint rendering and late references.
 const GRANT_RETENTION_TICKS: u64 = 60 * TICK_HZ;
 
 const TARGET: Range<usize> = 0..4;
@@ -41,7 +40,7 @@ struct Key {
     internal: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
     Application { definition: u16 },
     Duration,
@@ -91,6 +90,7 @@ struct Grant {
     /// None while only references have named the instance.
     definition: Option<u16>,
     created: u64,
+    sequence: u64,
     /// Local expiry on the client. None is an indefinite effect.
     expires: Option<u64>,
     released: Option<u64>,
@@ -110,39 +110,77 @@ impl Grant {
     }
 }
 
-/// A grant by key and position. Grants are only removed between batches.
+/// A connection generation is unique within a room. Observers have their own IDs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Viewer {
+    Peer(u64),
+    Observer(uuid::Uuid),
+}
+
+struct Binding {
+    subject: Subject,
+    opcode: Opcode,
+    wire: u32,
+}
+
+/// Filters may drop records and add unrelated ones before encoding. Keep the
+/// ordered subsequence of instance-bearing records, including repeated keys.
+#[derive(Clone, Default)]
+pub(crate) struct BuffReservation(Option<Arc<[Binding]>>);
+
+impl BuffReservation {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    pub(crate) fn rewrite(&self, messages: &mut [Message]) -> Result<(), ErrorKind> {
+        let mut bindings = self.0.as_deref().unwrap_or_default().iter();
+        for message in messages {
+            let Some(subject) = Subject::read(message) else {
+                continue;
+            };
+            let binding = bindings
+                .find(|b| {
+                    b.subject.key == subject.key
+                        && b.subject.role == subject.role
+                        && message.is(b.opcode)
+                })
+                .ok_or(ErrorKind::InvalidData)?;
+            write_instance(message, subject, binding.wire)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rewritten<'a>(
+        &self,
+        messages: &'a [Message],
+    ) -> Result<Cow<'a, [Message]>, ErrorKind> {
+        if self.is_empty() {
+            return Ok(Cow::Borrowed(messages));
+        }
+        let mut copy = messages.to_vec();
+        self.rewrite(&mut copy)?;
+        Ok(Cow::Owned(copy))
+    }
+}
+
+fn write_instance(message: &mut Message, subject: Subject, wire: u32) -> Result<(), ErrorKind> {
+    if wire == NO_INSTANCE {
+        return Err(ErrorKind::InvalidData);
+    }
+    message.body[subject.offset..subject.offset + size_of::<u32>()]
+        .copy_from_slice(&wire.to_be_bytes());
+    Ok(())
+}
+
 type Slot = (Key, usize);
-
-/// A batch can end a grant and reapply the same key. Message order decides
-/// which of the two a reference means.
-#[derive(Default)]
-struct BatchOrder {
-    applications: HashSet<Key>,
-    current: HashMap<Key, Slot>,
-}
-
-impl BatchOrder {
-    fn new(messages: &[Message]) -> Self {
-        Self {
-            applications: messages
-                .iter()
-                .filter_map(Subject::read)
-                .filter(|subject| matches!(subject.role, Role::Application { .. }))
-                .map(|subject| subject.key)
-                .collect(),
-            current: HashMap::new(),
-        }
-    }
-
-    fn pass(&mut self, subject: Subject, slot: Slot) {
-        if matches!(subject.role, Role::Application { .. }) {
-            self.current.insert(subject.key, slot);
-        }
-    }
-}
 
 struct WireBuffInstances {
     current_tick: u64,
+    sequence: u64,
+    /// Each viewer walks this tick's replacements independently. The last
+    /// grant in each history is the room's current application.
+    delivered: HashMap<(Viewer, Key), usize>,
     next_sweep: u64,
     next_wire_buff_instance: u32,
     /// In creation order for each key.
@@ -158,6 +196,8 @@ impl Default for WireBuffInstances {
     fn default() -> Self {
         Self {
             current_tick: 0,
+            sequence: 0,
+            delivered: HashMap::new(),
             next_sweep: GRANT_RETENTION_TICKS,
             next_wire_buff_instance: FIRST_DYNAMIC_INSTANCE,
             grants: HashMap::new(),
@@ -168,17 +208,24 @@ impl Default for WireBuffInstances {
 }
 
 impl WireBuffInstances {
-    fn set_tick(&mut self, tick: u64) {
-        self.current_tick = self.current_tick.max(tick);
+    fn set_tick(&mut self, tick: u64, anchors: impl Iterator<Item = (u32, u32)>) {
+        if tick > self.current_tick {
+            self.delivered.clear();
+            self.current_tick = tick;
+        }
         if self.current_tick < self.next_sweep {
             return;
         }
-        // A queued batch can still need whatever ended since the last sweep,
-        // even if the clock has just jumped.
+        let pinned: HashSet<_> = anchors
+            .map(|(target, internal)| Key { target, internal })
+            .collect();
         let last_sweep = self.next_sweep - GRANT_RETENTION_TICKS;
         self.next_sweep = self.current_tick + GRANT_RETENTION_TICKS;
-        self.grants.retain(|_, grants| {
-            grants.retain(|grant| grant.end().is_none_or(|end| end >= last_sweep));
+        self.grants.retain(|key, grants| {
+            let anchor = pinned.contains(key).then(|| grants.last().unwrap().wire);
+            grants.retain(|grant| {
+                Some(grant.wire) == anchor || grant.end().is_none_or(|end| end >= last_sweep)
+            });
             !grants.is_empty()
         });
         let grants = &self.grants;
@@ -194,52 +241,78 @@ impl WireBuffInstances {
         })
     }
 
-    /// The grant a batch reserved at `tick` means. Reservations made since then
-    /// do not change the answer.
-    fn resolve(&self, order: &BatchOrder, subject: Subject, tick: u64) -> Option<Slot> {
+    fn key(&self, subject: Subject) -> Key {
         let mut key = subject.key;
-        if let Role::Application { definition } = subject.role {
-            let grants = self.grants.get(&key)?;
-            let named = |grant: &Grant| grant.names(definition);
-            return grants
-                .iter()
-                .rposition(|grant| named(grant) && grant.created <= tick)
-                .or_else(|| grants.iter().position(named))
-                .map(|index| (key, index));
-        }
-        if let Some(&slot) = order.current.get(&key) {
-            return Some(slot);
-        }
-        if !self.grants.contains_key(&key) {
-            key.target = *self.targets.get(&key.internal)?;
-        }
-        let grants = self.grants.get(&key)?;
-        let latest = grants
-            .iter()
-            .rposition(|grant| grant.created <= tick)
-            .unwrap_or(0);
-        // Another seat may already have received the replacement in this tick.
-        // The rest still end the grant it replaced before they apply it.
-        if grants[latest].created == tick
-            && let Some(previous) = grants.iter().rposition(|grant| grant.created < tick)
-            && (order.applications.contains(&subject.key)
-                || matches!(subject.role, Role::End) && grants[previous].released == Some(tick))
+        if !matches!(subject.role, Role::Application { .. })
+            && !self.grants.contains_key(&key)
+            && let Some(target) = self.targets.get(&key.internal)
         {
-            return Some((key, previous));
+            key.target = *target;
         }
-        Some((key, latest))
+        key
     }
 
-    /// The grant an application delivers again: to another seat in the same
-    /// tick, or to a viewer that meets the effect while it is still running.
-    fn redelivered(&self, key: Key, definition: u16) -> Option<Slot> {
+    fn live_slot(&self, viewer: Viewer, subject: Subject, remaining: &[Message]) -> Option<Slot> {
+        let key = self.key(subject);
+        let grants = self.grants.get(&key)?;
+        let latest = grants.len() - 1;
+        let seen = self.delivered.get(&(viewer, key)).copied();
         let tick = self.current_tick;
-        self.grants
-            .get(&key)?
+        let index = match subject.role {
+            Role::Application { definition } => {
+                // After this viewer ends a grant, another viewer may already
+                // have reserved its successor, even within this very tick.
+                let index = match seen {
+                    Some(i) if grants[i].released == Some(tick) || i < latest => i + 1,
+                    // An entire apply/end/apply sequence can be fanned out
+                    // seat by seat. A lone late declaration takes the latest.
+                    None if latest > 0 && grants[latest].created == tick => {
+                        let later = remaining
+                            .iter()
+                            .filter_map(Subject::read)
+                            .filter(|s| s.key == key && matches!(s.role, Role::Application { .. }))
+                            .count();
+                        latest
+                            .saturating_sub(later)
+                            .max(grants.partition_point(|g| g.created < tick))
+                    }
+                    _ => latest,
+                };
+                let grant = grants.get(index)?;
+                if !grant.names(definition)
+                    || (index == latest
+                        && (grant.released.is_some()
+                            || !(grant.live(tick) || grant.created == tick)))
+                {
+                    return None;
+                }
+                index
+            }
+            Role::End => seen.unwrap_or_else(|| {
+                grants
+                    .iter()
+                    .position(|g| g.released == Some(tick))
+                    .unwrap_or(latest)
+            }),
+            Role::Duration | Role::Reference => seen.unwrap_or(latest),
+        };
+        Some((key, index))
+    }
+
+    /// Checkpoints describe the scene at capture, even when the following
+    /// step has the same tick label. A checkpoint-only grant can be first
+    /// encountered later, when the recorder renders the scene.
+    fn snapshot_slot(&self, subject: Subject, boundary: u64) -> Option<Slot> {
+        let key = self.key(subject);
+        let grants = self.grants.get(&key)?;
+        let matches = |grant: &Grant| match subject.role {
+            Role::Application { definition } => grant.names(definition),
+            _ => true,
+        };
+        grants
             .iter()
-            .rposition(|grant| {
-                grant.names(definition) && (grant.created == tick || grant.live(tick))
-            })
+            .rposition(|g| g.sequence <= boundary && matches(g))
+            .or_else(|| grants.iter().position(matches))
             .map(|index| (key, index))
     }
 
@@ -263,7 +336,15 @@ impl WireBuffInstances {
             wire
         };
         let grants = self.grants.entry(subject.key).or_default();
+        // An implicit definition change also ends an indefinite predecessor.
+        if let Some(previous) = grants.last_mut()
+            && previous.live(self.current_tick)
+        {
+            previous.expires = Some(self.current_tick);
+        }
+        self.sequence += 1;
         grants.push(Grant {
+            sequence: self.sequence,
             wire,
             definition,
             created: self.current_tick,
@@ -288,23 +369,42 @@ impl WireBuffInstances {
         }
     }
 
-    fn reserve(&mut self, messages: &[Message], missing_only: bool) {
-        let mut order = BatchOrder::new(messages);
-        for message in messages {
+    fn reserve(
+        &mut self,
+        messages: &[Message],
+        viewer: Option<Viewer>,
+        boundary: u64,
+    ) -> BuffReservation {
+        let mut bindings = Vec::new();
+        for (position, message) in messages.iter().enumerate() {
             let Some(subject) = Subject::read(message) else {
                 continue;
             };
-            let known = match subject.role {
-                Role::Application { definition } if !missing_only => {
-                    self.redelivered(subject.key, definition)
+            let known = match viewer {
+                Some(viewer) => self.live_slot(viewer, subject, &messages[position + 1..]),
+                None => self.snapshot_slot(subject, boundary),
+            };
+            let slot = known.or_else(|| self.grant(subject));
+            let wire = match slot {
+                Some((key, index)) => self.grants[&key][index].wire,
+                None if subject.key.internal < FIRST_DYNAMIC_INSTANCE
+                    && !matches!(subject.role, Role::Application { .. }) =>
+                {
+                    subject.key.internal
                 }
-                _ => self.resolve(&order, subject, self.current_tick),
+                None => NO_INSTANCE,
             };
-            let Some((key, index)) = known.or_else(|| self.grant(subject)) else {
-                continue;
-            };
-            order.pass(subject, (key, index));
-            if missing_only && known.is_some() {
+            bindings.push(Binding {
+                subject,
+                opcode: message.known_opcode().unwrap(),
+                wire,
+            });
+            let Some((key, index)) = slot else { continue };
+            if let Some(viewer) = viewer {
+                if matches!(subject.role, Role::Application { .. } | Role::End) {
+                    self.delivered.insert((viewer, key), index);
+                }
+            } else if known.is_some() {
                 continue;
             }
             let tick = self.current_tick;
@@ -331,26 +431,7 @@ impl WireBuffInstances {
                 Role::Duration | Role::Reference => {}
             }
         }
-    }
-
-    fn rewrite(&self, messages: &mut [Message], tick: u64) -> Result<(), ErrorKind> {
-        let mut order = BatchOrder::new(messages);
-        for message in messages {
-            let Some(subject) = Subject::read(message) else {
-                continue;
-            };
-            let Some(slot) = self.resolve(&order, subject, tick) else {
-                if subject.key.internal < FIRST_DYNAMIC_INSTANCE {
-                    continue;
-                }
-                return Err(ErrorKind::InvalidData);
-            };
-            order.pass(subject, slot);
-            let (key, index) = slot;
-            message.body[subject.offset..subject.offset + size_of::<u32>()]
-                .copy_from_slice(&self.grants[&key][index].wire.to_be_bytes());
-        }
-        Ok(())
+        BuffReservation((!bindings.is_empty()).then(|| bindings.into()))
     }
 }
 
@@ -365,64 +446,81 @@ impl SharedWireBuffInstances {
     }
 
     pub(crate) fn set_tick(&self, tick: u64) {
-        self.lock().set_tick(tick);
+        self.advance(tick, std::iter::empty());
     }
 
-    /// Fix the IDs while the room lock is held. Socket tasks can encode in
-    /// any order and must not decide the numbering or change lifetimes.
-    /// Returns the tick that [`Self::rewritten_at`] needs for this batch.
-    pub(crate) fn reserve(&self, messages: &[Message]) -> u64 {
+    pub(crate) fn advance(&self, tick: u64, anchors: impl Iterator<Item = (u32, u32)>) {
+        self.lock().set_tick(tick, anchors);
+    }
+
+    /// Only the room can retire an actor. A viewer-local DestroyEntity may
+    /// just mean the actor left sight.
+    pub(crate) fn despawn(&self, targets: impl Iterator<Item = u32>) {
+        let removed: HashSet<_> = targets.collect();
+        if removed.is_empty() {
+            return;
+        }
         let mut table = self.lock();
-        table.reserve(messages, false);
-        table.current_tick
+        let tick = table.current_tick;
+        for (key, grants) in &mut table.grants {
+            if removed.contains(&key.target) {
+                for grant in grants {
+                    grant.released.get_or_insert(tick);
+                }
+            }
+        }
     }
 
-    /// A seek snapshot can introduce effects absent from every live seat.
-    /// Never replay a delayed application, mutation or destroy over a newer
-    /// live reservation. The room alone advances the clock.
-    pub(crate) fn reserve_checkpoint(&self, messages: &[Message]) {
-        self.lock().reserve(messages, true);
+    pub(crate) fn boundary(&self) -> u64 {
+        self.lock().sequence
     }
 
-    /// Rewrite a batch reserved in the current tick.
+    pub(crate) fn reserve_for(&self, viewer: Viewer, messages: &[Message]) -> BuffReservation {
+        self.lock().reserve(messages, Some(viewer), 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reserve(&self, messages: &[Message]) -> BuffReservation {
+        self.reserve_for(Viewer::Peer(0), messages)
+    }
+
+    pub(crate) fn reserve_checkpoint(
+        &self,
+        messages: &[Message],
+        boundary: u64,
+    ) -> BuffReservation {
+        self.lock().reserve(messages, None, boundary)
+    }
+
+    /// Read-only lookup for unqueued records without a delivery reservation.
     pub(crate) fn rewrite(&self, messages: &mut [Message]) -> Result<(), ErrorKind> {
         let table = self.lock();
-        table.rewrite(messages, table.current_tick)
+        for message in messages {
+            let Some(subject) = Subject::read(message) else {
+                continue;
+            };
+            let Some((key, index)) = table.snapshot_slot(subject, table.sequence) else {
+                if subject.key.internal < FIRST_DYNAMIC_INSTANCE {
+                    continue;
+                }
+                return Err(ErrorKind::InvalidData);
+            };
+            write_instance(message, subject, table.grants[&key][index].wire)?;
+        }
+        Ok(())
     }
 
-    /// Rewrite a batch that waited in a queue since `tick`. An effect without a
-    /// reservation must never put a namespaced ID on the wire.
-    pub(crate) fn rewrite_at(&self, messages: &mut [Message], tick: u64) -> Result<(), ErrorKind> {
-        self.lock().rewrite(messages, tick)
-    }
-
-    /// [`Self::rewrite`] for a batch whose internal IDs are still needed.
     pub(crate) fn rewritten<'a>(
         &self,
         messages: &'a [Message],
     ) -> Result<Cow<'a, [Message]>, ErrorKind> {
-        let tick = self.lock().current_tick;
-        self.rewritten_at(messages, tick)
-    }
-
-    /// [`Self::rewrite_at`] for a batch whose internal IDs are still needed.
-    pub(crate) fn rewritten_at<'a>(
-        &self,
-        messages: &'a [Message],
-        tick: u64,
-    ) -> Result<Cow<'a, [Message]>, ErrorKind> {
-        if !names_an_instance(messages) {
+        if !messages.iter().any(|m| Subject::read(m).is_some()) {
             return Ok(Cow::Borrowed(messages));
         }
         let mut messages = messages.to_vec();
-        self.rewrite_at(&mut messages, tick)?;
+        self.rewrite(&mut messages)?;
         Ok(Cow::Owned(messages))
     }
-}
-
-/// Whether the IDs of a batch depend on the tick that reserved it.
-pub(crate) fn names_an_instance(messages: &[Message]) -> bool {
-    messages.iter().any(|m| Subject::read(m).is_some())
 }
 
 #[cfg(test)]
@@ -474,8 +572,7 @@ mod tests {
 
     /// Reserve and encode one batch, then list the instance of each message.
     fn send(table: &SharedWireBuffInstances, batch: &[Message]) -> Vec<u32> {
-        table.reserve(batch);
-        wire(&table.rewritten(batch).unwrap())
+        wire(&table.reserve(batch).rewritten(batch).unwrap())
     }
 
     fn wire(batch: &[Message]) -> Vec<u32> {
@@ -603,7 +700,7 @@ mod tests {
         assert_eq!(send(&table, &[slow(691)]), [7_002]);
         table.set_tick(41);
         assert_eq!(send(&table, &[cancel.clone(), slow(691)]), [7_002, 7_003]);
-        assert_eq!(send(&table, &[cancel]), [7_002], "the grant it replaced");
+        assert_eq!(send(&table, &[cancel]), [7_003], "the current grant");
     }
 
     #[test]
@@ -620,12 +717,93 @@ mod tests {
         ];
         let expected = [7_000, 7_000, 7_001, 7_001];
         assert_eq!(send(&table, &swap), expected);
-        assert_eq!(send(&table, &swap), expected);
+        let deliver = |seat, batch: &[Message]| {
+            wire(
+                &table
+                    .reserve_for(Viewer::Peer(seat), batch)
+                    .rewritten(batch)
+                    .unwrap(),
+            )
+        };
+        assert_eq!(deliver(1, &swap), expected);
         // A seat can receive the two halves in separate deliveries.
-        assert_eq!(send(&table, &swap[..1]), [7_000]);
-        assert_eq!(send(&table, &swap[2..]), [7_001, 7_001]);
+        assert_eq!(deliver(2, &swap[..1]), [7_000]);
+        assert_eq!(deliver(2, &swap[2..]), [7_001, 7_001]);
         table.set_tick(2);
         assert_eq!(send(&table, &swap[..1]), [7_001]);
+    }
+
+    #[test]
+    fn queued_standalone_updates_keep_the_pre_replacement_handle_within_a_tick() {
+        let table = SharedWireBuffInstances::default();
+        let key = 0x50_0001;
+        let old = apply(&table, 1500, key, PERMANENT);
+        table.set_tick(1);
+        let stack = [reference(Opcode::ModifyBuffStack, 1500, key)];
+        let duration = [reference(Opcode::ModifyBuffDuration, 1500, key)];
+        let queued = [table.reserve(&stack), table.reserve(&duration)];
+        let swap = [
+            reference(Opcode::CancelBuff, 1500, key),
+            application(1500, key, 0, PERMANENT),
+        ];
+        assert_eq!(send(&table, &swap), [old, old + 1]);
+        assert_eq!(send(&table, &stack), [old + 1]);
+        for (reservation, batch) in queued.iter().zip([stack, duration]) {
+            assert_eq!(wire(&reservation.rewritten(&batch).unwrap()), [old]);
+        }
+    }
+
+    #[test]
+    fn returning_to_a_previous_definition_allocates_a_new_current_grant() {
+        let table = SharedWireBuffInstances::default();
+        let key = 0x50_0001;
+        for (tick, def) in [691, 35, 691].into_iter().enumerate() {
+            table.set_tick(tick as u64);
+            assert_eq!(
+                send(&table, &[application(1500, key, def, THREE_SECONDS)]),
+                [FIRST_DYNAMIC_INSTANCE + tick as u32]
+            );
+        }
+        assert_eq!(
+            send(&table, &[reference(Opcode::CancelBuff, 1500, key)]),
+            [FIRST_DYNAMIC_INSTANCE + 2]
+        );
+    }
+
+    #[test]
+    fn same_tick_apply_cancel_reapply_binds_each_reference_to_its_application() {
+        let table = SharedWireBuffInstances::default();
+        let key = 0x50_0001;
+        let grant = application(1500, key, 0, PERMANENT);
+        let end = reference(Opcode::CancelBuff, 1500, key);
+        let batch = [grant.clone(), end.clone(), grant];
+        assert_eq!(send(&table, &batch), [7_000, 7_000, 7_001]);
+        let other = table.reserve_for(Viewer::Peer(1), &batch);
+        assert_eq!(
+            wire(&other.rewritten(&batch).unwrap()),
+            [7_000, 7_000, 7_001]
+        );
+        assert_eq!(send(&table, &[end]), [7_001]);
+        assert_eq!(table.lock().next_wire_buff_instance, 7_002);
+    }
+
+    #[test]
+    fn despawn_reclaims_indefinite_child_grants_and_reverse_lookups() {
+        let table = SharedWireBuffInstances::default();
+        let active = apply(&table, 1500, 0x50_0001, PERMANENT);
+        for generation in 0..8 {
+            let children = (0..64).map(|i| 40_000 + generation * 64 + i);
+            for target in children.clone() {
+                apply(&table, target, target + 10_000, PERMANENT);
+            }
+            table.despawn(children);
+            table.set_tick(u64::from(generation + 1) * GRANT_RETENTION_TICKS);
+            assert!(table.lock().grants.len() <= 65);
+        }
+        table.set_tick(9 * GRANT_RETENTION_TICKS);
+        assert_eq!(table.lock().grants.len(), 1);
+        assert_eq!(table.lock().targets.len(), 1);
+        assert_eq!(apply(&table, 1500, 0x50_0001, PERMANENT), active);
     }
 
     #[test]
@@ -643,7 +821,7 @@ mod tests {
         }
         let ids: Vec<_> = queued
             .iter()
-            .flat_map(|(tick, batch)| wire(&table.rewritten_at(*batch, *tick).unwrap()))
+            .flat_map(|(reservation, batch)| wire(&reservation.rewritten(*batch).unwrap()))
             .collect();
         assert_eq!(
             ids,
@@ -703,6 +881,7 @@ mod tests {
         assert_eq!(apply(&table, 1500, internal, PERMANENT), 7_000);
         let cancel = reference(Opcode::CancelBuff, 1500, internal);
         table.reserve(std::slice::from_ref(&cancel));
+        let boundary = table.boundary();
         table.set_tick(1);
         assert_eq!(apply(&table, 1500, internal, PERMANENT), 7_001);
         table.set_tick(2);
@@ -711,8 +890,10 @@ mod tests {
             cancel,
             application(1500, internal + 1, 0, PERMANENT),
         ];
-        table.reserve_checkpoint(&checkpoint);
-        table.rewrite_at(&mut checkpoint, 0).unwrap();
+        table
+            .reserve_checkpoint(&checkpoint, boundary)
+            .rewrite(&mut checkpoint)
+            .unwrap();
         assert_eq!(wire(&checkpoint[1..]), [7_000, 7_002]);
         assert_eq!(apply(&table, 1500, internal, PERMANENT), 7_001);
     }
@@ -799,17 +980,17 @@ mod tests {
     fn a_clock_jump_keeps_the_grants_of_queued_batches() {
         let table = SharedWireBuffInstances::default();
         let grant = [application(1500, 0x50_0001, 0, THREE_SECONDS)];
-        let tick = table.reserve(&grant);
+        let reserved = table.reserve(&grant);
         table.set_tick(10 * GRANT_RETENTION_TICKS);
-        assert_eq!(wire(&table.rewritten_at(&grant, tick).unwrap()), [7_000]);
+        assert_eq!(wire(&reserved.rewritten(&grant).unwrap()), [7_000]);
         table.set_tick(11 * GRANT_RETENTION_TICKS);
         assert!(table.lock().grants.is_empty());
 
         let table = SharedWireBuffInstances::default();
         let cancel = [reference(Opcode::CancelBuff, 1500, 0x50_0001)];
-        let tick = table.reserve(&cancel);
+        let reserved = table.reserve(&cancel);
         table.set_tick(2 * GRANT_RETENTION_TICKS);
-        assert_eq!(wire(&table.rewritten_at(&cancel, tick).unwrap()), [7_000]);
+        assert_eq!(wire(&reserved.rewritten(&cancel).unwrap()), [7_000]);
         table.set_tick(3 * GRANT_RETENTION_TICKS);
         assert!(table.lock().grants.is_empty());
     }

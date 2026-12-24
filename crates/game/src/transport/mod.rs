@@ -11,7 +11,7 @@ use crate::modes::aral::inventory as aral_inventory;
 use crate::replication::{
     Batch,
     messages::wire_id,
-    wire_buffs::{SharedWireBuffInstances, names_an_instance},
+    wire_buffs::{BuffReservation, SharedWireBuffInstances, Viewer},
 };
 use crate::{Message, Opcode, RoomEndReason};
 use halcyon_protocol::{
@@ -39,9 +39,9 @@ fn bad(msg: &'static str) -> io::Error {
 
 pub(crate) enum Delivery {
     Private(Batch),
-    /// A private batch whose buff instances were reserved in `tick`.
+    /// The room resolved these IDs before enqueueing the batch.
     Reserved {
-        tick: u64,
+        reservation: BuffReservation,
         messages: Batch,
     },
     Team(Arc<TeamBatch>),
@@ -51,7 +51,7 @@ pub(crate) enum Delivery {
 /// to the same room can share the ciphertext for their common visibility set.
 pub(crate) struct TeamBatch {
     messages: Batch,
-    reserved: OnceLock<u64>,
+    reserved: OnceLock<BuffReservation>,
     bytes: OnceLock<Result<Vec<u8>, io::ErrorKind>>,
 }
 
@@ -70,26 +70,27 @@ impl TeamBatch {
 }
 
 impl Delivery {
-    /// Remember when the room reserved the buff instances. A slow socket or
-    /// the recorder can encode the batch after an effect has been reapplied.
-    pub(crate) fn reserved_in(self, tick: Option<u64>) -> Self {
-        match (self, tick) {
-            (Self::Private(messages), Some(tick)) if names_an_instance(&messages) => {
-                Self::Reserved { tick, messages }
+    pub(crate) fn reserved_in(self, reservation: Option<BuffReservation>) -> Self {
+        match (self, reservation) {
+            (Self::Private(messages), Some(reservation)) if !reservation.is_empty() => {
+                Self::Reserved {
+                    reservation,
+                    messages,
+                }
             }
-            (Self::Team(team), Some(tick)) => {
-                team.reserved.get_or_init(|| tick);
+            (Self::Team(team), Some(reservation)) => {
+                team.reserved.get_or_init(|| reservation);
                 Self::Team(team)
             }
             (delivery, _) => delivery,
         }
     }
 
-    fn reserved_tick(&self) -> Option<u64> {
+    fn reservation(&self) -> Option<&BuffReservation> {
         match self {
             Self::Private(_) => None,
-            Self::Reserved { tick, .. } => Some(*tick),
-            Self::Team(team) => team.reserved.get().copied(),
+            Self::Reserved { reservation, .. } => Some(reservation),
+            Self::Team(team) => team.reserved.get(),
         }
     }
 
@@ -99,8 +100,8 @@ impl Delivery {
         instances: &SharedWireBuffInstances,
         scratch: &'a mut Vec<u8>,
     ) -> io::Result<&'a [u8]> {
-        let rewritten = |messages| match self.reserved_tick() {
-            Some(tick) => instances.rewritten_at(messages, tick),
+        let rewritten = |messages| match self.reservation() {
+            Some(reservation) => reservation.rewritten(messages),
             None => instances.rewritten(messages),
         };
         match self {
@@ -371,7 +372,7 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         let connection = state
             .attach(uuid, tx.clone(), stalled)
             .ok_or(bad("unavailable seat"))?;
-        let (seat, ch, _, ref initial) = connection;
+        let (seat, ch, generation, ref initial) = connection;
         let root = replay_dir.filter(|_| {
             seat == 0
                 && (ch == 1 || state.legacy_aral() || state.solo_scene() || state.shared_scene())
@@ -382,7 +383,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         let first = (root.is_some()
             && (ch == 1 || initial.iter().any(|m| m.is(Opcode::SceneSettings))))
         .then(|| recording::Opening::capture(&state, seat, initial));
-        let reserved = state.wire_buff_instances.reserve(initial);
+        let reserved = state
+            .wire_buff_instances
+            .reserve_for(Viewer::Peer(generation), initial);
         (
             connection,
             reserved,
@@ -443,14 +446,14 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
         let mut data_header = ch == 1;
         while let Some(mut batch) = next {
             // The filters below replace the batch, not its reservations.
-            let reserved = batch.reserved_tick();
+            let reserved = batch.reservation().cloned();
             if let Some((actor, slot)) = aral_owner
                 && aral_inventory_known
                 && batch.declares_actor(actor, slot)
                 && let Some(filtered) =
                     aral_inventory::without_existing_baseline(batch.messages(), u32::from(actor))
             {
-                batch = Delivery::Private(filtered).reserved_in(reserved);
+                batch = Delivery::Private(filtered).reserved_in(reserved.clone());
             }
             let settlement = batch
                 .contains(crate::wire_opcode::EndMatch)
@@ -472,10 +475,10 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 }
                 let mut terminal = batch.into_records();
                 inventory.reconcile_terminal(&mut terminal, settlement);
-                batch = Delivery::Private(terminal).reserved_in(reserved);
+                batch = Delivery::Private(terminal).reserved_in(reserved.clone());
             }
             if let Some(filtered) = zones.project_delivery(batch.messages()) {
-                batch = Delivery::Private(filtered).reserved_in(reserved);
+                batch = Delivery::Private(filtered).reserved_in(reserved.clone());
             }
             let wire = batch.bytes(&cipher, &wire_buffs, &mut bytes)?;
             write(&mut wr, &manager.0, wire).await?;
@@ -738,7 +741,9 @@ async fn connection(mut sock: TcpStream, room: Shared, manager: Rooms) -> io::Re
                 {
                     let _ = sender.send(recording::Opening::capture(&state, seat, &out));
                 }
-                let reserved = state.wire_buff_instances.reserve(&out);
+                let reserved = state
+                    .wire_buff_instances
+                    .reserve_for(Viewer::Peer(generation), &out);
                 tx.try_send(Delivery::Private(out).reserved_in(Some(reserved)))
                     .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "output queue full"))?;
             }

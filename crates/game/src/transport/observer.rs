@@ -7,7 +7,7 @@ use crate::replication::{
     messages::{self, snapshot, wire_id},
     npc_attack, npc_projectile, result_frames,
     slots::{point_move, tower_aggro},
-    wire_buffs::SharedWireBuffInstances,
+    wire_buffs::{SharedWireBuffInstances, Viewer},
 };
 use crate::room::Room;
 use crate::{Message, Opcode, RoomEndReason};
@@ -200,6 +200,10 @@ pub(crate) struct ObserverFrame<'a> {
 }
 
 impl Observer {
+    pub(crate) fn buff_anchors(&self) -> impl Iterator<Item = (u32, u32)> {
+        self.view.bonesaw.anchors()
+    }
+
     fn record_and_send(&self, tick: u64, batch: Batch) -> bool {
         if batch.is_empty() {
             return true;
@@ -208,8 +212,10 @@ impl Observer {
             return true;
         };
         self.wire_buffs.set_tick(tick);
-        self.wire_buffs.reserve(&batch);
-        let Ok(wire) = self.wire_buffs.rewritten(&batch) else {
+        let reserved = self
+            .wire_buffs
+            .reserve_for(Viewer::Observer(self.viewer), &batch);
+        let Ok(wire) = reserved.rewritten(&batch) else {
             self.stop.send_replace(true);
             return false;
         };
@@ -380,6 +386,7 @@ async fn client(
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         let revoked = o.stop.subscribe();
+        let viewer = o.viewer;
         let mut b = vec![r.observer_snapshot()];
         let mut scene = tower_aggro::ObserverScene::new(&r);
         if scene.is_some() {
@@ -440,8 +447,9 @@ async fn client(
         view.mirror.observe_child_lifecycle(&b);
         let tick = r.world.tick;
         r.wire_buff_instances.set_tick(tick);
-        r.wire_buff_instances.reserve(&b);
-        r.wire_buff_instances.rewrite(&mut b)?;
+        r.wire_buff_instances
+            .reserve_for(Viewer::Observer(viewer), &b)
+            .rewrite(&mut b)?;
         // No observer frames were prepared while the room was unwatched.
         // Resume deltas from the same shield values append_inventory just sent.
         if !r.observers.values().any(|o| o.live.is_some()) {

@@ -24,7 +24,7 @@ pub(crate) use hero_wire::{
 
 pub(crate) use legacy::amael::recordable as recordable_amael;
 pub(crate) use legacy::chakram_motion::recordable_stop;
-pub(crate) use legacy::learned::{passive_delta, recharge_sync};
+pub(crate) use legacy::learned::{passive_delta, range_snapshot, recharge_sync};
 pub(crate) use legacy::projectile::recordable as recordable_spell_projectile;
 pub(crate) use legacy::reboot::recordable as recordable_reboot;
 pub(crate) fn recordable_skedaddle(m: &Message) -> bool {

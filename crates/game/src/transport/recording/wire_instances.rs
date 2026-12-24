@@ -89,6 +89,77 @@ impl Ledger {
     }
 }
 
+#[tokio::test]
+async fn rejoin_checkpoint_covers_one_range_baseline_but_keeps_the_next_learn() {
+    aral(EntityTemplate::Baron, |room, _| {
+        room.world.tick = CHUNK_TICKS;
+        assert!(room.world.entities.set_ability_ranks(0, [0, 0, 1]));
+        let baseline = crate::abilities::range_snapshot(&room.world, 1).unwrap();
+        let snapshot = keyframe::Snapshot::capture(room, 0, CHUNK_TICKS).render_observed(&[]);
+        let mut opening = vec![baseline.clone(), baseline.clone()];
+        keyframe::remove_restored_effects(&snapshot, &mut opening);
+        assert_eq!(opening, [baseline]);
+    });
+}
+
+#[tokio::test]
+async fn checkpoint_declares_the_grant_cancelled_by_the_boundary_step() {
+    use halcyon_protocol::{BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix};
+    aral(EntityTemplate::Baptiste, |room, _| {
+        let table = room.wire_buff_instances.clone();
+        let (tx, mut samples) = mpsc::channel(1);
+        let mut recorder = Recorder {
+            solo_rise: false,
+            tx,
+            budget: Arc::default(),
+            queued_bytes: Arc::default(),
+            last_chunk: Some(0),
+            effects: keyframe::SharedEffects::default(),
+            wire_buffs: table.clone(),
+            blitz: None,
+        };
+        let id = 0x70_0001;
+        let definition = BuffDefinition::WeaponInfusion;
+        let grant = BuffApplication {
+            prefix: BuffPrefix::timed_self(1500, id, definition, 150.),
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        let initial = std::slice::from_ref(&grant);
+        let old = instance(&table.reserve(initial).rewritten(initial).unwrap()[0]).unwrap();
+        recorder.effects.lock().observe(CHUNK_TICKS - 1, initial);
+        room.world.tick = CHUNK_TICKS - 1;
+        table.set_tick(CHUNK_TICKS);
+        let snapshot = keyframe::Snapshot::capture(room, 0, CHUNK_TICKS);
+        let cancel = BuffMutation {
+            target: 1500,
+            instance: id,
+            change: BuffChange::Cancel,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap();
+        let delta = vec![cancel, grant];
+        let reserved = table.reserve(&delta);
+        recorder
+            .record_scene_with_settlement(CHUNK_TICKS, delta, Some(reserved), Some(&snapshot), None)
+            .unwrap();
+        let sample = samples.try_recv().unwrap();
+        let (_, checkpoint) = sample.checkpoint.unwrap();
+        let restored = checkpoint
+            .iter()
+            .filter_map(application)
+            .find(|(key, _)| *key == (1500, definition.as_raw()))
+            .unwrap()
+            .1;
+        assert_eq!(restored, old);
+        assert_eq!(instance(&sample.records[0]), Some(restored));
+        assert_ne!(instance(&sample.records[1]), Some(restored));
+    });
+}
+
 #[test]
 fn recording_a_delayed_timeout_does_not_expire_the_next_live_application() {
     use halcyon_protocol::{BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix};
@@ -123,11 +194,11 @@ fn recording_a_delayed_timeout_does_not_expire_the_next_live_application() {
     }
     .to_message()
     .unwrap();
-    table.reserve(&[grant(id), timeout.clone()]);
+    let reserved = table.reserve(&[grant(id), timeout.clone()]);
     table.set_tick(1);
     table.reserve(&[grant(id)]);
     recorder
-        .record_scene_with_settlement(1, vec![timeout], Some(0), None, None)
+        .record_scene_with_settlement(1, vec![timeout], Some(reserved), None, None)
         .unwrap();
     assert_eq!(
         instance(&samples.try_recv().unwrap().records[0]),

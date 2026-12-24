@@ -39,6 +39,7 @@ fn scene() -> Snapshot {
     hero.death_state = HeroDeathState::Dead;
     hero.hp = 0.;
     Snapshot {
+        buff_boundary: 0,
         tick,
         solo_rise: false,
         ability_timers: RiseAbilityTimers::default(),
