@@ -3,6 +3,7 @@ use crate::{Room, replication::messages::wire_id};
 use halcyon_protocol::{
     BuffApplication, BuffChange, BuffDefinition, BuffMutation, BuffPrefix, Message,
 };
+use halcyon_sim::map_5v5::HOMEGUARD_DURATION_TICKS;
 use halcyon_sim::map_blitz::{BLITZ_STAGE_SPEED_DURATION_TICKS, BLITZ_STAGE_SPEED_PULSE_TICKS};
 use halcyon_sim::{Kind, TICK_HZ, World};
 
@@ -217,9 +218,31 @@ fn standard_blitz_countdown(room: &mut Room, frames: &mut [crate::replication::S
                     frame.phase1_declare_aoi.extend(batch.iter().cloned());
                 }
             }
-            room.publish_observer_actors(&[id], &batch);
+            publish_stage(room, id, &batch);
         }
     }
+}
+
+// These self grants only need the roster slot, including on an observer
+// connection with no dynamic scene.
+fn publish_stage(room: &mut Room, hero: u32, batch: &[Message]) {
+    room.project_observer_views(|view, _| view.knows(hero).then(|| batch.to_vec()));
+}
+
+fn match_start_ticks(world: &World, hero: u32, end: u64) -> u64 {
+    if refreshes_match_start_boost(world) {
+        return world.blitz_spawn_speed_remaining_ticks(hero);
+    }
+    let ticks = (end + BOOST_TICKS).saturating_sub(world.tick);
+    if ticks > 0
+        && world.is_5v5_enabled()
+        && !world
+            .hero_5v5_status(hero)
+            .is_some_and(|s| s.homeguard_active)
+    {
+        return 0;
+    }
+    ticks
 }
 
 pub(crate) fn opening(room: &Room, hero: u32, batch: &mut Vec<Message>) {
@@ -232,11 +255,7 @@ pub(crate) fn opening(room: &Room, hero: u32, batch: &mut Vec<Message>) {
             batch.push(shopping_delay(hero, remaining));
         }
     } else {
-        let ticks = if refreshes_match_start_boost(world) {
-            world.blitz_spawn_speed_remaining_ticks(hero)
-        } else {
-            (end + BOOST_TICKS).saturating_sub(world.tick)
-        };
+        let ticks = match_start_ticks(world, hero, end);
         let remaining = ticks as f32 / TICK_HZ as f32;
         if remaining == 0. {
             return;
@@ -259,6 +278,47 @@ pub(crate) fn opening(room: &Room, hero: u32, batch: &mut Vec<Message>) {
                 actor,
             ));
         }
+    }
+}
+
+/// Prep pulses are public. Later visits and the tail after leaving the pad
+/// are only observable while the hero is in sight.
+pub(crate) fn opening_rise_mid_match_speed(
+    room: &Room,
+    hero: u32,
+    visible: bool,
+    batch: &mut Vec<Message>,
+) {
+    let world = &room.world;
+    if !world.is_5v5_enabled() || world.tick == 0 {
+        return;
+    }
+    let Some(end) = prep_ticks(world) else { return };
+    if world.tick > end && !visible {
+        return;
+    }
+    let remaining = if world.tick < end + BOOST_TICKS {
+        // The longer match-start timer can outlive a pad pulse.
+        if world.tick > end
+            && !world
+                .hero_5v5_status(hero)
+                .is_some_and(|s| s.homeguard_active && s.in_own_spawn_stage)
+        {
+            return;
+        }
+        HOMEGUARD_DURATION_TICKS - world.tick % BLITZ_STAGE_SPEED_PULSE_TICKS
+    } else {
+        world.homeguard_remaining_ticks_5v5(hero)
+    };
+    if remaining > 0 {
+        let actor = u32::from(wire_id(hero));
+        batch.push(timed(
+            actor,
+            room.allocate_combat_buff_instance(),
+            BuffDefinition::SpawnStageMidMatchSpeedBoost,
+            remaining as f32 / TICK_HZ as f32,
+            actor,
+        ));
     }
 }
 
@@ -311,18 +371,7 @@ pub(crate) fn collect_into_frames(
             }
             let id = hero.id;
             let speed_inst = instance(SPEED_BOOST_BASE_INSTANCE, id);
-            let sim_active = if refresh_match_start {
-                room.world.blitz_spawn_speed_remaining_ticks(id) > 0
-            } else if room.world.is_5v5_enabled() {
-                room.world.tick < end + BOOST_TICKS
-                    && room
-                        .world
-                        .hero_5v5_status(id)
-                        .is_some_and(|s| s.homeguard_active)
-            } else {
-                room.world.tick < end + BOOST_TICKS
-            };
-            if sim_active {
+            if match_start_ticks(&room.world, id, end) > 0 {
                 continue;
             }
             let early_cancel = room.world.tick < end + BOOST_TICKS;
@@ -353,7 +402,7 @@ pub(crate) fn collect_into_frames(
                 }
             }
             if emitted_cancel && let Some(msg) = cancel_msg {
-                room.publish_observer_actors(&[id], &[msg]);
+                publish_stage(room, id, &[msg]);
             }
         }
     }
@@ -452,7 +501,7 @@ pub(crate) fn collect_into_frames(
             }
             let mut observer_frames = unlock_cancel;
             observer_frames.extend(frames);
-            room.publish_observer_actors(&[id], &observer_frames);
+            publish_stage(room, id, &observer_frames);
         }
     }
 }
@@ -461,6 +510,85 @@ mod tests {
     use super::*;
     use crate::protocol_invariants_tests::confirm_solo_room;
     use halcyon_protocol::Fields;
+
+    #[tokio::test]
+    async fn rise_reconnect_does_not_restart_homeguard_after_combat() {
+        use halcyon_sim::{Command, Position};
+
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let world = &mut room.world;
+        let enemy = world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Hero && e.team == 1)
+            .unwrap();
+        let hero = world.entities[0].id;
+        world.tick = FIVE_LANE_PREP_TICKS + 1;
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        world
+            .entities
+            .set_position(enemy, Position { x: 1., y: 0. });
+        assert!(world.hero_5v5_status(hero).unwrap().homeguard_active);
+        world
+            .command(hero, Command::Attack(world.entities[enemy].id))
+            .unwrap();
+        for _ in 0..2 * TICK_HZ {
+            world.step();
+            if !world.hero_5v5_status(hero).unwrap().homeguard_active {
+                break;
+            }
+        }
+        assert!(!world.hero_5v5_status(hero).unwrap().homeguard_active);
+        let mut batch = Vec::new();
+        opening(&room, hero, &mut batch);
+        assert!(batch.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rise_reconnect_exposes_only_prep_pulses_and_visible_homeguard() {
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let hero = room.world.entities[0].id;
+        let speed = |room: &Room, visible| {
+            let mut batch = Vec::new();
+            opening_rise_mid_match_speed(room, hero, visible, &mut batch);
+            batch
+                .iter()
+                .map(|m| {
+                    let Ok(Fields::BuffApplication(b)) = m.fields() else {
+                        panic!("speed pulse")
+                    };
+                    assert_eq!(
+                        b.prefix.definition,
+                        BuffDefinition::SpawnStageMidMatchSpeedBoost.as_raw()
+                    );
+                    assert_eq!(b.prefix.source, u32::from(wire_id(hero)));
+                    assert_eq!(b.prefix.target, b.prefix.source);
+                    assert_ne!(b.prefix.instance, 0);
+                    b.prefix.duration()
+                })
+                .collect::<Vec<_>>()
+        };
+        room.world.tick = 0;
+        assert!(speed(&room, true).is_empty());
+        room.world.tick = FIVE_LANE_PREP_TICKS - TICK_HZ / 4;
+        assert_eq!(speed(&room, false), [4.75]);
+        room.world.tick = FIVE_LANE_PREP_TICKS + TICK_HZ / 4;
+        assert!(speed(&room, false).is_empty());
+        assert_eq!(speed(&room, true), [4.75]);
+        room.world.tick = 40 * TICK_HZ - 1;
+        room.world.step();
+        room.world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: 0., y: 0. });
+        room.world.tick += TICK_HZ;
+        assert_eq!(room.world.homeguard_remaining_ticks_5v5(hero), 4 * TICK_HZ);
+        assert!(speed(&room, false).is_empty());
+        assert_eq!(speed(&room, true), [4.]);
+        room.world.tick += 4 * TICK_HZ;
+        assert!(speed(&room, true).is_empty());
+    }
 
     #[tokio::test]
     async fn overlapping_stage_pulses_get_fresh_handles_and_interrupt_only_the_latest_boost() {

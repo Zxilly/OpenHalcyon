@@ -324,10 +324,12 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 crate::wire_opcode::PlayerInfo
             );
         }
-        assert_eq!(
-            next(&mut socket, &cipher).await.opcode,
-            crate::wire_opcode::SyncWorldClock
-        );
+        let clock = next(&mut socket, &cipher).await;
+        assert!(clock.is(crate::Opcode::SyncWorldClock));
+        let seconds = halcyon_protocol::WorldClockBody::read_exact_or_padded(&clock.body)
+            .unwrap()
+            .seconds;
+        let mut speeds = std::collections::BTreeSet::new();
         let mut hero_ids = Vec::new();
         let mut tuned = std::collections::BTreeSet::new();
         let mut fountain = std::collections::BTreeMap::<u16, Vec<_>>::new();
@@ -349,6 +351,14 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                 {
                     assert!(effect.prefix.duration() > 0.0 && effect.prefix.duration() <= 20.0);
                     assert_eq!(effect.prefix.target, effect.prefix.source);
+                } else if effect.prefix.definition
+                    == halcyon_protocol::BuffDefinition::SpawnStageMidMatchSpeedBoost.as_raw()
+                {
+                    assert!(reconnect && seconds > 0.);
+                    assert!(effect.prefix.duration() > 0. && effect.prefix.duration() <= 5.);
+                    assert_eq!(effect.prefix.target, effect.prefix.source);
+                    let actor = u16::try_from(effect.prefix.target).unwrap();
+                    assert!(hero_ids.contains(&actor) && speeds.insert(actor));
                 } else if matches!(effect.prefix.definition, 186 | 202) {
                     assert!(crate::replication::rise_map::recordable(effect));
                     assert!(map_effects.insert((effect.prefix.definition, effect.prefix.target)));
@@ -453,6 +463,10 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
         }
         assert_eq!(tuned, hero_ids.iter().copied().collect());
         if reconnect {
+            let prep = spawn_stage::FIVE_LANE_PREP_TICKS as f32 / halcyon_sim::TICK_HZ as f32;
+            if seconds > 0. && seconds <= prep {
+                assert_eq!(speeds, tuned);
+            }
             assert!(fountain.is_empty());
             assert!(variables.is_empty());
             // Only the friendly half of the checkpoint's structure sequence

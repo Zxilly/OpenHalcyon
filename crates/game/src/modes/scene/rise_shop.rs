@@ -21,7 +21,8 @@ const OPENING_RECHARGE: u16 = 0x3c66;
 const OPENING_SPEED: u16 = 0x44cc;
 const STORE_LIFETIME: u64 = TICK_HZ * 3 / 2;
 const KEEPER_INTERVAL: u64 = TICK_HZ / 5;
-const RESPAWN_RECHARGE_SECONDS: f32 = 2.;
+const RESPAWN_RECHARGE_TICKS: u64 = 2 * TICK_HZ;
+const RESPAWN_RECHARGE_SECONDS: f32 = RESPAWN_RECHARGE_TICKS as f32 / TICK_HZ as f32;
 const RECHARGE: BuffExtras = BuffExtras {
     stacks: 7,
     words: [0; 4],
@@ -291,10 +292,12 @@ fn recharge_index(frame: &SeatTickFrame, actor: u32) -> Option<usize> {
     })
 }
 
-pub(super) fn restore_respawn(world: &World, index: usize, view: &mut View, out: &mut Batch) {
+pub(super) fn restore_respawn(room: &mut Room, seat: usize, index: usize, out: &mut Batch) {
+    let world = &room.world;
     let tick = world.entities.respawn_tick(index);
     let hero = world.entities[index].id;
-    let prior = view.rise_shop_respawns.remove(&hero);
+    let visits = &mut room.scene_views[seat].rise_shop_respawns;
+    let prior = visits.remove(&hero);
     if tick == 0 || tick > world.tick {
         return;
     }
@@ -309,8 +312,28 @@ pub(super) fn restore_respawn(world: &World, index: usize, view: &mut View, out:
         });
     if world.tick < state.until {
         out.push(compact_icon(actor, icon));
-        view.rise_shop_respawns.insert(hero, state);
+        visits.insert(hero, state);
     }
+    // The public recharge outlasts the unrefreshed shop icon.
+    let remaining = RESPAWN_RECHARGE_TICKS.saturating_sub(world.tick - tick);
+    if remaining > 0 {
+        out.push(recharge(room, actor, remaining));
+    }
+}
+
+fn recharge(room: &Room, actor: u32, ticks: u64) -> Message {
+    BuffApplication {
+        prefix: BuffPrefix::timed_self(
+            actor,
+            room.allocate_combat_buff_instance(),
+            Buff::SpawnStageRecharge,
+            ticks as f32 / TICK_HZ as f32,
+        ),
+        extras: Some(RECHARGE),
+        suffix: &[],
+    }
+    .to_message()
+    .expect("extended Rise respawn recharge")
 }
 
 // c65272bb at 49.119, 51.667 and 63.197: the public 0432 is immediately
@@ -321,18 +344,7 @@ fn begin_respawn(
     frame: &mut SeatTickFrame,
     after: usize,
 ) -> BaseRespawn {
-    let recharge = BuffApplication {
-        prefix: BuffPrefix::timed_self(
-            actor,
-            room.allocate_combat_buff_instance(),
-            Buff::SpawnStageRecharge,
-            RESPAWN_RECHARGE_SECONDS,
-        ),
-        extras: Some(RECHARGE),
-        suffix: &[],
-    }
-    .to_message()
-    .expect("extended Rise respawn recharge");
+    let recharge = recharge(room, actor, RESPAWN_RECHARGE_TICKS);
     let grant = SoloStructure::shop_allow_purchase_message(
         actor,
         actor,
@@ -505,6 +517,32 @@ mod tests {
             let grant = SoloStructure::shop_allow_purchase_for_store(1500, keeper, 1, store);
             assert_eq!(refreshed_base_grant(application(&grant)), None);
         }
+    }
+
+    #[tokio::test]
+    async fn reconnect_restores_public_recharge_even_after_the_icon_expires() {
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let enemy = (0..room.picks.len())
+            .find(|&i| room.world.entities[i].team == 1)
+            .unwrap();
+        let actor = u32::from(wire_id(room.world.entities[enemy].id));
+        let respawn = 45 * TICK_HZ;
+        room.world.entities.set_respawn(enemy, respawn);
+        room.world.tick = respawn + STORE_LIFETIME;
+        let mut out = Batch::new();
+        restore_respawn(&mut room, 0, enemy, &mut out);
+        assert_eq!(out.len(), 1);
+        let buff = application(&out[0]);
+        assert_eq!(buff.prefix.definition, Buff::SpawnStageRecharge.as_raw());
+        assert_eq!((buff.prefix.source, buff.prefix.target), (actor, actor));
+        assert_ne!(buff.prefix.instance, 0);
+        assert_eq!(buff.prefix.duration(), 0.5);
+        assert_eq!(buff.extras.unwrap().stacks, 7);
+        room.world.tick = respawn + 2 * TICK_HZ;
+        out.clear();
+        restore_respawn(&mut room, 0, enemy, &mut out);
+        assert!(out.is_empty());
     }
 
     #[tokio::test]

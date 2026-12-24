@@ -483,10 +483,18 @@ impl Room {
                     scene::hero_passives::append(&self.world, e, &mut out);
                 }
                 if e.hp() <= 0.0 {
+                    statuses.declare_dead_hero(e.id);
                     messages::append_dead_hero_reconnect_state(&mut out, &self.world, e.id);
                 } else {
                     if visible {
                         scene::spawn_stage::opening(self, e.id, &mut out);
+                    }
+                    if reconnect {
+                        scene::spawn_stage::opening_rise_mid_match_speed(
+                            self, e.id, visible, &mut out,
+                        );
+                    }
+                    if visible {
                         if reconnect && !deferred_status {
                             crate::replication::mirror::append_active_sim_buffs_snapshot(
                                 &self.world,

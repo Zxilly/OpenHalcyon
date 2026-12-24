@@ -327,19 +327,16 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
                 statuses.declare(e.id);
             }
             if is_hero && e_hp <= 0.0 {
+                statuses.declare_dead_hero(e.id);
                 messages::append_dead_hero_reconnect_state(&mut out, &room.world, e.id);
             } else if is_hero {
                 spawn_stage::opening(room, e.id, &mut out);
+                if !initial {
+                    spawn_stage::opening_rise_mid_match_speed(room, e.id, visible, &mut out);
+                }
                 if initial && room.known_queue == Some(KnownQueue::SoloBots) {
                     let grant = rise_shop::opening(room, e.id, &mut out);
                     room.scene_views[seat].rise_shop_refresh.insert(e.id, grant);
-                } else if room.known_queue == Some(KnownQueue::SoloBots) {
-                    rise_shop::restore_respawn(
-                        &room.world,
-                        idx,
-                        &mut room.scene_views[seat],
-                        &mut out,
-                    );
                 }
                 if visible || solo_rise {
                     crate::abilities::hero_wire::rona_whirlwind_opening_from_state(
@@ -352,6 +349,9 @@ pub(crate) fn rise_declarations(room: &mut Room, seat: usize, mut out: Batch) ->
             }
             if visible {
                 spawn_common::record_visible_declaration(&mut room.visible, team, e, &mut out);
+            }
+            if !initial && is_hero && e_hp > 0. && room.known_queue == Some(KnownQueue::SoloBots) {
+                rise_shop::restore_respawn(room, seat, idx, &mut out);
             }
         }
     }
