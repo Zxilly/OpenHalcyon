@@ -860,10 +860,13 @@ pub(super) fn contacts(
     use BuffDefinition as Def;
     state.field_contacts.retain(|c| {
         c.timed.until > world.tick
-            && world
-                .entities
-                .gameplay_index(c.target)
-                .is_some_and(|i| world.entities.hp(i) > 0.)
+            && world.entities.gameplay_index(c.target).is_some_and(|i| {
+                // Bright Bulwark immunity survives hero death on the client.
+                // A reconnect still checks both actors before replaying it.
+                world.entities.hp(i) > 0.
+                    || (c.timed.definition == Def::LyraBulwarkImmunity
+                        && world.entities[i].kind == halcyon_sim::Kind::Hero)
+            })
     });
     for event in events {
         let Event::HeroAbility(e) = event else {

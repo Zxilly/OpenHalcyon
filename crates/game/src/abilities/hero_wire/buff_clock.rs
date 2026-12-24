@@ -27,10 +27,12 @@ impl Reapply {
             // the previous unquantized cooldown is still live on the client.
             // Malene can consume and replace her attack in fog while a
             // viewer still holds the previous grant for the same sim slot.
+            // Fan the Flames sends a fresh burn ID without cancelling the old one.
             InaraCSpeedBoost
             | TonyPerkBarrierControl
             | MaleneLightEmpAttack
-            | MaleneDarkEmpAttack => Self::Replace,
+            | MaleneDarkEmpAttack
+            | SkaarfBurn => Self::Replace,
             SpeedDecayingUsingBuffVar
             | AralOnSpawnPlatform
             | SpawnStageMidMatchSpeedBoost

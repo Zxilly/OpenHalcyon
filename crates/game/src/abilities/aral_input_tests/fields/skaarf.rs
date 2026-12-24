@@ -442,6 +442,15 @@ async fn goop_impact_triggers_a_single_burst_and_independent_refresh_and_perk_ti
             .collect::<Vec<_>>();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].prefix.instance, again);
+        let mut fallback = r
+            .world
+            .active_actor_buffs(r.world.entities[1].id)
+            .into_iter()
+            .find(|b| b.kind == halcyon_sim::SimBuffKind::SkaarfBurn)
+            .unwrap();
+        r.ability_wire
+            .resume_instance(r.world.tick, &mut fallback, Def::SkaarfBurn);
+        assert_eq!(fallback.instance, again);
         let away = Position { x: 10., y: 4. };
         r.world.entities.set_position(1, away);
         let rest = advance(r, rx, TICK_HZ * 5);
