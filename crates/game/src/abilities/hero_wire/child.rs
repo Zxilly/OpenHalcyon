@@ -173,11 +173,12 @@ impl ChildPresentation {
             Child::PetalMinion | Child::FortressMinion | Child::IshtarMinion => {
                 (Dedicated, Ground, Explicit, Stationary)
             }
+            // ff8a37e1 (25/25) and b98d3255 (9/9) end 387 and its 753 with 040B alone.
+            Child::LanceALandingIndicator => (Cast, Ground, KeepMarkers, Stationary),
             Child::BaronAWarningTalent
             | Child::BaronCWarning
             | Child::JoulePreTarget
             | Child::KestrelTrap
-            | Child::LanceALandingIndicator
             | Child::FlickerFairyTrap
             | Child::TonyCWarningIndicator
             | Child::BaptisteSoulWellCorruptedGround
@@ -452,6 +453,14 @@ mod tests {
                 assert!(is_recordable_message(spawn), "{template:?} {position:?}");
                 assert!(!rule.allows_height(f32::NAN));
             }
+        }
+    }
+
+    #[test]
+    fn lance_landing_indicator_ends_with_its_destroy_alone() {
+        let indicator = ChildPresentation::for_template(Child::LanceALandingIndicator);
+        for solo_rise in [false, true] {
+            assert!(matches!(indicator.end(solo_rise, false), End::Destroy));
         }
     }
 }

@@ -476,4 +476,51 @@ mod tests {
             );
         });
     }
+
+    #[tokio::test]
+    async fn lance_landing_indicator_ends_with_its_destroy_alone() {
+        // ff8a37e1 (25/25) and b98d3255 (9/9): 040B closes the actor and its 753.
+        use halcyon_protocol::{BuffDefinition, Fields};
+        with_hero("Lance", |room, rx| {
+            room.world
+                .command(
+                    1,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target: CastTarget::Point(Position { x: 3., y: 0. }),
+                    },
+                )
+                .unwrap();
+            let mut frames = Vec::new();
+            for _ in 0..3 * TICK_HZ {
+                let events = room.world.step();
+                abilities::publish_before_impacts(room, &events);
+                room.replicate(&events);
+                abilities::publish(room, &events);
+                frames.extend(drain(rx));
+            }
+            let markers: Vec<_> = frames
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(b))
+                        if b.prefix.definition
+                            == BuffDefinition::LanceALandingIndicator.as_raw() =>
+                    {
+                        Some(b.prefix)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(markers.len(), 1);
+            let actor = markers[0].target.to_be_bytes();
+            let ends = |opcode| {
+                frames
+                    .iter()
+                    .filter(|m| m.is(opcode) && m.body.starts_with(&actor))
+                    .count()
+            };
+            assert_eq!(ends(Opcode::DestroyEntity), 1);
+            assert_eq!(ends(Opcode::CancelBuff), 0);
+        });
+    }
 }
