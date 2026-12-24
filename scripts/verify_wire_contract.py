@@ -143,6 +143,10 @@ OP_MOD_VIS = 0x042B
 OP_MOVE_CORR = 0x042E
 OP_ACTOR_DEATH = 0x0430
 OP_ACTOR_DEAD = 0x0431
+DEATH_PREFIXES = {
+    OP_ACTOR_DEATH: struct.Struct(">II"),  # victim, source
+    OP_ACTOR_DEAD: struct.Struct(">I"),  # actor
+}
 OP_ACTOR_RESPAWN = 0x0432
 OP_RESPAWN_TIMER = 0x0433
 OP_LEVEL_UP = 0x0434
@@ -181,10 +185,7 @@ BUFF_DEFS_CLEARED_BY_DEATH = frozenset({
 # Sprint Boots, Stormguard Banner and Stormcrown also have inventory controllers.
 DEATH_CLEAR_INVENTORY_DEFS = frozenset({274, 333, 335})
 INFINITE_DURATION_BITS = 0xBC00
-WIRE_ACTOR_BASE = 1499
-ARAL_SEATS = 6
-PERIODIC_INSTANCE_BASE = 0x30_0000
-PERIODIC_HERO_SHIFT = 12
+ARAL_MODE_PREFIX = b"*GameMode_Aral_"
 SINGLE_STACK_EXTRAS = struct.pack(">H4I", 1, 0, 0, 0, 0)
 RISE_TURRET_TEMPLATES = {339, 340, 341}
 TURRET_TEMPLATES = RISE_TURRET_TEMPLATES | {299, 300, 301, 369, 370, 371, 372}
@@ -2350,20 +2351,6 @@ def shield_balance_check(records):
     }
 
 
-def buff_cleared_by_death(actor, source, bits, instance, definition):
-    if definition not in BUFF_DEFS_CLEARED_BY_DEATH:
-        return False
-    # Match equipment::restored_by_inventory. A simulation grant can share
-    # the controller's definition, source and lifetime, but not its handle.
-    hero = actor - WIRE_ACTOR_BASE
-    return not (
-        definition in DEATH_CLEAR_INVENTORY_DEFS
-        and actor == source and bits == INFINITE_DURATION_BITS
-        and 1 <= hero <= ARAL_SEATS
-        and instance == PERIODIC_INSTANCE_BASE + (hero << PERIODIC_HERO_SHIFT) + definition
-    )
-
-
 def buff_lifecycle_check(records):
     """Check that a buff instance names one live grant on one actor.
 
@@ -2378,21 +2365,23 @@ def buff_lifecycle_check(records):
     live, owners, seen = {}, {}, set()
     withdraw_callbacks = {}
     pending_deaths = {}
+    aral = None
+    controllers = {}
 
     def end(key):
+        pending_deaths.pop(key, None)
         grant = live.pop(key, None)
         if grant is not None:
             del owners[key[1]]
+            controller = key[0], grant[0]
+            if controllers.get(controller) == key[1]:
+                del controllers[controller]
         return grant
 
     def flush_deaths(now):
         # The death tick can still contain explicit cancels for these grants.
-        ready = {actor for actor, death in pending_deaths.items() if now > death}
-        if ready:
-            for actor in ready:
-                del pending_deaths[actor]
-            for key in [k for k, (_, _, clears) in live.items() if clears and k[0] in ready]:
-                end(key)
+        for key in [k for k, death in pending_deaths.items() if now > death]:
+            end(key)
 
     invalid, renewed, orphans = [], [], []
     highest = wide = 0
@@ -2400,7 +2389,11 @@ def buff_lifecycle_check(records):
     for ci, t, op, body, snapshot in snapshot_rows(records):
         if pending_deaths:
             flush_deaths(t)
-        if op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= BUFF_PREFIX.size:
+        if op == OP_MATCH_SETTINGS and len(body) >= MATCH_VIEWER.size:
+            aral = MATCH_VIEWER.unpack_from(body)[1].startswith(ARAL_MODE_PREFIX)
+        elif op == OP_SCENE_SETTINGS:
+            aral = body.startswith(ARAL_MODE_PREFIX)
+        elif op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED) and len(body) >= BUFF_PREFIX.size:
             actor, source, bits, instance, definition = BUFF_PREFIX.unpack_from(body)
             if instance == 0:
                 invalid.append(f"t={t:.2f} actor {actor} def {definition}")
@@ -2421,7 +2414,19 @@ def buff_lifecycle_check(records):
                 elif previous != definition or not snapshot:
                     row = f"t={t:.2f} actor {actor} instance {instance} def {previous}->{definition}"
                     (renewed if previous == definition else invalid).append(row)
-            clears = buff_cleared_by_death(actor, source, bits, instance, definition)
+            # equipment::append emits one permanent self controller per ARAL
+            # hero and definition. Checkpoints repeat its compact wire handle.
+            # Rise's simulation grants use the same duration but die with the hero.
+            # In a headerless checkpoint only ARAL declares these as compact
+            # grants. Rise promotes checkpoint grants to extended applications.
+            clears = definition in BUFF_DEFS_CLEARED_BY_DEATH
+            if (
+                definition in DEATH_CLEAR_INVENTORY_DEFS
+                and actor == source and bits == INFINITE_DURATION_BITS
+                and (aral or (aral is None and snapshot and op == OP_APPLY_BUFF_COMPACT))
+            ):
+                clears = controllers.setdefault((actor, definition), instance) != instance
+            pending_deaths.pop(key, None)
             live[key] = definition, expires, clears
             owners[instance] = actor
             seen.add(key)
@@ -2448,12 +2453,16 @@ def buff_lifecycle_check(records):
             elif grant[0] == WITHDRAW:
                 expected = OP_CANCEL_BUFF if op == OP_TIMEOUT_BUFF else OP_TIMEOUT_BUFF
                 withdraw_callbacks[key] = ci, t, expected
-        elif op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD) and len(body) >= 4:
-            actor = struct.unpack_from(">I", body)[0]
-            pending_deaths[actor] = t
+        elif op in DEATH_PREFIXES:
+            prefix = DEATH_PREFIXES[op]
+            if len(body) < prefix.size:
+                continue
+            actor = prefix.unpack_from(body)[0]
+            for key, (_, _, clears) in live.items():
+                if key[0] == actor and clears:
+                    pending_deaths[key] = t
         elif op == OP_DESTROY_ENTITY and len(body) >= 4:
             actor = struct.unpack_from(">I", body)[0]
-            pending_deaths.pop(actor, None)
             for key in [key for key in live if key[0] == actor]:
                 end(key)
     known = renewed + orphans

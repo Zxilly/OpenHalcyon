@@ -479,8 +479,6 @@ impl Room {
                 }
                 if self.legacy_aral() {
                     scene::hero_passives::aral(&self.world, e, &mut out);
-                } else if self.is_standard_blitz() {
-                    scene::hero_passives::standard_blitz(&self.world, e, &mut out);
                 } else {
                     scene::hero_passives::append(&self.world, e, &mut out);
                 }

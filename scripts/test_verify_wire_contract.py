@@ -10,8 +10,8 @@ if __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from verify_wire_contract import (
-    BlitzBoosts, HERO_TEMPLATE_NAMES, OP_ACTOR_DEAD, OP_ACTOR_DEATH, OP_DESTROY_ENTITY,
-    RiverBoosts, WalkSlows, absorb_damage, live_vgr_records, verify_replay, vgr_records,
+    BlitzBoosts, HERO_TEMPLATE_NAMES, OP_ACTOR_DEAD, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_DESTROY_ENTITY,
+    RiverBoosts, WalkSlows, absorb_damage, buff_lifecycle_check, live_vgr_records, verify_replay, vgr_records,
 )
 
 
@@ -2161,8 +2161,7 @@ class StatefulInvariantTests(unittest.TestCase):
     INFINITE = 0xBC00
 
     def audit(self, *frames, mode=b"*GameMode_Aral_Casual*", height=1.3, strict=False):
-        settings = bytearray(101)
-        settings[60:60 + len(mode)] = mode
+        settings = struct.pack(">I28x64s4xB", self.ACTOR, mode, 1)
         with TemporaryDirectory() as directory:
             path = Path(directory) / "synthetic.0.vgr"
             path.write_bytes(b"".join([
@@ -2184,6 +2183,9 @@ class StatefulInvariantTests(unittest.TestCase):
 
     def cancel(self, t, instance):
         return frame(t, 0x0445, struct.pack(">II", self.ACTOR, instance))
+
+    def death(self, t):
+        return frame(t, OP_ACTOR_DEATH, struct.pack(">II", self.ACTOR, 1501))
 
     def flyout(self, selector, parameter):
         return frame(5.0, 0x0440, struct.pack(">IHI", self.ACTOR, selector, parameter))
@@ -2277,35 +2279,69 @@ class StatefulInvariantTests(unittest.TestCase):
 
     def test_death_releases_only_the_fallen_actors_death_cleared_grants(self):
         name = "buff_instance_lifecycle_valid"
-        for opcode in (OP_ACTOR_DEATH, OP_ACTOR_DEAD):
-            with self.subTest(opcode=opcode):
-                death = frame(6.0, opcode, struct.pack(">I", self.ACTOR))
+        for death in (self.death(6.0), frame(6.0, OP_ACTOR_DEAD, struct.pack(">I", self.ACTOR))):
+            with self.subTest(death=death):
                 banner = self.grant(5.0, 7, definition=333)
                 for actor in (self.ACTOR, 1501):
                     renewed = self.grant(6.05, 7, definition=333, actor=actor)
-                    check = self.audit(banner, death, renewed, strict=True)[name]
+                    check = self.audit(banner, death, renewed, mode=b"*GameMode_5v5_SoloBots*", strict=True)[name]
                     self.assertTrue(check["pass"], check)
                 for actor, definition in [(self.ACTOR, 1061), (1501, 333)]:
                     first = self.grant(5.0, 7, definition=definition, actor=actor)
                     again = self.grant(6.05, 7, definition=definition, actor=actor)
-                    check = self.audit(first, death, again, strict=True)[name]
+                    check = self.audit(first, death, again, mode=b"*GameMode_5v5_SoloBots*", strict=True)[name]
                     self.assertFalse(check["pass"])
                     self.assertIn("renewed_live=1", check["value"])
 
     def test_death_allows_same_tick_cancel_but_not_a_later_one(self):
         name = "buff_instance_lifecycle_valid"
-        death = frame(6.0, OP_ACTOR_DEATH, struct.pack(">I", self.ACTOR))
-        grant = self.grant(5.0, 7, definition=335)
+        death = self.death(6.0)
+        grant = self.grant(5.0, 7, definition=335, bits=0x4900)
         self.assertTrue(self.audit(grant, death, self.cancel(6.0, 7), strict=True)[name]["pass"])
         late = self.audit(grant, death, self.cancel(6.05, 7), strict=True)[name]
         self.assertFalse(late["pass"])
         self.assertIn("orphan_cancels=1", late["value"])
 
+    def test_truncated_actor_death_cannot_release_a_live_instance(self):
+        truncated = frame(6.0, OP_ACTOR_DEATH, struct.pack(">I", self.ACTOR))
+        check = self.audit(self.grant(5.0, 7, 21), truncated, self.grant(6.05, 7, 21),
+                           strict=True)["buff_instance_lifecycle_valid"]
+        self.assertFalse(check["pass"])
+        self.assertIn("renewed_live=1", check["value"])
+
+    def test_same_tick_respawn_grants_survive_pending_death_cleanup(self):
+        respawn = frame(6.0, OP_ACTOR_RESPAWN, struct.pack(">Ifff", self.ACTOR, 1., 1.3, 2.))
+        for instance in (7, 8):
+            with self.subTest(instance=instance):
+                # A same-tick cancel also permits reusing the old handle.
+                cancel = [self.cancel(6.0, 7)] if instance == 7 else []
+                check = self.audit(self.grant(5.0, 7, 21), self.death(6.0), *cancel, respawn,
+                                   self.grant(6.0, instance, 21), self.cancel(6.05, instance),
+                                   strict=True)["buff_instance_lifecycle_valid"]
+                self.assertTrue(check["pass"], check)
+                self.assertIn("orphan_cancels=0", check["value"])
+
+    def test_compact_banner_controller_survives_death_until_sale(self):
+        banner = frame(5.0, 0x043E, bytes.fromhex("000005dc 000005dc bc00 00001b58 014d"))
+        check = self.audit(banner, self.death(6.0), self.cancel(7.0, 7000),
+                           strict=True)["buff_instance_lifecycle_valid"]
+        self.assertTrue(check["pass"], check)
+        self.assertIn("orphan_cancels=0", check["value"])
+
+    def test_headerless_checkpoint_distinguishes_compact_and_extended_banner(self):
+        prefix = struct.pack(">IIHIH", self.ACTOR, self.ACTOR, self.INFINITE, 7000, 333)
+        compact = frame(5.0, 0x043E, prefix)
+        extended = frame(5.0, 0x043F, prefix + struct.pack(">H16x", 1))
+        for grant, orphans in [(compact, 0), (extended, 1)]:
+            raw = grant + self.death(6.0) + self.cancel(7.0, 7000)
+            check = buff_lifecycle_check([(0, *row) for row in vgr_records(raw)])
+            self.assertIn(f"orphan_cancels={orphans}", check["value"])
+
     def test_death_preserves_inventory_controllers_with_shared_definitions(self):
         name = "buff_instance_lifecycle_valid"
-        death = frame(6.0, OP_ACTOR_DEATH, struct.pack(">I", self.ACTOR))
-        # Hero 1's periodic handles for Sprint Boots, Stormguard Banner and Stormcrown.
-        for definition, handle in [(274, 0x301112), (333, 0x30114D), (335, 0x30114F)]:
+        death = self.death(6.0)
+        # Sprint Boots, Stormguard Banner and Stormcrown each own one controller.
+        for definition, handle in [(274, 7000), (333, 7001), (335, 7002)]:
             with self.subTest(definition=definition):
                 controller = self.grant(5.0, handle, definition)
                 sim = self.grant(5.0, 7, definition)
@@ -2316,7 +2352,7 @@ class StatefulInvariantTests(unittest.TestCase):
     def test_destroy_discards_pending_death_before_actor_reuse(self):
         death = frame(6.0, OP_ACTOR_DEAD, struct.pack(">I", self.ACTOR))
         destroy = frame(6.0, OP_DESTROY_ENTITY, struct.pack(">I", self.ACTOR))
-        check = self.audit(death, destroy, self.grant(6.0, 7, definition=333),
+        check = self.audit(self.grant(5.0, 7, 21), death, destroy, self.grant(6.0, 7, 21),
                            self.cancel(6.05, 7), strict=True)["buff_instance_lifecycle_valid"]
         self.assertTrue(check["pass"], check)
 

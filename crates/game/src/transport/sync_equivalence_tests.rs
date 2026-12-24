@@ -76,6 +76,27 @@ struct ActiveWireBuff {
 }
 
 impl ActiveWireBuff {
+    fn in_dead_checkpoint(&self, queue: KnownQueue) -> bool {
+        if queue == KnownQueue::BlitzBotsSolo {
+            if crate::abilities::hero_wire::idris::permanent_paths(self.prefix).is_some() {
+                return false;
+            }
+            // These intrinsic counters are also restored from observed history
+            // on masked declarations. Bloodsong is already independent of passives.
+            if self.expires.is_none()
+                && matches!(
+                    BuffDefinition::from_raw(self.prefix.definition),
+                    Some(
+                        BuffDefinition::AmaelEmpowerMeter | BuffDefinition::BaptistePerkSoulStacks
+                    )
+                )
+            {
+                return true;
+            }
+        }
+        !crate::modes::scene::hero_passives::persists_through_death(self.prefix)
+    }
+
     fn survives_death(&self) -> bool {
         let prefix = self.prefix;
         let Some(definition) = BuffDefinition::from_raw(prefix.definition) else {
@@ -982,6 +1003,32 @@ impl Client {
         self.model.assert_restored_handles(&previous);
     }
 
+    fn keyframe_models(&self) -> (WireClientModel, WireClientModel) {
+        let (tick, frame) = {
+            let room = self.room.lock().unwrap();
+            let tick = room.world.tick;
+            let snapshot = keyframe::Snapshot::capture(&room, 0, tick);
+            (tick, snapshot.render_timeline(&self.history))
+        };
+        let mut model = WireClientModel {
+            solo_rise: self.queue == KnownQueue::SoloBots,
+            ..Default::default()
+        };
+        model.ingest(&frame, tick);
+        let mut expected = self.model.clone();
+        if matches!(
+            self.queue,
+            KnownQueue::CasualAral | KnownQueue::BlitzBotsSolo
+        ) {
+            for actor in expected.actors.values_mut() {
+                if actor.hero && actor.life == ClientLifeState::Dead {
+                    actor.retain_buffs(|buff| buff.in_dead_checkpoint(self.queue));
+                }
+            }
+        }
+        (expected, model)
+    }
+
     fn disconnect(&mut self) {
         self.room.lock().unwrap().detach(0, 0, self.generation);
         self.rx = mpsc::channel(1).1;
@@ -1333,35 +1380,7 @@ impl Run {
     }
 
     fn seek(&mut self) {
-        let frame = {
-            let room = self.continuous.room.lock().unwrap();
-            keyframe::Snapshot::capture(&room, 0, room.world.tick)
-                .render_timeline(&self.continuous.history)
-        };
-        let mut model = WireClientModel {
-            solo_rise: self.queue == KnownQueue::SoloBots,
-            ..Default::default()
-        };
-        model.ingest(&frame, self.tick());
-        let mut expected = self.continuous.model.clone();
-        if matches!(
-            self.queue,
-            KnownQueue::CasualAral | KnownQueue::BlitzBotsSolo
-        ) {
-            // ARAL and Blitz checkpoints declare dead heroes without the intrinsic
-            // controllers that a live client keeps through death.
-            for actor in expected.actors.values_mut() {
-                if actor.hero && actor.life == ClientLifeState::Dead {
-                    actor.retain_buffs(|buff| {
-                        // Masked Blitz declarations also omit Idris's permanent paths.
-                        !crate::modes::scene::hero_passives::persists_through_death(buff.prefix)
-                            && (self.queue != KnownQueue::BlitzBotsSolo
-                                || crate::abilities::hero_wire::idris::permanent_paths(buff.prefix)
-                                    .is_none())
-                    });
-                }
-            }
-        }
+        let (expected, model) = self.continuous.keyframe_models();
         self.check(Phase::KeyframeSeek, &expected, &model);
     }
 
@@ -2150,10 +2169,13 @@ async fn lance_strafe_rejoin_and_spectator_attach_keep_the_first_live_handle_unt
     assert!(stance(&observer).is_none());
 }
 
-fn blitz_client_with_dead_idris() -> Client {
-    let seed = HEROES.iter().position(|&hero| hero == "Idris").unwrap() as u64;
-    let mut client = Client::open(KnownQueue::BlitzBotsSolo, seed);
-    let (killer, idris) = {
+fn blitz_client_with_dead_hero(hero: &str) -> Client {
+    let queue = KnownQueue::BlitzBotsSolo;
+    let roster = [hero, "Gwen", "Catherine", "Lance", "Malene", "Tony"];
+    let (rooms, _, room, _, _) =
+        confirm_seeded_solo_room(queue.as_str(), Some(roster), None, Some(1));
+    let mut client = Client::from_room(queue, rooms, room);
+    let (killer, victim) = {
         let mut room = client.room.lock().unwrap();
         room.world.tick = 30 * TICK_HZ;
         let enemy = heroes(&room)
@@ -2168,7 +2190,7 @@ fn blitz_client_with_dead_idris() -> Client {
         actors.set_hp(0, 1.);
         (actors[enemy].id, actors[0].id)
     };
-    client.step(&[(killer, Command::Attack(idris))]);
+    client.step(&[(killer, Command::Attack(victim))]);
     for _ in 0..3 * TICK_HZ {
         if client.model.actors[&FIRST_HERO_ACTOR].life == ClientLifeState::Dead {
             break;
@@ -2184,7 +2206,7 @@ fn blitz_client_with_dead_idris() -> Client {
 
 #[tokio::test]
 async fn blitz_seek_declares_dead_idris_with_zero_hp() {
-    let mut client = blitz_client_with_dead_idris();
+    let mut client = blitz_client_with_dead_hero("Idris");
     client.step(&[]);
     let room = client.room.lock().unwrap();
     let frame =
@@ -2201,9 +2223,33 @@ async fn blitz_seek_declares_dead_idris_with_zero_hp() {
 }
 
 #[tokio::test]
+async fn blitz_seek_requires_dead_amaels_observed_meter() {
+    let mut client = blitz_client_with_dead_hero("Amael");
+    client.step(&[]);
+    let tick = client.room.lock().unwrap().world.tick;
+    let meter = BuffDefinition::AmaelEmpowerMeter.as_raw();
+    let (expected, mut actual) = client.keyframe_models();
+    let check_meter = |model: &WireClientModel| {
+        compare(&expected, model, tick)
+            .into_iter()
+            .find(|m| m.actor == FIRST_HERO_ACTOR && m.field == Field::Buff(meter))
+    };
+    let actor = &actual.actors[&FIRST_HERO_ACTOR];
+    assert_eq!(actor.life, ClientLifeState::Dead);
+    assert!(actor.buffs.values().any(|b| b.prefix.definition == meter));
+    assert!(check_meter(&actual).is_none());
+    actual
+        .actors
+        .get_mut(&FIRST_HERO_ACTOR)
+        .unwrap()
+        .retain_buffs(|b| b.prefix.definition != meter);
+    assert!(check_meter(&actual).is_some());
+}
+
+#[tokio::test]
 async fn blitz_dead_idris_rejoins_with_the_same_passive_controllers() {
     use BuffDefinition as Def;
-    let mut client = blitz_client_with_dead_idris();
+    let mut client = blitz_client_with_dead_hero("Idris");
     let controllers = |client: &Client| {
         let actor = &client.model.actors[&FIRST_HERO_ACTOR];
         assert_eq!(actor.life, ClientLifeState::Dead);
