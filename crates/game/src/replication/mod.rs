@@ -1522,6 +1522,13 @@ impl Room {
                     if hero.type_id == EntityTemplate::Malene.as_raw() {
                         self.ability_wire
                             .reconcile_malene(actor_id, sent, tick, reveal);
+                    } else if hero.type_id == EntityTemplate::Gwen.as_raw() {
+                        reveal.extend(self.ability_wire.skedaddle_on_reveal(
+                            actor_id,
+                            sent,
+                            tick,
+                            viewer_team,
+                        ));
                     }
                     // The team row can be unchanged across a visibility hold.
                     if masked && vis_msgs.is_empty() {

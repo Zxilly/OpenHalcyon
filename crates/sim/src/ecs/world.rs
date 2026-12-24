@@ -1854,7 +1854,11 @@ impl Room<'_> {
                 }
                 match b.stat {
                     BuffStatKind::AttackSpeed => max_as_rem = max_as_rem.max(rem),
-                    BuffStatKind::AttackRecoverySpeed | BuffStatKind::ActionSpeed => {}
+                    // Cooldown bonuses (including Viola's notes and Ballata) have
+                    // no generic stat visual and must not prolong another grant.
+                    BuffStatKind::AttackRecoverySpeed
+                    | BuffStatKind::ActionSpeed
+                    | BuffStatKind::CooldownReduction => {}
                     BuffStatKind::MoveSpeedFlat | BuffStatKind::MoveSpeedPct => {
                         max_ms_rem = max_ms_rem.max(rem);
                     }
@@ -1878,7 +1882,6 @@ impl Room<'_> {
                     | BuffStatKind::CrystalPowerPct
                     | BuffStatKind::Lifesteal
                     | BuffStatKind::AttackRange
-                    | BuffStatKind::CooldownReduction
                     | BuffStatKind::CritChance
                     | BuffStatKind::DamageAmp => max_stat_rem = max_stat_rem.max(rem),
                 }

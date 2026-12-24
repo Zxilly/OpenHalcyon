@@ -77,6 +77,13 @@ struct ActiveWireBuff {
 }
 
 impl ActiveWireBuff {
+    fn persistent_controller(&self) -> bool {
+        // Only the opening tube grant is stored. The production helper
+        // identifies it by an internal instance unavailable after rewriting.
+        self.prefix.definition == BuffDefinition::BaronPerkAAlternateTubes.as_raw()
+            || hero_passives::persists_through_death(self.prefix)
+    }
+
     fn in_dead_checkpoint(&self, queue: KnownQueue) -> bool {
         if queue == KnownQueue::BlitzBotsSolo {
             if crate::abilities::hero_wire::idris::permanent_paths(self.prefix).is_some() {
@@ -95,7 +102,7 @@ impl ActiveWireBuff {
                 return true;
             }
         }
-        !hero_passives::persists_through_death(self.prefix)
+        !self.persistent_controller()
     }
 
     fn survives_death(&self) -> bool {
@@ -106,7 +113,7 @@ impl ActiveWireBuff {
         };
         // Controllers and timers observed across deaths in recording::keyframe
         // can outlive the ordinary native death cleanup.
-        hero_passives::persists_through_death(prefix)
+        self.persistent_controller()
             || crate::abilities::hero_wire::idris::permanent_paths(prefix).is_some()
             || crate::replication::rise_map::survives_death(prefix)
             || (prefix.target == prefix.source
@@ -209,6 +216,7 @@ struct WireActorView {
     /// Zero unless `hero` is set.
     team: u32,
     hero: bool,
+    declared_at: u64,
     /// `[x, elevation, z]`
     position: [f32; 3],
     /// Tick of the last absolute position.
@@ -406,6 +414,7 @@ impl WireClientModel {
                     template: spawn.template,
                     team: spawn.team,
                     hero: true,
+                    declared_at: tick,
                     position: spawn.position,
                     fixed_at: tick,
                     settled: true,
@@ -437,6 +446,7 @@ impl WireClientModel {
                     template: spawn.template,
                     team: 0,
                     hero: false,
+                    declared_at: tick,
                     position: spawn.position,
                     fixed_at: tick,
                     settled: true,
@@ -647,7 +657,19 @@ impl WireClientModel {
         {
             use crate::abilities::hero_wire::Reapply;
             let prefix = application.prefix;
-            if hero_passives::transient_launcher(prefix) {
+            // The first indefinite extended self grant at declaration is Baron's
+            // controller. Bare observers miss it, so even their first later
+            // extended grant is just an alternate shot.
+            if prefix.definition == BuffDefinition::BaronPerkAAlternateTubes.as_raw()
+                && (tick != actor.declared_at
+                    || prefix.target != prefix.source
+                    || prefix.duration_bits != BuffApplication::INFINITE_DURATION_BITS
+                    || application.extras.is_none()
+                    || actor
+                        .buffs
+                        .values()
+                        .any(|b| b.prefix.definition == prefix.definition))
+            {
                 return;
             }
             // Compact increments carry fresh handles, but resets address the
@@ -1052,26 +1074,27 @@ impl Client {
 
     fn step(&mut self, orders: &[(u32, Command)]) {
         let mut room = self.room.lock().unwrap();
+        let mut learned = Vec::new();
         for &(actor, order) in orders {
             // A refused order is an ordinary input, and both rooms refuse it.
             if room.world.command(actor, order).is_ok()
                 && let Command::Learn(slot) = order
             {
-                // Direct commands bypass the wire request handler. Publish the
-                // same learned event as a bot before the next simulation tick.
-                let learned = [halcyon_sim::ProgressionEvent::Learned {
+                // Route direct learns through the same tick as bot upgrades,
+                // including the owner's rank, passive deltas and recharge state.
+                let event = halcyon_sim::ProgressionEvent::Learned {
                     source: actor,
                     slot,
                 }
-                .into()];
+                .into();
                 if room.legacy_aral() {
-                    crate::abilities::publish_before_impacts(&mut room, &learned);
+                    crate::abilities::publish_before_impacts(&mut room, &[event]);
                 } else {
-                    crate::abilities::publish(&mut room, &learned);
+                    learned.push(event);
                 }
             }
         }
-        room.tick();
+        room.tick_with_command_events(learned);
         let tick = room.world.tick;
         drop(room);
         self.drain(tick);
@@ -1683,11 +1706,14 @@ fn baron_shots_leave_only_the_periodic_tube_controller() {
             grant(tubes, 30_000, -1.),
             grant_with_extras(tubes, 30_001, -1., extended),
         ],
-        1,
+        0,
     );
     let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
     assert_eq!(buffs.len(), 1);
     assert_eq!(buffs[&controller].extras, extended);
+    let mut bare = declared_hero();
+    bare.ingest(&[grant_with_extras(tubes, 30_001, -1., extended)], 1);
+    assert!(bare.actors[&FIRST_HERO_ACTOR].buffs.is_empty());
 }
 
 #[test]
@@ -1715,6 +1741,94 @@ fn compact_increments_stack_on_the_original_controller_up_to_capacity() {
             assert_eq!(buffs.len(), 1);
             assert_eq!(buffs[&controller].stacks, count.min(capacity));
         }
+    }
+}
+
+#[tokio::test]
+async fn baron_spectator_keeps_the_rewritten_opening_controller_across_shots() {
+    let (rooms, id, shared, _, _) = confirm_seeded_solo_room(
+        KnownQueue::SoloBots.as_str(),
+        Some(["Baron", "Idris", "Sanfeng", "Ringo", "Ardan", "Gwen"]),
+        None,
+        Some(FIRST_SEED),
+    );
+    let (_socket, history) = rooms.attach_test_spectator(id).await;
+    let tubes = BuffDefinition::BaronPerkAAlternateTubes;
+    let mut model = WireClientModel::default();
+    let handles = |model: &WireClientModel| {
+        model.actors[&FIRST_HERO_ACTOR]
+            .buffs
+            .values()
+            .filter(|b| b.prefix.definition == tubes.as_raw())
+            .map(|b| b.prefix.instance)
+            .collect::<Vec<_>>()
+    };
+    model.ingest(&history.lock().unwrap().frames[0].batch, 0);
+    let [controller] = handles(&model)[..] else {
+        panic!("missing spectator tube controller")
+    };
+    assert_ne!(controller, periodic_instance(tubes, 1));
+    let mut room = shared.lock().unwrap();
+    room.world.tick += 1;
+    room.publish_observers(&[
+        grant(tubes, 30_000, -1.),
+        grant_with_extras(
+            tubes,
+            30_001,
+            -1.,
+            Some(BuffExtras {
+                stacks: 1,
+                words: [0, 0, 1, 0],
+            }),
+        ),
+    ]);
+    let history = history.lock().unwrap();
+    let shots = &history.frames.back().unwrap().batch;
+    assert_eq!(shots.len(), 2);
+    model.ingest(shots, room.world.tick);
+    assert_eq!(handles(&model), [controller]);
+    model.ingest(
+        &[Message::actor_death(FIRST_HERO_ACTOR, FIRST_HERO_ACTOR)],
+        room.world.tick,
+    );
+    assert_eq!(handles(&model), [controller]);
+}
+
+#[tokio::test]
+async fn modern_learn_delivers_glaive_rank_and_crit_delta_to_the_owner() {
+    for queue in [KnownQueue::BlitzBotsSolo, KnownQueue::SoloBots] {
+        let (rooms, _, shared, _, _) = confirm_seeded_solo_room(
+            queue.as_str(),
+            Some(["Glaive", "Idris", "Baron", "Ringo", "Ardan", "Gwen"]),
+            None,
+            Some(FIRST_SEED),
+        );
+        let mut client = Client::from_room(queue, rooms, shared);
+        let source = {
+            let mut room = client.room.lock().unwrap();
+            room.world.entities.set_ability_ranks(0, [0; 3]);
+            room.world.entities.set_skill_points(0, 1);
+            room.world.entities[0].id
+        };
+        client.step(&[(source, Command::Learn(AbilitySlot::B))]);
+        let operand = crate::abilities::catalog::learn_operand(
+            EntityTemplate::Glaive.as_raw(),
+            AbilitySlot::B,
+        )
+        .unwrap();
+        let rank = Message::ability_learned(FIRST_HERO_ACTOR, operand.into());
+        let batch = &client.history.last().unwrap().1;
+        assert_eq!(batch.iter().filter(|m| **m == rank).count(), 1, "{queue:?}");
+        let index = batch.iter().position(|m| *m == rank).unwrap();
+        let delta = &batch[index + 1];
+        assert!(delta.is(Opcode::ModifyActorAttribute));
+        let crit = halcyon_protocol::AttributeChange::read_exact_or_padded(&delta.body).unwrap();
+        assert_eq!(crit.actor, FIRST_HERO_ACTOR);
+        assert_eq!(
+            crit.index,
+            halcyon_sim::NativeItemStat::CritChance.wire_index()
+        );
+        assert_eq!(crit.value, 0.1);
     }
 }
 

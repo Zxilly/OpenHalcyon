@@ -1210,6 +1210,24 @@ impl AbilityWireState {
         }
     }
 
+    pub(crate) fn skedaddle_on_reveal(
+        &self,
+        id: u32,
+        sent: &crate::replication::mirror::MirroredActor,
+        tick: u64,
+        viewer_team: u8,
+    ) -> Option<Message> {
+        let speed = self.skedaddle.get(&id)?;
+        if sent
+            .active_buffs
+            .get(&speed.instance)
+            .is_some_and(|&end| end > tick)
+        {
+            return None;
+        }
+        speed.resume(id, tick, Some(viewer_team))
+    }
+
     /// The form and the next empowered attack have independent lifetimes.
     /// Match the same active attack and remaining timer used on reconnect.
     pub(crate) fn reconcile_malene(
@@ -3145,7 +3163,6 @@ pub(crate) fn resolve_sim_buff_for_actor(
             // - Ringo B (`Twirling Silver`, 381) already includes its move-speed visual (`21`).
             // - Glaive Bloodsong (`411`) already represents the stack bonus (`StatBoost`, 5).
             // - Taka Ki (`502`) & Kaku (`507`) already cover self `StatBoost` (`5`) and `FlatSpeedBoost` (`21`).
-            // - Viola's notes and Ballata grant cooldown reduction without a generic stat visual.
             if hero == Some(EntityTemplate::Ringo) && kind == SimBuffKind::MoveSpeedBoost {
                 return None;
             }
@@ -3155,12 +3172,6 @@ pub(crate) fn resolve_sim_buff_for_actor(
             if hero == Some(EntityTemplate::Sayoc)
                 && target_id == source_id
                 && matches!(kind, SimBuffKind::StatBoost | SimBuffKind::MoveSpeedBoost)
-            {
-                return None;
-            }
-            if hero == Some(EntityTemplate::Viola)
-                && target_id == source_id
-                && kind == SimBuffKind::StatBoost
             {
                 return None;
             }

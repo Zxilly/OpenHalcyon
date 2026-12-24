@@ -3120,7 +3120,13 @@ mod tests {
                 Kind::Root,
                 Some(Def::LanceImmobilize),
             ),
-            ("Sayoc", AbilitySlot::A, Kind::StatBoost, None),
+            ("Sayoc", AbilitySlot::A, Kind::MoveSpeedBoost, None),
+            (
+                "Petal",
+                AbilitySlot::B,
+                Kind::StatBoost,
+                Some(Def::PetalBAmp),
+            ),
         ] {
             let mut world = World::from_data(7, 2, data).unwrap();
             world.assign_teams(&[0, 1]).unwrap();
@@ -3138,7 +3144,7 @@ mod tests {
             } else {
                 source
             };
-            let cast = if kind == Kind::StatBoost {
+            let cast = if kind == Kind::MoveSpeedBoost {
                 CastTarget::Entity(enemy)
             } else {
                 CastTarget::Point(aim)
@@ -3155,7 +3161,7 @@ mod tests {
                         .find(|b| b.source == source && b.kind == kind)
                 })
                 .unwrap_or_else(|| panic!("{hero} did not apply {kind:?}"));
-            let check = |world: &World| {
+            let check = |world: &World, expected: Option<Def>| {
                 let mut batch = Batch::new();
                 let wire = Default::default();
                 if source == target {
@@ -3184,21 +3190,30 @@ mod tests {
                     "{hero}"
                 );
             };
-            check(&world);
+            check(&world, expected);
             if kind == Kind::StatBoost {
-                // Project the same self boost for the other hero whose perk owns the visual.
-                world.entities[0].type_id = halcyon_data::EntityTemplate::Glaive.as_raw();
-                check(&world);
+                // Ki's cooldown reduction no longer generates a generic boost.
+                // Project Petal's boost for both heroes whose perks own the visual.
+                for template in [
+                    halcyon_data::EntityTemplate::Sayoc,
+                    halcyon_data::EntityTemplate::Glaive,
+                ] {
+                    world.entities[0].type_id = template.as_raw();
+                    check(&world, None);
+                }
             }
         }
     }
 
     #[test]
-    fn viola_notes_keep_their_cooldown_bonus_without_a_generic_stat_boost_snapshot() {
+    fn viola_notes_do_not_create_a_generic_stat_boost_snapshot() {
         use halcyon_sim::{AbilitySlot, CastTarget, Command};
 
         let data = halcyon_data::GameData::builtin();
-        for slot in [AbilitySlot::A, AbilitySlot::B] {
+        for (slot, note) in [
+            (AbilitySlot::A, SimBuffKind::ViolaHarmonyNotes),
+            (AbilitySlot::B, SimBuffKind::ViolaDiscordNotes),
+        ] {
             let mut world = World::from_data(7, 2, data).unwrap();
             world.select_hero(0, "Viola", data).unwrap();
             world.enable_builtin_hero_kits();
@@ -3219,9 +3234,15 @@ mod tests {
                     world
                         .active_actor_buffs(source)
                         .iter()
-                        .any(|buff| buff.source == source && buff.kind == SimBuffKind::StatBoost)
+                        .any(|buff| buff.source == source && buff.kind == note)
                 }),
-                "{slot:?} should grant cooldown reduction"
+                "{slot:?} should grant {note:?}"
+            );
+            assert!(
+                !world
+                    .active_actor_buffs(source)
+                    .iter()
+                    .any(|buff| buff.kind == SimBuffKind::StatBoost)
             );
 
             let mut batch = Batch::new();

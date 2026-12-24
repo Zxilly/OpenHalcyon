@@ -397,6 +397,11 @@ pub(crate) fn deliver_registered(
             && seat.scene_events_ready()
             && let Some(peer) = seat.gameplay_peer()
         {
+            // Direct deliveries bypass the frame flush. A later sight entry
+            // must know which grants this seat already received.
+            room.scene_views[index]
+                .mirror
+                .observe_batch(out, room.world.tick);
             peer.send(Delivery::Team(
                 shared
                     .get_or_insert_with(|| TeamBatch::new(out.to_vec()))

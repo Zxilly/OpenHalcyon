@@ -15,7 +15,7 @@ const ACTIVE_SPEED: u16 = BuffDefinition::GwenBActiveSpeed.as_raw();
 /// Skedaddle's action speed is client-owned. Rejoining restores only the
 /// remaining speed grant, without replaying the cleanse or talent reset.
 pub(in crate::abilities) struct Speed {
-    instance: u32,
+    pub(in crate::abilities) instance: u32,
     pub(in crate::abilities) until: u64,
     enemy_only: Option<u8>,
 }
@@ -298,6 +298,12 @@ mod tests {
 
         let speed = &room.ability_wire.skedaddle[&1];
         let tick = room.world.tick + halcyon_sim::TICK_HZ;
+        let sent = room.scene_views[2].mirror.get(1).unwrap();
+        assert!(
+            room.ability_wire
+                .skedaddle_on_reveal(1, sent, tick, enemy as u8)
+                .is_none()
+        );
         let restored = speed.resume(1, tick, Some(enemy as u8)).unwrap();
         let halcyon_protocol::Fields::BuffApplication(grant) = restored.fields().unwrap() else {
             panic!("missing Skedaddle speed grant");

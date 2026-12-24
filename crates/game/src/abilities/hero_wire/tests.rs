@@ -8720,6 +8720,62 @@ async fn mage_wire_lorelai_owned_pool_enables_empowered_waterwall() {
 }
 
 #[tokio::test]
+async fn viola_notes_leave_adagios_weapon_boost_visible_live_and_on_reconnect() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Viola.as_raw(),
+        EntityTemplate::Adagio.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let viola = room.world.entities[0].id;
+    let adagio = room.world.entities[1].id;
+    let actor = u32::from(wire_id(viola));
+    let boost = BuffDefinition::TalentBonusDamageAttackSpeed.as_raw();
+    let snapshot = |room: &Room, state: &AbilityWireState| {
+        let mut batch = Vec::new();
+        crate::replication::mirror::append_active_sim_buffs_snapshot(
+            &room.world,
+            state,
+            viola,
+            &mut batch,
+        );
+        received_grant(&batch, actor, boost)
+    };
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    room.world.entities.set_ability_ranks(1, [0, 1, 0]);
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
+    for _ in 0..10 {
+        let (_, frames) = mage_tick(&mut room, &mut state);
+        assert_eq!(wire_applied(&frames, actor, boost), None);
+    }
+    assert!(
+        room.world
+            .active_actor_buffs(viola)
+            .iter()
+            .any(|b| b.kind == SimBuffKind::ViolaHarmonyNotes)
+    );
+    assert_eq!(snapshot(&room, &state), None);
+
+    room.world
+        .command(
+            adagio,
+            halcyon_sim::Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::Entity(viola),
+            },
+        )
+        .unwrap();
+    let live = (0..10)
+        .find_map(|_| {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            wire_applied(&frames, actor, boost)
+        })
+        .expect("Adagio B should grant weapon power to Viola");
+    assert_eq!(snapshot(&room, &state), Some(live));
+}
+
+#[tokio::test]
 async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
     for (discord_notes, grant_id, selector, seconds) in [
         (0, 1308, 3, 22.0),
@@ -8816,6 +8872,16 @@ async fn mage_wire_viola_selected_chords_grant_then_clear_native_buff() {
         assert!(cleared, "chord {discord_notes}");
         assert_eq!(plays, [selector]);
         assert_eq!(cooldowns, [seconds]);
+        if discord_notes == 1 {
+            // Ballata grants attack speed and cooldown reduction together.
+            let active = room.world.active_actor_buffs(source);
+            assert!(
+                active
+                    .iter()
+                    .any(|b| b.kind == SimBuffKind::AttackSpeedBoost)
+            );
+            assert!(!active.iter().any(|b| b.kind == SimBuffKind::StatBoost));
+        }
         let after = state.reconnect_frames(&room.world, &room.scene_views[0], 0);
         assert!(!after.iter().any(selected));
         assert!(!after.iter().any(|m| m.is(Opcode::OverrideAbility)));

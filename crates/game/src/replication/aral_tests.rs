@@ -44,6 +44,106 @@ pub(super) fn connect(room: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> 
 }
 
 #[tokio::test]
+async fn skedaddle_in_fog_restores_only_remaining_speed_once_on_reveal() {
+    use halcyon_protocol::{BuffDefinition, BuffPrefix, Fields, FlyoutText};
+    use halcyon_sim::{AbilitySlot, CastTarget, Command, TICK_HZ};
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world
+        .select_hero(0, "Gwen", halcyon_data::GameData::builtin())
+        .unwrap();
+    room.world.enable_builtin_hero_kits();
+    let source = room.world.entities[0].id;
+    let seat = 3;
+    let team = room.world.entities[seat].team;
+    let far = room.world.entities.position(seat);
+    let near = room.world.entities.position(0);
+    let mut rx = connect(&mut room, seat);
+    let opening = aral::opening(&mut room, seat, Some(team));
+    room.scene_views[seat].declarations(&opening);
+    let mut drain = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect::<Vec<_>>()
+    };
+    let grants = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter_map(|m| {
+                assert!(
+                    !m.flyout()
+                        .is_some_and(|f| f.text() == Some(FlyoutText::Cleansed))
+                );
+                let Fields::BuffApplication(buff) = m.fields().ok()? else {
+                    return None;
+                };
+                assert_ne!(
+                    buff.prefix.definition,
+                    BuffDefinition::GwenSelfCleanse.as_raw()
+                );
+                (buff.prefix.definition == BuffDefinition::GwenBActiveSpeed.as_raw())
+                    .then_some(buff.prefix)
+            })
+            .collect::<Vec<_>>()
+    };
+    room.replicate(&[]);
+    assert!(!room.visible[usize::from(team)].contains(&source));
+    room.world
+        .command(source, Command::Learn(AbilitySlot::B))
+        .unwrap();
+    room.world
+        .command(
+            source,
+            Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            },
+        )
+        .unwrap();
+    let events = room.world.step();
+    let instance = events
+        .iter()
+        .find_map(|event| match event {
+            Event::HeroAbility(HeroAbilityEvent::Skedaddle { speed_instance, .. }) => {
+                Some(*speed_instance)
+            }
+            _ => None,
+        })
+        .expect("Skedaddle released in fog");
+    crate::abilities::publish_before_impacts(&mut room, &events);
+    room.replicate(&events);
+    assert!(grants(&drain()).is_empty());
+
+    room.world.tick += TICK_HZ;
+    room.world.entities.set_position(seat, near);
+    room.replicate(&[]);
+    let expected = BuffPrefix::timed_self(
+        wire_id(source).into(),
+        instance + u32::from(wire_id(0)),
+        BuffDefinition::GwenBActiveSpeed,
+        1.2,
+    );
+    assert_eq!(grants(&drain()), [expected]);
+    assert_eq!(
+        grants(
+            &room
+                .ability_wire
+                .reconnect_frames(&room.world, &room.scene_views[seat], team)
+        ),
+        [expected]
+    );
+    room.world.entities.set_position(seat, far);
+    room.replicate(&[]);
+    assert!(!room.visible[usize::from(team)].contains(&source));
+    room.world.entities.set_position(seat, near);
+    room.replicate(&[]);
+    assert!(room.visible[usize::from(team)].contains(&source));
+    assert!(grants(&drain()).is_empty());
+}
+
+#[tokio::test]
 async fn aral_rejoin_streams_the_pad_before_respawn_while_scene_confirmation_is_pending() {
     use halcyon_protocol::{ActorRespawnBody, ConfirmSceneOwnerBody};
     for (index, height) in [(0, 1.3), (3, 1.5)] {

@@ -123,12 +123,18 @@ impl Room {
     }
 
     pub(crate) fn tick(&mut self) {
-        let _ = self.tick_inner(None);
+        let _ = self.tick_inner(None, Vec::new());
+    }
+
+    /// Include successful direct commands alongside the virtual players' orders.
+    #[cfg(test)]
+    pub(crate) fn tick_with_command_events(&mut self, events: Vec<Event>) {
+        let _ = self.tick_inner(None, events);
     }
 
     #[cfg(test)]
     pub(crate) fn tick_capturing_events(&mut self) -> Vec<Event> {
-        self.tick_inner(None)
+        self.tick_inner(None, Vec::new())
     }
 
     #[cfg(test)]
@@ -136,10 +142,14 @@ impl Room {
         &mut self,
         diagnostics: &mut BotDiagnostics,
     ) -> Vec<Event> {
-        self.tick_inner(Some(diagnostics))
+        self.tick_inner(Some(diagnostics), Vec::new())
     }
 
-    fn tick_inner(&mut self, mut diagnostics: Option<&mut BotDiagnostics>) -> Vec<Event> {
+    fn tick_inner(
+        &mut self,
+        mut diagnostics: Option<&mut BotDiagnostics>,
+        mut virtual_events: Vec<Event>,
+    ) -> Vec<Event> {
         if !self.admitted || *self.stop.borrow() {
             return Vec::new();
         }
@@ -235,7 +245,7 @@ impl Room {
             ));
         }
         self.world.set_external_bot_driver(true);
-        let mut virtual_events = self.drive_virtual_bot_players(diagnostics.as_deref_mut());
+        self.drive_virtual_bot_players(diagnostics.as_deref_mut(), &mut virtual_events);
         let mut events = match diagnostics {
             Some(diagnostics) => self.world.step_diagnosed(diagnostics),
             None => self.world.step(),
@@ -348,7 +358,8 @@ impl Room {
     fn drive_virtual_bot_players(
         &mut self,
         mut diagnostics: Option<&mut BotDiagnostics>,
-    ) -> Vec<Event> {
+        virtual_events: &mut Vec<Event>,
+    ) {
         use halcyon_sim::{Command, ItemEvent, Kind, ProgressionEvent};
 
         #[cfg(feature = "qa-ai-owner")]
@@ -365,7 +376,6 @@ impl Room {
             .map(|(seat, e)| (seat, e.id))
             .collect();
 
-        let mut virtual_events = Vec::new();
         for (seat, actor_id) in virtual_seats {
             let (purchase, learn) = self.world.virtual_player_progression(actor_id);
             if let Some(item) = purchase
@@ -403,7 +413,6 @@ impl Room {
                 }
             }
         }
-        virtual_events
     }
 
     fn settlement_delay(&self) -> Duration {
