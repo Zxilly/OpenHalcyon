@@ -506,7 +506,6 @@ fn append_allowed_buffs(
     }
     for mut buff in world.active_actor_buffs(actor_id) {
         if !allowed(buff.source)
-            || crate::abilities::hero_wire::inara::local_jump_check(world, buff.kind)
             || matches!(
                 buff.kind,
                 SimBuffKind::SpawnStageMatchStartSpeedBoost
@@ -517,24 +516,18 @@ fn append_allowed_buffs(
         {
             continue;
         }
-        let definition = match buff.kind {
-            SimBuffKind::FortifiedHealth => {
-                out.extend(wire.resume_fortification(world.tick, &buff));
-                continue;
-            }
-            SimBuffKind::Slow | SimBuffKind::MoveSpeedBoost => {
-                crate::abilities::hero_wire::resolve_sim_buff_for_actor(
-                    world,
-                    buff.target,
-                    buff.source,
-                    buff.kind,
-                )
-            }
-            _ => crate::abilities::sim_buff_to_wire(buff.kind),
-        };
-        let Some(definition) = definition else {
+        let Some(definition) = crate::abilities::hero_wire::resolve_sim_buff_for_actor(
+            world,
+            buff.target,
+            buff.source,
+            buff.kind,
+        ) else {
             continue;
         };
+        if buff.kind == SimBuffKind::FortifiedHealth {
+            out.extend(wire.resume_fortification(world.tick, &buff));
+            continue;
+        }
         let definition = wire.resume_instance(world.tick, &mut buff, definition);
         encode_buff_definition(&buff, definition, out);
     }
@@ -3037,6 +3030,106 @@ mod tests {
         let mut view = View::default();
         view.declarations_at(&batch, 613);
         assert_eq!(view.mirror.get(1).unwrap().active_buffs[&7244], 617);
+    }
+
+    #[test]
+    fn status_snapshots_resolve_self_buffs_and_enemy_control_by_caster() {
+        use BuffDefinition as Def;
+        use SimBuffKind as Kind;
+        use halcyon_sim::{AbilitySlot, CastTarget, Command};
+
+        let data = halcyon_data::GameData::builtin();
+        let aim = Position { x: 3., y: 0. };
+        for (hero, slot, kind, expected) in [
+            (
+                "Idris",
+                AbilitySlot::A,
+                Kind::Barrier,
+                Some(Def::IdrisABarrier),
+            ),
+            (
+                "Samuel",
+                AbilitySlot::C,
+                Kind::Sleep,
+                Some(Def::SamuelNightmare),
+            ),
+            (
+                "Lance",
+                AbilitySlot::A,
+                Kind::Root,
+                Some(Def::LanceImmobilize),
+            ),
+            ("Sayoc", AbilitySlot::A, Kind::StatBoost, None),
+        ] {
+            let mut world = World::from_data(7, 2, data).unwrap();
+            world.assign_teams(&[0, 1]).unwrap();
+            world.select_hero(0, hero, data).unwrap();
+            world.enable_builtin_hero_kits();
+            world.entities.truncate(2);
+            world.entities.set_position(0, Position { x: 0., y: 0. });
+            world.entities.set_position(1, aim);
+            world.entities.set_ability_ranks(0, [1; 3]);
+            world.entities.set_energy(0, 1000.);
+            let source = world.entities[0].id;
+            let enemy = world.entities[1].id;
+            let target = if matches!(kind, Kind::Root | Kind::Sleep) {
+                enemy
+            } else {
+                source
+            };
+            let cast = if kind == Kind::StatBoost {
+                CastTarget::Entity(enemy)
+            } else {
+                CastTarget::Point(aim)
+            };
+            world
+                .command(source, Command::Cast { slot, target: cast })
+                .unwrap();
+            let active = (0..3 * TICK_HZ)
+                .find_map(|_| {
+                    world.step();
+                    world
+                        .active_actor_buffs(target)
+                        .into_iter()
+                        .find(|b| b.source == source && b.kind == kind)
+                })
+                .unwrap_or_else(|| panic!("{hero} did not apply {kind:?}"));
+            let check = |world: &World| {
+                let mut batch = Batch::new();
+                let wire = Default::default();
+                if source == target {
+                    append_active_sim_buffs_snapshot(world, &wire, target, &mut batch);
+                } else {
+                    let mut statuses = StatusSnapshot::default();
+                    statuses.declare(source);
+                    statuses.declare(target);
+                    statuses.append(world, &wire, &mut batch);
+                }
+                let definitions: Vec<_> = batch
+                    .iter()
+                    .filter_map(|m| match m.fields() {
+                        Ok(Fields::BuffApplication(b))
+                            if b.prefix.target == u32::from(wire_id(target))
+                                && b.prefix.instance == active.instance =>
+                        {
+                            Some(b.prefix.definition)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    definitions,
+                    expected.map(|def| def.as_raw()).as_slice(),
+                    "{hero}"
+                );
+            };
+            check(&world);
+            if kind == Kind::StatBoost {
+                // Project the same self boost for the other hero whose perk owns the visual.
+                world.entities[0].type_id = halcyon_data::EntityTemplate::Glaive.as_raw();
+                check(&world);
+            }
+        }
     }
 
     fn crystal_slow_world() -> World {
