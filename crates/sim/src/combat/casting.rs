@@ -248,6 +248,9 @@ impl Room<'_> {
             }
             Route::Legacy(Skill::Sigil) if self.abilities.sigil.is_some() => {
                 policy.cooldown = CooldownAt::ControllerEnd;
+                if aral {
+                    policy.debit = DebitAt::Start;
+                }
             }
             Route::Legacy(_) => {}
             Route::Kit => match (template, slot) {
@@ -302,9 +305,17 @@ impl Room<'_> {
                 }
                 // 8033dd36 emits 0428 on release, timeout or death.
                 (Some(Hero::Ylva | Hero::Amael), A) => policy.cooldown = CooldownAt::ChargeEnd,
-                // Shimmer Strike (ARAL 00 #25558), Forward Barrage and Imperial Sigil.
-                (Some(Hero::Idris), C) | (Some(Hero::Skye | Hero::Lyra), A) => {
+                // Shimmer Strike (ARAL 00 #25558) and Forward Barrage.
+                (Some(Hero::Idris), C) | (Some(Hero::Skye), A) => {
                     policy.cooldown = CooldownAt::ControllerEnd;
+                }
+                // ARAL 00 #9953..9955: Imperial Sigil pays energy and plays
+                // before the windup so a walking Lyra stops between 041D and 0416.
+                (Some(Hero::Lyra), A) => {
+                    policy.cooldown = CooldownAt::ControllerEnd;
+                    if aral {
+                        policy.debit = DebitAt::Start;
+                    }
                 }
                 _ => {}
             },
@@ -448,7 +459,8 @@ impl Room<'_> {
         }
         let (rank, cost, windup, cooldown_seconds, cooldown_ticks, prepared) = match policy.route {
             Route::Legacy(skill) => {
-                let (rank, rules) = self.legacy_castable(i, slot, target, skill)?;
+                let prepaid = pending.is_some() && policy.debit == DebitAt::Start;
+                let (rank, rules) = self.legacy_castable(i, slot, target, skill, prepaid)?;
                 let cooldown = self.legacy_cooldown_seconds(i, policy.cooldown, rules);
                 (
                     (rank + 1) as u8,
@@ -625,7 +637,11 @@ impl Room<'_> {
         };
         let energy_spent =
             if policy.debit == DebitAt::Start && policy.start_cue == StartCue::Standard {
-                kit.and_then(|kit| kit.energy_spent)
+                kit.and_then(|kit| kit.energy_spent).or_else(|| {
+                    matches!(prepared, Prepared::Legacy(Skill::Sigil, ..))
+                        .then_some(cost)
+                        .filter(|&amount| amount > 0.)
+                })
             } else {
                 None
             };
@@ -788,7 +804,10 @@ impl Room<'_> {
             Prepared::Legacy(skill, rank, rule) => {
                 self.commit_legacy(i, c.slot, skill, plan.preview, events);
                 on_ability_cast(self, i, CastTrigger::Committed);
-                let energy = (skill != Skill::Chakram && rule.cost > 0.).then_some(rule.cost);
+                let energy = (plan.preview.debit_at != DebitAt::Start
+                    && skill != Skill::Chakram
+                    && rule.cost > 0.)
+                    .then_some(rule.cost);
                 events.extend([released(energy), cast]);
                 self.execute_legacy(i, c, skill, rank, rule, events);
             }

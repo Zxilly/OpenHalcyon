@@ -1,0 +1,51 @@
+{
+  "id": "aral_alpha_reboot_undead",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    12080,
+    12081
+  ],
+  "mode": "aral",
+  "subject_hero": "Alpha",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "deal_lethal_damage",
+    "damage": 100000.0
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionActorUndead",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 683
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionActorDie",
+      "definition": null
+    }
+  ]
+}

@@ -115,7 +115,8 @@ impl Cast {
             (Some(Hero::Rona), A, _)
             | (Some(Hero::Skaarf), B, _)
             | (Some(Hero::Reim), A | C, _) => Play(Position, Reveal),
-            (Some(Hero::Lyra), A, CastTarget::Point(_)) => Play(Position, Sight::None),
+            // ARAL 00 #9953..9955: a moving Lyra stops between the energy debit and PlayPointAbility.
+            (Some(Hero::Lyra), A, CastTarget::Point(_)) => Play(StopAndPosition, Sight::None),
             (Some(Hero::Baptiste), A, CastTarget::Point(_)) => Cue::Baptiste,
             (Some(Hero::Karas), _, _) => Cue::Karas,
             (Some(Hero::Magnus), _, _) => Cue::Magnus,
@@ -191,7 +192,7 @@ impl Cast {
                 }
                 batch.push(play);
                 if matches!(motion, Motion::Position | Motion::StopAndPosition) {
-                    if matches!(motion, Motion::Position) {
+                    if matches!(motion, Motion::Position) || hero == Some(Hero::Lyra) {
                         anchor = Some(batch.len());
                     }
                     batch.push(Message::position(wire_id(source), origin.x, origin.y));

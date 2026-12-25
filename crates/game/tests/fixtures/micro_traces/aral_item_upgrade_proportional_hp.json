@@ -1,0 +1,106 @@
+{
+  "id": "aral_item_upgrade_proportional_hp",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    38211,
+    38219
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": 500.0,
+    "energy": null,
+    "gold": 2000,
+    "position": null,
+    "items": [
+      518
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_item",
+    "item_id": 516
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 516
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -1500.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 0,
+        "layer": 1,
+        "exact_delta": -300.0
+      }
+    },
+    {
+      "opcode": "ActionConsumeItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 516
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 0,
+        "layer": 1,
+        "exact_delta": 450.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 3,
+        "layer": 1,
+        "exact_delta": 2.0
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 25,
+        "layer": 1,
+        "exact_delta": 0.2
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

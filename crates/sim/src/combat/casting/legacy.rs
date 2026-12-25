@@ -27,6 +27,7 @@ impl Room<'_> {
         slot: AbilitySlot,
         target: CastTarget,
         s: Skill,
+        prepaid: bool,
     ) -> Result<(usize, Rules), &'static str> {
         let e = &self.entities[i];
         let e_pos = self.entities.position(i);
@@ -68,7 +69,7 @@ impl Room<'_> {
         } else {
             e_energy
         };
-        if self.entities.cooldown(i)[slot.idx()] > self.tick || resource < r.cost {
+        if self.entities.cooldown(i)[slot.idx()] > self.tick || (!prepaid && resource < r.cost) {
             return Err("ability not ready");
         }
         let point = match (s, target) {
@@ -208,7 +209,7 @@ impl Room<'_> {
             let status = self.entities.status_mut(i);
             status.stamina_spent = 100. - available + preview.cost;
             status.stamina_spent_at = tick;
-        } else {
+        } else if preview.debit_at != super::DebitAt::Start {
             let energy = self.entities.energy(i) - preview.cost;
             self.entities.set_energy_accounted(
                 i,

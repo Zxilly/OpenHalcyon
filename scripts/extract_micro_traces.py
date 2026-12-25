@@ -27,9 +27,13 @@ RISE = "vgr_decoded.jsonl"
 
 STOP_ACTOR = 0x03FB
 AUTO_MOVE_TO = 0x0403
+AUTO_ORBIT = 0x0406
+CANCEL_AUTO_ORBIT = 0x0407
 TELEPORT_TO = 0x0409
 FIRE_PROJECTILE = 0x040D
 FIRE_POINT_PROJECTILE = 0x040E
+FIRE_DIRECTED_PROJECTILE = 0x040F
+DETONATE_PROJECTILE = 0x0410
 PLAY_TARGET_ABILITY = 0x0415
 PLAY_POINT_ABILITY = 0x0416
 OVERRIDE_ABILITY = 0x041A
@@ -37,8 +41,11 @@ CLEAR_ABILITY_OVERRIDE = 0x041B
 MODIFY_ATTRIBUTE = 0x041C
 MODIFY_RESOURCE = 0x041D
 HEALTH_IMPACT = 0x041E
+CREATE_ZONE_OF_CONTROL = 0x0421
+DESTROY_ZONE_OF_CONTROL = 0x0423
 MODIFY_COOLDOWN = 0x0428
 MODIFY_VISIBILITY = 0x042B
+ACTOR_UNDEAD = 0x042F
 ACTOR_DEATH = 0x0430
 ACTOR_RESPAWN = 0x0432
 RESPAWN_TIMER = 0x0433
@@ -49,6 +56,7 @@ CANCEL_ABILITY = 0x043C
 ITEM_GRANT = 0x043D
 APPLY_BUFF_COMPACT = 0x043E
 APPLY_BUFF_EXTENDED = 0x043F
+MODIFY_BUFF_DURATION = 0x0441
 MODIFY_BUFF_STACK = 0x0443
 CANCEL_BUFF = 0x0445
 TIMEOUT_BUFF = 0x0446
@@ -70,6 +78,10 @@ OVERRIDE_SELECTOR_OFFSET = 4
 COOLDOWN_KEY_OFFSET = 4
 BUFF_STACK_COUNT_OFFSET = 8
 ABILITY_GRANT_OFFSET = 4
+ORBIT_CENTER_OFFSET = 12
+ZONE_SOURCE_OFFSET = 4
+ZONE_RADIUS_OFFSET = 12
+ZONE_FLAG_OFFSET = 24
 
 HEALTH = 0
 ENERGY = 2
@@ -331,6 +343,66 @@ SLICES = (
           state(position=[0.0, 0.0], target_hero="Tony", target_position=[4.0, 0.0]),
           {"kind": "cast_target_ability", "slot": 1}, 15,
           buffs=frozenset({61, 689, 690, 693}), resources=frozenset({(HEALTH, -1)})),
+    # Alpha lethal damage triggers 0x042F ActorUndead + Rebooting (683) instead of immediate 0x0430 ActorDeath.
+    Slice("aral_alpha_reboot_undead", ARAL, (12080, 12081), 0x05DD,
+          (ACTOR_UNDEAD, APPLY_BUFF_COMPACT), "aral", "Alpha", 1,
+          state(), {"kind": "deal_lethal_damage", "damage": 100000.0}, 1,
+          buffs=frozenset({683}), forbidden=((ACTOR_DEATH, None),), viewer="teammate"),
+    # Idris C (Shimmer Strike) attaches to an ally via 0x0406 AutoOrbit and detaches via leap-off + 0x0407 CancelAutoOrbit.
+    Slice("aral_idris_c_shimmer_strike_orbit", ARAL, (25616, 25850), 0x05DC,
+          (APPLY_BUFF_COMPACT, AUTO_ORBIT, PLAY_POINT_ABILITY, CANCEL_BUFF, CANCEL_AUTO_ORBIT),
+          "aral", "Idris", 6,
+          state(position=[0.0, 0.0]),
+          {"kind": "cast_idris_shimmer_on_ally_and_leap", "x": 3.0, "z": 0.0}, 20,
+          buffs=frozenset({27, 818, 820, 831, 833, 834, 835}), viewer="teammate",
+          ally=0x05DD, ally_opcodes=(APPLY_BUFF_COMPACT, CANCEL_BUFF)),
+    # Lyra B (Bright Bulwark) with Mobile Bulwark talent spawns an orbiting anchor (0x0406) + zone (0x0421) and despawns both (0x0407 + 0x0423).
+    Slice("aral_lyra_b_bright_bulwark_zone", ARAL, (6844, 8773), 0x05DE,
+          (AUTO_ORBIT, CREATE_ZONE_OF_CONTROL, CANCEL_AUTO_ORBIT, DESTROY_ZONE_OF_CONTROL),
+          "aral", "Lyra", 1,
+          state(position=[0.0, 0.0], talent_slot=1),
+          {"kind": "cast_self_ability", "slot": 1, "rank": 1}, 190, viewer="enemy"),
+    # Celeste C (Solar Storm) fires 3 directed stars (0x040F); all 3 hit Reim and the two trailing stars detonate (0x0410).
+    Slice("aral_celeste_c_solar_storm_directed", ARAL_8033, (17481, 17681), 0x05DE,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, FIRE_DIRECTED_PROJECTILE,
+           HEALTH_IMPACT, DETONATE_PROJECTILE),
+          "aral", "Celeste", 6,
+          state(position=[-6.0, 0.0], target_hero="Reim", target_position=[0.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 2, "x": 6.0, "z": 0.0}, 45,
+          viewer="enemy", target=0x05E1, resources=frozenset({(ENERGY, -1)})),
+    # Reim B (Chill Winds) grants FortifiedHealth (0x041D res=5 > 0) and absorbs 50% of an incoming 0x041E hit during the burst.
+    Slice("aral_reim_fortified_health_gain_and_hit", ARAL_8033, (12417, 12448), 0x05E1,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "aral", "Reim", 1,
+          state(position=[0.0, 0.0], target_hero="Amael", target_position=[2.0, 0.0]),
+          {"kind": "reim_fortify_and_take_hit", "incoming_damage": 12.0}, 10,
+          buffs=frozenset({61, 654}),
+          viewer="teammate", target=0x05E0, target_opcodes=(APPLY_BUFF_COMPACT,),
+          resources=frozenset({(ENERGY, -1), (FORTIFIED_HEALTH, 1)}),
+          self_impact_sources=frozenset({0x05DE})),
+    # Upgrading Lifespring (518, +300 HP) -> Pulseweave (516, +450 HP) removes component HP (-300) + 0x044B before 0x043D + (+450).
+    Slice("aral_item_upgrade_proportional_hp", ARAL_8033, (38211, 38219), 0x05E0,
+          (BUY_ITEM, MODIFY_RESOURCE, MODIFY_ATTRIBUTE, CONSUME_ITEM, ITEM_GRANT),
+          "aral", "Amael", 1,
+          state(hp=500.0, gold=2000, items=[518]),
+          {"kind": "buy_item", "item_id": 516}, 1, viewer="enemy"),
+    # Lyra A (Imperial Sigil) pays energy, grants recast buff (716), and heals two allies while applying speed boost (715).
+    Slice("aral_lyra_a_imperial_sigil_heal", ARAL, (9953, 10030), 0x05DE,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT, APPLY_BUFF_EXTENDED),
+          "aral", "Lyra", 1,
+          state(position=[0.0, 0.0]),
+          {"kind": "cast_lyra_sigil_on_allies", "x": 2.0, "z": 0.0}, 30,
+          buffs=frozenset({715, 716}), viewer="enemy",
+          ally=0x05E0, second_ally=0x05E1, ally_opcodes=(HEALTH_IMPACT, APPLY_BUFF_EXTENDED),
+          resources=frozenset({(ENERGY, -1)})),
+    # Tony A (Jawbreaker) punch 1 hits target, cancels stage 1 (860), clears 6 overrides (0x041B), equips stage 2 (861 + 5x 0x041A), and updates duration (0x0441).
+    Slice("rise_solo_tony_a_jawbreaker_punch", RISE, (16178, 16197), 0x05ED,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT,
+           CANCEL_BUFF, CLEAR_ABILITY_OVERRIDE, MODIFY_ATTRIBUTE, OVERRIDE_ABILITY, MODIFY_BUFF_DURATION),
+          "rise5v5_solo", "Tony", 1,
+          state(position=[0.0, 0.0], target_hero="Ringo", target_position=[1.5, 0.0]),
+          {"kind": "tony_jawbreaker_punch"}, 6,
+          buffs=frozenset({61, 860, 861}), target=0x23F2),
 )
 
 
@@ -362,31 +434,71 @@ def number(value: float) -> float:
     return float(f"{value:.7g}")
 
 
-def granted_buffs(path: Path, spec: Slice) -> dict[int, int]:
-    """Definition of every buff instance the actor received up to the end of the slice."""
+def granted_buffs(path: Path, spec: Slice) -> dict[tuple[int, int], int]:
+    """Definition of every buff instance granted to slice actors up to the end of the slice."""
+    tracked = {actor for actor in (spec.actor, spec.ally, spec.second_ally, spec.target, spec.second_target)
+               if actor is not None}
     granted = {}
     for _, packet in read_rows(path, 0, spec.rows[1]):
         if len(packet) < 2 + BUFF_DEFINITION_OFFSET + 2:
             continue
         opcode, actor = struct.unpack_from(">HI", packet)
-        if opcode in BUFF_GRANTS and actor == spec.actor:
+        if opcode in BUFF_GRANTS and actor in tracked:
             instance, definition = struct.unpack_from(">IH", packet, 2 + BUFF_INSTANCE_OFFSET)
-            granted[instance] = definition
+            granted[(actor, instance)] = definition
     return granted
 
 
-def actor_role(spec: Slice, opcode: int, actor: int, body: bytes) -> Optional[str]:
+def actor_role(
+    spec: Slice,
+    opcode: int,
+    actor: int,
+    body: bytes,
+    directed_projectiles: set[int],
+    orbit_children: set[int],
+    zones: set[int],
+) -> Optional[str]:
     """Role of a packet in the slice, or `None` when it belongs to something else."""
     if opcode in (FIRE_PROJECTILE, FIRE_POINT_PROJECTILE) and (
         spec.target is not None or spec.ally is not None
     ):
         # A projectile packet names the projectile, not its owner.
         return "any"
+    if opcode == FIRE_DIRECTED_PROJECTILE and spec.target is not None:
+        directed_projectiles.add(actor)
+        return "any"
+    if opcode == DETONATE_PROJECTILE:
+        return "any" if actor in directed_projectiles else None
+    if opcode == AUTO_ORBIT:
+        if actor == spec.actor:
+            return "subject"
+        if len(body) >= ORBIT_CENTER_OFFSET + 4:
+            center = struct.unpack_from(">I", body, ORBIT_CENTER_OFFSET)[0]
+            if center == spec.actor:
+                orbit_children.add(actor)
+                return "any"
+        return None
+    if opcode == CANCEL_AUTO_ORBIT:
+        if actor == spec.actor:
+            return "subject"
+        return "any" if actor in orbit_children else None
+    if opcode == CREATE_ZONE_OF_CONTROL:
+        if len(body) >= ZONE_FLAG_OFFSET + 1:
+            source = struct.unpack_from(">I", body, ZONE_SOURCE_OFFSET)[0]
+            if source == spec.actor:
+                zones.add(actor)
+                return "any"
+        return None
+    if opcode == DESTROY_ZONE_OF_CONTROL:
+        return "any" if actor in zones else None
     if spec.next_target is not None and opcode in spec.next_target_opcodes and actor == spec.next_target:
         return "next_target"
     if spec.ally is not None:
         allies = {spec.ally: "ally", spec.second_ally: "ally2"}
         if opcode in spec.ally_opcodes and actor in allies:
+            if opcode == HEALTH_IMPACT:
+                source = struct.unpack_from(">I", body, IMPACT_SOURCE_OFFSET)[0]
+                return allies[actor] if source == spec.actor else None
             return allies[actor]
     if spec.target is not None:
         targets = {spec.target: "target", spec.second_target: "target2"}
@@ -407,7 +519,7 @@ def actor_role(spec: Slice, opcode: int, actor: int, body: bytes) -> Optional[st
     return None
 
 
-def constraint(opcode: int, body: bytes, granted: dict[int, int]) -> dict:
+def constraint(opcode: int, actor: int, body: bytes, granted: dict[tuple[int, int], int]) -> dict:
     if opcode == MODIFY_RESOURCE:
         value, index = struct.unpack_from(">fB", body, 4)
         exact = number(value) if index == GOLD else None
@@ -426,13 +538,17 @@ def constraint(opcode: int, body: bytes, granted: dict[int, int]) -> dict:
     if opcode == MODIFY_BUFF_STACK:
         count = struct.unpack_from(">I", body, BUFF_STACK_COUNT_OFFSET)[0]
         return {"kind": "buff_stack", "count": count}
+    if opcode == CREATE_ZONE_OF_CONTROL:
+        radius = struct.unpack_from(">f", body, ZONE_RADIUS_OFFSET)[0]
+        flag = body[ZONE_FLAG_OFFSET]
+        return {"kind": "zone", "radius": number(radius), "flag": flag}
     if opcode in BUFF_GRANTS:
         return {"kind": "buff", "definition": struct.unpack_from(">H", body, BUFF_DEFINITION_OFFSET)[0]}
     if opcode in BUFF_REMOVALS:
         instance = struct.unpack_from(">I", body, REMOVED_INSTANCE_OFFSET)[0]
-        if instance not in granted:
+        if (actor, instance) not in granted:
             raise CaptureError(f"0x{opcode:04X} removes buff instance {instance}, which was never granted")
-        return {"kind": "buff", "definition": granted[instance]}
+        return {"kind": "buff", "definition": granted[(actor, instance)]}
     if opcode in (BUY_ITEM, ITEM_GRANT):
         return {"kind": "item", "item_id": struct.unpack_from(">I", body, 4)[0]}
     if opcode == LEVEL_UP:
@@ -445,6 +561,9 @@ def constraint(opcode: int, body: bytes, granted: dict[int, int]) -> dict:
 def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[dict]:
     packets = []
     found = set()
+    directed_projectiles: set[int] = set()
+    orbit_children: set[int] = set()
+    zones: set[int] = set()
     granted = granted_buffs(path, spec) if set(BUFF_REMOVALS) & set(spec.opcodes) else {}
     for _, packet in read_rows(path, *spec.rows):
         if len(packet) < 6:
@@ -452,10 +571,10 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
         opcode, actor = struct.unpack_from(">HI", packet)
         if opcode not in spec.opcodes:
             continue
-        role = actor_role(spec, opcode, actor, packet[2:])
+        role = actor_role(spec, opcode, actor, packet[2:], directed_projectiles, orbit_children, zones)
         if role is None:
             continue
-        matcher = constraint(opcode, packet[2:], granted)
+        matcher = constraint(opcode, actor, packet[2:], granted)
         if matcher["kind"] == "buff" and spec.buffs is not None and matcher["definition"] not in spec.buffs:
             continue
         if (matcher["kind"] == "resource" and spec.resources is not None

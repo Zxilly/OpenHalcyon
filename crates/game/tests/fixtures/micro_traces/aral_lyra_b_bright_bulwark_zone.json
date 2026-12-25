@@ -1,0 +1,66 @@
+{
+  "id": "aral_lyra_b_bright_bulwark_zone",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    6844,
+    8773
+  ],
+  "mode": "aral",
+  "subject_hero": "Lyra",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "talent_slot": 1
+  },
+  "action": {
+    "kind": "cast_self_ability",
+    "slot": 1,
+    "rank": 1
+  },
+  "step_ticks": 190,
+  "expected_sequence": [
+    {
+      "opcode": "ActionAutoOrbit",
+      "actor": "any",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionCreateZoneOfControl",
+      "actor": "any",
+      "matcher": {
+        "kind": "zone",
+        "radius": 5.5,
+        "flag": 1
+      }
+    },
+    {
+      "opcode": "ActionCancelAutoOrbit",
+      "actor": "any",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionDestroyZoneOfControl",
+      "actor": "any",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

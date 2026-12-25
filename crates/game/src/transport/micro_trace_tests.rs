@@ -15,6 +15,7 @@ use halcyon_protocol::{
     ActorResource, AttributeChange, BuyItemBody, ConfirmSceneOwnerBody, GrantAbilityBody,
     ImpactBody, ItemAction, ItemGrantBody, LevelUpBody, ModifyCooldownBody, NativeBuffFlags,
     OverrideAbilityBody, RequestPointAbilityBody, ResourceChange, TalentSelection, VisibilityBody,
+    ZoneAction,
 };
 use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
 use serde::{Deserialize, Deserializer, de::Error as _};
@@ -58,6 +59,13 @@ const AMAEL_CHARGED_BUFF: u16 = 1365;
 const VARYA_A_IMPACT_BUFF: u16 = 966;
 const ALPHA_OVERLOAD_BUFF: u16 = 689;
 const ALPHA_OVERLOAD_DEBUFF: u16 = 690;
+const ALPHA_REBOOTING_BUFF: u16 = 683;
+const IDRIS_SHIMMER_HANDLER_BUFF: u16 = 831;
+const IDRIS_SHIMMER_ALLY_BUFF: u16 = 833;
+const IDRIS_SHIMMER_ATTACHED_BUFF: u16 = 834;
+const LYRA_SIGIL_SPEED_BUFF: u16 = 715;
+const LYRA_SIGIL_RECAST_BUFF: u16 = 716;
+const TONY_CHARGED_ATTACK_2_BUFF: u16 = 861;
 const STUNNED_BUFF: u16 = 22;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
@@ -189,6 +197,22 @@ enum MicroAction {
     KillHealingTreant,
     /// Land the killing blow on the enemy outer turret.
     DestroyOuterTurret,
+    /// Idris C (Shimmer Strike): attach to nearby ally, wait for leap modal, and leap off.
+    CastIdrisShimmerOnAllyAndLeap {
+        x: f32,
+        z: f32,
+    },
+    /// Reim B (Chill Winds) hits nearby target to gain fortified health, then takes an incoming attack.
+    ReimFortifyAndTakeHit {
+        incoming_damage: f32,
+    },
+    /// Lyra A (Imperial Sigil) placed onto two injured allies for healing and speed boost.
+    CastLyraSigilOnAllies {
+        x: f32,
+        z: f32,
+    },
+    /// Tony A (Jawbreaker) active: land empowered punch 1 to transition into stage 2 overrides.
+    TonyJawbreakerPunch,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -243,6 +267,10 @@ enum PacketConstraint {
     },
     BuffStack {
         count: u32,
+    },
+    Zone {
+        radius: f32,
+        flag: u8,
     },
 }
 
@@ -311,6 +339,10 @@ enum PacketDetail {
     },
     BuffStack {
         count: u32,
+    },
+    Zone {
+        radius: f32,
+        flag: u8,
     },
 }
 
@@ -402,6 +434,13 @@ impl PacketConstraint {
             (Self::BuffStack { count }, PacketDetail::BuffStack { count: actual }) => {
                 count == actual
             }
+            (
+                Self::Zone { radius, flag },
+                PacketDetail::Zone {
+                    radius: actual_radius,
+                    flag: actual_flag,
+                },
+            ) => flag == actual_flag && close(Some(radius), actual_radius),
             _ => false,
         }
     }
@@ -696,6 +735,11 @@ impl Replay {
             | MicroAction::CastTargetAbility { slot }
             | MicroAction::CastStunOnAttackingTarget { slot, .. } => Some((slot, 1)),
             MicroAction::CastSelfAbility { slot, rank } => Some((slot, rank.unwrap_or(1))),
+            MicroAction::CastIdrisShimmerOnAllyAndLeap { .. } => Some((2, 1)),
+            MicroAction::ReimFortifyAndTakeHit { .. } => Some((1, 1)),
+            MicroAction::CastLyraSigilOnAllies { .. } | MicroAction::TonyJawbreakerPunch => {
+                Some((0, 1))
+            }
             _ => None,
         };
         if let Some((slot, ranks)) = learned {
@@ -734,7 +778,7 @@ impl Replay {
                 fixture.action,
                 MicroAction::ActivateItem {
                     item_id: WAR_TREADS_ITEM_TEMPLATE
-                }
+                } | MicroAction::CastIdrisShimmerOnAllyAndLeap { .. }
             ) {
                 let origin = entities.position(subject_seat);
                 entities.set_position(
@@ -744,6 +788,19 @@ impl Replay {
                         y: origin.y,
                     },
                 );
+            }
+            if let MicroAction::CastLyraSigilOnAllies { x, z } = fixture.action {
+                let origin = entities.position(subject_seat);
+                for (seat, dy) in [(TEAMMATE_SEAT, -0.5), (TEAMMATE2_SEAT, 0.5)] {
+                    entities.set_position(
+                        seat,
+                        Position {
+                            x: origin.x + x,
+                            y: origin.y + z + dy,
+                        },
+                    );
+                    entities.set_hp(seat, 500.);
+                }
             }
             if matches!(fixture.viewer, Viewer::Enemy)
                 && matches!(fixture.mode, MicroMode::Aral)
@@ -805,6 +862,15 @@ impl Replay {
                 );
             }
         }
+        if matches!(fixture.action, MicroAction::TonyJawbreakerPunch) {
+            // Activate Jawbreaker in prepare so the punch slice starts with
+            // stage-1 buff (860) already recorded in `self.definitions`.
+            self.command(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            });
+            self.client.step(&[]);
+        }
         // Only a walking hero is stopped by a cast.
         if fixture
             .expected_sequence
@@ -831,6 +897,7 @@ impl Replay {
                     | WAR_TREADS_ITEM_TEMPLATE
                     | ATLAS_PAULDRON_ITEM_TEMPLATE
             } | MicroAction::CastStunOnAttackingTarget { .. }
+                | MicroAction::CastLyraSigilOnAllies { .. }
         ) || (matches!(fixture.viewer, Viewer::Enemy) && matches!(fixture.mode, MicroMode::Aral))
         {
             // Recompute team sight after placing the enemy observer near the action.
@@ -1265,6 +1332,52 @@ impl Replay {
         }
     }
 
+    fn cast_idris_shimmer_on_ally_and_leap(&mut self, x: f32, z: f32) {
+        let ally = self.ally;
+        self.command(Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::Entity(ally),
+        });
+        // Wait for attachment + leap modal window (IdrisCAttachedLeapModal = 835).
+        for _ in 0..15 {
+            self.client.step(&[]);
+        }
+        let origin = self.subject_position();
+        self.command(Command::Cast {
+            slot: AbilitySlot::C,
+            target: CastTarget::Point(Position {
+                x: origin.x + x,
+                y: origin.y + z,
+            }),
+        });
+    }
+
+    fn reim_fortify_and_take_hit(&mut self, _incoming_damage: f32) {
+        self.command(Command::Cast {
+            slot: AbilitySlot::B,
+            target: CastTarget::SelfCast,
+        });
+        for _ in 0..2 {
+            self.client.step(&[]);
+        }
+        let subject = self.subject;
+        let attacker = self.target;
+        self.client.step(&[(attacker, Command::Attack(subject))]);
+    }
+
+    fn cast_lyra_sigil_on_allies(&mut self, x: f32, z: f32) {
+        let origin = self.subject_position();
+        let point = Position {
+            x: origin.x + x,
+            y: origin.y + z,
+        };
+        self.request_point_cast(AbilitySlot::A, point);
+    }
+
+    fn tony_jawbreaker_punch(&mut self) {
+        self.command(Command::Attack(self.target));
+    }
+
     /// Run the action and return the index of the first recorded tick it owns.
     fn act(&mut self, mode: MicroMode, action: MicroAction) -> usize {
         let mut start = self.client.history.len();
@@ -1330,6 +1443,14 @@ impl Replay {
             }
             MicroAction::KillHealingTreant => self.kill_healing_treant(),
             MicroAction::DestroyOuterTurret => self.destroy_outer_turret(),
+            MicroAction::CastIdrisShimmerOnAllyAndLeap { x, z } => {
+                self.cast_idris_shimmer_on_ally_and_leap(x, z)
+            }
+            MicroAction::ReimFortifyAndTakeHit { incoming_damage } => {
+                self.reim_fortify_and_take_hit(incoming_damage)
+            }
+            MicroAction::CastLyraSigilOnAllies { x, z } => self.cast_lyra_sigil_on_allies(x, z),
+            MicroAction::TonyJawbreakerPunch => self.tony_jawbreaker_punch(),
             MicroAction::AdvanceToRespawn => {
                 self.kill(f32::MAX);
                 for _ in 0..RESPAWN_LIMIT_TICKS {
@@ -1403,8 +1524,20 @@ impl Replay {
                 .find(|(id, _)| Some(*id) == actor)
                 .map(|&(_, role)| role)
                 .or_else(|| {
-                    (message.is(Opcode::FireProjectile) || message.is(Opcode::FirePointProjectile))
-                        .then_some(ActorRoleOnWire::Other)
+                    matches!(
+                        message.known_opcode(),
+                        Some(
+                            Opcode::FireProjectile
+                                | Opcode::FirePointProjectile
+                                | Opcode::FireDirectedProjectile
+                                | Opcode::DetonateProjectile
+                                | Opcode::AutoOrbit
+                                | Opcode::CancelAutoOrbit
+                                | Opcode::CreateZoneOfControl
+                                | Opcode::DestroyZoneOfControl
+                        )
+                    )
+                    .then_some(ActorRoleOnWire::Other)
                 });
             if let (Some(opcode), Some(actor)) = (message.known_opcode(), role) {
                 packets.push(ActualPacket {
@@ -1511,6 +1644,17 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
             Some(Opcode::ModifyBuffStack) => message
                 .buff_stack()
                 .map(|stack| PacketDetail::BuffStack { count: stack.count }),
+            Some(Opcode::CreateZoneOfControl) => {
+                message.zone_action().and_then(|action| match action {
+                    ZoneAction::Create {
+                        parameters, flag, ..
+                    } => Some(PacketDetail::Zone {
+                        radius: f32::from_bits(parameters[0]),
+                        flag,
+                    }),
+                    ZoneAction::Rectangle { .. } | ZoneAction::Destroy { .. } => None,
+                })
+            }
             _ => None,
         };
     detail.unwrap_or(PacketDetail::Opaque)
@@ -2226,6 +2370,310 @@ async fn micro_trace_rise_solo_alpha_b_core_charge() {
             .count();
         assert_eq!(count, 1, "Core Charge must apply overload buff {def} once");
     }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_alpha_reboot_undead() {
+    let actual = checked_replay("aral_alpha_reboot_undead");
+    let undead = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ActorUndead
+        })
+        .count();
+    assert_eq!(undead, 1, "lethal damage on Alpha emits 0x042F once");
+    let rebooting = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(ALPHA_REBOOTING_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        rebooting, 1,
+        "Alpha reboot must apply Rebooting buff 683 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_idris_c_shimmer_strike_orbit() {
+    let actual = checked_replay("aral_idris_c_shimmer_strike_orbit");
+    let orbits = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoOrbit
+        })
+        .count();
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::CancelAutoOrbit
+        })
+        .count();
+    assert_eq!(
+        (orbits, cancels),
+        (1, 1),
+        "Shimmer Strike must emit one 0x0406 AutoOrbit and one 0x0407 CancelAutoOrbit"
+    );
+    for (role, def) in [
+        (ActorRoleOnWire::Ally, IDRIS_SHIMMER_ALLY_BUFF),
+        (ActorRoleOnWire::Subject, IDRIS_SHIMMER_HANDLER_BUFF),
+        (ActorRoleOnWire::Subject, IDRIS_SHIMMER_ATTACHED_BUFF),
+    ] {
+        let applied = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == role
+                    && packet.opcode == Opcode::ApplyBuffCompact
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(def),
+                        }
+            })
+            .count();
+        assert_eq!(applied, 1, "expected buff {def} once on {role:?}");
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_b_bright_bulwark_zone() {
+    let actual = checked_replay("aral_lyra_b_bright_bulwark_zone");
+    let creates = actual
+        .iter()
+        .filter(|packet| packet.opcode == Opcode::CreateZoneOfControl)
+        .count();
+    let destroys = actual
+        .iter()
+        .filter(|packet| packet.opcode == Opcode::DestroyZoneOfControl)
+        .count();
+    assert_eq!(
+        (creates, destroys),
+        (1, 1),
+        "Mobile Bulwark must spawn and destroy exactly one 0x0421/0x0423 zone"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_celeste_c_solar_storm_directed() {
+    let actual = checked_replay("aral_celeste_c_solar_storm_directed");
+    let fired = actual
+        .iter()
+        .filter(|packet| packet.opcode == Opcode::FireDirectedProjectile)
+        .count();
+    let detonated = actual
+        .iter()
+        .filter(|packet| packet.opcode == Opcode::DetonateProjectile)
+        .count();
+    let hits: Vec<f32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Target)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(fired, 3, "rank 1 Solar Storm fires 3 directed stars");
+    assert_eq!(hits.len(), 3, "all 3 stars must hit target: {hits:?}");
+    assert_eq!(
+        detonated, 2,
+        "only the 2 trailing stars detonate via 0x0410"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_reim_fortified_health_gain_and_hit() {
+    let fixture = load("aral_reim_fortified_health_gain_and_hit");
+    let mut run = Replay::open(&fixture);
+    run.prepare(&fixture);
+    let hp_start = {
+        let room = run.client.room.lock().unwrap();
+        room.world.entities.hp(SUBJECT_SEAT)
+    };
+    let start = run.act(fixture.mode, fixture.action);
+    for _ in 1..fixture.step_ticks {
+        run.client.step(&[]);
+    }
+    let actual = run.packets_since(start);
+    if let Err(diff) = check(&fixture, &actual) {
+        panic!("{diff}");
+    }
+    let fortified_gain: f32 = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Subject)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::FortifiedHealth =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+        })
+        .sum();
+    assert!(
+        fortified_gain > 0.,
+        "Reim B must grant positive FortifiedHealth"
+    );
+    let incoming_hit = actual
+        .iter()
+        .find_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Subject)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(-amount),
+                    _ => None,
+                })
+        })
+        .expect("Reim must take an incoming hit while fortified");
+    let (hp_end, fortified_end) = {
+        let room = run.client.room.lock().unwrap();
+        (
+            room.world.entities.hp(SUBJECT_SEAT),
+            room.world
+                .entities
+                .shield_state(SUBJECT_SEAT)
+                .fortified_health,
+        )
+    };
+    // Incoming attack is mitigated 50% by fortified health (capped by available fortified pool).
+    let hp_drop = (hp_start - hp_end).max(0.);
+    assert!(
+        fortified_end < fortified_gain,
+        "fortified pool must absorb part of the incoming hit: gain={fortified_gain}, end={fortified_end}"
+    );
+    assert!(
+        hp_drop < incoming_hit,
+        "50% fortified absorption must reduce HP loss below raw hit: hp_drop={hp_drop}, raw={incoming_hit}"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_upgrade_proportional_hp() {
+    fn client_041c_step(current: f32, max: f32, delta: f32) -> (f32, f32) {
+        let next_max = max + delta;
+        let next_current = if delta <= 0. {
+            current.min(next_max).max(0.)
+        } else if current > 0. && max > 0. {
+            current + current * (delta / max)
+        } else {
+            current
+        };
+        (next_current, next_max)
+    }
+
+    let fixture = load("aral_item_upgrade_proportional_hp");
+    let mut run = Replay::open(&fixture);
+    run.prepare(&fixture);
+    let (hp_before, max_hp_before) = {
+        let room = run.client.room.lock().unwrap();
+        (
+            room.world.entities.hp(SUBJECT_SEAT),
+            room.world.entities.max_hp(SUBJECT_SEAT),
+        )
+    };
+    let start = run.act(fixture.mode, fixture.action);
+    for _ in 1..fixture.step_ticks {
+        run.client.step(&[]);
+    }
+    let actual = run.packets_since(start);
+    if let Err(diff) = check(&fixture, &actual) {
+        panic!("{diff}");
+    }
+    let (hp_after, max_hp_after) = {
+        let room = run.client.room.lock().unwrap();
+        (
+            room.world.entities.hp(SUBJECT_SEAT),
+            room.world.entities.max_hp(SUBJECT_SEAT),
+        )
+    };
+    let (hp_mid, max_mid) = client_041c_step(hp_before, max_hp_before, -300.);
+    let (expected_hp, expected_max) = client_041c_step(hp_mid, max_mid, 450.);
+    let net_only_hp = hp_before + hp_before * (150. / max_hp_before);
+    assert!(
+        (expected_hp - net_only_hp).abs() > 1.,
+        "setup must separate split -300/+450 scaling from net +150"
+    );
+    assert!(
+        (max_hp_after - expected_max).abs() <= FLOAT_TOLERANCE,
+        "upgraded max HP mismatch: got {max_hp_after}, expected {expected_max}"
+    );
+    assert!(
+        (hp_after - expected_hp).abs() <= 0.25,
+        "upgraded HP must follow sequential 0x041C clamp+scale: got {hp_after}, expected {expected_hp}"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_lyra_a_imperial_sigil_heal() {
+    let actual = checked_replay("aral_lyra_a_imperial_sigil_heal");
+    let recast = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(LYRA_SIGIL_RECAST_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(recast, 1, "Imperial Sigil must grant recast buff 716 once");
+    for role in [ActorRoleOnWire::Ally, ActorRoleOnWire::Ally2] {
+        let heals = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == role
+                    && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount > 0.)
+            })
+            .count();
+        assert!(heals >= 1, "{role:?} must receive positive Sigil healing");
+        let speed = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == role
+                    && packet.opcode == Opcode::ApplyBuffExtended
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(LYRA_SIGIL_SPEED_BUFF),
+                        }
+            })
+            .count();
+        assert!(speed >= 1, "{role:?} must receive Sigil speed boost 715");
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_a_jawbreaker_punch() {
+    let actual = checked_replay("rise_solo_tony_a_jawbreaker_punch");
+    let clears = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ClearAbilityOverride
+        })
+        .count();
+    assert_eq!(clears, 6, "Jawbreaker punch 1 must clear all 6 overrides");
+    let stage2 = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(TONY_CHARGED_ATTACK_2_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(stage2, 1, "Jawbreaker punch 1 must equip stage-2 buff 861");
 }
 
 #[tokio::test]

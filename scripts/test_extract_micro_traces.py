@@ -280,6 +280,65 @@ class ExtractMicroTracesTests(unittest.TestCase):
             ],
         )
 
+    def test_orbit_zone_and_directed_detonate_matching(self):
+        child, zone, proj, stray_proj = 0x12CF, 0x12D4, 0x183E, 0x181E
+        orbit_start = packet(
+            traces.AUTO_ORBIT,
+            child,
+            struct.pack(">IIIIfff", 0, 0, ACTOR, 0x3E3270A0, 1.0, 0.0, 2.0),
+        )
+        zone_create = packet(
+            traces.CREATE_ZONE_OF_CONTROL,
+            zone,
+            struct.pack(">IIfffB", ACTOR, child, 5.5, -1.0, 0.0, 1),
+        )
+        orbit_cancel = packet(traces.CANCEL_AUTO_ORBIT, child, struct.pack(">fff", 1.0, 0.0, 2.0))
+        zone_destroy = packet(traces.DESTROY_ZONE_OF_CONTROL, zone, bytes(2))
+        directed = packet(traces.FIRE_DIRECTED_PROJECTILE, proj, bytes(24))
+        stray_detonate = packet(traces.DETONATE_PROJECTILE, stray_proj, bytes(18))
+        matched_detonate = packet(traces.DETONATE_PROJECTILE, proj, bytes(18))
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [
+                orbit_start,
+                zone_create,
+                orbit_cancel,
+                zone_destroy,
+                directed,
+                stray_detonate,
+                matched_detonate,
+            ]
+        )
+        spec = self.spec(
+            rows=(0, 6),
+            opcodes=(
+                traces.AUTO_ORBIT,
+                traces.CREATE_ZONE_OF_CONTROL,
+                traces.CANCEL_AUTO_ORBIT,
+                traces.DESTROY_ZONE_OF_CONTROL,
+                traces.FIRE_DIRECTED_PROJECTILE,
+                traces.DETONATE_PROJECTILE,
+            ),
+            target=OTHER,
+            forbidden=((traces.ACTOR_DEATH, None),),
+        )
+        built = traces.build(self.capture, spec, self.names)
+        self.assertEqual(
+            [(entry["opcode"], entry["actor"], entry["matcher"]) for entry in built["expected_sequence"]],
+            [
+                (self.names[traces.AUTO_ORBIT], "any", {"kind": "any"}),
+                (self.names[traces.CREATE_ZONE_OF_CONTROL], "any", {"kind": "zone", "radius": 5.5, "flag": 1}),
+                (self.names[traces.CANCEL_AUTO_ORBIT], "any", {"kind": "any"}),
+                (self.names[traces.DESTROY_ZONE_OF_CONTROL], "any", {"kind": "any"}),
+                (self.names[traces.FIRE_DIRECTED_PROJECTILE], "any", {"kind": "any"}),
+                (self.names[traces.DETONATE_PROJECTILE], "any", {"kind": "any"}),
+            ],
+        )
+        self.assertEqual(
+            built["forbidden_opcodes"],
+            [{"opcode": self.names[traces.ACTOR_DEATH], "definition": None}],
+        )
+
     def test_checked_in_fixtures_cover_every_slice(self):
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})
