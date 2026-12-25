@@ -1326,10 +1326,11 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
         if op in (OP_AUTO_MOVE, OP_MOVE_AND_FACE, OP_MOVE_CORR):
             return 0.0
         if op == OP_MOD_ATTR and len(body) >= 15 and body[12] == 18:
-            # A flat speed gain at the fountain precedes the measured walk.
-            # A change at or after launch would invalidate the constant speed.
+            # A flat speed change at the fountain (including boot upgrades that
+            # remove the old boot before granting the new one) precedes the
+            # measured walk. A change at or after launch would invalidate speed.
             if not (len(departures) == 1 and recall < t < departures[0][0]
-                    and body[13:15] == b"\x01\x00" and struct.unpack_from(">f", body, 8)[0] > 0):
+                    and body[13:15] == b"\x01\x00"):
                 return 0.0
         if op == OP_STOP_ACTOR and recall < t < pt:
             if walk_heal and len(body) >= 17 and body[16] == 0:

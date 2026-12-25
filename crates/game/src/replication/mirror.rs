@@ -1282,6 +1282,16 @@ impl ClientActorMirror {
     }
 
     fn observe_with_limits(&mut self, message: &Message, tick: u64, hp_cap_world: Option<&World>) {
+        self.observe_with_limits_in_batch(message, tick, hp_cap_world, &[]);
+    }
+
+    fn observe_with_limits_in_batch(
+        &mut self,
+        message: &Message,
+        tick: u64,
+        hp_cap_world: Option<&World>,
+        rest: &[Message],
+    ) {
         match message.known_opcode() {
             Some(Opcode::HeroSpawn | Opcode::EntitySpawn) => {
                 self.observe_declaration(message, tick, true);
@@ -1339,10 +1349,11 @@ impl ClientActorMirror {
                     && actor.is_hero
                     && actor.last_known_hp > 0.0
                 {
+                    let later = later_attribute_delta(rest, attr.actor, attr.index, attr.layer);
                     actor.last_known_hp = resized_pool(
                         actor.last_known_hp,
                         attr.value,
-                        world_vitals.map(|v| v.max_hp),
+                        world_vitals.map(|v| v.max_hp - later),
                     );
                 }
                 let energy = halcyon_sim::NativeItemStat::Energy;
@@ -1353,10 +1364,11 @@ impl ClientActorMirror {
                     && !actor.dead
                     && actor.last_known_energy >= 0.0
                 {
+                    let later = later_attribute_delta(rest, attr.actor, attr.index, attr.layer);
                     actor.last_known_energy = resized_pool(
                         actor.last_known_energy,
                         attr.value,
-                        world_vitals.map(|v| v.max_energy),
+                        world_vitals.map(|v| v.max_energy - later),
                     );
                 }
                 if attr.index != MOVE_SPEED_ATTRIBUTE_INDEX {
@@ -1921,8 +1933,8 @@ impl ClientActorMirror {
     }
 
     pub(crate) fn observe_batch_with_world(&mut self, batch: &[Message], tick: u64, world: &World) {
-        for message in batch {
-            self.observe_with_limits(message, tick, Some(world));
+        for (pos, message) in batch.iter().enumerate() {
+            self.observe_with_limits_in_batch(message, tick, Some(world), &batch[pos + 1..]);
         }
     }
 
@@ -2661,6 +2673,17 @@ fn level_gain(message: &Message) -> Option<(u32, f32)> {
     (level.operand > 0).then(|| (id, f32::from(level.operand as u8)))
 }
 
+/// Sum of later additive `0x041C` deltas for the same actor/index/layer in the
+/// same purchase batch so intermediate component removals use the true maximum.
+fn later_attribute_delta(rest: &[Message], actor: u32, index: u8, layer: u8) -> f32 {
+    rest.iter()
+        .filter(|m| m.known_opcode() == Some(Opcode::ModifyActorAttribute))
+        .filter_map(AttributeChange::read)
+        .filter(|a| a.actor == actor && a.index == index && a.layer == layer && a.set_mode == 0)
+        .map(|a| a.value)
+        .sum()
+}
+
 /// Current value after the client resizes a pool. The world already holds the new
 /// maximum. A gain keeps the filled share, and a loss only clamps.
 fn resized_pool(current: f32, delta: f32, new_maximum: Option<f32>) -> f32 {
@@ -2675,7 +2698,7 @@ fn resized_pool(current: f32, delta: f32, new_maximum: Option<f32>) -> f32 {
     if delta <= 0.0 {
         current.min(new_maximum).max(0.0)
     } else if current > 0.0 && old_maximum > 0.0 {
-        current + current * (delta / old_maximum)
+        (current + current * (delta / old_maximum)).min(new_maximum)
     } else {
         current
     }
