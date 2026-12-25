@@ -211,6 +211,58 @@ class ExtractMicroTracesTests(unittest.TestCase):
         fixture.write_text(fixture.read_text(encoding="utf-8") + "\n", encoding="utf-8")
         self.assertEqual(self.run_main(self.spec())[:2], (1, "STALE synthetic.json\n"))
 
+    def test_ability_grant_allies_next_target_and_self_impact_sources(self):
+        ally, ally2, tower, inner = 0x5DD, 0x5DF, 0x7DF, 0x7DE
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [
+                packet(traces.GRANT_ABILITY, ACTOR, struct.pack(">I", 2)),
+                packet(traces.FIRE_POINT_PROJECTILE, 0x26DC, bytes(16)),
+                impact(ACTOR, OTHER),
+                impact(ACTOR, tower),
+                gold(ally2, 300.0),
+                gold(ally, 300.0),
+                packet(traces.DECREMENT_BUFF_STACK, inner, bytes(8)),
+            ]
+        )
+        spec = self.spec(
+            rows=(0, 6),
+            opcodes=(
+                traces.GRANT_ABILITY,
+                traces.FIRE_POINT_PROJECTILE,
+                traces.HEALTH_IMPACT,
+                traces.MODIFY_RESOURCE,
+                traces.DECREMENT_BUFF_STACK,
+            ),
+            target=tower,
+            ally=ally,
+            second_ally=ally2,
+            ally_opcodes=(traces.MODIFY_RESOURCE,),
+            next_target=inner,
+            next_target_opcodes=(traces.DECREMENT_BUFF_STACK,),
+            self_impact_sources=frozenset({tower}),
+        )
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual(
+            [(entry["opcode"], entry["actor"], entry["matcher"]) for entry in sequence],
+            [
+                (self.names[traces.GRANT_ABILITY], "subject", {"kind": "ability_grant", "slot": 2}),
+                (self.names[traces.FIRE_POINT_PROJECTILE], "any", {"kind": "any"}),
+                (self.names[traces.HEALTH_IMPACT], "subject", {"kind": "any"}),
+                (
+                    self.names[traces.MODIFY_RESOURCE],
+                    "ally2",
+                    {"kind": "resource", "resource": traces.GOLD, "sign": 1, "exact_delta": 300.0},
+                ),
+                (
+                    self.names[traces.MODIFY_RESOURCE],
+                    "ally",
+                    {"kind": "resource", "resource": traces.GOLD, "sign": 1, "exact_delta": 300.0},
+                ),
+                (self.names[traces.DECREMENT_BUFF_STACK], "next_target", {"kind": "any"}),
+            ],
+        )
+
     def test_checked_in_fixtures_cover_every_slice(self):
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})

@@ -1682,33 +1682,37 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                         events,
                     );
                 }
-                let mut v = room.entities.vitals(i);
-                let missing_pct = ((v.max_hp - v.hp).max(0.) / v.max_hp.max(1.)) * 100.;
-                let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
-                let step_heal = missing_pct
-                    * hot.heal_per_pct_per_tick
-                    * hot.amp
-                    * mw
-                    * room.entities.recovery_multiplier(i);
-                if step_heal > 0. && !room.entities.is_rebooting(i) {
-                    let before = v.hp;
-                    v.hp = (v.hp + step_heal).min(v.max_hp);
-                    room.entities.set_vitals_accounted(
-                        i,
-                        v,
-                        crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
-                    );
-                    if v.hp > before {
-                        events.push(
-                            CombatEvent::Heal {
-                                source: hot.source,
-                                target: room.entities[i].id,
-                                amount: v.hp - before,
-                                hp: v.hp,
-                                kind: crate::HealKind::ItemOverTime,
-                            }
-                            .into(),
+                // Official ARAL ff8a37e1 #74297..74984: Fountain of Renewal heals in three
+                // discrete 1-second 0x041E pulses (at 0s, 1s, 2s from arrival).
+                if (tick - hot.start_tick).is_multiple_of(TICK_HZ) {
+                    let mut v = room.entities.vitals(i);
+                    let missing_pct = ((v.max_hp - v.hp).max(0.) / v.max_hp.max(1.)) * 100.;
+                    let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
+                    let pulse_heal = missing_pct
+                        * (hot.heal_per_pct_per_tick * TICK_HZ as f32)
+                        * hot.amp
+                        * mw
+                        * room.entities.recovery_multiplier(i);
+                    if pulse_heal > 0. && !room.entities.is_rebooting(i) {
+                        let before = v.hp;
+                        v.hp = (v.hp + pulse_heal).min(v.max_hp);
+                        room.entities.set_vitals_accounted(
+                            i,
+                            v,
+                            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
                         );
+                        if v.hp > before {
+                            events.push(
+                                CombatEvent::Heal {
+                                    source: hot.source,
+                                    target: room.entities[i].id,
+                                    amount: v.hp - before,
+                                    hp: v.hp,
+                                    kind: crate::HealKind::Item,
+                                }
+                                .into(),
+                            );
+                        }
                     }
                 }
             }
@@ -2176,7 +2180,7 @@ impl Room<'_> {
                     } else {
                         delay
                     };
-                    let start_tick = tick + delay;
+                    let start_tick = tick + delay.max(1);
                     self.entities.item_runtime_or_insert(ally).fountain_hot = Some(FountainHot {
                         source: caster_id,
                         projectile_item,

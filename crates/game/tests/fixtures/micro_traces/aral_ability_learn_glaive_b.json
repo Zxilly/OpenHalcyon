@@ -1,0 +1,49 @@
+{
+  "id": "aral_ability_learn_glaive_b",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    4331,
+    4332
+  ],
+  "mode": "aral",
+  "subject_hero": "Glaive",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "learn_ability",
+    "slot": 1
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionGrantAbility",
+      "actor": "subject",
+      "matcher": {
+        "kind": "ability_grant",
+        "slot": 2
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 30,
+        "layer": 1,
+        "exact_delta": 0.1
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,78 @@
+{
+  "id": "aral_stun_celeste_b_core_collapse",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    3839,
+    3980
+  ],
+  "mode": "aral",
+  "subject_hero": "Celeste",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Reim",
+    "target_position": [
+      3.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_stun_on_attacking_target",
+    "slot": 1,
+    "x": 3.0,
+    "z": 0.0
+  },
+  "step_ticks": 45,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 22
+      }
+    },
+    {
+      "opcode": "ActionCancelAbility",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

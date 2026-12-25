@@ -12,11 +12,15 @@ pub(in crate::abilities) fn plays_after_debit(hero: u16, slot: AbilitySlot) -> b
     )
 }
 
-/// In ff8a37e1, 40 of 52 plays of Lance A and B send debit, stop, play. The
-/// other 12 have no stop, as for a standing caster, nor do any of the 36
-/// Combat Rolls.
+/// In ff8a37e1, 40 of 52 plays of Lance A and B and 8 of 9 plays of Idris A
+/// send debit, stop, play. The remainder have no stop (standing caster), nor
+/// do any of the 36 Combat Rolls.
 fn stops_walk(hero: EntityTemplate, slot: AbilitySlot) -> bool {
-    hero == EntityTemplate::Lance && matches!(slot, AbilitySlot::A | AbilitySlot::B)
+    matches!(
+        (hero, slot),
+        (EntityTemplate::Lance, AbilitySlot::A | AbilitySlot::B)
+            | (EntityTemplate::Idris, AbilitySlot::A)
+    )
 }
 
 /// Look for the walk immediately preceding the cast's payment.
@@ -290,8 +294,12 @@ mod tests {
                     if message.is(Opcode::PlayPointAbility) {
                         let play = PlayPointAbilityBody::read_body(&message.body).unwrap();
                         if play.actor == 1500 {
-                            assert_eq!(j, next);
-                            next += 1;
+                            if actual.is_empty() {
+                                assert_eq!(j, next);
+                            } else {
+                                assert!(j >= next);
+                            }
+                            next = j + 1;
                             if revealing {
                                 let (pos, grant) = reveals[actual.len()];
                                 assert_eq!(pos, next);

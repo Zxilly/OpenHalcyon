@@ -12,8 +12,9 @@ use crate::{Message, Opcode};
 use halcyon_data::{AbilityAction, AbilitySetEntry, EntityTemplate};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    AttributeChange, BuyItemBody, ConfirmSceneOwnerBody, ItemAction, ItemGrantBody, LevelUpBody,
-    NativeBuffFlags, OverrideAbilityBody, RequestPointAbilityBody, ResourceChange, VisibilityBody,
+    ActorResource, AttributeChange, BuyItemBody, ConfirmSceneOwnerBody, GrantAbilityBody,
+    ImpactBody, ItemAction, ItemGrantBody, LevelUpBody, NativeBuffFlags, OverrideAbilityBody,
+    RequestPointAbilityBody, ResourceChange, VisibilityBody,
 };
 use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
 use serde::{Deserialize, Deserializer, de::Error as _};
@@ -27,6 +28,7 @@ const TARGET_SEAT: usize = 1;
 /// ARAL seats alternate teams, so this one shares the subject's.
 const TEAMMATE_SEAT: usize = 2;
 const SECOND_TARGET_SEAT: usize = 3;
+const TEAMMATE2_SEAT: usize = 4;
 /// Shares the targets' team without being one of them.
 const ENEMY_SEAT: usize = 5;
 const DELIVERY_DEPTH: usize = 4096;
@@ -34,6 +36,7 @@ const ROOM_SEED: u64 = 0x4d54_0045;
 const RESPAWN_LIMIT_TICKS: u64 = 90 * TICK_HZ;
 const RECALL_LIMIT_TICKS: u64 = 10 * TICK_HZ;
 const FIRST_WAVE_LIMIT_TICKS: u64 = 120 * TICK_HZ;
+const CAMP_SPAWN_LIMIT_TICKS: u64 = 120 * TICK_HZ;
 const ATTACK_LIMIT_TICKS: u64 = 10 * TICK_HZ;
 /// Time given to one crossing of the edge of a team's sight.
 const FOG_CROSSING_TICKS: u64 = TICK_HZ;
@@ -42,6 +45,9 @@ const CLOSE_RANGE: f32 = 2.;
 /// Inventory handle of the flask every ARAL hero starts with.
 const STARTER_FLASK_INSTANCE: u32 = 2000;
 const HEALING_FLASK_BUFF: u16 = 259;
+const FOUNTAIN_ITEM_TEMPLATE: u32 = 487;
+const FOUNTAIN_BUFF: u16 = 270;
+const STUNNED_BUFF: u16 = 22;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
 const BUFF_DEFINITION_OFFSET: usize = 14;
@@ -148,14 +154,35 @@ enum MicroAction {
     CrossFog,
     /// The subject lands the last hit on a minion of the first enemy wave.
     KillLaneMinion,
+    /// The subject learns or upgrades an ability slot (`0x043A`).
+    LearnAbility {
+        slot: u8,
+    },
+    /// Activate starter flask, absorb two hits into its barrier, and run through expiry.
+    FlaskAbsorbHits {
+        hits: [f32; 2],
+    },
+    /// Cast a delayed point stun onto an enemy hero that is winding up a basic attack.
+    CastStunOnAttackingTarget {
+        slot: u8,
+        x: f32,
+        z: f32,
+    },
+    /// Kill a Rise 5v5 Healing Treant and let its delayed recovery/barrier orb land.
+    KillHealingTreant,
+    /// Land the killing blow on the enemy outer turret.
+    DestroyOuterTurret,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum ActorRole {
     Subject,
+    Ally,
+    Ally2,
     Target,
     Target2,
+    NextTarget,
     Any,
 }
 
@@ -188,6 +215,9 @@ enum PacketConstraint {
     Override {
         selector: u32,
         ability: u32,
+    },
+    AbilityGrant {
+        slot: u32,
     },
 }
 
@@ -243,6 +273,12 @@ enum PacketDetail {
         selector: u32,
         ability: u32,
     },
+    AbilityGrant {
+        slot: u32,
+    },
+    HealthImpact {
+        amount: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -255,8 +291,11 @@ struct ActualPacket {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ActorRoleOnWire {
     Subject,
+    Ally,
+    Ally2,
     Target,
     Target2,
+    NextTarget,
     /// A projectile, which the packet names instead of its owner.
     Other,
 }
@@ -316,6 +355,9 @@ impl PacketConstraint {
                     ability: replacement,
                 },
             ) => (selector, ability) == (key, replacement),
+            (Self::AbilityGrant { slot }, PacketDetail::AbilityGrant { slot: actual }) => {
+                slot == actual
+            }
             _ => false,
         }
     }
@@ -326,8 +368,11 @@ impl ExpectedPacket {
         let actor = match self.actor {
             ActorRole::Any => true,
             ActorRole::Subject => packet.actor == ActorRoleOnWire::Subject,
+            ActorRole::Ally => packet.actor == ActorRoleOnWire::Ally,
+            ActorRole::Ally2 => packet.actor == ActorRoleOnWire::Ally2,
             ActorRole::Target => packet.actor == ActorRoleOnWire::Target,
             ActorRole::Target2 => packet.actor == ActorRoleOnWire::Target2,
+            ActorRole::NextTarget => packet.actor == ActorRoleOnWire::NextTarget,
         };
         actor && self.opcode == packet.opcode && self.matcher.accepts(packet.detail)
     }
@@ -437,6 +482,10 @@ impl Observer {
             room.receive(seat, channel, frame).unwrap();
         }
         room.seats[seat].world_actor_written = true;
+        if room.world.tick == 0 && room.legacy_aral() {
+            let opening = crate::modes::aral::opening(&mut room, seat, None);
+            room.scene_views[seat].accept_guard_links(&opening);
+        }
         room.world_connected(seat, channel);
         Self { rx }
     }
@@ -455,8 +504,11 @@ struct Replay {
     /// Present when someone other than the subject recorded the capture.
     observer: Option<Observer>,
     subject: u32,
+    ally: u32,
+    ally2: u32,
     target: u32,
     target2: u32,
+    next_target: Option<u32>,
     /// Definition of every buff instance the viewer has been told about.
     definitions: BTreeMap<u32, u16>,
 }
@@ -486,18 +538,21 @@ impl Replay {
                 Client::from_room(KnownQueue::SoloBots, rooms, room)
             }
         };
-        let (subject, target, target2) = {
+        let (subject, ally, ally2, target, target2) = {
             let room = client.room.lock().unwrap();
             let entities = &room.world.entities;
             let team = |seat: usize| entities[seat].team;
             if matches!(fixture.mode, MicroMode::Aral) {
                 assert_eq!(team(TEAMMATE_SEAT), team(SUBJECT_SEAT));
+                assert_eq!(team(TEAMMATE2_SEAT), team(SUBJECT_SEAT));
                 assert_ne!(team(TARGET_SEAT), team(SUBJECT_SEAT));
                 assert_eq!(team(SECOND_TARGET_SEAT), team(TARGET_SEAT));
                 assert_eq!(team(ENEMY_SEAT), team(TARGET_SEAT));
             }
             (
                 entities[SUBJECT_SEAT].id,
+                entities[TEAMMATE_SEAT].id,
+                entities[TEAMMATE2_SEAT].id,
                 entities[TARGET_SEAT].id,
                 entities[SECOND_TARGET_SEAT].id,
             )
@@ -511,8 +566,11 @@ impl Replay {
             client,
             observer,
             subject,
+            ally,
+            ally2,
             target,
             target2,
+            next_target: None,
             definitions: BTreeMap::new(),
         }
     }
@@ -551,7 +609,8 @@ impl Replay {
         }
         let learned = match fixture.action {
             MicroAction::CastPointAbility { slot, .. }
-            | MicroAction::CastTargetAbility { slot } => Some((slot, 1)),
+            | MicroAction::CastTargetAbility { slot }
+            | MicroAction::CastStunOnAttackingTarget { slot, .. } => Some((slot, 1)),
             MicroAction::CastSelfAbility { slot, rank } => Some((slot, rank.unwrap_or(1))),
             _ => None,
         };
@@ -585,6 +644,45 @@ impl Replay {
                     entities.set_position(seat, Position { x, y });
                 }
             }
+            if matches!(
+                fixture.action,
+                MicroAction::ActivateItem {
+                    item_id: FOUNTAIN_ITEM_TEMPLATE
+                }
+            ) {
+                let origin = entities.position(SUBJECT_SEAT);
+                for (seat, dx, dy) in [(TEAMMATE_SEAT, 2., 0.), (TEAMMATE2_SEAT, 0., 2.)] {
+                    entities.set_position(
+                        seat,
+                        Position {
+                            x: origin.x + dx,
+                            y: origin.y + dy,
+                        },
+                    );
+                    entities.set_hp(seat, 500.);
+                }
+                // Place the enemy observer within sight so it witnesses Fountain and orbs.
+                entities.set_position(
+                    ENEMY_SEAT,
+                    Position {
+                        x: origin.x - 4.,
+                        y: origin.y,
+                    },
+                );
+            }
+            if matches!(
+                fixture.action,
+                MicroAction::CastStunOnAttackingTarget { .. }
+            ) {
+                let target_pos = entities.position(TARGET_SEAT);
+                entities.set_position(
+                    ENEMY_SEAT,
+                    Position {
+                        x: target_pos.x + 2.,
+                        y: target_pos.y,
+                    },
+                );
+            }
         }
         // Only a walking hero is stopped by a cast.
         if fixture
@@ -601,6 +699,18 @@ impl Replay {
         }
         if matches!(fixture.action, MicroAction::KillLaneMinion) {
             self.await_enemy_minion();
+        }
+        if matches!(fixture.action, MicroAction::KillHealingTreant) {
+            self.await_healing_treant();
+        }
+        if matches!(
+            fixture.action,
+            MicroAction::ActivateItem {
+                item_id: FOUNTAIN_ITEM_TEMPLATE
+            } | MicroAction::CastStunOnAttackingTarget { .. }
+        ) {
+            // Recompute team sight after placing the enemy observer near the action.
+            self.client.step(&[]);
         }
         self.packets_since(0);
         for definition in &state.active_buffs {
@@ -782,6 +892,26 @@ impl Replay {
         panic!("no enemy minion spawned");
     }
 
+    /// Wait for the Rise 5v5 Healing Treant camp to spawn and select it as the target.
+    fn await_healing_treant(&mut self) {
+        for _ in 0..CAMP_SPAWN_LIMIT_TICKS {
+            {
+                let room = self.client.room.lock().unwrap();
+                let entities = &room.world.entities;
+                if let Some(treant) = (0..entities.len()).find(|&index| {
+                    entities[index].kind == Kind::Neutral
+                        && entities[index].type_id == EntityTemplate::HealingTreant.as_raw()
+                        && entities.hp(index) > 0.
+                }) {
+                    self.target = entities[treant].id;
+                    return;
+                }
+            }
+            self.client.step(&[]);
+        }
+        panic!("no Healing Treant spawned");
+    }
+
     fn target_hp(&self) -> f32 {
         let room = self.client.room.lock().unwrap();
         let entities = &room.world.entities;
@@ -877,6 +1007,132 @@ impl Replay {
         }
     }
 
+    fn flask_absorb_hits(&mut self, hits: [f32; 2]) {
+        self.command(Command::ActivateHealingFlask {
+            instance: STARTER_FLASK_INSTANCE,
+        });
+        // Two flask pulses land at ages 6 and 12 (0.3s cadence at 20 Hz) before
+        // the first hit, then one more at age 18 before the second hit.
+        for _ in 0..12 {
+            self.client.step(&[]);
+        }
+        self.kill(hits[0]);
+        for _ in 0..6 {
+            self.client.step(&[]);
+        }
+        self.kill(hits[1]);
+    }
+
+    fn cast_stun_on_attacking_target(&mut self, slot: u8, x: f32, z: f32) {
+        let origin = self.subject_position();
+        let point = Position {
+            x: origin.x + x,
+            y: origin.y + z,
+        };
+        // Place the enemy observer within sight of both heroes.
+        {
+            let mut room = self.client.room.lock().unwrap();
+            room.world.entities.set_position(
+                ENEMY_SEAT,
+                Position {
+                    x: point.x + 2.,
+                    y: point.y,
+                },
+            );
+        }
+        self.request_point_cast(ability_slot(slot), point);
+        // Let the target wind up a basic attack just before Core Collapse lands
+        // so the stun triggers `0x043C CancelAbility`.
+        let target = self.target;
+        let subject = self.subject;
+        for _ in 0..7 {
+            self.client.step(&[]);
+        }
+        // Keep the target inside the Core Collapse blast radius while winding up.
+        {
+            let mut room = self.client.room.lock().unwrap();
+            room.world.entities.set_position(
+                SUBJECT_SEAT,
+                Position {
+                    x: point.x - 1.5,
+                    y: point.y,
+                },
+            );
+            room.world.entities.set_position(TARGET_SEAT, point);
+        }
+        self.client.step(&[(target, Command::Attack(subject))]);
+    }
+
+    fn kill_healing_treant(&mut self) {
+        let target = self.target_index();
+        {
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            let pos = entities.position(target);
+            entities.set_position(SUBJECT_SEAT, pos);
+            entities.set_hp(target, 1.);
+            entities.set_hp(SUBJECT_SEAT, 500.);
+            entities.set_energy(SUBJECT_SEAT, 100.);
+        }
+        self.client
+            .step(&[(self.subject, Command::Attack(self.target))]);
+        for _ in 0..ATTACK_LIMIT_TICKS {
+            if self.target_hp() <= 0. {
+                return;
+            }
+            self.client.step(&[]);
+        }
+        panic!("Healing Treant did not die");
+    }
+
+    fn destroy_outer_turret(&mut self) {
+        let (outer, inner, outer_pos) = {
+            let room = self.client.room.lock().unwrap();
+            let entities = &room.world.entities;
+            let team = entities[SUBJECT_SEAT].team;
+            let mut towers: Vec<usize> = (0..entities.len())
+                .filter(|&index| {
+                    entities[index].kind == Kind::Tower
+                        && entities[index].team != team
+                        && entities.hp(index) > 0.
+                })
+                .collect();
+            towers.sort_by(|&a, &b| {
+                entities
+                    .position(a)
+                    .x
+                    .abs()
+                    .total_cmp(&entities.position(b).x.abs())
+            });
+            assert!(towers.len() >= 2, "expected outer and inner enemy turrets");
+            (
+                entities[towers[0]].id,
+                entities[towers[1]].id,
+                entities.position(towers[0]),
+            )
+        };
+        self.target = outer;
+        self.next_target = Some(inner);
+        let target = self.target_index();
+        {
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            entities.set_hp(target, 1.);
+            entities.set_position(
+                SUBJECT_SEAT,
+                Position {
+                    x: outer_pos.x - CLOSE_RANGE * outer_pos.x.signum(),
+                    y: outer_pos.y,
+                },
+            );
+        }
+        self.client
+            .step(&[(self.subject, Command::Attack(self.target))]);
+        if self.target_hp() > 0. {
+            self.step_until_hurt();
+        }
+    }
+
     /// Run the action and return the index of the first recorded tick it owns.
     fn act(&mut self, mode: MicroMode, action: MicroAction) -> usize {
         let mut start = self.client.history.len();
@@ -935,6 +1191,13 @@ impl Replay {
             MicroAction::TurretAttack => self.turret_attack(),
             MicroAction::CrossFog => self.cross_fog(),
             MicroAction::KillLaneMinion => self.kill_lane_minion(),
+            MicroAction::LearnAbility { slot } => self.command(Command::Learn(ability_slot(slot))),
+            MicroAction::FlaskAbsorbHits { hits } => self.flask_absorb_hits(hits),
+            MicroAction::CastStunOnAttackingTarget { slot, x, z } => {
+                self.cast_stun_on_attacking_target(slot, x, z)
+            }
+            MicroAction::KillHealingTreant => self.kill_healing_treant(),
+            MicroAction::DestroyOuterTurret => self.destroy_outer_turret(),
             MicroAction::AdvanceToRespawn => {
                 self.kill(f32::MAX);
                 for _ in 0..RESPAWN_LIMIT_TICKS {
@@ -982,11 +1245,16 @@ impl Replay {
     /// Decode what the viewer received. The subject's client is read from one
     /// recorded tick onwards, an observer's since the previous call.
     fn packets_since(&mut self, start: usize) -> Vec<ActualPacket> {
-        let roles = [
+        let mut roles = vec![
             (u32::from(wire_id(self.subject)), ActorRoleOnWire::Subject),
+            (u32::from(wire_id(self.ally)), ActorRoleOnWire::Ally),
+            (u32::from(wire_id(self.ally2)), ActorRoleOnWire::Ally2),
             (u32::from(wire_id(self.target)), ActorRoleOnWire::Target),
             (u32::from(wire_id(self.target2)), ActorRoleOnWire::Target2),
         ];
+        if let Some(next_target) = self.next_target {
+            roles.push((u32::from(wire_id(next_target)), ActorRoleOnWire::NextTarget));
+        }
         let received = match &mut self.observer {
             Some(observer) => observer.drain(),
             None => self.client.history[start..]
@@ -1003,8 +1271,7 @@ impl Replay {
                 .find(|(id, _)| Some(*id) == actor)
                 .map(|&(_, role)| role)
                 .or_else(|| {
-                    message
-                        .is(Opcode::FireProjectile)
+                    (message.is(Opcode::FireProjectile) || message.is(Opcode::FirePointProjectile))
                         .then_some(ActorRoleOnWire::Other)
                 });
             if let (Some(opcode), Some(actor)) = (message.known_opcode(), role) {
@@ -1088,6 +1355,20 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                     selector: change.key,
                     ability: change.replacement,
                 }),
+            Some(Opcode::GrantAbility) => {
+                GrantAbilityBody::read_exact_or_padded(body)
+                    .ok()
+                    .map(|grant| PacketDetail::AbilityGrant {
+                        slot: grant.operand,
+                    })
+            }
+            Some(Opcode::HealthImpact) => {
+                ImpactBody::read_body(body)
+                    .ok()
+                    .map(|impact| PacketDetail::HealthImpact {
+                        amount: impact.operand,
+                    })
+            }
             _ => None,
         };
     detail.unwrap_or(PacketDetail::Opaque)
@@ -1320,6 +1601,303 @@ async fn micro_trace_aral_minion_kill_gold() {
 #[tokio::test]
 async fn micro_trace_rise_solo_tony_a_jawbreaker_override() {
     assert_micro_trace("rise_solo_tony_a_jawbreaker_override");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_fountain() {
+    let actual = checked_replay("aral_item_activate_fountain");
+    for role in [
+        ActorRoleOnWire::Subject,
+        ActorRoleOnWire::Ally,
+        ActorRoleOnWire::Ally2,
+    ] {
+        let buff_grants = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == role
+                    && packet.opcode == Opcode::ApplyBuffCompact
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(FOUNTAIN_BUFF),
+                        }
+            })
+            .count();
+        assert_eq!(
+            buff_grants, 1,
+            "{role:?} must receive Fountain buff (270) once"
+        );
+        let heals = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == role
+                    && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount > 0.)
+            })
+            .count();
+        assert!(
+            heals >= 1,
+            "{role:?} must receive positive Fountain healing"
+        );
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_ability_learn_glaive_b() {
+    let actual = checked_replay("aral_ability_learn_glaive_b");
+    let grants = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.detail == PacketDetail::AbilityGrant { slot: 2 }
+        })
+        .count();
+    assert_eq!(grants, 1, "Glaive B rank 1 emits a single 0x043A grant");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_flask_barrier_absorb_and_expire() {
+    let actual = checked_replay("aral_flask_barrier_absorb_and_expire");
+    let barrier_changes: Vec<f32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Subject)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::Barrier =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(
+        barrier_changes.len(),
+        2,
+        "expected initial barrier grant and single expiry reconciliation: {barrier_changes:?}"
+    );
+    assert!(
+        (barrier_changes[0] - 220.).abs() <= FLOAT_TOLERANCE,
+        "level 4 ARAL flask must grant +220 barrier, got {}",
+        barrier_changes[0]
+    );
+    let expected_unspent = -(220. - 65.724 - 113.32);
+    assert!(
+        (barrier_changes[1] - expected_unspent).abs() <= 0.05,
+        "unspent barrier reconciliation must equal {expected_unspent}, got {}",
+        barrier_changes[1]
+    );
+    let damage_hits: Vec<f32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Subject)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(damage_hits.len(), 2, "two hits must be absorbed on 0x041E");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_stun_celeste_b_core_collapse() {
+    let fixture = load("aral_stun_celeste_b_core_collapse");
+    let mut run = Replay::open(&fixture);
+    run.prepare(&fixture);
+    let start = run.act(fixture.mode, fixture.action);
+    for _ in 1..fixture.step_ticks {
+        run.client.step(&[]);
+    }
+    let actual = run.packets_since(start);
+    if let Err(diff) = check(&fixture, &actual) {
+        panic!("{diff}");
+    }
+    let stuns = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STUNNED_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(stuns, 1, "Core Collapse applies Stunned (22) once");
+    // Natural stun expiry must not emit CancelBuff; target regains mobility afterwards.
+    let cancel_stuns = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(STUNNED_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(cancel_stuns, 0, "natural stun expiry is timer-based");
+    let target_before = {
+        let room = run.client.room.lock().unwrap();
+        room.world.entities.position(TARGET_SEAT)
+    };
+    let target = run.target;
+    run.client.step(&[(
+        target,
+        Command::MoveTo(Position {
+            x: target_before.x + 4.,
+            y: target_before.y,
+        }),
+    )]);
+    for _ in 0..5 {
+        run.client.step(&[]);
+    }
+    let target_after = {
+        let room = run.client.room.lock().unwrap();
+        room.world.entities.position(TARGET_SEAT)
+    };
+    assert_ne!(
+        target_after, target_before,
+        "target must regain movement after stun expires"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_healing_treant_kill_orb() {
+    let actual = checked_replay("rise_solo_healing_treant_kill_orb");
+    let has_bounty_gold = actual.iter().any(|packet| {
+        packet.actor == ActorRoleOnWire::Subject
+            && matches!(packet.detail, PacketDetail::Resource { resource, value }
+                if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                && (value - 50.).abs() <= FLOAT_TOLERANCE)
+    });
+    assert!(has_bounty_gold, "Healing Treant kill must award +50 gold");
+    let has_heal = actual.iter().any(|packet| {
+        packet.actor == ActorRoleOnWire::Subject
+            && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount > 0.)
+    });
+    assert!(
+        has_heal,
+        "Healing Treant orb landing must emit a positive HealthImpact heal"
+    );
+    let has_energy = actual.iter().any(|packet| {
+        packet.actor == ActorRoleOnWire::Subject
+            && matches!(packet.detail, PacketDetail::Resource { resource, value }
+                if ActorResource::from_raw(resource) == ActorResource::Energy && value > 0.)
+    });
+    assert!(
+        has_energy,
+        "Healing Treant orb landing must emit positive Energy recovery"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_aoe_reim_a_winter_spire_double_hit() {
+    let actual = checked_replay("aral_aoe_reim_a_winter_spire_double_hit");
+    let impacts: Vec<f32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Target)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::HealthImpact { amount } if amount < 0. => Some(amount),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(
+        impacts.len(),
+        2,
+        "Winter Spire must hit twice (initial spire + delayed shatter): {impacts:?}"
+    );
+    let fortified: Vec<f32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Subject)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::FortifiedHealth
+                            && value > 0. =>
+                    {
+                        Some(value)
+                    }
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(
+        fortified.len(),
+        2,
+        "each Winter Spire hit must grant FortifiedHealth: {fortified:?}"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_turret_destroy_team_gold() {
+    let actual = checked_replay("aral_turret_destroy_team_gold");
+    let payouts: Vec<(ActorRoleOnWire, f32)> = actual
+        .iter()
+        .filter_map(|packet| match packet.detail {
+            PacketDetail::Resource { resource, value }
+                if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                    && (value - 300.).abs() <= FLOAT_TOLERANCE =>
+            {
+                Some((packet.actor, value))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        payouts,
+        [
+            (ActorRoleOnWire::Ally2, 300.),
+            (ActorRoleOnWire::Ally, 300.),
+            (ActorRoleOnWire::Subject, 300.),
+        ],
+        "outer turret fall pays +300 gold once per team hero in descending seat order"
+    );
+    let decrements = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::NextTarget
+                && packet.opcode == Opcode::DecrementBuffStack
+        })
+        .count();
+    assert_eq!(
+        decrements, 1,
+        "inner turret invulnerability stack decrements once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_dash_idris_a_shroudstep() {
+    let fixture = load("aral_dash_idris_a_shroudstep");
+    let mut run = Replay::open(&fixture);
+    run.prepare(&fixture);
+    let before = run.subject_position();
+    let start = run.act(fixture.mode, fixture.action);
+    for _ in 1..fixture.step_ticks {
+        run.client.step(&[]);
+    }
+    let actual = run.packets_since(start);
+    if let Err(diff) = check(&fixture, &actual) {
+        panic!("{diff}");
+    }
+    let dashes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    assert_eq!(dashes, 1, "Shroudstep emits a single 0x0403 AutoMoveTo");
+    let after = run.subject_position();
+    assert!(
+        after.x > before.x + 1.,
+        "Idris must displace along the dash vector: before={before:?} after={after:?}"
+    );
 }
 
 #[tokio::test]

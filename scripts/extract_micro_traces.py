@@ -26,8 +26,10 @@ ARAL_B98D = "20260403_213752_b98d3255.jsonl"
 RISE = "vgr_decoded.jsonl"
 
 STOP_ACTOR = 0x03FB
+AUTO_MOVE_TO = 0x0403
 TELEPORT_TO = 0x0409
 FIRE_PROJECTILE = 0x040D
+FIRE_POINT_PROJECTILE = 0x040E
 PLAY_TARGET_ABILITY = 0x0415
 PLAY_POINT_ABILITY = 0x0416
 OVERRIDE_ABILITY = 0x041A
@@ -40,11 +42,14 @@ ACTOR_RESPAWN = 0x0432
 RESPAWN_TIMER = 0x0433
 LEVEL_UP = 0x0434
 BUY_ITEM = 0x0439
+GRANT_ABILITY = 0x043A
+CANCEL_ABILITY = 0x043C
 ITEM_GRANT = 0x043D
 APPLY_BUFF_COMPACT = 0x043E
 APPLY_BUFF_EXTENDED = 0x043F
 CANCEL_BUFF = 0x0445
 TIMEOUT_BUFF = 0x0446
+DECREMENT_BUFF_STACK = 0x0447
 CONSUME_ITEM = 0x044B
 ITEM_ACTIVATED = 0x044C
 SELL_ITEM = 0x044D
@@ -59,9 +64,16 @@ REMOVED_INSTANCE_OFFSET = 4
 IMPACT_SOURCE_OFFSET = 4
 VISIBILITY_STATE_OFFSET = 6
 OVERRIDE_SELECTOR_OFFSET = 4
+ABILITY_GRANT_OFFSET = 4
 
+ENERGY = 2
 STAMINA = 3
+BARRIER = 4
+FORTIFIED_HEALTH = 5
 GOLD = 6
+XP = 8
+JUNGLE_CS = 14
+TOTAL_CS = 15
 
 
 class CaptureError(ValueError):
@@ -96,6 +108,15 @@ class Slice(NamedTuple):
     resources: Optional[frozenset[tuple[int, int]]] = None
     # Attributes kept when an unrelated passive reacts inside the slice.
     attributes: Optional[frozenset[int]] = None
+    # Allies on the subject's team kept for team-wide rewards or buffs.
+    ally: Optional[int] = None
+    second_ally: Optional[int] = None
+    ally_opcodes: tuple[int, ...] = ()
+    # Secondary target affected by the primary target's fall (e.g. inner turret).
+    next_target: Optional[int] = None
+    next_target_opcodes: tuple[int, ...] = ()
+    # Sources kept for HealthImpact targeting the subject when unrelated hits occur.
+    self_impact_sources: Optional[frozenset[int]] = None
 
 
 def state(**changes) -> dict:
@@ -196,6 +217,59 @@ SLICES = (
     Slice("rise_solo_tony_a_jawbreaker_override", RISE, (11338, 11348), 0x05ED,
           (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, OVERRIDE_ABILITY, MODIFY_ATTRIBUTE),
           "rise5v5_solo", "Tony", 1, state(), {"kind": "cast_self_ability", "slot": 0, "rank": 1}, 2),
+    # Fountain of Renewal self-activation, twin ally healing orbs and immediate self-heal pulse.
+    Slice("aral_item_activate_fountain", ARAL, (74295, 74321), 0x05DE,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, FIRE_PROJECTILE, HEALTH_IMPACT), "aral", "Lyra", 1,
+          state(hp=500.0, position=[0.0, 0.0], items=[487]), {"kind": "activate_item", "item_id": 487}, 20,
+          buffs=frozenset({61, 270}), viewer="enemy", ally=0x05E0, second_ally=0x05E1,
+          self_impact_sources=frozenset({0x05DE})),
+    # Glaive B (Twisted Stroke) rank 1 grants slot operand 2 and +10% passive crit chance.
+    Slice("aral_ability_learn_glaive_b", ARAL_B98D, (4331, 4332), 0x05E0,
+          (GRANT_ABILITY, MODIFY_ATTRIBUTE), "aral", "Glaive", 1,
+          state(), {"kind": "learn_ability", "slot": 1}, 1, viewer="teammate"),
+    # Healing Flask (+220 barrier) absorbs two hits (-65.724, -113.32) and reconciles -40.957 on expiry.
+    Slice("aral_flask_barrier_absorb_and_expire", ARAL, (8118, 9098), 0x05DC,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT), "aral", "Idris", 4,
+          state(hp=500.0, position=[0.0, 0.0]), {"kind": "flask_absorb_hits", "hits": [65.724, 113.32]}, 110,
+          buffs=frozenset({259}), viewer="teammate",
+          resources=frozenset({(BARRIER, 1), (BARRIER, -1)})),
+    # Celeste B (Core Collapse) delayed stun applies Stunned (22) and cancels the target's windup.
+    Slice("aral_stun_celeste_b_core_collapse", ARAL_8033, (3839, 3980), 0x05DE,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, HEALTH_IMPACT, APPLY_BUFF_COMPACT, CANCEL_ABILITY),
+          "aral", "Celeste", 1,
+          state(position=[0.0, 0.0], target_hero="Reim", target_position=[3.0, 0.0]),
+          {"kind": "cast_stun_on_attacking_target", "slot": 1, "x": 3.0, "z": 0.0}, 45,
+          buffs=frozenset({22}), viewer="enemy", target=0x05E1,
+          target_opcodes=(APPLY_BUFF_COMPACT, CANCEL_ABILITY), resources=frozenset({(ENERGY, -1)})),
+    # Healing Treant kill awards jungle CS and launches the delayed recovery/barrier orb.
+    Slice("rise_solo_healing_treant_kill_orb", RISE, (28636, 29262), 0x05ED,
+          (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, HEALTH_IMPACT),
+          "rise5v5_solo", "Tony", 1, state(hp=500.0, energy=100.0), {"kind": "kill_healing_treant"}, 45,
+          buffs=frozenset({220, 221}), target=0x23F8,
+          target_opcodes=(ACTOR_DEATH,),
+          resources=frozenset({(JUNGLE_CS, 1), (TOTAL_CS, 1), (BARRIER, 1)}),
+          self_impact_sources=frozenset({0x23F8})),
+    # Reim A (Winter Spire) hits twice (initial spire + delayed shatter) and grants fortified health on each.
+    Slice("aral_aoe_reim_a_winter_spire_double_hit", ARAL_8033, (43746, 43817), 0x05E1,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, FIRE_POINT_PROJECTILE, HEALTH_IMPACT),
+          "aral", "Reim", 1,
+          state(position=[0.0, 0.0], target_hero="Caine", target_position=[3.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 0, "x": 3.0, "z": 0.0}, 30,
+          viewer="teammate", target=0x05DC,
+          resources=frozenset({(ENERGY, -1), (FORTIFIED_HEALTH, 1)})),
+    # Outer turret destruction pays +300 gold to all three allies and decrements the inner turret's shield stack.
+    Slice("aral_turret_destroy_team_gold", ARAL, (43947, 43952), 0x05DC,
+          (ACTOR_DEATH, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, DECREMENT_BUFF_STACK),
+          "aral", "Idris", 1, state(), {"kind": "destroy_outer_turret"}, 1,
+          viewer="teammate", ally=0x05DD, second_ally=0x05DF, ally_opcodes=(MODIFY_RESOURCE,),
+          target=0x07DF, target_opcodes=(ACTOR_DEATH, APPLY_BUFF_COMPACT),
+          next_target=0x07DE, next_target_opcodes=(DECREMENT_BUFF_STACK,)),
+    # Idris A (Shroudstep) pays stamina, plays both selectors, applies dash buffs, and emits 0x0403 AutoMoveTo.
+    Slice("aral_dash_idris_a_shroudstep", ARAL, (9548, 9559), 0x05DC,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, AUTO_MOVE_TO),
+          "aral", "Idris", 1, state(position=[-10.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 0, "x": 4.0, "z": 0.0}, 10,
+          viewer="teammate", resources=frozenset({(STAMINA, -1)})),
 )
 
 
@@ -242,17 +316,34 @@ def granted_buffs(path: Path, spec: Slice) -> dict[int, int]:
 
 def actor_role(spec: Slice, opcode: int, actor: int, body: bytes) -> Optional[str]:
     """Role of a packet in the slice, or `None` when it belongs to something else."""
-    if spec.target is not None:
+    if opcode in (FIRE_PROJECTILE, FIRE_POINT_PROJECTILE) and (
+        spec.target is not None or spec.ally is not None
+    ):
         # A projectile packet names the projectile, not its owner.
-        if opcode == FIRE_PROJECTILE:
-            return "any"
+        return "any"
+    if spec.next_target is not None and opcode in spec.next_target_opcodes and actor == spec.next_target:
+        return "next_target"
+    if spec.ally is not None:
+        allies = {spec.ally: "ally", spec.second_ally: "ally2"}
+        if opcode in spec.ally_opcodes and actor in allies:
+            return allies[actor]
+    if spec.target is not None:
         targets = {spec.target: "target", spec.second_target: "target2"}
         if opcode == HEALTH_IMPACT:
             source = struct.unpack_from(">I", body, IMPACT_SOURCE_OFFSET)[0]
-            return targets.get(actor) if source == spec.actor else None
+            if actor in targets and source == spec.actor:
+                return targets[actor]
+            if actor == spec.actor and spec.self_impact_sources is not None:
+                return "subject" if source in spec.self_impact_sources else None
+            return None
         if opcode in spec.target_opcodes and actor in targets:
             return targets[actor]
-    return "subject" if actor == spec.actor else None
+    if actor == spec.actor:
+        if opcode == HEALTH_IMPACT and spec.self_impact_sources is not None:
+            source = struct.unpack_from(">I", body, IMPACT_SOURCE_OFFSET)[0]
+            return "subject" if source in spec.self_impact_sources else None
+        return "subject"
+    return None
 
 
 def constraint(opcode: int, body: bytes, granted: dict[int, int]) -> dict:
@@ -279,6 +370,8 @@ def constraint(opcode: int, body: bytes, granted: dict[int, int]) -> dict:
         return {"kind": "item", "item_id": struct.unpack_from(">I", body, 4)[0]}
     if opcode == LEVEL_UP:
         return {"kind": "level_delta", "delta": struct.unpack_from(">I", body, 4)[0]}
+    if opcode == GRANT_ABILITY:
+        return {"kind": "ability_grant", "slot": struct.unpack_from(">I", body, ABILITY_GRANT_OFFSET)[0]}
     return {"kind": "any"}
 
 

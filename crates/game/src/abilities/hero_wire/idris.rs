@@ -226,30 +226,45 @@ pub(super) fn order_dash(batch: &mut [Message], actor: u32, dash: usize) {
         return;
     };
     let dash_selector = slots.index_of("Ability__Idris__A_Dash");
-    let Some(first) = batch[dash + 1..]
-        .array_windows()
-        .position(|[primary, reveal, child, child_reveal]| {
-            primary.is(Opcode::PlayPointAbility)
-                && child.is(Opcode::PlayPointAbility)
-                && super::self_reveal(reveal, actor)
-                && super::self_reveal(child_reveal, actor)
-                && matches!(
-                    (PlayPointAbilityBody::read_body(&primary.body),
-                     PlayPointAbilityBody::read_body(&child.body)),
-                    (Ok(a), Ok(b)) if a.actor == actor && b.actor == actor
-                        && a.selector == slots.a && Some(b.selector) == dash_selector
+    let is_pair = |window: &[Message; 4]| {
+        let [primary, reveal, child, child_reveal] = window;
+        primary.is(Opcode::PlayPointAbility)
+            && child.is(Opcode::PlayPointAbility)
+            && super::self_reveal(reveal, actor)
+            && super::self_reveal(child_reveal, actor)
+            && matches!(
+                (
+                    PlayPointAbilityBody::read_body(&primary.body),
+                    PlayPointAbilityBody::read_body(&child.body)
+                ),
+                (Ok(a), Ok(b))
+                    if a.actor == actor
+                        && b.actor == actor
+                        && a.selector == slots.a
+                        && Some(b.selector) == dash_selector
                         && a.coordinates == b.coordinates
-                )
-        })
+            )
+    };
+    let (mut follow, mut reveal, mut motion) = if let Some(first) = batch[dash + 1..]
+        .array_windows()
+        .position(is_pair)
         .map(|offset| dash + 1 + offset)
-    else {
+    {
+        super::play_before_dash(batch, actor, dash, first);
+        let follow = first + 1;
+        let reveal = first + 2;
+        let motion = first + 3;
+        batch[follow..=motion].rotate_left(1);
+        (follow, reveal, motion)
+    } else if dash >= 4
+        && batch[dash - 4..dash]
+            .try_into()
+            .is_ok_and(|window: &[Message; 4]| is_pair(window))
+    {
+        (dash - 2, dash - 1, dash)
+    } else {
         return;
     };
-    super::play_before_dash(batch, actor, dash, first);
-    let mut follow = first + 1;
-    let mut reveal = first + 2;
-    let mut motion = first + 3;
-    batch[follow..=motion].rotate_left(1);
     for index in motion + 1..batch.len() {
         if !batch[index].is(Opcode::ApplyBuffCompact) {
             continue;
