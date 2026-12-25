@@ -161,6 +161,9 @@ pub(crate) struct ActorCombatClock {
     /// Passive energy restored since the last one-second resource update.
     #[serde(skip)]
     pub(crate) pending_energy_regen: f32,
+    /// Passive health restored since the last one-second resource update.
+    #[serde(skip)]
+    pub(crate) pending_hp_regen: f32,
     pub next_attack: u64,
     /// The actor owns one interruptible action. Flights own themselves.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -215,8 +218,14 @@ impl ActorCombatClock {
         self.attempt = None;
     }
 
-    pub(crate) fn reset_for_spawn(&mut self) {
+    /// Gains that were never reported do not outlive the hero that earned them.
+    pub(crate) fn clear_pending_regen(&mut self) {
+        self.pending_hp_regen = 0.;
         self.pending_energy_regen = 0.;
+    }
+
+    pub(crate) fn reset_for_spawn(&mut self) {
+        self.clear_pending_regen();
         self.next_attack = 0;
         self.opening_consumed = false;
         self.opening_contact = None;

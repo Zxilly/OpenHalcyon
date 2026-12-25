@@ -286,6 +286,7 @@ pub(crate) fn populate_hero_spawn(
         && let Ok(mut body) = halcyon_protocol::HeroSpawnBody::read_body(&decl.body)
     {
         populate_hero_spawn_body(room, entity, &mut body);
+        room.adjust_5v5_snapshot_bars(entity, &mut body);
         return body.encode();
     }
     decl
@@ -686,6 +687,31 @@ impl Room {
 
     pub(crate) fn tracks_absences(&self) -> bool {
         self.players.len() > 1 && !self.is_practice_or_tutorial()
+    }
+
+    /// Rewind a Rise declaration to the bars its live stream has reached. The
+    /// reader still receives the release debit and the entire next 1 Hz credit,
+    /// including ticks from before the snapshot.
+    pub(crate) fn adjust_5v5_snapshot_bars(
+        &self,
+        actor: ActorView<'_>,
+        body: &mut halcyon_protocol::HeroSpawnBody,
+    ) {
+        if !self.world.is_5v5_enabled() {
+            return;
+        }
+        let entities = &self.world.entities;
+        let Some(index) = entities.gameplay_index(actor.id) else {
+            return;
+        };
+        if actor.hp() > 0. {
+            body.hp = (body.hp - entities.pending_hp_regen(index)).max(0.);
+        }
+        body.energy = (body.energy
+            + self.ability_wire.deferred_energy(actor.id)
+            + self.world.pending_cast_energy(actor.id)
+            - entities.pending_energy_regen(index))
+        .clamp(0., actor.max_energy());
     }
 
     pub(crate) fn hero_slot(&self, actor: &halcyon_sim::Entity) -> Option<u8> {

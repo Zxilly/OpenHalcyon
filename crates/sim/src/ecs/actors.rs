@@ -696,6 +696,10 @@ impl Actors<'_> {
         self.set_vitals(index, vitals)
     }
 
+    pub fn pending_hp_regen(&self, index: usize) -> f32 {
+        self.combat_clock(index).pending_hp_regen
+    }
+
     pub fn pending_energy_regen(&self, index: usize) -> f32 {
         self.combat_clock(index).pending_energy_regen
     }

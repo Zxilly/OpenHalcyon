@@ -460,6 +460,7 @@ fn hero_spawn(room: &Room, entity: ActorView<'_>, slot: u8, solo: bool) -> Messa
     }
     body.slot = slot;
     crate::room::populate_hero_spawn_body(room, entity, &mut body);
+    room.adjust_5v5_snapshot_bars(entity, &mut body);
     if initial_standard_blitz(room) {
         aral::inventory::defer_initial_slots(entity, &mut body);
     }

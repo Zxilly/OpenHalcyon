@@ -356,7 +356,11 @@ pub(crate) fn append(
             }
         }
         Event::Progression(ProgressionEvent::HealthRegenerated { id, delta }) => {
-            if previously_declared(id) && delta.abs() >= MIN_INCREMENTAL_RESOURCE_DELTA {
+            // Rise accumulates this credit too, so a partial second is still owed.
+            if previously_declared(id)
+                && (delta.abs() >= MIN_INCREMENTAL_RESOURCE_DELTA
+                    || (world.is_5v5_enabled() && delta > 0.))
+            {
                 out.push(
                     ResourceChange {
                         actor: u32::from(wire_id(id)),

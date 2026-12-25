@@ -444,6 +444,7 @@ impl Room {
                 );
                 crate::room::populate_hero_spawn_body(self, e, &mut body);
                 if reconnect && is_hero {
+                    self.adjust_5v5_snapshot_bars(e, &mut body);
                     body.set_team_visibility();
                 }
                 body.encode()

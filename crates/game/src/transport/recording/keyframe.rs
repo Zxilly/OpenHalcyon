@@ -202,13 +202,7 @@ impl Snapshot {
                         body.apply_solo_profile(actor.bot, actor.team, room.world.tick);
                     }
                     crate::room::populate_hero_spawn_body(room, actor, &mut body);
-                    if room.world.is_5v5_enabled() {
-                        // Playback will still receive the release debit and the
-                        // entire next 1 Hz credit, including pre-checkpoint ticks.
-                        body.energy += room.ability_wire.deferred_energy(actor.id)
-                            + room.world.pending_cast_energy(actor.id)
-                            - room.world.entities.pending_energy_regen(index);
-                    }
+                    room.adjust_5v5_snapshot_bars(actor, &mut body);
                     body
                 };
                 body.slot = slot;

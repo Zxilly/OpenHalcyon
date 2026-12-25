@@ -2174,6 +2174,10 @@ impl Room<'_> {
                 hash.update(b"displaced until");
                 hash.update(clock.displaced_until.to_be_bytes());
             }
+            if clock.pending_hp_regen > 0. {
+                hash.update(b"pending health regen");
+                hash.update(clock.pending_hp_regen.to_be_bytes());
+            }
             if clock.pending_energy_regen > 0. {
                 hash.update(b"pending energy regen");
                 hash.update(clock.pending_energy_regen.to_be_bytes());
@@ -3864,13 +3868,12 @@ impl Room<'_> {
                 .stats
                 .physiology
                 .map_or(0., |p| p.hp_regen + levels * p.hp_regen_growth);
-            if is_hero
-                && self
-                    .state
-                    .blitz
-                    .as_deref()
-                    .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard)
-            {
+            let standard_blitz = self
+                .state
+                .blitz
+                .as_deref()
+                .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard);
+            if is_hero && standard_blitz {
                 if self.state.tick.is_multiple_of(TICK_HZ) && vitals.hp < vitals.max_hp {
                     let before = vitals.hp;
                     vitals.hp = (vitals.hp + regen + 20.).min(vitals.max_hp);
@@ -3894,17 +3897,27 @@ impl Room<'_> {
                         self.state.layout,
                         Layout::HalcyonFold { .. } | Layout::SoloMid { .. }
                     )
-                    && self.state.tick > 0
-                    && self.state.tick.is_multiple_of(TICK_HZ)
                     && regen > 0.
-                    && before < vitals.max_hp
                 {
-                    let delta = regen.min(vitals.max_hp - before);
+                    let id = e.id;
+                    let report = self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ);
+                    // 5v5 reports what each tick restored. Damage or a full bar
+                    // inside the second makes that differ from the nominal rate.
+                    let delta = if self.is_5v5_enabled() {
+                        let pending = &mut self.entities.combat_clock_mut(i).pending_hp_regen;
+                        *pending += (vitals.hp - before).max(0.);
+                        if report { std::mem::take(pending) } else { 0. }
+                    } else if report && before < vitals.max_hp {
+                        regen.min(vitals.max_hp - before)
+                    } else {
+                        0.
+                    };
                     if delta > 0. {
-                        events.push(ProgressionEvent::HealthRegenerated { id: e.id, delta }.into());
+                        events.push(ProgressionEvent::HealthRegenerated { id, delta }.into());
                     }
                 }
             }
+            let e = &self.entities[i];
             let fountain = is_hero
                 && self.state.native_navigation.as_ref().map_or_else(
                     || self.state.layout.at_base(e.team, e_pos, false),
@@ -3966,8 +3979,18 @@ impl Room<'_> {
                     + e.stats
                         .physiology
                         .map_or(2.0, |p| p.energy_regen + levels * p.energy_regen_growth);
+                let report = self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ);
+                // Standard Blitz restores both bars once a second. A cast reports
+                // its absolute energy, so hidden partial gains would count twice.
+                let restored = if !standard_blitz {
+                    energy_regen_per_sec / TICK_HZ as f32
+                } else if report {
+                    energy_regen_per_sec
+                } else {
+                    0.
+                };
                 vitals.energy = (vitals.energy
-                    + energy_regen_per_sec / TICK_HZ as f32
+                    + restored
                     + if validation_layout && fountain_active {
                         1.1
                     } else {
@@ -3980,13 +4003,14 @@ impl Room<'_> {
                     && self.actor_secondary_resource(e.id).is_none()
                 {
                     let id = e.id;
-                    let report = self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ);
                     // Count only passive gains, including a partial final tick at cap.
                     // Fountain pulses and other discrete credits have their own events.
                     let delta = if self.is_5v5_enabled() {
                         let pending = &mut self.entities.combat_clock_mut(i).pending_energy_regen;
                         *pending += (vitals.energy - energy_before).max(0.);
                         if report { std::mem::take(pending) } else { 0. }
+                    } else if standard_blitz {
+                        vitals.energy - energy_before
                     } else if report {
                         energy_regen_per_sec.min(vitals.max_energy - energy_before)
                     } else {
@@ -5788,6 +5812,108 @@ mod tests {
                 assert!(gains.is_empty());
                 assert!(world.entities.vitals(0).hp > 1000.);
             }
+        }
+    }
+
+    #[test]
+    fn standard_blitz_restores_energy_once_each_second_after_a_late_spend() {
+        let data = halcyon_data::GameData::builtin();
+        for standard in [true, false] {
+            let mut world = World::from_data(3, 6, data).unwrap();
+            world.use_six_human_roster().unwrap();
+            world.select_hero(0, "Catherine", data).unwrap();
+            let variant = if standard {
+                crate::map_blitz::BlitzVariant::Standard
+            } else {
+                crate::map_blitz::BlitzVariant::Revamp
+            };
+            world.use_blitz_variant(variant).unwrap();
+            world.install_map_data(data).unwrap();
+            world.enable_builtin_hero_kits();
+            world.entities.set_position(0, Position { x: 0., y: 0. });
+            world.entities.mut_view(0).set_energy(50.);
+            let id = world.entities[0].id;
+            let mut restored = Vec::new();
+            let mut step = |world: &mut World| {
+                for event in world.step() {
+                    if let Event::Progression(ProgressionEvent::EnergyRestored {
+                        id: actor,
+                        amount,
+                        energy,
+                    }) = event
+                        && actor == id
+                    {
+                        restored.push((world.tick, amount, energy));
+                    }
+                }
+            };
+            for _ in 1..TICK_HZ {
+                step(&mut world);
+                if standard {
+                    assert_eq!(world.entities.vitals(0).energy, 50.);
+                }
+            }
+            if !standard {
+                assert!(world.entities.vitals(0).energy > 50.);
+                continue;
+            }
+            // A cast in the last tick of the second still leaves a full pulse.
+            world.entities.mut_view(0).set_energy(20.);
+            step(&mut world);
+            let first = world.entities.vitals(0).energy;
+            for _ in 0..TICK_HZ {
+                step(&mut world);
+            }
+            let second = world.entities.vitals(0).energy;
+            assert_eq!(restored.len(), 2, "{restored:?}");
+            assert_eq!((restored[0].0, restored[1].0), (TICK_HZ, 2 * TICK_HZ));
+            assert_eq!((restored[0].2, restored[1].2), (first, second));
+            assert!(first > 20.);
+            assert!((restored[0].1 - (first - 20.)).abs() < 0.001);
+            assert!((restored[1].1 - (second - first)).abs() < 0.001);
+            assert!((restored[0].1 - restored[1].1).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn rise_reports_only_the_health_restored_within_the_second() {
+        let data = halcyon_data::GameData::builtin();
+        // Damage in the last tick, then a bar that fills before the report.
+        for (injured_at, missing, fills) in [(TICK_HZ - 1, 100., false), (0, 0.5, true)] {
+            let mut world = World::new(42, 10);
+            world.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+            for seat in 0..10 {
+                world.select_hero(seat, "Ringo", data).unwrap();
+            }
+            world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+            world.enable_builtin_hero_kits();
+            world.entities.set_position(0, Position { x: 0., y: 0. });
+            let id = world.entities[0].id;
+            let max = world.entities.vitals(0).max_hp;
+            world.entities.mut_view(0).set_hp(max);
+            let mut reports = Vec::new();
+            for tick in 0..TICK_HZ {
+                if tick == injured_at {
+                    world.entities.mut_view(0).set_hp(max - missing);
+                }
+                for event in world.step() {
+                    if let Event::Progression(ProgressionEvent::HealthRegenerated {
+                        id: actor,
+                        delta,
+                    }) = event
+                        && actor == id
+                    {
+                        reports.push((world.tick, delta));
+                    }
+                }
+            }
+            let hp = world.entities.vitals(0).hp;
+            assert_eq!(hp == max, fills);
+            assert_eq!(reports.len(), 1, "{reports:?}");
+            assert_eq!(reports[0].0, TICK_HZ);
+            let restored = hp - (max - missing);
+            assert!(restored > 0. && restored < 1.);
+            assert!((reports[0].1 - restored).abs() < 0.001, "{reports:?}");
         }
     }
 
