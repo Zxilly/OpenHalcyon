@@ -390,6 +390,26 @@ class ExtractMicroTracesTests(unittest.TestCase):
             [(self.names[traces.FIRE_PROJECTILE], "any", {"kind": "projectile", "operand": 94})],
         )
 
+    def test_point_item_activation_keeps_fire_point_projectile_without_target(self):
+        activated = packet(traces.ITEM_ACTIVATED, ACTOR, bytes(21))
+        flare = packet(traces.FIRE_POINT_PROJECTILE, 0x1205, bytes(16))
+        consumed = packet(traces.CONSUME_ITEM, ACTOR, bytes(5))
+        self.write({"dir": "S->C", "payload": data.hex()} for data in [activated, flare, consumed])
+        spec = self.spec(
+            rows=(0, 2),
+            opcodes=(traces.ITEM_ACTIVATED, traces.FIRE_POINT_PROJECTILE, traces.CONSUME_ITEM),
+            target=None,
+        )
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual(
+            [(entry["opcode"], entry["actor"]) for entry in sequence],
+            [
+                (self.names[traces.ITEM_ACTIVATED], "subject"),
+                (self.names[traces.FIRE_POINT_PROJECTILE], "any"),
+                (self.names[traces.CONSUME_ITEM], "subject"),
+            ],
+        )
+
     def test_checked_in_fixtures_cover_every_slice(self):
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})

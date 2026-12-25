@@ -1,0 +1,119 @@
+{
+  "id": "aral_cast_inara_b_banishing_kick",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    27600,
+    27632
+  ],
+  "mode": "aral",
+  "subject_hero": "Inara",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Amael",
+    "target_position": [
+      1.09,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "x": 4.0,
+    "z": 0.0
+  },
+  "step_ticks": 15,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionAutoActorBounce",
+      "actor": "target",
+      "matcher": {
+        "kind": "bounce",
+        "height": 10.0,
+        "duration": 1.63707,
+        "enabled": 1
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 34
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 67
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1162
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

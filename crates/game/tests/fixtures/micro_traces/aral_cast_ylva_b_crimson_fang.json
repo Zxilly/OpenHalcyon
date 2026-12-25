@@ -1,0 +1,84 @@
+{
+  "id": "aral_cast_ylva_b_crimson_fang",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    42493,
+    42506
+  ],
+  "mode": "aral",
+  "subject_hero": "Ylva",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Celeste",
+    "target_position": [
+      4.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_target_ability",
+    "slot": 1
+  },
+  "step_ticks": 15,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Target",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 66
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

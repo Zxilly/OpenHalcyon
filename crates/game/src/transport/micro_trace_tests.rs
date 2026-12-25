@@ -82,6 +82,15 @@ const ALPHA_PRIME_DIRECTIVE_SCAN_BUFF: u16 = 692;
 const ALPHA_THRUSTER_PFX_BUFF: u16 = 693;
 const REIM_VALKYRIE_WARNING_TEMPLATE: u32 = 383;
 const RINGO_HELLFIRE_OPERAND: u16 = 94;
+const IDRIS_CHAKRAM_HIT_BUFF: u16 = 830;
+const YLVA_CHARGE_CONTROL_BUFF: u16 = 1047;
+const YLVA_CHARGING_BUFF: u16 = 1048;
+const INARA_BANISH_MARK_BUFF: u16 = 1162;
+const INARA_RALLY_BUFF: u16 = 1165;
+const INARA_RALLY_RECAST_BUFF: u16 = 1167;
+const SCOUT_TRAP_TEMPLATE: u32 = 388;
+const ARDAN_VANGUARD_BARRIER_BUFF: u16 = 518;
+const ARDAN_VANGUARD_SPEED_BUFF: u16 = 519;
 const STUNNED_BUFF: u16 = 22;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
@@ -165,12 +174,22 @@ enum MicroAction {
     ActivateItem {
         item_id: u32,
     },
+    /// Activate a point-targeted item (e.g. Flare) at an offset from the subject.
+    ActivatePointItem {
+        item_id: u32,
+        x: f32,
+        z: f32,
+    },
     CastPointAbility {
         slot: u8,
         x: f32,
         z: f32,
     },
     CastTargetAbility {
+        slot: u8,
+    },
+    /// Cast an ally-targeted ability onto the subject's teammate.
+    CastAllyAbility {
         slot: u8,
     },
     /// `None` learns the first rank only.
@@ -803,6 +822,7 @@ impl Replay {
         let learned = match fixture.action {
             MicroAction::CastPointAbility { slot, .. }
             | MicroAction::CastTargetAbility { slot }
+            | MicroAction::CastAllyAbility { slot }
             | MicroAction::CastStunOnAttackingTarget { slot, .. } => Some((slot, 1)),
             MicroAction::CastSelfAbility { slot, rank } => Some((slot, rank.unwrap_or(1))),
             MicroAction::CastIdrisShimmerOnAllyAndLeap { .. } => Some((2, 1)),
@@ -856,6 +876,16 @@ impl Replay {
                     TEAMMATE_SEAT,
                     Position {
                         x: origin.x + 2.,
+                        y: origin.y,
+                    },
+                );
+            }
+            if matches!(fixture.action, MicroAction::CastAllyAbility { .. }) {
+                let origin = entities.position(subject_seat);
+                entities.set_position(
+                    TEAMMATE_SEAT,
+                    Position {
+                        x: origin.x + 4.,
                         y: origin.y,
                     },
                 );
@@ -998,9 +1028,11 @@ impl Replay {
                     | ATLAS_PAULDRON_ITEM_TEMPLATE
             } | MicroAction::CastStunOnAttackingTarget { .. }
                 | MicroAction::CastLyraSigilOnAllies { .. }
-        ) || (matches!(fixture.viewer, Viewer::Enemy) && matches!(fixture.mode, MicroMode::Aral))
+        ) || (matches!(fixture.mode, MicroMode::Aral)
+            && (matches!(fixture.viewer, Viewer::Enemy)
+                || matches!(fixture.action, MicroAction::CastTargetAbility { .. })))
         {
-            // Recompute team sight after placing the enemy observer near the action.
+            // Recompute team sight after placing actors near the action.
             self.client.step(&[]);
         }
         self.packets_since(0);
@@ -1138,6 +1170,16 @@ impl Replay {
         }
         let request = ItemAction::Activate {
             instance,
+            suffix: &[],
+        };
+        self.request_item(request.to_message().unwrap());
+    }
+
+    fn activate_point(&mut self, item: u32, point: Position) {
+        let instance = self.held_instance(item);
+        let request = ItemAction::VectorRequest {
+            vector_bits: [point.x.to_bits(), (-0.0_f32).to_bits(), point.y.to_bits()],
+            argument: instance,
             suffix: &[],
         };
         self.request_item(request.to_message().unwrap());
@@ -1507,6 +1549,16 @@ impl Replay {
                 instance: STARTER_FLASK_INSTANCE,
             }),
             MicroAction::ActivateItem { item_id } => self.activate(item_id),
+            MicroAction::ActivatePointItem { item_id, x, z } => {
+                let origin = self.subject_position();
+                self.activate_point(
+                    item_id,
+                    Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    },
+                );
+            }
             MicroAction::CastPointAbility { slot, x, z } => {
                 let origin = self.subject_position();
                 let point = Position {
@@ -1525,17 +1577,20 @@ impl Replay {
             }
             MicroAction::CastTargetAbility { slot } => {
                 let slot = ability_slot(slot);
-                let expects_stop = fixture
-                    .expected_sequence
-                    .iter()
-                    .any(|packet| packet.opcode == Opcode::StopActor);
                 match mode {
-                    MicroMode::Aral if expects_stop => self.request_target_cast(slot, self.target),
-                    _ => {
+                    MicroMode::Aral => self.request_target_cast(slot, self.target),
+                    MicroMode::Rise5v5Solo => {
                         let target = CastTarget::Entity(self.target);
                         self.command(Command::Cast { slot, target });
                     }
                 }
+            }
+            MicroAction::CastAllyAbility { slot } => {
+                let ally = self.ally;
+                self.command(Command::Cast {
+                    slot: ability_slot(slot),
+                    target: CastTarget::Entity(ally),
+                });
             }
             MicroAction::CastSelfAbility { slot, .. } => self.command(Command::Cast {
                 slot: ability_slot(slot),
@@ -3236,6 +3291,205 @@ async fn micro_trace_aral_cast_ringo_c_hellfire_brew() {
         fireballs, 1,
         "Hellfire Brew must launch one operand-94 fireball after channel"
     );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_idris_b_chakram_boomerang() {
+    let actual = checked_replay("aral_cast_idris_b_chakram_boomerang");
+    let marks = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(IDRIS_CHAKRAM_HIT_BUFF),
+                    }
+        })
+        .count();
+    let refunds = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SecondaryResource
+                            && value > 0.
+                )
+        })
+        .count();
+    assert_eq!(
+        marks, 2,
+        "Chakram boomerang must apply ChakramHit mark 830 on both outgoing and return hits"
+    );
+    assert!(
+        refunds >= 2,
+        "Chakram boomerang must refund stamina on both hits (got {refunds})"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_ylva_a_tether_mine() {
+    let actual = checked_replay("aral_cast_ylva_a_tether_mine");
+    for def in [YLVA_CHARGE_CONTROL_BUFF, YLVA_CHARGING_BUFF] {
+        let count = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == ActorRoleOnWire::Subject
+                    && packet.opcode == Opcode::ApplyBuffCompact
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(def),
+                        }
+            })
+            .count();
+        assert_eq!(count, 1, "Ylva A must apply charge buff {def} once");
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_ylva_b_crimson_fang() {
+    let actual = checked_replay("aral_cast_ylva_b_crimson_fang");
+    let lunges = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    let hits = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount < 0.)
+        })
+        .count();
+    assert_eq!(lunges, 1, "Crimson Fang must emit one AutoMoveTo lunge");
+    assert!(hits >= 1, "Crimson Fang must damage target on landing");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_inara_b_banishing_kick() {
+    let actual = checked_replay("aral_cast_inara_b_banishing_kick");
+    let bounces = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target && packet.opcode == Opcode::AutoActorBounce
+        })
+        .count();
+    let marks = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(INARA_BANISH_MARK_BUFF),
+                    }
+        })
+        .count();
+    let backsteps = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    assert_eq!(
+        (bounces, marks, backsteps),
+        (1, 1, 1),
+        "Banishing Kick must bounce target, apply mark 1162, and backstep Inara once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_inara_c_spirit_walk() {
+    let actual = checked_replay("aral_cast_inara_c_spirit_walk");
+    for def in [INARA_RALLY_RECAST_BUFF, INARA_RALLY_BUFF] {
+        let count = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == ActorRoleOnWire::Subject
+                    && packet.opcode == Opcode::ApplyBuffCompact
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(def),
+                        }
+            })
+            .count();
+        assert_eq!(count, 1, "Inara C must apply buff {def} once");
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_scout_trap() {
+    let actual = checked_replay("aral_item_activate_scout_trap");
+    let traps = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::EntitySpawn
+                && packet.detail
+                    == PacketDetail::EntitySpawn {
+                        template: SCOUT_TRAP_TEMPLATE,
+                    }
+        })
+        .count();
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    assert_eq!(
+        (traps, consumes),
+        (1, 1),
+        "Scout Trap activation must spawn template 388 and consume the item once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_flare() {
+    let actual = checked_replay("aral_item_activate_flare");
+    let flares = actual
+        .iter()
+        .filter(|packet| packet.opcode == Opcode::FirePointProjectile)
+        .count();
+    let consumes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::ConsumeItem
+        })
+        .count();
+    assert_eq!(
+        (flares, consumes),
+        (1, 1),
+        "Flare activation must fire one point projectile and consume the item once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_ardan_a_vanguard() {
+    let actual = checked_replay("rise_solo_ardan_a_vanguard");
+    let dashes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    assert_eq!(dashes, 1, "Vanguard onto distant ally must dash once");
+    for def in [ARDAN_VANGUARD_SPEED_BUFF, ARDAN_VANGUARD_BARRIER_BUFF] {
+        let count = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == ActorRoleOnWire::Ally
+                    && packet.opcode == Opcode::ApplyBuffCompact
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(def),
+                        }
+            })
+            .count();
+        assert_eq!(count, 1, "Vanguard must grant ally buff {def} once");
+    }
 }
 
 #[tokio::test]

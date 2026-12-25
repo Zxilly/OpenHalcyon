@@ -530,6 +530,67 @@ SLICES = (
           {"kind": "cast_target_ability", "slot": 2}, 45,
           buffs=frozenset({61}), viewer="enemy", target=0x05E0,
           resources=frozenset({(ENERGY, -1)}), projectile_operands=frozenset({94})),
+    # Idris B (Chakram) stops walk, pays stamina, launches directed chakram (0x040F) with post-ability speed (825, +0.6 MS),
+    # and lands both outgoing and returning boomerang hits with ChakramHit mark (830) and +10 stamina refunds.
+    Slice("aral_cast_idris_b_chakram_boomerang", ARAL, (48092, 48291), 0x05DC,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT,
+           FIRE_DIRECTED_PROJECTILE, MODIFY_ATTRIBUTE, HEALTH_IMPACT),
+          "aral", "Idris", 1,
+          state(position=[-10.0, 0.0], target_hero="Varya", target_position=[-2.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 1, "x": 10.0, "z": 0.0}, 50,
+          buffs=frozenset({61, 820, 825, 830}), viewer="teammate",
+          target=0x05E0, target_opcodes=(APPLY_BUFF_COMPACT,),
+          resources=frozenset({(STAMINA, -1), (STAMINA, 1)}), attributes=frozenset({16})),
+    # Ylva A (Tether Mine) pays energy, plays self selector 0, and grants ChargeControl (1047) + Charging (1048).
+    Slice("aral_cast_ylva_a_tether_mine", ARAL_8033, (6192, 6195), 0x05DF,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT),
+          "aral", "Ylva", 1, state(position=[0.0, 0.0]),
+          {"kind": "cast_self_ability", "slot": 0, "rank": 1}, 4,
+          buffs=frozenset({1047, 1048}), viewer="teammate",
+          resources=frozenset({(ENERGY, -1)})),
+    # Ylva B (Crimson Fang) pays energy, plays target selector 2, applies Reveal (61) + lock (66), lunges (0x0403), and lands damage.
+    Slice("aral_cast_ylva_b_crimson_fang", ARAL_8033, (42493, 42506), 0x05DF,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, AUTO_MOVE_TO, HEALTH_IMPACT),
+          "aral", "Ylva", 1,
+          state(position=[0.0, 0.0], target_hero="Celeste", target_position=[4.0, 0.0]),
+          {"kind": "cast_target_ability", "slot": 1}, 15,
+          buffs=frozenset({61, 66}), viewer="teammate", target=0x05DE,
+          resources=frozenset({(ENERGY, -1)})),
+    # Inara B (Banishing Kick) pays energy, damages target, knocks back via 0x0403 + 0x0402 bounce + buffs 34/67/1162, and backsteps via 0x0403.
+    Slice("aral_cast_inara_b_banishing_kick", ARAL_B98D, (27600, 27632), 0x05DF,
+          (MODIFY_RESOURCE, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT,
+           AUTO_MOVE_TO, AUTO_ACTOR_BOUNCE),
+          "aral", "Inara", 1,
+          state(position=[0.0, 0.0], target_hero="Amael", target_position=[1.09, 0.0]),
+          {"kind": "cast_point_ability", "slot": 1, "x": 4.0, "z": 0.0}, 15,
+          buffs=frozenset({61, 34, 67, 1162}), viewer="enemy", target=0x05DC,
+          target_opcodes=(APPLY_BUFF_COMPACT, AUTO_MOVE_TO, AUTO_ACTOR_BOUNCE),
+          resources=frozenset({(ENERGY, -1)})),
+    # Inara C (Spirit Walk) pays energy, plays self selector 2, and grants Reveal (61) + Rally aura/recast buffs (1167, 1165).
+    Slice("aral_cast_inara_c_spirit_walk", ARAL_B98D, (17523, 17528), 0x05DF,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT),
+          "aral", "Inara", 6, state(position=[0.0, 0.0]),
+          {"kind": "cast_self_ability", "slot": 2, "rank": 1}, 4,
+          buffs=frozenset({61, 1165, 1167}), viewer="enemy",
+          resources=frozenset({(ENERGY, -1)})),
+    # Scout Trap (495) emits ItemActivated (0x044C), spawns the trap entity (0x03F2 template=388), and consumes the item (0x044B).
+    Slice("aral_item_activate_scout_trap", ARAL_8033, (4680, 4683), 0x05E0,
+          (ITEM_ACTIVATED, ENTITY_SPAWN, CONSUME_ITEM),
+          "aral", "Amael", 1, state(position=[0.0, 0.0], items=[495]),
+          {"kind": "activate_item", "item_id": 495}, 4, viewer="enemy"),
+    # Flare (481) emits ItemActivated (0x044C), fires a point projectile (0x040E), and consumes the item (0x044B).
+    Slice("aral_item_activate_flare", ARAL_B98D, (5143, 5145), 0x05DD,
+          (ITEM_ACTIVATED, FIRE_POINT_PROJECTILE, CONSUME_ITEM),
+          "aral", "Lance", 1, state(position=[0.0, 0.0], items=[481]),
+          {"kind": "activate_point_item", "item_id": 481, "x": 6.0, "z": 0.0}, 4, viewer="enemy"),
+    # Ardan A (Vanguard) in Solo Rise dashes via 0x0403 to an ally and grants speed (519), barrier buff (518), and BARRIER (+0x041D).
+    Slice("rise_solo_ardan_a_vanguard", RISE, (38013, 38141), 0x05EC,
+          (PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, AUTO_MOVE_TO, MODIFY_RESOURCE),
+          "rise5v5_solo", "Ardan", 1, state(position=[0.0, 0.0]),
+          {"kind": "cast_ally_ability", "slot": 0}, 20,
+          buffs=frozenset({61, 518, 519}), ally=0x05EE,
+          ally_opcodes=(APPLY_BUFF_COMPACT, MODIFY_RESOURCE),
+          resources=frozenset({(BARRIER, 1)})),
 )
 
 
@@ -589,7 +650,9 @@ def actor_role(
     if opcode == ENTITY_SPAWN:
         return "any"
     if opcode in (FIRE_PROJECTILE, FIRE_POINT_PROJECTILE) and (
-        spec.target is not None or spec.ally is not None
+        spec.target is not None
+        or spec.ally is not None
+        or (opcode == FIRE_POINT_PROJECTILE and ITEM_ACTIVATED in spec.opcodes)
     ):
         if opcode == FIRE_POINT_PROJECTILE and spec.target is not None:
             directed_projectiles.add(actor)
