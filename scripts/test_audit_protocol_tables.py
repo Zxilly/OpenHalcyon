@@ -235,6 +235,45 @@ class AuditProtocolTablesTests(unittest.TestCase):
                          {r["id"] for r in native if r["id"] in definitions and not r["f2c"]})
         self.assertEqual({row["f2c"] for row in cleared}, {0})
 
+    @patch.object(audit, "NATIVE_BUFF_COUNT", 3)
+    def test_buff_flags_audit_and_generator_support_optional_f2e_column(self):
+        flags_path = self.root / audit.BUFF_FLAGS
+        flags_path.parent.mkdir(parents=True, exist_ok=True)
+        flags_path.write_text(
+            "pub const NATIVE_BUFF_FLAGS: [u8; 3] = [\n    0x00, 0x00, 0x00,\n];\n",
+            encoding="utf-8",
+        )
+        rows_with_f2e = [
+            {**buff(0, "Buff_A", f24=1, f2c=0, f2d=0), "f2e": 1},
+            {**buff(1, "Buff_B", f24=0, f2c=1, f2d=1), "f2e": 0},
+            {**buff(2, "Buff_C", f24=1, f2c=1, f2d=1), "f2e": 1},
+        ]
+        self.buffs.write_text(json.dumps(rows_with_f2e), encoding="utf-8")
+        self.assertEqual(self.run_cli("--write-buff-flags", "--buffs-table", self.buffs)[0], 0)
+        self.assertEqual(audit.parse_buff_flags(audit.Tree(self.root)), [0x09, 0x06, 0x0F])
+        findings, stats = audit.audit_buff_flags(audit.Tree(self.root), {r["id"]: r for r in rows_with_f2e})
+        self.assertEqual(findings, [])
+        self.assertEqual(stats["native_buff_flags_mask"], 0x0F)
+
+        # Flipping f2e in the 4-column table must report native_buff_flags_drift.
+        drifted = [{**r, "f2e": 0} if r["id"] == 0 else r for r in rows_with_f2e]
+        findings, _ = audit.audit_buff_flags(audit.Tree(self.root), {r["id"]: r for r in drifted})
+        self.assertEqual([f.rule for f in findings], ["native_buff_flags_drift"])
+
+        # Legacy 3-column JSON without f2e audits bits 0..2 cleanly and preserves f2e on regenerate.
+        legacy_rows = [{k: v for k, v in r.items() if k != "f2e"} for r in rows_with_f2e]
+        self.buffs.write_text(json.dumps(legacy_rows), encoding="utf-8")
+        findings, stats = audit.audit_buff_flags(audit.Tree(self.root), {r["id"]: r for r in legacy_rows})
+        self.assertEqual(findings, [])
+        self.assertEqual(stats["native_buff_flags_mask"], 0x07)
+        self.assertEqual(self.run_cli("--write-buff-flags", "--buffs-table", self.buffs)[0], 0)
+        self.assertEqual(audit.parse_buff_flags(audit.Tree(self.root)), [0x09, 0x06, 0x0F])
+
+        # Partial f2e coverage across rows is rejected.
+        partial = [rows_with_f2e[0], legacy_rows[1], rows_with_f2e[2]]
+        with self.assertRaises(audit.AuditInputError):
+            audit.audit_buff_flags(audit.Tree(self.root), {r["id"]: r for r in partial})
+
     def test_prefix_overrides_mark_deadline_and_only_transformed_direct_calls(self):
         packets = self.root / audit.PACKETS
         packets.write_text(SOURCES[audit.PACKETS] + """

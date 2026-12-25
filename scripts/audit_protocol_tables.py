@@ -16,7 +16,7 @@ import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Iterator, Optional
+from typing import Iterable, Iterator, Optional, Sequence
 
 SCHEMA_VERSION = 1
 SEVERITIES = ("error", "warn", "info")
@@ -33,11 +33,14 @@ ABILITY_ARRAY = re.compile(
 FLAG_CLIENT_EXPIRES_ON_TIMEOUT = 0x01
 FLAG_SURVIVES_DEATH = 0x02
 FLAG_HITS_UNTARGETABLE = 0x04
+FLAG_ENDS_ON_ZERO_STACKS = 0x08
 FLAG_COLUMNS = (
     ("f24", FLAG_CLIENT_EXPIRES_ON_TIMEOUT),
     ("f2c", FLAG_SURVIVES_DEATH),
     ("f2d", FLAG_HITS_UNTARGETABLE),
+    ("f2e", FLAG_ENDS_ON_ZERO_STACKS),
 )
+CORE_FLAG_COLUMNS = FLAG_COLUMNS[:3]
 GAME_SOURCE = Path("crates/game/src")
 HERO_WIRE = GAME_SOURCE / "abilities/hero_wire"
 PACKETS = HERO_WIRE / "packets.rs"
@@ -322,19 +325,34 @@ def variants_in(source: str, anchor: str, opener: str, path: Path) -> tuple[dict
     }, source[start:end]
 
 
-def pack_flags(row: dict) -> int:
-    for column, _ in FLAG_COLUMNS:
-        if row[column] not in (0, 1):
-            raise AuditInputError(f"buff {row['id']} has a non-boolean {column}: {row[column]!r}")
-    return sum(bit for column, bit in FLAG_COLUMNS if row[column])
+def active_flag_columns(rows: Iterable[dict]) -> tuple[tuple[str, int], ...]:
+    """Select the native flag columns supplied by the table (optional ``f2e``)."""
+    rows_list = list(rows)
+    has_f2e = [row for row in rows_list if "f2e" in row]
+    if not has_f2e:
+        return CORE_FLAG_COLUMNS
+    if len(has_f2e) != len(rows_list):
+        raise AuditInputError("native buff table has inconsistent `f2e` coverage across rows")
+    return FLAG_COLUMNS
 
 
-def packed_table(rows: Iterable[dict]) -> list[int]:
+def pack_flags(row: dict, columns: Sequence[tuple[str, int]] = FLAG_COLUMNS) -> int:
+    for column, _ in columns:
+        if row.get(column) not in (0, 1):
+            raise AuditInputError(f"buff {row['id']} has a non-boolean {column}: {row.get(column)!r}")
+    return sum(bit for column, bit in columns if row[column])
+
+
+def packed_table(
+    rows: Iterable[dict],
+    columns: Optional[Sequence[tuple[str, int]]] = None,
+) -> list[int]:
     """Pack the native table, which must cover every ID exactly once."""
     rows = sorted(rows, key=lambda row: row["id"])
     if [row["id"] for row in rows] != list(range(NATIVE_BUFF_COUNT)):
         raise AuditInputError(f"the native buff table must hold IDs 0..{NATIVE_BUFF_COUNT - 1} exactly once")
-    return [pack_flags(row) for row in rows]
+    active = active_flag_columns(rows) if columns is None else tuple(columns)
+    return [pack_flags(row, active) for row in rows]
 
 
 def parse_buff_flags(tree: Tree) -> list[int]:
@@ -360,7 +378,9 @@ def render_buff_flags(source: str, flags: list[int]) -> str:
 
 
 def audit_buff_flags(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding], dict]:
-    expected = packed_table(table.values())
+    columns = active_flag_columns(table.values())
+    mask = sum(bit for _, bit in columns)
+    expected = packed_table(table.values(), columns)
     actual = parse_buff_flags(tree)
     where = (BUFF_FLAGS.as_posix(), line_at(tree.read(BUFF_FLAGS), tree.read(BUFF_FLAGS).index("NATIVE_BUFF_FLAGS")))
     findings = []
@@ -368,13 +388,18 @@ def audit_buff_flags(tree: Tree, table: dict[int, dict]) -> tuple[list[Finding],
         findings.append(Finding("native_buff_flags_length", "error", "NATIVE_BUFF_FLAGS", *where,
                                 f"{len(expected)} entries", f"{len(actual)} entries"))
     matched = 0
-    for raw, (want, got) in enumerate(zip(expected, actual)):
+    for raw, (want, raw_got) in enumerate(zip(expected, actual)):
+        got = raw_got & mask
         if want == got:
             matched += 1
             continue
         findings.append(Finding("native_buff_flags_drift", "error", f"{table[raw]['name']} ({raw})", *where,
-                                f"0x{want:02x}", f"0x{got:02x}", {"id": raw}))
-    return findings, {"native_buff_flags_matched": matched, "native_buff_flags_total": len(expected)}
+                                f"0x{want:02x}", f"0x{got:02x}", {"id": raw, "mask": mask}))
+    return findings, {
+        "native_buff_flags_matched": matched,
+        "native_buff_flags_total": len(expected),
+        "native_buff_flags_mask": mask,
+    }
 
 
 def table_driven(tree: Tree, path: Path, function: str) -> bool:
@@ -1261,9 +1286,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 0
         buffs = resolve_input(args.buffs_table, "HALCYON_KINDRED_BUFFS_JSON", root / BUFFS_FALLBACK, "native buff table")
         if args.write_buff_flags:
-            flags = packed_table(load_rows(buffs, {"id", "name", "f24", "f2c", "f2d"}))
+            rows = load_rows(buffs, {"id", "name", "f24", "f2c", "f2d"})
+            columns = active_flag_columns(rows)
+            mask = sum(bit for _, bit in columns)
+            flags = packed_table(rows, columns)
             path = root / BUFF_FLAGS
-            rendered = render_buff_flags(path.read_text(encoding="utf-8"), flags)
+            source = path.read_text(encoding="utf-8")
+            if mask != sum(bit for _, bit in FLAG_COLUMNS):
+                existing = parse_buff_flags(Tree(root))
+                if len(existing) == len(flags):
+                    flags = [(old & ~mask) | new for old, new in zip(existing, flags)]
+            rendered = render_buff_flags(source, flags)
             with path.open("w", encoding="utf-8", newline="") as output:
                 output.write(rendered)
             print(f"wrote {len(flags)} buff flags to {BUFF_FLAGS.as_posix()}")

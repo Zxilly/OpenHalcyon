@@ -621,13 +621,60 @@ class ModelTests(unittest.TestCase):
             self.assertEqual(model.buff_stacks[HERO, 1], expected)
         self.assertEqual(len(model.heroes[HERO].persistent_buffs), 1)
 
-    def test_zero_stack_limit_ends_caine_ammunition(self):
-        ammo = grant(1, min(oracle.CAINE_AMMO_DEFS))
-        hero = self.after(
-            (1.0, wire.OP_APPLY_BUFF_COMPACT, ammo),
+    def test_zero_stack_termination_uses_native_f2e_flag(self):
+        # Native 0xc67218 ends definitions with f2e=1 (e.g. Caine ammo 1203/1204,
+        # Stunned 22, Skye target lock 602) when stacks drop to zero via 0x0442,
+        # 0x0443, or 0x0447, while definitions with f2e=0 (e.g. Amael meter 1371,
+        # Baptiste souls 935, AmbientGold 45, Glaive Bloodsong 411) persist at 0.
+        for definition in (22, 602, 1203, 1204):
+            with self.subTest(ends=definition):
+                self.assertTrue(oracle.buff_ends_on_zero_stacks(definition))
+                extended = grant(1, definition) + struct.pack(">H4I", 4, 0, 0, 0, 0)
+                after_cap = self.after(
+                    (1.0, wire.OP_APPLY_BUFF_EXTENDED, extended),
+                    (2.0, oracle.OP_MODIFY_BUFF_MAX_STACKS, struct.pack(">III", HERO, 1, 0)),
+                )
+                self.assertEqual(after_cap.persistent_buffs, ())
+
+                after_set = self.after(
+                    (1.0, wire.OP_APPLY_BUFF_EXTENDED, extended),
+                    (2.0, oracle.OP_MODIFY_BUFF_STACK, struct.pack(">III", HERO, 1, 0)),
+                )
+                self.assertEqual(after_set.persistent_buffs, ())
+
+                after_dec = self.after(
+                    (1.0, wire.OP_APPLY_BUFF_EXTENDED, extended),
+                    (2.0, oracle.OP_DECREMENT_BUFF_STACK, struct.pack(">III", HERO, 1, 4)),
+                )
+                self.assertEqual(after_dec.persistent_buffs, ())
+
+        # 0xc67c30 skips 0xc67218 when stacks are already <= limit (0 <= 0).
+        zero_extended = grant(1, 22) + struct.pack(">H4I", 0, 0, 0, 0, 0)
+        still_zero = self.after(
+            (1.0, wire.OP_APPLY_BUFF_EXTENDED, zero_extended),
             (2.0, oracle.OP_MODIFY_BUFF_MAX_STACKS, struct.pack(">III", HERO, 1, 0)),
         )
-        self.assertEqual(hero.persistent_buffs, ())
+        self.assertEqual([b.instance for b in still_zero.persistent_buffs], [1])
+
+        for definition in (45, 411, 935, 1371):
+            with self.subTest(persists=definition):
+                self.assertFalse(oracle.buff_ends_on_zero_stacks(definition))
+                extended = grant(1, definition) + struct.pack(">H4I", 4, 0, 0, 0, 0)
+                for op, payload in (
+                    (oracle.OP_MODIFY_BUFF_MAX_STACKS, struct.pack(">III", HERO, 1, 0)),
+                    (oracle.OP_MODIFY_BUFF_STACK, struct.pack(">III", HERO, 1, 0)),
+                    (oracle.OP_DECREMENT_BUFF_STACK, struct.pack(">III", HERO, 1, 4)),
+                ):
+                    model = model_of(
+                        (0.0, wire.OP_HERO_SPAWN, hero_spawn()),
+                        (1.0, wire.OP_APPLY_BUFF_EXTENDED, extended),
+                        (2.0, op, payload),
+                    )
+                    self.assertEqual([b.instance for b in model.heroes[HERO].persistent_buffs], [1])
+                    self.assertEqual(model.buff_stacks[HERO, 1].count, 0)
+
+        # Unlisted extensions outside the native table do not auto-terminate.
+        self.assertFalse(oracle.buff_ends_on_zero_stacks(UNLISTED_DEFINITION))
 
     def test_dying_or_dead_hero_ignores_face_dir(self):
         def face(x):

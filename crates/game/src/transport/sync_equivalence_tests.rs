@@ -20,10 +20,10 @@ use halcyon_protocol::{
     HeroSpawnBody, ImpactBody, InitCooldownBody, InvalidateTalentBody, ItemGrantBody, ItemStack,
     ItemStacks, LevelUpBody, MatchSettingsBody, MinimapSpawnPhase, ModifyAbilityChargesBody,
     ModifyBuffMaxStacksBody, ModifyCooldownBody, ModifyGameModeVarBody, ModifyVisibilityBody,
-    MoveAndFaceBody, MoveToBody, OrbitAction, OverrideAbilityBody, PlayPointAbilityBody,
-    PlayTargetAbilityBody, PositionBody, ProjectileAction, ResourceChange, RespawnTimerBody,
-    SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody, StopActorBody, TalentSelection,
-    TeleportToBody, UnequipTalentBody, ZoneAction,
+    MoveAndFaceBody, MoveToBody, NativeBuffFlags, OrbitAction, OverrideAbilityBody,
+    PlayPointAbilityBody, PlayTargetAbilityBody, PositionBody, ProjectileAction, ResourceChange,
+    RespawnTimerBody, SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody, StopActorBody,
+    TalentSelection, TeleportToBody, UnequipTalentBody, ZoneAction,
 };
 use halcyon_sim::{
     AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, NativeItemStat, Position,
@@ -1518,19 +1518,23 @@ impl WireClientModel {
             if let Some(actor) = self.actors.get_mut(&stack.target)
                 && let Some(buff) = actor.buffs.get_mut(&stack.instance)
             {
-                if stack.count == 0 && caine_ammo_capacity(buff.prefix.definition).is_some() {
-                    actor.buffs.remove(&stack.instance);
+                let requested = if stack.suffix.first() == Some(&0) {
+                    // The native mode byte follows the count. Zero adds.
+                    buff.stacks.saturating_add_signed(stack.count as i32)
                 } else {
-                    let requested = if stack.suffix.first() == Some(&0) {
-                        // The native mode byte follows the count. Zero adds.
-                        buff.stacks.saturating_add_signed(stack.count as i32)
-                    } else {
-                        stack.count
-                    };
-                    // The setter `0xc67518` clamps every write to the stored limit.
-                    buff.stacks = buff
-                        .max_stacks
-                        .map_or(requested, |max| requested.min(max.into()));
+                    stack.count
+                };
+                // The setter `0xc67518` clamps every write to the stored limit.
+                buff.stacks = buff
+                    .max_stacks
+                    .map_or(requested, |max| requested.min(max.into()));
+                // Native `0xc049cc -> 0xc6b0e0 -> 0xc67218`: when the requested count is
+                // zero, definition byte `+0x2e` decides whether the buff ends.
+                if requested == 0
+                    && NativeBuffFlags::from_raw(buff.prefix.definition)
+                        .is_some_and(NativeBuffFlags::ends_on_zero_stacks)
+                {
+                    actor.retain_buffs(|b| b.prefix.instance != stack.instance);
                 }
             }
         } else if message.is(Opcode::ModifyBuffMaxStacks) {
@@ -1544,17 +1548,29 @@ impl WireClientModel {
                 let max = u32::from(limit.native_max_stacks());
                 if buff.stacks > max {
                     buff.stacks = max;
-                    // At zero, definition byte `+0x2e` decides whether the buff ends. The
-                    // model only knows that about Caine's ammunition, as for `0x0443`.
-                    if max == 0 && caine_ammo_capacity(buff.prefix.definition).is_some() {
-                        actor.buffs.remove(&limit.instance);
+                    // Native `0xc67218` checks definition byte `+0x2e` when stacks reach zero.
+                    if max == 0
+                        && NativeBuffFlags::from_raw(buff.prefix.definition)
+                            .is_some_and(NativeBuffFlags::ends_on_zero_stacks)
+                    {
+                        actor.retain_buffs(|b| b.prefix.instance != limit.instance);
                     }
                 }
             }
         } else if message.is(Opcode::DecrementBuffStack) {
+            // Native `0xc01108 -> 0xc6b080 -> 0xc671f8 -> 0xc67218`: subtracts clamped at
+            // zero, then checks definition byte `+0x2e` when the new count is zero.
             let dec = DecrementBuffStackBody::read_exact_or_padded(&message.body).unwrap();
-            if let Some(buff) = self.buff_mut(dec.target, dec.instance) {
+            if let Some(actor) = self.actors.get_mut(&dec.target)
+                && let Some(buff) = actor.buffs.get_mut(&dec.instance)
+            {
                 buff.stacks = buff.stacks.saturating_sub(dec.count);
+                if buff.stacks == 0
+                    && NativeBuffFlags::from_raw(buff.prefix.definition)
+                        .is_some_and(NativeBuffFlags::ends_on_zero_stacks)
+                {
+                    actor.retain_buffs(|b| b.prefix.instance != dec.instance);
+                }
             }
         } else if let Some(mutation) = message.buff_mutation() {
             match mutation.change {
@@ -4401,11 +4417,92 @@ fn a_lower_stack_limit_truncates_to_sixteen_bits_and_caps_later_writes() {
     model.ingest(&[write(9, &[0, 0])], 5);
     assert_eq!(stacks(&model), (3, Some(3)));
 
-    // An emptied Caine magazine ends its buff, as it does for `0x0443`.
+    // Native byte `+0x2e` decides whether reaching zero stacks ends the buff across
+    // `0x0442`, `0x0443`, and `0x0447` (`0xc67218`), not only for Caine's ammunition.
+    for def in [
+        BuffDefinition::CaineAmmoPerk,
+        BuffDefinition::CaineAmmoPerkTalent,
+        BuffDefinition::SkyeLockedOnTarget,
+        BuffDefinition::Stunned,
+    ] {
+        let mut model = declared_hero();
+        let granted = grant_with_extras(def, INSTANCE, -1., extras(6));
+        model.ingest(&[granted, limit(0)], 0);
+        assert!(
+            model.actors[&FIRST_HERO_ACTOR].buffs.is_empty(),
+            "{def:?} (f2e=1) must end when 0x0442 lowers stacks to zero"
+        );
+
+        let mut model = declared_hero();
+        let granted = grant_with_extras(def, INSTANCE, -1., extras(2));
+        model.ingest(&[granted, write(0, &[])], 0);
+        assert!(
+            model.actors[&FIRST_HERO_ACTOR].buffs.is_empty(),
+            "{def:?} (f2e=1) must end when 0x0443 sets stacks to zero"
+        );
+
+        let mut model = declared_hero();
+        let granted = grant_with_extras(def, INSTANCE, -1., extras(2));
+        let dec = DecrementBuffStackBody {
+            target: FIRST_HERO_ACTOR,
+            instance: INSTANCE,
+            count: 2,
+        }
+        .encode();
+        model.ingest(&[granted, dec], 0);
+        assert!(
+            model.actors[&FIRST_HERO_ACTOR].buffs.is_empty(),
+            "{def:?} (f2e=1) must end when 0x0447 decrements stacks to zero"
+        );
+    }
+
+    // Native `0xc67c30` skips `0xc67218` when current stacks are already `<= limit`,
+    // so an `f2e=1` buff already at zero stacks survives `0x0442(0)`.
     let mut model = declared_hero();
-    let ammo = grant_with_extras(BuffDefinition::CaineAmmoPerk, INSTANCE, -1., extras(6));
-    model.ingest(&[ammo, limit(0)], 0);
-    assert!(model.actors[&FIRST_HERO_ACTOR].buffs.is_empty());
+    let granted = grant_with_extras(BuffDefinition::Stunned, INSTANCE, -1., extras(0));
+    model.ingest(&[granted, limit(0)], 0);
+    assert_eq!(stacks(&model), (0, Some(0)));
+
+    // Definitions with `f2e=0` stay active at zero stacks across `0x0442`, `0x0443`, `0x0447`.
+    for def in [
+        BuffDefinition::AmaelEmpowerMeter,
+        BuffDefinition::BaptistePerkSoulStacks,
+        BuffDefinition::GlaiveAbilityPerkBloodsong,
+        BuffDefinition::SawHeroicPerkSpinUp,
+    ] {
+        let mut model = declared_hero();
+        let granted = grant_with_extras(def, INSTANCE, -1., extras(4));
+        model.ingest(&[granted, limit(0)], 0);
+        assert_eq!(
+            stacks(&model),
+            (0, Some(0)),
+            "{def:?} (f2e=0) must persist at zero stacks after 0x0442(0)"
+        );
+
+        let mut model = declared_hero();
+        let granted = grant_with_extras(def, INSTANCE, -1., extras(4));
+        model.ingest(&[granted, write(0, &[])], 0);
+        assert_eq!(
+            stacks(&model),
+            (0, None),
+            "{def:?} (f2e=0) must persist at zero stacks after 0x0443(0)"
+        );
+
+        let mut model = declared_hero();
+        let granted = grant_with_extras(def, INSTANCE, -1., extras(4));
+        let dec = DecrementBuffStackBody {
+            target: FIRST_HERO_ACTOR,
+            instance: INSTANCE,
+            count: 4,
+        }
+        .encode();
+        model.ingest(&[granted, dec], 0);
+        assert_eq!(
+            stacks(&model),
+            (0, None),
+            "{def:?} (f2e=0) must persist at zero stacks after 0x0447(4)"
+        );
+    }
 }
 
 #[test]

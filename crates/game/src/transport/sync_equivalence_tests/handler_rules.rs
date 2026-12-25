@@ -541,8 +541,14 @@ fn buff_compact_extended_duration_refresh_and_stack_modes_follow_native_rules() 
     );
 
     let mut model = declared_hero();
+    // `SawHeroicPerkSpinUp` has `f2e = 0`, so saturating to zero stacks preserves the buff.
+    assert!(
+        !BuffDefinition::SawHeroicPerkSpinUp
+            .native_flags()
+            .ends_on_zero_stacks()
+    );
     let extended = grant_with_extras(
-        BuffDefinition::Stunned,
+        BuffDefinition::SawHeroicPerkSpinUp,
         2,
         4.,
         Some(BuffExtras {
@@ -586,7 +592,7 @@ fn buff_compact_extended_duration_refresh_and_stack_modes_follow_native_rules() 
     assert!(hero(&mut model).buffs.contains_key(&3));
 
     // 0x0443 stack updates: mode 0 adds (signed delta), non-zero sets absolute,
-    // and Caine ammo count 0 removes the instance.
+    // and reaching zero ends definitions with native byte +0x2e set (`0xc67218`).
     model.ingest(
         &[
             stack(2, 2, 0),
@@ -900,12 +906,23 @@ fn decrement_buff_stack_saturates_at_zero_and_ignores_missing_instance() {
     let mut model = declared_hero();
     model.ingest(
         &[
+            // `SawHeroicPerkSpinUp` has `f2e = 0`: saturating to zero preserves the buff.
             grant_with_extras(
-                BuffDefinition::Stunned,
+                BuffDefinition::SawHeroicPerkSpinUp,
                 10,
                 5.,
                 Some(BuffExtras {
                     stacks: 5,
+                    words: [0; 4],
+                }),
+            ),
+            // `Stunned` has `f2e = 1`: decrementing to zero ends the buff (`0xc671f8 -> 0xc67218`).
+            grant_with_extras(
+                BuffDefinition::Stunned,
+                11,
+                5.,
+                Some(BuffExtras {
+                    stacks: 2,
                     words: [0; 4],
                 }),
             ),
@@ -916,9 +933,10 @@ fn decrement_buff_stack_saturates_at_zero_and_ignores_missing_instance() {
     );
     assert_eq!(hero(&mut model).buffs[&10].stacks, 3);
 
-    // Subtracting more than the remaining stacks saturates at zero without removing the buff.
-    model.ingest(&[dec(10, 10)], 2);
+    // Subtracting more than remaining stacks saturates at zero: f2e=0 stays, f2e=1 ends.
+    model.ingest(&[dec(10, 10), dec(11, 5)], 2);
     assert_eq!(hero(&mut model).buffs[&10].stacks, 0);
+    assert!(!hero(&mut model).buffs.contains_key(&11));
 }
 
 #[test]
