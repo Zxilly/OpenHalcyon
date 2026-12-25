@@ -16,7 +16,7 @@ mod stamina_tests;
 const ATTRIBUTE_XP_REQUIRED: u8 = 39;
 /// Minimum incremental `0x041D` resource delta (`>= 0.2`) to allow valid Lv1 5v5 natural HP/Energy
 /// regen (`~0.28..0.31/s`) while filtering per-tick `+0.006..+0.091` micro-spam (`#213`/`#219`).
-const MIN_INCREMENTAL_RESOURCE_DELTA: f32 = 0.2;
+pub(crate) const MIN_INCREMENTAL_RESOURCE_DELTA: f32 = 0.2;
 
 /// Restore public values when a previously registered ARAL enemy returns to sight.
 pub(super) fn append_revealed_bars(out: &mut Vec<Message>, hero: ActorView<'_>) {

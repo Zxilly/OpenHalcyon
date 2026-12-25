@@ -783,7 +783,7 @@ impl Room {
         let tick = self.world.tick;
         let mut combined_per_seat: Vec<Option<(u8, Batch)>> = Vec::with_capacity(seat_frames.len());
         let standard_blitz = self.is_standard_blitz();
-        let aral = self.world.is_aral_lane().then_some(&self.world);
+        let hp_cap_world = (self.world.is_aral_lane() || standard_blitz).then_some(&self.world);
         for (seat_idx, mut frame) in seat_frames.into_iter().enumerate() {
             // Leave room for HP reconciliation after observed impacts and
             // before the final cleanup/clock phase.
@@ -816,7 +816,7 @@ impl Room {
             }
             if let Some(view) = self.scene_views.get_mut(seat_idx) {
                 view.mirror
-                    .observe_frame(&combined, tick, applied_items, aral);
+                    .observe_frame(&combined, tick, applied_items, hp_cap_world);
                 if self.known_queue == Some(KnownQueue::SoloBots) && self.world.is_5v5_enabled() {
                     view.mirror.observe_rise_frame(&self.world, &combined);
                 }

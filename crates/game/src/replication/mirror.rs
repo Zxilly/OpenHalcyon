@@ -815,6 +815,8 @@ pub(crate) struct MirroredActor {
     /// process-global `MinimapIcon` pool slot on `0x0430`.
     pub(crate) client_dead_via_0430: bool,
     pub(crate) last_known_hp: f32,
+    /// Negative while this seat has no known energy balance.
+    pub(crate) last_known_energy: f32,
     pub(crate) last_known_pos: Position,
     pub(crate) predicted_pos: Position,
     pub(crate) predicted_tick: u64,
@@ -824,6 +826,9 @@ pub(crate) struct MirroredActor {
     flat_decay_active: bool,
     pub(crate) inventory_instances: halcyon_protocol::ItemStacks,
     pub(crate) shields: ActorShieldState,
+    /// Shield balance after every wire record so far. Frame assembly advances
+    /// `shields` ahead of the batch, so 041E absorption needs its own copy.
+    hp_shields: ActorShieldState,
     /// Last advertised expiry by instance. Explicit mutations retire entries.
     pub(crate) active_buffs: HashMap<u32, u64>,
     lance_strafing: Option<u32>,
@@ -855,9 +860,9 @@ impl MirroredActor {
     // ARAL 00 #47715 still sends all 4.46 HP when less than one point
     // is missing. Clamp each published change before a later impact in
     // the same frame. Only the public maximum may be read through fog.
-    fn cap_aral_hp(&mut self, id: u32, aral: Option<&World>) {
+    fn cap_hero_hp(&mut self, id: u32, hp_cap_world: Option<&World>) {
         if self.is_hero
-            && let Some(world) = aral
+            && let Some(world) = hp_cap_world
             && let Some(index) = world.entities.gameplay_index(id)
         {
             self.last_known_hp = if self.dead {
@@ -866,6 +871,45 @@ impl MirroredActor {
                 self.last_known_hp.min(world.entities.max_hp(index))
             };
         }
+    }
+
+    fn cap_hero_energy(&mut self, id: u32, world: Option<&World>) {
+        if self.is_hero
+            && let Some(world) = world
+            && let Some(index) = world.entities.gameplay_index(id)
+        {
+            self.last_known_energy = self.last_known_energy.min(world.entities.max_energy(index));
+        }
+    }
+
+    fn apply_hp_shield_resource(&mut self, change: &ResourceChange) {
+        let value = match change.resource() {
+            ActorResource::Barrier => &mut self.hp_shields.barrier,
+            ActorResource::FortifiedHealth => &mut self.hp_shields.fortified_health,
+            _ => return,
+        };
+        let balance = if change.set_mode != 0 {
+            change.value
+        } else {
+            *value + change.value
+        };
+        *value = balance.max(0.0);
+    }
+
+    /// The operand includes damage taken by shields. Barrier absorbs first,
+    /// then fortified health takes half of what is left.
+    fn health_after_absorption(&mut self, operand: f32) -> f32 {
+        if operand >= 0.0 {
+            return operand;
+        }
+        let mut damage = -operand;
+        let blocked = self.hp_shields.barrier.min(damage);
+        self.hp_shields.barrier -= blocked;
+        damage -= blocked;
+        let fortified = self.hp_shields.fortified_health.min(damage * 0.5);
+        self.hp_shields.fortified_health -= fortified;
+        damage -= fortified;
+        -damage
     }
 
     /// The ordinary mirror already holds the destination. A stun interrupt
@@ -1108,6 +1152,8 @@ impl ClientActorMirror {
                         barrier: spawn.barrier,
                         fortified_health: spawn.fortified_health,
                     };
+                    actor.hp_shields = actor.shields;
+                    actor.last_known_energy = spawn.energy;
                 }
             }
             Some(Opcode::EntitySpawn) => {
@@ -1143,6 +1189,7 @@ impl ClientActorMirror {
                 );
                 if let Some(actor) = self.actors.get_mut(&id) {
                     actor.shields.barrier = spawn.barrier();
+                    actor.hp_shields.barrier = spawn.barrier();
                 }
                 if let Some(unit) = rise::RiseUnit::declared(spawn)
                     && let Some(actor) = self.actors.get_mut(&id)
@@ -1186,6 +1233,7 @@ impl ClientActorMirror {
                 dead,
                 client_dead_via_0430: false,
                 last_known_hp,
+                last_known_energy: -1.0,
                 last_known_pos: pos,
                 predicted_pos: pos,
                 predicted_tick: tick,
@@ -1195,6 +1243,7 @@ impl ClientActorMirror {
                 flat_decay_active: false,
                 inventory_instances: Default::default(),
                 shields: ActorShieldState::default(),
+                hp_shields: ActorShieldState::default(),
                 active_buffs: HashMap::new(),
                 lance_strafing: None,
                 rise_homeguard: None,
@@ -1227,7 +1276,7 @@ impl ClientActorMirror {
         self.observe_with_limits(message, tick, None);
     }
 
-    fn observe_with_limits(&mut self, message: &Message, tick: u64, aral: Option<&World>) {
+    fn observe_with_limits(&mut self, message: &Message, tick: u64, hp_cap_world: Option<&World>) {
         match message.known_opcode() {
             Some(Opcode::HeroSpawn | Opcode::EntitySpawn) => {
                 self.observe_declaration(message, tick, true);
@@ -1282,6 +1331,16 @@ impl ClientActorMirror {
                     && actor.last_known_hp > 0.0
                 {
                     actor.last_known_hp = (actor.last_known_hp + attr.value).max(0.0);
+                }
+                let energy = halcyon_sim::NativeItemStat::Energy;
+                if attr.index == energy.wire_index()
+                    && attr.layer == energy.layer()
+                    && attr.set_mode == 0
+                    && actor.is_hero
+                    && !actor.dead
+                    && actor.last_known_energy >= 0.0
+                {
+                    actor.last_known_energy = (actor.last_known_energy + attr.value).max(0.0);
                 }
                 if attr.index != MOVE_SPEED_ATTRIBUTE_INDEX {
                     return;
@@ -1528,6 +1587,15 @@ impl ClientActorMirror {
                         y: body.position[2],
                     };
                     actor.last_known_hp = -1.0;
+                    // Respawning refills energy without its own record.
+                    actor.last_known_energy = if actor.is_hero
+                        && let Some(world) = hp_cap_world
+                        && let Some(index) = world.entities.gameplay_index(id)
+                    {
+                        world.entities.max_energy(index)
+                    } else {
+                        -1.0
+                    };
                     if let Some(hero) = &mut actor.hero {
                         hero.place_at_respawn_pad(body.position);
                         hero.death = HeroDeathState::Alive;
@@ -1582,6 +1650,7 @@ impl ClientActorMirror {
                     actor.pending_attack = None;
                     actor.slow_grants.clear();
                     actor.shields = ActorShieldState::default();
+                    actor.hp_shields = ActorShieldState::default();
                 }
             }
             Some(Opcode::ActorDead) => {
@@ -1620,15 +1689,17 @@ impl ClientActorMirror {
                     && let Some(id) = change.actor.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                 {
+                    actor.apply_hp_shield_resource(&change);
                     let value = match change.resource() {
                         // ARAL 04 #62200..67222. An out-of-combat pulse
                         // on a dead hero leaves the corpse at zero until 0432.
-                        ActorResource::Hp
+                        ActorResource::Hp | ActorResource::Energy
                             if actor.dead && actor.hero.is_some() && change.set_mode == 0 =>
                         {
                             return;
                         }
                         ActorResource::Hp => &mut actor.last_known_hp,
+                        ActorResource::Energy => &mut actor.last_known_energy,
                         ActorResource::SecondaryResource => {
                             if let Some(hero) = &mut actor.hero {
                                 // Stamina pulses continue even at capacity.
@@ -1651,8 +1722,10 @@ impl ClientActorMirror {
                     } else if *value >= 0.0 {
                         *value = (*value + change.value).max(0.0);
                     }
-                    if change.resource() == ActorResource::Hp {
-                        actor.cap_aral_hp(id, aral);
+                    match change.resource() {
+                        ActorResource::Hp => actor.cap_hero_hp(id, hp_cap_world),
+                        ActorResource::Energy => actor.cap_hero_energy(id, hp_cap_world),
+                        _ => {}
                     }
                 }
             }
@@ -1662,8 +1735,9 @@ impl ClientActorMirror {
                     && let Some(actor) = self.actors.get_mut(&id)
                     && actor.last_known_hp >= 0.0
                 {
-                    actor.last_known_hp = (actor.last_known_hp + impact.operand).max(0.0);
-                    actor.cap_aral_hp(id, aral);
+                    let delta = actor.health_after_absorption(impact.operand);
+                    actor.last_known_hp = (actor.last_known_hp + delta).max(0.0);
+                    actor.cap_hero_hp(id, hp_cap_world);
                 }
             }
             Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
@@ -1837,7 +1911,7 @@ impl ClientActorMirror {
         batch: &[Message],
         tick: u64,
         mut applied_items: usize,
-        aral: Option<&World>,
+        hp_cap_world: Option<&World>,
     ) {
         for message in batch {
             match message.known_opcode() {
@@ -1861,14 +1935,44 @@ impl ClientActorMirror {
                         )
                     }) =>
                 {
-                    continue;
+                    // Only the absorption balance still has to follow wire order.
+                    if let Some(change) = ResourceChange::read(message)
+                        && let Some(id) = change.actor.checked_sub(1499)
+                        && let Some(actor) = self.actors.get_mut(&id)
+                    {
+                        actor.apply_hp_shield_resource(&change);
+                    }
                 }
                 Some(Opcode::ModifyActorAttribute)
                     if AttributeChange::read(message).is_some_and(|a| a.set_mode == 0) =>
                 {
                     continue;
                 }
-                _ => self.observe_with_limits(message, tick, aral),
+                _ => self.observe_with_limits(message, tick, hp_cap_world),
+            }
+        }
+        if let Some(world) = hp_cap_world
+            && !world.is_aral_lane()
+        {
+            self.observe_blitz_levels(world, batch);
+        }
+    }
+
+    /// A level raises current HP without a health record. Read the result after
+    /// the whole batch, because a pulse later in it is already in the world.
+    fn observe_blitz_levels(&mut self, world: &World, batch: &[Message]) {
+        for message in batch {
+            if message.known_opcode() == Some(Opcode::LevelUp)
+                && let Ok(level) =
+                    halcyon_protocol::LevelUpBody::read_exact_or_padded(&message.body)
+                && let Some(id) = level.actor.checked_sub(1499)
+                && let Some(actor) = self.actors.get_mut(&id)
+                && actor.is_hero
+                && !actor.dead
+                && let Some(index) = world.entities.gameplay_index(id)
+                && world.entities.hp(index) > 0.0
+            {
+                actor.last_known_hp = world.entities.hp(index);
             }
         }
     }
@@ -1979,6 +2083,7 @@ impl ClientActorMirror {
             actor.dead = false;
             actor.client_dead_via_0430 = false;
             actor.last_known_hp = -1.0;
+            actor.last_known_energy = -1.0;
             actor.last_known_pos = pos;
             actor.predicted_pos = pos;
             actor.predicted_tick = tick;
@@ -4265,5 +4370,97 @@ mod tests {
         ));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].known_opcode(), Some(Opcode::MoveToCorrection));
+    }
+
+    fn blitz_hero(hp: f32, max_hp: f32, barrier: f32) -> (World, ClientActorMirror) {
+        let mut world = World::new(3, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_blitz().unwrap();
+        world.tick = 1;
+        world.entities.set_max_hp(0, max_hp);
+        world.entities.set_hp(0, hp);
+        let mut spawn = HeroSpawnBody::new(243, 0, 1500, 1, 17);
+        (spawn.hp, spawn.max_hp, spawn.barrier) = (hp, max_hp, barrier);
+        let mut mirror = ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), 0, true);
+        (world, mirror)
+    }
+
+    fn impact(operand: f32) -> Message {
+        Message::health_impact(
+            1500,
+            1501,
+            operand,
+            messages::STANDARD_PRESENTATION,
+            halcyon_protocol::HealthImpactType::Weapon.raw(),
+            0,
+        )
+    }
+
+    fn assert_reconciled(world: &World, mirror: &mut ClientActorMirror) {
+        let mut out = Vec::new();
+        super::super::hero_progress::reconcile_hp(world, mirror, &mut out);
+        assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn blitz_barrier_absorbs_an_impact_before_health() {
+        let (world, mut mirror) = blitz_hero(700.0, 1000.0, 200.0);
+        mirror.observe_frame(&[impact(-150.0)], 1, 0, Some(&world));
+        let actor = mirror.get(1).unwrap();
+        assert_eq!(actor.last_known_hp, 700.0);
+        assert_eq!(actor.hp_shields.barrier, 50.0);
+        // Frame assembly owns the presented balance.
+        assert_eq!(actor.shields.barrier, 200.0);
+        assert_reconciled(&world, &mut mirror);
+    }
+
+    #[test]
+    fn a_shield_granted_between_impacts_only_absorbs_the_later_one() {
+        let (mut world, mut mirror) = blitz_hero(700.0, 1000.0, 0.0);
+        world.entities.set_hp(0, 610.0);
+        let fortified = ResourceChange {
+            actor: 1500,
+            value: 30.0,
+            index: ActorResource::FortifiedHealth.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        };
+        let batch = [impact(-50.0), fortified.message(), impact(-70.0)];
+        mirror.observe_frame(&batch, 1, 0, Some(&world));
+        assert_eq!(mirror.get(1).unwrap().last_known_hp, 610.0);
+        assert_eq!(mirror.get(1).unwrap().hp_shields.fortified_health, 0.0);
+        assert_reconciled(&world, &mut mirror);
+    }
+
+    #[test]
+    fn blitz_overheal_stops_at_the_public_maximum() {
+        let (mut world, mut mirror) = blitz_hero(980.0, 1000.0, 0.0);
+        world.entities.set_hp(0, 1000.0);
+        mirror.observe_frame(&[impact(80.0)], 1, 0, Some(&world));
+        assert_eq!(mirror.get(1).unwrap().last_known_hp, 1000.0);
+        assert_reconciled(&world, &mut mirror);
+    }
+
+    #[test]
+    fn blitz_level_includes_a_pulse_from_the_same_frame_once() {
+        let (mut world, mut mirror) = blitz_hero(700.0, 1000.0, 0.0);
+        world.entities.set_max_hp(0, 1080.0);
+        world.entities.set_hp(0, 785.0);
+        let level = halcyon_protocol::LevelUpBody {
+            actor: 1500,
+            operand: 2,
+        };
+        let pulse = ResourceChange {
+            actor: 1500,
+            value: 5.0,
+            index: ActorResource::Hp.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        };
+        let batch = [level.encode_padded(), pulse.message()];
+        mirror.observe_frame(&batch, 1, 0, Some(&world));
+        assert_eq!(mirror.get(1).unwrap().last_known_hp, 785.0);
+        assert_reconciled(&world, &mut mirror);
     }
 }
