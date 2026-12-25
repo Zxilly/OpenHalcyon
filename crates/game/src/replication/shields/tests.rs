@@ -913,3 +913,145 @@ async fn entering_sight_uses_signed_delta_for_barrier() {
     }
     assert_shields_only_in_spawn(&hero_opening(&room), state(60., 0.));
 }
+
+#[tokio::test]
+async fn rise_tony_barrier_break_and_same_hit_reproc_emits_full_impact_then_new_barrier() {
+    use crate::protocol_invariants_tests::confirm_solo_roster;
+    use halcyon_types::BotDifficulty;
+    const ROSTER: [&str; 10] = [
+        "Tony", "Skye", "Inara", "Alpha", "Ardan", "Amael", "Tony", "Idris", "Varya", "Baron",
+    ];
+    let (_rooms, _id, shared, mut rx, _opening) = confirm_solo_roster(
+        "5v5_bots_solo",
+        Some(&ROSTER),
+        Some(BotDifficulty::Medium),
+        Some(20261124),
+    );
+    let mut room = shared.lock().unwrap();
+    // Seed mirror with Tony's residual 18.0 live barrier (from an earlier perk proc).
+    replicate(&mut room, state(18.0, 0.0), &[]);
+    let _ = collect(&mut rx);
+
+    // Next tick: an incoming hit breaks the live 18.0 barrier and deals 30.9053 HP
+    // damage, triggering Tony's perk to re-proc a fresh 134.0 barrier on the same hit.
+    // Mitigation snapshots shield_after = 0.0 and absorbed = 18.0 before the re-proc.
+    let hp_loss = 30.9053_f32;
+    let absorbed = 18.0_f32;
+    let hit = Event::Combat(CombatEvent::Damage {
+        source: 2,
+        target: 1,
+        projectile: None,
+        effect: ImpactEffect::Standard,
+        amount: hp_loss,
+        hp: 1116.4985,
+        presentation: Some(DamagePresentation {
+            origin: DamageOrigin::BasicAttack,
+            school: DamageSchool::Weapon,
+            source_kind: Some(Kind::Hero),
+            basic_projectile_release_tick: None,
+            critical: false,
+            unclamped_hp_damage: hp_loss,
+            absorbed,
+            shield_before: state(absorbed, 0.0),
+            shield_after: state(0.0, 0.0),
+        }),
+    });
+    replicate(&mut room, state(134.0, 0.0), &[hit]);
+    let batch = collect(&mut rx);
+    assert_eq!(batch.len(), 2, "expected 0x041E followed by 0x041D +134.0");
+    let impact = ImpactBody::read_body(&batch[0].body).unwrap();
+    assert!((impact.operand - -(hp_loss + absorbed)).abs() < 1e-4);
+    let grant = ResourceChange::read(&batch[1]).unwrap();
+    assert_eq!(
+        (grant.resource(), grant.set_mode, grant.value),
+        (ActorResource::Barrier, 0, 134.0)
+    );
+
+    // Client replay simulation: barrier absorbs 18.0, HP loses exactly 30.9053,
+    // then +134.0 restores barrier to 134.0.
+    let mut client_hp = 1147.4038_f32;
+    let mut client_barrier = 18.0_f32;
+    let dmg = -impact.operand;
+    let blocked = client_barrier.min(dmg);
+    client_barrier -= blocked;
+    client_hp -= dmg - blocked;
+    client_barrier += grant.value;
+    assert!((client_hp - (1147.4038 - hp_loss)).abs() < 1e-4);
+    assert!((client_barrier - 134.0).abs() < 1e-4);
+    assert_eq!(
+        room.scene_views[0].mirror.get(1).unwrap().shields,
+        state(134.0, 0.0)
+    );
+}
+
+#[tokio::test]
+async fn rise_barrier_expiry_before_same_tick_impact_and_reproc_emits_negative_delta_first() {
+    let (_rooms, _, shared, mut rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+    let mut room = shared.lock().unwrap();
+    // Seed mirror with an existing 18.0 barrier.
+    replicate(&mut room, state(18.0, 0.0), &[]);
+    let _ = collect(&mut rx);
+
+    // Same tick: an unrelated shared impact happens first, then Tony's 18.0 barrier
+    // expires before a 0x041E -30.9053 hit that re-procs a +134.0 barrier.
+    let unrelated = Event::Combat(CombatEvent::Damage {
+        source: 1,
+        target: 2,
+        projectile: None,
+        effect: ImpactEffect::Standard,
+        amount: 25.0,
+        hp: 500.0,
+        presentation: Some(DamagePresentation {
+            origin: DamageOrigin::BasicAttack,
+            school: DamageSchool::Weapon,
+            source_kind: Some(Kind::Hero),
+            basic_projectile_release_tick: None,
+            critical: false,
+            unclamped_hp_damage: 25.0,
+            absorbed: 0.0,
+            shield_before: state(0.0, 0.0),
+            shield_after: state(0.0, 0.0),
+        }),
+    });
+    let hit = damage(2, state(0.0, 0.0), state(0.0, 0.0), 30.9053);
+    replicate(&mut room, state(134.0, 0.0), &[unrelated, hit]);
+
+    let tony_records: Vec<_> = collect(&mut rx)
+        .into_iter()
+        .filter(|m| {
+            ResourceChange::read(m).is_some_and(|c| c.actor == 1500)
+                || (m.is(Opcode::HealthImpact)
+                    && ImpactBody::read_body(&m.body).is_ok_and(|b| b.target == 1500))
+        })
+        .collect();
+    assert_eq!(
+        tony_records.len(),
+        3,
+        "expected -18.0 expiry, then 0x041E -30.9053, then +134.0 grant"
+    );
+    let expiry = ResourceChange::read(&tony_records[0]).unwrap();
+    assert_eq!(
+        (expiry.resource(), expiry.set_mode, expiry.value),
+        (ActorResource::Barrier, 0, -18.0)
+    );
+    let impact = ImpactBody::read_body(&tony_records[1].body).unwrap();
+    assert!((impact.operand - -30.9053).abs() < 1e-4);
+    let grant = ResourceChange::read(&tony_records[2]).unwrap();
+    assert_eq!(
+        (grant.resource(), grant.set_mode, grant.value),
+        (ActorResource::Barrier, 0, 134.0)
+    );
+
+    // Client replay simulation: -18.0 expires barrier to 0 before 0x041E so
+    // the full 30.9053 hits HP, then +134.0 sets barrier to 134.0.
+    let mut client_hp = 600.0_f32;
+    let mut client_barrier = 18.0_f32;
+    client_barrier = (client_barrier + expiry.value).max(0.0);
+    let dmg = -impact.operand;
+    let blocked = client_barrier.min(dmg);
+    client_barrier -= blocked;
+    client_hp -= dmg - blocked;
+    client_barrier += grant.value;
+    assert!((client_hp - (600.0 - 30.9053)).abs() < 1e-4);
+    assert!((client_barrier - 134.0).abs() < 1e-4);
+}

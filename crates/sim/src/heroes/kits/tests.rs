@@ -4311,6 +4311,68 @@ fn tony_perk_barrier_and_lockout_use_separate_deadlines_and_taunt_resets_only_lo
 }
 
 #[test]
+fn tony_barrier_break_with_same_hit_perk_reproc_records_pre_reproc_absorption_and_dirty_delta() {
+    let spec = kit_spec_by_hero_id("Tony").unwrap();
+    // Test both residual barrier (18.0 -> 134.0) and equal-value barrier (134.0 -> 134.0)
+    // so ActorShieldState change detection stays dirty even when start == end.
+    for old_barrier in [18.0_f32, 134.0_f32] {
+        let (mut world, tony, enemy, _) = prepare_hero_matchup(spec, 397);
+        world.entities.set_level(0, 3);
+        *world.entities.bonus_hp_mut(0) = 150.0; // 60 + 22*2 + 0.2*150 = 134.0
+        let until = world.tick + 40;
+        {
+            let status = world.entities.status_mut(0);
+            status.barrier = old_barrier;
+            status.barrier_until = until;
+        }
+        world.entities.sync_shield_state(0, world.tick);
+        let _ = world.take_actor_deltas();
+        world.step();
+        let _ = world.take_actor_deltas();
+
+        let hp_before = world.entities.hp(0);
+        let hit_damage = old_barrier + 30.9053;
+        let mut events = Vec::new();
+        world.hurt(
+            enemy,
+            1,
+            0,
+            hit_damage,
+            crate::DamageSchool::Weapon,
+            &mut events,
+        );
+
+        let damage = events
+            .iter()
+            .find_map(|event| match event {
+                Event::Combat(CombatEvent::Damage {
+                    target,
+                    amount,
+                    presentation: Some(presentation),
+                    ..
+                }) if *target == tony => Some((*amount, *presentation)),
+                _ => None,
+            })
+            .expect("damage event on Tony");
+        assert!((damage.0 - 30.9053).abs() < 1e-3);
+        assert!((damage.1.unclamped_hp_damage - 30.9053).abs() < 1e-3);
+        assert!(
+            (damage.1.absorbed - old_barrier).abs() < 1e-3,
+            "absorbed must reflect the depleted barrier before perk re-proc"
+        );
+        assert!((damage.1.shield_before.barrier - old_barrier).abs() < 1e-3);
+        assert_eq!(damage.1.shield_after.barrier, 0.0);
+        assert!((hp_before - world.entities.hp(0) - 30.9053).abs() < 1e-3);
+        assert!((world.entities.shield_state(0).barrier - 134.0).abs() < 1e-3);
+        world.step();
+        assert!(
+            world.take_actor_deltas().shield_changed.contains(&tony),
+            "shield_changed must stay dirty for old_barrier={old_barrier}"
+        );
+    }
+}
+
+#[test]
 fn tony_mighty_brawler_grants_attack_speed_without_arming_jawbreaker() {
     let data = GameData::builtin();
     for (talent, attack_speed) in [("Talent_Tony_TalentA", 0.1), ("Talent_Tony_TalentC", 0.)] {

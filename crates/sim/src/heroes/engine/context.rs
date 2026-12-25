@@ -3790,11 +3790,15 @@ impl Room<'_> {
     }
 
     /// Hook called inside `apply_damage` for HeroKit fortified HP absorption & perk reactions.
+    ///
+    /// Returns the remaining HP damage together with the actor's shield state
+    /// immediately after barrier/fortified absorption and before any
+    /// `on_take_damage` perk can grant a replacement shield.
     pub(crate) fn kit_modify_incoming_damage(
         &mut self,
         damage: crate::ecs::progression::Contact,
         events: &mut Vec<Event>,
-    ) -> f32 {
+    ) -> (f32, crate::ActorShieldState) {
         let crate::ecs::progression::Contact {
             src: source_id,
             target_idx,
@@ -3803,8 +3807,12 @@ impl Room<'_> {
             tether_share,
             ..
         } = damage;
-        if target_idx >= self.entities.len() || raw <= 0.0 {
-            return raw;
+        if target_idx >= self.entities.len() {
+            return (raw, crate::ActorShieldState::default());
+        }
+        if raw <= 0.0 {
+            self.entities.sync_shield_state(target_idx, self.tick);
+            return (raw, self.entities.shield_state(target_idx));
         }
         let src_idx = self.index(source_id);
         let mut amount = raw;
@@ -3827,7 +3835,8 @@ impl Room<'_> {
                 .and_then(|t| find_talent(&t.id))
                 .is_some_and(|s| s.special == TalentSpecial::TonyImmuneToTaunted)
         {
-            return 0.0;
+            self.entities.sync_shield_state(target_idx, self.tick);
+            return (0.0, self.entities.shield_state(target_idx));
         }
 
         // Catherine Stormguard (B): HeroKit bubble caps burst damage > 7.5% max HP and reflects to nearby enemies.
@@ -3921,6 +3930,12 @@ impl Room<'_> {
             }
             amount -= total_saved;
         }
+        // Snapshot the post-absorption shield balance before on_take_damage
+        // perks (e.g. Tony's heroic perk) can grant a replacement barrier.
+        // Syncing here also marks ActorShieldState changed even if the perk
+        // re-grants the exact same numeric balance on the same hit.
+        self.entities.sync_shield_state(target_idx, tick);
+        let shield_after_absorb = self.entities.shield_state(target_idx);
 
         // Record combat timestamp & trigger on_take_damage perk.
         // A first hit can arrive before Idris has cast and allocated kit state.
@@ -4011,7 +4026,7 @@ impl Room<'_> {
             }
         }
 
-        amount.max(0.0)
+        (amount.max(0.0), shield_after_absorb)
     }
 
     /// Dispatches basic-attack on-hit item passives (`AttackItems` + `passives::on_basic_hit`

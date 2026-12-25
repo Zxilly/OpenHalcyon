@@ -110,19 +110,20 @@ impl Room<'_> {
         let shield_before = self.entities.shield_state(i);
         let outer_tower = self.is_outer_tower(i);
         let remaining = self.spend_barriers(i, n);
-        let remaining = if self.hero_kit_enabled() || self.entities.hero_kit(i).is_some() {
-            self.kit_modify_incoming_damage(
-                Contact {
-                    amount: remaining,
-                    ..ctx
-                },
-                events,
-            )
-        } else {
-            remaining
-        };
+        let (remaining, shield_after) =
+            if self.hero_kit_enabled() || self.entities.hero_kit(i).is_some() {
+                self.kit_modify_incoming_damage(
+                    Contact {
+                        amount: remaining,
+                        ..ctx
+                    },
+                    events,
+                )
+            } else {
+                self.entities.sync_shield_state(i, self.state.tick);
+                (remaining, self.entities.shield_state(i))
+            };
         self.entities.sync_shield_state(i, self.state.tick);
-        let shield_after = self.entities.shield_state(i);
         let absorbed = (shield_before.barrier - shield_after.barrier).max(0.0)
             + (shield_before.fortified_health - shield_after.fortified_health).max(0.0);
         let effect = if origin == crate::DamageOrigin::BasicAttack

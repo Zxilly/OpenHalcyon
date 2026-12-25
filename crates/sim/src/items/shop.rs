@@ -1788,21 +1788,25 @@ impl Room<'_> {
                 .as_deref_mut()
                 .expect("prepared ARAL inventory") = prepared;
         }
-        // Apply the net modifier once. Upgrading an HP component must preserve
-        // missing health when the completed item grants the same HP.
-        let mut delta = EffectDelta::default();
-        for used in &consumed {
-            for &(stat, value) in &self.state.shop.offers[used.kind as usize].bonuses {
-                delta.add(stat, -value);
-            }
-        }
-        for &(stat, value) in &self.state.shop.offers[item as usize].bonuses {
-            delta.add(stat, value);
-        }
         if existing.is_none() {
             self.entities[i].inventory.push(granted);
         }
-        apply_item_delta(self, i, delta);
+        // Apply each consumed component's negative delta before the purchased
+        // item's positive delta so HP/Energy matches sequential client 0x041C
+        // evaluation (clamp-only on negative delta, proportional scaling on
+        // positive delta).
+        for used in &consumed {
+            let mut removed = EffectDelta::default();
+            for &(stat, value) in &self.state.shop.offers[used.kind as usize].bonuses {
+                removed.add(stat, -value);
+            }
+            apply_item_delta(self, i, removed);
+        }
+        let mut added = EffectDelta::default();
+        for &(stat, value) in &self.state.shop.offers[item as usize].bonuses {
+            added.add(stat, value);
+        }
+        apply_item_delta(self, i, added);
         let new_gold = self.entities.gold(i) - price as u32;
         self.entities.set_gold_accounted(
             i,
@@ -3605,5 +3609,83 @@ mod tests {
             assert_eq!(w.entities.gold(0), 0);
             assert_eq!(w.entities[0].stats.weapon, start + bonus);
         }
+    }
+
+    #[test]
+    fn item_upgrade_applies_component_removal_before_grant_matching_sequential_041c() {
+        fn client_041c_step(current: f32, max: f32, delta: f32) -> (f32, f32) {
+            let next_max = max + delta;
+            let next_current = if delta <= 0. {
+                current.min(next_max).max(0.)
+            } else if current > 0. && max > 0. {
+                current + current * (delta / max)
+            } else {
+                current
+            };
+            (next_current, next_max)
+        }
+
+        // HP upgrade: Oakheart (+150 HP) -> Flaregun (+300 HP) while partially damaged.
+        let mut w = World::new(4, 1);
+        w.entities.set_position(0, base(0));
+        w.entities.set_gold(0, 10_000);
+        let oak = w.purchase(1, BasicItem::Oakheart).unwrap();
+        let old_max_hp = w.entities.max_hp(0);
+        let start_hp = old_max_hp - 250.;
+        w.entities.set_hp(0, start_hp);
+
+        let flaregun = w.purchase(1, BasicItem::Flaregun).unwrap();
+        assert_eq!(flaregun.consumed, [oak.granted]);
+
+        let (after_remove_hp, after_remove_max_hp) = client_041c_step(start_hp, old_max_hp, -150.);
+        let (expected_hp, expected_max_hp) =
+            client_041c_step(after_remove_hp, after_remove_max_hp, 300.);
+        let single_net_hp = start_hp + start_hp * (150. / old_max_hp);
+        assert!(
+            (expected_hp - single_net_hp).abs() > 1.,
+            "test setup must distinguish split -150/+300 from net +150"
+        );
+        assert!((w.entities.max_hp(0) - expected_max_hp).abs() < 1e-4);
+        assert!((w.entities.hp(0) - expected_hp).abs() < 1e-4);
+
+        // Energy upgrade: EnergyBattery (+100 Energy) -> VoidBattery (+250 Energy) while partially spent.
+        let battery = w.purchase(1, BasicItem::EnergyBattery).unwrap();
+        let old_max_energy = w.entities.max_energy(0);
+        let start_energy = old_max_energy - 150.;
+        w.entities.set_energy(0, start_energy);
+
+        let void_battery = w.purchase(1, BasicItem::VoidBattery).unwrap();
+        assert_eq!(void_battery.consumed, [battery.granted]);
+
+        let (after_remove_e, after_remove_max_e) =
+            client_041c_step(start_energy, old_max_energy, -100.);
+        let (expected_e, expected_max_e) =
+            client_041c_step(after_remove_e, after_remove_max_e, 250.);
+        let single_net_e = start_energy + start_energy * (150. / old_max_energy);
+        assert!(
+            (expected_e - single_net_e).abs() > 1.,
+            "test setup must distinguish split -100/+250 from net +150"
+        );
+        assert!((w.entities.max_energy(0) - expected_max_e).abs() < 1e-4);
+        assert!((w.entities.energy(0) - expected_e).abs() < 1e-4);
+
+        // Multi-component HP upgrade where removal clamps current HP before the grant scales it.
+        let mut w2 = World::new(4, 1);
+        w2.entities.set_position(0, base(0));
+        w2.entities.set_gold(0, 10_000);
+        let reflex = w2.purchase(1, BasicItem::ReflexBlock).unwrap(); // +150 HP
+        let dragon = w2.purchase(1, BasicItem::Dragonheart).unwrap(); // +350 HP
+        let old_max = w2.entities.max_hp(0);
+        let start = old_max - 50.;
+        w2.entities.set_hp(0, start);
+
+        let crucible = w2.purchase(1, BasicItem::Crucible).unwrap(); // +550 HP
+        assert_eq!(crucible.consumed, [reflex.granted, dragon.granted]);
+
+        let (hp1, max1) = client_041c_step(start, old_max, -150.);
+        let (hp2, max2) = client_041c_step(hp1, max1, -350.);
+        let (exp_hp, exp_max) = client_041c_step(hp2, max2, 550.);
+        assert!((w2.entities.max_hp(0) - exp_max).abs() < 1e-4);
+        assert!((w2.entities.hp(0) - exp_hp).abs() < 1e-4);
     }
 }
