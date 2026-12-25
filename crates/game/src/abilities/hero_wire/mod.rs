@@ -1023,6 +1023,9 @@ pub(crate) struct AbilityWireState {
     // Paid casts outside Rise and ARAL. Their release sends the absolute energy,
     // so a cancelled windup has to send it instead.
     blitz_paid_casts: BTreeSet<(u32, DataAbilitySlot)>,
+    // Energy pulses sent after the abilities of the tick being collected. An
+    // absolute energy record leaves them out, or the client adds them twice.
+    restored_energy: BTreeMap<u32, f32>,
     pub(in crate::abilities) primary_aim: BTreeMap<u32, [f32; 3]>,
     channel_debuff_until: BTreeMap<(u32, u32), u64>,
     churnwalker_chains: BTreeMap<(u32, u32), ActiveChurnwalkerChain>,
@@ -1099,6 +1102,7 @@ impl Default for AbilityWireState {
             cast_started: BTreeMap::new(),
             cast_payments: BTreeMap::new(),
             blitz_paid_casts: BTreeSet::new(),
+            restored_energy: BTreeMap::new(),
             primary_aim: BTreeMap::new(),
             channel_debuff_until: BTreeMap::new(),
             churnwalker_chains: BTreeMap::new(),
@@ -1931,6 +1935,10 @@ impl AbilityWireState {
         let id = self.next_buff_instance;
         self.next_buff_instance = self.next_buff_instance.saturating_add(1).max(30_000);
         id
+    }
+
+    fn restored(&self, actor: u32) -> f32 {
+        self.restored_energy.get(&actor).copied().unwrap_or(0.)
     }
 
     fn maybe_reset_for_tick(&mut self, tick: u64) {
@@ -3855,6 +3863,7 @@ fn append_blitz_energy_set(
     actor: halcyon_sim::ActorView<'_>,
     caster_wire: u32,
     slot: AbilitySlot,
+    restored: f32,
     batch: &mut Vec<Message>,
 ) {
     // Rise sends the debit alone: c65272bb never sets the energy bar.
@@ -3867,9 +3876,24 @@ fn append_blitz_energy_set(
         batch.push(packets::resource_set(
             caster_wire,
             halcyon_protocol::ActorResource::Energy,
-            actor.energy(),
+            (actor.energy() - restored).max(0.),
         ));
     }
+}
+
+/// Phase 4 sends the same pulses with the same lower limit.
+fn restored_energy(events: &[Event]) -> BTreeMap<u32, f32> {
+    let mut restored = BTreeMap::new();
+    for event in events {
+        if let Event::Progression(halcyon_sim::ProgressionEvent::EnergyRestored {
+            id, amount, ..
+        }) = *event
+            && amount >= crate::replication::hero_progress::MIN_INCREMENTAL_RESOURCE_DELTA
+        {
+            *restored.entry(id).or_default() += amount;
+        }
+    }
+    restored
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4363,7 +4387,14 @@ fn collect_cast_release_followup(
             ))
     {
         if scope != ProjectileScope::Aral {
-            append_blitz_energy_set(world, actor, caster_wire, slot, &mut batch);
+            append_blitz_energy_set(
+                world,
+                actor,
+                caster_wire,
+                slot,
+                state.restored(actor.id),
+                &mut batch,
+            );
         }
         if !batch.is_empty() {
             frames.cast_and_launch.push((
@@ -4484,7 +4515,14 @@ fn collect_cast_release_followup(
 
     sync_dual_form_override(&mut batch, state, source, actor.type_id, new_form);
 
-    append_blitz_energy_set(world, actor, caster_wire, slot, &mut batch);
+    append_blitz_energy_set(
+        world,
+        actor,
+        caster_wire,
+        slot,
+        state.restored(actor.id),
+        &mut batch,
+    );
 
     if !batch.is_empty() {
         frames.cast_and_launch.push((
@@ -4529,7 +4567,7 @@ fn collect_cancel_cleanup(
             vec![packets::resource_set(
                 u32::from(wire_id(caster_id)),
                 halcyon_protocol::ActorResource::Energy,
-                actor.energy(),
+                (actor.energy() - state.restored(caster_id)).max(0.),
             )],
         ));
     }
@@ -5170,6 +5208,7 @@ fn collect_tick_frames_with_scope(
     deliveries: &[crate::replication::SeatTickFrame],
 ) -> AbilityTickFrames {
     state.maybe_reset_for_tick(world.tick);
+    state.restored_energy = restored_energy(events);
     let mut frames = AbilityTickFrames::default();
     treant::controls(world, state, events, &mut frames);
     inara::collect(world, state, views, deliveries, &mut frames);
@@ -5218,6 +5257,7 @@ fn collect_tick_frames_with_scope(
             frames.impact_and_cleanup.push(renewal);
         }
     }
+    state.restored_energy.clear();
     frames
 }
 

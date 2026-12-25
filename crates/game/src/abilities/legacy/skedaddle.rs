@@ -63,7 +63,8 @@ pub(crate) fn publish(room: &mut Room, event: &Event, events: &[Event]) {
     else {
         return;
     };
-    let enemy = 1 - hero.team;
+    let team = hero.team;
+    let enemy = 1 - team;
     let Some(batch) = observed_batch(
         source,
         immunity_instance,
@@ -88,11 +89,12 @@ pub(crate) fn publish(room: &mut Room, event: &Event, events: &[Event]) {
     }
     let legacy_batch: Batch;
     let observed = if aral {
-        legacy_batch = super::energy::before_play(events, source, halcyon_sim::AbilitySlot::B)
-            .into_iter()
-            .chain(batch)
-            .collect();
+        let payment = super::energy::before_play(events, source, halcyon_sim::AbilitySlot::B);
+        legacy_batch = payment.iter().cloned().chain(batch).collect();
         deliver_registered(room, source, enemy, None, &legacy_batch);
+        if let Some(payment) = payment {
+            deliver_payment(room, source, team, payment);
+        }
         legacy_batch.as_slice()
     } else {
         // The catalog carries the existing release notice and B cooldown in modern rooms.
@@ -101,6 +103,29 @@ pub(crate) fn publish(room: &mut Room, event: &Event, events: &[Event]) {
         effects
     };
     room.project_observer_views(|view, _| view.knows(source).then(|| observed.to_vec()));
+}
+
+/// The buff pair is only for enemies, but the caster's own team also needs the
+/// energy debit. No other record tells it that the cast was paid for.
+fn deliver_payment(room: &mut Room, source: u32, team: u8, payment: Message) {
+    let frames = vec![payment];
+    let mut shared = None;
+    for (index, seat) in room.seats.iter().enumerate() {
+        if room.world.entities.view(index).team == team
+            && room.scene_views[index].knows(source)
+            && seat.scene_events_ready()
+            && let Some(peer) = seat.gameplay_peer()
+        {
+            room.scene_views[index]
+                .mirror
+                .observe_batch(&frames, room.world.tick);
+            peer.send(crate::transport::Delivery::Team(
+                shared
+                    .get_or_insert_with(|| crate::transport::TeamBatch::new(frames.clone()))
+                    .clone(),
+            ));
+        }
+    }
 }
 
 fn observed_batch(
@@ -237,42 +262,10 @@ mod tests {
     }
     #[tokio::test]
     async fn skedaddle_reaches_only_visible_declared_enemy_seats() {
-        use crate::Peer;
-        use crate::host::manager::Rooms;
-        use crate::replication::messages;
-        use halcyon_types::{MatchHost, Reservation};
-        use tokio::sync::{mpsc, watch};
-        use uuid::Uuid;
+        use crate::abilities::tests::aral_streams;
 
-        let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
-        let id = Uuid::new_v4();
-        rooms
-            .reserve(Reservation {
-                talent_levels: Vec::new(),
-                match_id: id,
-                players: (0..6).map(|_| Uuid::new_v4()).collect(),
-                mode: "casual_aral".into(),
-                teams: vec![0, 0, 1, 0, 1, 1],
-                difficulty: None,
-            })
-            .unwrap();
-        let shared = rooms.room(id).unwrap();
+        let (_rooms, shared, caster, mut streams) = aral_streams(EntityTemplate::Gwen);
         let mut room = shared.lock().unwrap();
-        room.world.entities[0].type_id = EntityTemplate::Gwen.as_raw();
-        let mut caster = messages::spawn(room.world.entities.view(0), &room.picks, None);
-        caster.body[745] = 16;
-        let mut streams = Vec::new();
-        let wire_buffs = room.wire_buff_instances.clone();
-        for seat in room.seats.iter_mut().take(5) {
-            let (tx, rx) = mpsc::channel(8);
-            seat.peers[1] = Some(Peer {
-                wire_buffs: wire_buffs.clone(),
-                generation: 1,
-                tx,
-                stalled: watch::channel(false).0,
-            });
-            streams.push(rx);
-        }
         for i in [0, 1, 2] {
             room.scene_views[i].declarations(std::slice::from_ref(&caster));
         }
@@ -324,5 +317,43 @@ mod tests {
                 .is_none()
         );
         assert!(speed.resume(1, speed.until, None).is_none());
+    }
+
+    #[tokio::test]
+    async fn skedaddle_payment_reaches_the_casters_team_without_the_enemy_buffs() {
+        use crate::abilities::{legacy::energy, tests::aral_streams};
+
+        let (_rooms, shared, caster, mut streams) = aral_streams(EntityTemplate::Gwen);
+        let mut room = shared.lock().unwrap();
+        for i in [0, 1, 2] {
+            room.scene_views[i].declarations(std::slice::from_ref(&caster));
+        }
+        let enemy = usize::from(room.world.entities[2].team);
+        room.visible[enemy].insert(1);
+        let release = halcyon_sim::CombatEvent::CastReleased {
+            source: 1,
+            slot: halcyon_sim::AbilitySlot::B,
+            target: halcyon_sim::CastTarget::SelfCast,
+            energy_spent: Some(50.),
+        };
+        let skedaddle = HeroAbilityEvent::Skedaddle {
+            source: 1,
+            immunity_instance: 700,
+            speed_instance: 701,
+            immunity_seconds: 0.5,
+            speed_seconds: 2.2,
+            talent_reset: false,
+        };
+        let events = [release.into(), Event::HeroAbility(skedaddle)];
+        crate::abilities::publish_before_impacts(&mut room, &events);
+        let payment = energy::payment(1, 50.);
+        for seat in [0, 1] {
+            let records = streams[seat].try_recv().unwrap().into_records();
+            assert_eq!(records, std::slice::from_ref(&payment), "seat {seat}");
+        }
+        let mut expected = vec![payment];
+        expected.extend(observed_batch(1, 700, 701, 0.5, 2.2, false).unwrap());
+        assert_eq!(streams[2].try_recv().unwrap().into_records(), expected);
+        assert!(streams.iter_mut().all(|rx| rx.try_recv().is_err()));
     }
 }

@@ -512,7 +512,6 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
         if let Event::Combat(CombatEvent::Cast {
             source,
             slot: AbilitySlot::B,
-            target: CastTarget::SelfCast,
             ..
         }) = *event
             && let Some(index) = source.checked_sub(1)

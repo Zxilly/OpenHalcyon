@@ -349,8 +349,9 @@ impl Shot {
         let fired = shot.is_some();
         // All 72 releases in ff8a37e1 put the actual energy debit immediately
         // before tracked fire and the attack reset immediately after it.
+        // A seat that sees Lyra but not her target still needs the debit.
         if let Some(heavy) = self.lyra_heavy
-            && fired
+            && (fired || (visible(self.source) && view.knows(self.source)))
             && heavy.energy_spent > 0.
         {
             out.push(
@@ -1511,5 +1512,46 @@ mod tests {
             let msg = shot.project(&view, &|_| true).expect("0x040D message");
             assert!(recordable(&msg), "{template:?} must be recordable");
         }
+    }
+
+    #[test]
+    fn lyra_heavy_debit_reaches_a_seat_that_cannot_see_the_target() {
+        let mut view = View::default();
+        register(&mut view, 1, 17);
+        let shot = Shot {
+            sight: Sight::Visible,
+            lyra_heavy: Some(halcyon_sim::LyraHeavyRelease {
+                energy_before: 200.,
+                energy_spent: 40.,
+                cooldown_seconds: 1.2,
+            }),
+            perk_timer: None,
+            unlearned_jump_jets: false,
+            wire_id: 31_000,
+            source: 1,
+            target: 2,
+            profile: MINION_PROFILE,
+            scalar: 0.,
+            operand: 42,
+            projectile: None,
+        };
+        let mut out = Vec::new();
+        assert!(!shot.append_messages(&view, &|id| id == 1, &mut out));
+        let [debit] = out.as_slice() else {
+            panic!("expected only the debit: {out:?}");
+        };
+        let change = halcyon_protocol::ResourceChange::read(debit).unwrap();
+        assert_eq!(change.resource(), halcyon_protocol::ActorResource::Energy);
+        assert_eq!(
+            (change.actor, change.value, change.set_mode),
+            (1500, -40., 0)
+        );
+        out.clear();
+        assert!(!shot.append_messages(&view, &|_| false, &mut out));
+        assert!(out.is_empty());
+        register(&mut view, 2, 18);
+        assert!(shot.append_messages(&view, &|_| true, &mut out));
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0], change.message());
     }
 }

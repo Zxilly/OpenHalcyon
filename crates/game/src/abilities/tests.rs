@@ -1526,3 +1526,82 @@ fn drain(receiver: &mut mpsc::Receiver<Delivery>) -> Vec<Message> {
     }
     replies
 }
+
+/// Three human seats per team. Seat 0 plays `caster`. The first five seats are
+/// connected, but nobody has the returned declaration yet.
+pub(super) fn aral_streams(
+    caster: EntityTemplate,
+) -> (
+    Rooms,
+    crate::host::manager::Shared,
+    Message,
+    Vec<mpsc::Receiver<crate::transport::Delivery>>,
+) {
+    let rooms = Rooms::new("127.0.0.1".parse().unwrap(), "127.0.0.1".into(), 1, None);
+    let id = Uuid::new_v4();
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: (0..6).map(|_| Uuid::new_v4()).collect(),
+            mode: "casual_aral".into(),
+            teams: vec![0, 0, 1, 0, 1, 1],
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut streams = Vec::new();
+    let declaration = {
+        let mut room = shared.lock().unwrap();
+        room.world.entities[0].type_id = caster.as_raw();
+        let mut declaration = messages::spawn(room.world.entities.view(0), &room.picks, None);
+        declaration.body[745] = 16;
+        let wire_buffs = room.wire_buff_instances.clone();
+        for seat in room.seats.iter_mut().take(5) {
+            let (tx, rx) = mpsc::channel(8);
+            seat.peers[1] = Some(Peer {
+                wire_buffs: wire_buffs.clone(),
+                generation: 1,
+                tx,
+                stalled: watch::channel(false).0,
+            });
+            streams.push(rx);
+        }
+        declaration
+    };
+    (rooms, shared, declaration, streams)
+}
+
+#[tokio::test]
+async fn lyra_bulwark_at_a_point_sends_the_payment_and_play_to_allies() {
+    let (_rooms, shared, caster, mut streams) = aral_streams(EntityTemplate::Lyra);
+    let mut room = shared.lock().unwrap();
+    for seat in [0, 1] {
+        room.scene_views[seat].declarations(std::slice::from_ref(&caster));
+    }
+    let team = usize::from(room.world.entities[0].team);
+    room.visible[team].insert(1);
+    let target = CastTarget::Point(Position { x: 2., y: 0. });
+    let events = [
+        CombatEvent::CastReleased {
+            source: 1,
+            slot: AbilitySlot::B,
+            target,
+            energy_spent: Some(60.),
+        }
+        .into(),
+        CombatEvent::Cast {
+            projectiles: Vec::new(),
+            source: 1,
+            slot: AbilitySlot::B,
+            target,
+        }
+        .into(),
+    ];
+    publish_before_impacts(&mut room, &events);
+    for seat in [0, 1] {
+        let records = streams[seat].try_recv().unwrap().into_records();
+        assert_eq!(records[0], super::legacy::energy::payment(1, 60.));
+        assert!(records[1].is(crate::Opcode::PlayTargetAbility));
+    }
+}
