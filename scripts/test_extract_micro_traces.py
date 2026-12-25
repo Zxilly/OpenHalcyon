@@ -145,6 +145,53 @@ class ExtractMicroTracesTests(unittest.TestCase):
         with self.assertRaisesRegex(traces.CaptureError, "0x040D"):
             traces.expected_sequence(self.capture, spec._replace(target=None), self.names)
 
+    def test_a_second_target_and_target_opcodes_have_their_own_roles(self):
+        second, bystander = 0x5E2, 0x5DD
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [
+                impact(second, ACTOR),
+                buff(second, 749),
+                buff(bystander, 749),
+                impact(OTHER, ACTOR),
+                buff(OTHER, 749),
+            ]
+        )
+        spec = self.spec(
+            rows=(0, 4), opcodes=(traces.HEALTH_IMPACT, traces.APPLY_BUFF_COMPACT), buffs=frozenset({749}),
+            target=OTHER, second_target=second, target_opcodes=(traces.APPLY_BUFF_COMPACT,),
+        )
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual([entry["actor"] for entry in sequence], ["target2", "target2", "target", "target"])
+
+    def test_resource_filter_keeps_only_the_listed_pairs(self):
+        stamina = packet(traces.MODIFY_RESOURCE, ACTOR, struct.pack(">fB", -45.0, traces.STAMINA))
+        self.write({"dir": "S->C", "payload": data.hex()} for data in [gold(ACTOR, 1.0), stamina])
+        spec = self.spec(
+            rows=(0, 1), opcodes=(traces.MODIFY_RESOURCE,), resources=frozenset({(traces.STAMINA, -1)}),
+        )
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual([entry["matcher"]["resource"] for entry in sequence], [traces.STAMINA])
+
+    def test_visibility_and_override_values_are_read_from_the_body(self):
+        # The offsets count from the actor id, which `packet` writes itself.
+        actor_size = struct.calcsize(">I")
+        shown = bytes(traces.VISIBILITY_STATE_OFFSET - actor_size) + bytes([1, 0])
+        override = bytes(traces.OVERRIDE_SELECTOR_OFFSET - actor_size) + struct.pack(">II", 10, 1)
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [
+                packet(traces.MODIFY_VISIBILITY, ACTOR, shown),
+                packet(traces.OVERRIDE_ABILITY, ACTOR, override),
+            ]
+        )
+        spec = self.spec(rows=(0, 1), opcodes=(traces.MODIFY_VISIBILITY, traces.OVERRIDE_ABILITY))
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual(
+            [entry["matcher"] for entry in sequence],
+            [{"kind": "visibility", "state": 1}, {"kind": "override", "selector": 10, "ability": 1}],
+        )
+
     def test_missing_opcode_and_short_capture_are_errors(self):
         self.write({"dir": "S->C", "payload": gold(ACTOR, 1.0).hex()} for _ in range(3))
         with self.assertRaisesRegex(traces.CaptureError, "0x0434"):

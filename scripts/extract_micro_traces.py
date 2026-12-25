@@ -30,9 +30,11 @@ TELEPORT_TO = 0x0409
 FIRE_PROJECTILE = 0x040D
 PLAY_TARGET_ABILITY = 0x0415
 PLAY_POINT_ABILITY = 0x0416
+OVERRIDE_ABILITY = 0x041A
 MODIFY_ATTRIBUTE = 0x041C
 MODIFY_RESOURCE = 0x041D
 HEALTH_IMPACT = 0x041E
+MODIFY_VISIBILITY = 0x042B
 ACTOR_DEATH = 0x0430
 ACTOR_RESPAWN = 0x0432
 RESPAWN_TIMER = 0x0433
@@ -55,7 +57,10 @@ BUFF_INSTANCE_OFFSET = 10
 BUFF_DEFINITION_OFFSET = 14
 REMOVED_INSTANCE_OFFSET = 4
 IMPACT_SOURCE_OFFSET = 4
+VISIBILITY_STATE_OFFSET = 6
+OVERRIDE_SELECTOR_OFFSET = 4
 
+STAMINA = 3
 GOLD = 6
 
 
@@ -79,10 +84,18 @@ class Slice(NamedTuple):
     buffs: Optional[frozenset[int]] = None
     # (opcode, definition or None) pairs that must not appear.
     forbidden: tuple[tuple[int, Optional[int]], ...] = ()
-    # Client that recorded the rows, relative to the actor: "subject" or "teammate".
+    # Client that recorded the rows, relative to the actor: "subject", "teammate" or "enemy".
     viewer: str = "subject"
     # Capture actor the subject attacks. Its impacts and the projectile are then kept too.
     target: Optional[int] = None
+    # Further victim of the same action, reported as "target2".
+    second_target: Optional[int] = None
+    # Opcodes also kept when they name a target. Impacts always are.
+    target_opcodes: tuple[int, ...] = ()
+    # (resource, sign) pairs kept when the slice also holds regeneration.
+    resources: Optional[frozenset[tuple[int, int]]] = None
+    # Attributes kept when an unrelated passive reacts inside the slice.
+    attributes: Optional[frozenset[int]] = None
 
 
 def state(**changes) -> dict:
@@ -147,6 +160,42 @@ SLICES = (
     Slice("rise_solo_recall_complete", RISE, (37919, 37929), 0x05EE,
           (TIMEOUT_BUFF, TELEPORT_TO, HEALTH_IMPACT, MODIFY_RESOURCE, CANCEL_BUFF), "rise5v5_solo", "Varya", 1,
           state(hp=400.0, energy=100.0, position=[0.0, 0.0]), {"kind": "complete_recall"}, 1),
+    # Slot 1 and Buff_Lance_B_Impact (749) identify Gythian Wall on both targets.
+    Slice("aral_aoe_lance_b_gythian_wall_two_heroes", ARAL, (6132, 6182), 0x05E1,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT), "aral", "Lance", 1,
+          state(position=[-5.0, 2.0], target_hero="Alpha", target_position=[-2.0, 2.0],
+                target2_hero="Idris", target2_position=[-0.5, 2.0]),
+          {"kind": "cast_point_ability", "slot": 1, "x": 3.0, "z": 0.0}, 30, buffs=frozenset({61, 749}),
+          viewer="enemy", target=0x05DD, second_target=0x05DC, target_opcodes=(APPLY_BUFF_COMPACT,),
+          resources=frozenset({(STAMINA, -1)})),
+    Slice("aral_item_activate_reflex_block", ARAL_8033, (45408, 45412), 0x05E1,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_RESOURCE), "aral", "Reim", 1,
+          state(items=[485]), {"kind": "activate_item", "item_id": 485}, 1, viewer="teammate"),
+    # The two crystal power rows are 4 and 10 times 30/11, which only a level 5 hero receives.
+    # Buff 823 and attribute 16 are Idris' crystal path, unlocked by the items this hero already held.
+    Slice("aral_item_activate_crystal_infusion", ARAL, (13811, 13820), 0x05DC,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE), "aral", "Idris", 5,
+          state(items=[494]), {"kind": "activate_item", "item_id": 494}, 1, viewer="teammate",
+          buffs=frozenset({284}), attributes=frozenset({5, 7, 8, 25})),
+    # A turret is the actor; `subject_hero` only fills the seat on its side.
+    Slice("aral_turret_shot_hero_ramp", ARAL, (9635, 9640), 0x07D7,
+          (FIRE_PROJECTILE, HEALTH_IMPACT, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE), "aral", "Lorelai", 1,
+          state(target_hero="Lance"), {"kind": "turret_attack"}, 1, viewer="teammate", target=0x05E1),
+    Slice("aral_fog_visibility_reveal_hide", ARAL, (5301, 5322), 0x05DF,
+          (MODIFY_VISIBILITY,), "aral", "Lorelai", 1,
+          state(target_hero="Varya"), {"kind": "cross_fog"}, 1, target=0x05E0, target_opcodes=(MODIFY_VISIBILITY,)),
+    Slice("aral_hero_kill_bounty_gold", ARAL_B98D, (10004, 10016), 0x05E1,
+          (HEALTH_IMPACT, ACTOR_DEATH, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE), "aral", "Ringo", 1,
+          state(position=[0.0, 0.0], target_hero="Amael", target_position=[4.0, 0.0], target_hp=1.0,
+                first_blood_taken=True),
+          {"kind": "basic_attack"}, 15, viewer="enemy", target=0x05DC,
+          target_opcodes=(ACTOR_DEATH, RESPAWN_TIMER, MODIFY_ATTRIBUTE, MODIFY_RESOURCE)),
+    Slice("aral_minion_kill_gold", ARAL_B98D, (4613, 4617), 0x05DD,
+          (ACTOR_DEATH, MODIFY_RESOURCE), "aral", "Lance", 1,
+          state(), {"kind": "kill_lane_minion"}, 1, viewer="enemy", target=0x0FD3, target_opcodes=(ACTOR_DEATH,)),
+    Slice("rise_solo_tony_a_jawbreaker_override", RISE, (11338, 11348), 0x05ED,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, OVERRIDE_ABILITY, MODIFY_ATTRIBUTE),
+          "rise5v5_solo", "Tony", 1, state(), {"kind": "cast_self_ability", "slot": 0, "rank": 1}, 2),
 )
 
 
@@ -197,9 +246,12 @@ def actor_role(spec: Slice, opcode: int, actor: int, body: bytes) -> Optional[st
         # A projectile packet names the projectile, not its owner.
         if opcode == FIRE_PROJECTILE:
             return "any"
+        targets = {spec.target: "target", spec.second_target: "target2"}
         if opcode == HEALTH_IMPACT:
             source = struct.unpack_from(">I", body, IMPACT_SOURCE_OFFSET)[0]
-            return "target" if (actor, source) == (spec.target, spec.actor) else None
+            return targets.get(actor) if source == spec.actor else None
+        if opcode in spec.target_opcodes and actor in targets:
+            return targets[actor]
     return "subject" if actor == spec.actor else None
 
 
@@ -211,6 +263,11 @@ def constraint(opcode: int, body: bytes, granted: dict[int, int]) -> dict:
     if opcode == MODIFY_ATTRIBUTE:
         value, index, layer = struct.unpack_from(">fBB", body, 8)
         return {"kind": "attribute", "attr": index, "layer": layer, "exact_delta": number(value)}
+    if opcode == MODIFY_VISIBILITY:
+        return {"kind": "visibility", "state": body[VISIBILITY_STATE_OFFSET]}
+    if opcode == OVERRIDE_ABILITY:
+        selector, ability = struct.unpack_from(">II", body, OVERRIDE_SELECTOR_OFFSET)
+        return {"kind": "override", "selector": selector, "ability": ability}
     if opcode in BUFF_GRANTS:
         return {"kind": "buff", "definition": struct.unpack_from(">H", body, BUFF_DEFINITION_OFFSET)[0]}
     if opcode in BUFF_REMOVALS:
@@ -240,6 +297,11 @@ def expected_sequence(path: Path, spec: Slice, names: dict[int, str]) -> list[di
             continue
         matcher = constraint(opcode, packet[2:], granted)
         if matcher["kind"] == "buff" and spec.buffs is not None and matcher["definition"] not in spec.buffs:
+            continue
+        if (matcher["kind"] == "resource" and spec.resources is not None
+                and (matcher["resource"], matcher["sign"]) not in spec.resources):
+            continue
+        if matcher["kind"] == "attribute" and spec.attributes is not None and matcher["attr"] not in spec.attributes:
             continue
         found.add(opcode)
         packets.append({"opcode": names[opcode], "actor": role, "matcher": matcher})

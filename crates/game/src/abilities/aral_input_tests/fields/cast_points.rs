@@ -298,7 +298,8 @@ async fn bot_impale_keeps_the_accepted_point_across_a_position_correction() {
             &r.seats,
             &events[..=debit],
         )
-        .unwrap();
+        .unwrap()
+        .messages;
         // A bot names no height of its own, so the point rests on the surface.
         let CastTarget::Point(point) = target else {
             unreachable!()

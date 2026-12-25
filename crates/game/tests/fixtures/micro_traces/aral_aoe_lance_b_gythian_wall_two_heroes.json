@@ -1,0 +1,106 @@
+{
+  "id": "aral_aoe_lance_b_gythian_wall_two_heroes",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    6132,
+    6182
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -5.0,
+      2.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Alpha",
+    "target_position": [
+      -2.0,
+      2.0
+    ],
+    "target_hp": null,
+    "target2_hero": "Idris",
+    "target2_position": [
+      -0.5,
+      2.0
+    ]
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 1,
+    "x": 3.0,
+    "z": 0.0
+  },
+  "step_ticks": 30,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 749
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target2",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target2",
+      "matcher": {
+        "kind": "buff",
+        "definition": 749
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -2590,6 +2590,26 @@ impl Room<'_> {
     pub(crate) fn index(&self, id: u32) -> Option<usize> {
         self.entities.gameplay_index(id)
     }
+    /// Check that every actor's replicated shield equals what its live sources add up to.
+    ///
+    /// Holds after every tick; an error names an actor whose source changed
+    /// without `sync_shield_state`.
+    pub fn verify_shield_states_synced(&self) -> Result<(), String> {
+        for index in 0..self.entities.len() {
+            let stored = self.entities.shield_state(index);
+            let live = self.entities.shield_state_from_sources(index, self.tick);
+            if stored.barrier.to_bits() != live.barrier.to_bits()
+                || stored.fortified_health.to_bits() != live.fortified_health.to_bits()
+            {
+                return Err(format!(
+                    "tick {}: actor {} stores {stored:?} but its sources give {live:?}",
+                    self.tick, self.entities[index].id
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn sees_position(&self, team: u8, p: Position) -> bool {
         (self.device_sight(team, p) || self.sigil_sight(team, p))
             || self.entities.any_unordered(|(e, tf, vitals)| {
@@ -2894,7 +2914,14 @@ impl Room<'_> {
                     || rt.is_some_and(|r| {
                         r.slumbering_fortify_until > 0 && tick >= r.slumbering_fortify_until
                     })
-                    || kit.is_some_and(|k| k.fortified_until > 0 && tick >= k.fortified_until);
+                    || kit.is_some_and(|k| k.fortified_until > 0 && tick >= k.fortified_until)
+                    || ability
+                        .status
+                        .alpha_detonation
+                        .is_some_and(|detonation| tick >= detonation.release_tick)
+                    || kit
+                        .and_then(|k| k.rona_whirlwind_fortification.as_ref())
+                        .is_some_and(|fortification| fortification.expired(tick));
                 if has_expiry {
                     self.entities.sync_shield_state(i, tick);
                 }

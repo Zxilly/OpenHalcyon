@@ -3,7 +3,7 @@
 //! `scripts/extract_micro_traces.py` decodes every expected sequence from the
 //! capture rows named in its fixture. The runner performs the same action in a
 //! real room and reads only the packets one client receives: the subject's own,
-//! or a teammate's when the capture was recorded from a teammate.
+//! or that of the teammate or enemy who recorded the capture.
 use super::Delivery;
 use super::sync_equivalence_tests::{Client, aral_room_with_heroes};
 use crate::protocol_invariants_tests::confirm_solo_roster;
@@ -13,9 +13,9 @@ use halcyon_data::{AbilityAction, AbilitySetEntry, EntityTemplate};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     AttributeChange, BuyItemBody, ConfirmSceneOwnerBody, ItemAction, ItemGrantBody, LevelUpBody,
-    NativeBuffFlags, RequestPointAbilityBody, ResourceChange,
+    NativeBuffFlags, OverrideAbilityBody, RequestPointAbilityBody, ResourceChange, VisibilityBody,
 };
-use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Position, TICK_HZ};
+use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
 use serde::{Deserialize, Deserializer, de::Error as _};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,10 +26,19 @@ const SUBJECT_SEAT: usize = 0;
 const TARGET_SEAT: usize = 1;
 /// ARAL seats alternate teams, so this one shares the subject's.
 const TEAMMATE_SEAT: usize = 2;
+const SECOND_TARGET_SEAT: usize = 3;
+/// Shares the targets' team without being one of them.
+const ENEMY_SEAT: usize = 5;
 const DELIVERY_DEPTH: usize = 4096;
 const ROOM_SEED: u64 = 0x4d54_0045;
 const RESPAWN_LIMIT_TICKS: u64 = 90 * TICK_HZ;
 const RECALL_LIMIT_TICKS: u64 = 10 * TICK_HZ;
+const FIRST_WAVE_LIMIT_TICKS: u64 = 120 * TICK_HZ;
+const ATTACK_LIMIT_TICKS: u64 = 10 * TICK_HZ;
+/// Time given to one crossing of the edge of a team's sight.
+const FOG_CROSSING_TICKS: u64 = TICK_HZ;
+/// Distance of a victim placed well inside its attacker's range.
+const CLOSE_RANGE: f32 = 2.;
 /// Inventory handle of the flask every ARAL hero starts with.
 const STARTER_FLASK_INSTANCE: u32 = 2000;
 const HEALING_FLASK_BUFF: u16 = 259;
@@ -70,6 +79,7 @@ enum MicroMode {
 enum Viewer {
     Subject,
     Teammate,
+    Enemy,
 }
 
 /// Setup applied before the action. `None` keeps the value the room chose.
@@ -85,6 +95,13 @@ struct MicroPreState {
     target_hero: Option<String>,
     target_position: Option<[f32; 2]>,
     target_hp: Option<f32>,
+    #[serde(default)]
+    target2_hero: Option<String>,
+    #[serde(default)]
+    target2_position: Option<[f32; 2]>,
+    /// The match's first hero kill, which pays extra, already happened.
+    #[serde(default)]
+    first_blood_taken: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -124,6 +141,13 @@ enum MicroAction {
     GrantXp {
         amount: f32,
     },
+    /// The outer turret on the subject hero's side shoots the target. The
+    /// turret is the subject of the expected packets.
+    TurretAttack,
+    /// The target walks into the subject's sight and back out of it.
+    CrossFog,
+    /// The subject lands the last hit on a minion of the first enemy wave.
+    KillLaneMinion,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -131,6 +155,7 @@ enum MicroAction {
 enum ActorRole {
     Subject,
     Target,
+    Target2,
     Any,
 }
 
@@ -156,6 +181,13 @@ enum PacketConstraint {
     },
     LevelDelta {
         delta: u32,
+    },
+    Visibility {
+        state: u8,
+    },
+    Override {
+        selector: u32,
+        ability: u32,
     },
 }
 
@@ -204,6 +236,13 @@ enum PacketDetail {
     Level {
         delta: u32,
     },
+    Visibility {
+        state: u8,
+    },
+    Override {
+        selector: u32,
+        ability: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -217,6 +256,7 @@ struct ActualPacket {
 enum ActorRoleOnWire {
     Subject,
     Target,
+    Target2,
     /// A projectile, which the packet names instead of its owner.
     Other,
 }
@@ -266,6 +306,16 @@ impl PacketConstraint {
             }
             (Self::Item { item_id }, PacketDetail::Item { item_id: actual }) => item_id == actual,
             (Self::LevelDelta { delta }, PacketDetail::Level { delta: actual }) => delta == actual,
+            (Self::Visibility { state }, PacketDetail::Visibility { state: actual }) => {
+                state == actual
+            }
+            (
+                Self::Override { selector, ability },
+                PacketDetail::Override {
+                    selector: key,
+                    ability: replacement,
+                },
+            ) => (selector, ability) == (key, replacement),
             _ => false,
         }
     }
@@ -277,6 +327,7 @@ impl ExpectedPacket {
             ActorRole::Any => true,
             ActorRole::Subject => packet.actor == ActorRoleOnWire::Subject,
             ActorRole::Target => packet.actor == ActorRoleOnWire::Target,
+            ActorRole::Target2 => packet.actor == ActorRoleOnWire::Target2,
         };
         actor && self.opcode == packet.opcode && self.matcher.accepts(packet.detail)
     }
@@ -365,21 +416,19 @@ fn check(fixture: &MicroTraceFixture, actual: &[ActualPacket]) -> Result<(), Str
     Err(diff)
 }
 
-/// A second client in the same room, on the subject's team.
-struct Teammate {
+/// A second client in the same room.
+struct Observer {
     rx: mpsc::Receiver<Delivery>,
 }
 
-impl Teammate {
-    fn join(client: &Client) -> Self {
+impl Observer {
+    fn join(client: &Client, observer: usize) -> Self {
         let mut room = client.room.lock().unwrap();
         let (tx, rx) = mpsc::channel(DELIVERY_DEPTH);
-        let player = room.players[TEAMMATE_SEAT];
+        let player = room.players[observer];
         let (seat, channel, _, _) = room.attach(player, tx, watch::channel(false).0).unwrap();
-        assert_eq!((seat, channel), (TEAMMATE_SEAT, 0));
-        let entities = &room.world.entities;
-        assert_eq!(entities[TEAMMATE_SEAT].team, entities[SUBJECT_SEAT].team);
-        let actor = wire_id(entities[TEAMMATE_SEAT].id).into();
+        assert_eq!((seat, channel), (observer, 0));
+        let actor = wire_id(room.world.entities[observer].id).into();
         for frame in [
             Message::known(Opcode::RequestSceneSnapshot, [0; 6]),
             ConfirmSceneOwnerBody { actor, flag: 1 }.encode_padded(),
@@ -403,10 +452,11 @@ impl Teammate {
 
 struct Replay {
     client: Client,
-    /// Present when the capture was recorded by a teammate.
-    teammate: Option<Teammate>,
+    /// Present when someone other than the subject recorded the capture.
+    observer: Option<Observer>,
     subject: u32,
     target: u32,
+    target2: u32,
     /// Definition of every buff instance the viewer has been told about.
     definitions: BTreeMap<u32, u16>,
 }
@@ -419,6 +469,9 @@ impl Replay {
                 let mut heroes = [subject, "Gwen", "Ardan", "Alpha", "Lyra", "Malene"];
                 if let Some(target) = &fixture.pre_state.target_hero {
                     heroes[TARGET_SEAT] = target;
+                }
+                if let Some(target) = &fixture.pre_state.target2_hero {
+                    heroes[SECOND_TARGET_SEAT] = target;
                 }
                 let (rooms, room) = aral_room_with_heroes(ROOM_SEED, heroes);
                 Client::from_room(KnownQueue::CasualAral, rooms, room)
@@ -433,20 +486,33 @@ impl Replay {
                 Client::from_room(KnownQueue::SoloBots, rooms, room)
             }
         };
-        let teammate = match fixture.viewer {
-            Viewer::Subject => None,
-            Viewer::Teammate => Some(Teammate::join(&client)),
-        };
-        let (subject, target) = {
+        let (subject, target, target2) = {
             let room = client.room.lock().unwrap();
             let entities = &room.world.entities;
-            (entities[SUBJECT_SEAT].id, entities[TARGET_SEAT].id)
+            let team = |seat: usize| entities[seat].team;
+            if matches!(fixture.mode, MicroMode::Aral) {
+                assert_eq!(team(TEAMMATE_SEAT), team(SUBJECT_SEAT));
+                assert_ne!(team(TARGET_SEAT), team(SUBJECT_SEAT));
+                assert_eq!(team(SECOND_TARGET_SEAT), team(TARGET_SEAT));
+                assert_eq!(team(ENEMY_SEAT), team(TARGET_SEAT));
+            }
+            (
+                entities[SUBJECT_SEAT].id,
+                entities[TARGET_SEAT].id,
+                entities[SECOND_TARGET_SEAT].id,
+            )
+        };
+        let observer = match fixture.viewer {
+            Viewer::Subject => None,
+            Viewer::Teammate => Some(Observer::join(&client, TEAMMATE_SEAT)),
+            Viewer::Enemy => Some(Observer::join(&client, ENEMY_SEAT)),
         };
         Self {
             client,
-            teammate,
+            observer,
             subject,
             target,
+            target2,
             definitions: BTreeMap::new(),
         }
     }
@@ -456,11 +522,19 @@ impl Replay {
         // Team sight is computed by the first tick. Item results are withheld
         // from every client until then.
         self.client.step(&[]);
+        if state.first_blood_taken {
+            self.spend_first_blood();
+        }
         if fixture.level > 1 {
             let mut room = self.client.room.lock().unwrap();
-            room.world
-                .practice_add_levels(self.subject, fixture.level - 1)
-                .unwrap();
+            // ARAL heroes do not start at level one.
+            let start = room.world.entities.level(SUBJECT_SEAT);
+            if fixture.level > start {
+                room.world
+                    .practice_add_levels(self.subject, fixture.level - start)
+                    .unwrap();
+            }
+            assert_eq!(room.world.entities.level(SUBJECT_SEAT), fixture.level);
         }
         for &item in &state.items {
             self.grant_gold(u32::MAX / 2);
@@ -505,6 +579,7 @@ impl Replay {
             for (seat, point) in [
                 (SUBJECT_SEAT, state.position),
                 (TARGET_SEAT, state.target_position),
+                (SECOND_TARGET_SEAT, state.target2_position),
             ] {
                 if let Some([x, y]) = point {
                     entities.set_position(seat, Position { x, y });
@@ -524,10 +599,41 @@ impl Replay {
             }));
             assert_ne!(self.subject_position(), from, "the subject never walked");
         }
+        if matches!(fixture.action, MicroAction::KillLaneMinion) {
+            self.await_enemy_minion();
+        }
         self.packets_since(0);
         for definition in &state.active_buffs {
             assert!(self.definitions.values().any(|active| active == definition));
         }
+    }
+
+    /// Keep both participants in the captured kill out of first blood. Alpha
+    /// attacks here because a lethal hit on her would trigger a reboot.
+    fn spend_first_blood(&mut self) {
+        let (victim, home) = {
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            let victim = entities[TEAMMATE_SEAT].id;
+            let home = entities.position(SECOND_TARGET_SEAT);
+            entities.set_position(TEAMMATE_SEAT, Position { x: 0., y: 3. });
+            entities.set_position(SECOND_TARGET_SEAT, Position { x: 1., y: 3. });
+            entities.set_hp(TEAMMATE_SEAT, 1.);
+            room.world
+                .command(self.target2, Command::Attack(victim))
+                .unwrap();
+            (victim, home)
+        };
+        for _ in 0..ATTACK_LIMIT_TICKS {
+            self.client.step(&[]);
+            let mut room = self.client.room.lock().unwrap();
+            if let Some(defeat) = room.world.player_score(victim).unwrap().defeat {
+                assert_eq!(defeat.killer, self.target2);
+                room.world.entities.set_position(SECOND_TARGET_SEAT, home);
+                return;
+            }
+        }
+        panic!("the first blood setup produced no credited hero kill");
     }
 
     fn subject_position(&self) -> Position {
@@ -655,6 +761,122 @@ impl Replay {
         self.publish(events);
     }
 
+    /// Take the first enemy minion to spawn as the target.
+    fn await_enemy_minion(&mut self) {
+        for _ in 0..FIRST_WAVE_LIMIT_TICKS {
+            {
+                let room = self.client.room.lock().unwrap();
+                let entities = &room.world.entities;
+                let team = entities[SUBJECT_SEAT].team;
+                if let Some(minion) = (0..entities.len()).find(|&index| {
+                    entities[index].kind == Kind::Minion
+                        && entities[index].team != team
+                        && entities.hp(index) > 0.
+                }) {
+                    self.target = entities[minion].id;
+                    return;
+                }
+            }
+            self.client.step(&[]);
+        }
+        panic!("no enemy minion spawned");
+    }
+
+    fn target_hp(&self) -> f32 {
+        let room = self.client.room.lock().unwrap();
+        let entities = &room.world.entities;
+        (0..entities.len())
+            .find(|&index| entities[index].id == self.target)
+            .map_or(0., |index| entities.hp(index))
+    }
+
+    fn target_index(&self) -> usize {
+        let room = self.client.room.lock().unwrap();
+        let entities = &room.world.entities;
+        (0..entities.len())
+            .find(|&index| entities[index].id == self.target)
+            .unwrap()
+    }
+
+    fn place_target(&self, position: Position) {
+        let target = self.target_index();
+        let mut room = self.client.room.lock().unwrap();
+        room.world.entities.set_position(target, position);
+    }
+
+    fn turret_attack(&mut self) {
+        let (turret, position) = {
+            let room = self.client.room.lock().unwrap();
+            let entities = &room.world.entities;
+            let team = entities[SUBJECT_SEAT].team;
+            let distance = |index| entities.position(index).x.abs();
+            // The outer turret stands closest to the middle of the lane.
+            let turret = (0..entities.len())
+                .filter(|&index| {
+                    entities[index].kind == Kind::Tower && entities[index].team == team
+                })
+                .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+                .unwrap();
+            (entities[turret].id, entities.position(turret))
+        };
+        self.subject = turret;
+        self.place_target(Position {
+            x: position.x - CLOSE_RANGE * position.x.signum(),
+            y: position.y,
+        });
+        self.step_until_hurt();
+    }
+
+    fn step_until_hurt(&mut self) {
+        let hp = self.target_hp();
+        for _ in 0..ATTACK_LIMIT_TICKS {
+            self.client.step(&[]);
+            if self.target_hp() < hp {
+                return;
+            }
+        }
+        panic!("the target was never hit");
+    }
+
+    fn cross_fog(&mut self) {
+        let (team, hidden) = {
+            let room = self.client.room.lock().unwrap();
+            let entities = &room.world.entities;
+            (entities[SUBJECT_SEAT].team, entities.position(TARGET_SEAT))
+        };
+        let seen = self.subject_position();
+        for (position, visible) in [(seen, true), (hidden, false)] {
+            self.place_target(position);
+            for _ in 0..FOG_CROSSING_TICKS {
+                self.client.step(&[]);
+            }
+            let room = self.client.room.lock().unwrap();
+            assert_eq!(room.world.sees_position(team, position), visible);
+        }
+    }
+
+    fn kill_lane_minion(&mut self) {
+        // The rest of the wave is still at its base, so nobody else can
+        // take the last hit in the middle of the lane.
+        self.place_target(Position { x: 0., y: 0. });
+        let target = self.target_index();
+        {
+            let mut room = self.client.room.lock().unwrap();
+            let entities = &mut room.world.entities;
+            entities.set_hp(target, 1.);
+            let side = Position {
+                x: CLOSE_RANGE,
+                y: 0.,
+            };
+            entities.set_position(SUBJECT_SEAT, side);
+        }
+        self.client
+            .step(&[(self.subject, Command::Attack(self.target))]);
+        if self.target_hp() > 0. {
+            self.step_until_hurt();
+        }
+    }
+
     /// Run the action and return the index of the first recorded tick it owns.
     fn act(&mut self, mode: MicroMode, action: MicroAction) -> usize {
         let mut start = self.client.history.len();
@@ -710,6 +932,9 @@ impl Replay {
                     .award_mode_pace(0, amount);
                 self.publish(events);
             }
+            MicroAction::TurretAttack => self.turret_attack(),
+            MicroAction::CrossFog => self.cross_fog(),
+            MicroAction::KillLaneMinion => self.kill_lane_minion(),
             MicroAction::AdvanceToRespawn => {
                 self.kill(f32::MAX);
                 for _ in 0..RESPAWN_LIMIT_TICKS {
@@ -755,14 +980,15 @@ impl Replay {
     }
 
     /// Decode what the viewer received. The subject's client is read from one
-    /// recorded tick onwards, a teammate's since the previous call.
+    /// recorded tick onwards, an observer's since the previous call.
     fn packets_since(&mut self, start: usize) -> Vec<ActualPacket> {
         let roles = [
             (u32::from(wire_id(self.subject)), ActorRoleOnWire::Subject),
             (u32::from(wire_id(self.target)), ActorRoleOnWire::Target),
+            (u32::from(wire_id(self.target2)), ActorRoleOnWire::Target2),
         ];
-        let received = match &mut self.teammate {
-            Some(teammate) => teammate.drain(),
+        let received = match &mut self.observer {
+            Some(observer) => observer.drain(),
             None => self.client.history[start..]
                 .iter()
                 .flat_map(|(_, batch)| batch.iter().cloned())
@@ -804,52 +1030,66 @@ fn ability_slot(slot: u8) -> AbilitySlot {
 
 fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDetail {
     let body = &message.body;
-    let detail = match message.known_opcode() {
-        Some(Opcode::ModifyActorResource) => {
-            ResourceChange::read(message).map(|change| PacketDetail::Resource {
-                resource: change.index,
-                value: change.value,
-            })
-        }
-        Some(Opcode::ModifyActorAttribute) => {
-            AttributeChange::read(message).map(|change| PacketDetail::Attribute {
-                attr: change.index,
-                layer: change.layer,
-                value: change.value,
-            })
-        }
-        Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
-            let definition = half(body, BUFF_DEFINITION_OFFSET);
-            if let (Some(instance), Some(definition)) =
-                (word(body, BUFF_INSTANCE_OFFSET), definition)
-            {
-                definitions.insert(instance, definition);
+    let detail =
+        match message.known_opcode() {
+            Some(Opcode::ModifyActorResource) => {
+                ResourceChange::read(message).map(|change| PacketDetail::Resource {
+                    resource: change.index,
+                    value: change.value,
+                })
             }
-            Some(PacketDetail::Buff { definition })
-        }
-        Some(Opcode::CancelBuff | Opcode::TimeoutBuff) => Some(PacketDetail::Buff {
-            definition: word(body, CANCEL_INSTANCE_OFFSET)
-                .and_then(|instance| definitions.get(&instance).copied()),
-        }),
-        Some(Opcode::BuyItem) => BuyItemBody::read_exact_or_padded(body)
-            .ok()
-            .map(|buy| PacketDetail::Item { item_id: buy.item }),
-        Some(Opcode::ItemGrant) => {
-            ItemGrantBody::read_exact_or_padded(body)
-                .ok()
-                .map(|grant| PacketDetail::Item {
-                    item_id: grant.item,
+            Some(Opcode::ModifyActorAttribute) => {
+                AttributeChange::read(message).map(|change| PacketDetail::Attribute {
+                    attr: change.index,
+                    layer: change.layer,
+                    value: change.value,
                 })
-        }
-        Some(Opcode::LevelUp) => {
-            LevelUpBody::read_exact_or_padded(body)
+            }
+            Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
+                let definition = half(body, BUFF_DEFINITION_OFFSET);
+                if let (Some(instance), Some(definition)) =
+                    (word(body, BUFF_INSTANCE_OFFSET), definition)
+                {
+                    definitions.insert(instance, definition);
+                }
+                Some(PacketDetail::Buff { definition })
+            }
+            Some(Opcode::CancelBuff | Opcode::TimeoutBuff) => Some(PacketDetail::Buff {
+                definition: word(body, CANCEL_INSTANCE_OFFSET)
+                    .and_then(|instance| definitions.get(&instance).copied()),
+            }),
+            Some(Opcode::BuyItem) => BuyItemBody::read_exact_or_padded(body)
                 .ok()
-                .map(|level| PacketDetail::Level {
-                    delta: level.operand,
-                })
-        }
-        _ => None,
-    };
+                .map(|buy| PacketDetail::Item { item_id: buy.item }),
+            Some(Opcode::ItemGrant) => {
+                ItemGrantBody::read_exact_or_padded(body)
+                    .ok()
+                    .map(|grant| PacketDetail::Item {
+                        item_id: grant.item,
+                    })
+            }
+            Some(Opcode::LevelUp) => {
+                LevelUpBody::read_exact_or_padded(body)
+                    .ok()
+                    .map(|level| PacketDetail::Level {
+                        delta: level.operand,
+                    })
+            }
+            Some(Opcode::ModifyVisibility) => {
+                VisibilityBody::read_body(body)
+                    .ok()
+                    .map(|change| PacketDetail::Visibility {
+                        state: change.masks[0],
+                    })
+            }
+            Some(Opcode::OverrideAbility) => OverrideAbilityBody::read_exact_or_padded(body)
+                .ok()
+                .map(|change| PacketDetail::Override {
+                    selector: change.key,
+                    ability: change.replacement,
+                }),
+            _ => None,
+        };
     detail.unwrap_or(PacketDetail::Opaque)
 }
 
@@ -974,6 +1214,112 @@ async fn micro_trace_rise_solo_recall_start() {
 #[tokio::test]
 async fn micro_trace_rise_solo_recall_complete() {
     assert_micro_trace("rise_solo_recall_complete");
+}
+
+/// Replay a fixture, check it and return the packets for further assertions.
+fn checked_replay(id: &str) -> Vec<ActualPacket> {
+    let fixture = load(id);
+    let actual = replay(&fixture);
+    if let Err(diff) = check(&fixture, &actual) {
+        panic!("{diff}");
+    }
+    actual
+}
+
+#[tokio::test]
+async fn micro_trace_aral_aoe_lance_b_gythian_wall_two_heroes() {
+    let actual = checked_replay("aral_aoe_lance_b_gythian_wall_two_heroes");
+    let count = |accepts: &dyn Fn(&ActualPacket) -> bool| {
+        actual.iter().filter(|packet| accepts(packet)).count()
+    };
+    let debits = count(&|packet| {
+        packet.actor == ActorRoleOnWire::Subject
+            && matches!(packet.detail, PacketDetail::Resource { resource: 3, value } if value < 0.)
+    });
+    assert_eq!(debits, 1, "one cast is paid for once");
+    for opcode in [Opcode::StopActor, Opcode::PlayPointAbility] {
+        assert_eq!(
+            count(&|packet| packet.actor == ActorRoleOnWire::Subject && packet.opcode == opcode),
+            1,
+            "{opcode:?} must occur once at cast start"
+        );
+    }
+    for role in [ActorRoleOnWire::Target, ActorRoleOnWire::Target2] {
+        let impacts =
+            count(&|packet| packet.actor == role && packet.opcode == Opcode::HealthImpact);
+        assert_eq!(impacts, 1, "{role:?} is hit once");
+    }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_reflex_block() {
+    assert_micro_trace("aral_item_activate_reflex_block");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_crystal_infusion() {
+    assert_micro_trace("aral_item_activate_crystal_infusion");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_turret_shot_hero_ramp() {
+    assert_micro_trace("aral_turret_shot_hero_ramp");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_fog_visibility_reveal_hide() {
+    let actual = checked_replay("aral_fog_visibility_reveal_hide");
+    let states: Vec<PacketDetail> = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target && packet.opcode == Opcode::ModifyVisibility
+        })
+        .map(|packet| packet.detail)
+        .collect();
+    let expected = [1, 0].map(|state| PacketDetail::Visibility { state });
+    assert_eq!(states, expected, "each crossing is announced once");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_hero_kill_bounty_gold() {
+    use halcyon_protocol::ActorResource;
+
+    let actual = checked_replay("aral_hero_kill_bounty_gold");
+    // The fixture checks causal order. Also reject duplicate payouts and
+    // require a single point per streak, with no assist on this solo kill.
+    let mut rewards = Vec::new();
+    for packet in actual {
+        if let PacketDetail::Resource { resource, value } = packet.detail {
+            let kind = ActorResource::from_raw(resource);
+            if matches!(
+                kind,
+                ActorResource::SpendableGold
+                    | ActorResource::KillStreak
+                    | ActorResource::DeathStreak
+                    | ActorResource::Assists
+            ) {
+                rewards.push((packet.actor, kind, value));
+            }
+        }
+    }
+    assert_eq!(
+        rewards,
+        [
+            (ActorRoleOnWire::Target, ActorResource::DeathStreak, 1.),
+            (ActorRoleOnWire::Subject, ActorResource::SpendableGold, 250.),
+            (ActorRoleOnWire::Subject, ActorResource::KillStreak, 1.),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_minion_kill_gold() {
+    assert_micro_trace("aral_minion_kill_gold");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_tony_a_jawbreaker_override() {
+    assert_micro_trace("rise_solo_tony_a_jawbreaker_override");
 }
 
 #[tokio::test]

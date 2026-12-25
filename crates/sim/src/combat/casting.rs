@@ -1,8 +1,8 @@
 //! One read-only plan drives previews, command admission and release.
-//! Only an accepted plan can modify an order, reserve energy or arm items.
+//! Only an accepted plan can modify an order, spend resources or arm items.
 use super::{AbilitySlot, Cast, CastTarget, Rules, Skill, apply_linear_cdr, skill};
 use crate::ecs::rules::Layout;
-use crate::heroes::engine::{HeroKitContext, HeroSlot, ValidatedKitCast};
+use crate::heroes::engine::{HeroKitContext, HeroSlot, ResourceKind, ValidatedKitCast};
 use crate::items::passives::{CastTrigger, on_ability_cast};
 use crate::{CombatEvent, Command, Event, HeroAbilityEvent, Room};
 use halcyon_data::EntityTemplate as Hero;
@@ -258,6 +258,9 @@ impl Room<'_> {
                     policy.start_cue = StartCue::VaryaStorm;
                 }
                 (Some(Hero::Idris), A) => policy.cooldown = CooldownAt::EffectEnd,
+                // ff8a37e1 #6132..6182: Gythian Wall pays and plays before
+                // the windup. The guard and sweep still resolve on release.
+                (Some(Hero::Lance), B) if aral => policy.debit = DebitAt::Start,
                 (Some(Hero::Varya), A) if aral => {
                     policy.debit = DebitAt::Start;
                     policy.start_cue = StartCue::VaryaSpear;
@@ -312,7 +315,7 @@ impl Room<'_> {
         if self.is_5v5_enabled()
             && matches!(policy.route, Route::Kit)
             && crate::heroes::kits::kit_spec(hero)
-                .is_some_and(|kit| kit.resource == crate::heroes::engine::ResourceKind::Energy)
+                .is_some_and(|kit| kit.resource == ResourceKind::Energy)
         {
             policy.debit = DebitAt::Start;
         }
@@ -549,13 +552,12 @@ impl Room<'_> {
             Prepared::Kit(kit) => Some(kit),
             Prepared::Legacy(..) => None,
         };
-        if policy.debit == DebitAt::Start {
-            self.entities.set_energy_accounted(
-                i,
-                (self.entities.energy(i) - cost).max(0.0),
-                crate::ecs::actors::SilentVitalsReason::CastEnergyPayment,
-            );
-        }
+        let secondary_debit = if policy.debit == DebitAt::Start {
+            let resource = kit.map_or(ResourceKind::Energy, |kit| kit.spec.resource);
+            self.debit_cast_resource(i, resource, cost)
+        } else {
+            None
+        };
         match policy.start_cue {
             StartCue::VaryaStorm => self
                 .state
@@ -639,6 +641,9 @@ impl Room<'_> {
             }
             .into(),
         );
+        if let Some(change) = secondary_debit {
+            self.state.pending_item_events.push(change.into());
+        }
         on_ability_cast(self, i, CastTrigger::Accepted);
         if policy.start_cue == StartCue::VaryaSpear {
             self.state.pending_item_events.push(

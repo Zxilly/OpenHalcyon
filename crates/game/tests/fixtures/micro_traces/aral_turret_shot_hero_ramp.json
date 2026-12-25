@@ -1,0 +1,72 @@
+{
+  "id": "aral_turret_shot_hero_ramp",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    9635,
+    9640
+  ],
+  "mode": "aral",
+  "subject_hero": "Lorelai",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Lance",
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "turret_attack"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionFireProjectile_Homing",
+      "actor": "any",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 193
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 13,
+        "layer": 1,
+        "exact_delta": 0.625
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 14,
+        "layer": 1,
+        "exact_delta": 0.625
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

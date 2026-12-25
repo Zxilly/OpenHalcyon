@@ -5,7 +5,7 @@ use crate::items::vision_devices::VisionDeviceKind;
 use crate::{
     AbilitySlot, BasicItem, CastTarget, Command, Event, ItemTarget, Kind, Position, TICK_HZ, World,
 };
-use crate::{CombatEvent, ItemEvent, ProgressionEvent};
+use crate::{CombatEvent, ItemEvent, NativeItemStat, ProgressionEvent};
 use halcyon_data::GameData;
 use halcyon_data::items::StoreSettings;
 
@@ -1121,6 +1121,8 @@ fn aral_power_items_publish_grouped_decay_and_only_clear_the_last_copy_on_sale()
         assert_eq!(w.item_power_stacks(1, kind), 8 - drop);
         let sale = w.sell_item(1, second.instance).unwrap();
         assert_eq!(sale.removed_power_stacks.unwrap().get(), 8 - drop);
+        // The sale carries the removal; a stack event too would subtract it twice.
+        assert!(stacks(&w.pending_item_events).is_empty());
         assert_eq!(w.item_power_stacks(1, kind), 0);
     }
 }
@@ -2635,7 +2637,24 @@ fn minion_candy_consumes_and_empowers_nearby_allied_minions_and_expires() {
 
     // Advance past 60s expiry -> empowered minion returns to baseline stats.
     w.tick += 60 * TICK_HZ;
-    w.step();
+    let events = w.step();
+    let deltas: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Combat(CombatEvent::DynamicStatDelta {
+                actor, stat, delta, ..
+            }) if *actor == mid => Some((*stat, *delta)),
+            _ => None,
+        })
+        .collect();
+    let granted = [
+        (NativeItemStat::WeaponPower, base_wp * 0.25),
+        (NativeItemStat::Armor, 33.),
+        (NativeItemStat::Shield, 33.),
+        (NativeItemStat::MoveSpeedFlat, 0.5),
+    ];
+    let removed = granted.map(|(stat, delta)| (stat, -delta));
+    assert_eq!(deltas, [granted, removed].concat());
     assert!((w.entities[m_idx].stats.weapon - base_wp).abs() < 1e-3);
     assert_eq!(w.entities[m_idx].stats.armor, base_armor);
     assert_eq!(w.entities[m_idx].stats.shield, base_shield);

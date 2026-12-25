@@ -19,8 +19,7 @@ fn stops_walk(hero: EntityTemplate, slot: AbilitySlot) -> bool {
     hero == EntityTemplate::Lance && matches!(slot, AbilitySlot::A | AbilitySlot::B)
 }
 
-/// The command halts the caster between steps, so its last walk step is
-/// either the release step or the one directly before it.
+/// Look for the walk immediately preceding the cast's payment.
 fn walked_into_cast(world: &World, index: usize) -> bool {
     (1..=2).any(|age| {
         world
@@ -30,7 +29,12 @@ fn walked_into_cast(world: &World, index: usize) -> bool {
     })
 }
 
-/// The kit commits stamina directly after the validated release and cast.
+pub(crate) struct Play {
+    pub(crate) stops_walk: bool,
+    pub(crate) messages: Vec<Message>,
+}
+
+/// Stamina follows the accepted start or the validated release and cast.
 /// Keep that debit, including rank and talent adjustments, as the only charge.
 /// A regen, a replayed balance or a different actor's cast cannot start a play.
 pub(in crate::abilities) fn after_debit(
@@ -38,31 +42,48 @@ pub(in crate::abilities) fn after_debit(
     state: &mut hero_wire::AbilityWireState,
     seats: &[crate::Seat],
     through_debit: &[Event],
-) -> Option<Vec<Message>> {
+) -> Option<Play> {
     let [
-        ..,
-        Event::Combat(CombatEvent::CastReleased {
-            source,
-            slot,
-            target,
-            energy_spent: None,
-        }),
-        Event::Combat(CombatEvent::Cast {
-            source: caster,
-            slot: ability,
-            target: aim,
+        before @ ..,
+        Event::Progression(ProgressionEvent::SecondaryResource {
+            id,
+            delta,
+            origin: halcyon_sim::SecondaryOrigin::Effect,
             ..
         }),
-        Event::Progression(ProgressionEvent::SecondaryResource { id, delta, .. }),
     ] = through_debit
     else {
         return None;
     };
-    if (source, slot, target) != (caster, ability, aim)
-        || source != id
-        || !delta.is_finite()
-        || *delta >= 0.
-        || !matches!(target, CastTarget::Point(_))
+    let (source, slot, target) = match before {
+        [
+            ..,
+            Event::Combat(CombatEvent::CastStarted {
+                source,
+                slot,
+                target,
+                energy_spent: None,
+                ..
+            }),
+        ] => (source, slot, target),
+        [
+            ..,
+            Event::Combat(CombatEvent::CastReleased {
+                source,
+                slot,
+                target,
+                energy_spent: None,
+            }),
+            Event::Combat(CombatEvent::Cast {
+                source: caster,
+                slot: ability,
+                target: aim,
+                ..
+            }),
+        ] if (source, slot, target) == (caster, ability, aim) => (source, slot, target),
+        _ => return None,
+    };
+    if source != id || !delta.is_finite() || *delta >= 0. || !matches!(target, CastTarget::Point(_))
     {
         return None;
     }
@@ -82,7 +103,8 @@ pub(in crate::abilities) fn after_debit(
     let dash = hero_wire::point_sub_ability(world, *id, hero, *slot, &play);
     let template = EntityTemplate::from_raw(hero)?;
     let mut batch = Vec::with_capacity(if dash.is_some() { 4 } else { 3 });
-    if stops_walk(template, *slot) && walked_into_cast(world, index) {
+    let stops_walk = stops_walk(template, *slot) && walked_into_cast(world, index);
+    if stops_walk {
         batch.push(crate::replication::slots::point_move::stop(
             world,
             *id,
@@ -96,7 +118,10 @@ pub(in crate::abilities) fn after_debit(
             hero_wire::field::reveal(*id, state, &mut batch);
         }
     }
-    Some(batch)
+    Some(Play {
+        stops_walk,
+        messages: batch,
+    })
 }
 
 #[cfg(test)]
@@ -207,11 +232,27 @@ mod tests {
             with_hero(hero, |room, rx| {
                 room.world.entities.set_ability_ranks(0, [1, 1, rank]);
                 let target = CastTarget::Point(Position { x: 3., y: 0. });
-                let events = release(room, slot, target);
-                abilities::publish_before_impacts(room, &events);
-                room.replicate(&events);
-                abilities::publish(room, &events);
-                let frames = drain(rx);
+                let plan = room.world.preview_cast(1, slot, target).unwrap();
+                room.world
+                    .command(1, Command::Cast { slot, target })
+                    .unwrap();
+                let mut frames = Vec::new();
+                let first_tick = room.world.tick + 1;
+                for tick in first_tick..=plan.release_tick.max(first_tick) {
+                    let events = room.world.step();
+                    abilities::publish_before_impacts(room, &events);
+                    room.replicate(&events);
+                    abilities::publish(room, &events);
+                    let batch = drain(rx);
+                    if hero == "Lance" && slot == AbilitySlot::B {
+                        assert_eq!(batch.iter().any(is_debit), tick == first_tick);
+                        assert_eq!(
+                            batch.iter().any(|m| m.is(Opcode::PlayPointAbility)),
+                            tick == first_tick
+                        );
+                    }
+                    frames.extend(batch);
+                }
                 let debits: Vec<_> = frames
                     .iter()
                     .enumerate()

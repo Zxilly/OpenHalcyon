@@ -8,7 +8,7 @@ use super::{
     projectile, reveal,
 };
 use crate::Room;
-use crate::abilities::legacy::ringo;
+use crate::abilities::legacy::{ringo, stamina};
 use crate::modes::aral::{item_debuffs, stun};
 use crate::replication::{Batch, motion};
 use halcyon_sim::{
@@ -39,7 +39,7 @@ pub(crate) struct Plan<'a> {
     /// also visit these transitions early, during the movement pass.
     movements: Vec<(usize, motion::Change)>,
     /// Allocate each play's reveal once for both teams and all observers.
-    stamina_plays: Vec<(usize, Batch)>,
+    stamina_plays: Vec<(usize, stamina::Play)>,
     /// A respawn suffix is conditional on the view actually publishing
     /// that respawn. A hidden or duplicate event cannot reset a HUD.
     respawns: Vec<(usize, Message)>,
@@ -213,13 +213,9 @@ impl<'a> Plan<'a> {
                 Event::Progression(halcyon_sim::ProgressionEvent::SecondaryResource { .. })
                     if legacy =>
                 {
-                    if let Some(batch) = crate::abilities::legacy::stamina::after_debit(
-                        world,
-                        state,
-                        seats,
-                        &events[..=index],
-                    ) {
-                        plan.stamina_plays.push((index, batch));
+                    if let Some(play) = stamina::after_debit(world, state, seats, &events[..=index])
+                    {
+                        plan.stamina_plays.push((index, play));
                     }
                 }
                 Event::Lifecycle(halcyon_sim::LifecycleEvent::Respawn { id, .. }) if legacy => {
@@ -752,11 +748,11 @@ impl<'a> Plan<'a> {
             .map(|i| &self.movements[i].1)
     }
 
-    pub(crate) fn stamina_plays(&self, event: usize) -> Option<&[Message]> {
+    pub(crate) fn stamina_play(&self, event: usize) -> Option<&stamina::Play> {
         self.stamina_plays
             .iter()
             .find(|(i, _)| *i == event)
-            .map(|(_, batch)| batch.as_slice())
+            .map(|(_, play)| play)
     }
 
     pub(crate) fn events(&self) -> &'a [Event] {

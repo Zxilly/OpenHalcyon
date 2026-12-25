@@ -68,6 +68,35 @@ impl Reservation {
 }
 
 impl Room<'_> {
+    /// Charge the validated price at the selected phase. Energy travels on the
+    /// cast cue, while secondary bars publish the actual change in balance.
+    pub(crate) fn debit_cast_resource(
+        &mut self,
+        i: usize,
+        resource: ResourceKind,
+        cost: f32,
+    ) -> Option<crate::ProgressionEvent> {
+        if cost == 0. {
+            return None;
+        }
+        match resource {
+            ResourceKind::Energy => {
+                self.entities.set_energy_accounted(
+                    i,
+                    (self.entities.energy(i) - cost).max(0.0),
+                    crate::ecs::actors::SilentVitalsReason::CastEnergyPayment,
+                );
+                None
+            }
+            ResourceKind::None => None,
+            _ => {
+                let cur = self.kit_resource_value(i);
+                let next = (cur - cost).clamp(0., self.kit_resource_max(i));
+                self.update_kit_resource(i, next, next - cur, crate::SecondaryOrigin::Effect)
+            }
+        }
+    }
+
     /// The target, variant and price are from one release-time check. No
     /// kit selection or value evaluation is repeated during commitment.
     pub(crate) fn kit_commit_cast(
@@ -141,22 +170,8 @@ impl Room<'_> {
             return Ok(());
         }
 
-        match spec.resource {
-            ResourceKind::Energy => {
-                let cur = self.entities.energy(i);
-                self.entities.set_energy_accounted(
-                    i,
-                    (cur - cost).max(0.0),
-                    crate::ecs::actors::SilentVitalsReason::CastEnergyPayment,
-                );
-            }
-            ResourceKind::None => {}
-            _ => {
-                let max = self.kit_resource_max(i);
-                let cur = self.kit_resource_value(i);
-                let next = (cur - cost).clamp(0.0, max);
-                self.set_kit_resource(i, next, next - cur, events);
-            }
+        if let Some(change) = self.debit_cast_resource(i, spec.resource, cost) {
+            events.push(change.into());
         }
 
         if let Some(charge) = charge {

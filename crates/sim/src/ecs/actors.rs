@@ -986,7 +986,8 @@ impl Actors<'_> {
         crate::heroes::kits::recovery_received_multiplier(self[index].type_id, self.level(index))
     }
 
-    pub(crate) fn sync_shield_state(&mut self, index: usize, tick: u64) -> bool {
+    /// The shield totals that the actor's live barrier and fortified sources add up to.
+    pub(crate) fn shield_state_from_sources(&self, index: usize, tick: u64) -> ActorShieldState {
         let handle = self.meta.order[index];
         let ability = self
             .ecs
@@ -1030,13 +1031,15 @@ impl Actors<'_> {
                 fortified_health += state.amount;
             }
         }
-        self.set_shield_state(
-            index,
-            ActorShieldState {
-                barrier,
-                fortified_health,
-            },
-        )
+        ActorShieldState {
+            barrier,
+            fortified_health,
+        }
+    }
+
+    pub(crate) fn sync_shield_state(&mut self, index: usize, tick: u64) -> bool {
+        let state = self.shield_state_from_sources(index, tick);
+        self.set_shield_state(index, state)
     }
 
     pub(crate) fn sync_visibility_flags(&mut self, index: usize, tick: u64) -> bool {

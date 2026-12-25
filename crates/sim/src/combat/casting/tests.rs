@@ -275,6 +275,57 @@ fn prepaid_casts_have_one_debit_and_keep_start_cue_order() {
 }
 
 #[test]
+fn aral_lance_wall_spends_only_stamina_before_the_windup() {
+    let mut w = aral("Lance");
+    let target = Point(Position { x: 3., y: 4. });
+    let cast = Command::Cast { slot: B, target };
+    let plan = w.preview_cast(1, B, target).unwrap();
+    assert_eq!((plan.debit_at, plan.cost), (DebitAt::Start, 30.));
+    assert_eq!(plan.release_tick, w.tick + crate::TICK_HZ / 5);
+
+    let energy = w.entities.energy(0);
+    w.set_kit_resource(0, plan.cost - 1., 0., &mut Vec::new());
+    assert_eq!(w.command(1, cast), Err("insufficient resource"));
+    assert!(w.state.pending_item_events.is_empty());
+
+    w.set_kit_resource(0, plan.cost, 0., &mut Vec::new());
+    w.command(1, cast).unwrap();
+    assert_eq!(w.kit_resource(1), 0.);
+    assert_eq!(w.entities.energy(0), energy);
+    assert_eq!(w.pending_cast_energy(1), 0.);
+    assert_eq!(w.entities.cooldown(0)[B.idx()], 0);
+    assert!(matches!(
+        w.state.pending_item_events.as_slice(),
+        [
+            Event::Combat(CombatEvent::CastStarted { source: 1, slot: B, energy_spent: None, .. }),
+            Event::Progression(crate::ProgressionEvent::SecondaryResource { id: 1, delta, .. }),
+            ..
+        ] if *delta == -plan.cost
+    ));
+
+    // No regeneration between admission and release. The paid cast must
+    // still succeed with an empty stamina bar.
+    w.tick = plan.release_tick;
+    let mut events = Vec::new();
+    w.advance_cast(0, &mut events);
+    assert!(matches!(
+        events.first(),
+        Some(Event::Combat(CombatEvent::CastReleased {
+            source: 1,
+            slot: B,
+            energy_spent: None,
+            ..
+        }))
+    ));
+    assert_eq!(
+        w.entities.cooldown(0)[B.idx()],
+        w.tick + plan.cooldown_ticks
+    );
+    assert_eq!(w.entities.energy(0), energy);
+    assert_eq!(w.kit_resource(1), 0.);
+}
+
+#[test]
 fn verse_reserves_on_start_and_cancel_clears_only_protection() {
     let mut w = aral("Adagio");
     let plan = w.preview_cast(1, C, SelfCast).unwrap();

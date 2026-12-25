@@ -1771,11 +1771,32 @@ impl Room {
         } else {
             &current
         };
+        let receives_secondary_delta = |id: u32| {
+            (full_broadcast || self.visible[team].contains(&id))
+                && !newly_declared.contains(&id)
+                && !secondary_redeclared.contains(&id)
+        };
         let mut pending_motion = motion::Pending::default();
         // The mirror sees phase 3 grants only when the whole frame flushes.
         let mut recall_started_this_tick: BTreeSet<(usize, u32)> = BTreeSet::new();
         for (event_index, ev) in frame.events.iter().enumerate() {
             match *ev {
+                // The debit carries its own stop. Retire the walk before the
+                // movement pass can send an immediate or debounced second stop.
+                Event::Progression(ProgressionEvent::SecondaryResource { id, .. })
+                    if stream_set.contains(&id)
+                        && receives_secondary_delta(id)
+                        && frame
+                            .contacts
+                            .stamina_play(event_index)
+                            .is_some_and(|play| play.stops_walk) =>
+                {
+                    for &seat in &team_seats {
+                        if self.scene_views[seat].knows(id) {
+                            self.scene_views[seat].movement.remove(id);
+                        }
+                    }
+                }
                 Event::Combat(
                     CombatEvent::ForcedMove { actor, .. }
                     | CombatEvent::ForcedMoveRedirected { actor, .. }
@@ -2382,19 +2403,15 @@ impl Room {
                             seat_frames[seat].phase4_impacts_health.push(msg.clone());
                         }
                     }
-                } else if stream_set.contains(&id)
-                    && (full_broadcast || previous.contains(&id))
-                    && !newly_declared.contains(&id)
-                    && !secondary_redeclared.contains(&id)
-                {
-                    if let Some(plays) = frame.contacts.stamina_plays(ev_idx) {
+                } else if stream_set.contains(&id) && receives_secondary_delta(id) {
+                    if let Some(play) = frame.contacts.stamina_play(ev_idx) {
                         // Keep the debit and its plays together, after the
                         // declarations and before this cast's forced movement.
                         for &seat in &team_seats {
                             if self.scene_views[seat].knows(id) {
                                 let out = &mut seat_frames[seat].phase1_declare_aoi;
                                 out.push(msg.clone());
-                                out.extend_from_slice(plays);
+                                out.extend_from_slice(&play.messages);
                             }
                         }
                     } else {

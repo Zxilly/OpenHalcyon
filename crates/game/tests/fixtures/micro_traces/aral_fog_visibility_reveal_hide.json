@@ -1,0 +1,46 @@
+{
+  "id": "aral_fog_visibility_reveal_hide",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    5301,
+    5322
+  ],
+  "mode": "aral",
+  "subject_hero": "Lorelai",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Varya",
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cross_fog"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyVisibility",
+      "actor": "target",
+      "matcher": {
+        "kind": "visibility",
+        "state": 0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

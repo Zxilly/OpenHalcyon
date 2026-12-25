@@ -24,7 +24,9 @@ fn check_rule(
     if !ab.executable() {
         return Err(InvalidRule::NoEffect);
     }
-    if policy.debit == DebitAt::Start && kit.resource != ResourceKind::Energy {
+    if policy.debit == DebitAt::Start
+        && !matches!(kit.resource, ResourceKind::Energy | ResourceKind::Stamina)
+    {
         return Err(InvalidRule::UnsupportedDebit);
     }
     if (policy.cooldown == CooldownAt::Start || policy.start_cue != StartCue::Standard)
@@ -142,8 +144,12 @@ fn cast_registration_catches_empty_actions_missing_controllers_and_bad_policies(
         Err(InvalidRule::UntrackedTarget)
     );
     policy.debit = DebitAt::Start;
+    let unsupported = HeroKitSpec {
+        resource: ResourceKind::Focus,
+        ..*spec
+    };
     assert_eq!(
-        check_rule(spec, C, &spec.c, policy),
+        check_rule(&unsupported, C, &spec.c, policy),
         Err(InvalidRule::UnsupportedDebit)
     );
     policy.debit = DebitAt::Release;

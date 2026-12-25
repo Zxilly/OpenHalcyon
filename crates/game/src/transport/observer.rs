@@ -932,8 +932,11 @@ impl Room {
             {
                 if !spawned(id) {
                     out.push(message);
-                    if let Some(plays) = plan.stamina_plays(ev_idx) {
-                        out.extend_from_slice(plays);
+                    if let Some(play) = plan.stamina_play(ev_idx) {
+                        if play.stops_walk {
+                            projections.push((out.len(), Projection::RetirePath(id)));
+                        }
+                        out.extend_from_slice(&play.messages);
                     }
                 }
                 continue;

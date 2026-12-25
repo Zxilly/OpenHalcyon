@@ -1168,7 +1168,55 @@ pub(crate) fn clear_ephemeral_on_death(room: &mut Room<'_>, index: usize, events
     rt.nullwave_item_silenced_until = 0;
     rt.nullwave_pending = None;
     rt.halcyon_potion_hot = None;
-    rt.minion_candy = None;
+    let candy = rt.minion_candy.take();
+    let tick = room.state.tick;
+    room.entities.sync_shield_state(index, tick);
+    if let Some(buff) = candy {
+        revert_minion_candy(room, index, buff, events);
+    }
+}
+
+/// Announce the stats a Minion Candy buff adds, or removes when `sign` is negative.
+fn minion_candy_deltas(
+    actor: u32,
+    source: u32,
+    buff: MinionCandyBuff,
+    sign: f32,
+) -> impl Iterator<Item = Event> {
+    use crate::NativeItemStat::{Armor, MoveSpeedFlat, Shield, WeaponPower};
+    [
+        (WeaponPower, buff.weapon_delta),
+        (Armor, buff.armor_delta),
+        (Shield, buff.shield_delta),
+        (MoveSpeedFlat, buff.speed_delta),
+    ]
+    .into_iter()
+    .filter(|&(_, delta)| delta != 0.)
+    .map(move |(stat, delta)| {
+        CombatEvent::DynamicStatDelta {
+            actor,
+            source,
+            stat,
+            delta: sign * delta,
+        }
+        .into()
+    })
+}
+
+/// Take a finished Minion Candy buff off the unit's stats and announce it.
+fn revert_minion_candy(
+    room: &mut Room<'_>,
+    index: usize,
+    buff: MinionCandyBuff,
+    events: &mut Vec<Event>,
+) {
+    let e = &mut room.entities[index];
+    e.stats.weapon = (e.stats.weapon - buff.weapon_delta).max(0.);
+    e.stats.armor = (e.stats.armor - buff.armor_delta).max(0.);
+    e.stats.shield = (e.stats.shield - buff.shield_delta).max(0.);
+    e.stats.speed = (e.stats.speed - buff.speed_delta).max(0.);
+    let actor = e.id;
+    events.extend(minion_candy_deltas(actor, actor, buff, -1.));
 }
 
 pub(crate) fn cancel_teleport_channel(actors: &mut crate::ecs::actors::Actors<'_>, index: usize) {
@@ -1890,14 +1938,10 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
             .and_then(|r| r.minion_candy)
             .filter(|b| tick >= b.until || room.entities.hp(i) <= 0.);
         if let Some(buff) = expired_candy {
-            let e = &mut room.entities[i];
-            e.stats.weapon = (e.stats.weapon - buff.weapon_delta).max(0.);
-            e.stats.armor = (e.stats.armor - buff.armor_delta).max(0.);
-            e.stats.shield = (e.stats.shield - buff.shield_delta).max(0.);
-            e.stats.speed = (e.stats.speed - buff.speed_delta).max(0.);
             if let Some(r) = room.entities.item_runtime_mut(i) {
                 r.minion_candy = None;
             }
+            revert_minion_candy(room, i, buff, events);
         }
     }
 }
@@ -2484,13 +2528,18 @@ impl Room<'_> {
                 m.stats.shield += shield_delta;
                 m.stats.speed += speed_delta;
             }
-            self.entities.item_runtime_or_insert(j).minion_candy = Some(MinionCandyBuff {
+            let buff = MinionCandyBuff {
                 until,
                 weapon_delta,
                 armor_delta,
                 shield_delta,
                 speed_delta,
-            });
+            };
+            self.entities.item_runtime_or_insert(j).minion_candy = Some(buff);
+            let unit = self.entities[j].id;
+            self.state
+                .pending_item_events
+                .extend(minion_candy_deltas(unit, actor_id, buff, 1.));
         }
         self.state.pending_item_events.push(
             ItemEvent::ItemActivated {
