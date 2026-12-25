@@ -18,7 +18,7 @@ use halcyon_protocol::{
     MoveAndFaceBody, MoveToBody, OverrideAbilityBody, PositionBody, ResourceChange, ServerMoveBody,
     StopActorBody, TeleportToBody,
 };
-use halcyon_sim::{AbilitySlot, CastTarget, Command, Kind, Position, TICK_HZ};
+use halcyon_sim::{AbilitySlot, CainePerk, CastTarget, Command, Kind, Position, TICK_HZ};
 use halcyon_types::{MatchHost, Reservation};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -349,6 +349,15 @@ fn expiry(seconds: f32, tick: u64) -> Option<u64> {
     (seconds.is_finite() && seconds >= 0.).then(|| tick + (seconds * TICK_HZ as f32).ceil() as u64)
 }
 
+fn caine_ammo_capacity(definition: u16) -> Option<u32> {
+    let perk = match BuffDefinition::from_raw(definition)? {
+        BuffDefinition::CaineAmmoPerk => CainePerk::Standard,
+        BuffDefinition::CaineAmmoPerkTalent => CainePerk::DoubleBullets,
+        _ => return None,
+    };
+    Some(u32::from(perk.capacity()))
+}
+
 impl WireClientModel {
     fn ingest(&mut self, batch: &[Message], tick: u64) {
         for message in batch {
@@ -627,8 +636,14 @@ impl WireClientModel {
 
     fn buff(&mut self, message: &Message, tick: u64) {
         if let Some(stack) = message.buff_stack() {
-            if let Some(buff) = self.buff_mut(stack.target, stack.instance) {
-                buff.stacks = stack.count;
+            if let Some(actor) = self.actors.get_mut(&stack.target)
+                && let Some(buff) = actor.buffs.get_mut(&stack.instance)
+            {
+                if stack.count == 0 && caine_ammo_capacity(buff.prefix.definition).is_some() {
+                    actor.buffs.remove(&stack.instance);
+                } else {
+                    buff.stacks = stack.count;
+                }
             }
         } else if let Some(mutation) = message.buff_mutation() {
             match mutation.change {
@@ -691,6 +706,28 @@ impl WireClientModel {
                     counter.stacks = counter.stacks.saturating_add(1).min(capacity);
                 }
                 return;
+            }
+            // Once More and nonempty reloads carry fresh handles, but the
+            // next stack update still addresses the first live grant.
+            if let Some(capacity) = caine_ammo_capacity(prefix.definition)
+                && prefix.target == prefix.source
+                && let Some(extras) = application.extras
+                && extras.words == [0; 4]
+                && let Some(active) = actor.buffs.values_mut().find(|buff| {
+                    buff.prefix.definition == prefix.definition
+                        && buff.prefix.source == prefix.source
+                        && buff.extras.is_some()
+                })
+            {
+                let rounds = u32::from(extras.stacks);
+                if crate::replication::caine::recordable_increment(application) {
+                    active.stacks = active.stacks.saturating_add(rounds).min(capacity);
+                    return;
+                }
+                if prefix.duration() == -1. && rounds == capacity {
+                    active.stacks = capacity;
+                    return;
+                }
             }
             // ARAL 00 #9001..9008. Each compact increment belongs to the
             // renewed instance of its own half of Core Overload.
@@ -1548,11 +1585,8 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::AralHeroStats,
     BuffDefinition::ArdanBarrier,
     BuffDefinition::ArdanSpeedBoost,
-    // Solo Rise seed 0x5eed0002, tick 532: reconnect loses three rounds.
-    BuffDefinition::CaineAmmoPerk,
     BuffDefinition::CatherineStormguard,
     BuffDefinition::FlatSpeedBoost,
-    BuffDefinition::GwenPerkReady,
     BuffDefinition::IdrisABarrier,
     BuffDefinition::IdrisAEmpoweredAttackAvailable,
     BuffDefinition::IdrisStaminaPaused,
@@ -1560,7 +1594,6 @@ const LISTED_BUFFS: &[BuffDefinition] = &[
     BuffDefinition::KoshkaHeroicPerkBloodRush,
     BuffDefinition::LanceStaminaPause,
     BuffDefinition::LeoPerkSpeedBoost,
-    BuffDefinition::LyraPortalRecentlyUsed,
     BuffDefinition::MaleneB1MirrorsBlessing,
     BuffDefinition::MaleneDarkForm,
     BuffDefinition::RiverCombatLockout,
@@ -1777,6 +1810,54 @@ fn compact_increments_stack_on_the_original_controller_up_to_capacity() {
             assert_eq!(buffs.len(), 1);
             assert_eq!(buffs[&controller].stacks, count.min(capacity));
         }
+    }
+}
+
+#[test]
+fn peacemaker_keeps_the_first_grant_until_the_clip_is_empty() {
+    for (definition, capacity, increment) in [
+        (BuffDefinition::CaineAmmoPerk, 6, 3),
+        (BuffDefinition::CaineAmmoPerkTalent, 12, 6),
+    ] {
+        let mut model = declared_hero();
+        let ammo = |instance, duration, stacks| {
+            grant_with_extras(
+                definition,
+                instance,
+                duration,
+                Some(BuffExtras {
+                    stacks,
+                    words: [0; 4],
+                }),
+            )
+        };
+        let balance = |count| {
+            halcyon_protocol::BuffStack {
+                target: FIRST_HERO_ACTOR,
+                instance: 2000,
+                count,
+                suffix: &[],
+            }
+            .to_message()
+            .unwrap()
+        };
+        let check = |model: &WireClientModel, anchor, rounds: u16| {
+            let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
+            assert_eq!(buffs.len(), 1);
+            assert_eq!(buffs[&anchor].stacks, u32::from(rounds));
+            assert_eq!(buffs[&anchor].expires, None);
+        };
+        model.ingest(&[ammo(2000, -1., capacity)], 0);
+        model.ingest(&[ammo(2001, f32::INFINITY, increment)], 1);
+        check(&model, 2000, capacity);
+        model.ingest(&[balance(2), ammo(2002, f32::INFINITY, increment)], 2);
+        check(&model, 2000, 2 + increment);
+        model.ingest(&[ammo(2003, -1., capacity)], 3);
+        check(&model, 2000, capacity);
+        model.ingest(&[balance(0)], 4);
+        assert!(model.actors[&FIRST_HERO_ACTOR].buffs.is_empty());
+        model.ingest(&[ammo(2004, f32::INFINITY, increment)], 5);
+        check(&model, 2004, increment);
     }
 }
 
@@ -2598,6 +2679,31 @@ async fn blitz_rejoin_declares_tonys_live_barrier_cooldown_once() {
         .collect::<Vec<_>>();
     assert_eq!(grants.len(), 1);
     assert_eq!(cooldown(&client), live);
+}
+
+#[tokio::test]
+async fn running_aral_opening_and_first_tick_share_one_boomstick_grant() {
+    let seed = HEROES.iter().position(|&hero| hero == "Gwen").unwrap() as u64;
+    let mut client = Client::open(KnownQueue::CasualAral, seed);
+    let ready = BuffDefinition::GwenPerkReady;
+    let source = client.room.lock().unwrap().world.entities[0].id;
+    let check = |model: &WireClientModel| {
+        let gwen = &model.actors[&FIRST_HERO_ACTOR];
+        let grants: Vec<_> = gwen
+            .buffs
+            .values()
+            .filter(|buff| buff.prefix.definition == ready.as_raw())
+            .map(|buff| buff.prefix.instance)
+            .collect();
+        assert_eq!(grants, [periodic_instance(ready, source)]);
+        assert_eq!(
+            gwen.ability_overrides,
+            BTreeMap::from([(8, 0), (9, 0), (10, 0)])
+        );
+    };
+    check(&client.model);
+    client.step(&[]);
+    check(&client.model);
 }
 
 #[tokio::test]

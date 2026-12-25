@@ -274,7 +274,8 @@ pub(crate) fn opening(room: &mut Room, seat: usize, team: Option<u8>) -> Batch {
     batch.extend(scene::players(room));
     batch.push(messages::world_clock(room.world.tick));
     let mut map_objects: Vec<_> = spawn::scenery().collect();
-    if initial && room.legacy_aral() {
+    // A running client can request its first snapshot before tick one.
+    if room.world.tick == 0 && room.legacy_aral() {
         room.ability_wire.seed_boomstick(&room.world);
     }
     let mut heroes = Vec::with_capacity(SEATS);
@@ -390,7 +391,7 @@ pub(crate) fn opening(room: &mut Room, seat: usize, team: Option<u8>) -> Batch {
         .fold(0, |map, mask| map | mask);
     batch.extend(map_objects);
     if room.legacy_aral() {
-        shop::opening(room, seat, &mut batch);
+        shop::opening(room, seat, initial, &mut batch);
         if initial {
             room.ability_wire.append_boomstick_overrides(&mut batch);
         }

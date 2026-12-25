@@ -392,6 +392,14 @@ pub(super) struct Contact {
 }
 
 impl Contact {
+    /// Native field grants with f2c=1 keep their original timers on a dead hero.
+    pub(super) fn survives_death(&self) -> bool {
+        matches!(
+            self.timed.definition,
+            BuffDefinition::LyraBulwarkImmunity | BuffDefinition::ReimFrostDoT
+        )
+    }
+
     pub(super) fn movement_key(&self, tick: u64) -> Option<(u32, u32)> {
         (self.timed.until > tick).then_some((self.target, self.movement_instance?))
     }
@@ -861,11 +869,8 @@ pub(super) fn contacts(
     state.field_contacts.retain(|c| {
         c.timed.until > world.tick
             && world.entities.gameplay_index(c.target).is_some_and(|i| {
-                // Bright Bulwark immunity survives hero death on the client.
-                // A reconnect still checks both actors before replaying it.
                 world.entities.hp(i) > 0.
-                    || (c.timed.definition == Def::LyraBulwarkImmunity
-                        && world.entities[i].kind == halcyon_sim::Kind::Hero)
+                    || (c.survives_death() && world.entities[i].kind == halcyon_sim::Kind::Hero)
             })
     });
     for event in events {

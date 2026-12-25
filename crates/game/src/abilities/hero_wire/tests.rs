@@ -9336,6 +9336,48 @@ async fn amael_death_reverses_power_once_without_cancelling_charge_or_power_buff
 }
 
 #[tokio::test]
+async fn field_contact_death_keeps_reims_frost_damage_marker_without_the_slow() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Reim.as_raw(),
+        EntityTemplate::Ardan.as_raw(),
+        EntityTemplate::Petal.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let actor = u32::from(wire_id(target));
+    let frost = Event::HeroAbility(HeroAbilityEvent::ReimFrost {
+        source,
+        target,
+        instance: 9001,
+        duration: 2.,
+        slow: Some((9003, 1.)),
+    });
+    room.world.entities.set_hp(5, 0.);
+    let death = Event::Lifecycle(LifecycleEvent::Death {
+        id: target,
+        killer: source,
+    });
+    for events in [&[frost, death][..], &[]] {
+        collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            events,
+        );
+        let join = state.reconnect_frames(&room.world, &room.scene_views[5], 1);
+        assert_eq!(
+            received_grant(&join, actor, BuffDefinition::ReimFrostDoT.as_raw()),
+            Some(9001)
+        );
+        assert!(received_grant(&join, actor, BuffDefinition::ReimFrostSlow.as_raw()).is_none());
+        room.world.tick += 1;
+    }
+}
+
+#[tokio::test]
 async fn hero_death_drains_buffs_and_reverses_attack_speed_without_cancels() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(
         EntityTemplate::Rona.as_raw(),
@@ -9365,6 +9407,7 @@ async fn hero_death_drains_buffs_and_reverses_attack_speed_without_cancels() {
             BuffDefinition::ItemProtectorContractBarrier,
             BuffDefinition::KoshkaHeroicPerkBloodRush,
             BuffDefinition::ReimFrostSlow,
+            BuffDefinition::LyraPortalRecentlyUsed,
             BuffDefinition::GwenSlow,
             BuffDefinition::VaryaQuickSpearAvailable,
             BuffDefinition::InaraCSpeedBoost,

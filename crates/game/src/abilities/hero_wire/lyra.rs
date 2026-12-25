@@ -125,7 +125,8 @@ impl PortalPair {
         }
     }
 
-    fn activate(&self, tick: u64, view: Option<&View>, out: &mut Vec<Message>) {
+    fn activate(&self, world: &World, view: Option<&View>, out: &mut Vec<Message>) {
+        let tick = world.tick;
         let remaining = self.expires.saturating_sub(tick) as f32 / TICK_HZ as f32;
         for end in self.ends.iter().rev() {
             out.extend(packets::apply_buff(
@@ -148,7 +149,12 @@ impl PortalPair {
                     continue;
                 }
                 for &(hero, instance) in heroes {
-                    if view.is_none_or(|v| v.knows(hero)) {
+                    if view.is_none_or(|v| v.knows(hero))
+                        && world
+                            .entities
+                            .gameplay_index(hero)
+                            .is_some_and(|i| world.entities.hp(i) > 0.)
+                    {
                         out.extend(packets::apply_buff(
                             u32::from(wire_id(hero)),
                             source,
@@ -190,7 +196,17 @@ impl PortalPair {
         }
         self.declare(world, out);
         if self.active {
-            self.activate(world.tick, Some(view), out);
+            self.activate(world, Some(view), out);
+        }
+    }
+}
+
+/// Death drops both access markers locally. The gates keep their own lifetime.
+pub(super) fn clear_on_death(state: &mut AbilityWireState, victim: u32) {
+    for pair in &mut state.lyra_portals {
+        for end in &mut pair.ends {
+            end.enemy_delay.retain(|&(hero, _)| hero != victim);
+            end.anti_snipe.retain(|&(hero, _)| hero != victim);
         }
     }
 }
@@ -297,7 +313,7 @@ pub(super) fn sync_portals(
                 }
             }
             let mut batch = Vec::new();
-            pair.activate(world.tick, None, &mut batch);
+            pair.activate(world, None, &mut batch);
             frames.cast_and_launch.push((delivery, batch));
         }
         let mut batch = Vec::new();

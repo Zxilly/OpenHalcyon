@@ -251,7 +251,7 @@ fn shop_icon(actor: u32, source: u32, icon: u32, extended: bool) -> Message {
 
 /// Seed only the heroes and shops actually sent in this seat's snapshot.
 /// In particular, a reconnect does not declare enemy heroes outside sight.
-pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
+pub(crate) fn opening(room: &mut Room, seat: usize, initial: bool, out: &mut Batch) {
     let mut state = State {
         loading_tick: loading_ticks(room),
         ..State::default()
@@ -285,9 +285,10 @@ pub(crate) fn opening(room: &mut Room, seat: usize, out: &mut Batch) {
         else {
             continue;
         };
-        super::scene::hero_passives::aral(
+        super::scene::hero_passives::aral_opening(
             &room.world,
             room.world.entities.view(index),
+            initial,
             &mut effects,
         );
         let team = room.world.entities[index].team;

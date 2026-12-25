@@ -828,6 +828,7 @@ pub(crate) struct MirroredActor {
     pub(crate) active_buffs: HashMap<u32, u64>,
     lance_strafing: Option<u32>,
     pub(crate) rise_homeguard: Option<u32>,
+    pub(crate) gwen_boomstick: Option<u32>,
     pub(crate) malene_dark_form: Option<u32>,
     // A timed attack buff can expire in fog before its explicit slot clears arrive.
     pub(crate) malene_attack: Option<(u32, BuffDefinition)>,
@@ -1193,6 +1194,7 @@ impl ClientActorMirror {
                 active_buffs: HashMap::new(),
                 lance_strafing: None,
                 rise_homeguard: None,
+                gwen_boomstick: None,
                 malene_dark_form: None,
                 malene_attack: None,
                 slow_grants: Vec::new(),
@@ -1568,6 +1570,7 @@ impl ClientActorMirror {
                     actor.active_buffs.retain(|&instance, _| instance == boots);
                     actor.lance_strafing = None;
                     actor.rise_homeguard = None;
+                    actor.gwen_boomstick = None;
                     actor.malene_dark_form = None;
                     actor.malene_attack = None;
                     actor.slow_grants.clear();
@@ -1587,6 +1590,9 @@ impl ClientActorMirror {
                         hero.death = HeroDeathState::CorpseOrPending;
                     }
                     for instance in recall_buff_instances(id) {
+                        actor.active_buffs.remove(&instance);
+                    }
+                    if let Some(instance) = actor.gwen_boomstick.take() {
                         actor.active_buffs.remove(&instance);
                     }
                     if let Some(instance) = actor.malene_dark_form.take() {
@@ -1698,6 +1704,9 @@ impl ClientActorMirror {
                         Some(BuffDefinition::SpawnStageMidMatchSpeedBoost) => {
                             actor.rise_homeguard = Some(buff.prefix.instance);
                         }
+                        Some(BuffDefinition::GwenPerkReady) => {
+                            actor.gwen_boomstick = Some(buff.prefix.instance);
+                        }
                         Some(BuffDefinition::MaleneDarkForm) => {
                             actor.malene_dark_form = Some(buff.prefix.instance);
                         }
@@ -1750,6 +1759,9 @@ impl ClientActorMirror {
                         }
                         if actor.rise_homeguard == Some(mutation.instance) {
                             actor.rise_homeguard = None;
+                        }
+                        if actor.gwen_boomstick == Some(mutation.instance) {
+                            actor.gwen_boomstick = None;
                         }
                         if actor.malene_dark_form == Some(mutation.instance) {
                             actor.malene_dark_form = None;

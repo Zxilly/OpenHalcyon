@@ -44,6 +44,161 @@ pub(super) fn connect(room: &mut Room, seat: usize) -> mpsc::Receiver<Delivery> 
 }
 
 #[tokio::test]
+async fn boomstick_reconciles_masked_sight_and_hidden_attacks_once_per_grant() {
+    use halcyon_protocol::{BuffChange, BuffDefinition, Fields};
+    use halcyon_sim::{Command, TICK_HZ};
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world
+        .select_hero(3, "Gwen", halcyon_data::GameData::builtin())
+        .unwrap();
+    room.world.enable_builtin_hero_kits();
+    let source = room.world.entities[3].id;
+    let actor = u32::from(wire_id(source));
+    let team = room.world.entities[0].team;
+    let far = room.world.entities.position(0);
+    let near = room.world.entities.position(3);
+    let target = room.world.practice_spawn_dummy(near);
+    let mut rx = connect(&mut room, 0);
+    let mut opening = aral::opening(&mut room, 0, Some(team));
+    room.ability_wire
+        .append_reconnect_frames(&room.world, team, &mut opening);
+    room.scene_views[0].declarations(&opening);
+    room.scene_views[0].mirror.mask_aral_roster(team);
+    let mirrored = |room: &Room| {
+        room.scene_views[0]
+            .mirror
+            .get(source)
+            .unwrap()
+            .gwen_boomstick
+    };
+    let mut drain = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect::<Batch>()
+    };
+    let grants = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(b))
+                    if b.prefix.target == actor
+                        && b.prefix.definition == BuffDefinition::GwenPerkReady.as_raw() =>
+                {
+                    assert!(m.is(Opcode::ApplyBuffCompact));
+                    Some(b.prefix.instance)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let overrides = |batch: &[Message]| {
+        batch
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::AbilityOverride {
+                    actor: owner,
+                    key,
+                    replacement,
+                    ..
+                }) if owner == actor => Some((key, replacement)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let applied = [8, 9, 10].map(|key| (key, Some(0)));
+    let cancelled = |batch: &[Message], instance| {
+        batch
+            .iter()
+            .filter_map(Message::buff_mutation)
+            .any(|b| b.target == actor && b.instance == instance && b.change == BuffChange::Cancel)
+    };
+    let spend = |room: &mut Room| {
+        room.world.command(source, Command::Attack(target)).unwrap();
+        for _ in 0..2 * TICK_HZ {
+            let events = room.world.step();
+            room.replicate(&events);
+            assert!(!room.visible[usize::from(team)].contains(&source));
+            if !room.world.gwen_boomstick_ready(source) {
+                room.world.command(source, Command::Stop).unwrap();
+                return;
+            }
+        }
+        panic!("Gwen did not spend Boomstick");
+    };
+    room.world.tick = 30 * TICK_HZ;
+    room.replicate(&[]);
+    assert!(
+        room.scene_views[0]
+            .mirror
+            .get(source)
+            .unwrap()
+            .last_visible_tick
+            .is_none()
+    );
+    assert_eq!(mirrored(&room), None);
+    assert!(grants(&drain()).is_empty());
+    room.world.entities.set_position(0, near);
+    room.replicate(&[]);
+    let first = drain();
+    let initial = mirrored(&room).unwrap();
+    assert_eq!(grants(&first), [initial]);
+    assert_eq!(overrides(&first), applied);
+
+    room.world.entities.set_position(0, far);
+    room.replicate(&[]);
+    spend(&mut room);
+    assert_eq!(mirrored(&room), Some(initial));
+    assert!(overrides(&drain()).is_empty());
+    room.world.entities.set_position(0, near);
+    room.replicate(&[]);
+    let spent = drain();
+    assert!(cancelled(&spent, initial));
+    assert_eq!(overrides(&spent), [0, 8, 9, 10].map(|key| (key, None)));
+    assert_eq!(mirrored(&room), None);
+
+    room.world.entities.set_position(0, far);
+    room.replicate(&[]);
+    room.world.tick += 2 * TICK_HZ;
+    room.replicate(&[]);
+    assert!(grants(&drain()).is_empty());
+    room.world.entities.set_position(0, near);
+    room.replicate(&[]);
+    let recharged = drain();
+    let current = mirrored(&room).unwrap();
+    assert_ne!(initial, current);
+    assert_eq!(grants(&recharged), [current]);
+    assert_eq!(overrides(&recharged), applied);
+
+    // Both transitions can happen in one trip through fog.
+    room.world.entities.set_position(0, far);
+    room.replicate(&[]);
+    spend(&mut room);
+    room.world.tick += 2 * TICK_HZ;
+    room.replicate(&[]);
+    assert_eq!(mirrored(&room), Some(current));
+    assert!(grants(&drain()).is_empty());
+    room.world.entities.set_position(0, near);
+    room.replicate(&[]);
+    let replaced = drain();
+    let next = mirrored(&room).unwrap();
+    assert_ne!(current, next);
+    assert!(cancelled(&replaced, current));
+    assert_eq!(grants(&replaced), [next]);
+    assert_eq!(overrides(&replaced), applied);
+
+    room.world.entities.set_position(0, far);
+    room.replicate(&[]);
+    room.world.entities.set_position(0, near);
+    room.replicate(&[]);
+    let unchanged = drain();
+    assert!(grants(&unchanged).is_empty());
+    assert!(overrides(&unchanged).is_empty());
+}
+
+#[tokio::test]
 async fn skedaddle_in_fog_restores_only_remaining_speed_once_on_reveal() {
     use halcyon_protocol::{BuffDefinition, BuffPrefix, Fields, FlyoutText};
     use halcyon_sim::{AbilitySlot, CastTarget, Command, TICK_HZ};

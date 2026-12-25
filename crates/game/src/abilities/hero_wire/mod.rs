@@ -530,6 +530,7 @@ pub(crate) const fn cleared_by_death(def: BuffDefinition) -> bool {
             | BuffDefinition::SkyeLockedOnSkye
             | BuffDefinition::ReimFrostSlow
             | BuffDefinition::AlphaASlow
+            | BuffDefinition::LyraPortalRecentlyUsed
             | BuffDefinition::GwenSlow
             | BuffDefinition::IdrisABarrier
             | BuffDefinition::TonyPerkBarrierControl
@@ -565,6 +566,8 @@ const fn is_vision_reveal_buff(def: BuffDefinition) -> bool {
     )
 }
 
+const BOOMSTICK_ATTACKS: [(u32, u32); 3] = [(8, 0), (9, 0), (10, 0)];
+
 /// Official CE 4.13.4 empowered basic-attack `0x041A OverrideAbility` mappings.
 ///
 /// Every entry is verified against Layer A official captures or OBB CFF0 hero ability tables
@@ -575,7 +578,7 @@ pub(crate) const fn empowered_aa_override(def: BuffDefinition) -> Option<[(u32, 
     match def {
         // Observed directly in official captures
         BuffDefinition::BaronBQuickAttackAvailable | BuffDefinition::GwenPerkReady => {
-            Some([(8, 0), (9, 0), (10, 0)])
+            Some(BOOMSTICK_ATTACKS)
         }
         BuffDefinition::RingoDoubleDownCritNext => Some([(8, 3), (9, 3), (10, 3)]),
         BuffDefinition::SawRoadieRun => Some([(9, 0), (10, 0), (11, 0)]),
@@ -681,6 +684,10 @@ fn attack_range_change(actor: u32, delta: f32) -> Message {
 }
 
 impl EmpoweredAaOverride {
+    const fn boomstick(actor_wire: u32) -> Self {
+        Self::mapped(actor_wire, BOOMSTICK_ATTACKS)
+    }
+
     const fn uniform(actor_wire: u32, keys: [u32; 3], replacement: u32) -> Self {
         Self {
             actor_wire,
@@ -1145,11 +1152,11 @@ impl AbilityWireState {
 
     pub(crate) fn append_boomstick_overrides(&self, out: &mut Vec<Message>) {
         for &id in self.gwen_boomstick.keys() {
-            EmpoweredAaOverride::uniform(u32::from(wire_id(id)), [8, 9, 10], 0).emit_apply(out);
+            EmpoweredAaOverride::boomstick(u32::from(wire_id(id))).emit_apply(out);
         }
     }
 
-    pub(crate) fn append_boomstick_snapshot(
+    fn append_boomstick_snapshot(
         &self,
         actor_id: u32,
         include_ability_bar: bool,
@@ -1169,7 +1176,30 @@ impl AbilityWireState {
             out.push(m);
         }
         if include_ability_bar {
-            EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(out);
+            EmpoweredAaOverride::boomstick(actor_wire).emit_apply(out);
+        }
+    }
+
+    /// Gwen can spend and recharge Boomstick in fog. Retire only the grant
+    /// this viewer saw, even when Gwen is ready again on reveal.
+    pub(crate) fn reconcile_boomstick(
+        &self,
+        actor_id: u32,
+        sent: &crate::replication::mirror::MirroredActor,
+        out: &mut Vec<Message>,
+    ) {
+        let current = self.gwen_boomstick.get(&actor_id).copied();
+        if sent.gwen_boomstick == current {
+            return;
+        }
+        let actor_wire = u32::from(wire_id(actor_id));
+        if let Some(old) = sent.gwen_boomstick {
+            out.extend(packets::end_buff(actor_wire, old, false));
+        }
+        if current.is_some() {
+            self.append_boomstick_snapshot(actor_id, true, out);
+        } else {
+            EmpoweredAaOverride::boomstick(actor_wire).emit_clear(out);
         }
     }
 
@@ -4658,17 +4688,8 @@ fn collect_housekeeping(
                 (true, None) => {
                     let inst = state.alloc_buff();
                     let batch = per_source_cleanup.entry(e.id).or_default();
-                    if let Some(m) = packets::apply_buff(
-                        actor_wire,
-                        actor_wire,
-                        inst,
-                        BuffDefinition::GwenPerkReady,
-                        -1.0,
-                    ) {
-                        batch.push(m);
-                    }
-                    EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_apply(batch);
                     state.gwen_boomstick.insert(e.id, inst);
+                    state.append_boomstick_snapshot(e.id, true, batch);
                 }
                 (false, Some(inst)) => {
                     state.gwen_boomstick.remove(&e.id);
@@ -4676,7 +4697,7 @@ fn collect_housekeeping(
                     if let Some(m) = packets::end_buff(actor_wire, inst, false) {
                         batch.push(m);
                     }
-                    EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_clear(batch);
+                    EmpoweredAaOverride::boomstick(actor_wire).emit_clear(batch);
                 }
                 _ => {}
             }
@@ -6863,6 +6884,11 @@ fn collect_event_frames(
                 state.vanguard_hits.retain(|hit| hit.source != id);
                 state.arc_recursions.remove(&id);
                 varya::clear_on_death(state, &mut frames, id);
+                lyra::clear_on_death(state, id);
+                // Contacts can be granted earlier in this same tick.
+                state
+                    .field_contacts
+                    .retain(|contact| contact.target != id || contact.survives_death());
                 let mut keep_buffs = Vec::with_capacity(state.legacy_buffs.len());
                 for b in state.legacy_buffs.drain(..) {
                     if b.target_id == id {
@@ -6915,7 +6941,7 @@ fn collect_event_frames(
                     if let Some(m) = packets::end_buff(actor_wire, inst, false) {
                         batch.push(m);
                     }
-                    EmpoweredAaOverride::uniform(actor_wire, [8, 9, 10], 0).emit_clear(&mut batch);
+                    EmpoweredAaOverride::boomstick(actor_wire).emit_clear(&mut batch);
                 }
                 if state.last_form.get(&id).is_some_and(|&form| form != 0) {
                     sync_dual_form_override(

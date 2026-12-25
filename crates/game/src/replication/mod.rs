@@ -1518,7 +1518,7 @@ impl Room {
                             actor_pos.y,
                         ));
                     }
-                    // Even a continuous viewer can miss form changes in fog.
+                    // Even a continuous viewer can miss form and perk changes in fog.
                     if hero.type_id == EntityTemplate::Malene.as_raw() {
                         self.ability_wire
                             .reconcile_malene(actor_id, sent, tick, reveal);
@@ -1529,6 +1529,8 @@ impl Room {
                             tick,
                             viewer_team,
                         ));
+                        self.ability_wire
+                            .reconcile_boomstick(actor_id, sent, reveal);
                     }
                     // The team row can be unchanged across a visibility hold.
                     if masked && vis_msgs.is_empty() {
@@ -1538,15 +1540,6 @@ impl Room {
                     // Only a masked rejoin needs to replace placeholder bars.
                     // Restore them after any impacts on this tick.
                     if masked {
-                        // A masked join missed Boomstick's ready transition.
-                        // Restore it only on first sight, before any attack.
-                        if self.world.gwen_boomstick_ready(actor_id) {
-                            self.ability_wire.append_boomstick_snapshot(
-                                actor_id,
-                                true,
-                                &mut seat_frames[seat].phase1_declare_aoi,
-                            );
-                        }
                         hero_progress::append_revealed_bars(
                             &mut seat_frames[seat].phase5_cleanup_clock,
                             hero,

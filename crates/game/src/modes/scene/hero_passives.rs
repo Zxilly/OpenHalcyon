@@ -280,11 +280,20 @@ pub(crate) fn append(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>)
     if !world.is_5v5_enabled() {
         return;
     }
-    controllers(world, hero, Mode::Rise, out);
+    controllers(world, hero, Mode::Rise, world.tick == 0, out);
 }
 
 pub(crate) fn aral(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
-    controllers(world, hero, Mode::Aral, out);
+    aral_opening(world, hero, world.tick == 0, out);
+}
+
+pub(crate) fn aral_opening(
+    world: &World,
+    hero: ActorView<'_>,
+    initial: bool,
+    out: &mut Vec<Message>,
+) {
+    controllers(world, hero, Mode::Aral, initial, out);
 }
 
 pub(crate) fn aral_travel(world: &World, hero: ActorView<'_>) -> Message {
@@ -325,10 +334,16 @@ fn skedaddle_travel(hero: u32) -> Message {
 /// 20bfc7d1, #463–491. Each controller chain precedes ItemTravel
 /// and BlitzRegeneration. No 5v5 tuning is present.
 pub(crate) fn standard_blitz(world: &World, hero: ActorView<'_>, out: &mut Vec<Message>) {
-    controllers(world, hero, Mode::StandardBlitz, out);
+    controllers(world, hero, Mode::StandardBlitz, world.tick == 0, out);
 }
 
-fn controllers(world: &World, hero: ActorView<'_>, mode: Mode, out: &mut Vec<Message>) {
+fn controllers(
+    world: &World,
+    hero: ActorView<'_>,
+    mode: Mode,
+    initial: bool,
+    out: &mut Vec<Message>,
+) {
     let mut add = |buff| out.push(declaration(world, hero, mode, buff));
     // A running Caine snapshot already contains the live controller.
     if mode == Mode::Aral
@@ -339,8 +354,9 @@ fn controllers(world: &World, hero: ActorView<'_>, mode: Mode, out: &mut Vec<Mes
     }
     for buff in definitions(hero.type_id, mode) {
         add(buff);
-        // hero_wire owns subsequent consumes, recharges and reconnects.
-        if buff == Buff::GwenPerkPassive && world.tick == 0 && world.gwen_boomstick_ready(hero.id) {
+        // Running ARAL snapshots defer readiness and its attack overrides
+        // together to hero_wire, even at tick zero when Gwen can be masked.
+        if buff == Buff::GwenPerkPassive && initial && world.gwen_boomstick_ready(hero.id) {
             add(Buff::GwenPerkReady);
         }
     }

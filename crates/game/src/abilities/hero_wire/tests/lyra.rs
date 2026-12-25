@@ -392,6 +392,89 @@ async fn lyra_passage_declares_both_ends_before_transit_activation_and_rejoin() 
     assert_eq!(room.world.tick, born.unwrap() + 178);
 }
 
+#[tokio::test]
+async fn lyra_target_death_drops_portal_access_and_contacts_but_keeps_immunity() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Lyra.as_raw(),
+        EntityTemplate::Silvernail.as_raw(),
+        EntityTemplate::Petal.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let actor = u32::from(wire_id(target));
+    let exit = Position { x: 16., y: 0. };
+    room.world.entities.set_position(5, exit);
+    room.world.entities.set_ability_ranks(0, [1, 0, 1]);
+    mage_cast(&mut room, AbilitySlot::C, CastTarget::Point(exit));
+    let lock = BuffDefinition::LyraPortalRecentlyUsed.as_raw();
+    let anti_snipe = BuffDefinition::LyraPortalAntiSnipe.as_raw();
+    let immunity = BuffDefinition::LyraBulwarkImmunity.as_raw();
+    let reconnect = |room: &Room, state: &AbilityWireState| {
+        state.reconnect_frames(&room.world, &room.scene_views[5], 1)
+    };
+    let opening = (0..TICK_HZ)
+        .find_map(|_| {
+            let (_, frames) = mage_tick(&mut room, &mut state);
+            wire_applied(&frames, actor, lock)?;
+            Some(reconnect(&room, &state))
+        })
+        .expect("Arcane Passage opened");
+    assert!(received_grant(&opening, actor, lock).is_some());
+    let marker = received_grant(&opening, actor, anti_snipe).unwrap();
+
+    // A reconnect can observe zero HP before the lifecycle event arrives.
+    room.world.entities.set_hp(5, 0.);
+    let dead = reconnect(&room, &state);
+    assert!(received_grant(&dead, actor, lock).is_none());
+    assert!(received_grant(&dead, actor, anti_snipe).is_none());
+
+    let events = [
+        Event::HeroAbility(HeroAbilityEvent::BulwarkPortalLock {
+            source,
+            target,
+            duration: 2.,
+        }),
+        Event::HeroAbility(HeroAbilityEvent::BulwarkHit {
+            source,
+            target,
+            immunity: 2.,
+        }),
+        Event::Lifecycle(LifecycleEvent::Death {
+            id: target,
+            killer: source,
+        }),
+    ];
+    let frames = collect_tick_frames(
+        &room.world,
+        &mut state,
+        &room.seats,
+        &room.scene_views,
+        &events,
+    );
+    assert!(wire_applied(&frames, actor, lock).is_some());
+    let retained = wire_applied(&frames, actor, immunity).unwrap();
+    assert!(!cancelled_buffs(&frames, actor).any(|id| id == marker));
+    let dead = reconnect(&room, &state);
+    assert!(received_grant(&dead, actor, lock).is_none());
+    assert!(received_grant(&dead, actor, anti_snipe).is_none());
+    assert_eq!(received_grant(&dead, actor, immunity), Some(retained));
+
+    // Restoring HP while the gates are still open must not restore old access markers.
+    room.world.entities.set_hp(5, 100.);
+    let alive = reconnect(&room, &state);
+    assert!(received_grant(&alive, actor, lock).is_none());
+    assert!(received_grant(&alive, actor, anti_snipe).is_none());
+    assert_eq!(
+        portal_applications(alive.iter())
+            .iter()
+            .filter(|(_, def, _)| *def == BuffDefinition::LyraPortal.as_raw())
+            .count(),
+        2
+    );
+}
+
 #[test]
 fn lyra_sigil_resource_and_extended_effects_match_the_recorded_field() {
     use crate::abilities::hero_wire::lyra;
