@@ -1,0 +1,93 @@
+{
+  "id": "aral_cast_inara_c_spirit_walk_dash",
+  "source_capture": "20260403_213752_b98d3255.jsonl",
+  "source_lines": [
+    17755,
+    17762
+  ],
+  "mode": "aral",
+  "subject_hero": "Inara",
+  "viewer": "enemy",
+  "level": 6,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      490
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_inara_spirit_walk_dash",
+    "x": 5.0,
+    "z": 0.0
+  },
+  "step_ticks": 10,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1165
+      }
+    },
+    {
+      "opcode": "ActionModifyCooldown",
+      "actor": "subject",
+      "matcher": {
+        "kind": "cooldown",
+        "key": 3463967649,
+        "value": 81.0,
+        "mode": 1
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 52
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Homing",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 187
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

@@ -1,0 +1,135 @@
+{
+  "id": "aral_cast_amael_a_super_punch_release",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    4251,
+    4283
+  ],
+  "mode": "aral",
+  "subject_hero": "Amael",
+  "viewer": "enemy",
+  "level": 5,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": "Ylva",
+    "target_position": [
+      4.97,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_amael_super_punch_release",
+    "rank": 3,
+    "x": 5.0,
+    "z": 0.0
+  },
+  "step_ticks": 25,
+  "expected_sequence": [
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1363
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1365
+      }
+    },
+    {
+      "opcode": "ActionModifyCooldown",
+      "actor": "subject",
+      "matcher": {
+        "kind": "cooldown",
+        "key": 1615342342,
+        "value": 12.0,
+        "mode": 1
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Extended",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 52
+      }
+    },
+    {
+      "opcode": "ActionFireProjectile_Homing",
+      "actor": "any",
+      "matcher": {
+        "kind": "projectile",
+        "operand": 214
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 1371
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionAutoMoveTo",
+      "actor": "target",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionAutoActorBounce",
+      "actor": "target",
+      "matcher": {
+        "kind": "bounce",
+        "height": 10.0,
+        "duration": 2.651277,
+        "enabled": 1
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 34
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

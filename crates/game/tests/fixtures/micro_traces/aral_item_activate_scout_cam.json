@@ -1,0 +1,51 @@
+{
+  "id": "aral_item_activate_scout_cam",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    19240,
+    19241
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_point_item",
+    "item_id": 2001,
+    "x": 3.0,
+    "z": 0.0
+  },
+  "step_ticks": 4,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionEntitySpawn",
+      "actor": "any",
+      "matcher": {
+        "kind": "entity_spawn",
+        "template": 392
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

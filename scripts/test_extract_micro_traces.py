@@ -410,6 +410,21 @@ class ExtractMicroTracesTests(unittest.TestCase):
             ],
         )
 
+    def test_projectile_operand_filter_keeps_matching_shots_without_target(self):
+        dash = packet(traces.FIRE_PROJECTILE, 0x1A87, struct.pack(">IfH3B", 0x1813FA9A, 0.0, 187, 5, 5, 17))
+        self.write([{"dir": "S->C", "payload": dash.hex()}])
+        spec = self.spec(
+            rows=(0, 0),
+            opcodes=(traces.FIRE_PROJECTILE,),
+            target=None,
+            projectile_operands=frozenset({187}),
+        )
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual(
+            [(entry["opcode"], entry["actor"], entry["matcher"]) for entry in sequence],
+            [(self.names[traces.FIRE_PROJECTILE], "any", {"kind": "projectile", "operand": 187})],
+        )
+
     def test_checked_in_fixtures_cover_every_slice(self):
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})

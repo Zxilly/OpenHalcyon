@@ -93,6 +93,8 @@ BARRIER = 4
 FORTIFIED_HEALTH = 5
 GOLD = 6
 XP = 8
+KILLS = 9
+DEATHS = 10
 JUNGLE_CS = 14
 TOTAL_CS = 15
 
@@ -591,6 +593,73 @@ SLICES = (
           buffs=frozenset({61, 518, 519}), ally=0x05EE,
           ally_opcodes=(APPLY_BUFF_COMPACT, MODIFY_RESOURCE),
           resources=frozenset({(BARRIER, 1)})),
+    # Glaive C (Bloodsong) pays energy, plays target selector 3 + Reveal (61), cleaves two heroes across all 3 swings,
+    # resets Bloodsong stacks to 0 (0x0443), and removes the 1-stack weapon/crystal vamp attributes (-0.012 each).
+    Slice("aral_cast_glaive_c_bloodsong", ARAL_B98D, (14743, 14867), 0x05E0,
+          (MODIFY_RESOURCE, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, HEALTH_IMPACT,
+           MODIFY_BUFF_STACK, MODIFY_ATTRIBUTE),
+          "aral", "Glaive", 6,
+          state(position=[0.0, 0.0], target_hero="Ringo", target_position=[2.0, 0.0],
+                target2_hero="Lance", target2_position=[-2.0, 0.0]),
+          {"kind": "cast_glaive_bloodsong_with_stack"}, 25,
+          buffs=frozenset({61}), viewer="teammate",
+          target=0x05E1, second_target=0x05DD,
+          resources=frozenset({(ENERGY, -1)}), attributes=frozenset({23, 24})),
+    # Varya B (Arc Recursion) dash recast plays selectors 5 & 7, cancels move-available (977) + double-dash (974),
+    # grants quick-spear (968) + redash control (969), and dashes via 0x0403 AutoMoveTo.
+    Slice("aral_cast_varya_b_arc_dash", ARAL, (27240, 27250), 0x05E0,
+          (PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, CANCEL_BUFF, AUTO_MOVE_TO),
+          "aral", "Varya", 1, state(position=[0.0, 0.0]),
+          {"kind": "cast_varya_arc_dash", "x": 4.0, "z": 0.0}, 10,
+          buffs=frozenset({61, 968, 969, 974, 977}), viewer="enemy"),
+    # Amael A (Super Punch) rank 3 charged release cancels 1363/1365, sets 12s CD, applies 52 + self-proj (214) + 0x0403 lunge
+    # + follow-up (1371), and knocks the victim back with damage, 0x0403, 0x0402 bounce (h=10, d=2.65), and buff 34.
+    Slice("aral_cast_amael_a_super_punch_release", ARAL_8033, (4251, 4283), 0x05E0,
+          (PLAY_POINT_ABILITY, CANCEL_BUFF, MODIFY_COOLDOWN, APPLY_BUFF_EXTENDED,
+           FIRE_PROJECTILE, AUTO_MOVE_TO, APPLY_BUFF_COMPACT, HEALTH_IMPACT, AUTO_ACTOR_BOUNCE),
+          "aral", "Amael", 5,
+          state(position=[0.0, 0.0], target_hero="Ylva", target_position=[4.97, 0.0]),
+          {"kind": "cast_amael_super_punch_release", "rank": 3, "x": 5.0, "z": 0.0}, 25,
+          buffs=frozenset({34, 52, 1363, 1365, 1371}), viewer="enemy",
+          target=0x05DF, target_opcodes=(APPLY_BUFF_COMPACT, AUTO_MOVE_TO, AUTO_ACTOR_BOUNCE),
+          projectile_operands=frozenset({214})),
+    # Inara C (Spirit Walk) dash recast cancels rally buff (1165), sets 81s CD (with Halcyon Chargers 10% CDR),
+    # applies dash buff (52), launches dash projectile (187), and dashes via 0x0403 AutoMoveTo.
+    Slice("aral_cast_inara_c_spirit_walk_dash", ARAL_B98D, (17755, 17762), 0x05DF,
+          (PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, CANCEL_BUFF, MODIFY_COOLDOWN,
+           APPLY_BUFF_EXTENDED, FIRE_PROJECTILE, AUTO_MOVE_TO),
+          "aral", "Inara", 6, state(position=[0.0, 0.0], items=[490]),
+          {"kind": "cast_inara_spirit_walk_dash", "x": 5.0, "z": 0.0}, 10,
+          buffs=frozenset({52, 61, 1165}), viewer="enemy",
+          projectile_operands=frozenset({187})),
+    # Starter Scout Cam (526, instance 2001) emits ItemActivated (0x044C) and spawns VisionTotem (template 392).
+    Slice("aral_item_activate_scout_cam", ARAL, (19240, 19241), 0x05DC,
+          (ITEM_ACTIVATED, ENTITY_SPAWN),
+          "aral", "Idris", 1, state(position=[0.0, 0.0]),
+          {"kind": "activate_point_item", "item_id": 2001, "x": 3.0, "z": 0.0}, 4, viewer="teammate"),
+    # Halcyon Chargers (490) emits ItemActivated (0x044C) and applies ItemHalcyonChargersSprint (281).
+    Slice("aral_item_activate_halcyon_chargers", ARAL_8033, (16099, 16100), 0x05E1,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT),
+          "aral", "Reim", 1, state(items=[490]),
+          {"kind": "activate_item", "item_id": 490}, 2, viewer="teammate",
+          buffs=frozenset({281})),
+    # Solo Rise Gold Treant (324) kill launches recovery orb (oper 46), awards +220 gold, jungle/total CS +1,
+    # and XP, then grants recovery buff (220), heals HP, and restores energy when the orb lands.
+    Slice("rise_solo_gold_treant_kill", RISE, (42067, 42338), 0x05ED,
+          (ACTOR_DEATH, FIRE_PROJECTILE, MODIFY_RESOURCE, APPLY_BUFF_COMPACT, HEALTH_IMPACT),
+          "rise5v5_solo", "Tony", 1, state(hp=500.0, energy=100.0),
+          {"kind": "kill_gold_treant"}, 45,
+          buffs=frozenset({220}), target=0x23ED, target_opcodes=(ACTOR_DEATH,),
+          resources=frozenset({(GOLD, 1), (JUNGLE_CS, 1), (TOTAL_CS, 1), (XP, 1), (ENERGY, 1)}),
+          self_impact_sources=frozenset({0x23ED}), projectile_operands=frozenset({46})),
+    # Solo Rise First Blood kill records victim death (attr 42 + res 10) and pays killer +375 gold, kill (attr 41 + res 9), and XP.
+    Slice("rise_solo_hero_kill_first_blood", RISE, (9790, 9797), 0x05EB,
+          (ACTOR_DEATH, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          "rise5v5_solo", "Inara", 1,
+          state(position=[0.0, 0.0], target_hero="Idris", target_position=[1.5, 0.0], target_hp=1.0),
+          {"kind": "basic_attack"}, 15, target=0x05F2,
+          target_opcodes=(ACTOR_DEATH, MODIFY_ATTRIBUTE, MODIFY_RESOURCE),
+          resources=frozenset({(GOLD, 1), (XP, 1), (KILLS, 1), (DEATHS, 1)})),
 )
 
 
@@ -652,6 +721,7 @@ def actor_role(
     if opcode in (FIRE_PROJECTILE, FIRE_POINT_PROJECTILE) and (
         spec.target is not None
         or spec.ally is not None
+        or spec.projectile_operands is not None
         or (opcode == FIRE_POINT_PROJECTILE and ITEM_ACTIVATED in spec.opcodes)
     ):
         if opcode == FIRE_POINT_PROJECTILE and spec.target is not None:

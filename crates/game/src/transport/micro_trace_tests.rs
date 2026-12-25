@@ -46,6 +46,8 @@ const FOG_CROSSING_TICKS: u64 = TICK_HZ;
 const CLOSE_RANGE: f32 = 2.;
 /// Inventory handle of the flask every ARAL hero starts with.
 const STARTER_FLASK_INSTANCE: u32 = 2000;
+/// Inventory handle of the Scout Cam every ARAL hero starts with.
+const STARTER_SCOUT_CAM_INSTANCE: u32 = 2001;
 const HEALING_FLASK_BUFF: u16 = 259;
 const FOUNTAIN_ITEM_TEMPLATE: u32 = 487;
 const FOUNTAIN_BUFF: u16 = 270;
@@ -89,8 +91,14 @@ const INARA_BANISH_MARK_BUFF: u16 = 1162;
 const INARA_RALLY_BUFF: u16 = 1165;
 const INARA_RALLY_RECAST_BUFF: u16 = 1167;
 const SCOUT_TRAP_TEMPLATE: u32 = 388;
+const VISION_TOTEM_TEMPLATE: u32 = 392;
 const ARDAN_VANGUARD_BARRIER_BUFF: u16 = 518;
 const ARDAN_VANGUARD_SPEED_BUFF: u16 = 519;
+const HALCYON_CHARGERS_BUFF: u16 = 281;
+const VARYA_QUICK_SPEAR_BUFF: u16 = 968;
+const VARYA_DOUBLE_DASH_BUFF: u16 = 974;
+const AMAEL_CHARGE_CONTROL_BUFF: u16 = 1363;
+const TREANT_RECOVERY_BUFF: u16 = 220;
 const STUNNED_BUFF: u16 = 22;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
@@ -258,6 +266,26 @@ enum MicroAction {
         x: f32,
         z: f32,
     },
+    /// Glaive C (Bloodsong) cast after building 1 Bloodsong stack via a basic attack.
+    CastGlaiveBloodsongWithStack,
+    /// Varya B (Arc Recursion) dash recast after the 1.1 s double-dash charge finishes.
+    CastVaryaArcDash {
+        x: f32,
+        z: f32,
+    },
+    /// Amael A (Super Punch) charged release cast after reaching the Charged (1365) state.
+    CastAmaelSuperPunchRelease {
+        rank: u8,
+        x: f32,
+        z: f32,
+    },
+    /// Inara C (Spirit Walk) dash recast cast while Rally (1165) is active.
+    CastInaraSpiritWalkDash {
+        x: f32,
+        z: f32,
+    },
+    /// Kill a Rise 5v5 Gold Treant and let its recovery orb land.
+    KillGoldTreant,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -825,11 +853,16 @@ impl Replay {
             | MicroAction::CastAllyAbility { slot }
             | MicroAction::CastStunOnAttackingTarget { slot, .. } => Some((slot, 1)),
             MicroAction::CastSelfAbility { slot, rank } => Some((slot, rank.unwrap_or(1))),
-            MicroAction::CastIdrisShimmerOnAllyAndLeap { .. } => Some((2, 1)),
-            MicroAction::ReimFortifyAndTakeHit { .. } => Some((1, 1)),
+            MicroAction::CastIdrisShimmerOnAllyAndLeap { .. }
+            | MicroAction::CastGlaiveBloodsongWithStack
+            | MicroAction::CastInaraSpiritWalkDash { .. } => Some((2, 1)),
+            MicroAction::ReimFortifyAndTakeHit { .. } | MicroAction::CastVaryaArcDash { .. } => {
+                Some((1, 1))
+            }
             MicroAction::CastLyraSigilOnAllies { .. }
             | MicroAction::TonyJawbreakerPunch
             | MicroAction::CastCaineQuickDraw { .. } => Some((0, 1)),
+            MicroAction::CastAmaelSuperPunchRelease { rank, .. } => Some((0, rank)),
             MicroAction::CastCaineLockAndLoad { .. } => Some((2, 1)),
             _ => None,
         };
@@ -1001,6 +1034,51 @@ impl Replay {
             });
             self.client.step(&[]);
         }
+        if matches!(fixture.action, MicroAction::CastGlaiveBloodsongWithStack) {
+            // Build exactly one Bloodsong stack via a single basic attack, then stop attacking.
+            self.command(Command::Attack(self.target));
+            self.step_until_hurt();
+            let pos = self.subject_position();
+            self.command(Command::MoveTo(pos));
+            for _ in 0..5 {
+                self.client.step(&[]);
+            }
+        }
+        if matches!(fixture.action, MicroAction::CastVaryaArcDash { .. }) {
+            // Recompute enemy sight first so the observer witnesses MoveAvailable (977) on start.
+            self.client.step(&[]);
+            // Start Arc Recursion and wait past the 1.1 s charge so DoubleDash (974) is active.
+            self.command(Command::Cast {
+                slot: AbilitySlot::B,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..24 {
+                self.client.step(&[]);
+            }
+        }
+        if matches!(
+            fixture.action,
+            MicroAction::CastAmaelSuperPunchRelease { .. }
+        ) {
+            // Start Super Punch charge and wait until AmaelACharged (1365) is granted.
+            self.command(Command::Cast {
+                slot: AbilitySlot::A,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..35 {
+                self.client.step(&[]);
+            }
+        }
+        if matches!(fixture.action, MicroAction::CastInaraSpiritWalkDash { .. }) {
+            // Activate Spirit Walk so Rally (1165) is active before the dash recast.
+            self.command(Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            });
+            for _ in 0..2 {
+                self.client.step(&[]);
+            }
+        }
         // Only a walking hero is stopped by a cast.
         if fixture
             .expected_sequence
@@ -1019,6 +1097,9 @@ impl Replay {
         }
         if matches!(fixture.action, MicroAction::KillHealingTreant) {
             self.await_healing_treant();
+        }
+        if matches!(fixture.action, MicroAction::KillGoldTreant) {
+            self.await_gold_treant();
         }
         if matches!(
             fixture.action,
@@ -1176,7 +1257,11 @@ impl Replay {
     }
 
     fn activate_point(&mut self, item: u32, point: Position) {
-        let instance = self.held_instance(item);
+        let instance = if item == STARTER_SCOUT_CAM_INSTANCE {
+            STARTER_SCOUT_CAM_INSTANCE
+        } else {
+            self.held_instance(item)
+        };
         let request = ItemAction::VectorRequest {
             vector_bits: [point.x.to_bits(), (-0.0_f32).to_bits(), point.y.to_bits()],
             argument: instance,
@@ -1248,22 +1333,31 @@ impl Replay {
 
     /// Wait for the Rise 5v5 Healing Treant camp to spawn and select it as the target.
     fn await_healing_treant(&mut self) {
+        self.await_neutral_template(EntityTemplate::HealingTreant);
+    }
+
+    /// Wait for the Rise 5v5 Gold Treant camp to spawn and select it as the target.
+    fn await_gold_treant(&mut self) {
+        self.await_neutral_template(EntityTemplate::GoldTreant);
+    }
+
+    fn await_neutral_template(&mut self, template: EntityTemplate) {
         for _ in 0..CAMP_SPAWN_LIMIT_TICKS {
             {
                 let room = self.client.room.lock().unwrap();
                 let entities = &room.world.entities;
-                if let Some(treant) = (0..entities.len()).find(|&index| {
+                if let Some(camp) = (0..entities.len()).find(|&index| {
                     entities[index].kind == Kind::Neutral
-                        && entities[index].type_id == EntityTemplate::HealingTreant.as_raw()
+                        && entities[index].type_id == template.as_raw()
                         && entities.hp(index) > 0.
                 }) {
-                    self.target = entities[treant].id;
+                    self.target = entities[camp].id;
                     return;
                 }
             }
             self.client.step(&[]);
         }
-        panic!("no Healing Treant spawned");
+        panic!("no {template:?} spawned");
     }
 
     fn target_hp(&self) -> f32 {
@@ -1618,7 +1712,9 @@ impl Replay {
             MicroAction::CastStunOnAttackingTarget { slot, x, z } => {
                 self.cast_stun_on_attacking_target(slot, x, z)
             }
-            MicroAction::KillHealingTreant => self.kill_healing_treant(),
+            MicroAction::KillHealingTreant | MicroAction::KillGoldTreant => {
+                self.kill_healing_treant()
+            }
             MicroAction::DestroyOuterTurret => self.destroy_outer_turret(),
             MicroAction::CastIdrisShimmerOnAllyAndLeap { x, z } => {
                 self.cast_idris_shimmer_on_ally_and_leap(x, z)
@@ -1647,6 +1743,40 @@ impl Replay {
                         y: origin.y + z,
                     },
                 );
+            }
+            MicroAction::CastGlaiveBloodsongWithStack => self.command(Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::SelfCast,
+            }),
+            MicroAction::CastVaryaArcDash { x, z } => {
+                let origin = self.subject_position();
+                self.command(Command::Cast {
+                    slot: AbilitySlot::B,
+                    target: CastTarget::Point(Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    }),
+                });
+            }
+            MicroAction::CastAmaelSuperPunchRelease { x, z, .. } => {
+                let origin = self.subject_position();
+                self.command(Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    }),
+                });
+            }
+            MicroAction::CastInaraSpiritWalkDash { x, z } => {
+                let origin = self.subject_position();
+                self.command(Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Point(Position {
+                        x: origin.x + x,
+                        y: origin.y + z,
+                    }),
+                });
             }
             MicroAction::AdvanceToRespawn => {
                 self.kill(f32::MAX);
@@ -3490,6 +3620,220 @@ async fn micro_trace_rise_solo_ardan_a_vanguard() {
             .count();
         assert_eq!(count, 1, "Vanguard must grant ally buff {def} once");
     }
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_glaive_c_bloodsong() {
+    let actual = checked_replay("aral_cast_glaive_c_bloodsong");
+    for role in [ActorRoleOnWire::Target, ActorRoleOnWire::Target2] {
+        let hits = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == role
+                    && matches!(packet.detail, PacketDetail::HealthImpact { amount } if amount < 0.)
+            })
+            .count();
+        assert_eq!(
+            hits, 3,
+            "Bloodsong must cleave {role:?} across all 3 swings"
+        );
+    }
+    let clears = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ModifyBuffStack
+                && packet.detail == PacketDetail::BuffStack { count: 0 }
+        })
+        .count();
+    assert_eq!(clears, 1, "Bloodsong must reset stacks to 0 once");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_varya_b_arc_dash() {
+    let actual = checked_replay("aral_cast_varya_b_arc_dash");
+    let cancelled_double = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_DOUBLE_DASH_BUFF),
+                    }
+        })
+        .count();
+    let quick_spear = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_QUICK_SPEAR_BUFF),
+                    }
+        })
+        .count();
+    let dashes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    assert_eq!(
+        (cancelled_double, quick_spear, dashes),
+        (1, 1, 1),
+        "Arc Recursion dash must cancel DoubleDash (974), grant QuickSpear (968), and dash once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_amael_a_super_punch_release() {
+    let actual = checked_replay("aral_cast_amael_a_super_punch_release");
+    for def in [AMAEL_CHARGE_CONTROL_BUFF, AMAEL_CHARGED_BUFF] {
+        let cancels = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == ActorRoleOnWire::Subject
+                    && packet.opcode == Opcode::CancelBuff
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(def),
+                        }
+            })
+            .count();
+        assert_eq!(
+            cancels, 1,
+            "Super Punch release must cancel charge buff {def} once"
+        );
+    }
+    let bounces = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target && packet.opcode == Opcode::AutoActorBounce
+        })
+        .count();
+    assert_eq!(bounces, 1, "Super Punch release must bounce target once");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_inara_c_spirit_walk_dash() {
+    let actual = checked_replay("aral_cast_inara_c_spirit_walk_dash");
+    let cancels = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::CancelBuff
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(INARA_RALLY_BUFF),
+                    }
+        })
+        .count();
+    let dashes = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::AutoMoveTo
+        })
+        .count();
+    assert_eq!(
+        (cancels, dashes),
+        (1, 1),
+        "Spirit Walk dash must cancel Rally (1165) and emit one AutoMoveTo"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_scout_cam() {
+    let actual = checked_replay("aral_item_activate_scout_cam");
+    let totems = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::EntitySpawn
+                && packet.detail
+                    == PacketDetail::EntitySpawn {
+                        template: VISION_TOTEM_TEMPLATE,
+                    }
+        })
+        .count();
+    assert_eq!(
+        totems, 1,
+        "Scout Cam activation must spawn one VisionTotem (template 392)"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_halcyon_chargers() {
+    let actual = checked_replay("aral_item_activate_halcyon_chargers");
+    let sprints = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(HALCYON_CHARGERS_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        sprints, 1,
+        "Halcyon Chargers activation must apply sprint buff 281 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_gold_treant_kill() {
+    let actual = checked_replay("rise_solo_gold_treant_kill");
+    let gold_bounty = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                            && (value - 220.0).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    let recovery = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(TREANT_RECOVERY_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        (gold_bounty, recovery),
+        (1, 1),
+        "Gold Treant kill must pay exact +220 gold and apply recovery buff 220 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_hero_kill_first_blood() {
+    let actual = checked_replay("rise_solo_hero_kill_first_blood");
+    let first_blood = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && matches!(
+                    packet.detail,
+                    PacketDetail::Resource { resource, value }
+                        if ActorResource::from_raw(resource) == ActorResource::SpendableGold
+                            && (value - 375.0).abs() <= FLOAT_TOLERANCE
+                )
+        })
+        .count();
+    assert_eq!(
+        first_blood, 1,
+        "Solo Rise First Blood must award exact +375 gold once"
+    );
 }
 
 #[tokio::test]
