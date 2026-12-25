@@ -305,6 +305,14 @@ impl PlayerInfoPrefix {
     pub const BODY_LEN: usize = 216;
     pub const DEFAULT_SOCIAL_PING_PACK_HASH: u32 = 0x9241_f10e;
     pub const EMPTY_FNV1A_HASH: u32 = 0x811c_9dc5;
+    /// Retail `c65272bb` Solo bot cosmetic hashes in full `0x03EE` (`PlayerInfo`) frames.
+    pub const BOT_DEFAULT_HAT_HASH: u32 = 0x0000_0000;
+    pub const BOT_DEFAULT_TITLE_HASH: u32 = 0x4b04_ef75;
+    pub const BOT_DEFAULT_AVATAR_HASH: u32 = 0x9a1d_a8dd;
+    pub const BOT_DEFAULT_ANNOUNCER_VO_HASH: u32 = 0x81ed_fd68;
+    pub const BOT_DEFAULT_CHARM_VO_HASH: u32 = 0xd66c_7717;
+    pub const BOT_DEFAULT_CHARM_EMOJI_HASH: u32 = 0x0000_0000;
+    pub const BOT_DEFAULT_CHARM_ANIMATION_HASH: u32 = 0xf1de_dae3;
     pub const DEFAULT_VOIP_TIER_GATE: u8 = 2;
 
     /// Builds a compact `PlayerInfoPrefix` (zeroed FNV hashes and UUID) matching `messages::info`.
@@ -359,13 +367,23 @@ impl PlayerInfoPrefix {
     ) -> Self {
         let mut prefix = Self::compact(player_name, actor_id, hero_template, skin_hash, team, bot);
         prefix.player_uuid = FixedAscii::from_str_trunc(player_uuid);
-        prefix.hat_hash = Self::EMPTY_FNV1A_HASH;
-        prefix.title_hash = Self::EMPTY_FNV1A_HASH;
-        prefix.avatar_hash = Self::EMPTY_FNV1A_HASH;
-        prefix.announcer_vo_hash = Self::EMPTY_FNV1A_HASH;
-        prefix.charm_vo_hash = Self::EMPTY_FNV1A_HASH;
-        prefix.charm_emoji_hash = Self::EMPTY_FNV1A_HASH;
-        prefix.charm_animation_hash = Self::EMPTY_FNV1A_HASH;
+        if bot {
+            prefix.hat_hash = Self::BOT_DEFAULT_HAT_HASH;
+            prefix.title_hash = Self::BOT_DEFAULT_TITLE_HASH;
+            prefix.avatar_hash = Self::BOT_DEFAULT_AVATAR_HASH;
+            prefix.announcer_vo_hash = Self::BOT_DEFAULT_ANNOUNCER_VO_HASH;
+            prefix.charm_vo_hash = Self::BOT_DEFAULT_CHARM_VO_HASH;
+            prefix.charm_emoji_hash = Self::BOT_DEFAULT_CHARM_EMOJI_HASH;
+            prefix.charm_animation_hash = Self::BOT_DEFAULT_CHARM_ANIMATION_HASH;
+        } else {
+            prefix.hat_hash = Self::EMPTY_FNV1A_HASH;
+            prefix.title_hash = Self::EMPTY_FNV1A_HASH;
+            prefix.avatar_hash = Self::EMPTY_FNV1A_HASH;
+            prefix.announcer_vo_hash = Self::EMPTY_FNV1A_HASH;
+            prefix.charm_vo_hash = Self::EMPTY_FNV1A_HASH;
+            prefix.charm_emoji_hash = Self::EMPTY_FNV1A_HASH;
+            prefix.charm_animation_hash = Self::EMPTY_FNV1A_HASH;
+        }
         prefix.brawl_rating = -1;
         prefix.skill_tier_3v3 = if bot { -1 } else { 0 };
         prefix.skill_tier_5v5 = -1;
@@ -551,6 +569,35 @@ mod tests {
         let mut bot_after_redact = bot_compact;
         bot_after_redact.redact();
         assert_eq!(bot_after_redact, bot_compact);
+
+        let bot_full = PlayerInfoBody::full(PlayerInfoPrefix::full(
+            "Bot",
+            "00000000-0000-0000-0000-000000000000",
+            1515,
+            440,
+            0xf9f3_18cc,
+            1,
+            true,
+        ));
+        let bot_full_msg = bot_full.encode();
+        assert_eq!(bot_full_msg.body.len(), 222);
+        assert_eq!(
+            &bot_full_msg.body[172..204],
+            &[
+                0x92, 0x41, 0xf1, 0x0e, // social_ping_pack_hash
+                0x00, 0x00, 0x00, 0x00, // hat_hash
+                0x4b, 0x04, 0xef, 0x75, // title_hash
+                0x9a, 0x1d, 0xa8, 0xdd, // avatar_hash
+                0x81, 0xed, 0xfd, 0x68, // announcer_vo_hash
+                0xd6, 0x6c, 0x77, 0x17, // charm_vo_hash
+                0x00, 0x00, 0x00, 0x00, // charm_emoji_hash
+                0xf1, 0xde, 0xda, 0xe3, // charm_animation_hash
+            ]
+        );
+        assert_eq!(
+            PlayerInfoBody::read_body(&bot_full_msg.body).unwrap(),
+            bot_full
+        );
 
         assert!(PlayerInfoBody::read_body(&vec![0u8; 218]).is_err());
     }

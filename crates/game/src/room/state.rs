@@ -120,6 +120,23 @@ impl Seat {
     }
 }
 
+fn default_talent_level(hero_type_id: u16, selection: halcyon_protocol::TalentSelection) -> u8 {
+    use halcyon_protocol::TalentSelection;
+    if halcyon_data::hero_talent_slot_is_reversed(hero_type_id) {
+        match selection {
+            TalentSelection::Slot0 => 5,
+            TalentSelection::Slot1 | TalentSelection::Slot2 => 10,
+            TalentSelection::NoTalent => 0,
+        }
+    } else {
+        match selection {
+            TalentSelection::Slot0 | TalentSelection::Slot1 => 10,
+            TalentSelection::Slot2 => 5,
+            TalentSelection::NoTalent => 0,
+        }
+    }
+}
+
 pub(crate) fn authorize_talent_level(
     room: &Room,
     seat: usize,
@@ -140,21 +157,8 @@ pub(crate) fn authorize_talent_level(
     {
         return Some(level.get());
     }
-    room.unlock_all_talents.then_some(
-        if halcyon_data::hero_talent_slot_is_reversed(hero_type_id) {
-            match selection {
-                TalentSelection::Slot0 => 5,
-                TalentSelection::Slot1 | TalentSelection::Slot2 => 10,
-                TalentSelection::NoTalent => 0,
-            }
-        } else {
-            match selection {
-                TalentSelection::Slot0 | TalentSelection::Slot1 => 10,
-                TalentSelection::Slot2 => 5,
-                TalentSelection::NoTalent => 0,
-            }
-        },
-    )
+    room.unlock_all_talents
+        .then(|| default_talent_level(hero_type_id, selection))
 }
 
 /// Populate the native 03F3 talent catalogue. Solo c65272bb includes it
@@ -183,8 +187,17 @@ pub(crate) fn populate_hero_talents(
         else {
             return;
         };
-        let level = if solo_opening && entity.bot {
-            1
+        let level = if solo_opening {
+            if entity.bot {
+                1
+            } else {
+                room.talent_levels
+                    .get(seat_idx)
+                    .and_then(|levels| levels.get(&entity.type_id))
+                    .copied()
+                    .map(std::num::NonZeroU8::get)
+                    .unwrap_or_else(|| default_talent_level(entity.type_id, sel))
+            }
         } else {
             authorize_talent_level(room, seat_idx, entity.type_id, sel).unwrap_or(0)
         };

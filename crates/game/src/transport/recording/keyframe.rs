@@ -202,10 +202,27 @@ impl Snapshot {
                         room.data.as_deref(),
                     );
                     if room.solo_scene() && room.seats[seat].control_world {
-                        body.apply_solo_profile(actor.bot, actor.team, room.world.tick);
+                        let selector_bot = actor.bot
+                            && actor
+                                .id
+                                .checked_sub(1)
+                                .is_none_or(|i| (i as usize) >= room.players.len());
+                        body.apply_solo_profile(selector_bot, actor.team, room.world.tick);
                     }
                     crate::room::populate_hero_spawn_body(room, actor, &mut body);
                     room.adjust_5v5_snapshot_bars(actor, &mut body);
+                    if room.world.tick > 0 {
+                        if in_sight
+                            && let Some([dx, dz]) = room.world.actor_motion_direction(actor.id)
+                        {
+                            // Verified 130/130 in c65272bb keyframes: quadrant I
+                            // (`dx >= 0 && dz >= 0`) carries `-0.0` in `forward[1]`.
+                            let fy = if dx >= 0.0 && dz >= 0.0 { -0.0 } else { 0.0 };
+                            body.forward = [dx, fy, dz];
+                        } else if room.solo_scene() && room.seats[seat].control_world {
+                            body.forward = [1.0, -0.0, 0.0];
+                        }
+                    }
                     body
                 };
                 body.slot = slot;
@@ -687,7 +704,12 @@ impl BlitzSettlement {
                 );
                 body.slot = room.hero_slot(&actor)?;
                 if room.solo_scene() && room.seats[seat].control_world {
-                    body.apply_solo_profile(actor.bot, actor.team, room.world.tick);
+                    let selector_bot = actor.bot
+                        && actor
+                            .id
+                            .checked_sub(1)
+                            .is_none_or(|i| (i as usize) >= room.players.len());
+                    body.apply_solo_profile(selector_bot, actor.team, room.world.tick);
                 }
                 crate::room::populate_hero_spawn_body(room, actor, &mut body);
                 let wire = body.actor;
@@ -5036,5 +5058,86 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn solo_rise_opening_talents_and_keyframe_selector_and_forward_match_c65272bb() {
+        let (_rooms, _id, shared, _rx, opening) =
+            crate::protocol_invariants_tests::confirm_solo_roster(
+                "5v5_bots_solo",
+                Some(&[
+                    "Amael", "Skye", "Inara", "Alpha", "Ardan", "Tony", "Tony", "Idris", "Varya",
+                    "Baron",
+                ]),
+                None,
+                None,
+            );
+
+        // Opening 0x03F3 declarations: human seat 0 (Amael) gets guest [10, 10, 5] unlocked
+        // catalogue while bots get [1, 1, 1], with no talent equipped.
+        let opening_heroes: Vec<HeroSpawnBody> = opening
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+            .collect();
+        assert_eq!(opening_heroes.len(), 10);
+        let human = opening_heroes
+            .iter()
+            .find(|h| h.actor == 1500)
+            .expect("human opening hero");
+        assert_eq!(human.selector, HeroSpawnBody::HUMAN_SELECTOR);
+        assert_eq!(human.talent_count, 3);
+        assert_eq!(human.talent_levels[..3], [10, 10, 5]);
+        assert_eq!(human.talent_unlocked[..3], [1, 1, 1]);
+        assert_eq!(human.equipped_talent_hash, 0);
+        for bot in opening_heroes.iter().filter(|h| h.actor != 1500) {
+            assert_eq!(bot.talent_count, 3);
+            assert_eq!(bot.talent_levels[..3], [1, 1, 1]);
+            assert_eq!(bot.talent_unlocked[..3], [1, 1, 1]);
+            assert_eq!(bot.equipped_talent_hash, 0);
+        }
+
+        // Simulate offline AI takeover on human seat 0 and move two allied heroes into
+        // distinct quadrants so keyframe HeroSpawn preserves HUMAN_SELECTOR and real forward.
+        let mut room = shared.lock().unwrap();
+        room.world.entities[0].bot = true;
+        let id0 = room.world.entities[0].id;
+        let p0 = room.world.entities.position(0);
+        room.world
+            .command(
+                id0,
+                halcyon_sim::Command::MoveTo(halcyon_sim::Position {
+                    x: p0.x + 5.0,
+                    y: p0.y + 5.0,
+                }),
+            )
+            .unwrap();
+        let id2 = room.world.entities[2].id;
+        let p2 = room.world.entities.position(2);
+        room.world
+            .command(
+                id2,
+                halcyon_sim::Command::MoveTo(halcyon_sim::Position {
+                    x: p2.x - 5.0,
+                    y: p2.y - 5.0,
+                }),
+            )
+            .unwrap();
+        for _ in 0..10 {
+            room.tick();
+        }
+        let snapshot =
+            Snapshot::capture(&room, 0, room.world.tick).render_timeline(&[(0, opening)]);
+        let heroes = checkpoint_heroes(&snapshot);
+        let kf_human = heroes.iter().find(|h| h.actor == 1500).expect("kf human");
+        assert_eq!(kf_human.selector, HeroSpawnBody::HUMAN_SELECTOR);
+        assert_eq!(kf_human.talent_count, 0);
+        assert!(kf_human.forward[0] > 0.0 && kf_human.forward[2] > 0.0);
+        assert_eq!(kf_human.forward[1].to_bits(), (-0.0_f32).to_bits());
+
+        let kf_ally = heroes.iter().find(|h| h.actor == 1502).expect("kf ally");
+        assert_eq!(kf_ally.selector, 0);
+        assert!(kf_ally.forward[0] < 0.0 && kf_ally.forward[2] < 0.0);
+        assert_eq!(kf_ally.forward[1].to_bits(), 0.0_f32.to_bits());
     }
 }

@@ -140,7 +140,7 @@ pub(crate) fn start_messages(actor: u32, instance: u32) -> Option<Batch> {
     .to_message()
     .expect("fixed reboot effect");
     Some(vec![
-        halcyon_protocol::ActorUndeadBody { actor: wire }.encode(),
+        halcyon_protocol::ActorUndeadBody { actor: wire }.encode_padded(),
         effect,
     ])
 }
@@ -261,7 +261,7 @@ impl Resume {
             _ => true,
         });
         if definition == BuffDefinition::Rebooting {
-            opening.push(halcyon_protocol::ActorUndeadBody { actor: owner }.encode());
+            opening.push(halcyon_protocol::ActorUndeadBody { actor: owner }.encode_padded());
         }
         opening.push(restored_effect(owner, wire_instance, definition, remaining));
     }
@@ -285,7 +285,7 @@ pub(crate) fn recordable(m: &Message) -> bool {
     const HERO_WIRE_ACTORS: std::ops::RangeInclusive<u32> = 1500..=1509;
     let hero = |actor| HERO_WIRE_ACTORS.contains(&actor);
     if m.is(crate::Opcode::ActorUndead) {
-        return halcyon_protocol::ActorUndeadBody::read_exact(&m.body)
+        return halcyon_protocol::ActorUndeadBody::read_exact_or_padded(&m.body)
             .is_ok_and(|body| hero(body.actor));
     }
     let recharge = |duration| matches!(duration, 65. | 75. | 85.);
@@ -589,6 +589,42 @@ mod tests {
         assert_eq!(
             batch[4],
             Message::cooldown_adjustment(1501, 0xcd8619d8, 75., CooldownMode::Set)
+        );
+    }
+
+    #[test]
+    fn actor_undead_frames_use_blowfish_aligned_eight_byte_wire_width() {
+        let live = start_messages(1, 500).unwrap();
+        assert!(live[0].is(Opcode::ActorUndead));
+        assert_eq!(
+            live[0].body.len(),
+            halcyon_protocol::ActorUndeadBody::PADDED_LEN
+        );
+        assert!(recordable(&live[0]));
+
+        let owner = 1500;
+        let hero =
+            HeroSpawnBody::new(EntityTemplate::Alpha.as_raw().into(), 0, owner, 1, 16).encode();
+        let mut opening = vec![hero];
+        Resume {
+            owner,
+            timer: AlphaRebootTimer::Rebooting {
+                instance: 500,
+                remaining: 2.5,
+            },
+        }
+        .append(&mut opening);
+        let undead = opening
+            .iter()
+            .find(|m| m.is(Opcode::ActorUndead))
+            .expect("rebooting snapshot includes ActorUndead");
+        assert_eq!(
+            undead.body.len(),
+            halcyon_protocol::ActorUndeadBody::PADDED_LEN
+        );
+        assert_eq!(
+            halcyon_protocol::ActorUndeadBody::read_padded_zero(&undead.body).ok(),
+            Some(halcyon_protocol::ActorUndeadBody { actor: owner })
         );
     }
 }
