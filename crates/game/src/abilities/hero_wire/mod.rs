@@ -4567,7 +4567,7 @@ fn collect_cancel_cleanup(
             vec![packets::resource_set(
                 u32::from(wire_id(caster_id)),
                 halcyon_protocol::ActorResource::Energy,
-                (actor.energy() - state.restored(caster_id)).max(0.),
+                actor.energy(),
             )],
         ));
     }

@@ -1680,6 +1680,7 @@ impl ClientActorMirror {
                     actor.dead = true;
                     actor.slide = None;
                     actor.last_known_hp = 0.0;
+                    actor.hp_shields = ActorShieldState::default();
                     actor.active_move = None;
                     actor.stopped_sent = true;
                 }
