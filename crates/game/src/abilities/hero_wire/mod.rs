@@ -5907,15 +5907,6 @@ fn collect_event_frames(
             }) => {
                 varya::finish_storm(world, source, seconds, &mut frames);
             }
-            Event::HeroAbility(HeroAbilityEvent::VaryaChainSpent { source, amount }) => {
-                frames.impact_and_cleanup.push((
-                    TargetedDelivery::VisibleTo {
-                        source,
-                        target: None,
-                    },
-                    vec![super::legacy::energy::payment(source, amount)],
-                ));
-            }
             Event::HeroAbility(
                 HeroAbilityEvent::VaryaStrikeHit { .. }
                 | HeroAbilityEvent::VaryaArcHit { .. }

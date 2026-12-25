@@ -1871,7 +1871,53 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
             .item_runtime(i)
             .and_then(|r| r.halcyon_potion_hot);
         if let Some(hot) = potion_hot {
-            if tick >= hot.end_tick || room.entities.hp(i) <= 0. {
+            if room.is_5v5_enabled() {
+                if room.entities.hp(i) <= 0. || tick > hot.end_tick {
+                    if let Some(r) = room.entities.item_runtime_mut(i) {
+                        r.halcyon_potion_hot = None;
+                    }
+                } else {
+                    if (hot.end_tick - tick).is_multiple_of(TICK_HZ) {
+                        let mw = mortal_wounds_multiplier(room.entities.item_runtime(i), tick);
+                        let pulse_hp = hot.heal_per_tick
+                            * TICK_HZ as f32
+                            * hot.amp
+                            * mw
+                            * room.entities.recovery_multiplier(i);
+                        let pulse_energy = hot.energy_per_tick * TICK_HZ as f32;
+                        if let Some(ev) = room.restore_energy(i, pulse_energy) {
+                            events.push(ev);
+                        }
+                        if pulse_hp > 0. && !room.entities.is_rebooting(i) {
+                            let mut v = room.entities.vitals(i);
+                            let before = v.hp;
+                            v.hp = (before + pulse_hp).min(v.max_hp);
+                            room.entities.set_vitals_accounted(
+                                i,
+                                v,
+                                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                            );
+                            if v.hp > before {
+                                events.push(
+                                    CombatEvent::Heal {
+                                        source: hot.source,
+                                        target: room.entities[i].id,
+                                        amount: v.hp - before,
+                                        hp: v.hp,
+                                        kind: crate::HealKind::ItemOverTime,
+                                    }
+                                    .into(),
+                                );
+                            }
+                        }
+                    }
+                    if tick >= hot.end_tick
+                        && let Some(r) = room.entities.item_runtime_mut(i)
+                    {
+                        r.halcyon_potion_hot = None;
+                    }
+                }
+            } else if tick >= hot.end_tick || room.entities.hp(i) <= 0. {
                 if let Some(r) = room.entities.item_runtime_mut(i) {
                     r.halcyon_potion_hot = None;
                 }

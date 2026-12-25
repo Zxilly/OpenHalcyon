@@ -3970,8 +3970,10 @@ async fn rise_rejoin_inside_a_second_counts_each_regeneration_once() {
     }
     rejoined.disconnect();
     rejoined.connect();
-    // The world already holds half a second that no client has been told about.
-    assert!(server_bars(&rejoined)[0] - observed_bars(&rejoined)[0] > 0.1);
+    // 5v5 Sovereign's Rise applies natural regeneration directly at 1 Hz
+    // (matching retail c65272bb), so mid-second rejoined and continuous clients
+    // both match the server exactly before receiving the whole-second pulse once.
+    assert_same_bars(observed_bars(&rejoined), server_bars(&rejoined));
     assert_same_bars(observed_bars(&rejoined), observed_bars(&continuous));
     for _ in 0..TICK_HZ / 2 {
         continuous.step(&[]);

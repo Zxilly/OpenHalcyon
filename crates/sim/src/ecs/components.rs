@@ -164,9 +164,12 @@ pub(crate) struct ActorCombatClock {
     /// Passive health restored since the last one-second resource update.
     #[serde(skip)]
     pub(crate) pending_hp_regen: f32,
-    /// Tick on which 5v5 passive HP/energy regen was already applied early (before a level-up).
+    /// Tick on which 5v5 passive HP regen was already applied.
     #[serde(skip)]
     pub(crate) passive_regen_tick: u64,
+    /// Tick on which 5v5 passive energy regen was already applied.
+    #[serde(skip)]
+    pub(crate) passive_energy_regen_tick: u64,
     pub next_attack: u64,
     /// The actor owns one interruptible action. Flights own themselves.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -226,6 +229,7 @@ impl ActorCombatClock {
         self.pending_hp_regen = 0.;
         self.pending_energy_regen = 0.;
         self.passive_regen_tick = 0;
+        self.passive_energy_regen_tick = 0;
     }
 
     pub(crate) fn reset_for_spawn(&mut self) {

@@ -2298,9 +2298,6 @@ pub(crate) fn varya_chain_charge(
         );
         return true;
     }
-    if !ctx.room.is_aral_lane() {
-        varya::pay_chain(ctx, VARYA_CHAIN_ENERGY);
-    }
     // The level-up at 86.860s in c65272bb changes the shared cooldown
     // from 0x3f8ccccd to 0x3f8ae7e5. Only the simulation rounds to ticks.
     let cooldown = VARYA_CHAIN_COOLDOWN / varya::attack_speed(ctx);
@@ -2348,7 +2345,9 @@ fn varya_chain_at(
     primary_damage: f32,
 ) {
     let targets = varya::chain_targets(ctx, pos, primary);
-    let paid_chain = ctx.room.is_aral_lane() && !targets.is_empty();
+    // In retail c65272bb (5v5 Rise) and ARAL, the -170 energy debit follows
+    // the chain impacts and precedes any same-tick 1 Hz energy regen.
+    let paid_chain = !ctx.room.is_aral_lane() || !targets.is_empty();
     // The primary beam also plays on an isolated hero. Stormforged Spear
     // shares the bounce damage calculation but has its own impact effect.
     if let Some(primary) = primary {

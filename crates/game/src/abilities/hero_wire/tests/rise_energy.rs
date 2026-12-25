@@ -252,3 +252,132 @@ async fn blackclaw_stomp_settles_lyras_debit_without_a_cancel_animation() {
         assert_eq!(balance(before, &messages), before - cost);
     }
 }
+
+#[tokio::test]
+async fn rise_varya_chain_debit_precedes_same_tick_1hz_energy_regen() {
+    let (shared, mut owner, mut ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    let max_energy = room.world.entities.max_energy(0).max(500.0);
+    room.world.entities.set_max_energy(0, max_energy);
+    room.world.entities.set_energy(0, max_energy);
+    let pos = room.world.entities.position(0);
+    room.world.entities.set_position(
+        5,
+        Position {
+            x: pos.x + 3.,
+            ..pos
+        },
+    );
+    let enemy = room.world.entities[5].id;
+    let varya = room.world.entities[0].id;
+    // Issue a real basic attack so Varya's chain charge starts and resolves on a 1 Hz boundary.
+    // Tick forward until VaryaBasicHit lands, then start on the exact offset so the chain
+    // completes on a 1 Hz boundary (tick % TICK_HZ == 0).
+    let mut basic_hit_tick = None;
+    let mut sent_on_chain = None;
+    room.world
+        .command(varya, halcyon_sim::Command::Attack(enemy))
+        .unwrap();
+    for _ in 0..(2 * TICK_HZ) {
+        let events = room.tick_capturing_events();
+        let owner_msgs = drain_deliveries(&mut owner);
+        let _ally_msgs = drain_deliveries(&mut ally);
+        if basic_hit_tick.is_none()
+            && events.iter().any(|e| {
+                matches!(
+                    e,
+                    Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaBasicHit { source, .. })
+                        if *source == varya
+                )
+            })
+        {
+            basic_hit_tick = Some(room.world.tick);
+        }
+        if events.iter().any(|e| {
+            matches!(
+                e,
+                Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaChainSpent { source, .. })
+                    if *source == varya
+            )
+        }) {
+            sent_on_chain = Some((room.world.tick, owner_msgs));
+            break;
+        }
+    }
+    let (chain_tick, _) = sent_on_chain.expect("VaryaChainSpent must fire after basic attack");
+    let delay = chain_tick - basic_hit_tick.expect("VaryaBasicHit must precede chain");
+    // Now repeat in a fresh room starting at `TICK_HZ - delay` so the chain lands on `tick == TICK_HZ`!
+    drop(room);
+    let (shared, mut owner, mut ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_max_energy(0, max_energy);
+    room.world.entities.set_energy(0, max_energy);
+    let pos = room.world.entities.position(0);
+    room.world.entities.set_position(
+        5,
+        Position {
+            x: pos.x + 3.,
+            ..pos
+        },
+    );
+    let enemy = room.world.entities[5].id;
+    let varya = room.world.entities[0].id;
+    let lead = chain_tick;
+    let start_tick = (TICK_HZ * 2).saturating_sub(lead);
+    room.world.tick = start_tick;
+    let _ = delay;
+    room.world
+        .command(varya, halcyon_sim::Command::Attack(enemy))
+        .unwrap();
+    let mut aligned_msgs = None;
+    for _ in 0..(2 * TICK_HZ) {
+        let events = room.tick_capturing_events();
+        let owner_msgs = drain_deliveries(&mut owner);
+        let _ally_msgs = drain_deliveries(&mut ally);
+        if events.iter().any(|e| {
+            matches!(
+                e,
+                Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaChainSpent { source, .. })
+                    if *source == varya
+            )
+        }) {
+            assert_eq!(
+                room.world.tick % TICK_HZ,
+                0,
+                "aligned chain must fire on a 1 Hz boundary"
+            );
+            aligned_msgs = Some(owner_msgs);
+            break;
+        }
+    }
+    let msgs = aligned_msgs.expect("VaryaChainSpent must fire on the aligned 1 Hz tick");
+    let changes = energy_changes(&msgs);
+    let debit_pos = changes
+        .iter()
+        .position(|&(_, set_mode, v)| set_mode == 0 && (v + 170.0).abs() < 1e-3)
+        .expect("wire must carry -170 VaryaChainSpent debit");
+    let regen_pos = changes
+        .iter()
+        .position(|&(_, set_mode, v)| set_mode == 0 && v > 0.0)
+        .expect("wire must carry positive 1 Hz energy regen on the same tick");
+    assert!(
+        debit_pos < regen_pos,
+        "VaryaChainSpent (-170) must precede 1 Hz EnergyRestored on the wire: {changes:?}"
+    );
+    // Simulate native client clamping to [0, max_energy] on each 0x041D.
+    let mut client_energy = max_energy;
+    for &(_, set_mode, value) in &changes {
+        client_energy = if set_mode != 0 {
+            value.clamp(0.0, max_energy)
+        } else {
+            (client_energy + value).clamp(0.0, max_energy)
+        };
+    }
+    assert!(
+        (client_energy - room.world.entities.energy(0)).abs() < 1e-3,
+        "client energy {client_energy} != server energy {} (changes={changes:?})",
+        room.world.entities.energy(0)
+    );
+}

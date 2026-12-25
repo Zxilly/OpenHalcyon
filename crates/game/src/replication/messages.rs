@@ -1440,7 +1440,7 @@ pub(crate) fn append_combat_with_source(
         && amount > 0.0
         && heal_routes_to_hp_resource_only(world, source, target, kind, amount)
     {
-        if visible(target) && amount >= MIN_HP_RESOURCE_DELTA {
+        if visible(target) && (amount >= MIN_HP_RESOURCE_DELTA || world.is_5v5_enabled()) {
             out.push(
                 ResourceChange {
                     actor: u32::from(wire_id(target)),

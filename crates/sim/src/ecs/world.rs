@@ -3957,9 +3957,7 @@ impl Room<'_> {
                 .blitz
                 .as_deref()
                 .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard);
-            let passive_regen_done = is_hero
-                && self.is_5v5_enabled()
-                && self.entities.combat_clock(i).passive_regen_tick == self.state.tick;
+            let five_v_five_hero = is_hero && self.is_5v5_enabled();
             if is_hero && standard_blitz {
                 if self.state.tick.is_multiple_of(TICK_HZ) && vitals.hp < vitals.max_hp {
                     let before = vitals.hp;
@@ -3972,14 +3970,14 @@ impl Room<'_> {
                         .into(),
                     );
                 }
-            } else if !passive_regen_done
+            } else if !five_v_five_hero
                 && (e.kind == Kind::Minion || (is_hero && !self.uses_aral_regen()))
             {
                 let before = vitals.hp;
                 vitals.hp = (vitals.hp + regen / TICK_HZ as f32).min(vitals.max_hp);
-                // In 3v3 Halcyon Fold and 5v5 Sovereign's Rise (with hero kits),
-                // publish an aggregated 1 Hz HealthRegenerated event so live TCP clients
-                // smoothly reflect passive HP regen without altering per-tick HP math.
+                // In 3v3 Halcyon Fold (with hero kits), publish an aggregated
+                // 1 Hz HealthRegenerated event so live TCP clients reflect
+                // passive HP regen without altering per-tick HP math.
                 if is_hero
                     && self.hero_kit_enabled()
                     && matches!(
@@ -3990,13 +3988,7 @@ impl Room<'_> {
                 {
                     let id = e.id;
                     let report = self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ);
-                    // 5v5 reports what each tick restored. Damage or a full bar
-                    // inside the second makes that differ from the nominal rate.
-                    let delta = if self.is_5v5_enabled() {
-                        let pending = &mut self.entities.combat_clock_mut(i).pending_hp_regen;
-                        *pending += (vitals.hp - before).max(0.);
-                        if report { std::mem::take(pending) } else { 0. }
-                    } else if report && before < vitals.max_hp {
+                    let delta = if report && before < vitals.max_hp {
                         regen.min(vitals.max_hp - before)
                     } else {
                         0.
@@ -4062,7 +4054,7 @@ impl Room<'_> {
                     );
                 }
             }
-            if is_hero && !self.uses_aral_regen() && !passive_regen_done {
+            if is_hero && !self.uses_aral_regen() && !five_v_five_hero {
                 let energy_before = vitals.energy;
                 let energy_regen_per_sec = e.item_stats.energy_regen
                     + e.stats
@@ -4092,13 +4084,7 @@ impl Room<'_> {
                     && self.actor_secondary_resource(e.id).is_none()
                 {
                     let id = e.id;
-                    // Count only passive gains, including a partial final tick at cap.
-                    // Fountain pulses and other discrete credits have their own events.
-                    let delta = if self.is_5v5_enabled() {
-                        let pending = &mut self.entities.combat_clock_mut(i).pending_energy_regen;
-                        *pending += (vitals.energy - energy_before).max(0.);
-                        if report { std::mem::take(pending) } else { 0. }
-                    } else if standard_blitz {
+                    let delta = if standard_blitz {
                         vitals.energy - energy_before
                     } else if report {
                         energy_regen_per_sec.min(vitals.max_energy - energy_before)
@@ -5487,6 +5473,25 @@ impl Room<'_> {
         if steering_active {
             self.entities.end_steering_step();
         }
+        // 5v5 Sovereign's Rise applies natural + map-buff HP/energy regen
+        // directly at 1 Hz (matching retail c65272bb) after actor turns so
+        // Phase 3 cast debits always precede Phase 4 energy regeneration on
+        // the same tick. Heroes that leveled up in SpawnersAndEconomy already
+        // received their pre-level 1 Hz pulse on this tick.
+        if self.is_5v5_enabled()
+            && self.state.tick > 0
+            && self.state.tick.is_multiple_of(TICK_HZ)
+            && self.winner.is_none()
+        {
+            let hero_count = self
+                .entities
+                .iter()
+                .take_while(|e| e.kind == Kind::Hero)
+                .count();
+            for i in (0..hero_count).rev() {
+                self.apply_5v5_regen_pulse(i, events);
+            }
+        }
         // A swing or a Vanguard hit can change B's deadline in this very
         // turn. Sample after all actors, including while Ardan is dead.
         if self.hero_kit_enabled() && (self.is_aral_lane() || self.is_5v5_enabled()) {
@@ -6010,7 +6015,12 @@ mod tests {
             assert_eq!(reports.len(), 1, "{reports:?}");
             assert_eq!(reports[0].0, TICK_HZ);
             let restored = hp - (max - missing);
-            assert!(restored > 0. && restored < 1.);
+            if fills {
+                assert!((restored - missing).abs() < 0.001, "{restored}");
+            } else {
+                let expected = world.entities[0].stats.physiology.unwrap().hp_regen;
+                assert!((restored - expected).abs() < 0.001, "{restored}");
+            }
             assert!((reports[0].1 - restored).abs() < 0.001, "{reports:?}");
         }
     }

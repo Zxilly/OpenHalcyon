@@ -2052,6 +2052,53 @@ impl Room<'_> {
         }
     }
 
+    /// Additional per-second HP regeneration folded into the 1 Hz 5v5 Rise
+    /// pulse (Ghostwing out-of-combat regen and Ironguard Contract ambient HP).
+    pub(crate) fn five_v_five_bonus_hp_regen_per_sec(&self, index: usize) -> f32 {
+        let mut bonus = 0.;
+        if self.entities[index].has_item(crate::BasicItem::IronguardContract) {
+            bonus += self.state.shop.effect_rules.passive.ironguard_hp_regen;
+        }
+        if let Some(map) = self.map_5v5.as_ref()
+            && let Some(seat) = self.entities[index]
+                .id
+                .checked_sub(1)
+                .and_then(|s| usize::try_from(s).ok())
+            && let Some(buffs) = map.heroes.get(seat)
+            && buffs.ghostwing_until > self.tick
+            && self.tick >= buffs.last_combat_tick.saturating_add(OOC_DELAY_TICKS)
+        {
+            bonus += self.entities.max_hp(index) * 0.04;
+        }
+        bonus
+    }
+
+    /// Additional per-second energy regeneration folded into the 1 Hz 5v5 Rise
+    /// pulse (Crystal Treant, Ghostwing out-of-combat regen, and Ironguard Contract).
+    pub(crate) fn five_v_five_bonus_energy_regen_per_sec(&self, index: usize) -> f32 {
+        let mut bonus = 0.;
+        if self.entities[index].has_item(crate::BasicItem::IronguardContract) {
+            bonus += self.state.shop.effect_rules.passive.ironguard_energy_regen;
+        }
+        if let Some(map) = self.map_5v5.as_ref()
+            && let Some(seat) = self.entities[index]
+                .id
+                .checked_sub(1)
+                .and_then(|s| usize::try_from(s).ok())
+            && let Some(buffs) = map.heroes.get(seat)
+        {
+            if buffs.crystal_treant_until > self.tick {
+                bonus += CRYSTAL_TREANT_ENERGY_PER_SEC;
+            }
+            if buffs.ghostwing_until > self.tick
+                && self.tick >= buffs.last_combat_tick.saturating_add(OOC_DELAY_TICKS)
+            {
+                bonus += self.entities.max_energy(index) * 0.03;
+            }
+        }
+        bonus
+    }
+
     /// Report continuous Rise gains with the next one-second regeneration
     /// pulse. The map must be in place, since Alpha's meter depends on it.
     pub(crate) fn credit_5v5_regen(&mut self, index: usize, hp: f32, energy: f32) {
@@ -2067,34 +2114,6 @@ impl Room<'_> {
         if primary_energy {
             clock.pending_energy_regen += energy.max(0.);
         }
-    }
-
-    /// Add continuous health regen and its pending 5v5 total. Returns the gain.
-    pub(crate) fn accumulate_hp_regen(&mut self, index: usize, amount: f32) -> f32 {
-        let vitals = self.entities.vitals(index);
-        let hp = (vitals.hp + amount).min(vitals.max_hp);
-        let gained = (hp - vitals.hp).max(0.);
-        self.entities.set_hp_accounted(
-            index,
-            hp,
-            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
-        );
-        self.credit_5v5_regen(index, gained, 0.);
-        gained
-    }
-
-    /// Add continuous energy regen and its pending 5v5 total. Returns the gain.
-    pub(crate) fn accumulate_energy_regen(&mut self, index: usize, amount: f32) -> f32 {
-        let vitals = self.entities.vitals(index);
-        let energy = (vitals.energy + amount).min(vitals.max_energy);
-        let gained = (energy - vitals.energy).max(0.);
-        self.entities.set_energy_accounted(
-            index,
-            energy,
-            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
-        );
-        self.credit_5v5_regen(index, 0., gained);
-        gained
     }
 
     pub(crate) fn advance_5v5(&mut self, events: &mut Vec<Event>) {
@@ -2491,29 +2510,18 @@ impl Room<'_> {
                 }
             }
 
-            // Crystal Treant mana regen.
-            if map.heroes[seat].crystal_treant_until > tick {
-                self.map_5v5 = Some(map);
-                self.accumulate_energy_regen(idx, CRYSTAL_TREANT_ENERGY_PER_SEC / TICK_HZ as f32);
-                map = self.map_5v5.take().unwrap();
-            }
-
-            // Ghostwing out-of-combat HP/energy regen + regenerating barrier.
+            // Ghostwing out-of-combat regenerating barrier. Crystal Treant and
+            // Ghostwing HP/energy regeneration are applied directly in the 1 Hz
+            // 5v5 pulse (`five_v_five_bonus_*_regen_per_sec`) so no unreported
+            // per-tick regen accumulates between whole-second ticks.
             if map.heroes[seat].ghostwing_until > tick
                 && tick
                     >= map.heroes[seat]
                         .last_combat_tick
                         .saturating_add(OOC_DELAY_TICKS)
             {
-                let target_barrier = {
-                    let v = self.entities.vitals(idx);
-                    self.map_5v5 = Some(map);
-                    self.accumulate_hp_regen(idx, v.max_hp * 0.04 / TICK_HZ as f32);
-                    self.accumulate_energy_regen(idx, v.max_energy * 0.03 / TICK_HZ as f32);
-                    map = self.map_5v5.take().unwrap();
-                    let lvl = self.entities.level(idx);
-                    300. + 40. * f32::from(lvl.saturating_sub(1))
-                };
+                let lvl = self.entities.level(idx);
+                let target_barrier = 300. + 40. * f32::from(lvl.saturating_sub(1));
                 {
                     let status = self.entities.status_mut(idx);
                     status.barrier = status.barrier.max(target_barrier);
@@ -3225,16 +3233,15 @@ mod tests {
         let id = world.entities[0].id;
         // 5v5 PeriodicIncome starts at 40s; begin right on a 1 Hz boundary after that.
         world.tick = 40 * TICK_HZ;
-        // Advance 19 ticks so pending HP and energy regen accumulate in `vitals`
-        // without having emitted their 1 Hz wire events yet.
+        // Advance 19 ticks: 5v5 Rise ticks natural regen at 1 Hz (matching
+        // retail c65272bb), so neither vitals nor pending buffers drift mid-second.
         for _ in 0..(TICK_HZ - 1) {
             world.step();
         }
-        assert!(world.entities.pending_hp_regen(0) > 0.0);
-        assert!(world.entities.pending_energy_regen(0) > 0.0);
-        // Simulate what a client knows right before tick 20 (missing pending regen).
-        let client_hp_before = world.entities.hp(0) - world.entities.pending_hp_regen(0);
-        let client_en_before = world.entities.energy(0) - world.entities.pending_energy_regen(0);
+        assert_eq!(world.entities.pending_hp_regen(0), 0.0);
+        assert_eq!(world.entities.pending_energy_regen(0), 0.0);
+        let client_hp_before = world.entities.hp(0);
+        let client_en_before = world.entities.energy(0);
         let old_max_hp = world.entities.max_hp(0);
         let old_max_en = world.entities.max_energy(0);
         let growth = world.entities[0].stats.growth;
@@ -3399,7 +3406,131 @@ mod tests {
                 world.pending_item_events.clear();
             }
             accounted_gains(&mut world, 3 * TICK_HZ);
+            assert_eq!(world.entities.pending_hp_regen(0), 0.0);
+            assert_eq!(world.entities.pending_energy_regen(0), 0.0);
         }
+    }
+
+    #[test]
+    fn rise_lifespring_and_fountain_pulse_at_half_second_with_exact_replication_accounting() {
+        use crate::{BasicItem, ItemEvent};
+
+        for item in [
+            BasicItem::Lifespring,
+            BasicItem::FountainOfRenewal,
+            BasicItem::Pulseweave,
+        ] {
+            let (setup, _) = setup_5v5_world();
+            let mut world = drained_5v5_world(setup.layout.home(1, 0, Kind::Hero));
+            let seat = world.entities[0].id;
+            world.entities.set_gold(0, 10_000);
+            world.purchase(seat, item).unwrap();
+            world.entities.set_position(0, OPEN_LANE);
+            // Missing 2000 HP -> 0.5s pulse = 2000 * 0.015 * 0.5 = 15.0 HP (>= 1.0).
+            world.entities.set_hp(0, 3000.0);
+            let mut pulses = Vec::new();
+            let mut hp_replicated = 0.0_f32;
+            let hp_start = world.entities.hp(0);
+            for _ in 0..(2 * TICK_HZ) {
+                for event in world.step() {
+                    match event {
+                        Event::Item(ItemEvent::LifespringPulse {
+                            actor,
+                            amount,
+                            during_respawn: false,
+                        }) if actor == seat => {
+                            pulses.push((world.tick, amount));
+                            hp_replicated += amount;
+                        }
+                        Event::Progression(crate::ProgressionEvent::HealthRegenerated {
+                            id,
+                            delta,
+                        }) if id == seat => {
+                            hp_replicated += delta;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // Four 0.5s Lifespring pulses over 2 seconds, 100% accounted with 0 drift.
+            assert_eq!(pulses.len(), 4, "{item:?}: {pulses:?}");
+            assert!(
+                (world.entities.hp(0) - hp_start - hp_replicated).abs() < 1e-2,
+                "{item:?}: sim gained {} vs replicated {hp_replicated}",
+                world.entities.hp(0) - hp_start
+            );
+            // When missing HP is small (50 HP, so 0.5s pulse < 1.0), Lifespring
+            // must not silently mutate HP without emitting LifespringPulse.
+            let near_full = world.entities.max_hp(0) - 50.0;
+            world.entities.set_hp(0, near_full);
+            let hp_small_start = world.entities.hp(0);
+            for _ in 0..(TICK_HZ - 1) {
+                let evs = world.step();
+                assert!(
+                    !evs.iter().any(|e| matches!(
+                        e,
+                        Event::Item(ItemEvent::LifespringPulse { actor, .. }) if *actor == seat
+                    )),
+                    "{item:?} must not emit <1.0 Lifespring pulse"
+                );
+            }
+            assert_eq!(
+                world.entities.hp(0),
+                hp_small_start,
+                "{item:?} must not apply unreplicated sub-1.0 Lifespring HP"
+            );
+        }
+    }
+
+    #[test]
+    fn rise_1hz_energy_regen_runs_after_same_tick_cast_and_has_zero_mid_second_drift() {
+        let mut world = drained_5v5_world(OPEN_LANE);
+        let id = world.entities[0].id;
+        world.entities.set_energy(0, 100.0);
+        // Step 19 ticks (0.95s): neither HP nor energy changes mid-second.
+        let hp0 = world.entities.hp(0);
+        for _ in 0..(TICK_HZ - 1) {
+            let evs = world.step();
+            assert_eq!(world.entities.hp(0), hp0);
+            assert_eq!(world.entities.energy(0), 100.0);
+            assert_eq!(world.entities.pending_hp_regen(0), 0.0);
+            assert_eq!(world.entities.pending_energy_regen(0), 0.0);
+            assert!(!evs.iter().any(|e| matches!(
+                e,
+                Event::Progression(
+                    crate::ProgressionEvent::HealthRegenerated { id: who, .. }
+                        | crate::ProgressionEvent::EnergyRestored { id: who, .. }
+                ) if *who == id
+            )));
+        }
+        // Tick 20 (1.00s): emits exact 1-second HP and energy pulses matching vitals.
+        let evs = world.step();
+        let hp_delta: f32 = evs
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Progression(crate::ProgressionEvent::HealthRegenerated {
+                    id: who,
+                    delta,
+                }) if who == id => Some(delta),
+                _ => None,
+            })
+            .sum();
+        let en_delta: f32 = evs
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Progression(crate::ProgressionEvent::EnergyRestored {
+                    id: who,
+                    amount,
+                    ..
+                }) if who == id => Some(amount),
+                _ => None,
+            })
+            .sum();
+        assert!(hp_delta > 0.0 && en_delta > 0.0);
+        assert!((world.entities.hp(0) - (hp0 + hp_delta)).abs() < 1e-3);
+        assert!((world.entities.energy(0) - (100.0 + en_delta)).abs() < 1e-3);
+        assert_eq!(world.entities.pending_hp_regen(0), 0.0);
+        assert_eq!(world.entities.pending_energy_regen(0), 0.0);
     }
 
     #[test]

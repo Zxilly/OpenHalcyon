@@ -631,7 +631,7 @@ impl Lifespring {
     }
 
     fn sync(room: &mut Room<'_>, index: usize) {
-        if !room.is_aral_lane() {
+        if !room.is_aral_lane() && !room.is_5v5_enabled() {
             return;
         }
         let held = Self::item(&room.entities[index]);
@@ -649,6 +649,29 @@ impl Lifespring {
 
 impl Room<'_> {
     pub(crate) fn advance_aral_lifespring(&mut self, index: usize, events: &mut Vec<Event>) {
+        self.advance_pulsed_lifespring(index, true, events);
+    }
+
+    pub(crate) fn advance_5v5_lifespring(&mut self, index: usize, events: &mut Vec<Event>) {
+        if Lifespring::item(&self.entities[index]).is_none() {
+            return;
+        }
+        if self
+            .entities
+            .item_runtime(index)
+            .is_none_or(|rt| rt.lifespring.is_none())
+        {
+            Lifespring::sync(self, index);
+        }
+        self.advance_pulsed_lifespring(index, false, events);
+    }
+
+    fn advance_pulsed_lifespring(
+        &mut self,
+        index: usize,
+        pulse_during_respawn: bool,
+        events: &mut Vec<Event>,
+    ) {
         let Some(rt) = self.entities.item_runtime(index) else {
             return;
         };
@@ -664,8 +687,12 @@ impl Room<'_> {
             return;
         }
         let vitals = self.entities.vitals(index);
-        let respawn = self.entities.respawn_tick(index);
-        if vitals.hp <= 0. && (respawn == 0 || tick >= respawn) {
+        if vitals.hp <= 0. {
+            let respawn = self.entities.respawn_tick(index);
+            if !pulse_during_respawn || respawn == 0 || tick >= respawn {
+                return;
+            }
+        } else if self.entities.is_rebooting(index) {
             return;
         }
         let missing = (vitals.max_hp - vitals.hp.max(0.)).max(0.);
@@ -1123,7 +1150,9 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
         }
 
         // Ironguard Contract ambient health & energy regen.
-        if room.entities[i].has_item(BasicItem::IronguardContract) {
+        // On 5v5 Rise, Ironguard HP/energy regen is folded into the 1 Hz pulse
+        // so every point is replicated without sub-threshold drops.
+        if !room.is_5v5_enabled() && room.entities[i].has_item(BasicItem::IronguardContract) {
             let mut v = room.entities.vitals(i);
             let energy_before = v.energy;
             v.energy = (v.energy + rules.ironguard_energy_regen * dt).min(v.max_energy);
@@ -1139,18 +1168,22 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
         }
 
         // Lifespring (non-stacking across Lifespring, FountainOfRenewal, Pulseweave).
-        let has_lifespring = !grouped && Lifespring::item(&room.entities[i]).is_some();
-        let cur_v = room.entities.vitals(i);
-        if has_lifespring && cur_v.hp < cur_v.max_hp {
-            let ooc = room.entities.item_runtime(i).is_none_or(|rt| {
-                rt.last_hero_combat_tick
-                    .is_none_or(|hit| tick >= hit + rules.lifespring_ooc_ticks)
-            });
-            if ooc {
-                let missing = (cur_v.max_hp - cur_v.hp).max(0.);
-                let amount = missing * rules.lifespring_heal_pct * dt;
-                if amount > 0. {
-                    room.heal_regeneration(i, amount, events);
+        if room.is_5v5_enabled() {
+            room.advance_5v5_lifespring(i, events);
+        } else {
+            let has_lifespring = !grouped && Lifespring::item(&room.entities[i]).is_some();
+            let cur_v = room.entities.vitals(i);
+            if has_lifespring && cur_v.hp < cur_v.max_hp {
+                let ooc = room.entities.item_runtime(i).is_none_or(|rt| {
+                    rt.last_hero_combat_tick
+                        .is_none_or(|hit| tick >= hit + rules.lifespring_ooc_ticks)
+                });
+                if ooc {
+                    let missing = (cur_v.max_hp - cur_v.hp).max(0.);
+                    let amount = missing * rules.lifespring_heal_pct * dt;
+                    if amount > 0. {
+                        room.heal_regeneration(i, amount, events);
+                    }
                 }
             }
         }

@@ -300,6 +300,20 @@ pub(crate) fn append(
                 ));
             }
         }
+        Event::HeroAbility(halcyon_sim::HeroAbilityEvent::VaryaChainSpent { source, amount }) => {
+            if previously_declared(source) {
+                out.push(
+                    ResourceChange {
+                        actor: u32::from(wire_id(source)),
+                        value: -amount,
+                        index: ActorResource::Energy.raw(),
+                        set_mode: 0,
+                        flags: [1, 0],
+                    }
+                    .message(),
+                );
+            }
+        }
         Event::HeroAbility(ref ability) => {
             use halcyon_protocol::CooldownMode;
             use halcyon_sim::HeroAbilityEvent;
