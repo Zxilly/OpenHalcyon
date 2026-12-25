@@ -539,17 +539,71 @@ fn append_hero_visibility_rows(
     append_hero_viewer_rows(out, actor_id, aux_row, ordered_teams, aux_row);
 }
 
-fn has_aral_scout_trap_sight(world: &World, team: u8, pos: halcyon_sim::Position) -> bool {
-    const SCOUT_TRAP_SIGHT_RADIUS: f32 = 6.0;
+/// True-sight radius of living lane turrets (`Kind::Tower`, matching `aral_tower.stats.sight()`).
+const TOWER_TRUE_SIGHT_RADIUS: f32 = 10.625;
+/// Maximum vision radius of a deployed Scout Cam (`VisionTotem 392`).
+const SCOUT_CAM_VISION_RADIUS: f32 = 10.0;
+/// Maximum vision radius of a deployed Scout Trap (`ScoutTrap 388`).
+const SCOUT_TRAP_SIGHT_RADIUS: f32 = 6.0;
+/// Maximum vision radius of a deployed Ylva mine (`YlvaTrap 437` / `YlvaShatteredFangTrap 438`).
+const YLVA_MINE_SIGHT_RADIUS: f32 = 6.0;
+
+/// Returns whether any living turret (`Kind::Tower`) belonging to `team` grants open-ground true
+/// sight (`VISIBILITY_BIT_STEALTH` `0x04`) over `pos` (retail ARAL `ff8a37e1` #32030..#32429,
+/// `8033dd36` #27225..#27623, and Solo Rise `c65272bb` emit `ma = 5/7` on enemy heroes and lane
+/// minions inside turret sight range).
+fn turret_has_true_sight(world: &World, team: u8, pos: halcyon_sim::Position) -> bool {
+    if !(world.is_aral_lane() || world.is_solo_rise()) || world.in_brush(pos) {
+        return false;
+    }
+    (0..world.entities.len()).any(|i| {
+        let e = &world.entities[i];
+        let tower_pos = world.entities.position(i);
+        e.kind == Kind::Tower
+            && e.team == team
+            && world.entities.hp(i) > 0.0
+            && (tower_pos.x - pos.x).hypot(tower_pos.y - pos.y) <= TOWER_TRUE_SIGHT_RADIUS
+    })
+}
+
+/// Returns whether `team` has a deployed Scout Cam (`VisionTotem 392`) within
+/// [`SCOUT_CAM_VISION_RADIUS`] of `pos` regardless of brush boundaries (where `nav.can_see`
+/// rejects cross-brush sight). Retail ARAL (`ff8a37e1` #50931/#51027/#51436, `8033dd36` #5689)
+/// sets `masks[1] = MASK_NORMAL` (`1`) and `VISIBILITY_BIT_STEALTH` (`0x04`) on brush actors
+/// within range of an opposing cam outside that brush without granting brush bit `0x02`.
+fn has_scout_cam_radius_sight(world: &World, team: u8, pos: halcyon_sim::Position) -> bool {
+    world.vision_devices().any(|device| {
+        device.kind == halcyon_sim::VisionDeviceKind::ScoutCam
+            && device.team == team
+            && (device.point.x - pos.x).hypot(device.point.y - pos.y) <= SCOUT_CAM_VISION_RADIUS
+    })
+}
+
+/// Returns whether `team` has a stationary non-true-sight vision trap (`ScoutTrap 388` or Ylva
+/// mine `437`/`438`) covering `pos` on ARAL, setting `masks[1] = MASK_NORMAL` (`1`) without
+/// raising `VISIBILITY_BIT_STEALTH` (`0x04`) (`8033dd36` #6353: `2/1/{0,1,2,3}/1`, `2/3/{0,2}/1`).
+fn has_aral_trap_sight(world: &World, team: u8, pos: halcyon_sim::Position) -> bool {
     if !world.is_aral_lane() {
         return false;
     }
-    let target_in_brush = world.in_brush(pos);
-    world.vision_devices().any(|device| {
+    let has_scout_trap = world.vision_devices().any(|device| {
         device.kind == halcyon_sim::VisionDeviceKind::ScoutTrap
             && device.team == team
-            && (!target_in_brush || world.in_brush(device.point))
             && (device.point.x - pos.x).hypot(device.point.y - pos.y) <= SCOUT_TRAP_SIGHT_RADIUS
+    });
+    if has_scout_trap {
+        return true;
+    }
+    world.active_combat_children().any(|child| {
+        matches!(
+            child.template,
+            halcyon_data::CombatChildTemplate::YlvaTrap
+                | halcyon_data::CombatChildTemplate::YlvaShatteredFangTrap
+        ) && world
+            .entities
+            .gameplay_index(child.owner)
+            .is_some_and(|idx| world.entities[idx].team == team)
+            && (child.position.x - pos.x).hypot(child.position.y - pos.y) <= YLVA_MINE_SIGHT_RADIUS
     })
 }
 
@@ -592,9 +646,20 @@ fn actor_visibility_rows_with_global(
             || (actor.kind == Kind::Minion && world.is_aral_lane()))
             && flags.attack_revealed_mask & (1 << team) != 0;
         let scout_cam_sight = world.is_aral_lane() && world.has_scout_cam_sight(team, pos);
-        let scout_trap_sight = !scout_cam_sight && has_aral_scout_trap_sight(world, team, pos);
-        let aux =
-            VisibilityBody::aux_mask_from_flags(scout_cam_sight || scout_trap_sight, in_brush);
+        let cross_brush_cam_sight = world.is_aral_lane()
+            && in_brush
+            && !scout_cam_sight
+            && has_scout_cam_radius_sight(world, team, pos);
+        let scout_trap_sight =
+            !scout_cam_sight && !cross_brush_cam_sight && has_aral_trap_sight(world, team, pos);
+        let turret_ts = turret_has_true_sight(world, team, pos);
+        let aux = if scout_cam_sight {
+            VisibilityBody::aux_mask_from_flags(true, in_brush)
+        } else if cross_brush_cam_sight || scout_trap_sight {
+            MASK_NORMAL
+        } else {
+            MASK_HIDDEN
+        };
         if global_true_sight {
             return VisibilityRow {
                 state,
@@ -624,18 +689,20 @@ fn actor_visibility_rows_with_global(
             });
         if !team_sees {
             let normal = globally_visible || (in_brush && unit_normal);
-            let mask = VisibilityBody::mask_from_flags(normal, attack_revealed, false);
+            let mask =
+                VisibilityBody::mask_from_flags(normal, attack_revealed, cross_brush_cam_sight);
             return VisibilityRow { state, mask, aux };
         }
-        if scout_cam_sight || scout_trap_sight {
+        if scout_cam_sight || cross_brush_cam_sight || scout_trap_sight {
             let normal = unit_normal || globally_visible;
             let flare_true_sight = world.sees_stealth(team, pos);
             let stealth = if in_brush {
-                flags.stealthed
+                cross_brush_cam_sight
+                    || flags.stealthed
                     || flare_true_sight
                     || (!scout_cam_sight && flags.true_sight_mask & (1 << team) != 0)
             } else {
-                scout_cam_sight || flags.stealthed || flare_true_sight
+                scout_cam_sight || flags.stealthed || flare_true_sight || turret_ts
             };
             let brush = if in_brush {
                 attack_revealed || unit_in_brush
@@ -645,7 +712,7 @@ fn actor_visibility_rows_with_global(
             let mask = VisibilityBody::mask_from_flags(normal, brush, stealth);
             return VisibilityRow { state, mask, aux };
         }
-        let has_true_sight = flags.true_sight_mask & (1 << team) != 0;
+        let has_true_sight = flags.true_sight_mask & (1 << team) != 0 || turret_ts;
         let normal = if attack_revealed && (world.is_aral_lane() || world.is_solo_rise()) {
             unit_normal || globally_visible || has_true_sight || world.sees_position(team, pos)
         } else {
@@ -1067,6 +1134,49 @@ impl Room {
                 view.mirror.reconcile_pace(&self.world, &mut combined);
             }
             combined.extend(cleanup);
+            for msg in &combined {
+                if !matches!(
+                    msg.known_opcode(),
+                    Some(crate::Opcode::ApplyBuffCompact | crate::Opcode::ApplyBuffExtended)
+                ) {
+                    continue;
+                }
+                let Ok(halcyon_protocol::Fields::BuffApplication(app)) = msg.fields() else {
+                    continue;
+                };
+                let def = app.prefix.definition;
+                let is_true_sight =
+                    def == halcyon_protocol::BuffDefinition::GloballyVisibleTrueSight.as_raw();
+                let is_global_reveal =
+                    def == halcyon_protocol::BuffDefinition::GloballyVisible.as_raw();
+                if (!is_true_sight && !is_global_reveal)
+                    || app.prefix.duration_bits
+                        == halcyon_protocol::BuffApplication::INFINITE_DURATION_BITS
+                {
+                    continue;
+                }
+                let seconds = app.prefix.duration();
+                if !seconds.is_finite() || seconds <= 0.0 {
+                    continue;
+                }
+                let Some(sim_id) = self
+                    .world
+                    .entities
+                    .iter()
+                    .find(|e| u32::from(wire_id(e.id)) == app.prefix.target)
+                    .map(|e| e.id)
+                else {
+                    continue;
+                };
+                let dur_ticks = (seconds * halcyon_sim::TICK_HZ as f32).ceil().max(1.0) as u64;
+                if is_true_sight {
+                    self.ability_wire
+                        .record_global_true_sight(sim_id, tick + dur_ticks);
+                } else {
+                    self.ability_wire
+                        .record_global_reveal(sim_id, tick + dur_ticks);
+                }
+            }
             if combined.is_empty() {
                 combined_per_seat.push(None);
                 continue;
@@ -1547,6 +1657,12 @@ impl Room {
                         || self.world.sees_position(sim_team, actor_pos)
                         || vis_flags.true_sight_mask & (1 << sim_team) != 0
                 });
+                let true_sight = std::array::from_fn(|t| {
+                    let sim_team = t as u8;
+                    vis_flags.true_sight_mask & (1 << sim_team) != 0
+                        || (kind != Kind::Tower
+                            && turret_has_true_sight(&self.world, sim_team, actor_pos))
+                });
                 let mut handled = false;
                 for &seat in &declaration_seats {
                     let view = &mut self.scene_views[seat];
@@ -1555,6 +1671,7 @@ impl Room {
                             self.world.entities.view(idx),
                             tick,
                             normal_sight,
+                            true_sight,
                             &mut seat_frames[seat].phase1_declare_aoi,
                         )
                     {
@@ -1568,8 +1685,10 @@ impl Room {
                 }
             }
             if legacy_aral && kind == Kind::Tower && actor_team < 2 {
+                let enemy_team = 1 - actor_team;
                 if !alive || frame.fallen.contains(&actor_id) {
                     self.visibility_rows[team].remove(&(actor_id, HERO_AUX_VIEWER_CACHE_KEY));
+                    self.visibility_rows[team].remove(&(actor_id, enemy_team));
                     continue;
                 }
                 let known_by_any = team_seats
@@ -1578,27 +1697,58 @@ impl Room {
                 if !known_by_any {
                     continue;
                 }
-                let row = VisibilityRow {
+                let revealed = vis_flags.attack_revealed_mask != 0;
+                let aux_row = VisibilityRow {
                     state: VISIBILITY_BIT_NORMAL,
-                    mask: if vis_flags.attack_revealed_mask != 0 {
+                    mask: if revealed {
                         halcyon_protocol::MASK_BRUSH
                     } else {
                         MASK_NORMAL
                     },
                     aux: MASK_HIDDEN,
                 };
-                if update_hero_cached_row(
+                let enemy_cam = self.world.has_scout_cam_sight(enemy_team, actor_pos)
+                    || has_scout_cam_radius_sight(&self.world, enemy_team, actor_pos);
+                let enemy_trap =
+                    !enemy_cam && has_aral_trap_sight(&self.world, enemy_team, actor_pos);
+                let enemy_flare = self.world.sees_stealth(enemy_team, actor_pos);
+                let enemy_row = VisibilityRow {
+                    state: VISIBILITY_BIT_NORMAL,
+                    mask: VisibilityBody::mask_from_flags(true, revealed, enemy_cam || enemy_flare),
+                    aux: if enemy_cam || enemy_trap {
+                        MASK_NORMAL
+                    } else {
+                        MASK_HIDDEN
+                    },
+                };
+                let aux_changed = update_hero_cached_row(
                     &mut self.visibility_rows[team],
                     actor_id,
                     HERO_AUX_VIEWER_CACHE_KEY,
                     DEFAULT_ARAL_TOWER_NON_OWNER_ROW,
-                    row,
-                ) {
+                    aux_row,
+                );
+                let enemy_changed = update_hero_cached_row(
+                    &mut self.visibility_rows[team],
+                    actor_id,
+                    enemy_team,
+                    DEFAULT_ARAL_TOWER_NON_OWNER_ROW,
+                    enemy_row,
+                );
+                if aux_changed || enemy_changed {
                     let owner_wire = actor_team + 1;
+                    let enemy_wire = enemy_team + 1;
                     let mut tower_vis = Vec::with_capacity(7);
                     for index in 0..8u8 {
-                        if index != owner_wire {
-                            tower_vis.push(row.wire_message(actor_id, index));
+                        if index == owner_wire {
+                            continue;
+                        }
+                        if index == enemy_wire {
+                            if enemy_changed {
+                                tower_vis.push(enemy_row.wire_message(actor_id, index));
+                            }
+                        } else if aux_changed {
+                            tower_vis.push(aux_row.wire_message(actor_id, index));
                         }
                     }
                     for &seat in &team_seats {
@@ -1728,13 +1878,15 @@ impl Room {
                     continue;
                 }
                 let enemy_team = 1 - viewer_team;
+                let globally_visible = self.ability_wire.has_global_reveal(actor_id, tick);
+                let global_true_sight = self.ability_wire.has_global_true_sight(actor_id, tick);
                 let aux = VisibilityRow {
                     state: VISIBILITY_BIT_NORMAL,
-                    mask: if vis_flags.attack_revealed_mask != 0 {
-                        VISIBILITY_BIT_BRUSH
-                    } else {
-                        MASK_HIDDEN
-                    },
+                    mask: VisibilityBody::aux_viewer_mask(
+                        globally_visible,
+                        vis_flags.attack_revealed_mask != 0,
+                        global_true_sight,
+                    ),
                     aux: MASK_HIDDEN,
                 };
                 let aux_changed = update_hero_cached_row(
@@ -1747,8 +1899,12 @@ impl Room {
                 let mut enemy_row_changed = None;
                 let enemy_key = (actor_id, enemy_team);
                 if vis_flags.attack_revealed_mask & (1 << enemy_team) != 0
+                    || globally_visible
+                    || global_true_sight
+                    || turret_has_true_sight(&self.world, enemy_team, actor_pos)
                     || self.world.has_scout_cam_sight(enemy_team, actor_pos)
-                    || has_aral_scout_trap_sight(&self.world, enemy_team, actor_pos)
+                    || has_scout_cam_radius_sight(&self.world, enemy_team, actor_pos)
+                    || has_aral_trap_sight(&self.world, enemy_team, actor_pos)
                     || self.visibility_rows[team].contains_key(&enemy_key)
                 {
                     let (_, enemy_row) = {
@@ -1886,12 +2042,19 @@ impl Room {
                 // return to its ordinary mask on expiry (#66420).
                 if !legacy_aral
                     || vis_flags.attack_revealed_mask & (1 << enemy_key.1) != 0
+                    || self.ability_wire.has_global_reveal(actor_id, tick)
+                    || self.ability_wire.has_global_true_sight(actor_id, tick)
+                    || turret_has_true_sight(&self.world, enemy_key.1, actor_pos)
                     || self.world.has_scout_cam_sight(enemy_key.1, actor_pos)
-                    || has_aral_scout_trap_sight(&self.world, enemy_key.1, actor_pos)
+                    || has_scout_cam_radius_sight(&self.world, enemy_key.1, actor_pos)
+                    || has_aral_trap_sight(&self.world, enemy_key.1, actor_pos)
                     || self.visibility_rows[team]
                         .get(&enemy_key)
                         .is_some_and(|row| {
-                            (row.mask & VISIBILITY_BIT_BRUSH) != 0 || row.aux != MASK_HIDDEN
+                            (row.mask
+                                & (VISIBILITY_BIT_BRUSH | halcyon_protocol::VISIBILITY_BIT_STEALTH))
+                                != 0
+                                || row.aux != MASK_HIDDEN
                         })
                 {
                     let (_, enemy_row) = {
@@ -2008,13 +2171,15 @@ impl Room {
                 .then_some(spectator);
                 (n, s)
             } else if aral_minion && now_visible {
+                let globally_visible = self.ability_wire.has_global_reveal(actor_id, tick);
+                let global_true_sight = self.ability_wire.has_global_true_sight(actor_id, tick);
                 let aux = VisibilityRow {
                     state: VISIBILITY_BIT_NORMAL,
-                    mask: if vis_flags.attack_revealed_mask != 0 {
-                        VISIBILITY_BIT_BRUSH
-                    } else {
-                        MASK_HIDDEN
-                    },
+                    mask: VisibilityBody::aux_viewer_mask(
+                        globally_visible,
+                        vis_flags.attack_revealed_mask != 0,
+                        global_true_sight,
+                    ),
                     aux: MASK_HIDDEN,
                 };
                 let changed = update_hero_cached_row(
@@ -2062,7 +2227,9 @@ impl Room {
             if ally_hero
                 && row.state == VISIBILITY_BIT_NORMAL
                 && row.aux == MASK_HIDDEN
-                && enemy_row.is_none_or(|e| e.aux == MASK_HIDDEN)
+                && enemy_row.is_none_or(|e| {
+                    e.aux == MASK_HIDDEN && (e.mask & halcyon_protocol::VISIBILITY_BIT_STEALTH) == 0
+                })
                 && vis_flags.true_sight_mask == 0
                 && vis_flags.attack_revealed_mask == 0
             {
@@ -5938,5 +6105,172 @@ mod tests {
                 halcyon_protocol::MASK_TRUE_SIGHT,
             )
         );
+    }
+
+    #[tokio::test]
+    async fn aral_turret_true_sight_cross_brush_cam_and_global_true_sight_match_retail() {
+        use halcyon_protocol::{BuffDefinition, MASK_BRUSH, MASK_NORMAL_STEALTH, MASK_TRUE_SIGHT};
+        use halcyon_sim::{AralStarter, Command};
+
+        let shared = aral_tests::room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.world
+            .install_native_navigation(halcyon_data::GameData::builtin().native_maps().unwrap())
+            .unwrap();
+        room.world.tick = 400;
+
+        let blue_id = room.world.entities[0].id;
+        let enemy_idx = (0..6)
+            .find(|&i| room.world.entities[i].team == 1)
+            .expect("ARAL has enemy team-1 hero");
+        let enemy_id = room.world.entities[enemy_idx].id;
+
+        // 1. Turret true sight: open-ground enemy hero inside team-0 turret sight emits `ma = 5`
+        // (and `ma = 7` when attack-revealed), matching retail `ff8a37e1` #32094/#32429.
+        let tower_pos = (0..room.world.entities.len())
+            .find_map(|i| {
+                (room.world.entities[i].kind == Kind::Tower && room.world.entities[i].team == 0)
+                    .then(|| room.world.entities.position(i))
+            })
+            .expect("ARAL has team-0 tower");
+        let under_tower = Position {
+            x: tower_pos.x + 5.0,
+            y: tower_pos.y,
+        };
+        assert!(!room.world.in_brush(under_tower));
+        room.world.entities.set_position(enemy_idx, under_tower);
+        let (under_turret, _) = actor_visibility_rows(
+            &room.world,
+            enemy_idx,
+            room.world.entities.view(enemy_idx),
+            0,
+            true,
+        );
+        assert_eq!(
+            (under_turret.state, under_turret.mask, under_turret.aux),
+            (VISIBILITY_BIT_NORMAL, MASK_NORMAL_STEALTH, MASK_HIDDEN)
+        );
+        let mut vis = room.world.entities.view(enemy_idx).visibility_state();
+        vis.attack_revealed_mask = 1 << 0;
+        room.world.entities.set_visibility_state(enemy_idx, vis);
+        let (under_turret_rev, _) = actor_visibility_rows(
+            &room.world,
+            enemy_idx,
+            room.world.entities.view(enemy_idx),
+            0,
+            true,
+        );
+        assert_eq!(
+            (
+                under_turret_rev.state,
+                under_turret_rev.mask,
+                under_turret_rev.aux
+            ),
+            (VISIBILITY_BIT_NORMAL, MASK_TRUE_SIGHT, MASK_HIDDEN)
+        );
+        vis.attack_revealed_mask = 0;
+        room.world.entities.set_visibility_state(enemy_idx, vis);
+
+        // 2. Cross-brush ScoutCam (`VisionTotem 392`) within 10u across brush boundary sets
+        // `masks = [4/5/6/7, 1]` without granting brush bit `0x02` (`ff8a37e1` #50931/#51436).
+        let left_inner = Position { x: -4.8, y: 10.3 };
+        let right_inner = Position { x: 4.1, y: 10.3 };
+        assert!(room.world.in_brush(left_inner));
+        assert!(room.world.in_brush(right_inner));
+        assert!((right_inner.x - left_inner.x).hypot(right_inner.y - left_inner.y) <= 10.0);
+        let far_blue = Position { x: -45.0, y: 0.0 };
+        for i in 0..6 {
+            if room.world.entities[i].team == 0 {
+                room.world.entities.set_position(i, far_blue);
+            }
+        }
+        room.world.entities.set_position(0, left_inner);
+        room.world
+            .command(
+                blue_id,
+                Command::DeployVisionTotem {
+                    point: left_inner,
+                    instance: AralStarter::VisionTotem.grant().instance,
+                },
+            )
+            .unwrap();
+        room.world.entities.set_position(0, far_blue);
+        room.world.entities.set_position(enemy_idx, right_inner);
+        assert!(!room.world.has_scout_cam_sight(0, right_inner));
+        let (cross_hidden, _) = actor_visibility_rows(
+            &room.world,
+            enemy_idx,
+            room.world.entities.view(enemy_idx),
+            0,
+            false,
+        );
+        assert_eq!(
+            (cross_hidden.state, cross_hidden.mask, cross_hidden.aux),
+            (
+                MASK_BRUSH,
+                halcyon_protocol::VISIBILITY_BIT_STEALTH,
+                MASK_NORMAL
+            )
+        );
+        assert!(!VisibilityBody::is_visible_with_masks(
+            cross_hidden.state,
+            [cross_hidden.mask, cross_hidden.aux]
+        ));
+        room.world
+            .entities
+            .set_position(0, Position { x: 4.1, y: 5.0 });
+        let (cross_near, _) = actor_visibility_rows(
+            &room.world,
+            enemy_idx,
+            room.world.entities.view(enemy_idx),
+            0,
+            false,
+        );
+        assert_eq!(
+            (cross_near.state, cross_near.mask, cross_near.aux),
+            (MASK_BRUSH, MASK_NORMAL_STEALTH, MASK_NORMAL)
+        );
+        vis.attack_revealed_mask = 1 << 0;
+        room.world.entities.set_visibility_state(enemy_idx, vis);
+        let (cross_revealed, _) = actor_visibility_rows(
+            &room.world,
+            enemy_idx,
+            room.world.entities.view(enemy_idx),
+            0,
+            true,
+        );
+        assert_eq!(
+            (
+                cross_revealed.state,
+                cross_revealed.mask,
+                cross_revealed.aux
+            ),
+            (MASK_BRUSH, MASK_TRUE_SIGHT, MASK_NORMAL)
+        );
+        assert!(VisibilityBody::is_visible_with_masks(
+            cross_revealed.state,
+            [cross_revealed.mask, cross_revealed.aux]
+        ));
+
+        // 3. `flush_seat_frames` captures emitted `BuffDefinition::GloballyVisibleTrueSight` (67)
+        // so non-team viewers (`0, 3..=7`) emit `MASK_TRUE_SIGHT` (`0x07`), matching `8033dd36`
+        // #4127..#4135 and `b98d3255` #27481..#27513.
+        let mut seat_frames = vec![SeatTickFrame::default(); room.seats.len()];
+        let grant =
+            attack_reveal_buff_message(enemy_id, 9001, BuffDefinition::GloballyVisibleTrueSight)
+                .unwrap();
+        seat_frames[0].phase4_impacts_health.push(grant);
+        room.flush_seat_frames(seat_frames);
+        assert!(
+            room.ability_wire
+                .has_global_true_sight(enemy_id, room.world.tick)
+        );
+        let aux = hero_aux_visibility_row(
+            &room.world,
+            &room.ability_wire,
+            room.world.entities.view(enemy_idx),
+        );
+        assert_eq!(aux.mask, MASK_TRUE_SIGHT);
     }
 }

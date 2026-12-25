@@ -27,6 +27,24 @@ const CAM_HIT_WORD: u16 = 5;
 /// Maximum distance at which a living enemy unit standing inside the same brush perceives a
 /// concealed vision device in that brush without true sight (`masks[0] = MASK_BRUSH`).
 const BRUSH_UNIT_SIGHT_RADIUS: f32 = 13.0;
+/// Maximum vision radius of an opposing Scout Cam (`VisionTotem 392`) across a brush boundary.
+const CROSS_BRUSH_CAM_SIGHT_RADIUS: f32 = 10.0;
+/// Maximum vision radius of an opposing Scout Trap (`ScoutTrap 388`) across a brush boundary.
+const CROSS_BRUSH_TRAP_SIGHT_RADIUS: f32 = 6.0;
+
+fn enemy_cross_brush_device_sight(world: &World, team: u8, pos: Position) -> bool {
+    world.vision_devices().any(|ally| {
+        if ally.team != team {
+            return false;
+        }
+        let radius = match ally.kind {
+            VisionDeviceKind::ScoutCam => CROSS_BRUSH_CAM_SIGHT_RADIUS,
+            VisionDeviceKind::ScoutTrap => CROSS_BRUSH_TRAP_SIGHT_RADIUS,
+            VisionDeviceKind::Flare => return false,
+        };
+        (ally.point.x - pos.x).hypot(ally.point.y - pos.y) <= radius
+    })
+}
 
 fn enemy_unit_in_same_brush(world: &World, team: u8, pos: Position) -> bool {
     world.entities.iter_views().any(|ally| {
@@ -104,7 +122,17 @@ impl Sight {
         // `masks[0]` tracks unit normal/brush sight (`0/1/3` in brush, `4/5` on open ground with
         // cam stealth sight, or `7` under flare/true-sight reveal).
         let enemy_cam_sight = settled && world.has_scout_cam_sight(enemy, device.point);
-        let opponent_aux = VisibilityBody::aux_mask_from_flags(enemy_cam_sight, brush);
+        let enemy_cross_brush_device = settled
+            && brush
+            && !enemy_cam_sight
+            && enemy_cross_brush_device_sight(world, enemy, device.point);
+        let opponent_aux = if enemy_cam_sight {
+            VisibilityBody::aux_mask_from_flags(true, brush)
+        } else if enemy_cross_brush_device {
+            MASK_NORMAL
+        } else {
+            MASK_HIDDEN
+        };
         let enemy_unit_normal = world.any_ally_within_sight(enemy, device.point);
         let enemy_unit_brush =
             brush && enemy_unit_normal && enemy_unit_in_same_brush(world, enemy, device.point);
@@ -1272,5 +1300,61 @@ mod tests {
             exposed_far.required,
             [exposed_far.opponent_mask, exposed_far.opponent_aux]
         ));
+    }
+
+    #[test]
+    fn brush_vision_totem_with_cross_brush_enemy_device_emits_aux_normal_1() {
+        let mut world = World::new(19, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world
+            .install_native_navigation(halcyon_data::GameData::builtin().native_maps().unwrap())
+            .unwrap();
+        world.tick = 300;
+
+        let brush_pos = Position { x: 0.6, y: -3.6 };
+        let open_trap_pos = Position { x: -4.5, y: -3.0 };
+        assert!(world.in_brush(brush_pos));
+        assert!(!world.in_brush(open_trap_pos));
+        assert!((brush_pos.x - open_trap_pos.x).hypot(brush_pos.y - open_trap_pos.y) <= 6.0);
+
+        let enemy_idx = (0..6)
+            .find(|&i| world.entities[i].team == 1)
+            .expect("ARAL has enemy team-1 hero");
+        let enemy_id = world.entities[enemy_idx].id;
+        world.entities.set_gold(enemy_idx, 50_000);
+        let trap_grant = world
+            .purchase(enemy_id, halcyon_sim::BasicItem::ScoutTrap)
+            .unwrap()
+            .granted;
+
+        world.entities.set_position(0, brush_pos);
+        world
+            .command(
+                1,
+                Command::DeployVisionTotem {
+                    point: brush_pos,
+                    instance: AralStarter::VisionTotem.grant().instance,
+                },
+            )
+            .unwrap();
+        world.entities.set_position(enemy_idx, open_trap_pos);
+        world
+            .command(
+                enemy_id,
+                Command::DeployScoutTrap {
+                    instance: trap_grant.instance,
+                },
+            )
+            .unwrap();
+        let cam = *world
+            .vision_devices()
+            .find(|d| d.kind == VisionDeviceKind::ScoutCam)
+            .unwrap();
+        world.tick += VISIBILITY_DELAY;
+        assert!(!world.has_scout_cam_sight(1, brush_pos));
+        let sight = Sight::current(&world, &cam, None);
+        assert_eq!(sight.required, MASK_BRUSH);
+        assert_eq!(sight.opponent_aux, MASK_NORMAL);
     }
 }

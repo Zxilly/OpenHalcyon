@@ -8,8 +8,9 @@ use super::super::{
 };
 use crate::replication::messages::movement_point;
 use halcyon_protocol::{
-    HealthImpactType, MoveAndFaceBody, Opcode, PlayTargetAbilityBody, VISIBILITY_BIT_DEEP_STEALTH,
-    VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH,
+    HealthImpactType, MASK_FULL, MASK_HIDDEN, MoveAndFaceBody, Opcode, PlayTargetAbilityBody,
+    VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_DEEP_STEALTH, VISIBILITY_BIT_NORMAL,
+    VISIBILITY_BIT_STEALTH, VisibilityBody,
 };
 
 const HIT_HP: u64 = 20;
@@ -38,24 +39,51 @@ pub(in super::super) fn project(
 ) {
     // 07 #37290 -> #37662 and 08 #8334 -> #8718 -> #8757 -> #8891.
     // Arming, the fuse and the aftermath change the sight requirement.
+    // Keep `VISIBILITY_BIT_DEEP_STEALTH` (`state = 9`) throughout the live `YlvaTrapAftermath`
+    // (`def = 1054`) window even after `detonations` clears `mine.impact_tick`, so `Revealed`
+    // expiry transitions cleanly (`9/2/0 -> 9/0/0`, `1/9/3/0 -> 1/9/1/0`) instead of reverting
+    // back to armed `state = 5` (`8033dd36` #8603..#8828).
     let Some(mine) = &mut child.mine else { return };
-    let state = match mine.impact_tick {
-        Some(impact) if world.tick >= impact => VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_DEEP_STEALTH,
-        None if child.armed_at.is_some_and(|at| world.tick >= at) => {
-            VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_STEALTH
-        }
-        _ => VISIBILITY_BIT_NORMAL,
+    let in_aftermath = child
+        .timed
+        .iter()
+        .any(|b| b.definition == BuffDefinition::YlvaTrapAftermath && b.active(world.tick));
+    let state = if in_aftermath || mine.impact_tick.is_some_and(|impact| world.tick >= impact) {
+        VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_DEEP_STEALTH
+    } else if mine.second_untargetable.is_none()
+        && child.armed_at.is_some_and(|at| world.tick >= at)
+    {
+        VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_STEALTH
+    } else {
+        VISIBILITY_BIT_NORMAL
     };
     let revealed = child
         .timed
         .iter()
         .any(|b| b.definition == BuffDefinition::Revealed && b.active(world.tick));
-    let mut rows = field::visibility(world, child.team, child.pos, revealed);
     let enemy = 1 - child.team;
-    if world.sees_stealth(enemy, child.pos) || world.has_scout_cam_sight(enemy, child.pos) {
-        rows[usize::from(enemy + 1)] |= VISIBILITY_BIT_STEALTH;
+    let enemy_idx = usize::from(enemy + 1);
+    let mut rows = [if revealed {
+        VISIBILITY_BIT_BRUSH
+    } else {
+        MASK_HIDDEN
+    }; 8];
+    rows[usize::from(child.team + 1)] = MASK_FULL;
+    let mut aux = [MASK_HIDDEN; 8];
+    let enemy_cam = world.has_scout_cam_sight(enemy, child.pos);
+    let enemy_flare = world.sees_stealth(enemy, child.pos);
+    let enemy_unit_normal = world.any_ally_within_sight(enemy, child.pos);
+    if enemy_cam {
+        let in_brush = world.in_brush(child.pos);
+        aux[enemy_idx] = VisibilityBody::aux_mask_from_flags(true, in_brush);
+        rows[enemy_idx] =
+            VisibilityBody::mask_from_flags(enemy_unit_normal, revealed, !in_brush || enemy_flare);
+    } else {
+        let normal = enemy_unit_normal || enemy_flare || world.sees_position(enemy, child.pos);
+        let brush = revealed || enemy_flare;
+        rows[enemy_idx] = VisibilityBody::mask_from_flags(normal, brush, enemy_flare);
     }
-    let masks = field::Visibility::new(state, rows);
+    let masks = field::Visibility::new(state, rows).with_aux(aux);
     masks.show(child.actor_id, mine.visibility, &mut delta);
     mine.visibility = Some(masks);
     // Apply the delta to existing views only. A new view gets current HP
@@ -182,5 +210,149 @@ pub(in super::super) fn attacks(
             None,
         ));
         frames.cast_and_launch.push((delivery, out));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::abilities::hero_wire::ylva::Mine;
+    use halcyon_protocol::{MASK_NORMAL, MASK_NORMAL_STEALTH, MASK_TRUE_SIGHT};
+    use halcyon_sim::{AralStarter, Command, Position};
+
+    #[test]
+    fn ylva_mine_retains_state_9_through_aftermath_and_emits_scout_cam_aux_1() {
+        let mut world = World::new(19, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.tick = 400;
+        let mine_pos = Position { x: 4.6, y: 0.9 };
+        let far_pos = Position { x: -50.0, y: 0.0 };
+        for i in 0..6 {
+            world.entities.set_position(i, far_pos);
+        }
+
+        let mut state = AbilityWireState::default();
+        let owner_id = world.entities[1].id;
+        let views: Vec<View> = (0..6).map(|_| View::default()).collect();
+        let mut child = ActiveReconnectChild {
+            mine: Some(Mine::new(900)),
+            wait_target: None,
+            ring: None,
+            stage: field::Stage::Live,
+            timed: vec![
+                field::Timed::new(&mut state, BuffDefinition::Revealed, 4492, 444),
+                field::Timed::new(&mut state, BuffDefinition::YlvaTrapAftermath, 4492, 500),
+            ],
+            simulation_id: None,
+            armed_at: Some(300),
+            template: halcyon_data::CombatChildTemplate::YlvaShatteredFangTrap,
+            actor_id: 4492,
+            owner_id,
+            owner: packets::ChildOwner::declared(&views, owner_id),
+            slot: 205,
+            team: 1,
+            pos: mine_pos,
+            dir: (1.0, 0.0),
+            primary_buff: None,
+            secondary_buff: None,
+            sigil_recast: None,
+            visibility: None,
+            expires_tick: 900,
+        };
+        let locks = std::collections::BTreeMap::new();
+
+        // 1. After `detonations` clears `mine.impact_tick = None`, active `YlvaTrapAftermath`
+        // keeps `state = 9` (NOT `5`) while `Revealed` is live (`8033dd36` #8603..#8605).
+        let mut frames = AbilityTickFrames::default();
+        project(&world, &mut child, &[], &views, &mut frames, vec![], &locks);
+        let obs_rows: Vec<_> = frames
+            .impact_and_cleanup
+            .iter()
+            .filter(|(d, _)| matches!(d, TargetedDelivery::Observers { .. }))
+            .flat_map(|(_, msgs)| msgs.iter())
+            .filter_map(|m| VisibilityBody::read_body(&m.body).ok())
+            .collect();
+        assert!(obs_rows.iter().all(|r| r.state == 9));
+        assert_eq!(obs_rows[0].masks, [VISIBILITY_BIT_BRUSH, MASK_HIDDEN]);
+        assert_eq!(obs_rows[2].masks, [MASK_FULL, MASK_HIDDEN]);
+
+        // 2. When `Revealed` expires during aftermath, state remains `9` and non-owner aux rows
+        // drop cleanly `9/2/0 -> 9/0/0` (`8033dd36` #8827..#8828).
+        world.tick = 450;
+        let mut frames = AbilityTickFrames::default();
+        project(&world, &mut child, &[], &views, &mut frames, vec![], &locks);
+        let expired_rows: Vec<_> = frames
+            .impact_and_cleanup
+            .iter()
+            .filter(|(d, _)| matches!(d, TargetedDelivery::Observers { .. }))
+            .flat_map(|(_, msgs)| msgs.iter())
+            .filter_map(|m| VisibilityBody::read_body(&m.body).ok())
+            .collect();
+        assert!(expired_rows.iter().all(|r| r.state == 9));
+        assert!(
+            expired_rows
+                .iter()
+                .any(|r| r.index == 0 && r.masks == [MASK_HIDDEN, MASK_HIDDEN])
+        );
+
+        // 3. Enemy ScoutCam covering the mine emits dual-layer `masks[1] = 1` (`1/9/4/1` far,
+        // `1/9/5/1` with enemy unit in normal sight, `1/9/7/1` with Revealed).
+        world.entities.set_position(0, mine_pos);
+        world
+            .command(
+                1,
+                Command::DeployVisionTotem {
+                    point: mine_pos,
+                    instance: AralStarter::VisionTotem.grant().instance,
+                },
+            )
+            .unwrap();
+        world.entities.set_position(0, far_pos);
+        let mut frames = AbilityTickFrames::default();
+        project(&world, &mut child, &[], &views, &mut frames, vec![], &locks);
+        let cam_far: Vec<_> = frames
+            .impact_and_cleanup
+            .iter()
+            .filter(|(d, _)| matches!(d, TargetedDelivery::Observers { .. }))
+            .flat_map(|(_, msgs)| msgs.iter())
+            .filter_map(|m| VisibilityBody::read_body(&m.body).ok())
+            .collect();
+        assert!(cam_far.iter().any(|r| r.index == 1
+            && r.state == 9
+            && r.masks == [VISIBILITY_BIT_STEALTH, MASK_NORMAL]));
+        world.entities.set_position(0, mine_pos);
+        let mut frames = AbilityTickFrames::default();
+        project(&world, &mut child, &[], &views, &mut frames, vec![], &locks);
+        let cam_near: Vec<_> = frames
+            .impact_and_cleanup
+            .iter()
+            .filter(|(d, _)| matches!(d, TargetedDelivery::Observers { .. }))
+            .flat_map(|(_, msgs)| msgs.iter())
+            .filter_map(|m| VisibilityBody::read_body(&m.body).ok())
+            .collect();
+        assert!(cam_near.iter().any(|r| r.index == 1
+            && r.state == 9
+            && r.masks == [MASK_NORMAL_STEALTH, MASK_NORMAL]));
+        child.timed.push(field::Timed::new(
+            &mut state,
+            BuffDefinition::Revealed,
+            4492,
+            490,
+        ));
+        let mut frames = AbilityTickFrames::default();
+        project(&world, &mut child, &[], &views, &mut frames, vec![], &locks);
+        let cam_rev: Vec<_> = frames
+            .impact_and_cleanup
+            .iter()
+            .filter(|(d, _)| matches!(d, TargetedDelivery::Observers { .. }))
+            .flat_map(|(_, msgs)| msgs.iter())
+            .filter_map(|m| VisibilityBody::read_body(&m.body).ok())
+            .collect();
+        assert!(
+            cam_rev
+                .iter()
+                .any(|r| r.index == 1 && r.state == 9 && r.masks == [MASK_TRUE_SIGHT, MASK_NORMAL])
+        );
     }
 }

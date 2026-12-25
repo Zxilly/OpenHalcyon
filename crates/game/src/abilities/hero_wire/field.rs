@@ -85,6 +85,7 @@ impl Timed {
 pub(super) struct Visibility {
     state: u8,
     masks: [u8; 8],
+    aux: [u8; 8],
     rows: u8,
 }
 
@@ -112,6 +113,7 @@ pub(super) fn masks(
         return Visibility {
             state: VISIBILITY_BIT_NORMAL,
             masks,
+            aux: [MASK_HIDDEN; 8],
             rows: WAIT_VISIBILITY_ROWS,
         };
     }
@@ -152,6 +154,7 @@ pub(super) fn masks(
     Visibility {
         state,
         masks,
+        aux: [MASK_HIDDEN; 8],
         rows: masks.len() as u8,
     }
 }
@@ -180,20 +183,32 @@ impl Visibility {
         Self {
             state,
             masks,
+            aux: [MASK_HIDDEN; 8],
             rows: masks.len() as u8,
         }
     }
 
+    pub(super) fn with_aux(mut self, aux: [u8; 8]) -> Self {
+        self.aux = aux;
+        self
+    }
+
     pub(super) fn show(self, actor: u32, previous: Option<Self>, out: &mut Vec<Message>) {
-        for (i, &mask) in self.masks[..usize::from(self.rows)].iter().enumerate() {
-            if previous.is_some_and(|p| p.state == self.state && p.masks[i] == mask) {
+        for (i, (&mask, &aux)) in self.masks[..usize::from(self.rows)]
+            .iter()
+            .zip(&self.aux[..usize::from(self.rows)])
+            .enumerate()
+        {
+            if previous
+                .is_some_and(|p| p.state == self.state && p.masks[i] == mask && p.aux[i] == aux)
+            {
                 continue;
             }
             out.push(Message::actor_visibility(
                 actor,
                 i as u8,
                 self.state,
-                [mask, 0],
+                [mask, aux],
             ));
         }
     }
