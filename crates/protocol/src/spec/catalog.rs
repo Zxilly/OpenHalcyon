@@ -137,7 +137,12 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::StopNavigating, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::FaceDir, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 16, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("dir_x", 4, 4, F32),
+            Field::new("dir_y", 8, 4, F32),
+            Field::new("dir_z", 12, 4, F32),
+        ] }) },
     Entry { opcode: Opcode::AutoActorBounce, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 16, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -466,7 +471,10 @@ pub static CATALOG: &[Entry] = &[
             Field::new("ability_selector", 4, 4, U32),
         ] }) },
     Entry { opcode: Opcode::DowngradeAbility, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 8, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("ability_slot", 4, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::CancelAbility, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 10, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -514,7 +522,11 @@ pub static CATALOG: &[Entry] = &[
             Field::new("duration_sec", 8, 4, F32),
         ] }) },
     Entry { opcode: Opcode::ModifyBuffMaxStacks, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 12, fields: &[
+            Field::new("target_id", 0, 4, U32),
+            Field::new("buff_instance", 4, 4, U32),
+            Field::new("max_stacks", 8, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::ModifyBuffStack, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 12, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -736,7 +748,10 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::SetSimulationSpeed, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::SetPlayerAsSpectator, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 5, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("is_spectator", 4, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::SetMinimapSpawnPhase, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::KickPlayer, direction: Direction::ServerToClient, phase: Phase::Combat,
@@ -778,9 +793,13 @@ pub static CATALOG: &[Entry] = &[
             Field::new("talent_level", 5, 1, U8),
         ] }) },
     Entry { opcode: Opcode::UnequipTalent, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 4, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::InvalidateTalent, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 4, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::RequestEquipTalent, direction: Direction::Bidirectional, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 4, fields: &[
             Field::new("talent_slot_le32", 0, 4, U32Le),
@@ -847,7 +866,11 @@ pub static CATALOG: &[Entry] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{EndMatchBody, EndMatchReason, MapPing, Message, Opcode, PlayerLoadedSceneBody};
+    use crate::{
+        DowngradeAbilityBody, EndMatchBody, EndMatchReason, FaceDirBody, InvalidateTalentBody,
+        MapPing, Message, ModifyBuffMaxStacksBody, Opcode, PlayerLoadedSceneBody,
+        PlayerSpectatorState, UnequipTalentBody,
+    };
 
     #[test]
     fn catalog_matches_native_offsets_for_player_loaded_scene_end_match_and_ping() {
@@ -987,5 +1010,87 @@ mod tests {
                 ("value_le_bytes", 17, 12, Value::Bytes(&le_vec3)),
             ]
         );
+    }
+
+    fn fields_of(message: &Message) -> Vec<(&'static str, usize, usize, Value<'_>)> {
+        message
+            .spec_view()
+            .expect("catalog layout")
+            .fields()
+            .map(|(f, v)| (f.name, f.offset, f.width, v))
+            .collect()
+    }
+
+    #[test]
+    fn catalog_matches_native_offsets_for_ability_talent_and_facing_actions() {
+        let face = FaceDirBody {
+            actor: 1502,
+            direction: [1.0, 0.0, -0.5],
+        }
+        .encode();
+        assert_eq!(
+            fields_of(&face),
+            [
+                ("actor_id", 0, 4, Value::Unsigned(1502)),
+                ("dir_x", 4, 4, Value::Float32Bits(1.0f32.to_bits())),
+                ("dir_y", 8, 4, Value::Float32Bits(0.0f32.to_bits())),
+                ("dir_z", 12, 4, Value::Float32Bits((-0.5f32).to_bits())),
+            ]
+        );
+
+        // 0x82ba64 loads two words (body +0, +4) and byte-swaps both.
+        let downgrade = DowngradeAbilityBody {
+            actor: 1502,
+            ability_slot: 2,
+        }
+        .encode();
+        assert_eq!(downgrade.body[..], [0, 0, 5, 0xde, 0, 0, 0, 2]);
+        assert_eq!(
+            fields_of(&downgrade),
+            [
+                ("actor_id", 0, 4, Value::Unsigned(1502)),
+                ("ability_slot", 4, 4, Value::Unsigned(2)),
+            ]
+        );
+
+        let stacks = ModifyBuffMaxStacksBody {
+            target: 1502,
+            instance: 77,
+            max_stacks: 6,
+        }
+        .encode();
+        assert_eq!(
+            fields_of(&stacks),
+            [
+                ("target_id", 0, 4, Value::Unsigned(1502)),
+                ("buff_instance", 4, 4, Value::Unsigned(77)),
+                ("max_stacks", 8, 4, Value::Unsigned(6)),
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_matches_native_offsets_for_spectator_and_talent_removal() {
+        let spectator = PlayerSpectatorState {
+            actor: 1502,
+            is_spectator: true,
+        }
+        .encode();
+        assert_eq!(
+            fields_of(&spectator),
+            [
+                ("actor_id", 0, 4, Value::Unsigned(1502)),
+                ("is_spectator", 4, 1, Value::Unsigned(1)),
+            ]
+        );
+        for message in [
+            UnequipTalentBody { actor: 1502 }.encode(),
+            InvalidateTalentBody { actor: 1502 }.encode(),
+        ] {
+            assert_eq!(
+                fields_of(&message),
+                [("actor_id", 0, 4, Value::Unsigned(1502))]
+            );
+        }
     }
 }

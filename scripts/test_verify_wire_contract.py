@@ -2502,6 +2502,41 @@ class StatefulInvariantTests(unittest.TestCase):
         self.assertTrue(check["pass"], check)
         self.assertTrue(check["value"].startswith("0 non-stack"))
 
+    def test_permanent_boot_controllers_use_max_bucket0_outside_stat18(self):
+        def walk(*, defs, cancel_all=False, speed=4.2):
+            lyra = bytearray(hero(269, 1502, 1, 17))
+            struct.pack_into(">fff", lyra, 18, 0.0, 0.0, 0.0)
+            struct.pack_into(">f", lyra, 74, 3.7)
+            raw = frame(0.0, 0x03F3, lyra)
+            for idx, bdef in enumerate(defs, start=1):
+                raw += frame(
+                    35.0,
+                    0x043E,
+                    struct.pack(">IIeIH6x", 1502, 1502, -0.01, 7000 + idx, bdef),
+                )
+            if cancel_all:
+                for idx in range(1, len(defs) + 1):
+                    raw += frame(36.0, 0x0445, struct.pack(">II6x", 1502, 7000 + idx))
+            raw += frame(40.0, 0x042E, struct.pack(">Iff2x", 1502, 0.0, 0.0))
+            raw += frame(41.0, 0x03FB, struct.pack(">IfffB5x", 1502, speed, 0.0, 0.0, 0))
+            raw += frame(45.0, 0x0470, b"\0")
+            return replay_chunks(raw)["metrics"]["movement"]
+
+        # Halcyon Chargers grants both 275 (+0.3) and 277 (+0.5); bucket 0 takes MAX = +0.5
+        # (3.7 + 0.5 = 4.2, +13.5% over StatBlock[18] alone) without summing to +0.8 (4.5).
+        ok = walk(defs=(275, 277), speed=4.2)
+        self.assertEqual(ok["walk_segments_evaluated"], 1)
+        self.assertEqual(ok["walk_segments_over_10pct_fast"], 0)
+        # Summing 0.3 + 0.5 would falsely permit 4.9 (> +10% above 4.2); MAX rejects it.
+        too_fast = walk(defs=(275, 277), speed=4.9)
+        self.assertEqual(too_fast["walk_segments_over_10pct_fast"], 1)
+        # Cancelling the boot controllers drops bucket 0 back to 0.0 so 4.2 exceeds +10%.
+        cancelled = walk(defs=(275, 277), cancel_all=True, speed=4.2)
+        self.assertEqual(cancelled["walk_segments_over_10pct_fast"], 1)
+        # SprintBoots (274 = +0.3) allows 4.0 but rejects 4.5.
+        self.assertEqual(walk(defs=(274,), speed=4.0)["walk_segments_over_10pct_fast"], 0)
+        self.assertEqual(walk(defs=(274,), speed=4.5)["walk_segments_over_10pct_fast"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

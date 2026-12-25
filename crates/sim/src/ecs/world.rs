@@ -1257,15 +1257,43 @@ impl Room<'_> {
         // Official Standard Blitz captures (`shadow-policy-visibility1128/reference`,
         // `OFF_NEXT_1125`, `OFF_PREV_1125`) emit 0 boot `0x041C[18]` deltas even with T3
         // boots equipped: StatBlock[18] L1 tracks `blitz_travel` (`3 x +0.1667 = +0.500`
-        // OOC, `0.0` in combat). Other modes add permanent `boot_speed + max(blitz, boot) travel`.
-        let boot_and_travel = if in_standard_blitz {
-            blitz_travel
+        // OOC, `0.0` in combat). ARAL follows the same rule on `StatBlock[18]`: in the
+        // retail streams `ff8a37e1`, `8033dd36` and `b98d3255` every Sprint, Travel, Halcyon
+        // Chargers and War Treads grant carries only its controller buffs, never a `+0.3`/`+0.5`
+        // `0x041C[18]` delta (`Buff_Item_Travel` 273 is gated by `IsServer()` at `Vainglory.exe
+        // 0x8f3310`, whereas `274/275/276/277` run client-side without `IsServer()` at
+        // `0x8f25e0`/`0x8f3480`/`0x8f0040`/`0x8efcd0`, installing `ActionSpeedBoost(bucket=0)`).
+        // Other modes add permanent `boot_speed + max(blitz, boot) travel`.
+        let (boot_and_travel, aral_boot_bucket0) = if in_standard_blitz {
+            (blitz_travel, 0.)
         } else if let Layout::Aral { stage, .. } = &self.state.layout {
-            e.item_stats.boot_speed
-                + stage.travel.speed(e.id)
-                + self.aral_gwen_travel_speed(e.id).unwrap_or_default()
+            // `libGameKindred.so 0xc772c8` (`ComputeSpeedBoosts`) takes MAX over `bucket 0`
+            // permanent boot controllers (`274`/`275` = +0.3, `276`/`277` = +0.5; War Treads
+            // grants controller `275`, which hardcodes `*Item_TravelBoots*.MOVE` = +0.3 at
+            // `Vainglory.exe 0x8f3480`), then `0xc9ee8c` adds `bucket 0` + `bucket 1` outside
+            // `StatBlock[18]` before multiplying by `(1 - slow)`.
+            let bucket0 = e
+                .inventory
+                .iter()
+                .map(|held| match held.kind {
+                    crate::BasicItem::SprintBoots
+                    | crate::BasicItem::TravelBoots
+                    | crate::BasicItem::WarTreads => self
+                        .state
+                        .shop
+                        .item_boot_move(crate::BasicItem::TravelBoots),
+                    crate::BasicItem::JourneyBoots | crate::BasicItem::HalcyonChargers => {
+                        self.state.shop.item_boot_move(held.kind)
+                    }
+                    _ => 0.,
+                })
+                .fold(0.0_f32, f32::max);
+            (
+                stage.travel.speed(e.id) + self.aral_gwen_travel_speed(e.id).unwrap_or_default(),
+                bucket0,
+            )
         } else {
-            e.item_stats.boot_speed + blitz_travel.max(boot_travel)
+            (e.item_stats.boot_speed + blitz_travel.max(boot_travel), 0.)
         };
         let sprint_bonus = e.item_stats.active_sprint_speed(self.state.tick);
         let skedaddle_speed = crate::heroes::native::skedaddle::speed(status, self.state.tick);
@@ -1349,7 +1377,9 @@ impl Room<'_> {
             .and_then(|cast| cast.startup_slow)
             .unwrap_or_default();
         let effective =
-            (stat18_effective + action_speed_boost + river_action).max(0.) * (1. - startup_slow);
+            (stat18_effective + aral_boot_bucket0 * pace + action_speed_boost + river_action)
+                .max(0.)
+                * (1. - startup_slow);
         MoveSpeedSnapshot {
             base: e.stats.speed,
             flat_bonus,
@@ -8085,6 +8115,79 @@ mod tests {
         w.entities.set_respawn(0, w.tick + 1);
         w.step();
         assert_eq!(w.actor_secondary_resource(1), Some((100.0, 100.0)));
+    }
+
+    #[test]
+    fn aral_boot_grants_and_upgrades_never_add_replicated_stat18() {
+        let data = halcyon_data::GameData::builtin();
+        let aral = || {
+            let mut w = World::from_data(23, 6, data).unwrap();
+            w.use_six_human_roster().unwrap();
+            w.use_aral_lane().unwrap();
+            // Advance past the opening spawn-stage boost (`ARAL_STAGE_INITIAL_SPEED = 4.0`)
+            // so `effective` isolates `StatBlock[18]` + permanent `bucket 0` boot speed.
+            w.tick = 40 * TICK_HZ;
+            w.entities.set_gold(0, 50_000);
+            w
+        };
+        let expected_bucket0 = |item: BasicItem| match item {
+            BasicItem::SprintBoots | BasicItem::TravelBoots | BasicItem::WarTreads => 0.3,
+            BasicItem::JourneyBoots | BasicItem::HalcyonChargers => 0.5,
+            _ => 0.0,
+        };
+        // Travel Boots consume the travel stacks (retail sends that -0.5), so compare against
+        // the stacks: they are the only flat bonus a boot purchase may leave behind in
+        // `StatBlock[18]`. Permanent boot speed lives in client-local `bucket 0`
+        // (`ActionSpeedBoost` on buffs 274/275/276/277) and adds to `effective` outside `0x041C`.
+        let assert_boot_speed = |w: &mut World, item: BasicItem| {
+            w.purchase(1, item).unwrap();
+            let snapshot = w.actor_move_speed_snapshot(0);
+            let Layout::Aral { stage, .. } = &w.state.layout else {
+                panic!("ARAL layout");
+            };
+            assert_eq!(snapshot.flat_bonus, stage.travel.speed(1), "{item:?}");
+            assert_eq!(snapshot.pct_amp, 0., "{item:?}");
+            assert!(
+                (snapshot.effective
+                    - (snapshot.base + snapshot.flat_bonus + expected_bucket0(item)))
+                .abs()
+                    < 1e-5,
+                "{item:?}: {snapshot:?}"
+            );
+        };
+        for item in [
+            BasicItem::SprintBoots,
+            BasicItem::TravelBoots,
+            BasicItem::HalcyonChargers,
+            BasicItem::WarTreads,
+            BasicItem::JourneyBoots,
+        ] {
+            assert_boot_speed(&mut aral(), item);
+        }
+        for upgrade in [
+            BasicItem::HalcyonChargers,
+            BasicItem::WarTreads,
+            BasicItem::JourneyBoots,
+        ] {
+            let mut w = aral();
+            for item in [BasicItem::SprintBoots, BasicItem::TravelBoots, upgrade] {
+                assert_boot_speed(&mut w, item);
+            }
+            assert_eq!(w.entities[0].item_stats.boot_speed, 0.5, "{upgrade:?}");
+        }
+        // Active boot sprint (`bucket 1`) stacks additively with passive boot speed (`bucket 0`)
+        // per `libGameKindred.so 0xc9ee8c` (`fadd s1, s1, s3; fadd s0, s0, s1`).
+        let mut w = aral();
+        let bought = w.purchase(1, BasicItem::HalcyonChargers).unwrap();
+        let before_sprint = w.actor_move_speed_snapshot(0);
+        w.activate_item(0, bought.granted.instance, crate::ItemTarget::SelfCast)
+            .unwrap();
+        let during_sprint = w.actor_move_speed_snapshot(0);
+        assert_eq!(during_sprint.flat_bonus, before_sprint.flat_bonus);
+        assert!(
+            (during_sprint.effective - (before_sprint.effective + 3.0)).abs() < 1e-4,
+            "before={before_sprint:?} during={during_sprint:?}"
+        );
     }
 
     #[test]

@@ -9,11 +9,17 @@ use crate::replication::{
     slots::point_move,
 };
 use halcyon_protocol::{
-    DraftAction, Fields, LiveFields, Message, Opcode, StaticAction, StaticValue, ce::KnownQueue,
-    wire_opcode,
+    AttributeChange, DowngradeAbilityBody, DraftAction, Fields, LiveFields, Message, Opcode,
+    StaticAction, StaticValue, ce::KnownQueue, wire_opcode,
 };
 use halcyon_sim::{AbilitySlot, BlitzTalentSlot, Command, Kind, Position, native_learn_operand};
 use std::time::Instant;
+
+/// `StatBlock.stat[29]` unspent skill points. The client's `0x043B` handler leaves the refund
+/// to the server (`0xc01370` gates it on `IsServer()`), so it travels as its own `0x041C`.
+const ATTRIBUTE_SKILL_POINTS: u8 = 29;
+const ATTRIBUTE_BASE_LAYER: u8 = 0;
+const SYSTEM_SOURCE: u32 = u32::MAX;
 
 struct PreambleStep {
     scene_requested: bool,
@@ -1073,17 +1079,17 @@ impl Room {
                     return Vec::new();
                 };
                 let hero_type = self.world.entities[i].type_id;
-                let slot_idx = [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C]
+                let slot = [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C]
                     .into_iter()
                     .find(|&slot| {
                         u32::from(slot as u8) == raw_slot
                             || native_learn_operand(hero_type, slot).map(u32::from)
                                 == Some(raw_slot)
-                    })
-                    .map(|slot| slot as usize);
-                let Some(slot_idx) = slot_idx else {
+                    });
+                let Some(slot) = slot else {
                     return Vec::new();
                 };
+                let slot_idx = slot as usize;
                 let mut progression = self.world.entities.progression(i);
                 if progression.ability_ranks[slot_idx] == 0 {
                     return Vec::new();
@@ -1091,7 +1097,33 @@ impl Room {
                 progression.ability_ranks[slot_idx] -= 1;
                 progression.skill_points = progression.skill_points.saturating_add(1);
                 self.world.entities.set_progression(i, progression);
-                let out = vec![m.clone()];
+                // A client dereferences its actor lookup unchecked (`0xc01370`), so never echo
+                // the `(slot, 0)` request form, and skip seats that have not declared the hero.
+                let ability_slot =
+                    native_learn_operand(hero_type, slot).map_or(slot as u32, u32::from);
+                let downgrade = DowngradeAbilityBody {
+                    actor: wire_actor,
+                    ability_slot,
+                }
+                .encode();
+                let refund = AttributeChange::buff_modifier(
+                    wire_actor,
+                    SYSTEM_SOURCE,
+                    ATTRIBUTE_SKILL_POINTS,
+                    ATTRIBUTE_BASE_LAYER,
+                    1.0,
+                )
+                .encode();
+                let actor_id = self.world.entities[i].id;
+                for (j, seat) in self.seats.iter().enumerate() {
+                    if j != i
+                        && self.scene_views.get(j).is_some_and(|v| v.knows(actor_id))
+                        && let Some(peer) = seat.gameplay_peer()
+                    {
+                        peer.send(crate::transport::Delivery::Private(vec![downgrade.clone()]));
+                    }
+                }
+                let out = vec![downgrade, refund];
                 self.publish_observers(&out);
                 out
             }

@@ -1318,7 +1318,10 @@ async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
         ));
         let dg = static_2words(Opcode::DowngradeAbility, wire_actor, 0);
         let ack = r.receive(0, 1, dg.clone()).unwrap();
-        assert_eq!(ack.len(), 1);
+        // One downgrade plus its server-owned `stat[29]` refund.
+        assert_eq!(ack.len(), 2);
+        assert!(ack[0].is(Opcode::DowngradeAbility));
+        assert!(ack[1].is(Opcode::ModifyActorAttribute));
         assert_eq!(r.world.entities.ability_ranks(0)[0], 1);
         assert_eq!(r.world.entities.skill_points(0), 1);
         r.receive(0, 1, dg.clone()).unwrap();
@@ -1422,4 +1425,99 @@ async fn wire_quick_buy_downgrade_ability_play_vo_and_pause_tutorial() {
         assert!(drain_delivery(&mut ally_rxs[1]).contains(&vo));
         assert!(drain_observer(&mut pvp_obs_rx).contains(&vo));
     }
+}
+
+#[tokio::test]
+async fn practice_downgrade_names_the_actor_and_refunds_only_the_owner() {
+    use halcyon_protocol::{AttributeChange, DowngradeAbilityBody};
+    const SKILL_POINTS_INDEX: u8 = 29;
+
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        8,
+        test_data(),
+    );
+    let id = Uuid::new_v4();
+    let players = vec![Uuid::new_v4(), Uuid::new_v4()];
+    rooms
+        .reserve(Reservation {
+            talent_levels: Vec::new(),
+            match_id: id,
+            players: players.clone(),
+            teams: vec![],
+            mode: "5v5_practice".into(),
+            difficulty: None,
+        })
+        .unwrap();
+    let shared = rooms.room(id).unwrap();
+    let mut r = shared.lock().unwrap();
+    let (tx0, _rx0) = mpsc::channel(256);
+    let (tx1, mut rx1) = mpsc::channel(256);
+    r.attach(players[0], tx0, watch::channel(false).0).unwrap();
+    r.attach(players[1], tx1, watch::channel(false).0).unwrap();
+    // `gameplay_peer` ignores channel 0 until the preamble is confirmed.
+    r.seats[1].peers[1] = r.seats[1].peers[0].take();
+    assert!(r.seats[1].gameplay_peer().is_some());
+    r.phase = RoomPhase::Running;
+    let actor_id = r.world.entities[0].id;
+    let actor = u32::from(crate::replication::messages::wire_id(actor_id));
+    assert_ne!(actor, 0);
+    let mut ranks = r.world.entities.ability_ranks(0);
+    ranks[0] = 2;
+    r.world.entities.set_ability_ranks(0, ranks);
+    r.world.entities.set_skill_points(0, 0);
+    drain_delivery(&mut rx1);
+
+    // The stock request form is `(slot, 0)`. Echoing it would name actor `slot`.
+    let request = static_2words(Opcode::DowngradeAbility, 0, 0);
+
+    // Seat 1 has not declared the hero, so the frame would crash its client.
+    r.scene_views[1].mirror.remove(actor_id);
+    r.receive(0, 1, request.clone()).unwrap();
+    assert!(
+        drain_delivery(&mut rx1)
+            .iter()
+            .all(|m| !m.is(Opcode::DowngradeAbility))
+    );
+
+    let mut spawn = crate::replication::messages::hero_spawn_body(
+        Some(&r.world),
+        r.world.entities.view(0),
+        &[],
+        None,
+    );
+    // The mirror ignores slot 0 declarations.
+    spawn.slot = 1;
+    let spawn = spawn.encode();
+    r.scene_views[1].declarations(std::slice::from_ref(&spawn));
+    assert!(r.scene_views[1].knows(actor_id));
+    let ack = r.receive(0, 1, request).unwrap();
+    let downgrade = DowngradeAbilityBody::read_exact(&ack[0].body).unwrap();
+    assert_eq!(downgrade.actor, actor);
+    assert_eq!(ack[0].body[..4], actor.to_be_bytes());
+    assert_eq!(ack[0].body[4..], downgrade.ability_slot.to_be_bytes());
+    assert_eq!(
+        AttributeChange::read_exact(&ack[1].body).unwrap(),
+        AttributeChange {
+            actor,
+            source: u32::MAX,
+            value: 1.0,
+            index: SKILL_POINTS_INDEX,
+            layer: 0,
+            set_mode: 0,
+        }
+    );
+    assert_eq!(ack.len(), 2);
+    assert_eq!(r.world.entities.ability_ranks(0)[0], 0);
+    assert_eq!(r.world.entities.skill_points(0), 2);
+
+    let seen = drain_delivery(&mut rx1);
+    let frames: Vec<_> = seen
+        .iter()
+        .filter(|m| m.is(Opcode::DowngradeAbility))
+        .map(|m| DowngradeAbilityBody::read_exact_or_padded(&m.body).unwrap())
+        .collect();
+    assert_eq!(frames, [downgrade]);
+    assert!(seen.iter().all(|m| !m.is(Opcode::ModifyActorAttribute)));
 }

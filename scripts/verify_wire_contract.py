@@ -279,6 +279,10 @@ CHURNWALKER_CHAIN_BUFF_DEFS = {775, 777}
 # must be cancelled via 0x0445 when ended rather than leaking duplicate uncancelled instances.
 PERSISTENT_VISUAL_BUFF_DEFS = {28, 43, 576, 579, 580, 827, 874, 880, 881, 996}
 SPAWN_SPEED_BUFF_DEFS = {253, 254, 256}
+# Permanent boot passive controllers execute `ActionSpeedBoost(bucket=0)` client-side
+# (`Vainglory.exe 0x8f25e0`/`0x8f3480`/`0x8f0040`/`0x8efcd0`, ARM64 `0xc473cc` -> `0xc772c8`
+# -> `0xc9ee8c`), taking MAX across active boot controllers outside `StatBlock[18]`.
+BOOT_PASSIVE_SPEED_BUFF_DEFS = {274: 0.3, 275: 0.3, 276: 0.5, 277: 0.5}
 BOOT_SPRINT_BUFF_DEFS = {278, 279, 280, 281, 282}
 # Client-local generic speed and Skye target lock. In Solo, 187 is a
 # five-second lockout. Only a signed 188 can contribute river speed.
@@ -2771,11 +2775,26 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     local_speed_buff_windows: Dict[int, List[Tuple[float, float]]] = defaultdict(list)
     vanguard_windows = defaultdict(list)
     vanguard_active = {}
+    boot_passive_windows = defaultdict(list)
+    boot_passive_active = {}
     river = RiverBoosts()
     walk_clocks = (
         rise_walk_clocks(records, rise_scene_chunks, hero_meta)
         if rise_scene_chunks and not source_kind.startswith("manifest:") else {}
     )
+
+    def boot_passive_distance(actor, start, end):
+        # MovementComponent `bucket 0` (`0xc772c8`) takes MAX across active
+        # permanent boot controllers (`274..277`), stacking additively with
+        # `StatBlock[18]` and `bucket 1` (`0xc9ee8c`).
+        spans = [(max(start, lo), min(end, hi), speed)
+                 for lo, hi, speed in boot_passive_windows.get(actor, ())
+                 if lo < end and hi > start and lo < hi]
+        if not spans:
+            return 0.0
+        boundaries = sorted({t for lo, hi, _ in spans for t in (lo, hi)})
+        return sum((b - a) * max((speed for lo, hi, speed in spans if lo <= a < hi), default=0.)
+                   for a, b in zip(boundaries, boundaries[1:]))
 
     def vanguard_distance(actor, start, end):
         # ActionSpeedBoost takes the maximum, including when a seek
@@ -3133,6 +3152,11 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if vanguard_active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
             key = struct.unpack_from(">II", body)
             window = vanguard_active.pop(key, None)
+            if window is not None:
+                window[1] = min(window[1], t)
+        if boot_passive_active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+            key = struct.unpack_from(">II", body)
+            window = boot_passive_active.pop(key, None)
             if window is not None:
                 window[1] = min(window[1], t)
         if pending_tony_grants and op in (OP_ACTOR_DEATH, OP_ACTOR_DEAD, OP_ACTOR_RESPAWN) and len(body) >= 4:
@@ -3752,6 +3776,14 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     })
             if tgt in hero_set and df in SPAWN_SPEED_BUFF_DEFS:
                 spawn_boost_times[tgt].append(t)
+            if tgt in hero_set and df in BOOT_PASSIVE_SPEED_BUFF_DEFS:
+                speed = BOOT_PASSIVE_SPEED_BUFF_DEFS[df]
+                previous = boot_passive_active.get((tgt, inst))
+                if previous is not None:
+                    previous[1] = min(previous[1], t)
+                window = [t, float("inf"), speed]
+                boot_passive_windows[tgt].append(window)
+                boot_passive_active[tgt, inst] = window
             if tgt in hero_set and df in BOOT_SPRINT_BUFF_DEFS:
                 boot_sprint_times[tgt].append(t)
             if tgt in hero_set and df in LOCAL_ACTION_SPEED_BUFF_DEFS:
@@ -3938,6 +3970,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     if psrc == "03F3" and (a, tick_start(pt)) in checkpoint_samples:
                         walk_start = tick_start(pt)
                     walk_budget = integrate_walk_budget(a, walk_start, t, boost_extra)
+                    walk_budget += boot_passive_distance(a, walk_start, t)
                     if not boost_extra:
                         extra = vanguard_distance(a, walk_start, t)
                         # Never stack inferred homeguard with a visible 253,
@@ -4293,6 +4326,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if walk_dt < 0.4:
                 continue
             seg_ms_eff = avg_decl_ms(a, walk_t0, t1, seg_ms)
+            seg_ms_eff += boot_passive_distance(a, walk_t0, t1) / walk_dt
             seg_ms_eff += vanguard_distance(a, walk_t0, t1) / walk_dt
             seg_ms_eff += river.distance(a, walk_t0, t1, z0, z1) / walk_dt
             if op0 == "03F3" and op1 == "03FB":

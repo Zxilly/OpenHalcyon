@@ -1442,8 +1442,10 @@ impl BuffDefinition {
         false
     }
 
-    /// Returns `true` when the client executes `ActionSpeedBoost::onStart` (`0xc47700`) locally
-    /// on `MovementComponent` (`MAX()` across active boosts, never summed) without requiring a
+    /// Returns `true` when the client executes `ActionSpeedBoost::onStart` (`0xc47700` bucket 1,
+    /// or `0xc473cc` / `Vainglory.exe 0x8f25e0`/`0x8f3480`/`0x8f0040`/`0x8efcd0` bucket 0 for
+    /// permanent boot controllers `274..277`) locally on `MovementComponent` (`MAX()` per bucket,
+    /// `bucket 0 + bucket 1` added outside `StatBlock[18]` at `0xc9ee8c`) without requiring a
     /// duplicate `0x041C(attr=18)` flat modifier.
     pub const fn client_applies_action_speed_boost(self) -> bool {
         matches!(
@@ -1453,6 +1455,10 @@ impl BuffDefinition {
                 | Self::LyraSpiritFlameSpeedBoost
                 | Self::SpawnStageMidMatchSpeedBoost
                 | Self::SpawnStageMatchStartSpeedBoost
+                | Self::ItemSprintBoots
+                | Self::ItemTravelBoots
+                | Self::ItemJourneyBoots
+                | Self::ItemHalcyonChargers
                 | Self::ItemSprintBootsSprint
                 | Self::ItemTravelBootsSprint
                 | Self::ItemJourneyBootsSprint
@@ -2423,6 +2429,14 @@ mod tests {
         ] {
             assert!(definition.client_applies_action_speed_boost());
             assert!(!definition.requires_server_move_speed_sync());
+        }
+        for definition in [
+            BuffDefinition::ItemSprintBoots,
+            BuffDefinition::ItemTravelBoots,
+            BuffDefinition::ItemJourneyBoots,
+            BuffDefinition::ItemHalcyonChargers,
+        ] {
+            assert!(definition.client_applies_action_speed_boost());
         }
         assert!(BuffDefinition::TakaSmokeBombInvisibility.requires_server_move_speed_sync());
         assert!(!BuffDefinition::Stunned.requires_server_move_speed_sync());
