@@ -1419,6 +1419,24 @@ impl<'a, 'w> HeroKitContext<'a, 'w> {
         );
     }
 
+    pub(crate) fn add_represented_buff(
+        &mut self,
+        target_idx: usize,
+        stat: BuffStatKind,
+        amount: f32,
+        duration_sec: f32,
+        represented_by: crate::SimBuffKind,
+    ) {
+        self.add_buff_internal(
+            target_idx,
+            stat,
+            amount,
+            seconds_to_ticks(duration_sec).max(1),
+            false,
+            Some(represented_by),
+        );
+    }
+
     pub(crate) fn add_buff_ticks(
         &mut self,
         target_idx: usize,

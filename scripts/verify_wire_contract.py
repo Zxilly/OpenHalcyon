@@ -296,10 +296,10 @@ TURRET_IMPACT_TYPE = 3
 SPEED_BUFF_DEFS = {21, 55, 188, 253, 254, 256, 278, 279, 280, 281, 282, 606}
 NON_HERO_HIGH_BUFF_DEFS = {1062}
 # Official server uses 0x0441 for stack-refresh passives (Alpha 689/690, Krul 373/474,
-# SAW 445, Fortress 557, Blackfeather 641, Miho 1240) and 0x0446 strictly for
+# SAW 445, Fortress 557, Blackfeather 641, Kestrel 665, Miho 1240) and 0x0446 strictly for
 # timeout-callback buffs (Withdraw 25, Reflex/Crucible 268, Kestrel Stealth 676,
 # Baptiste Perk Empowered 936).
-OFFICIAL_STACK_REFRESH_BUFF_DEFS = {373, 445, 474, 557, 641, 689, 690, 1240}
+OFFICIAL_STACK_REFRESH_BUFF_DEFS = {373, 445, 474, 557, 641, 665, 689, 690, 1240}
 OFFICIAL_TIMEOUT_CALLBACK_BUFF_DEFS = {25, 268, 676, 936}
 
 
@@ -1250,7 +1250,7 @@ def rise_spawn_walk(team, stop, checkpoint, order, moves, speed):
 
 
 def rise_outbound_orders(team, checkpoint, orders, speed):
-    """Allow ordinary redirects only after the single credited window ends."""
+    """Allow ordinary redirects only after the single credited window ends, or collinear leg continuations."""
     pt, px, pz = checkpoint
     start, _, x, z = orders[0]
     first = simulation_tick(start)
@@ -1258,18 +1258,33 @@ def rise_outbound_orders(team, checkpoint, orders, speed):
         return False
     dx, dz = x - px, z - pz
     length = math.hypot(dx, dz)
+    if length <= 0.0:
+        return False
+    span = RISE_HOMEGUARD_SECONDS * REPLAY_TICK_HZ
     previous = first
     for t, op, tx, tz in orders[1:]:
         tick = simulation_tick(t)
-        if (tick is None or tick <= previous or tick - first < RISE_HOMEGUARD_SECONDS * REPLAY_TICK_HZ
+        if (tick is None or tick <= previous
                 or op != OP_MOVE_TO or not math.isfinite(tx + tz) or inside_rise_spawn(team, tx, tz)):
             return False
-        # A destination outside the spawn can still turn the walker back.
-        # Its projection along the original ray must be ahead even if the
-        # hero kept the full bonus for every step up to this command.
-        farthest = (tick - first) * (speed + RISE_HOMEGUARD_BONUS) / REPLAY_TICK_HZ
-        if (tx - px) * dx + (tz - pz) * dz <= farthest * length:
-            return False
+        vx, vz = tx - px, tz - pz
+        dot = vx * dx + vz * dz
+        if tick - first < span:
+            # Before the 5s window ends, only accept advancing straight past the initial waypoint
+            # along the same outbound ray once the hero could have reached that waypoint.
+            vlen = math.hypot(vx, vz)
+            max_reach = (tick - first) * (speed + RISE_HOMEGUARD_BONUS) / REPLAY_TICK_HZ
+            if not (max_reach >= length and dot > length * length and dot >= 0.99 * vlen * length):
+                return False
+        else:
+            # A destination outside the spawn can still turn the walker back.
+            # Its projection along the original ray must be ahead of the farthest
+            # point reachable with the single decaying homeguard window.
+            steps = min(span, tick - first)
+            hg = RISE_HOMEGUARD_BONUS / REPLAY_TICK_HZ * steps * (1 - (steps - 1) / (2 * span))
+            farthest = (tick - first) * speed / REPLAY_TICK_HZ + hg
+            if dot <= farthest * length:
+                return False
         previous = tick
     return True
 
@@ -2923,6 +2938,9 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     verified_barrier_losses = defaultdict(list)
     turret_nonhero_hits: Dict[int, List[float]] = defaultdict(list)
     turret_nonhero_shots: Dict[int, List[float]] = defaultdict(list)
+    turret_nonhero_windups: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
+    turret_nonhero_releases: Dict[int, List[Tuple[float, int]]] = defaultdict(list)
+    nonhero_death_times: Dict[int, List[float]] = defaultdict(list)
 
     # Sprint 6 embedded items, child/pet skin_hash, and crash-buff invariants
     item_grants_total = 0
@@ -3396,7 +3414,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 if sel == 0 and tgt_ab in hero_set and (tick := simulation_tick(t)) is not None:
                     turret_evidence.windups[a][tick] = tgt_ab
                 if sel == 0 and tgt_ab not in hero_set:
-                    turret_nonhero_shots[a].append(t)
+                    turret_nonhero_windups[a].append((t, tgt_ab))
             if a in hero_set:
                 if sel >= 3:
                     aa_0415_ticks.add((ci, round(t, 4), a, tgt_ab))
@@ -3587,11 +3605,16 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                 if is_unowned_lane_minion(a):
                     minion_0409_total += 1
         elif op in (OP_DESTROY_ENTITY, OP_ACTOR_DEAD) and len(body) >= 4:
-            destroyed_or_dead_entities.add(struct.unpack_from(">I", body, 0)[0])
+            dead_id = struct.unpack_from(">I", body, 0)[0]
+            destroyed_or_dead_entities.add(dead_id)
+            if op == OP_DESTROY_ENTITY and dead_id not in hero_set:
+                nonhero_death_times[dead_id].append(t)
         elif op in (OP_AUTO_MOVE, OP_ACTOR_DEATH, OP_ACTOR_RESPAWN, OP_ITEM_ACTIVATED) and len(body) >= 4:
             a = struct.unpack_from(">I", body, 0)[0]
             if op == OP_ACTOR_DEATH:
                 destroyed_or_dead_entities.add(a)
+                if a not in hero_set:
+                    nonhero_death_times[a].append(t)
             if a in hero_set:
                 specials[a].append((t, op))
                 if op == OP_AUTO_MOVE and len(body) >= 20:
@@ -4050,6 +4073,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     turret_projectiles[shooter].append((t, pid, proj_target))
                 elif proj_target is not None and proj_target not in hero_set:
                     turret_nonhero_shots[shooter].append(t)
+                    turret_nonhero_releases[shooter].append((t, proj_target))
                 else:
                     turret_unverified_shots[shooter].append(t)
         elif op == OP_FIRE_PT_PROJ and len(body) >= 28:
@@ -4596,10 +4620,26 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     turret_fresh_bursts: List[dict] = []
     turret_unramped_bursts: List[dict] = []
     turret_shielded_bursts: List[dict] = []
+    windup_s = (
+        BLITZ_TURRET_WINDUP_TICKS if standard_blitz else TURRET_WINDUP_TICKS
+    ) / REPLAY_TICK_HZ
     for (turret_a, hero_a), pair_hits in turret_hero_hits_pair.items():
         all_t_hits = turret_hero_hits_all.get(turret_a, ())
         nonhero_t_list = turret_nonhero_hits.get(turret_a, ())
-        nonhero_shot_list = turret_nonhero_shots.get(turret_a, ())
+        nonhero_releases = turret_nonhero_releases.get(turret_a, ())
+        nonhero_shot_list = list(turret_nonhero_shots.get(turret_a, ()))
+        for t_w, tgt_w in turret_nonhero_windups.get(turret_a, ()):
+            # A non-hero dying during turret windup before any 0x040D projectile leaves the barrel
+            # aborts the shot without resetting the turret's hero ramp.
+            died_before_release = any(
+                t_w <= t_d < t_w + windup_s - 1e-5 for t_d in nonhero_death_times.get(tgt_w, ())
+            )
+            released_shot = any(
+                rt_tgt == tgt_w and t_w <= rt <= t_w + windup_s + 0.05
+                for rt, rt_tgt in nonhero_releases
+            )
+            if not (died_before_release and not released_shot):
+                nonhero_shot_list.append(t_w)
         shots = turret_projectiles.get(turret_a, ())
         ramp = rise_ramps.get(turret_a)
         reset_times = ramp.expiries if ramp else [*nonhero_shot_list, *nonhero_t_list]

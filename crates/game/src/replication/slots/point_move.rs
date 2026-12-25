@@ -71,6 +71,9 @@ pub(crate) struct Tracker {
     /// Last authoritative `(position, tick)` observed for each visible actor to detect
     /// terrain-blocked heroes (`< 0.05u` forward progress toward `point`).
     last_pos: HashMap<u32, (Position, u64)>,
+    /// Tick of the most recent ability cast started/executed by each actor so cast-lock
+    /// stops emit `0x03FB` on the cast tick instead of 1 tick later mid-cast.
+    last_cast_tick: HashMap<u32, u64>,
 }
 
 impl Tracker {
@@ -98,6 +101,11 @@ impl Tracker {
         self.active.insert(actor, path);
         self.pending_stop.remove(&actor);
         true
+    }
+
+    /// Record an ability cast on `tick` so any resulting stop emits on the cast tick.
+    pub fn record_cast(&mut self, actor: u32, tick: u64) {
+        self.last_cast_tick.insert(actor, tick);
     }
 
     /// Whether this viewer had already received a route for the actor.
@@ -199,6 +207,9 @@ fn append_routes(
         .retain(|actor, _| tracked.contains(actor));
     view.movement
         .last_pos
+        .retain(|actor, _| tracked.contains(actor));
+    view.movement
+        .last_cast_tick
         .retain(|actor, _| tracked.contains(actor));
     for (index, actor) in movement_actors(world) {
         let id = actor.id;
@@ -424,7 +435,9 @@ fn append_routes(
             let immediate_stop = actor.kind != Kind::Hero
                 || predicts_movement
                 || stuck_hero
-                || actor.attack_target().is_some();
+                || actor.attack_target().is_some()
+                || world.entities.has_active_cast(index)
+                || view.movement.last_cast_tick.get(&id) == Some(&tick);
             if !immediate_stop {
                 let first_stop_tick = *view.movement.pending_stop.entry(id).or_insert(tick);
                 if tick <= first_stop_tick {
@@ -1565,6 +1578,67 @@ mod tests {
         assert!(
             out.iter().all(|m| !m.is(Opcode::StopActor)),
             "in-flight 0x0403 forced move must not emit premature 0x03FB StopActor: {out:?}"
+        );
+        assert!(!view.movement.active.contains_key(&1));
+    }
+
+    #[test]
+    fn active_cast_emits_stop_actor_on_cast_tick_without_debounce_delay() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 4, data).unwrap();
+        world.select_hero(0, "Silvernail", data).unwrap();
+        world.enable_builtin_hero_kits();
+        world.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        world.entities.set_position(1, Position { x: 5.0, y: 0.0 });
+        world.entities.set_ability_ranks(0, [1, 1, 1]);
+        let mut view = View::default();
+        for index in 0..2 {
+            let mut spawn =
+                messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+            spawn.slot = 14 + index as u8;
+            view.declarations(&[spawn.encode()]);
+        }
+        let visible = HashSet::from([1, 2]);
+        world
+            .command(
+                1,
+                halcyon_sim::Command::MoveTo(Position { x: 12.0, y: 0.0 }),
+            )
+            .unwrap();
+        world.step();
+        let mut out = Vec::new();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(view.movement.active.contains_key(&1));
+
+        // Casting an ability (even with 0-tick windup, like Silvernail A Stake) must emit
+        // 0x03FB on the cast tick itself rather than deferring 1 tick mid-cast.
+        world
+            .command(
+                1,
+                halcyon_sim::Command::Cast {
+                    slot: halcyon_sim::AbilitySlot::A,
+                    target: halcyon_sim::CastTarget::Point(Position { x: 6.0, y: 0.0 }),
+                },
+            )
+            .unwrap();
+        let events = world.step();
+        let mut saw_cast = false;
+        for ev in &events {
+            if let halcyon_sim::Event::Combat(
+                halcyon_sim::CombatEvent::CastStarted { source, .. }
+                | halcyon_sim::CombatEvent::Cast { source, .. },
+            ) = *ev
+            {
+                view.movement.record_cast(source, world.tick);
+                saw_cast = true;
+            }
+        }
+        assert!(saw_cast, "Silvernail A cast must emit a combat cast event");
+        out.clear();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(
+            out.iter().any(|m| m.is(Opcode::StopActor)),
+            "cast-lock tick must emit 0x03FB StopActor immediately: {out:?}"
         );
         assert!(!view.movement.active.contains_key(&1));
     }

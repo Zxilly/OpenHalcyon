@@ -22,16 +22,21 @@ class Flight(NamedTuple):
     distance: float
     rays: int
     legs: int
+    selector: int = 1
+    wire_speed: float = -1.0
 
 
+VOX = 258
 MALENE = 281
 MAGNUS = 418
+VOX_INITIAL_WAVE = 120
+VOX_SHOCKWAVE = Flight(121, 22, 30.0, 12.0, 1, 1, selector=2, wire_speed=0.0)
 TENDRILS = Flight(77, 7, 20.0, 8.5, 3, 1)
 BINDING = Flight(140, 5, 16.0, 10.0, 1, 2)
-PROFILES = {MALENE: TENDRILS, MAGNUS: BINDING}
+PROFILES = {VOX: VOX_SHOCKWAVE, MALENE: TENDRILS, MAGNUS: BINDING}
 # Contact distance on the ground: tendril radius + PROJECTILE_HIT_PADDING (0.55).
 TENDRIL_REACH = 0.65 + 0.55
-POINT_SELECTOR = 1  # Malene Shadow A and Magnus B
+SILENCED = 32
 STUNNED = 22
 SPELL_MARK = 1013
 LAUNCH = struct.Struct(">II8fHBB")
@@ -54,13 +59,15 @@ class PiercingEvidence:
         }
         self.casts = set()
         self.flights = defaultdict(list)
+        self.vox_initial = defaultdict(list)
         self.ends = {}
         self.hits = defaultdict(list)
         self.markers = set()
         self.positions = {}
 
     def cast(self, actor, time, selector):
-        if actor in self.profiles and selector == POINT_SELECTOR:
+        profile = self.profiles.get(actor)
+        if profile and selector == profile.selector:
             self.casts.add((actor, self.tick(time)))
 
     def fire(self, actor, time, body):
@@ -69,10 +76,17 @@ class PiercingEvidence:
             return
         pid, _, x, _, z, dx, dz, aim_x, aim_z, speed, definition, owner, source = LAUNCH.unpack_from(body)
         start = self.tick(time)
-        if (start is None or (actor, start - profile.delay_ticks) not in self.casts
-                or owner != source or definition != profile.definition or speed != profile.speed
+        expected_speed = profile.speed if profile.wire_speed < 0.0 else profile.wire_speed
+        if (start is None or owner != source or speed != expected_speed
                 or (dx, dz) != (aim_x, aim_z)
                 or not math.isclose(math.hypot(dx, dz), 1.0, abs_tol=1e-5)):
+            return
+        if profile == VOX_SHOCKWAVE and definition == VOX_INITIAL_WAVE:
+            if (actor, start - 2) in self.casts:
+                self.vox_initial[actor, start].append(Ray(pid, (x, z), (dx, dz)))
+                self.ends.setdefault(pid, [])
+            return
+        if (actor, start - profile.delay_ticks) not in self.casts or definition != profile.definition:
             return
         self.flights[actor, start].append(Ray(pid, (x, z), (dx, dz)))
         self.ends.setdefault(pid, [])
@@ -88,7 +102,10 @@ class PiercingEvidence:
             self.positions[target, tick] = position
 
     def marker(self, actor, target, time, definition):
-        if self.profiles.get(actor) == BINDING and definition in (STUNNED, SPELL_MARK):
+        profile = self.profiles.get(actor)
+        if profile == BINDING and definition in (STUNNED, SPELL_MARK):
+            self.markers.add((actor, target, self.tick(time), definition))
+        elif profile == VOX_SHOCKWAVE and definition == SILENCED:
             self.markers.add((actor, target, self.tick(time), definition))
 
     def complete(self, profile, rays, end):
@@ -142,6 +159,15 @@ class PiercingEvidence:
             # The two hits must be identical f32 operands, same source and
             # target. A coincident unrelated hit cannot substitute for one.
             contacts = [t for t in self.hits[actor, target, value] if start < t < end]
+            if profile == VOX_SHOCKWAVE:
+                initial = self.vox_initial.get((actor, start - 20))
+                if (contacts == [tick]
+                        and (actor, target, tick, SILENCED) in self.markers
+                        and initial and self.complete(profile, initial, start - 20 + length)
+                        and initial[0].origin == rays[0].origin
+                        and initial[0].direction == rays[0].direction):
+                    return True
+                continue
             if profile == TENDRILS and contacts == [tick]:
                 return self.lone_ray(profile, rays, start, tick, self.positions[target, tick])
             if len(contacts) != 2 or tick not in contacts:

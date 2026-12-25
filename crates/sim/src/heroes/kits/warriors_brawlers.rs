@@ -1353,11 +1353,12 @@ fn krul_on_basic_attack(
     } else {
         0.05
     };
-    ctx.add_buff(
+    ctx.add_represented_buff(
         ctx.caster,
         BuffStatKind::Lifesteal,
         ls_per * f32::from(stacks),
         4.0,
+        crate::SimBuffKind::KrulSpectralSmiteDebuff,
     );
     (0.0, DamageSchool::Weapon)
 }

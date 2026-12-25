@@ -1344,6 +1344,14 @@ impl Room {
                 || self.world.is_5v5_enabled()
                 || fold_blitz::is_managed(self.known_queue)
             {
+                for ev in events {
+                    if let Event::Combat(
+                        CombatEvent::CastStarted { source, .. } | CombatEvent::Cast { source, .. },
+                    ) = *ev
+                    {
+                        o.view.movement.record_cast(source, self.world.tick);
+                    }
+                }
                 // Planar corrections alone never update a spectator's height.
                 // Project the same hero paths and three-dimensional stops as a seat.
                 point_move::append_observer_movement(&self.world, &mut o.view, &mut batch);

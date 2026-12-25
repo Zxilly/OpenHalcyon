@@ -274,3 +274,35 @@ class TonyTurretRampTests(unittest.TestCase):
         late = self.rows.copy()
         late[1533.6] = late.pop(1533.0)
         self.audit(late, False)
+
+    def test_aborted_nonhero_windup_preserves_hero_ramp_while_released_shot_resets(self):
+        # blitz/d4777f7f: turret starts 0x0415 sel=0 windup at minion 2228 at t=125.50,
+        # minion dies 0.05s later before projectile release (no 0x040D), so turret ramp stays at 2.25x.
+        tower = bytearray(122)
+        struct.pack_into(">III", tower, 0, 300, 0, 2007)
+        tower[116] = 7
+        minion = bytearray(122)
+        struct.pack_into(">III", minion, 0, 286, 0, 2228)
+        minion[116] = 60
+
+        def run(minion_dies_during_windup=True, release_minion_proj=False):
+            raw = frame(120.0, 0x03F2, tower) + frame(120.0, 0x03F2, minion)
+            raw += frame(120.0, 0x03F3, hero(402, 1501, 2, 18))
+            raw += frame(120.0, 0x03F3, hero(408, 1505, 2, 22))
+            # Prior hero streak already reached 2.25x (103.44 -> 385.70 on 1505)
+            raw += frame(123.30, 0x041E, struct.pack(">IIfHB7x", 1501, 2007, -103.44, 5, 3))
+            raw += frame(125.50, 0x041E, struct.pack(">IIfHB7x", 1505, 2007, -385.70, 5, 3))
+            # Windup on minion 2228
+            raw += frame(125.50, 0x0415, struct.pack(">IIB5x", 2007, 2228, 0))
+            if minion_dies_during_windup:
+                raw += frame(125.55, 0x0430, struct.pack(">II6x", 2228, 1501))
+            if release_minion_proj:
+                raw += frame(125.80, 0x040D, struct.pack(">IIIH3B5x", 2421, 0x1813FA9A, 0, 112, 7, 7, 60))
+            # Subsequent capped hero hits on 1501 (all 2.25x = 232.75)
+            for t in (127.30, 128.30, 129.30, 130.50):
+                raw += frame(t, 0x041E, struct.pack(">IIfHB7x", 1501, 2007, -232.75, 5, 3))
+            return replay_chunks(raw)["checks"]["turret_damage_ramps_on_heroes"]["pass"]
+
+        self.assertTrue(run(minion_dies_during_windup=True, release_minion_proj=False))
+        self.assertFalse(run(minion_dies_during_windup=False, release_minion_proj=False))
+        self.assertFalse(run(minion_dies_during_windup=True, release_minion_proj=True))

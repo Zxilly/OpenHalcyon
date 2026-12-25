@@ -7791,6 +7791,36 @@ mod warrior_captain_mechanics {
     }
 
     #[test]
+    fn krul_basic_attack_lifesteal_does_not_emit_generic_stat_boost_buff() {
+        let (mut world, krul, _, enemy_idx) = matchup("Hero009");
+        let k_idx = world.index(krul).unwrap();
+        let enemy_id = world.entities[enemy_idx].id;
+        world
+            .entities
+            .set_position(enemy_idx, Position { x: 1.5, y: 0.0 });
+        world
+            .entities
+            .set_position(k_idx, Position { x: 0.0, y: 0.0 });
+        world.order(k_idx, Command::Attack(enemy_id)).unwrap();
+        step_ticks(&mut world, 20);
+        assert!(
+            world.entities.hero_kit(k_idx).is_some_and(|k| {
+                k.buffs.iter().any(|b| {
+                    b.stat == crate::heroes::engine::BuffStatKind::Lifesteal && b.amount > 0.0
+                })
+            }),
+            "Krul basic attack must still grant passive Spectral Smite lifesteal"
+        );
+        assert!(
+            !world
+                .active_actor_buffs(krul)
+                .iter()
+                .any(|b| b.kind == SimBuffKind::StatBoost),
+            "Krul passive lifesteal must not fabricate a generic SimBuffKind::StatBoost (def=5) wire buff"
+        );
+    }
+
+    #[test]
     fn krul_brush_shadows_and_boomerang_hellrazor_scales_by_flight_distance() {
         let data = halcyon_data::GameData::builtin();
         let mut brush_world = World::from_data(23, 6, data).unwrap();

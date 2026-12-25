@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 import struct
 import sys
@@ -1174,6 +1175,36 @@ class RiseRecallWalkTests(unittest.TestCase):
         ]:
             with self.subTest(order=order):
                 self.assertEqual(self.redirected(order), 1)
+
+    def test_collinear_outbound_waypoint_continuation_within_homeguard_window(self):
+        # very_easy Idris 1507: respawns at (101, 3), departs to mid-lane waypoint (75.25, 4.15),
+        # checkpoint at (91.63, 3.42), reaches (75.25, 4.15) at +2.90s and continues straight to (15.49, 2.59).
+        spawn = bytearray(hero(273, 1507, 2, 22))
+        struct.pack_into(">ff", spawn, 74, 4.0, 0.0)
+        first = frame(180., 0x03F3, hero(925, 1500, 1, 14))
+        first += frame(180., 0x03F3, spawn)
+        first += frame(187.45, 0x0409, struct.pack(">IfffB5x", 1507, 101.0, 0.0, 3.0, 1))
+        first += frame(187.75, 0x0432, struct.pack(">Ifff6x", 1507, 101.0, 0.0, 3.0))
+        first += frame(188.45, 0x03F8, struct.pack(">Bff5x", 22, 75.25, 4.15))
+        # Exact 31 boosted steps from (101, 3) toward (75.25, 4.15) at 4.0 + 2.05 = 6.05 u/s.
+        dx, dz = 75.25 - 101.0, 4.15 - 3.0
+        dist = math.hypot(dx, dz)
+        walked = 31 * 6.05 / 20.0
+        px, pz = 101.0 + dx * walked / dist, 3.0 + dz * walked / dist
+        struct.pack_into(">fff", spawn, 18, px, 0.0, pz)
+        second = frame(190., 0x03F3, spawn)
+        second += frame(190., 0x03F8, struct.pack(">Bff5x", 22, 75.25, 4.15))
+        second += frame(192.90, 0x03F8, struct.pack(">Bff5x", 22, 15.49, 2.59))
+        second += frame(198.85, 0x03F8, struct.pack(">Bff5x", 22, 48.43, 4.93))
+        second += frame(199.75, 0x03F8, struct.pack(">Bff5x", 22, 32.83, 5.95))
+        second += frame(199.75, 0x042E, struct.pack(">Iff2x", 1507, 47.33, 5.81))
+        self.assertEqual(checkpoint_metrics(first, second)["corr_042e_gt5u_jumps"], 0)
+        # Turning sharply off-ray before 5s must still be rejected.
+        turned = frame(190., 0x03F3, spawn)
+        turned += frame(190., 0x03F8, struct.pack(">Bff5x", 22, 75.25, 4.15))
+        turned += frame(192.90, 0x03F8, struct.pack(">Bff5x", 22, 50.0, 35.0))
+        turned += frame(199.75, 0x042E, struct.pack(">Iff2x", 1507, 47.33, 5.81))
+        self.assertEqual(checkpoint_metrics(first, turned)["corr_042e_gt5u_jumps"], 1)
 
 
 class VanguardWalkTests(unittest.TestCase):
@@ -2414,6 +2445,48 @@ class StatefulInvariantTests(unittest.TestCase):
     def test_flyout_0440_invalid_selector_fails(self):
         check = self.audit(self.flyout(25, self.NO_PARAMETER))["flyout_0440_status_parameter_valid"]
         self.assertFalse(check["pass"])
+
+    def test_vox_c_shockwave_on_basic_attack_launch_is_not_premature_ranged_bonus(self):
+        # blitz/5b72ff76: Vox (tpl=258, actor=1503, slot=20) casts C (0x0416 sel=2) at 253.35,
+        # fires VoxInitialWave (opd=120) at 253.45 -> detonates at 253.85, then fires
+        # VoxShockwave (opd=121) at 254.45 -> detonates at 254.85. At 254.65 the shockwave
+        # silences (def=32) and hits Phinn (1500) on the exact tick Vox launches an AA.
+        ox, oz = -18.78, -0.50
+        dx, dz = -0.9660254, 0.2584472
+        ex, ez = ox + 12.0 * dx, oz + 12.0 * dz
+
+        def run(include_silence=True, include_initial=True, shock_opd=121):
+            raw = frame(250.0, 0x03F3, hero(279, 1500, 1, 17))
+            raw += frame(250.0, 0x03F3, hero(258, 1503, 2, 20))
+            raw += frame(253.35, 0x0416, struct.pack(">I3fB5x", 1503, ex, 0.0, ez, 2))
+            if include_initial:
+                raw += frame(253.45, 0x040F, struct.pack(">II8fHBB2x", 3091, 0x17F2CF05, ox, 0.0, oz, dx, dz, dx, dz, 0.0, 120, 20, 20))
+                raw += frame(253.85, 0x0410, struct.pack(">I3fB5x", 3091, ex, 0.0, ez, 1))
+            raw += frame(254.45, 0x040F, struct.pack(">II8fHBB2x", 3093, 0x17F2CF05, ox, 0.0, oz, dx, dz, dx, dz, 0.0, shock_opd, 20, 20))
+            raw += frame(254.65, 0x0415, struct.pack(">IIB5x", 1503, 1500, 11))
+            raw += frame(254.65, 0x040D, struct.pack(">IIIH3B5x", 3095, 0xEBA3F601, 0, 115, 20, 20, 17))
+            if include_silence:
+                raw += frame(254.65, 0x043E, struct.pack(">IIeIH6x", 1500, 1503, 1.0, 10300, 32))
+            raw += frame(254.65, 0x041E, struct.pack(">IIfHB7x", 1500, 1503, -172.41, 0x000A, 1))
+            raw += frame(254.85, 0x0410, struct.pack(">I3fB5x", 3093, ex, 0.0, ez, 1))
+            raw += frame(255.05, 0x041E, struct.pack(">IIfHB7x", 1500, 1503, -80.64, 0x0005, 0))
+            return replay_chunks(raw)["checks"]["no_premature_0ms_ranged_bonus"]["pass"]
+
+        self.assertTrue(run())
+        self.assertFalse(run(include_silence=False))
+        self.assertFalse(run(include_initial=False))
+        self.assertFalse(run(shock_opd=122))
+
+    def test_kestrel_adrenaline_665_counts_as_stack_refresh_buff(self):
+        raw = frame(0.0, 0x03F3, hero(279, 1500, 1, 17))
+        raw += frame(0.0, 0x03F3, hero(267, 1504, 1, 21))
+        raw += frame(1.0, 0x043E, struct.pack(">IIeIH6x", 1504, 1504, 6.0, 7329, 665))
+        for i in range(25):
+            raw += frame(2.0 + i * 2.0, 0x0441, struct.pack(">IIe4x", 1504, 7329, 6.0))
+        raw += frame(60.0, 0x0470, b"\0")
+        check = replay_chunks(raw)["checks"]["buff_0441_no_flood"]
+        self.assertTrue(check["pass"], check)
+        self.assertTrue(check["value"].startswith("0 non-stack"))
 
 
 if __name__ == "__main__":

@@ -1168,6 +1168,10 @@ impl Actors<'_> {
         self.ability_runtime(index).cast
     }
 
+    pub fn has_active_cast(&self, index: usize) -> bool {
+        self.cast(index).is_some()
+    }
+
     pub(crate) fn cast_mut(&mut self, index: usize) -> &mut Option<crate::combat::Cast> {
         &mut self.ability_runtime_mut(index).cast
     }

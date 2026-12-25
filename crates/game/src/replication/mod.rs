@@ -1975,6 +1975,13 @@ impl Room {
                     }
                 }
                 Event::Combat(
+                    CombatEvent::CastStarted { source, .. } | CombatEvent::Cast { source, .. },
+                ) if stream_set.contains(&source) => {
+                    for &seat in &team_seats {
+                        self.scene_views[seat].movement.record_cast(source, tick);
+                    }
+                }
+                Event::Combat(
                     CombatEvent::ForcedMove { actor, .. }
                     | CombatEvent::ForcedMoveRedirected { actor, .. }
                     | CombatEvent::ForcedMoveInterrupted { actor, .. },
