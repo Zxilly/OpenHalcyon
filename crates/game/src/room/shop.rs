@@ -21,7 +21,7 @@ impl Room {
                 halcyon_protocol::BuyItemBody { actor, item }.encode(),
                 halcyon_protocol::RejectBuyItemBody.encode(),
             ];
-            self.broadcast_purchase(i, |_, _| ack.clone())
+            self.broadcast_shop_transaction(i, |_, _| ack.clone())
         } else {
             vec![]
         }
@@ -127,19 +127,21 @@ impl Room {
     }
 
     fn commit_purchase(&mut self, i: usize, actor: u32, item: u32, receipt: Purchase) -> Batch {
-        self.broadcast_purchase(i, |world, mirror| {
+        self.broadcast_shop_transaction(i, |world, mirror| {
             let mut ack = vec![halcyon_protocol::BuyItemBody { actor, item }.encode()];
             messages::append_purchase_for(&mut ack, world, &receipt, true, Some(mirror));
             ack
         })
     }
 
-    fn broadcast_purchase(
+    /// Answer the acting seat and send the same transaction to every client
+    /// that knows or sees its hero, and to all observers.
+    pub(crate) fn broadcast_shop_transaction(
         &mut self,
         i: usize,
         build: impl Fn(&halcyon_sim::World, &ClientActorMirror) -> Batch,
     ) -> Batch {
-        let actor_id = self.world.entities[i].id;
+        let witnesses = self.shop_witnesses(i);
         let tick = self.world.tick;
         let project = |mirror: &mut ClientActorMirror| {
             let ack = build(&self.world, mirror);
@@ -147,17 +149,8 @@ impl Room {
             ack
         };
         let ack = project(&mut self.scene_views[i].mirror);
-        for (j, seat) in self.seats.iter().enumerate() {
-            let team = self.world.entities[j].team;
-            // Both teams see shop transactions for declared scoreboard heroes.
-            // The seven ARAL streams include enemy grants at the starting pads.
-            let declared = self.scene_views.get(j).is_some_and(|v| v.knows(actor_id));
-            let visible = self.visible[team as usize].contains(&actor_id)
-                && self.world.visible_index(team, i);
-            if j != i
-                && (declared || visible)
-                && let Some(peer) = seat.gameplay_peer()
-            {
+        for j in witnesses {
+            if let Some(peer) = self.seats[j].gameplay_peer() {
                 let batch = project(&mut self.scene_views[j].mirror);
                 peer.send(transport::Delivery::Private(batch));
             }
@@ -165,6 +158,25 @@ impl Room {
         self.observers
             .retain(|_, observer| observer.project_and_send(tick, project));
         ack
+    }
+
+    /// Other seats that receive seat `i`'s shop transactions immediately.
+    pub(crate) fn shop_witnesses(&self, i: usize) -> Vec<usize> {
+        let actor_id = self.world.entities[i].id;
+        self.seats
+            .iter()
+            .enumerate()
+            .filter(|&(j, seat)| {
+                let team = self.world.entities[j].team;
+                // Both teams see shop transactions for declared scoreboard heroes.
+                // The seven ARAL streams include enemy grants at the starting pads.
+                let declared = self.scene_views.get(j).is_some_and(|v| v.knows(actor_id));
+                let visible = self.visible[team as usize].contains(&actor_id)
+                    && self.world.visible_index(team, i);
+                j != i && (declared || visible) && seat.gameplay_peer().is_some()
+            })
+            .map(|(j, _)| j)
+            .collect()
     }
 }
 

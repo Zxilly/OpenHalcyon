@@ -529,6 +529,13 @@ fn encode_sale(world: &World, sale: &halcyon_sim::ItemSale, wire_actor: u32) -> 
     batch
 }
 
+/// A requested sale that was broadcast before its simulation event.
+pub(crate) struct AnnouncedSale {
+    actor: u32,
+    instance: u32,
+    seats: Vec<usize>,
+}
+
 pub(crate) fn sell(room: &mut Room, seat: usize, actor: u32, instance: u32) -> Batch {
     let Some(entity) = room.world.entities.get_view(seat) else {
         return Vec::new();
@@ -540,12 +547,13 @@ pub(crate) fn sell(room: &mut Room, seat: usize, actor: u32, instance: u32) -> B
     let Ok(sale) = room.world.sell_item(entity_id, instance) else {
         return Vec::new();
     };
-    let batch = encode_sale(&room.world, &sale, actor);
-    let tick = room.world.tick;
-    if let Some(view) = room.scene_views.get_mut(seat) {
-        view.mirror.observe_batch(&batch, tick);
-    }
-    batch
+    let seats = room.shop_witnesses(seat);
+    room.announced_sales.push(AnnouncedSale {
+        actor: entity_id,
+        instance,
+        seats,
+    });
+    room.broadcast_shop_transaction(seat, |world, _| encode_sale(world, &sale, actor))
 }
 
 /// Raw replay bodies must have the exact supported gameplay prefix and no
@@ -793,6 +801,7 @@ impl AfterPurchases {
 impl Room {
     pub(crate) fn publish_aral_items(&mut self, events: &[Event]) -> AfterPurchases {
         let mut pending = AfterPurchases::default();
+        let announced = std::mem::take(&mut self.announced_sales);
         for (index, event) in events.iter().enumerate() {
             if let Event::Item(ItemEvent::ItemCooldownUpdated {
                 actor,
@@ -882,9 +891,19 @@ impl Room {
                 continue;
             }
             let is_sale = matches!(event, Event::Item(ItemEvent::ItemSold(_)));
+            // A requested sale already reached these seats and every observer.
+            let sent = match event {
+                Event::Item(ItemEvent::ItemSold(sale)) => announced
+                    .iter()
+                    .find(|a| (a.actor, a.instance) == (sale.actor, sale.sold.instance)),
+                _ => None,
+            };
             let legacy_aral = self.legacy_aral();
             let defer = legacy_aral && activated_on_purchase(events, id, index);
             for (i, (seat, viewer)) in self.seats.iter().zip(&self.world.entities).enumerate() {
+                if sent.is_some_and(|sale| sale.seats.contains(&i)) {
+                    continue;
+                }
                 let team = viewer.team;
                 let ch1 = seat.peers[1].is_some();
                 let declared = self.scene_views[i].knows(id);
@@ -985,6 +1004,9 @@ impl Room {
                         peer.send(transport::Delivery::Private(slice.to_vec()));
                     }
                 }
+            }
+            if sent.is_some() {
+                continue;
             }
             self.publish_observer_item(
                 id,

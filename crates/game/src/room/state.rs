@@ -482,6 +482,8 @@ pub(crate) struct Room {
     pub(crate) next_combat_buff_instance: std::sync::atomic::AtomicU32,
     pub(crate) projectile_trace: Option<tokio::sync::broadcast::Sender<crate::ProjectileFrame>>,
     pub(crate) wire_buff_instances: SharedWireBuffInstances,
+    /// Requested sales already sent, until the next tick publishes their events.
+    pub(crate) announced_sales: Vec<crate::modes::aral::item_actions::AnnouncedSale>,
     pub(crate) replay_bytes: Arc<AtomicU64>,
     pub(crate) replay_keyframe: Option<crate::transport::recording::keyframe::Snapshot>,
     pub(crate) replay_effects: crate::transport::recording::keyframe::SharedEffects,

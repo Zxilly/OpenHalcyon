@@ -1337,3 +1337,110 @@ async fn publish_aral_items_delivers_ch1_sales_reflex_infusions_and_cooldowns() 
     assert!(ops6.contains(&(Opcode::ItemActivated as u16)));
     assert!(ops6.contains(&(Opcode::ApplyBuffCompact as u16)));
 }
+
+/// `ff8a37e1` rows 83264..83268, recorded by a teammate of the seller.
+#[tokio::test]
+async fn human_sale_reaches_teammate_opponent_and_observer() {
+    use halcyon_protocol::AttributeChange;
+    use tokio::sync::{mpsc, watch};
+    const SELLER: usize = 0;
+    const OPPONENT: usize = 1;
+    const TEAMMATE: usize = 2;
+    const COOLDOWN_SPEED: u8 = 25;
+    const ENERGY_REGEN: u8 = 3;
+    const GOLD: u32 = 1661;
+    const HOURGLASS_REFUND: u32 = 125;
+
+    let (rooms, id) = aral_room();
+    let shared = rooms.room(id).unwrap();
+    shared.lock().unwrap().phase(crate::RoomPhase::Running);
+    let (_, grant) = rooms.observe(id, Uuid::new_v4()).unwrap();
+    let mut room = shared.lock().unwrap();
+    let (tx, mut observer) = mpsc::channel(64);
+    room.observers.get_mut(&grant).unwrap().live = Some(tx);
+    let start = crate::modes::aral::opening(&mut room, SELLER, None);
+    let mut peers = [SELLER, OPPONENT, TEAMMATE].map(|seat| {
+        room.scene_views[seat].declarations(&start);
+        let (tx, rx) = mpsc::channel(64);
+        room.seats[seat].peers[1] = Some(crate::Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        rx
+    });
+    let seller = room.world.entities[SELLER].id;
+    let actor = u32::from(wire_id(seller));
+    assert!(room.scene_views[OPPONENT].knows(seller));
+    room.world.entities.set_gold(SELLER, 50_000);
+    let instance = room
+        .world
+        .purchase(seller, BasicItem::Hourglass)
+        .unwrap()
+        .granted
+        .instance;
+    room.tick();
+    room.world.entities.set_gold(SELLER, GOLD);
+    for rx in &mut peers {
+        while rx.try_recv().is_ok() {}
+    }
+    while observer.try_recv().is_ok() {}
+
+    let request = ItemAction::Sell {
+        actor,
+        instance,
+        suffix: &[],
+    };
+    let reply = room
+        .receive(SELLER, 1, request.to_message().unwrap())
+        .unwrap();
+
+    let opcodes: Vec<_> = reply.iter().filter_map(Message::known_opcode).collect();
+    assert_eq!(
+        opcodes,
+        [
+            Opcode::SellItem,
+            Opcode::ModifyActorAttribute,
+            Opcode::ModifyActorAttribute,
+            Opcode::ConsumeItem,
+            Opcode::ModifyActorResource,
+        ]
+    );
+    let attributes: Vec<_> = reply
+        .iter()
+        .filter_map(AttributeChange::read)
+        .map(|change| (change.actor, change.index, change.value))
+        .collect();
+    assert_eq!(
+        attributes,
+        [
+            (actor, COOLDOWN_SPEED, -0.075),
+            (actor, ENERGY_REGEN, -0.25)
+        ]
+    );
+    let gold = ResourceChange::read(&reply[4]).unwrap();
+    assert_eq!(gold.resource(), ActorResource::SpendableGold);
+    assert_eq!(gold.value.trunc(), (GOLD + HOURGLASS_REFUND) as f32);
+
+    let [own, opponent, teammate] = &mut peers;
+    assert!(own.try_recv().is_err(), "the seller is answered directly");
+    for rx in [opponent, teammate] {
+        assert_eq!(rx.try_recv().unwrap().messages(), reply.as_slice());
+        assert!(rx.try_recv().is_err(), "one sale is sent once");
+    }
+    assert_eq!(observer.try_recv().unwrap(), reply);
+    assert!(observer.try_recv().is_err());
+
+    // The simulation also queues this sale for the next tick.
+    room.tick();
+    let resold = |messages: &[Message]| messages.iter().any(|m| m.is(Opcode::SellItem));
+    for rx in &mut peers {
+        while let Ok(delivery) = rx.try_recv() {
+            assert!(!resold(delivery.messages()), "one sale is sent once");
+        }
+    }
+    while let Ok(messages) = observer.try_recv() {
+        assert!(!resold(&messages), "one sale is observed once");
+    }
+}
