@@ -1138,11 +1138,7 @@ impl Client {
         );
         self.model
             .ingest_delivery(&batch, &reservation.rewritten(&batch).unwrap(), tick);
-        // Both queues mask hidden enemies when a seat rejoins.
-        if matches!(
-            self.queue,
-            KnownQueue::BlitzBotsSolo | KnownQueue::CasualAral
-        ) {
+        if self.queue == KnownQueue::BlitzBotsSolo {
             self.model.fog = self
                 .model
                 .actors
@@ -1635,6 +1631,7 @@ const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
     (EntityTemplate::Lyra, Field::Hp),
     (EntityTemplate::Malene, Field::Hp),
     (EntityTemplate::Sanfeng, Field::Fortified),
+    (EntityTemplate::Tony, Field::Energy),
     (EntityTemplate::Tony, Field::Hp),
 ];
 
@@ -1773,6 +1770,13 @@ fn item_health_and_energy_attribute_deltas_raise_both_pool_and_maximum() {
         let full = actor.full.as_ref().unwrap();
         assert_eq!((full.hp, full.energy), (300., 350.));
         assert_eq!((actor.hp, actor.energy), (hp, energy));
+        let sold = [
+            change(NativeItemStat::Health, -400.),
+            change(NativeItemStat::Energy, -400.),
+        ];
+        model.ingest(&sold, 2);
+        let actor = &model.actors[&FIRST_HERO_ACTOR];
+        assert!(actor.hp >= 0. && actor.energy >= 0.);
     }
 }
 
