@@ -2537,6 +2537,71 @@ class StatefulInvariantTests(unittest.TestCase):
         self.assertEqual(walk(defs=(274,), speed=4.0)["walk_segments_over_10pct_fast"], 0)
         self.assertEqual(walk(defs=(274,), speed=4.5)["walk_segments_over_10pct_fast"], 1)
 
+    def test_bucket0_boots_drive_dead_reckoning_rise_death_clear_and_homeguard(self):
+        # 1. Dead-reckoning (`hero_042e_err1`) includes active bucket-0 speed (+0.5 from 276)
+        #    without false >1u drift over a 2.5s walk.
+        lyra = bytearray(hero(269, 1502, 1, 17))
+        struct.pack_into(">fff", lyra, 18, 0.0, 0.0, 0.0)
+        struct.pack_into(">f", lyra, 74, 3.7)
+        raw = frame(0.0, 0x03F3, lyra)
+        raw += frame(35.0, 0x043E, struct.pack(">IIeIH6x", 1502, 1502, -0.01, 7101, 276))
+        raw += frame(40.0, 0x042E, struct.pack(">Iff2x", 1502, 0.0, 0.0))
+        raw += frame(40.0, 0x03F8, struct.pack(">Bff5x", 17, 20.0, 0.0))
+        # After 2.5s at 3.7 + 0.5 = 4.2 u/s, hero reaches x = 10.5u (without bucket 0: 9.25u -> err 1.25u > 1u).
+        raw += frame(42.5, 0x042E, struct.pack(">Iff2x", 1502, 10.5, 0.0))
+        raw += frame(45.0, 0x0470, b"\0")
+        dr = replay_chunks(raw)["checks"]["hero_no_oscillation_or_large_042e_drift"]
+        self.assertTrue(dr["pass"], dr)
+        self.assertIn("042e_err>1u_max=0.0/m", dr["value"])
+
+        # 2. Rise death clears BUFF 274 (f2c=0), so a hero that dies and sells SprintBoots
+        #    before respawn cannot falsely claim +0.3 bucket-0 speed after respawning.
+        mode = b"*GameMode_5v5_SoloBots*".ljust(69, b"\0")
+        rise_raw = frame(0.0, 0x046F, mode) + frame(0.0, 0x03F3, lyra)
+        rise_raw += frame(35.0, 0x043E, struct.pack(">IIeIH6x", 1502, 1502, -1.0, 7102, 274))
+        rise_raw += frame(36.0, 0x0430, struct.pack(">II6x", 1502, 1502))
+        rise_raw += frame(38.0, 0x0432, struct.pack(">Ifff6x", 1502, 0.0, 0.0, 0.0))
+        rise_raw += frame(60.0, 0x042E, struct.pack(">Iff2x", 1502, 0.0, 0.0))
+        rise_raw += frame(61.0, 0x03FB, struct.pack(">IfffB5x", 1502, 4.2, 0.0, 0.0, 0))
+        rise_raw += frame(65.0, 0x0470, b"\0")
+        self.assertEqual(
+            replay_chunks(rise_raw)["metrics"]["movement"]["walk_segments_over_10pct_fast"],
+            1,
+        )
+
+        # 3. Rise homeguard departure after buying SprintBoots (BUFF 274, 0 0x041C[18]) uses
+        #    walk_speed = base (3.9) + bucket 0 (0.3) + homeguard (2.05) = 6.25 u/s; buying
+        #    274 at or after launch is rejected.
+        def rise_sprint_homeguard(buy_at):
+            pt, launch, end = 790.0, 788.55, 798.45
+            spawn = bytearray(hero(397, 1505, 2, 21))
+            struct.pack_into(">f", spawn, 74, 3.9)
+            goal = bytes.fromhex("1542619f1441afbeec")
+            first = frame(pt - 10, 0x03F3, hero(925, 1500, 1, 14))
+            first += frame(pt - 10, 0x03F3, spawn)
+            events = [
+                (782.15, 0x043E, bytes.fromhex("000005e1000005e144000031000c0019000000000000")),
+                (786.10, 0x0446, bytes.fromhex("000005e10031000c000000000000")),
+                (786.10, 0x0409, bytes.fromhex("000005e142ca00003d75c28fc0400000000000000000")),
+                (786.10, 0x041E, bytes.fromhex("000005e1000005e14413600000050000000000000000")),
+                (786.10, 0x0445, bytes.fromhex("000005e10031000c000000000000")),
+                (buy_at, 0x043E, struct.pack(">IIeIH6x", 1505, 1505, -1.0, 7105, 274)),
+                (launch, 0x03F8, goal + bytes(5)),
+            ]
+            for when, op, data in sorted(events, key=lambda entry: entry[0]):
+                first += frame(when, op, data)
+            spawn[18:30] = bytes.fromhex("42ba2f703d75c28f3fb6b261")
+            second = frame(pt, 0x03F3, spawn)
+            second += frame(pt, 0x043E, struct.pack(">IIeIH6x", 1505, 1505, -1.0, 7105, 274))
+            second += frame(pt, 0x03F8, goal)
+            second += frame(end, 0x03F8, bytes.fromhex("1542426be141afbeec0000000000"))
+            second += frame(end, 0x042E, bytes.fromhex("000005e1425f19fd41b0adb00000"))
+            return checkpoint_metrics(first, second)["corr_042e_gt5u_jumps"]
+
+        self.assertEqual(rise_sprint_homeguard(786.45), 0)
+        self.assertEqual(rise_sprint_homeguard(788.55), 1)
+        self.assertEqual(rise_sprint_homeguard(788.60), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

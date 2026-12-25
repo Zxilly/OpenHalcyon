@@ -208,7 +208,8 @@ pub(crate) fn set_spawn(world: &World, body: &mut HeroSpawnBody, actor: ActorVie
                 snap.base
             };
             // `snap.flat_bonus` already excludes client-local `ActionSpeedBoost` buffs
-            // (`254/253/278..282`, see `#75`), so 0x03F3 never double-counts them.
+            // (`254/253/278..282`, see `#75`, and permanent boot `bucket 0` controllers
+            // `274..277` when active), so 0x03F3 never double-counts them.
             // A keyframe can land between two speed updates. Rebuild the same layer that
             // the next incremental 0x041C delta will be relative to.
             let desired_flat = super::mirror::projected_flat_bonus(snap, world.tick)
@@ -1065,6 +1066,183 @@ mod tests {
             }),
             "modern append_inventory must not double-add MoveSpeedFlat on top of 0x03F3"
         );
+    }
+
+    #[test]
+    fn rise_sprint_boots_keep_stat18_zero_across_purchase_reconcile_and_spawn() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(41, 10, data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.select_hero(0, "Ardan", data).unwrap();
+        world.entities.set_gold(0, 10_000);
+        let shop_pos = world.entities.position(0);
+        let mid_pos = halcyon_sim::Position { x: 0.0, y: 0.0 };
+        world.tick = halcyon_sim::map_5v5::HOMEGUARD_MATCH_START_TICKS + 40;
+        world.entities.set_position(0, mid_pos);
+
+        let mut mirror = super::super::mirror::ClientActorMirror::default();
+        let mut initial_spawn = HeroSpawnBody::new(257, 0, 1500, 1, 14);
+        initial_spawn.move_speed = world.actor_move_speed_snapshot(0).base;
+        set_spawn(&world, &mut initial_spawn, world.entities.view(0));
+        assert_eq!(initial_spawn.move_speed_bonus, 0.0);
+        mirror.observe_declaration(&initial_spawn.encode(), world.tick, true);
+
+        world.entities.set_position(0, shop_pos);
+        let receipt = world
+            .purchase(1, halcyon_sim::BasicItem::SprintBoots)
+            .unwrap();
+        world.entities.set_position(0, mid_pos);
+        let mut purchase_out = Vec::new();
+        super::super::messages::append_purchase_for(
+            &mut purchase_out,
+            &world,
+            &receipt,
+            true,
+            Some(&mirror),
+        );
+        mirror.observe_batch_with_world(&purchase_out, world.tick, &world);
+        let mut reconcile_out = Vec::new();
+        mirror.reconcile_move_speed(&world, 0, false, &mut reconcile_out);
+
+        let ms18_idx = halcyon_sim::NativeItemStat::MoveSpeedFlat.wire_index();
+        assert!(
+            purchase_out
+                .iter()
+                .chain(&reconcile_out)
+                .filter_map(AttributeChange::read)
+                .all(|c| c.index != ms18_idx),
+            "Rise SprintBoots (BUFF 274) must emit 0 0x041C[18] on purchase or reconcile: purchase={purchase_out:?} reconcile={reconcile_out:?}"
+        );
+        assert!(
+            world
+                .active_actor_buffs(1)
+                .iter()
+                .any(|b| b.kind == halcyon_sim::SimBuffKind::SprintBootsEquipped),
+            "Rise SprintBoots must expose BUFF 274 controller"
+        );
+
+        let mut keyframe = HeroSpawnBody::new(257, 0, 1500, 1, 14);
+        keyframe.move_speed = initial_spawn.move_speed;
+        set_spawn(&world, &mut keyframe, world.entities.view(0));
+        assert_eq!(
+            keyframe.move_speed_bonus, 0.0,
+            "Rise SprintBoots keyframe 0x03F3 must keep move_speed_bonus == 0.0"
+        );
+        let snap = world.actor_move_speed_snapshot(0);
+        assert!((snap.effective - (snap.base + 0.3)).abs() < 1e-5);
+
+        // Upgrading SprintBoots -> TravelBoots cancels 274 and emits +0.3 boot + +0.5 OOC travel cleanly.
+        world.entities.set_position(0, shop_pos);
+        let travel_receipt = world
+            .purchase(1, halcyon_sim::BasicItem::TravelBoots)
+            .unwrap();
+        world.entities.set_position(0, mid_pos);
+        let mut upgrade_out = Vec::new();
+        super::super::messages::append_purchase_for(
+            &mut upgrade_out,
+            &world,
+            &travel_receipt,
+            true,
+            Some(&mirror),
+        );
+        mirror.observe_batch_with_world(&upgrade_out, world.tick, &world);
+        let mut upgrade_reconcile = Vec::new();
+        mirror.reconcile_move_speed(&world, 0, false, &mut upgrade_reconcile);
+        let deltas: Vec<f32> = upgrade_out
+            .iter()
+            .chain(&upgrade_reconcile)
+            .filter_map(AttributeChange::read)
+            .filter(|c| c.index == ms18_idx)
+            .map(|c| c.value)
+            .collect();
+        assert_eq!(deltas, vec![0.3, 0.5]);
+    }
+
+    #[test]
+    fn fold_and_standard_blitz_boots_match_wire_without_double_counting() {
+        let data = halcyon_data::GameData::builtin();
+        let ms18_idx = halcyon_sim::NativeItemStat::MoveSpeedFlat.wire_index();
+
+        // Halcyon Fold emits no 274..277 controllers and replicates boot speed via 0x041C[18] + 0x03F3.
+        let mut fold = World::from_data(42, 6, data).unwrap();
+        fold.use_six_human_roster().unwrap();
+        fold.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        fold.select_hero(0, "Ardan", data).unwrap();
+        fold.use_halcyon_fold().unwrap();
+        fold.entities.set_gold(0, 10_000);
+        let mut fold_mirror = super::super::mirror::ClientActorMirror::default();
+        let mut fold_spawn = HeroSpawnBody::new(257, 0, 1500, 1, 14);
+        fold_spawn.move_speed = fold.actor_move_speed_snapshot(0).base;
+        set_spawn(&fold, &mut fold_spawn, fold.entities.view(0));
+        fold_mirror.observe_declaration(&fold_spawn.encode(), fold.tick, true);
+
+        let fold_receipt = fold
+            .purchase(1, halcyon_sim::BasicItem::SprintBoots)
+            .unwrap();
+        let mut fold_purchase = Vec::new();
+        super::super::messages::append_purchase_for(
+            &mut fold_purchase,
+            &fold,
+            &fold_receipt,
+            true,
+            Some(&fold_mirror),
+        );
+        fold_mirror.observe_batch_with_world(&fold_purchase, fold.tick, &fold);
+        let mut fold_reconcile = Vec::new();
+        fold_mirror.reconcile_move_speed(&fold, 0, false, &mut fold_reconcile);
+        let fold_deltas: Vec<f32> = fold_purchase
+            .iter()
+            .chain(&fold_reconcile)
+            .filter_map(AttributeChange::read)
+            .filter(|c| c.index == ms18_idx)
+            .map(|c| c.value)
+            .collect();
+        assert_eq!(fold_deltas, vec![0.3]);
+        assert!(
+            !fold
+                .active_actor_buffs(1)
+                .iter()
+                .any(|b| b.kind == halcyon_sim::SimBuffKind::SprintBootsEquipped)
+        );
+
+        // Standard Blitz emits 0 boot 0x041C[18] and 0 274..277 controllers; StatBlock[18] tracks blitz_travel.
+        let mut blitz = World::from_data(43, 6, data).unwrap();
+        blitz.use_six_human_roster().unwrap();
+        blitz.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        blitz.select_hero(0, "Ardan", data).unwrap();
+        blitz.use_blitz().unwrap();
+        blitz.entities.set_gold(0, 10_000);
+        let mut blitz_mirror = super::super::mirror::ClientActorMirror::default();
+        let mut blitz_spawn = HeroSpawnBody::new(257, 0, 1500, 1, 14);
+        blitz_spawn.move_speed = blitz.actor_move_speed_snapshot(0).base;
+        set_spawn(&blitz, &mut blitz_spawn, blitz.entities.view(0));
+        blitz_mirror.observe_declaration(&blitz_spawn.encode(), blitz.tick, true);
+
+        for item in [
+            halcyon_sim::BasicItem::SprintBoots,
+            halcyon_sim::BasicItem::TravelBoots,
+            halcyon_sim::BasicItem::JourneyBoots,
+        ] {
+            let receipt = blitz.purchase(1, item).unwrap();
+            let mut out = Vec::new();
+            super::super::messages::append_purchase_for(
+                &mut out,
+                &blitz,
+                &receipt,
+                true,
+                Some(&blitz_mirror),
+            );
+            blitz_mirror.observe_batch_with_world(&out, blitz.tick, &blitz);
+            let mut rec = Vec::new();
+            blitz_mirror.reconcile_move_speed(&blitz, 0, false, &mut rec);
+            assert!(
+                out.iter()
+                    .chain(&rec)
+                    .filter_map(AttributeChange::read)
+                    .all(|c| c.index != ms18_idx),
+                "Standard Blitz {item:?} must emit 0 boot 0x041C[18]"
+            );
+        }
     }
 
     #[test]

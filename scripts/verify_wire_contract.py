@@ -1294,7 +1294,7 @@ def rise_outbound_orders(team, checkpoint, orders, speed):
 
 
 def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, moves, definitions,
-                             speed, speed_timeline):
+                             speed, speed_timeline, boot_speed_at=None):
     """Bound one hidden enemy departure from a confirmed local Rise fountain visit."""
     _, end, _, _ = records[index]
     pt, px, pz = checkpoint
@@ -1307,7 +1307,9 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
     if (op != OP_MOVE_TO or inside_rise_spawn(team, x, z)
             or start - pt >= RISE_HOMEGUARD_SECONDS or not math.isfinite(x + z)):
         return 0.0
-    if len(orders) > 1 and not rise_outbound_orders(team, checkpoint, orders, speed):
+    boot_at_seek = boot_speed_at(pt) if boot_speed_at is not None else 0.0
+    walk_speed = speed + boot_at_seek
+    if len(orders) > 1 and not rise_outbound_orders(team, checkpoint, orders, walk_speed):
         return 0.0
 
     # An in-flight departure after a respawn or Withdraw can be reissued at
@@ -1322,8 +1324,10 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
         sample = tick_start(pt)
         previous = next((v for at, v in reversed(speed_timeline)
                          if at <= departure[0] and at < sample), None)
-        return (previous is not None and math.isclose(previous, speed, abs_tol=1e-5)
-                and rise_spawn_segment(team, (recall, tx, tz), checkpoint, orders[0], departure, speed))
+        boot_at_launch = boot_speed_at(departure[0]) if boot_speed_at is not None else 0.0
+        return (previous is not None
+                and math.isclose(previous + boot_at_launch, walk_speed, abs_tol=1e-5)
+                and rise_spawn_segment(team, (recall, tx, tz), checkpoint, orders[0], departure, walk_speed))
 
     # A fountain heal alone cannot distinguish a recall, a walk and a respawn.
     cancelled = None
@@ -1351,10 +1355,23 @@ def rise_homeguard_distance(records, index, actor, team, checkpoint, recall, mov
             if not (len(departures) == 1 and recall < t < departures[0][0]
                     and body[13:15] == b"\x01\x00"):
                 return 0.0
+        if (t < pt and op in (OP_APPLY_BUFF_COMPACT, OP_APPLY_BUFF_EXTENDED)
+                and len(body) >= BUFF_PREFIX.size):
+            bdef = struct.unpack_from(">H", body, 14)[0]
+            if bdef in BOOT_PASSIVE_SPEED_BUFF_DEFS and not (
+                len(departures) == 1 and recall < t < departures[0][0]
+            ):
+                return 0.0
+        if t < pt and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
+            inst = struct.unpack_from(">I", body, 4)[0]
+            if definitions.get((actor, inst)) in BOOT_PASSIVE_SPEED_BUFF_DEFS and not (
+                len(departures) == 1 and recall < t < departures[0][0]
+            ):
+                return 0.0
         if op == OP_STOP_ACTOR and recall < t < pt:
             if walk_heal and len(body) >= 17 and body[16] == 0:
                 sx, _, sz = struct.unpack_from(">3f", body, 4)
-                confirmed = rise_spawn_walk(team, (t, sx, sz), checkpoint, orders[0], moves, speed)
+                confirmed = rise_spawn_walk(team, (t, sx, sz), checkpoint, orders[0], moves, walk_speed)
             break
         if t != recall or t >= pt:
             continue
@@ -2783,6 +2800,13 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         if rise_scene_chunks and not source_kind.startswith("manifest:") else {}
     )
 
+    def boot_passive_speed(actor, ts):
+        # Active MAX `bucket 0` speed at timestamp `ts`.
+        return max(
+            (speed for lo, hi, speed in boot_passive_windows.get(actor, ()) if lo <= ts < hi),
+            default=0.0,
+        )
+
     def boot_passive_distance(actor, start, end):
         # MovementComponent `bucket 0` (`0xc772c8`) takes MAX across active
         # permanent boot controllers (`274..277`), stacking additively with
@@ -3093,10 +3117,15 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
         sx, sz, t_s, dx_s, dz_s, mv_s, spd_s, _le = st
         dt_s = ts - t_s
         if dt_s > 0.0 and mv_s:
+            raw_dt = dt_s
             dist_s = math.hypot(dx_s - sx, dz_s - sz)
             if actor_id in slows and actor_id not in forced:
                 dt_s = slows[actor_id].seconds(t_s, ts, ms_pct.get(actor_id, 0.))
             step_s = spd_s * dt_s
+            if actor_id not in forced:
+                boot_dist = boot_passive_distance(actor_id, t_s, ts)
+                if boot_dist:
+                    step_s += boot_dist * (dt_s / raw_dt)
             if actor_id in boosts and actor_id not in forced:
                 step_s += boosts[actor_id].distance(t_s, ts)
             if dist_s <= step_s or dist_s < 1e-4:
@@ -3153,6 +3182,14 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             key = struct.unpack_from(">II", body)
             window = vanguard_active.pop(key, None)
             if window is not None:
+                window[1] = min(window[1], t)
+        if boot_passive_active and rise_scene_chunks and op == OP_ACTOR_DEATH and len(body) >= 4:
+            victim = struct.unpack_from(">I", body)[0]
+            for key in [
+                key for key in boot_passive_active
+                if key[0] == victim and buff_inst_to_def.get(key) in DEATH_CLEAR_INVENTORY_DEFS
+            ]:
+                window = boot_passive_active.pop(key)
                 window[1] = min(window[1], t)
         if boot_passive_active and op in (OP_CANCEL_BUFF, OP_TIMEOUT_BUFF) and len(body) >= 8:
             key = struct.unpack_from(">II", body)
@@ -3985,6 +4022,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                                 records, record_index, a, hero_meta[a]["team"], (pt, px, pz),
                                 hero_last_tp_death_t[a], moves[a], buff_inst_to_def, eff_ms(a),
                                 ms_timeline[a],
+                                boot_speed_at=lambda ts, actor_id=a: boot_passive_speed(actor_id, ts),
                             )
                         walk_budget += extra
                     # Unexplained snap > 5u: immediate jump (>5u and >walk_budget+1.5u in <=0.6s without dash/tp),

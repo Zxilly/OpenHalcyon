@@ -1257,14 +1257,20 @@ impl Room<'_> {
         // Official Standard Blitz captures (`shadow-policy-visibility1128/reference`,
         // `OFF_NEXT_1125`, `OFF_PREV_1125`) emit 0 boot `0x041C[18]` deltas even with T3
         // boots equipped: StatBlock[18] L1 tracks `blitz_travel` (`3 x +0.1667 = +0.500`
-        // OOC, `0.0` in combat). ARAL follows the same rule on `StatBlock[18]`: in the
-        // retail streams `ff8a37e1`, `8033dd36` and `b98d3255` every Sprint, Travel, Halcyon
-        // Chargers and War Treads grant carries only its controller buffs, never a `+0.3`/`+0.5`
+        // OOC, `0.0` in combat); OpenHalcyon Standard Blitz omits `274..277` controllers,
+        // so `bucket 0` stays `0.0` to match the wire 1:1.
+        // ARAL follows the same rule on `StatBlock[18]`: in the retail streams `ff8a37e1`,
+        // `8033dd36` and `b98d3255` every Sprint, Travel, Halcyon Chargers and War Treads
+        // grant carries only its controller buffs (`274/275/276/277`), never a `+0.3`/`+0.5`
         // `0x041C[18]` delta (`Buff_Item_Travel` 273 is gated by `IsServer()` at `Vainglory.exe
         // 0x8f3310`, whereas `274/275/276/277` run client-side without `IsServer()` at
         // `0x8f25e0`/`0x8f3480`/`0x8f0040`/`0x8efcd0`, installing `ActionSpeedBoost(bucket=0)`).
-        // Other modes add permanent `boot_speed + max(blitz, boot) travel`.
-        let (boot_and_travel, aral_boot_bucket0) = if in_standard_blitz {
+        // Sovereign's Rise emits `Buff_Item_SprintBoots (274)` for `SprintBoots` (matching
+        // retail `c65272bb` #5975..5977 and #38034..38036 with 0 `0x041C[18]`), so `SprintBoots`
+        // moves into `bucket 0` (`+0.3` outside `StatBlock[18]`). T2/T3 boots in Rise and all
+        // boots in Halcyon Fold / Blitz Revamp currently emit no `274..277` controllers and
+        // replicate permanent boot speed through `StatBlock[18]`.
+        let (boot_and_travel, boot_bucket0) = if in_standard_blitz {
             (blitz_travel, 0.)
         } else if let Layout::Aral { stage, .. } = &self.state.layout {
             // `libGameKindred.so 0xc772c8` (`ComputeSpeedBoosts`) takes MAX over `bucket 0`
@@ -1292,6 +1298,22 @@ impl Room<'_> {
                 stage.travel.speed(e.id) + self.aral_gwen_travel_speed(e.id).unwrap_or_default(),
                 bucket0,
             )
+        } else if self.is_5v5_enabled() {
+            // Retail Solo Rise (`c65272bb`) emits `BUFF 274` (`ItemSprintBoots`) with 0
+            // `0x041C[18]` for Sprint Boots (`Vainglory.exe 0x8f25e0`, `+0.3` in `bucket 0`).
+            // Keep `SprintBoots` off `StatBlock[18]` so the client never double-counts
+            // `bucket 0 + StatBlock[18]`. Any higher-tier boots (which currently replicate
+            // via `StatBlock[18]` without `275..277`) contribute only their net excess above
+            // active `bucket 0` if held simultaneously.
+            let bucket0 = if e.kind == Kind::Hero && e.has_item(crate::BasicItem::SprintBoots) {
+                self.state
+                    .shop
+                    .item_boot_move(crate::BasicItem::TravelBoots)
+            } else {
+                0.
+            };
+            let flat_boot = (e.item_stats.boot_speed - bucket0).max(0.);
+            (flat_boot + blitz_travel.max(boot_travel), bucket0)
         } else {
             (e.item_stats.boot_speed + blitz_travel.max(boot_travel), 0.)
         };
@@ -1377,8 +1399,7 @@ impl Room<'_> {
             .and_then(|cast| cast.startup_slow)
             .unwrap_or_default();
         let effective =
-            (stat18_effective + aral_boot_bucket0 * pace + action_speed_boost + river_action)
-                .max(0.)
+            (stat18_effective + boot_bucket0 * pace + action_speed_boost + river_action).max(0.)
                 * (1. - startup_slow);
         MoveSpeedSnapshot {
             base: e.stats.speed,
@@ -8188,6 +8209,104 @@ mod tests {
             (during_sprint.effective - (before_sprint.effective + 3.0)).abs() < 1e-4,
             "before={before_sprint:?} during={during_sprint:?}"
         );
+    }
+
+    #[test]
+    fn rise_sprint_boots_use_bucket0_outside_stat18_while_fold_and_blitz_match_wire() {
+        let data = halcyon_data::GameData::builtin();
+
+        // 1. Sovereign's Rise (5v5): SprintBoots emits BUFF 274 (bucket 0 = +0.3, 0 StatBlock[18])
+        //    matching retail c65272bb; upgrading to Travel/Journey moves onto StatBlock[18] cleanly.
+        let mut rise = World::from_data(37, 10, data).unwrap();
+        rise.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        rise.select_hero(0, "Ardan", data).unwrap();
+        rise.entities.set_gold(0, 50_000);
+        let shop_pos = rise.entities.position(0);
+        let mid_pos = Position { x: 0.0, y: 0.0 };
+        // Advance past opening homeguard and sample at mid-map (outside spawn homeguard).
+        rise.tick = crate::maps::sovereigns_5v5::HOMEGUARD_MATCH_START_TICKS + 40;
+        rise.entities.set_position(0, mid_pos);
+        let bare = rise.actor_move_speed_snapshot(0);
+        assert_eq!(bare.flat_bonus, 0.0);
+        assert!((bare.effective - bare.base).abs() < 1e-5);
+
+        rise.entities.set_position(0, shop_pos);
+        let sprint = rise.purchase(1, BasicItem::SprintBoots).unwrap();
+        rise.entities.set_position(0, mid_pos);
+        let with_sprint = rise.actor_move_speed_snapshot(0);
+        assert_eq!(
+            with_sprint.flat_bonus, 0.0,
+            "Rise SprintBoots (BUFF 274) must stay off StatBlock[18]: {with_sprint:?}"
+        );
+        assert!(
+            (with_sprint.effective - (bare.base + 0.3)).abs() < 1e-5,
+            "Rise SprintBoots must add +0.3 in bucket 0: {with_sprint:?}"
+        );
+        // Slows scale bucket 0 multiplicatively per libGameKindred.so 0xc9ee8c.
+        let now = rise.tick;
+        rise.entities.status_mut(0).slow_from(2, 0.5, now + 40, now);
+        let slowed = rise.actor_move_speed_snapshot(0);
+        assert_eq!(slowed.flat_bonus, 0.0);
+        assert!(
+            (slowed.effective - (bare.base + 0.3) * 0.5).abs() < 1e-5,
+            "Rise SprintBoots bucket 0 must scale by pace: {slowed:?}"
+        );
+        rise.tick = now + 45;
+        // Active SprintBoots sprint (+2.0 bucket 1) stacks additively with bucket 0 (+0.3).
+        rise.activate_item(0, sprint.granted.instance, crate::ItemTarget::SelfCast)
+            .unwrap();
+        let sprinting = rise.actor_move_speed_snapshot(0);
+        assert_eq!(sprinting.flat_bonus, 0.0);
+        assert!(
+            (sprinting.effective - (bare.base + 0.3 + 2.0)).abs() < 1e-4,
+            "Rise SprintBoots active sprint must stack with bucket 0: {sprinting:?}"
+        );
+        rise.tick += 200;
+
+        // Upgrading SprintBoots -> TravelBoots -> JourneyBoots cancels 274 and uses StatBlock[18].
+        rise.entities.set_position(0, shop_pos);
+        rise.purchase(1, BasicItem::TravelBoots).unwrap();
+        rise.entities.set_position(0, mid_pos);
+        let with_travel = rise.actor_move_speed_snapshot(0);
+        assert!(
+            (with_travel.flat_bonus - 0.8).abs() < 1e-4,
+            "Rise TravelBoots carries +0.3 boot + +0.5 OOC travel in StatBlock[18]: {with_travel:?}"
+        );
+        assert!((with_travel.effective - (bare.base + 0.8)).abs() < 1e-4);
+
+        rise.entities.set_position(0, shop_pos);
+        rise.purchase(1, BasicItem::JourneyBoots).unwrap();
+        rise.entities.set_position(0, mid_pos);
+        let with_journey = rise.actor_move_speed_snapshot(0);
+        assert!((with_journey.flat_bonus - 1.0).abs() < 1e-4);
+        assert!((with_journey.effective - (bare.base + 1.0)).abs() < 1e-4);
+
+        // Holding SprintBoots alongside JourneyBoots never double-counts (+0.3 bucket 0 + +0.2 flat = +0.5).
+        rise.entities.set_position(0, shop_pos);
+        rise.purchase(1, BasicItem::SprintBoots).unwrap();
+        rise.entities.set_position(0, mid_pos);
+        let both = rise.actor_move_speed_snapshot(0);
+        assert!(
+            (both.flat_bonus - 0.7).abs() < 1e-4,
+            "Rise JourneyBoots + SprintBoots must split +0.2 flat (+0.5 travel) and +0.3 bucket 0: {both:?}"
+        );
+        assert!((both.effective - (bare.base + 1.0)).abs() < 1e-4);
+
+        // 2. Halcyon Fold (3v3): emits no 274..277 controllers; permanent boot speed lives in StatBlock[18].
+        let mut fold = World::from_data(38, 6, data).unwrap();
+        fold.use_six_human_roster().unwrap();
+        fold.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        fold.select_hero(0, "Ardan", data).unwrap();
+        fold.use_halcyon_fold().unwrap();
+        fold.entities.set_gold(0, 50_000);
+        fold.purchase(1, BasicItem::SprintBoots).unwrap();
+        let fold_sprint = fold.actor_move_speed_snapshot(0);
+        assert!((fold_sprint.flat_bonus - 0.3).abs() < 1e-5);
+        assert!((fold_sprint.effective - (fold_sprint.base + 0.3)).abs() < 1e-5);
+        fold.purchase(1, BasicItem::JourneyBoots).unwrap();
+        let fold_journey = fold.actor_move_speed_snapshot(0);
+        assert!((fold_journey.flat_bonus - 1.0).abs() < 1e-4);
+        assert!((fold_journey.effective - (fold_journey.base + 1.0)).abs() < 1e-4);
     }
 
     #[test]
