@@ -816,7 +816,7 @@ async fn boot_upgrade_cancels_only_for_recipients_that_saw_travel_boots() {
 }
 
 #[tokio::test]
-async fn solo_aral_boot_purchase_keeps_one_scene_travel_controller() {
+async fn solo_aral_boot_purchase_reapplies_the_scene_travel_controller() {
     use halcyon_protocol::{BuffDefinition, Fields};
     let (_rooms, _, shared, _rx, opening) =
         crate::protocol_invariants_tests::confirm_solo_room("battle_royale_bots_solo", None, None);
@@ -832,10 +832,26 @@ async fn solo_aral_boot_purchase_keeps_one_scene_travel_controller() {
             })
             .count()
     };
+    let handles = |batch: &[Message]| -> Vec<u32> {
+        batch
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(app))
+                    if app.prefix.target == actor
+                        && app.prefix.definition == BuffDefinition::ItemTravel.as_raw() =>
+                {
+                    Some(app.prefix.instance)
+                }
+                _ => None,
+            })
+            .collect()
+    };
     assert_eq!(grants(&opening, BuffDefinition::ItemTravel), 1);
     let boots = room.buy(0, actor, BasicItem::TravelBoots.template());
     assert_eq!(grants(&boots, BuffDefinition::ItemTravelBoots), 1);
-    assert_eq!(grants(&boots, BuffDefinition::ItemTravel), 0);
+    // ff8a37e1 #680 and #30524 share effect 2091. A new handle would leave
+    // the client with two travel effects.
+    assert_eq!(handles(&boots), handles(&opening));
 }
 
 #[tokio::test]

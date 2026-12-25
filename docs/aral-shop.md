@@ -394,7 +394,8 @@ the half-coin and quarter-coin carry in the Hourglass receipt. Later
 income cannot change a receipt already queued for another seat.
 
 The 36 boot receipts use the following permanent effects. The initial
-ARAL scene already owns 273. An upgrade from Travel Boots cancels 275
+ARAL scene declares 273, and each purchase in the table that lists it
+applies it again under the same handle. An upgrade from Travel Boots cancels 275
 and 273, removes the speed of the current travel stacks and then consumes
 the old item. All three stacks together contribute 0.5 speed. The
 permanent boot speed has no additional flat `041C` in these receipts.

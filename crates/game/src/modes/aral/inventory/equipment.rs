@@ -327,13 +327,16 @@ pub(crate) fn append(
         .filter(|&(stat, _)| controlled(stat));
     let mut current_capacity = None;
     for &buff in effects {
-        // Both ARAL scenes declare travel once per hero, even without boots.
-        if buff == ItemTravel {
+        // The scene declares travel once per hero, even without boots, so a
+        // rejoin never repeats it. Live boot purchases apply it again under
+        // the same handle: ff8a37e1 #680 and #30524, b98d3255 #25875. No
+        // archived sale includes boots, so a sale leaves it with the scene.
+        if buff == ItemTravel && (restore || matches!(change, Change::Sell { .. })) {
             continue;
         }
-        // Only receivers that saw the component can retire its controller.
-        // The replacement tier supplies its own grant after the item receipt.
-        if buff == ItemTravelBoots
+        // Only receivers that saw the component can retire its controllers.
+        // The replacement tier supplies its own grants after the item receipt.
+        if matches!(buff, ItemTravelBoots | ItemTravel)
             && matches!(
                 change,
                 Change::Consume {
@@ -452,7 +455,7 @@ mod tests {
     use halcyon_protocol::{Fields, HeroSpawnBody};
 
     #[test]
-    fn boot_upgrades_preserve_scene_travel_and_only_cancel_observed_controllers() {
+    fn boot_purchases_reapply_scene_travel_and_only_cancel_observed_controllers() {
         for upgrade in [
             BasicItem::WarTreads,
             BasicItem::HalcyonChargers,
@@ -476,8 +479,19 @@ mod tests {
                     })
                     .count()
             };
-            assert_eq!(grants(&first, ItemTravel), 0);
+            assert_eq!(grants(&first, ItemTravel), 1);
             assert_eq!(grants(&first, ItemTravelBoots), 1);
+            let mut restored = Vec::new();
+            append(
+                &mut restored,
+                &world,
+                1,
+                BasicItem::TravelBoots,
+                Change::Restore {
+                    handle: boots.granted.instance,
+                },
+            );
+            assert_eq!(grants(&restored, ItemTravel), 0);
             for observed in [true, false] {
                 let mut mirror = ClientActorMirror::default();
                 mirror.observe_declaration(
@@ -491,7 +505,7 @@ mod tests {
                 let mut batch = Vec::new();
                 messages::append_purchase_for(&mut batch, &world, &next, true, Some(&mirror));
                 let shared = upgrade != BasicItem::JourneyBoots;
-                assert_eq!(grants(&batch, ItemTravel), 0);
+                assert_eq!(grants(&batch, ItemTravel), 1);
                 assert_eq!(grants(&batch, ItemTravelBoots), usize::from(shared));
                 let cancels = |buff| {
                     batch.iter().any(|m| {
@@ -501,7 +515,7 @@ mod tests {
                         })
                     })
                 };
-                assert!(!cancels(ItemTravel));
+                assert_eq!(cancels(ItemTravel), observed);
                 assert_eq!(cancels(ItemTravelBoots), observed);
             }
         }
