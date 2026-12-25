@@ -303,8 +303,25 @@ async fn ranked_5v5_bp_swap_draft_lifecycle_045d_to_046a_and_045b() {
             .find(|m| m.opcode == crate::wire_opcode::DraftRosterRanked)
             .expect("ranked attach must include 0x045B packet");
         let pkt = RankedDraftStatePacket::decode(&pkt_msg.body).unwrap();
-        assert_eq!(pkt.phase, RankedWirePhase::Ban);
+        assert_eq!(pkt.phase, RankedDraftPhase::Ban);
         assert!(pkt.seats[seat].present);
+        // Native ban UI reads ban_teams[active_turn - 1] (0xacc96c): first ban is turn 1.
+        assert_eq!(pkt.active_turn, 1);
+        assert_eq!(pkt.ban_teams, [1, 2, 1, 2]);
+        assert_eq!(pkt.ban_locked, [false; 4]);
+        assert_eq!(
+            pkt_msg.body[RankedDraftStatePacket::PHASE_OFFSET],
+            RankedDraftPhase::Ban.to_wire()
+        );
+        // IsLocalPlayer reads the actor wire id at row +11 (0xacce70).
+        let actor = RankedDraftStatePacket::seat_field_offset(
+            seat,
+            halcyon_protocol::draft::RankedDraftSeat::ACTOR_WIRE_ID_OFFSET,
+        );
+        assert_eq!(
+            pkt_msg.body[actor..actor + 2],
+            pkt.seats[seat].actor_wire_id.to_be_bytes()
+        );
         draft_rxs.push(rx);
     }
 
@@ -349,9 +366,20 @@ async fn ranked_5v5_bp_swap_draft_lifecycle_045d_to_046a_and_045b() {
             bad_ban.is_empty(),
             "out-of-turn ban must not mutate or echo draft state"
         );
-        // Turn 0: seat 0 bans ban_a.
+        // Turn 0: seat 0 hovers then confirms ban_a.
         r.receive(0, 0, DraftAction::SelectBan { hero_id: ban_a }.encode())
             .unwrap();
+        {
+            let hovered_pkt = r
+                .draft_5v5
+                .as_ref()
+                .unwrap()
+                .ranked_packet(&r.world, &r.picks);
+            assert_eq!(hovered_pkt.phase, RankedDraftPhase::Ban);
+            assert_eq!(hovered_pkt.active_turn, 1);
+            assert_eq!(hovered_pkt.bans[0], ban_a);
+            assert!(!hovered_pkt.ban_locked[0]);
+        }
         r.receive(0, 0, DraftAction::ConfirmBan { confirm: 1 }.encode())
             .unwrap();
         // Turn 1: seat 5 skips ban.
@@ -378,6 +406,11 @@ async fn ranked_5v5_bp_swap_draft_lifecycle_045d_to_046a_and_045b() {
         assert_eq!(draft.phase, Draft5v5Phase::Pick { turn: 0 });
         if unique_heroes {
             assert_eq!(draft.bans, [ban_a, 0, ban_b, ban_c]);
+            let packet = draft.ranked_packet(&r.world, &r.picks);
+            assert_eq!(packet.bans, [ban_a, 0, ban_b, ban_c]);
+            assert_eq!(packet.ban_locked, [true, false, true, true]);
+            assert_eq!(packet.phase, RankedDraftPhase::Pick);
+            assert_eq!(packet.active_turn, 0);
         }
     }
 
@@ -766,9 +799,11 @@ async fn ranked_3v3_fold_draft_2_bans_and_1_2_2_1_snake_picks_swap_and_loading()
             .find(|m| m.opcode == crate::wire_opcode::DraftRosterRanked)
             .expect("3v3 ranked attach must emit 0x045B");
         let pkt = RankedDraftStatePacket::decode(&pkt_msg.body).unwrap();
-        assert_eq!(pkt.phase, RankedWirePhase::Ban);
+        assert_eq!(pkt.phase, RankedDraftPhase::Ban);
         assert!(pkt.seats[seat].present);
         assert!(!pkt.seats[6].present);
+        assert_eq!(pkt.active_turn, 1);
+        assert_eq!(pkt.ban_teams, [1, 2, 0, 0]);
         draft_rxs.push(rx);
     }
 

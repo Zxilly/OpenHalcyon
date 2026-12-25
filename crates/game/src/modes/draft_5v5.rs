@@ -6,7 +6,7 @@ use halcyon_data::{EntityTemplate, GameData};
 use halcyon_protocol::DraftHeroChoice;
 use halcyon_protocol::ce::{KnownQueue, NativeMode};
 use halcyon_protocol::draft::{
-    DraftAction, RankedDraftSeat, RankedDraftStatePacket, RankedWirePhase,
+    DraftAction, RankedDraftPhase, RankedDraftSeat, RankedDraftStatePacket,
 };
 use halcyon_sim::{Kind, World};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,18 +34,22 @@ pub(crate) enum Draft5v5Phase {
 }
 
 impl Draft5v5Phase {
-    pub(crate) const fn to_wire(self) -> RankedWirePhase {
+    pub(crate) const fn to_wire(self) -> RankedDraftPhase {
         match self {
-            Self::Ban { .. } => RankedWirePhase::Ban,
-            Self::Pick { .. } => RankedWirePhase::Pick,
-            Self::Swap => RankedWirePhase::Swap,
-            Self::Complete => RankedWirePhase::Complete,
+            Self::Ban { .. } => RankedDraftPhase::Ban,
+            Self::Pick { .. } => RankedDraftPhase::Pick,
+            Self::Swap => RankedDraftPhase::Swap,
+            Self::Complete => RankedDraftPhase::Complete,
         }
     }
 
+    /// `0x045B` byte `+2133`: the client indexes `ban_teams[active_turn - 1]` during
+    /// bans (`0xacc96c`) and compares seat row `+162` minus one with it during picks
+    /// (`0xacbaa8`), so ban turns are 1-based and pick turns stay 0-based.
     pub(crate) const fn active_turn_byte(self) -> u8 {
         match self {
-            Self::Ban { turn } | Self::Pick { turn } => turn,
+            Self::Ban { turn } => turn.saturating_add(1),
+            Self::Pick { turn } => turn,
             Self::Swap | Self::Complete => 0,
         }
     }
@@ -764,10 +768,25 @@ impl Draft5v5 {
                 },
             }
         });
+        let ban_teams = std::array::from_fn(|slot| {
+            self.ban_order
+                .get(slot)
+                .and_then(|&seat| world.entities.get(seat))
+                .map_or(0, |actor| actor.team + 1)
+        });
+        let ban_locked = self.bans.map(|hero| hero != 0);
+        let mut bans = self.bans;
+        if let (Draft5v5Phase::Ban { turn }, Some(hovered)) = (self.phase, self.hovered_ban)
+            && let Some(slot) = bans.get_mut(usize::from(turn))
+        {
+            *slot = hovered;
+        }
         RankedDraftStatePacket {
             phase: self.phase.to_wire(),
             active_turn: self.phase.active_turn_byte(),
-            bans: self.bans,
+            ban_teams,
+            bans,
+            ban_locked,
             seats,
             timer_remaining_seconds: remaining,
             timer_total_seconds: self.phase_seconds(),

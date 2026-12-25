@@ -403,18 +403,22 @@ impl DraftAction {
     }
 }
 
-/// Phase marker serialized inside Ranked Ban/Pick/Swap `0x045B` snapshots.
+/// Phase byte at `+2132` of Ranked Ban/Pick/Swap `0x045B` snapshots.
+///
+/// `libGameKindred.so` copies the snapshot to draft UI `+0x1e8` (`0xacb7f8`) and
+/// compares `[ui + 0xa3c]` against these values at `0xacb9d4`, `0xacba94`,
+/// `0xaccb2c`, `0xaccb6c` and `0xaccb98`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, BinRead, BinWrite)]
 #[brw(big, repr = u8)]
 #[repr(u8)]
-pub enum RankedWirePhase {
+pub enum RankedDraftPhase {
     Ban = 1,
     Pick = 2,
     Swap = 3,
     Complete = 4,
 }
 
-impl RankedWirePhase {
+impl RankedDraftPhase {
     pub const fn from_wire(raw: u8) -> Option<Self> {
         match raw {
             1 => Some(Self::Ban),
@@ -423,6 +427,10 @@ impl RankedWirePhase {
             4 => Some(Self::Complete),
             _ => None,
         }
+    }
+
+    pub const fn to_wire(self) -> u8 {
+        self as u8
     }
 }
 
@@ -456,6 +464,21 @@ impl Default for RankedDraftSeat {
     }
 }
 
+impl RankedDraftSeat {
+    /// Row byte count (`0x82d574`: `add x8, x8, #0xa6`).
+    pub const ROW_LEN: usize = 166;
+    /// Row `+0`: nonzero when the seat is occupied (`0xacce68`).
+    pub const PRESENT_OFFSET: usize = 0;
+    /// Row `+3`: pick locked (`0xacb9a4`, UI `+0x10b`).
+    pub const LOCKED_OFFSET: usize = 3;
+    /// Row `+8`: 1-based team byte (UI `+0x2f8`).
+    pub const TEAM_OFFSET: usize = 8;
+    /// Row `+9`: BE16 hero template (`0x82d568` swap; mock draft store `0x8fcf70`).
+    pub const HERO_TEMPLATE_OFFSET: usize = 9;
+    /// Row `+11`: BE16 actor wire id passed to `IsLocalPlayer` (`0xacce70`, `0x8e1218`).
+    pub const ACTOR_WIRE_ID_OFFSET: usize = 11;
+}
+
 #[derive(Clone, Copy, BinRead, BinWrite)]
 #[brw(big)]
 struct RankedDraftSeatWire {
@@ -468,8 +491,8 @@ struct RankedDraftSeatWire {
     build_path: u8,
     reserved_7: u8,
     team: u8,
-    actor_wire_id: u16,
     hero_template: u16,
+    actor_wire_id: u16,
     reserved_13: [u8; 153],
 }
 
@@ -536,31 +559,39 @@ impl BinWrite for RankedDraftSeat {
 #[derive(BinRead, BinWrite)]
 #[brw(big)]
 struct RankedDraftStateWire {
-    reserved_0: u32,
-    phase_word: u32,
-    active_turn_word: u32,
-    reserved_12: [u32; 3],
+    ban_teams: [u8; 4],
     bans: [u32; 4],
-    reserved_40: [u8; 224],
+    ban_locked: [u8; 4],
+    reserved_seat_words: [[u32; 6]; 10],
     seats: [RankedDraftSeatWire; 10],
     reserved_1924: [u8; 200],
-    timer_remaining_seconds: f32,
     timer_total_seconds: f32,
-    reserved_2132: [u8; 2],
+    timer_remaining_seconds: f32,
+    phase: u8,
+    active_turn: u8,
 }
 
 /// Authoritative Ranked Ban/Pick/Swap snapshot encoded to `0x045B` (`DraftRosterRanked`, 2134B).
 ///
-/// Layout matches `sub_82D514` (`+4..+20` four BE32 words, `+24..+264` sixty BE32 words,
-/// ten 166-byte seat rows at `+264..+1924` with paired BE16 fields at row `+9` and `+11`,
-/// and two BE32 timers at `+2124` and `+2128`).
+/// The receiver `0x82d514` copies 2134 bytes and byte-swaps four BE32 bans at `+4..+20`,
+/// ten rows of six BE32 words at `+24..+264`, the BE16 pair at seat row `+9`/`+11`, and
+/// BE32 floats at `+2124`/`+2128`. The listener `0xacb7b8` copies the snapshot to draft UI
+/// `+0x1e8`, so UI offset `0x1e8 + n` is snapshot byte `n`: ban teams `+0` (`0xacc848`),
+/// ban locks `+20` (`0xacc87c`), phase `+2132` and active turn `+2133` (`0xacbaa4`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RankedDraftStatePacket {
-    pub phase: RankedWirePhase,
+    pub phase: RankedDraftPhase,
+    /// Ban phase: 1-based ban slot (`0xacc96c` reads `ban_teams[active_turn - 1]`).
+    /// Pick phase: 0-based pick index (`0xacbaa8` compares seat row `+162` minus one).
     pub active_turn: u8,
+    /// 1-based team that owns each ban slot (`0xacc884` compares it with the local team).
+    pub ban_teams: [u8; 4],
     pub bans: [u32; 4],
+    pub ban_locked: [bool; 4],
     pub seats: [RankedDraftSeat; 10],
+    /// Countdown that the client resynchronizes when it drifts by more than 1 s (`0xacb824`).
     pub timer_remaining_seconds: f32,
+    /// Turn duration at `+2124`; the stock draft UI does not read it.
     pub timer_total_seconds: f32,
 }
 
@@ -575,16 +606,16 @@ impl BinRead for RankedDraftStatePacket {
         let pos = reader.stream_position()?;
         let wire = RankedDraftStateWire::read_options(reader, endian, ())?;
         let phase =
-            RankedWirePhase::from_wire((wire.phase_word & 0xff) as u8).ok_or_else(|| {
-                binrw::Error::AssertFail {
-                    pos,
-                    message: "invalid ranked draft phase".into(),
-                }
+            RankedDraftPhase::from_wire(wire.phase).ok_or_else(|| binrw::Error::AssertFail {
+                pos: pos + Self::PHASE_OFFSET as u64,
+                message: "invalid ranked draft phase".into(),
             })?;
         Ok(Self {
             phase,
-            active_turn: (wire.active_turn_word & 0xff) as u8,
+            active_turn: wire.active_turn,
+            ban_teams: wire.ban_teams,
             bans: wire.bans,
+            ban_locked: wire.ban_locked.map(|locked| locked != 0),
             seats: wire.seats.map(Into::into),
             timer_remaining_seconds: wire.timer_remaining_seconds,
             timer_total_seconds: wire.timer_total_seconds,
@@ -602,24 +633,40 @@ impl BinWrite for RankedDraftStatePacket {
         _args: Self::Args<'_>,
     ) -> binrw::BinResult<()> {
         RankedDraftStateWire {
-            reserved_0: 0,
-            phase_word: u32::from(self.phase as u8),
-            active_turn_word: u32::from(self.active_turn),
-            reserved_12: [0; 3],
+            ban_teams: self.ban_teams,
             bans: self.bans,
-            reserved_40: [0; 224],
+            ban_locked: self.ban_locked.map(u8::from),
+            reserved_seat_words: [[0; 6]; 10],
             seats: self.seats.map(Into::into),
             reserved_1924: [0; 200],
-            timer_remaining_seconds: self.timer_remaining_seconds,
             timer_total_seconds: self.timer_total_seconds,
-            reserved_2132: [0; 2],
+            timer_remaining_seconds: self.timer_remaining_seconds,
+            phase: self.phase.to_wire(),
+            active_turn: self.active_turn,
         }
         .write_options(writer, endian, ())
     }
 }
 
 impl RankedDraftStatePacket {
+    /// Receiver copy length (`0x82d518`: `mov w2, #0x856`).
     pub const BODY_LEN: usize = 2134;
+    pub const BAN_SLOTS: usize = 4;
+    pub const BAN_TEAMS_OFFSET: usize = 0;
+    pub const BANS_OFFSET: usize = 4;
+    pub const BAN_LOCKED_OFFSET: usize = 20;
+    /// Ten 24-byte rows of six BE32 words (`0x82d59c..0x82d5d0`).
+    pub const SEAT_WORDS_OFFSET: usize = 24;
+    pub const SEATS_OFFSET: usize = 264;
+    pub const TIMER_TOTAL_OFFSET: usize = 2124;
+    pub const TIMER_REMAINING_OFFSET: usize = 2128;
+    pub const PHASE_OFFSET: usize = 2132;
+    pub const ACTIVE_TURN_OFFSET: usize = 2133;
+
+    /// Body offset of `field_offset` inside seat row `seat`.
+    pub const fn seat_field_offset(seat: usize, field_offset: usize) -> usize {
+        Self::SEATS_OFFSET + seat * RankedDraftSeat::ROW_LEN + field_offset
+    }
 
     pub fn encode(&self) -> Message {
         let mut body = vec![0u8; Self::BODY_LEN];
@@ -766,8 +813,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ranked_draft_state_045b_matches_static_layout_and_roundtrips() {
+    fn sample_ranked_packet() -> RankedDraftStatePacket {
         let mut seats = [RankedDraftSeat::default(); 10];
         for (i, seat) in seats.iter_mut().enumerate() {
             seat.present = true;
@@ -780,26 +826,120 @@ mod tests {
             seat.actor_wire_id = 1500 + i as u16;
             seat.hero_template = if i < 4 { 100 + i as u16 } else { u16::MAX };
         }
-        let packet = RankedDraftStatePacket {
-            phase: RankedWirePhase::Pick,
-            active_turn: 2,
+        RankedDraftStatePacket {
+            phase: RankedDraftPhase::Pick,
+            active_turn: 7,
+            ban_teams: [1, 2, 1, 2],
             bans: [110, 141, 200, 0],
+            ban_locked: [true, true, true, false],
             seats,
             timer_remaining_seconds: 24.5,
             timer_total_seconds: 30.0,
-        };
+        }
+    }
+
+    /// Independent fixture laid out from `libGameKindred.so` offsets, not from the codec.
+    fn ranked_wire_fixture() -> Vec<u8> {
+        let mut body = vec![0u8; 2134];
+        // +0..+4 ban owner teams (0xacc848), +4..+20 BE32 bans (0x82d540),
+        // +20..+24 ban locks (0xacb94c).
+        body[0..4].copy_from_slice(&[1, 2, 1, 2]);
+        for (slot, hero) in [110u32, 141, 200, 0].into_iter().enumerate() {
+            body[4 + slot * 4..8 + slot * 4].copy_from_slice(&hero.to_be_bytes());
+        }
+        body[20..24].copy_from_slice(&[1, 1, 1, 0]);
+        for seat in 0..10usize {
+            let row = 264 + seat * 166;
+            body[row] = 1;
+            body[row + 1] = seat as u8;
+            body[row + 2] = u8::from(seat < 4);
+            body[row + 3] = u8::from(seat < 2);
+            body[row + 5] = (seat % 5) as u8;
+            body[row + 6] = (seat % 3) as u8;
+            body[row + 8] = u8::from(seat >= 5) + 1;
+            let hero: u16 = if seat < 4 { 100 + seat as u16 } else { 0xffff };
+            // Row +9 hero template (0x8fcf70), row +11 actor id (0xacce70 IsLocalPlayer).
+            body[row + 9..row + 11].copy_from_slice(&hero.to_be_bytes());
+            body[row + 11..row + 13].copy_from_slice(&(1500 + seat as u16).to_be_bytes());
+        }
+        body[2124..2128].copy_from_slice(&[0x41, 0xf0, 0x00, 0x00]); // 30.0
+        body[2128..2132].copy_from_slice(&[0x41, 0xc4, 0x00, 0x00]); // 24.5
+        body[2132] = 2; // phase Pick, [ui + 0xa3c]
+        body[2133] = 7; // active turn, [ui + 0xa3d]
+        body
+    }
+
+    #[test]
+    fn ranked_draft_state_045b_matches_native_fixture_and_roundtrips() {
+        let packet = sample_ranked_packet();
         let msg = packet.encode();
         assert_eq!(msg.opcode, wire_opcode::DraftRosterRanked);
         assert_eq!(msg.body.len(), RankedDraftStatePacket::BODY_LEN);
-        assert_eq!(&msg.body[4..8], &2u32.to_be_bytes());
-        assert_eq!(&msg.body[8..12], &2u32.to_be_bytes());
-        assert_eq!(&msg.body[24..28], &110u32.to_be_bytes());
-        assert_eq!(&msg.body[264 + 9..264 + 11], &1500u16.to_be_bytes());
-        assert_eq!(&msg.body[264 + 11..264 + 13], &100u16.to_be_bytes());
-        assert_eq!(&msg.body[2124..2128], &24.5f32.to_be_bytes());
-        assert_eq!(&msg.body[2128..2132], &30.0f32.to_be_bytes());
+        assert_eq!(msg.body, ranked_wire_fixture());
         assert!(StaticActionLayout::for_opcode(msg.opcode).is_some());
-        let decoded = RankedDraftStatePacket::decode(&msg.body).unwrap();
+        let decoded = RankedDraftStatePacket::decode(&ranked_wire_fixture()).unwrap();
         assert_eq!(decoded, packet);
+    }
+
+    #[test]
+    fn ranked_draft_state_045b_named_offsets_match_native_reads() {
+        type P = RankedDraftStatePacket;
+        let body = sample_ranked_packet().encode().body;
+        assert_eq!(body[P::BAN_TEAMS_OFFSET..P::BANS_OFFSET], [1, 2, 1, 2]);
+        assert_eq!(
+            body[P::BANS_OFFSET..P::BANS_OFFSET + 4],
+            110u32.to_be_bytes()
+        );
+        assert_eq!(
+            body[P::BAN_LOCKED_OFFSET..P::SEAT_WORDS_OFFSET],
+            [1, 1, 1, 0]
+        );
+        assert!(
+            body[P::SEAT_WORDS_OFFSET..P::SEATS_OFFSET]
+                .iter()
+                .all(|&b| b == 0)
+        );
+        let hero = P::seat_field_offset(1, RankedDraftSeat::HERO_TEMPLATE_OFFSET);
+        let actor = P::seat_field_offset(1, RankedDraftSeat::ACTOR_WIRE_ID_OFFSET);
+        // 0x82d568/0x82d570 swap row +0x111 and +0x113 (body 273/275 for seat 0).
+        assert_eq!((hero, actor), (264 + 166 + 9, 264 + 166 + 11));
+        assert_eq!(body[hero..hero + 2], 101u16.to_be_bytes());
+        assert_eq!(body[actor..actor + 2], 1501u16.to_be_bytes());
+        assert_eq!(
+            body[P::seat_field_offset(9, RankedDraftSeat::TEAM_OFFSET)],
+            2
+        );
+        assert_eq!(
+            body[P::TIMER_TOTAL_OFFSET..P::TIMER_REMAINING_OFFSET],
+            30.0f32.to_be_bytes()
+        );
+        assert_eq!(
+            body[P::TIMER_REMAINING_OFFSET..P::PHASE_OFFSET],
+            24.5f32.to_be_bytes()
+        );
+        assert_eq!(body[P::PHASE_OFFSET], RankedDraftPhase::Pick.to_wire());
+        assert_eq!(body[P::ACTIVE_TURN_OFFSET], 7);
+        assert_eq!(P::ACTIVE_TURN_OFFSET + 1, P::BODY_LEN);
+        // Draft UI base +0x1e8 maps phase/turn to [x19 + 0xa3c] and [x19 + 0xa3d].
+        assert_eq!(0x1e8 + P::PHASE_OFFSET, 0xa3c);
+        assert_eq!(0x1e8 + P::ACTIVE_TURN_OFFSET, 0xa3d);
+    }
+
+    #[test]
+    fn ranked_draft_state_045b_rejects_unknown_phase_and_bad_length() {
+        for phase in [0u8, 5, 0xff] {
+            let mut body = ranked_wire_fixture();
+            body[RankedDraftStatePacket::PHASE_OFFSET] = phase;
+            assert!(RankedDraftStatePacket::decode(&body).is_err());
+        }
+        for phase in [
+            RankedDraftPhase::Ban,
+            RankedDraftPhase::Pick,
+            RankedDraftPhase::Swap,
+            RankedDraftPhase::Complete,
+        ] {
+            assert_eq!(RankedDraftPhase::from_wire(phase.to_wire()), Some(phase));
+        }
+        assert!(RankedDraftStatePacket::decode(&ranked_wire_fixture()[..2133]).is_err());
     }
 }

@@ -57,8 +57,8 @@ pub use packets::combat::{
 };
 pub use packets::lobby::draft_5v5 as draft;
 pub use packets::lobby::draft_5v5::{
-    DraftAction, DraftBuildPath, DraftPosition, RankedDraftSeat, RankedDraftStatePacket,
-    RankedWirePhase,
+    DraftAction, DraftBuildPath, DraftPosition, RankedDraftPhase, RankedDraftSeat,
+    RankedDraftStatePacket,
 };
 pub use packets::lobby::{
     self, AralRerollStateBody, AralRoster, ConfirmSceneOwnerBody, DraftCatalogEntryBody,

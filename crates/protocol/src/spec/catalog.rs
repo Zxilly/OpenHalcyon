@@ -49,8 +49,8 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::PlayerLoadedScene, direction: Direction::ServerToClient, phase: Phase::Loading,
         layout: Some(Layout { body_bytes: 72, fields: &[
             Field::new("player_uuid", 0, 64, Text),
-            Field::new("actor_id", 64, 4, U32),
-            Field::new("seat_flags", 68, 4, U32),
+            Field::new("seat_flags", 64, 4, U32),
+            Field::new("actor_id", 68, 4, U32),
         ] }) },
     Entry { opcode: Opcode::PlayerInfo, direction: Direction::ServerToClient, phase: Phase::Loading,
         layout: Some(Layout { body_bytes: 216, fields: &[
@@ -68,8 +68,9 @@ pub static CATALOG: &[Entry] = &[
         ] }) },
     Entry { opcode: Opcode::EndMatch, direction: Direction::ServerToClient, phase: Phase::Settlement,
         layout: Some(Layout { body_bytes: 5, fields: &[
-            Field::new("winning_team", 0, 1, U8),
-            Field::new("reason", 1, 4, U32),
+            Field::new("team_word_high", 0, 3, Bytes),
+            Field::new("winning_team", 3, 1, U8),
+            Field::new("reason", 4, 1, U8),
         ] }) },
     Entry { opcode: Opcode::EntitySpawn, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 122, fields: &[
@@ -576,11 +577,11 @@ pub static CATALOG: &[Entry] = &[
         ] }) },
     Entry { opcode: Opcode::Ping, direction: Direction::Bidirectional, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 22, fields: &[
-            Field::new("pos_x", 0, 4, F32),
-            Field::new("pos_y", 4, 4, F32),
-            Field::new("pos_z", 8, 4, F32),
-            Field::new("sender_actor_id", 12, 4, U32),
-            Field::new("target_actor_id", 16, 4, U32),
+            Field::new("sender_actor_id", 0, 4, U32),
+            Field::new("target_actor_id", 4, 4, U32),
+            Field::new("pos_x", 8, 4, F32),
+            Field::new("pos_y", 12, 4, F32),
+            Field::new("pos_z", 16, 4, F32),
             Field::new("ping_type", 20, 1, U8),
             Field::new("ping_tier_or_pack", 21, 1, U8),
         ] }) },
@@ -750,9 +751,14 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::Unresolved047C, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::TutorialStateChangedResponse, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 4, fields: &[
+            Field::new("state_hash_le32", 0, 4, U32Le),
+        ] }) },
     Entry { opcode: Opcode::StateChange, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 8, fields: &[
+            Field::new("target_actor_id", 0, 4, U32),
+            Field::new("state_hash_le32", 4, 4, U32Le),
+        ] }) },
     Entry { opcode: Opcode::Unresolved047F, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::AralRerollState, direction: Direction::ServerToClient, phase: Phase::Draft,
@@ -808,7 +814,14 @@ pub static CATALOG: &[Entry] = &[
             Field::new("flag_c", 21, 1, U8),
         ] }) },
     Entry { opcode: Opcode::ModifyBuffVar, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        layout: Some(Layout { body_bytes: 29, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("buff_id", 4, 4, U32),
+            Field::new("var_key_hash", 8, 4, U32),
+            Field::new("source_actor_id", 12, 4, U32),
+            Field::new("value_type", 16, 1, U8),
+            Field::new("value_le_bytes", 17, 12, Bytes),
+        ] }) },
     Entry { opcode: Opcode::SendAggroState, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 8, fields: &[
             Field::new("source_actor_id", 0, 4, U32),
@@ -830,3 +843,149 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::BroadcastSwapTarget, direction: Direction::Bidirectional, phase: Phase::Combat,
         layout: None },
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{EndMatchBody, EndMatchReason, MapPing, Message, Opcode, PlayerLoadedSceneBody};
+
+    #[test]
+    fn catalog_matches_native_offsets_for_player_loaded_scene_end_match_and_ping() {
+        // 0x03ED PlayerLoadedScene (libGameKindred.so 0x8293e4: actor_id at +68, seat_flags at +64).
+        let loaded = PlayerLoadedSceneBody::new("Guest", 7, 1502).encode();
+        let loaded_fields: Vec<_> = loaded
+            .spec_view()
+            .expect("0x03ED catalog layout")
+            .fields()
+            .map(|(f, v)| (f.name, f.offset, f.width, v))
+            .collect();
+        assert_eq!(
+            loaded_fields,
+            [
+                ("player_uuid", 0, 64, Value::Text(b"Guest")),
+                ("seat_flags", 64, 4, Value::Unsigned(7)),
+                ("actor_id", 68, 4, Value::Unsigned(1502)),
+            ]
+        );
+
+        // 0x03F1 EndMatch (libGameKindred.so 0x82bfc0: winning_team at body[3], reason at body[4]).
+        let end = EndMatchBody {
+            team_word: 2,
+            reason: EndMatchReason::Surrender,
+        }
+        .encode();
+        let end_fields: Vec<_> = end
+            .spec_view()
+            .expect("0x03F1 catalog layout")
+            .fields()
+            .map(|(f, v)| (f.name, f.offset, f.width, v))
+            .collect();
+        assert_eq!(
+            end_fields,
+            [
+                ("team_word_high", 0, 3, Value::Bytes(&[0, 0, 0])),
+                ("winning_team", 3, 1, Value::Unsigned(2)),
+                (
+                    "reason",
+                    4,
+                    1,
+                    Value::Unsigned(u32::from(EndMatchReason::Surrender.to_wire())),
+                ),
+            ]
+        );
+
+        // 0x044E Ping (libGameKindred.so 0x82b0a0 -> 0xc061a8: actor +0, target +4, pos +8..+20,
+        // selector +20, qualifier +21).
+        let ping = MapPing {
+            actor: 1500,
+            target: Some(1505),
+            position: [12.5, 0.5, -3.25],
+            selector: 7,
+            qualifier: 2,
+        }
+        .encode();
+        let ping_fields: Vec<_> = ping
+            .spec_view()
+            .expect("0x044E catalog layout")
+            .fields()
+            .map(|(f, v)| (f.name, f.offset, f.width, v))
+            .collect();
+        assert_eq!(
+            ping_fields,
+            [
+                ("sender_actor_id", 0, 4, Value::Unsigned(1500)),
+                ("target_actor_id", 4, 4, Value::Unsigned(1505)),
+                ("pos_x", 8, 4, Value::Float32Bits(12.5f32.to_bits())),
+                ("pos_y", 12, 4, Value::Float32Bits(0.5f32.to_bits())),
+                ("pos_z", 16, 4, Value::Float32Bits((-3.25f32).to_bits())),
+                ("ping_type", 20, 1, Value::Unsigned(7)),
+                ("ping_tier_or_pack", 21, 1, Value::Unsigned(2)),
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_preserves_native_little_endian_fields_for_047d_047e_and_048b() {
+        // 0x047D TutorialStateChangedResponse (0x82cf90: +0..+4 state hash LE32).
+        let hash = 0x1234_5678u32;
+        let tut = Message::known(Opcode::TutorialStateChangedResponse, hash.to_le_bytes());
+        let tut_fields: Vec<_> = tut
+            .spec_view()
+            .expect("0x047D catalog layout")
+            .fields()
+            .map(|(f, v)| (f.name, f.offset, v))
+            .collect();
+        assert_eq!(tut_fields, [("state_hash_le32", 0, Value::Unsigned(hash))]);
+
+        // 0x047E StateChange (0x82d674: +0..+4 target BE32, +4..+8 state hash LE32).
+        let mut sc_body = Vec::with_capacity(8);
+        sc_body.extend_from_slice(&1501u32.to_be_bytes());
+        sc_body.extend_from_slice(&0x89ab_cdefu32.to_le_bytes());
+        let sc = Message::known(Opcode::StateChange, sc_body);
+        let sc_fields: Vec<_> = sc
+            .spec_view()
+            .expect("0x047E catalog layout")
+            .fields()
+            .map(|(f, v)| (f.name, f.offset, v))
+            .collect();
+        assert_eq!(
+            sc_fields,
+            [
+                ("target_actor_id", 0, Value::Unsigned(1501)),
+                ("state_hash_le32", 4, Value::Unsigned(0x89ab_cdef)),
+            ]
+        );
+
+        // 0x048B ModifyBuffVar (0x82b958 -> 0xc04d1c: +0..+16 four BE32 words, +16 u8 type,
+        // +17..+29 12B LE value payload).
+        let mut bv_body = Vec::with_capacity(29);
+        bv_body.extend_from_slice(&1500u32.to_be_bytes());
+        bv_body.extend_from_slice(&42u32.to_be_bytes());
+        bv_body.extend_from_slice(&0xdead_beefu32.to_be_bytes());
+        bv_body.extend_from_slice(&1501u32.to_be_bytes());
+        bv_body.push(5); // Vec3
+        let mut le_vec3 = [0u8; 12];
+        le_vec3[0..4].copy_from_slice(&1.5f32.to_le_bytes());
+        le_vec3[4..8].copy_from_slice(&2.25f32.to_le_bytes());
+        le_vec3[8..12].copy_from_slice(&(-4.0f32).to_le_bytes());
+        bv_body.extend_from_slice(&le_vec3);
+        let bv = Message::known(Opcode::ModifyBuffVar, bv_body);
+        let bv_fields: Vec<_> = bv
+            .spec_view()
+            .expect("0x048B catalog layout")
+            .fields()
+            .map(|(f, v)| (f.name, f.offset, f.width, v))
+            .collect();
+        assert_eq!(
+            bv_fields,
+            [
+                ("actor_id", 0, 4, Value::Unsigned(1500)),
+                ("buff_id", 4, 4, Value::Unsigned(42)),
+                ("var_key_hash", 8, 4, Value::Unsigned(0xdead_beef)),
+                ("source_actor_id", 12, 4, Value::Unsigned(1501)),
+                ("value_type", 16, 1, Value::Unsigned(5)),
+                ("value_le_bytes", 17, 12, Value::Bytes(&le_vec3)),
+            ]
+        );
+    }
+}
