@@ -1,0 +1,73 @@
+{
+  "id": "rise_solo_recall_complete",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    37919,
+    37929
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Varya",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": 400.0,
+    "energy": 100.0,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "complete_recall"
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionTimeoutBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 25
+      }
+    },
+    {
+      "opcode": "ActionTeleportTo",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionCancelBuff",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 25
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

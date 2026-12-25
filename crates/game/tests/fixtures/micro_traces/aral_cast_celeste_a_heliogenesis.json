@@ -1,0 +1,68 @@
+{
+  "id": "aral_cast_celeste_a_heliogenesis",
+  "source_capture": "20260403_192414_8033dd36.jsonl",
+  "source_lines": [
+    3645,
+    3649
+  ],
+  "mode": "aral",
+  "subject_hero": "Celeste",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      10.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "x": 3.0,
+    "z": 0.0
+  },
+  "step_ticks": 6,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

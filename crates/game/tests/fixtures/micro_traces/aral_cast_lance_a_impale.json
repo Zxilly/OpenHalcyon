@@ -1,0 +1,76 @@
+{
+  "id": "aral_cast_lance_a_impale",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    6322,
+    6329
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "teammate",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      -5.0,
+      2.0
+    ],
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "x": 3.0,
+    "z": 0.0
+  },
+  "step_ticks": 12,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 3,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionStopActor",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 752
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

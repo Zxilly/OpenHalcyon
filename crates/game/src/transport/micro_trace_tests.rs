@@ -12,7 +12,7 @@ use crate::{Message, Opcode};
 use halcyon_data::{AbilityAction, AbilitySetEntry, EntityTemplate};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    AttributeChange, BuyItemBody, ConfirmSceneOwnerBody, ItemGrantBody, LevelUpBody,
+    AttributeChange, BuyItemBody, ConfirmSceneOwnerBody, ItemAction, ItemGrantBody, LevelUpBody,
     NativeBuffFlags, RequestPointAbilityBody, ResourceChange,
 };
 use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Position, TICK_HZ};
@@ -29,13 +29,14 @@ const TEAMMATE_SEAT: usize = 2;
 const DELIVERY_DEPTH: usize = 4096;
 const ROOM_SEED: u64 = 0x4d54_0045;
 const RESPAWN_LIMIT_TICKS: u64 = 90 * TICK_HZ;
+const RECALL_LIMIT_TICKS: u64 = 10 * TICK_HZ;
 /// Inventory handle of the flask every ARAL hero starts with.
 const STARTER_FLASK_INSTANCE: u32 = 2000;
 const HEALING_FLASK_BUFF: u16 = 259;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
 const BUFF_DEFINITION_OFFSET: usize = 14;
-/// Body offset of the instance named by `0x0445`.
+/// Body offset of the instance named by `0x0445` and `0x0446`.
 const CANCEL_INSTANCE_OFFSET: usize = 4;
 
 #[derive(Clone, Debug, Deserialize)]
@@ -77,7 +78,7 @@ enum Viewer {
 struct MicroPreState {
     hp: Option<f32>,
     energy: Option<f32>,
-    gold: Option<u32>,
+    gold: Option<f32>,
     position: Option<[f32; 2]>,
     items: Vec<u32>,
     active_buffs: Vec<u16>,
@@ -92,7 +93,11 @@ enum MicroAction {
     BuyItem {
         item_id: u32,
     },
-    /// `item_id` is the inventory handle carried by `0x044C`.
+    SellItem {
+        item_id: u32,
+    },
+    /// The starter flask is named by its inventory handle, any other item by
+    /// its template.
     ActivateItem {
         item_id: u32,
     },
@@ -104,6 +109,14 @@ enum MicroAction {
     CastTargetAbility {
         slot: u8,
     },
+    /// `None` learns the first rank only.
+    CastSelfAbility {
+        slot: u8,
+        rank: Option<u8>,
+    },
+    BasicAttack,
+    StartRecall,
+    CompleteRecall,
     DealLethalDamage {
         damage: f32,
     },
@@ -204,6 +217,8 @@ struct ActualPacket {
 enum ActorRoleOnWire {
     Subject,
     Target,
+    /// A projectile, which the packet names instead of its owner.
+    Other,
 }
 
 fn word(body: &[u8], offset: usize) -> Option<u32> {
@@ -460,13 +475,20 @@ impl Replay {
                 instance: STARTER_FLASK_INSTANCE,
             });
         }
-        if let MicroAction::CastPointAbility { slot, .. }
-        | MicroAction::CastTargetAbility { slot } = fixture.action
-        {
-            self.command(Command::Learn(ability_slot(slot)));
+        let learned = match fixture.action {
+            MicroAction::CastPointAbility { slot, .. }
+            | MicroAction::CastTargetAbility { slot } => Some((slot, 1)),
+            MicroAction::CastSelfAbility { slot, rank } => Some((slot, rank.unwrap_or(1))),
+            _ => None,
+        };
+        if let Some((slot, ranks)) = learned {
+            for _ in 0..ranks {
+                self.command(Command::Learn(ability_slot(slot)));
+            }
         }
         if let Some(gold) = state.gold {
-            self.grant_gold(gold);
+            self.grant_gold(gold.trunc() as u32);
+            self.grant_quarter_coins((gold.fract() * 4.) as u8);
         }
         {
             let mut room = self.client.room.lock().unwrap();
@@ -558,18 +580,52 @@ impl Replay {
             .set_gold(SUBJECT_SEAT, gold);
     }
 
+    fn grant_quarter_coins(&self, quarters: u8) {
+        let mut room = self.client.room.lock().unwrap();
+        assert!(room.world.set_wallet_quarters(self.subject, quarters));
+    }
+
     fn command(&mut self, command: Command) {
         let actor = self.subject;
         self.client.step(&[(actor, command)]);
     }
 
-    /// Purchases answer the buyer directly, before the next tick.
     fn buy(&mut self, item: u32) {
         let actor = u32::from(wire_id(self.subject));
-        let request = Message::known(
+        self.request_item(Message::known(
             Opcode::BuyItem,
             [actor.to_be_bytes(), item.to_be_bytes()].concat(),
-        );
+        ));
+    }
+
+    fn sell(&mut self, item: u32) {
+        let request = ItemAction::Sell {
+            actor: wire_id(self.subject).into(),
+            instance: self.held_instance(item),
+            suffix: &[],
+        };
+        self.request_item(request.to_message().unwrap());
+    }
+
+    fn activate(&mut self, item: u32) {
+        let request = ItemAction::Activate {
+            instance: self.held_instance(item),
+            suffix: &[],
+        };
+        self.request_item(request.to_message().unwrap());
+    }
+
+    /// Inventory handle the room gave the subject's copy of an item.
+    fn held_instance(&self, item: u32) -> u32 {
+        let kind = BasicItem::from_template(item).unwrap();
+        let room = self.client.room.lock().unwrap();
+        let inventory = &room.world.entities[SUBJECT_SEAT].inventory;
+        let held = inventory.iter().find(|held| held.kind == kind);
+        held.expect("the subject does not hold the item").instance
+    }
+
+    /// Item requests answer the sender directly, before the next tick.
+    fn request_item(&mut self, request: Message) {
         let (tick, reply) = {
             let mut room = self.client.room.lock().unwrap();
             let reply = room.receive(SUBJECT_SEAT, 1, request).unwrap();
@@ -606,9 +662,13 @@ impl Replay {
             MicroAction::BuyItem { item_id } => {
                 self.buy(item_id);
             }
-            MicroAction::ActivateItem { item_id } => {
-                self.command(Command::ActivateHealingFlask { instance: item_id });
-            }
+            MicroAction::SellItem { item_id } => self.sell(item_id),
+            MicroAction::ActivateItem {
+                item_id: STARTER_FLASK_INSTANCE,
+            } => self.command(Command::ActivateHealingFlask {
+                instance: STARTER_FLASK_INSTANCE,
+            }),
+            MicroAction::ActivateItem { item_id } => self.activate(item_id),
             MicroAction::CastPointAbility { slot, x, z } => {
                 let origin = self.subject_position();
                 let point = Position {
@@ -632,6 +692,13 @@ impl Replay {
                     target,
                 });
             }
+            MicroAction::CastSelfAbility { slot, .. } => self.command(Command::Cast {
+                slot: ability_slot(slot),
+                target: CastTarget::SelfCast,
+            }),
+            MicroAction::BasicAttack => self.command(Command::Attack(self.target)),
+            MicroAction::StartRecall => self.command(Command::Recall),
+            MicroAction::CompleteRecall => return self.complete_recall(),
             MicroAction::DealLethalDamage { damage } => self.kill(damage),
             MicroAction::GrantXp { amount } => {
                 let events = self
@@ -667,6 +734,26 @@ impl Replay {
         start
     }
 
+    /// Channel a recall and return the index of the tick that lands it.
+    fn complete_recall(&mut self) -> usize {
+        self.command(Command::Recall);
+        // The landing removes the channel buffs by instance only.
+        self.packets_since(0);
+        let actor = Some(u32::from(wire_id(self.subject)));
+        for _ in 0..RECALL_LIMIT_TICKS {
+            let start = self.client.history.len();
+            self.client.step(&[]);
+            let (_, landed) = &self.client.history[start];
+            if landed
+                .iter()
+                .any(|message| message.is(Opcode::TeleportTo) && word(&message.body, 0) == actor)
+            {
+                return start;
+            }
+        }
+        panic!("the subject did not finish the recall");
+    }
+
     /// Decode what the viewer received. The subject's client is read from one
     /// recorded tick onwards, a teammate's since the previous call.
     fn packets_since(&mut self, start: usize) -> Vec<ActualPacket> {
@@ -685,8 +772,16 @@ impl Replay {
         for message in &received {
             let detail = decode(message, &mut self.definitions);
             let actor = word(&message.body, 0);
-            let role = roles.iter().find(|(id, _)| Some(*id) == actor);
-            if let (Some(opcode), Some(&(_, actor))) = (message.known_opcode(), role) {
+            let role = roles
+                .iter()
+                .find(|(id, _)| Some(*id) == actor)
+                .map(|&(_, role)| role)
+                .or_else(|| {
+                    message
+                        .is(Opcode::FireProjectile)
+                        .then_some(ActorRoleOnWire::Other)
+                });
+            if let (Some(opcode), Some(actor)) = (message.known_opcode(), role) {
                 packets.push(ActualPacket {
                     opcode,
                     actor,
@@ -732,7 +827,7 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
             }
             Some(PacketDetail::Buff { definition })
         }
-        Some(Opcode::CancelBuff) => Some(PacketDetail::Buff {
+        Some(Opcode::CancelBuff | Opcode::TimeoutBuff) => Some(PacketDetail::Buff {
             definition: word(body, CANCEL_INSTANCE_OFFSET)
                 .and_then(|instance| definitions.get(&instance).copied()),
         }),
@@ -839,6 +934,46 @@ async fn micro_trace_aral_item_activate_flask() {
 #[tokio::test]
 async fn micro_trace_rise_solo_level_up_and_cast() {
     assert_micro_trace("rise_solo_level_up_and_cast");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_sell_hourglass() {
+    assert_micro_trace("aral_item_sell_hourglass");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_sprint_boots() {
+    assert_micro_trace("aral_item_activate_sprint_boots");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_basic_attack_ringo() {
+    assert_micro_trace("aral_basic_attack_ringo");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_ringo_b_twirling_silver() {
+    assert_micro_trace("aral_cast_ringo_b_twirling_silver");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_lance_a_impale() {
+    assert_micro_trace("aral_cast_lance_a_impale");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_celeste_a_heliogenesis() {
+    assert_micro_trace("aral_cast_celeste_a_heliogenesis");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_recall_start() {
+    assert_micro_trace("rise_solo_recall_start");
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_recall_complete() {
+    assert_micro_trace("rise_solo_recall_complete");
 }
 
 #[tokio::test]

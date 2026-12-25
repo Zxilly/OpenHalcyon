@@ -12,6 +12,24 @@ pub(in crate::abilities) fn plays_after_debit(hero: u16, slot: AbilitySlot) -> b
     )
 }
 
+/// In ff8a37e1, 40 of 52 plays of Lance A and B send debit, stop, play. The
+/// other 12 have no stop, as for a standing caster, nor do any of the 36
+/// Combat Rolls.
+fn stops_walk(hero: EntityTemplate, slot: AbilitySlot) -> bool {
+    hero == EntityTemplate::Lance && matches!(slot, AbilitySlot::A | AbilitySlot::B)
+}
+
+/// The command halts the caster between steps, so its last walk step is
+/// either the release step or the one directly before it.
+fn walked_into_cast(world: &World, index: usize) -> bool {
+    (1..=2).any(|age| {
+        world
+            .entities
+            .movement_step(index, world.tick.saturating_sub(age))
+            .is_some()
+    })
+}
+
 /// The kit commits stamina directly after the validated release and cast.
 /// Keep that debit, including rank and talent adjustments, as the only charge.
 /// A regen, a replayed balance or a different actor's cast cannot start a play.
@@ -63,7 +81,14 @@ pub(in crate::abilities) fn after_debit(
     // blink already has its own selector and must not launch a dash too.
     let dash = hero_wire::point_sub_ability(world, *id, hero, *slot, &play);
     let template = EntityTemplate::from_raw(hero)?;
-    let mut batch = Vec::with_capacity(if dash.is_some() { 4 } else { 2 });
+    let mut batch = Vec::with_capacity(if dash.is_some() { 4 } else { 3 });
+    if stops_walk(template, *slot) && walked_into_cast(world, index) {
+        batch.push(crate::replication::slots::point_move::stop(
+            world,
+            *id,
+            world.entities.position(index),
+        ));
+    }
     for message in std::iter::once(play).chain(dash) {
         let reveal = hero_wire::cast_start_reveals(template, &message);
         batch.push(message);

@@ -666,6 +666,18 @@ impl Room<'_> {
             .and_then(|_| self.scores.get(actor.checked_sub(1)? as usize))
     }
 
+    /// Restore the quarter coins of a captured wallet. The balance held by
+    /// the entity itself only counts whole coins.
+    pub fn set_wallet_quarters(&mut self, actor: u32, quarters: u8) -> bool {
+        if self.player_score(actor).is_none() {
+            return false;
+        }
+        self.state.scores[(actor - 1) as usize]
+            .gold_income
+            .last_hit_quarters = quarters % 4;
+        true
+    }
+
     pub(crate) fn record_milestone(&mut self, five: bool) {
         let mut totals = [(0u32, 0u64, 0u32); 2];
         for (idx, hero) in self

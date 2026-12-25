@@ -30,8 +30,16 @@ def level_up(actor: int, delta: int) -> bytes:
     return packet(traces.LEVEL_UP, actor, struct.pack(">I", delta))
 
 
-def buff(actor: int, definition: int) -> bytes:
-    return packet(traces.APPLY_BUFF_COMPACT, actor, bytes(10) + struct.pack(">H", definition))
+def buff(actor: int, definition: int, instance: int = 0) -> bytes:
+    return packet(traces.APPLY_BUFF_COMPACT, actor, bytes(6) + struct.pack(">IH", instance, definition))
+
+
+def removal(opcode: int, actor: int, instance: int) -> bytes:
+    return packet(opcode, actor, struct.pack(">I", instance))
+
+
+def impact(actor: int, source: int) -> bytes:
+    return packet(traces.HEALTH_IMPACT, actor, struct.pack(">If", source, -10.0))
 
 
 class ExtractMicroTracesTests(unittest.TestCase):
@@ -95,6 +103,47 @@ class ExtractMicroTracesTests(unittest.TestCase):
         spec = self.spec(rows=(0, 3), opcodes=(traces.APPLY_BUFF_COMPACT,), buffs=(259,))
         sequence = traces.expected_sequence(self.capture, spec, self.names)
         self.assertEqual([entry["matcher"] for entry in sequence], [{"kind": "buff", "definition": 259}])
+
+    def test_removed_buffs_are_named_by_grants_before_the_slice(self):
+        instance = 15458
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [
+                buff(ACTOR, 25, instance),
+                buff(OTHER, 7, instance),
+                removal(traces.TIMEOUT_BUFF, ACTOR, instance),
+                removal(traces.CANCEL_BUFF, ACTOR, instance),
+            ]
+        )
+        spec = self.spec(rows=(2, 3), opcodes=(traces.TIMEOUT_BUFF, traces.CANCEL_BUFF))
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual([entry["matcher"] for entry in sequence], [{"kind": "buff", "definition": 25}] * 2)
+
+    def test_removing_an_ungranted_buff_is_an_error(self):
+        self.write([{"dir": "S->C", "payload": removal(traces.CANCEL_BUFF, ACTOR, 9).hex()}])
+        spec = self.spec(rows=(0, 0), opcodes=(traces.CANCEL_BUFF,))
+        with self.assertRaisesRegex(traces.CaptureError, "instance 9"):
+            traces.expected_sequence(self.capture, spec, self.names)
+
+    def test_target_slices_keep_the_projectile_and_only_the_subjects_impact(self):
+        projectile, bystander = 0x122A, 0x5DD
+        self.write(
+            {"dir": "S->C", "payload": data.hex()}
+            for data in [
+                packet(traces.FIRE_PROJECTILE, projectile, bytes(16)),
+                impact(OTHER, bystander),
+                impact(bystander, ACTOR),
+                impact(OTHER, ACTOR),
+            ]
+        )
+        spec = self.spec(rows=(0, 3), opcodes=(traces.FIRE_PROJECTILE, traces.HEALTH_IMPACT), target=OTHER)
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual(
+            [(entry["opcode"], entry["actor"]) for entry in sequence],
+            [(self.names[traces.FIRE_PROJECTILE], "any"), (self.names[traces.HEALTH_IMPACT], "target")],
+        )
+        with self.assertRaisesRegex(traces.CaptureError, "0x040D"):
+            traces.expected_sequence(self.capture, spec._replace(target=None), self.names)
 
     def test_missing_opcode_and_short_capture_are_errors(self):
         self.write({"dir": "S->C", "payload": gold(ACTOR, 1.0).hex()} for _ in range(3))
