@@ -80,7 +80,11 @@ pub(crate) fn place_guards(
                                 && change.value > 0.
                         })
                         .then_some(i)
-                }) {
+                }) && !super::dash_projectile::crosses_shield_dependency(
+                    &out[anchor + 1..at],
+                    target,
+                    ActorResource::Barrier,
+                ) {
                     group.push(out.remove(at));
                 }
                 crate::modes::aral::item_debuffs::append_capacitor(

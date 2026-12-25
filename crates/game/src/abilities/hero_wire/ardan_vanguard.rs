@@ -77,6 +77,7 @@ pub(crate) fn place(
         let source = u32::from(wire_id(guard.source));
         let recipient = u32::from(wire_id(guard.target));
         let mut group = Vec::new();
+        let mut barrier_slot: Option<(usize, usize)> = None;
         let mut first = out.len();
         // #37363..37381. A self-cast can absorb damage on this very
         // tick. The 0428 / 521 reaction must follow the new barrier even
@@ -146,7 +147,7 @@ pub(crate) fn place(
                     })
                 }) {
                     first = first.min(at);
-                    group.push(out.remove(at));
+                    barrier_slot = Some((group.len(), at));
                 }
                 crate::modes::aral::item_debuffs::append_capacitor(
                     world,
@@ -163,6 +164,15 @@ pub(crate) fn place(
                     && (b.prefix.target == source || b.prefix.source == source))
         {
             first -= 1;
+        }
+        if let Some((group_pos, barrier_at)) = barrier_slot
+            && !super::dash_projectile::crosses_shield_dependency(
+                &out[first..barrier_at],
+                recipient,
+                ActorResource::Barrier,
+            )
+        {
+            group.insert(group_pos, out.remove(barrier_at));
         }
         out.splice(first..first, group);
     }

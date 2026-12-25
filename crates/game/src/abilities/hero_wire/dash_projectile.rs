@@ -8,8 +8,8 @@ use super::{
 };
 use crate::replication::messages::movement_point;
 use halcyon_protocol::{
-    ActorResource, BuffApplication, BuffExtras, BuffPrefix, Fields, ForcedMoveMode, Opcode,
-    ProjectileAction, ResourceChange,
+    ActorResource, BuffApplication, BuffExtras, BuffPrefix, Fields, ForcedMoveMode, ImpactBody,
+    Opcode, ProjectileAction, ResourceChange,
 };
 use halcyon_sim::DashProjectile as Kind;
 
@@ -169,6 +169,32 @@ impl Start {
     }
 }
 
+/// Returns `true` if any message in `messages` interacts with `target`'s shield
+/// pool (`resource`), so hoisting a `0x041D` shield delta earlier across
+/// `messages` would violate client wire causality:
+/// - a `0x041E HealthImpact` damage (`operand < 0.0`) on `target` would absorb
+///   the hoisted shield on the client when the server did not;
+/// - a `0x0430 ActorDeath` on `target` would zero the hoisted shield;
+/// - another `0x041D ModifyActorResource` on `(target, resource)` could be
+///   reordered around an absolute set or clamp boundary.
+pub(super) fn crosses_shield_dependency(
+    messages: &[Message],
+    target: u32,
+    resource: ActorResource,
+) -> bool {
+    messages.iter().any(|m| match m.known_opcode() {
+        Some(Opcode::HealthImpact) => ImpactBody::read_body(&m.body)
+            .is_ok_and(|impact| impact.target == target && impact.operand < 0.0),
+        Some(Opcode::ActorDeath) => {
+            matches!(m.fields(), Ok(Fields::ActorDeath { victim, .. }) if victim == target)
+        }
+        Some(Opcode::ModifyActorResource) => {
+            ResourceChange::read(m).is_some_and(|r| r.actor == target && r.resource() == resource)
+        }
+        _ => false,
+    })
+}
+
 fn launch_grants(frame: &mut crate::replication::SeatTickFrame, start: &Start) -> Vec<Message> {
     let actor = wire_id(start.source);
     let target = u32::from(actor);
@@ -211,14 +237,50 @@ fn launch_grants(frame: &mut crate::replication::SeatTickFrame, start: &Start) -
     };
     for &def in definitions {
         if def == BuffDefinition::BlockDebuffs {
-            buffs.extend(take(frame, &|m| {
+            let is_fortified_grant = |m: &Message| {
                 ResourceChange::read(m).is_some_and(|d| {
                     d.actor == target
                         && d.index == ActorResource::FortifiedHealth.raw()
                         && d.value > 0.
                         && d.set_mode == 0
                 })
-            }));
+            };
+            if let Some(launch_at) = frame
+                .phase3_cast_launch
+                .iter()
+                .position(|m| start.matches(m))
+            {
+                if let Some(i) = frame.phase3_cast_launch.iter().position(is_fortified_grant) {
+                    let (lo, hi) = if i < launch_at {
+                        (i + 1, launch_at)
+                    } else {
+                        (launch_at, i)
+                    };
+                    if !crosses_shield_dependency(
+                        &frame.phase3_cast_launch[lo..hi],
+                        target,
+                        ActorResource::FortifiedHealth,
+                    ) {
+                        buffs.push(frame.phase3_cast_launch.remove(i));
+                    }
+                } else if let Some(i) = frame
+                    .phase4_impacts_health
+                    .iter()
+                    .position(is_fortified_grant)
+                    && !crosses_shield_dependency(
+                        &frame.phase3_cast_launch[launch_at..],
+                        target,
+                        ActorResource::FortifiedHealth,
+                    )
+                    && !crosses_shield_dependency(
+                        &frame.phase4_impacts_health[..i],
+                        target,
+                        ActorResource::FortifiedHealth,
+                    )
+                {
+                    buffs.push(frame.phase4_impacts_health.remove(i));
+                }
+            }
         }
         if let Some(grant) = take(frame, &|m| grants(m, def)) {
             buffs.push(grant);
@@ -274,5 +336,161 @@ impl AbilityTickFrames {
                 actions.splice(at..at, batch);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::replication::SeatTickFrame;
+    use halcyon_protocol::HealthImpactType;
+
+    fn rose_start(source: u32, projectile: u32) -> Start {
+        let actor = u32::from(wire_id(source));
+        Start {
+            source,
+            projectile,
+            origin: Position { x: 1.0, y: 2.0 },
+            kind: Kind::RoseOffensive,
+            marker: marker(Kind::RoseOffensive, actor, 1001, 0.75),
+        }
+    }
+
+    fn tracked_launch(projectile: u32) -> Message {
+        packets::fire_tracked(
+            projectile,
+            PROFILE,
+            Kind::RoseOffensive as u16,
+            [16; 3],
+            0.0,
+        )
+        .expect("tracked RoseOffensive launch")
+    }
+
+    fn fortified_delta(actor: u32, value: f32) -> Message {
+        ResourceChange {
+            actor,
+            value,
+            index: ActorResource::FortifiedHealth.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message()
+    }
+
+    fn damage_impact(target: u32, source: u32, operand: f32) -> Message {
+        Message::health_impact(
+            target,
+            source,
+            operand,
+            5,
+            HealthImpactType::Weapon.raw(),
+            0,
+        )
+    }
+
+    #[test]
+    fn rose_offensive_does_not_hoist_fortified_health_before_same_tick_damage() {
+        let source = 3; // wire actor 1502 (Blackfeather in Blitz match 2)
+        let actor = u32::from(wire_id(source));
+        let start = rose_start(source, 77);
+        let mut tick_frames = AbilityTickFrames::default();
+        tick_frames.dash_starts.push(start);
+
+        let block_debuffs =
+            packets::grant_effect(actor, actor, 1002, BuffDefinition::BlockDebuffs, 0.75, None);
+        let fort_grant = fortified_delta(actor, 175.0);
+        let hit_a = damage_impact(actor, 1503, -129.732);
+        let hit_b = damage_impact(actor, 1503, -126.653);
+
+        let mut frame = SeatTickFrame::default();
+        frame.phase3_cast_launch.push(tracked_launch(77));
+        frame.phase3_cast_launch.push(block_debuffs.clone());
+        frame.phase4_impacts_health.push(hit_a.clone());
+        frame.phase4_impacts_health.push(hit_b.clone());
+        frame.phase4_impacts_health.push(fort_grant.clone());
+
+        tick_frames.place_dash_projectiles(std::slice::from_mut(&mut frame));
+
+        // The fortified grant must remain in phase4 after the pre-cast hits,
+        // never hoisted into phase3 before them.
+        assert!(
+            !frame.phase3_cast_launch.contains(&fort_grant),
+            "fortified grant must not be hoisted ahead of pre-cast 0x041E damage"
+        );
+        assert_eq!(frame.phase4_impacts_health, vec![hit_a, hit_b, fort_grant]);
+        assert!(frame.phase3_cast_launch.contains(&block_debuffs));
+    }
+
+    #[test]
+    fn rose_offensive_hoists_fortified_health_when_no_prior_damage_on_caster() {
+        let source = 3;
+        let actor = u32::from(wire_id(source));
+        let start = rose_start(source, 78);
+        let mut tick_frames = AbilityTickFrames::default();
+        tick_frames.dash_starts.push(start);
+
+        let block_debuffs =
+            packets::grant_effect(actor, actor, 1003, BuffDefinition::BlockDebuffs, 0.75, None);
+        let fort_grant = fortified_delta(actor, 175.0);
+        let other_hit = damage_impact(1503, 1500, -90.0);
+        let self_heal = damage_impact(actor, actor, 45.0);
+        let post_cast_hit = damage_impact(actor, 1503, -80.0);
+
+        let mut frame = SeatTickFrame::default();
+        frame.phase3_cast_launch.push(tracked_launch(78));
+        frame.phase3_cast_launch.push(block_debuffs.clone());
+        frame.phase4_impacts_health.push(other_hit.clone());
+        frame.phase4_impacts_health.push(self_heal.clone());
+        frame.phase4_impacts_health.push(fort_grant.clone());
+        frame.phase4_impacts_health.push(post_cast_hit.clone());
+
+        tick_frames.place_dash_projectiles(std::slice::from_mut(&mut frame));
+
+        let fort_pos = frame
+            .phase3_cast_launch
+            .iter()
+            .position(|m| m == &fort_grant)
+            .expect("fortified grant should hoist into phase3");
+        let block_pos = frame
+            .phase3_cast_launch
+            .iter()
+            .position(|m| m == &block_debuffs)
+            .expect("BlockDebuffs should stay in phase3");
+        assert!(fort_pos < block_pos);
+        assert_eq!(
+            frame.phase4_impacts_health,
+            vec![other_hit, self_heal, post_cast_hit]
+        );
+    }
+
+    #[test]
+    fn crosses_shield_dependency_blocks_death_and_same_resource_deltas() {
+        let actor = 1502;
+        let death = Message::actor_death(actor, 1503);
+        let expiry = fortified_delta(actor, -40.0);
+        let other_barrier = ResourceChange {
+            actor,
+            value: 90.0,
+            index: ActorResource::Barrier.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        assert!(crosses_shield_dependency(
+            &[death],
+            actor,
+            ActorResource::FortifiedHealth
+        ));
+        assert!(crosses_shield_dependency(
+            &[expiry],
+            actor,
+            ActorResource::FortifiedHealth
+        ));
+        assert!(!crosses_shield_dependency(
+            &[other_barrier],
+            actor,
+            ActorResource::FortifiedHealth
+        ));
     }
 }
