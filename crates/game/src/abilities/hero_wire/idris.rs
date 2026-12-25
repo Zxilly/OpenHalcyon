@@ -356,20 +356,15 @@ impl AbilityWireState {
         };
         let index = lockout_target(world, source, target)?;
         let actor = u32::from(wire_id(target));
-        if !batch.get(start).is_some_and(|hit| {
+        // Sight grants can precede the impact and spell markers can follow it.
+        let impact = batch.get(start..)?.iter().position(|hit| {
             hit.is(Opcode::HealthImpact)
                 && ImpactBody::read_body(&hit.body)
                     .is_ok_and(|body| body.target == actor && body.operand < 0.)
-        }) {
-            return None;
-        }
-        let offset = batch.len();
-        batch.push(lockout_message(self.idris_lockout_prefix(
-            world,
-            index,
-            target,
-            event_index,
-        )));
+        })?;
+        let offset = start + impact + 1;
+        let prefix = self.idris_lockout_prefix(world, index, target, event_index);
+        batch.insert(offset, lockout_message(prefix));
         Some(crate::replication::impact::TargetFeedback {
             event: event_index,
             source,

@@ -1969,14 +1969,31 @@ async fn bare_aral_observer_receives_declared_alpha_termination_and_core_charge_
             (actor, ActorResource::Hp, 0, -12.)
         );
 
-        let blast = alpha::detonate(&mut room.ability_wire, source, room.world.tick);
-        publish_visible(room, &[source], &blast);
-        let detonation = next();
-        let end = detonation[0].buff_mutation().unwrap();
-        assert_eq!(
-            (end.target, end.instance, end.change),
-            (actor, instance, BuffChange::Duration(0.))
+        let events = [HeroAbilityEvent::AlphaSelfDestruct { source }.into()];
+        let mut missing_scene = room.test_spectator(&[]);
+        publish_before_impacts(room, &events);
+        assert!(
+            bare.is_empty() && scene.is_empty() && missing.is_empty() && missing_scene.is_empty()
         );
+        room.tick_observers(&events);
+        for (rx, expected) in [
+            (&mut bare, 1),
+            (&mut scene, 1),
+            (&mut missing, 0),
+            (&mut missing_scene, 0),
+        ] {
+            let ends = std::iter::from_fn(|| rx.try_recv().ok())
+                .flatten()
+                .filter(|m| {
+                    m.buff_mutation().is_some_and(|end| {
+                        end.target == actor
+                            && end.instance == instance
+                            && end.change == BuffChange::Duration(0.)
+                    })
+                })
+                .count();
+            assert_eq!(ends, expected);
+        }
     });
 }
 

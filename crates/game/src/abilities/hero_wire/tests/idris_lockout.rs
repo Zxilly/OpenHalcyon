@@ -208,6 +208,63 @@ async fn each_idris_hit_refreshes_barrier_lockout_after_impact_without_an_extra_
 }
 
 #[tokio::test]
+async fn solar_storm_sight_precedes_the_impact_and_its_prepared_idris_lockout() {
+    let (shared, _, _, _) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Idris.as_raw(),
+        244,
+        EntityTemplate::Celeste.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    let target = room.world.entities[0].id;
+    let source = room.world.entities[5].id;
+    let hit = CombatEvent::Damage {
+        source,
+        target,
+        amount: 50.,
+        hp: 100.,
+        projectile: None,
+        effect: ImpactEffect::CelesteSolarStorm { reveal: 42 },
+        presentation: None,
+    }
+    .into();
+    let mut state = AbilityWireState::default();
+    contacts::Plan::for_events(
+        &room.world,
+        &mut state,
+        std::slice::from_ref(&hit),
+        false,
+        &[],
+    );
+    let snapshot = state.idris_lockouts[&target]
+        .snapshot(target, room.world.tick)
+        .unwrap();
+    let mut batch = Vec::new();
+    messages::append_combat(&mut batch, &room.world, &hit, |_| true);
+    let impact = batch
+        .iter()
+        .position(|m| m.is(Opcode::HealthImpact))
+        .unwrap();
+    assert!(
+        received_grant(
+            &batch[..impact],
+            wire_id(target).into(),
+            BuffDefinition::RevealToBestowersTeam.as_raw()
+        )
+        .is_some()
+    );
+    let feedback = state
+        .append_idris_lockout(&room.world, &hit, 0, &mut batch, 0)
+        .unwrap();
+    assert_eq!(feedback.offset, impact + 1);
+    assert_eq!(
+        marker(&batch[impact + 1]).prefix.instance,
+        marker(&snapshot).prefix.instance
+    );
+    assert_eq!(batch[impact + 2], celeste::storm_marker(source, target, 42));
+}
+
+#[tokio::test]
 async fn idris_hit_without_a_witness_keeps_subsequent_buff_handles_in_sync() {
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);
     let mut room = shared.lock().unwrap();

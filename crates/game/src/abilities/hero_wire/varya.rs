@@ -455,8 +455,12 @@ pub(super) fn take_quick_spear(state: &mut AbilityWireState, source: u32) -> Opt
 }
 
 /// Only these seven beam and impact definitions survive ActorDeath on their target.
-pub(super) fn clear_on_death(state: &mut AbilityWireState, victim: u32) {
-    state.varya_pulses.retain(|pulse| {
+pub(super) fn clear_on_death(
+    state: &mut AbilityWireState,
+    frames: &mut AbilityTickFrames,
+    victim: u32,
+) {
+    let survives = |pulse: &Pulse| {
         pulse.target != victim
             || matches!(
                 pulse.effect,
@@ -468,7 +472,10 @@ pub(super) fn clear_on_death(state: &mut AbilityWireState, victim: u32) {
                     | Effect::ArcBeam
                     | Effect::Impact
             )
-    });
+    };
+    state.varya_pulses.retain(survives);
+    // Observers receive these launches after ActorDeath has already cleared the victim.
+    frames.observer_beams.retain(survives);
 }
 
 pub(super) fn collect(

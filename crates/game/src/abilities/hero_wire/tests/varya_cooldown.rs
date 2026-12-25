@@ -114,6 +114,34 @@ async fn varya_death_clears_storm_but_preserves_the_released_storm_cooldown() {
 }
 
 #[tokio::test]
+async fn lethal_varya_storm_never_sends_observers_a_strike_marker_after_actor_death() {
+    let (shared, mut owner, _ally, _enemy) =
+        setup_5v5_room_with_two_peers(EntityTemplate::Varya.as_raw(), 244, 243);
+    let mut room = shared.lock().unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 1, 1]);
+    let target = u32::from(wire_id(room.world.entities[5].id));
+    let (mut observer, _) = room.test_spectator_with(&[0, 5], false);
+    room.world.entities.set_hp(5, 1.);
+    room.receive(0, 1, button(storm_selector())).unwrap();
+    for _ in 0..STORM_TICKS {
+        room.tick();
+        let live = drain_deliveries(&mut owner);
+        let seen: Vec<_> = std::iter::from_fn(|| observer.try_recv().ok())
+            .flatten()
+            .collect();
+        if let Some(death) = seen.iter().position(
+            |m| matches!(m.fields(), Ok(Fields::ActorDeath { victim, .. }) if victim == target),
+        ) {
+            let strike = BuffDefinition::VaryaStrikeHitA.as_raw();
+            assert!(received_grant(&live, target, strike).is_some());
+            assert!(received_grant(&seen[death + 1..], target, strike).is_none());
+            return;
+        }
+    }
+    panic!("observer missed the lethal storm strike");
+}
+
+#[tokio::test]
 async fn varya_storm_expiry_scales_by_rank_and_cdr() {
     check_expiry(2, 0., "000005dc14192931429600000100");
     check_expiry(3, 0.2, "000005dc14192931424000000100");

@@ -1203,7 +1203,9 @@ impl Room {
                         o.change_shields(out, actor, current)
                     }
                     Projection::AbilityUpdate(ref update) => {
-                        update.append(o.shields.entry(update.source).or_default(), out);
+                        if o.view.knows(update.source) {
+                            update.append(o.shields.entry(update.source).or_default(), out);
+                        }
                     }
                     Projection::FinishShields => {
                         for actor in self

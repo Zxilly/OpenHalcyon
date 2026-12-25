@@ -6862,7 +6862,7 @@ fn collect_event_frames(
                 state.alpha_scans.remove(&id);
                 state.vanguard_hits.retain(|hit| hit.source != id);
                 state.arc_recursions.remove(&id);
-                varya::clear_on_death(state, id);
+                varya::clear_on_death(state, &mut frames, id);
                 let mut keep_buffs = Vec::with_capacity(state.legacy_buffs.len());
                 for b in state.legacy_buffs.drain(..) {
                     if b.target_id == id {
