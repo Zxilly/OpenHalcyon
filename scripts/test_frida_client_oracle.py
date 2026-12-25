@@ -33,7 +33,7 @@ HALF_FIVE = 0x4500
 
 def hero_spawn(actor=HERO, hp=800.0, max_hp=1000.0, energy=300.0, max_energy=400.0,
                barrier=0.0, position=(10.0, 1.0, 20.0), level=1.0,
-               hp_flat=0.0, hp_amp=0.0, max_alt_hp=0.0):
+               hp_flat=0.0, hp_amp=0.0, max_alt_hp=0.0, team=1):
     body = bytearray(746)
 
     def put(form, offset, *values):
@@ -41,6 +41,7 @@ def hero_spawn(actor=HERO, hp=800.0, max_hp=1000.0, energy=300.0, max_energy=400
 
     put(">I", HeroSpawnOffset.TEMPLATE, TEMPLATE)
     put(">I", HeroSpawnOffset.ACTOR, actor)
+    put(">I", HeroSpawnOffset.TEAM, team)
     put(">3f", HeroSpawnOffset.POSITION, *position)
     put(">4f", HeroSpawnOffset.HP, hp, max_hp, hp_flat, hp_amp)
     put(">2f", HeroSpawnOffset.ALT_HP, 0.0, max_alt_hp)
@@ -48,6 +49,13 @@ def hero_spawn(actor=HERO, hp=800.0, max_hp=1000.0, energy=300.0, max_energy=400
     put(">f", HeroSpawnOffset.LEVEL, level)
     put(">f", HeroSpawnOffset.BARRIER, barrier)
     body[HeroSpawnOffset.SLOT] = SLOT
+    return bytes(body)
+
+
+def match_settings(local_actor=HERO, mode=oracle.ARAL_CASUAL_MODE):
+    body = bytearray(101)
+    struct.pack_into(">I", body, 0, local_actor)
+    body[oracle.MATCH_SETTINGS_MODE_OFFSET:oracle.MATCH_SETTINGS_MODE_OFFSET + len(mode)] = mode
     return bytes(body)
 
 
@@ -384,6 +392,68 @@ class ModelTests(unittest.TestCase):
         model.apply(3.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY))
         model.apply(3.1, oracle.OP_ACTOR_UNDEAD, struct.pack(">I", HERO))
         self.assertEqual((model.heroes[HERO].rebooting, model.heroes[HERO].hp), (False, 0.0))
+
+    def test_level_up_while_rebooting_grows_max_hp_without_scaling_alt_hp(self):
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(hp=100.0, max_hp=1000.0, max_alt_hp=600.0)),
+            (1.0, oracle.OP_ACTOR_UNDEAD, struct.pack(">I", HERO)),
+            (1.5, wire.OP_HEALTH_IMPACT, impact(-150.0)),
+            (2.0, wire.OP_LEVEL_UP, struct.pack(">II", HERO, 1)),
+        )
+        hero = model.heroes[HERO]
+        self.assertTrue(hero.rebooting)
+        self.assertAlmostEqual(hero.hp, 450.0)
+        self.assertAlmostEqual(hero.max_hp, 1100.0)
+        self.assertAlmostEqual(hero.max_energy, 440.0)
+
+    def test_attach_and_detach_track_orbit_movement_and_landing(self):
+        attach_body = struct.pack(">IIII", HERO, 0, 0, ENEMY)
+        detach_body = struct.pack(">I3f", HERO, 18.5, 1.0, -2.5)
+        model = model_of(
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn()),
+            (1.0, wire.OP_ORBIT_START, attach_body),
+        )
+        self.assertIsNone(model.heroes[HERO].settled_at)
+        self.assertTrue(model.heroes[HERO].dashing)
+        model.apply(1.5, wire.OP_ORBIT_END, detach_body)
+        landed = model.heroes[HERO]
+        self.assertEqual((landed.settled_at, landed.dashing, landed.position), (1.5, False, (18.5, 1.0, -2.5)))
+
+    def test_aral_casual_fog_masks_hidden_enemies_until_visibility_reveal(self):
+        model = model_of(
+            (0.0, wire.OP_MATCH_SETTINGS, match_settings(HERO)),
+            # Enemy spawns before local hero, matching Casual ARAL reverse spawn order.
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(actor=ENEMY, team=2, hp=900.0, position=(80.0, 1.0, 0.0))),
+            (0.0, wire.OP_HERO_SPAWN, hero_spawn(actor=HERO, team=1, hp=800.0, position=(-80.0, 1.0, 0.0))),
+        )
+        opening = {a.actor_id: a for a in oracle.vgr_sample(model, 0.5).actors}
+        self.assertEqual((opening[HERO].hp, opening[HERO].pos.x), (800.0, -80.0))
+        self.assertEqual((opening[ENEMY].hp, opening[ENEMY].energy, opening[ENEMY].pos.x), (None, None, None))
+        self.assertEqual((opening[ENEMY].max_hp, opening[ENEMY].level), (1000.0, 1))
+        # Enemy enters viewer team 1 sight via 0x042B -> bars become verifiable.
+        model.apply(1.0, wire.OP_MOD_VIS, struct.pack(">IBBBB", ENEMY, 1, 1, 1, 0))
+        model.apply(1.0, wire.OP_MOD_RES, resource(700.0, oracle.ResourceIndex.HP, set_mode=1, actor=ENEMY))
+        seen = {a.actor_id: a for a in oracle.vgr_sample(model, 1.0).actors}[ENEMY]
+        self.assertEqual((seen.hp, seen.energy), (700.0, 300.0))
+        # Enemy leaves sight -> bars masked again.
+        model.apply(2.0, wire.OP_MOD_VIS, struct.pack(">IBBBB", ENEMY, 1, 1, 0, 0))
+        hidden = {a.actor_id: a for a in oracle.vgr_sample(model, 2.0).actors}[ENEMY]
+        self.assertEqual((hidden.hp, hidden.energy, hidden.barrier, hidden.pos.x), (None, None, None, None))
+        # Death makes HP=0 globally known; respawn in enemy base re-masks until revealed.
+        model.apply(3.0, wire.OP_MOD_VIS, struct.pack(">IBBBB", ENEMY, 1, 1, 1, 0))
+        model.apply(3.5, wire.OP_ACTOR_DEATH, struct.pack(">II", ENEMY, HERO))
+        model.apply(4.0, wire.OP_ACTOR_RESPAWN, struct.pack(">I3f", ENEMY, 80.0, 1.0, 0.0))
+        respawned = {a.actor_id: a for a in oracle.vgr_sample(model, 4.0).actors}[ENEMY]
+        self.assertEqual((respawned.hp, respawned.pos.x), (None, None))
+
+    def test_amael_self_stance_persistent_buffs_clear_on_death(self):
+        dead = self.after(
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(1, 1365)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(2, 1372)),
+            (1.0, wire.OP_APPLY_BUFF_EXTENDED, grant(3, 1371)),
+            (2.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY)),
+        )
+        self.assertEqual([b.definition for b in dead.persistent_buffs], [1371])
 
     def test_buff_timeout_vs_cancel_and_timed_death_survival_flags(self):
         # Withdraw (25) and f24=0 (174) survive TimeoutBuff (0x0446); Stunned (21, f24=1) expires.

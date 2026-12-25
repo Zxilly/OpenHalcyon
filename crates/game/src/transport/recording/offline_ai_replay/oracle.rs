@@ -7,7 +7,7 @@ use crate::abilities::hero_wire::resolve_sim_buff_for_actor;
 use crate::modes::scene::hero_passives;
 use halcyon_protocol::{
     BuffChange, BuffDefinition, BuffPrefix, DeathBody, DestroyEntityBody, Fields, HeroDeathState,
-    HeroSpawnBody, Message, Opcode,
+    HeroSpawnBody, Message, NativeBuffFlags, Opcode,
 };
 use halcyon_sim::World;
 use serde::Serialize;
@@ -54,6 +54,10 @@ const DEATH_CLEAR_INVENTORY_DEFS: [BuffDefinition; 3] = [
     BuffDefinition::ItemStormguardBanner,
     BuffDefinition::ItemStormcrown,
 ];
+const DEATH_CLEAR_SELF_STANCE_DEFS: [BuffDefinition; 2] = [
+    BuffDefinition::AmaelACharged,
+    BuffDefinition::AmaelPowerReady,
+];
 
 #[derive(Clone, Copy)]
 struct TrackedWireBuff {
@@ -77,12 +81,11 @@ fn buff_client_expires_on_timeout(definition: u16) -> bool {
     if definition == BuffDefinition::Withdraw.as_raw() {
         return false;
     }
-    BuffDefinition::from_raw(definition)
-        .is_none_or(|def| def.native_flags().client_expires_on_timeout())
+    NativeBuffFlags::from_raw(definition).is_none_or(NativeBuffFlags::client_expires_on_timeout)
 }
 
 fn buff_native_survives_death(definition: u16) -> bool {
-    BuffDefinition::from_raw(definition).is_none_or(|def| def.native_flags().survives_death())
+    NativeBuffFlags::from_raw(definition).is_none_or(NativeBuffFlags::survives_death)
 }
 
 fn is_in_defs(definition: u16, defs: &[BuffDefinition]) -> bool {
@@ -284,7 +287,9 @@ impl WireBuffTracker {
                 || is_in_defs(def, &MAP_DEFS_KEPT_BY_DEATH)
                 || (buff.prefix.source == actor && def == BuffDefinition::RebootCooldown.as_raw());
         }
-        if is_in_defs(def, &DEATH_CLEAR_INVENTORY_DEFS) {
+        if is_in_defs(def, &DEATH_CLEAR_INVENTORY_DEFS)
+            || is_in_defs(def, &DEATH_CLEAR_SELF_STANCE_DEFS)
+        {
             return false;
         }
         buff.prefix.source == actor
@@ -621,5 +626,58 @@ fn wire_buff_tracker_matches_client_timeout_cancel_and_death_rules() {
             BuffDefinition::Revealed.as_raw(),
             BuffDefinition::BlitzRegeneration.as_raw(),
         ]
+    );
+}
+
+#[test]
+fn wire_buff_tracker_uses_native_flags_table_and_clears_self_stances_on_death() {
+    use halcyon_protocol::BuffApplication;
+
+    const HERO: u32 = 1500;
+    const ENEMY: u32 = 1501;
+    let grant = |instance, def: BuffDefinition, duration: f32| {
+        let mut prefix = BuffPrefix {
+            target: HERO,
+            source: HERO,
+            duration_bits: 0,
+            instance,
+            definition: def.as_raw(),
+        };
+        prefix.set_duration(duration);
+        BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+
+    let mut tracker = WireBuffTracker::default();
+    tracker.observe(
+        0,
+        &[
+            grant(1, BuffDefinition::BlitzRegeneration, -1.0),
+            grant(2, BuffDefinition::IdrisPostAbilityBonuses, 1.2),
+            grant(3, BuffDefinition::AmaelACharged, -1.0),
+            grant(4, BuffDefinition::AmaelPowerReady, -1.0),
+        ],
+    );
+    assert_eq!(
+        tracker.active_defs(HERO, 0),
+        vec![
+            BuffDefinition::BlitzRegeneration.as_raw(),
+            BuffDefinition::IdrisPostAbilityBonuses.as_raw(),
+            BuffDefinition::AmaelACharged.as_raw(),
+            BuffDefinition::AmaelPowerReady.as_raw(),
+        ]
+    );
+    // IdrisPostAbilityBonuses (825, absent from BuffDefinition::from_raw) must
+    // still consult NATIVE_BUFF_FLAGS (f2c=0) and clear on death alongside Amael
+    // self-applied stances (1365/1372).
+    tracker.observe(10, &[Message::actor_death(HERO, ENEMY)]);
+    assert_eq!(
+        tracker.active_defs(HERO, 10),
+        vec![BuffDefinition::BlitzRegeneration.as_raw()]
     );
 }

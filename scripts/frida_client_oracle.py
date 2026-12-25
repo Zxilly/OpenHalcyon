@@ -403,6 +403,8 @@ class ActorState:
     alt_hp_layers: Optional[StatLayers] = None
     max_alt_hp: Optional[float] = None
     rebooting: bool = False
+    team: Optional[int] = None
+    visible_to_viewer: bool = True
 
 
 class LevelGrowth(NamedTuple):
@@ -491,6 +493,7 @@ class HeroSpawnOffset(IntEnum):
 
     TEMPLATE = 0
     ACTOR = 8
+    TEAM = 12
     POSITION = 18
     HP = 42
     ALT_HP = 58
@@ -504,6 +507,9 @@ class HeroSpawnOffset(IntEnum):
 
 
 HERO_SPAWN_MIN_BYTES = 350
+MATCH_SETTINGS_MODE_OFFSET = 32
+MATCH_SETTINGS_MODE_END = 100
+ARAL_CASUAL_MODE = b"*GameMode_Aral_Casual*"
 OP_ACTOR_UNDEAD = 0x042F
 OP_MODIFY_BUFF_STACK = 0x0443
 MAX_HERO_LEVEL = 12
@@ -517,6 +523,8 @@ F32_ACTOR = struct.Struct(">I3f")
 ACTOR_INSTANCE = struct.Struct(">II")
 # actor, source, value, index, layer, set_mode
 MODIFY_ATTRIBUTE = struct.Struct(">IIfBBB")
+# actor, viewer_index, state, mask0, mask1
+MODIFY_VISIBILITY = struct.Struct(">IBBBB")
 
 # Persistent grants the client folds into an existing controller, as modelled by
 # WireClientModel in crates/game/src/transport/sync_equivalence_tests.rs.
@@ -530,6 +538,8 @@ REAPPLY_REFRESH_DEFS = frozenset({
 })
 # River aura checker and river lockout, granted by the map.
 MAP_DEFS_KEPT_BY_DEATH = frozenset({186, 187})
+# Self-applied persistent combat stances cleared on death (f2c=0, not passives).
+DEATH_CLEAR_SELF_STANCE_DEFS = frozenset({1365, 1372})
 SKYE_TARGET_LOCK_DEF = 602
 SKYE_HARD_LOCK_DEF = 603
 
@@ -586,15 +596,23 @@ class WireHeroModel(Authority):
         self.heroes: Dict[int, ActorState] = {}
         self.last_record_time = 0.0
         self.slots: Dict[int, int] = {}
+        self.local_actor: Optional[int] = None
+        self.viewer_team: Optional[int] = None
+        self.fog_masked: bool = False
+        self._visibility_seen: set = set()
         self._handlers = {
+            wire.OP_MATCH_SETTINGS: self._match_settings,
             wire.OP_HERO_SPAWN: self._hero_spawn,
             wire.OP_MOVE_TO: self._move_by_slot,
             wire.OP_SRV_MOVE: self._move_by_slot,
             wire.OP_MOVE_AND_FACE: self._move_actor,
             wire.OP_AUTO_MOVE: self._auto_move,
+            wire.OP_ORBIT_START: self._attach_to_actor,
+            wire.OP_ORBIT_END: self._detach_from_actor,
             wire.OP_STOP_ACTOR: self._stop,
             wire.OP_TELEPORT_TO: self._teleport,
             wire.OP_MOVE_CORR: self._correct_position,
+            wire.OP_MOD_VIS: self._modify_visibility,
             wire.OP_MOD_ATTR: self._modify_attribute,
             wire.OP_MOD_RES: self._modify_resource,
             wire.OP_HEALTH_IMPACT: self._health_impact,
@@ -642,6 +660,18 @@ class WireHeroModel(Authority):
 
     # Placement and movement
 
+    def _match_settings(self, _at: float, body: bytes) -> None:
+        if len(body) < 4:
+            return
+        self.local_actor = struct.unpack_from(">I", body, 0)[0]
+        if len(body) >= MATCH_SETTINGS_MODE_OFFSET:
+            mode = body[MATCH_SETTINGS_MODE_OFFSET:MATCH_SETTINGS_MODE_END].split(b"\0", 1)[0]
+            if mode == ARAL_CASUAL_MODE:
+                self.fog_masked = True
+        local = self.heroes.get(self.local_actor)
+        if local is not None and local.team is not None:
+            self.viewer_team = local.team
+
     def _hero_spawn(self, at: float, body: bytes) -> None:
         if len(body) < HERO_SPAWN_MIN_BYTES:
             raise struct.error(f"{len(body)}-byte HeroSpawn")
@@ -654,6 +684,7 @@ class WireHeroModel(Authority):
             return current, StatLayers(base, flat, amp)
 
         actor = struct.unpack_from(">I", body, HeroSpawnOffset.ACTOR)[0]
+        team = struct.unpack_from(">I", body, HeroSpawnOffset.TEAM)[0]
         hp, hp_layers = pool(HeroSpawnOffset.HP)
         _alt_hp, alt_hp_layers = pool(HeroSpawnOffset.ALT_HP)
         energy, energy_layers = pool(HeroSpawnOffset.ENERGY)
@@ -662,8 +693,25 @@ class WireHeroModel(Authority):
             self.anchors.append(ServerAnchor(wire.OP_HERO_SPAWN, actor, at))
         if len(body) > HeroSpawnOffset.SLOT:
             self.slots[body[HeroSpawnOffset.SLOT]] = actor
+        if actor == self.local_actor and team:
+            self.viewer_team = team
+            if self.fog_masked:
+                for other_id, other in list(self.heroes.items()):
+                    if (
+                        other.team is not None
+                        and other.team != team
+                        and other_id not in self._visibility_seen
+                        and other.visible_to_viewer
+                    ):
+                        self._commit(at, replace(other, visible_to_viewer=False, settled_at=None))
         death_state = struct.unpack_from(">I", body, HeroSpawnOffset.DEATH_STATE)[0]
         life = LifeState.ALIVE if death_state == 0 else LifeState.DYING
+        if known is not None:
+            visible = known.visible_to_viewer
+        elif self.fog_masked and self.viewer_team is not None and team != self.viewer_team:
+            visible = False
+        else:
+            visible = True
         self._commit(at, ActorState(
             actor_id=actor,
             template=struct.unpack_from(">I", body, HeroSpawnOffset.TEMPLATE)[0],
@@ -684,8 +732,10 @@ class WireHeroModel(Authority):
             alt_hp_layers=alt_hp_layers,
             max_alt_hp=alt_hp_layers.total(),
             rebooting=False if known is None else known.rebooting,
+            team=team,
+            visible_to_viewer=visible,
             # A repeated declaration does not end movement or remove buffs.
-            settled_at=at if known is None else known.settled_at,
+            settled_at=(at if visible else None) if known is None else known.settled_at,
             persistent_buffs=() if known is None else known.persistent_buffs,
             timed_grants=() if known is None else known.timed_grants,
         ))
@@ -698,6 +748,31 @@ class WireHeroModel(Authority):
 
     def _auto_move(self, at: float, body: bytes) -> None:
         self._start_moving(at, struct.unpack_from(">I", body)[0], dashing=True)
+
+    def _attach_to_actor(self, at: float, body: bytes) -> None:
+        self._start_moving(at, struct.unpack_from(">I", body)[0], dashing=True)
+
+    def _detach_from_actor(self, at: float, body: bytes) -> None:
+        actor, x, y, z = F32_ACTOR.unpack_from(body)
+        hero = self.heroes.get(actor)
+        if hero is not None and hero.life is LifeState.ALIVE:
+            self._commit(at, self._place(at, hero, Position(x, y, z)))
+
+    def _modify_visibility(self, at: float, body: bytes) -> None:
+        if not self.fog_masked or self.viewer_team is None or len(body) < MODIFY_VISIBILITY.size:
+            return
+        actor, viewer_index, state, mask0, _mask1 = MODIFY_VISIBILITY.unpack_from(body)
+        if viewer_index != self.viewer_team:
+            return
+        hero = self.heroes.get(actor)
+        if hero is None or hero.team is None or hero.team == self.viewer_team:
+            return
+        self._visibility_seen.add(actor)
+        visible = state != 0 and (mask0 & state) == state
+        if visible == hero.visible_to_viewer:
+            return
+        settled_at = hero.settled_at if visible else None
+        self._commit(at, replace(hero, visible_to_viewer=visible, settled_at=settled_at))
 
     def _start_moving(
         self, at: float, actor: Optional[int], *, dashing: Optional[bool] = None
@@ -868,7 +943,7 @@ class WireHeroModel(Authority):
 
     @staticmethod
     def _survives_death(hero: ActorState, buff: PersistentBuff) -> bool:
-        if buff.definition in wire.DEATH_CLEAR_INVENTORY_DEFS:
+        if buff.definition in wire.DEATH_CLEAR_INVENTORY_DEFS or buff.definition in DEATH_CLEAR_SELF_STANCE_DEFS:
             return False
         # A hero's own persistent buffs are passives, equipment and map tuning.
         # The keyframes of retail capture c65272bb still list them on dead heroes.
@@ -891,6 +966,12 @@ class WireHeroModel(Authority):
         self.anchors.append(ServerAnchor(wire.OP_ACTOR_RESPAWN, actor, at))
         hero = self.heroes.get(actor)
         if hero is not None:
+            enemy_fog = (
+                self.fog_masked
+                and self.viewer_team is not None
+                and hero.team is not None
+                and hero.team != self.viewer_team
+            )
             hero = replace(
                 hero,
                 alive=True,
@@ -898,8 +979,12 @@ class WireHeroModel(Authority):
                 rebooting=False,
                 hp=hero.max_hp,
                 energy=hero.max_energy,
+                visible_to_viewer=False if enemy_fog else hero.visible_to_viewer,
             )
-            self._commit(at, self._place(at, hero, Position(x, y, z)))
+            placed = self._place(at, hero, Position(x, y, z))
+            if enemy_fog:
+                placed = replace(placed, settled_at=None)
+            self._commit(at, placed)
 
     def _level_up(self, at: float, body: bytes) -> None:
         actor, levels = struct.unpack_from(">II", body)
@@ -936,7 +1021,13 @@ class WireHeroModel(Authority):
                 )
             return current, maximum, updated
 
-        hp, max_hp, hp_layers = grown(hero.hp, hero.hp_layers, growth.hp)
+        if hero.rebooting:
+            # During Alpha's Reboot (`0x042F`), `hero.hp` holds the alternate reboot pool,
+            # so normal `0x0434 LevelUp` grows `max_hp` base without scaling `hero.hp`.
+            hp_layers = hero.hp_layers._replace(base=hero.hp_layers.base + growth.hp * gained)
+            hp, max_hp = hero.hp, hp_layers.total()
+        else:
+            hp, max_hp, hp_layers = grown(hero.hp, hero.hp_layers, growth.hp)
         energy, max_energy, energy_layers = grown(hero.energy, hero.energy_layers, growth.energy)
         self._commit(at, replace(
             hero, level=level, hp=hp, max_hp=max_hp, hp_layers=hp_layers,
@@ -1530,13 +1621,20 @@ def vgr_sample(model: WireHeroModel, at: float) -> StateSnapshot:
             b.definition for b in state.timed_grants
             if b.expires > wire_time or b.definition == WITHDRAW_BUFF_DEF
         )
+        visible = state.visible_to_viewer
         actors.append(ClientActor(
             actor_id=actor_id, template_id=state.template,
-            pos=state.position if state.alive and state.settled_at is not None else Position(None, None, None),
-            hp=state.hp, max_hp=state.max_hp, energy=state.energy if state.alive else None,
+            pos=(
+                state.position
+                if visible and state.alive and state.settled_at is not None
+                else Position(None, None, None)
+            ),
+            hp=state.hp if (visible or not state.alive) else None,
+            max_hp=state.max_hp,
+            energy=state.energy if (visible and state.alive) else None,
             max_energy=state.max_energy,
-            barrier=state.barrier if state.alive else None,
-            fortified=state.fortified if state.alive else None,
+            barrier=state.barrier if (visible and state.alive) else None,
+            fortified=state.fortified if (visible and state.alive) else None,
             gold=state.gold, level=state.level,
             active_buffs=frozenset(), buff_defs=frozenset(definitions),
         ))
