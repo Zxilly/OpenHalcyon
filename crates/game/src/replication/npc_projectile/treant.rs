@@ -70,23 +70,31 @@ fn launch_on_death(room: &mut Room, id: u32, killer: u32, frames: &mut [SeatTick
     let victim = u32::from(wire_id(id));
     let source = u32::from(wire_id(killer));
     let projectile = room.ability_wire.projectile_ids.allocate();
+    // #23484..23487 and #42067..42069: the corpse reveal comes first.
+    let behind_death = |batch: &[Message]| {
+        batch
+            .iter()
+            .position(|m| {
+                m.is(Opcode::ActorDeath)
+                    && DeathBody::read_body(&m.body)
+                        .is_ok_and(|d| d.victim == victim && d.source == source)
+            })
+            .map(|index| after_death_reveal(batch, index, victim))
+    };
+    let shot = |view: &View| fire(view, id, killer, projectile, TreantOrbSelector::Recovery);
     for (view, frame) in room.scene_views.iter().zip(frames.iter_mut()) {
         let batch = &mut frame.phase4_impacts_health;
-        let Some(index) = batch.iter().position(|m| {
-            m.is(Opcode::ActorDeath)
-                && DeathBody::read_body(&m.body)
-                    .is_ok_and(|d| d.victim == victim && d.source == source)
-        }) else {
-            continue;
-        };
-        if let Some(message) = fire(view, id, killer, projectile, TreantOrbSelector::Recovery) {
-            // #23484..23487 and #42067..42069: the corpse reveal comes first.
-            let next = after_death_reveal(batch, index, victim);
+        if let Some(next) = behind_death(batch)
+            && let Some(message) = shot(view)
+        {
             batch.insert(next, message);
         }
     }
-    room.project_observer_scenes(|view| {
-        fire(view, id, killer, projectile, TreantOrbSelector::Recovery).map(|msg| vec![msg])
+    room.splice_observer_scenes(|view, batch| {
+        if let Some(message) = shot(view) {
+            let next = behind_death(batch).unwrap_or(batch.len());
+            batch.insert(next, message);
+        }
     });
 }
 
@@ -141,6 +149,27 @@ mod tests {
         assert!(fire(&view, 18, 7707, 12194, TreantOrbSelector::Recovery).is_none());
     }
 
+    #[test]
+    fn c65272bb_camp_corpse_reveal_matches_the_recorded_bytes() {
+        const TREANT: u32 = 9205 - 1499;
+        const INSTANCE: u32 = 0x2fa0;
+        let reveal = crate::replication::attack_reveal_buff_message(
+            TREANT,
+            INSTANCE,
+            BuffDefinition::Revealed,
+        )
+        .unwrap();
+        assert!(reveal.is(Opcode::ApplyBuffCompact));
+        // c65272bb #23486: the corpse is both target and source.
+        assert_eq!(
+            reveal.body,
+            [
+                0, 0, 0x23, 0xf5, 0, 0, 0x23, 0xf5, 0x40, 0x66, 0, 0, 0x2f, 0xa0, 0, 0x3d, 0, 0, 0,
+                0, 0, 0
+            ]
+        );
+    }
+
     fn is_grant(message: &Message, target: u32, definition: BuffDefinition) -> bool {
         message.is(Opcode::ApplyBuffCompact)
             && matches!(message.fields(), Ok(Fields::BuffApplication(grant))
@@ -193,6 +222,15 @@ mod tests {
             order_treant_orbs(&mut batch);
             assert_eq!(bytes(&batch), bytes(&expected));
 
+            // Observers collect the grant after the whole combat frame.
+            let mut batch = vec![boots.clone()];
+            batch.extend(kill.iter().cloned());
+            batch.push(shot.clone());
+            batch.extend(other.iter().cloned());
+            batch.push(orb.clone());
+            order_treant_orbs(&mut batch);
+            assert_eq!(bytes(&batch), bytes(&expected));
+
             // The treant may also be the later of the two kills.
             let mut batch = vec![orb.clone()];
             batch.extend(other.iter().chain(&kill).cloned());
@@ -234,6 +272,7 @@ mod tests {
                 .unwrap();
             let victim = room.world.entities[index].id;
             let killer = room.world.entities[0].id;
+            let mut observer = room.test_spectator(&[0, index]);
             let camp_slot = room.scene_views[0].slot(victim).unwrap();
             let hero_slot = room.scene_views[0].slot(killer).unwrap();
             let pos = room.world.entities.position(index);
@@ -266,6 +305,9 @@ mod tests {
                 .collect();
             let hero = u32::from(wire_id(killer));
             let camp = u32::from(wire_id(victim));
+            let observed: Vec<_> = std::iter::from_fn(|| observer.try_recv().ok())
+                .flatten()
+                .collect();
             let death = batch
                 .iter()
                 .position(|m| {
@@ -275,6 +317,48 @@ mod tests {
                         })
                 })
                 .unwrap();
+            let is_reveal = |m: &Message| is_grant(m, camp, BuffDefinition::Revealed);
+            assert!(is_reveal(&batch[death + 1]));
+            // A camp that fought back also carries its earlier attack reveal.
+            assert_eq!(batch[death..].iter().filter(|m| is_reveal(m)).count(), 1);
+            // 0430, 043E/61, the stat orb if any and the recovery shot stay
+            // contiguous for seats and observers alike.
+            let orb = match template {
+                EntityTemplate::CrystalTreant => Some(BuffDefinition::JungleCrystalOrb5v5),
+                EntityTemplate::WeaponTreant => Some(BuffDefinition::JungleWeaponOrb5v5),
+                _ => None,
+            };
+            let recovers = orb.is_some() || template == EntityTemplate::GoldTreant;
+            let kill_len = 2 + usize::from(orb.is_some()) + usize::from(recovers);
+            for stream in [&batch, &observed] {
+                let start = stream
+                    .iter()
+                    .position(|m| {
+                        m.is(Opcode::ActorDeath)
+                            && DeathBody::read_body(&m.body).is_ok_and(|d| d.victim == camp)
+                    })
+                    .unwrap();
+                let kill = &stream[start..start + kill_len];
+                assert!(is_reveal(&kill[1]));
+                if let Some(orb) = orb {
+                    assert!(is_grant(&kill[2], hero, orb));
+                    assert_eq!(stream.iter().filter(|m| is_grant(m, hero, orb)).count(), 1);
+                }
+                let shots = |records: &[Message]| {
+                    records
+                        .iter()
+                        .filter(|m| m.is(Opcode::FireProjectile))
+                        .filter(|m| {
+                            matches!(
+                                ProjectileAction::read_body(Opcode::FireProjectile, &m.body),
+                                Some(ProjectileAction::FireTracked(f)) if f.profile_word == PROFILE
+                            )
+                        })
+                        .count()
+                };
+                assert_eq!(shots(stream), usize::from(recovers));
+                assert_eq!(shots(&kill[kill_len - 1..]), usize::from(recovers));
+            }
             let payments: Vec<_> = batch
                 .iter()
                 .enumerate()
@@ -323,13 +407,8 @@ mod tests {
                     | EntityTemplate::GoldTreant
                     | EntityTemplate::WeaponTreant
             ) {
-                // 0430, the corpse's 043E/61 if it was sent, the stat orb, then the shot.
+                // 0430, the corpse's 043E/61, the stat orb, then the shot.
                 let next = after_death_reveal(&batch, death, camp);
-                let orb = match template {
-                    EntityTemplate::CrystalTreant => Some(BuffDefinition::JungleCrystalOrb5v5),
-                    EntityTemplate::WeaponTreant => Some(BuffDefinition::JungleWeaponOrb5v5),
-                    _ => None,
-                };
                 let shot = next + usize::from(orb.is_some());
                 if let Some(orb) = orb {
                     let grants: Vec<_> = batch

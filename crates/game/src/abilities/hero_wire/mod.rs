@@ -1012,35 +1012,40 @@ fn is_recovery_orb(message: &Message) -> bool {
 /// Solo Rise c65272bb #23484..23487 and #35341..35344: 0430, the corpse's
 /// 043E/61, the last hitter's 043E/1066, then the recovery projectile. Buff
 /// grants are collected with the casts, so move the orb behind the death.
+/// Observers receive the grant last instead, so move it back to the death.
 pub(crate) fn order_treant_orbs(batch: &mut [Message]) {
-    for orb in (0..batch.len()).rev() {
+    let mut cursor = batch.len();
+    while cursor > 0 {
+        cursor -= 1;
+        let orb = cursor;
         let Some(hero) = treant_orb_owner(&batch[orb]) else {
             continue;
         };
         if batch.get(orb + 1).is_some_and(is_recovery_orb) {
             continue;
         }
-        let mut end = None;
-        for index in orb + 1..batch.len() {
+        // The first index behind each of this hero's kills.
+        let after_kill = |index: usize| {
             if !batch[index].is(crate::Opcode::ActorDeath) {
-                continue;
+                return None;
             }
-            let Ok(death) = halcyon_protocol::DeathBody::read_body(&batch[index].body) else {
-                continue;
-            };
-            if death.source != hero {
-                continue;
+            let death = halcyon_protocol::DeathBody::read_body(&batch[index].body).ok()?;
+            (death.source == hero).then(|| after_death_reveal(batch, index, death.victim))
+        };
+        // The same hero may finish another unit on this tick. Only the
+        // treant's own death is followed by the recovery projectile.
+        let treant = |next: &usize| batch.get(*next).is_some_and(is_recovery_orb);
+        let mut later = (orb + 1..batch.len()).filter_map(after_kill);
+        let own = later.clone().find(treant);
+        let earlier = (0..orb).rev().filter_map(after_kill).find(treant);
+        match (own, earlier, later.next_back()) {
+            (Some(next), ..) | (None, None, Some(next)) => batch[orb..next].rotate_left(1),
+            (None, Some(next), _) => {
+                batch[next..=orb].rotate_right(1);
+                // An unvisited record moved into the orb's old position.
+                cursor += 1;
             }
-            let next = after_death_reveal(batch, index, death.victim);
-            end = Some(next);
-            // The same hero may finish another unit on this tick. Only the
-            // treant's own death is followed by the recovery projectile.
-            if batch.get(next).is_some_and(is_recovery_orb) {
-                break;
-            }
-        }
-        if let Some(end) = end {
-            batch[orb..end].rotate_left(1);
+            (None, None, None) => {}
         }
     }
 }

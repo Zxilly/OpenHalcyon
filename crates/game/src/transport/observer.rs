@@ -53,11 +53,14 @@ pub(crate) struct SpectatorHistory {
     pub(crate) replaying_past: bool,
     pub(crate) seek_pending: bool,
     pub(crate) control_epoch: u64,
+    /// Sends collected for one combined flush, see [`Room::hold_observers`].
+    held: Option<Batch>,
 }
 
 impl Default for SpectatorHistory {
     fn default() -> Self {
         Self {
+            held: None,
             frames: VecDeque::new(),
             total_bytes: 0,
             next_seq: 0,
@@ -283,6 +286,10 @@ impl Observer {
 
     fn record_and_send(&self, tick: u64, batch: Batch) -> bool {
         if batch.is_empty() {
+            return true;
+        }
+        if let Some(held) = &mut self.history.lock().unwrap().held {
+            held.extend(batch);
             return true;
         }
         let Some(tx) = &self.live else {
@@ -1494,6 +1501,47 @@ impl Room {
                 return observer.record_and_send(tick, batch);
             }
             true
+        });
+    }
+    /// Collect this tick's remaining sends, so that records produced by
+    /// separate passes can be ordered together like a seat's single flush.
+    pub(crate) fn hold_observers(&mut self) {
+        for observer in self.observers.values() {
+            if observer.live.is_some() {
+                let mut history = observer.history.lock().unwrap();
+                history.held.get_or_insert_default();
+            }
+        }
+    }
+    pub(crate) fn release_observers(&mut self, order: impl Fn(&mut [Message])) {
+        let tick = self.world.tick;
+        self.observers.retain(|_, observer| {
+            let held = observer.history.lock().unwrap().held.take();
+            let Some(mut batch) = held else {
+                return true;
+            };
+            order(&mut batch);
+            observer.record_and_send(tick, batch)
+        });
+    }
+    /// Like [`Self::project_observer_scenes`], but a held observer's
+    /// projector can place its records within the pending batch.
+    pub(crate) fn splice_observer_scenes(
+        &mut self,
+        splice: impl Fn(&tower_aggro::View, &mut Batch),
+    ) {
+        let tick = self.world.tick;
+        self.observers.retain(|_, observer| {
+            if observer.live.is_none() || observer.scene.is_none() {
+                return true;
+            }
+            if let Some(held) = &mut observer.history.lock().unwrap().held {
+                splice(&observer.view, held);
+                return true;
+            }
+            let mut batch = Batch::new();
+            splice(&observer.view, &mut batch);
+            observer.record_and_send(tick, batch)
         });
     }
     pub(crate) fn publish_observer_item(

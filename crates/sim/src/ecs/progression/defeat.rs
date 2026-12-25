@@ -280,6 +280,11 @@ impl Room<'_> {
             self.flush_pending_energy_and_clear_regen(i, events);
         }
         events.push(LifecycleEvent::Death { id, killer: src }.into());
+        // All ten c65272bb camp kills reveal the corpse directly after 0430,
+        // ahead of any treant reward and the bounty (#23485..#23488).
+        if kind == Kind::Neutral && self.is_solo_rise() {
+            self.reveal_lane_death(id, events);
+        }
         Rule::run(ON_DEATH, self, i, &defeat, output);
         let events = output.tail();
         if kind == Kind::Tower {
@@ -303,5 +308,93 @@ impl Room<'_> {
             self.entities.sync_visibility_flags(i, self.state.tick);
         }
         defeat
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        CombatEvent, CombatFeedback, DamageSchool, Event, Kind, LifecycleEvent, World,
+        map_5v5::CAMP_SPAWN_TICK,
+    };
+    use halcyon_data::{BotDifficulty, GameData};
+
+    const HERO: usize = 0;
+
+    fn rise(solo: bool) -> World {
+        let mut world = World::new(42, 10);
+        world.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+        world
+            .use_sovereigns_rise_5v5(Some(GameData::builtin()))
+            .unwrap();
+        world.set_bot_difficulty(Some(BotDifficulty::VeryEasy));
+        if solo {
+            world.configure_solo_rise_owner(0);
+        }
+        world.tick = CAMP_SPAWN_TICK;
+        world.advance_5v5(&mut Vec::new());
+        world
+    }
+
+    /// Kill every camp unit and return its events from the death onward.
+    fn camp_deaths(world: &mut World) -> Vec<(u32, Vec<Event>)> {
+        let camps: Vec<u32> = world
+            .entities
+            .iter()
+            .filter(|e| e.kind == Kind::Neutral)
+            .map(|e| e.id)
+            .collect();
+        let hero = world.entities[HERO].id;
+        let team = world.entities[HERO].team;
+        camps
+            .into_iter()
+            .map(|id| {
+                let camp = world.entities.gameplay_index(id).unwrap();
+                world.entities.set_hp(camp, 1.);
+                let mut events = Vec::new();
+                world.hurt_basic(hero, team, camp, 500., DamageSchool::Weapon, &mut events);
+                let death = events
+                    .iter()
+                    .position(|event| {
+                        matches!(event, Event::Lifecycle(LifecycleEvent::Death { id: dead, .. })
+                            if *dead == id)
+                    })
+                    .unwrap();
+                (id, events.split_off(death))
+            })
+            .collect()
+    }
+
+    fn revealed(event: &Event) -> Option<u32> {
+        match *event {
+            Event::Combat(CombatEvent::Feedback {
+                actor,
+                feedback: CombatFeedback::DeathReveal { .. },
+            }) => Some(actor),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn solo_rise_camps_reveal_their_corpse_directly_after_death() {
+        let mut world = rise(true);
+        let deaths = camp_deaths(&mut world);
+        assert!(deaths.len() > 1);
+        for (id, events) in deaths {
+            assert_eq!(revealed(&events[1]), Some(id));
+            assert_eq!(events.iter().filter_map(revealed).count(), 1);
+        }
+    }
+
+    #[test]
+    fn camps_outside_solo_rise_do_not_reveal_their_corpse() {
+        let mut world = rise(false);
+        let deaths = camp_deaths(&mut world);
+        assert!(deaths.len() > 1);
+        assert!(
+            deaths
+                .iter()
+                .all(|(_, events)| events.iter().all(|event| revealed(event).is_none()))
+        );
     }
 }

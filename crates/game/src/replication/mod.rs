@@ -1029,6 +1029,24 @@ impl Room {
             })
             .collect();
         self.wire_buff_instances.mark_deaths(&fallen);
+        // The death, its recovery shot and the stat orb come from separate
+        // passes. Seats combine them; let observers do the same.
+        if self.known_queue == Some(KnownQueue::SoloBots)
+            && self.world.is_5v5_enabled()
+            && events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Objective(halcyon_sim::ObjectiveEvent::TreantReward {
+                        change: halcyon_sim::map_5v5::TreantRewardChange::Launched {
+                            orb: halcyon_sim::map_5v5::TreantOrb::Recovery,
+                        },
+                        ..
+                    })
+                )
+            })
+        {
+            self.hold_observers();
+        }
         let profile = ReplicationModeProfile::for_room(self);
         let postgame = result_frames::lost_crystal(&self.world);
         let facing_targets = if profile.uses_legacy_aral() {
@@ -1081,6 +1099,7 @@ impl Room {
     /// Flushes each seat's single causally ordered [`SeatTickFrame`] in one `peer.send()`.
     /// Teammates receiving identical batches share one encrypted [`transport::TeamBatch`].
     pub(crate) fn flush_seat_frames(&mut self, seat_frames: Vec<SeatTickFrame>) {
+        self.release_observers(crate::abilities::hero_wire::order_treant_orbs);
         let tick = self.world.tick;
         let mut combined_per_seat: Vec<Option<(u8, Batch)>> = Vec::with_capacity(seat_frames.len());
         let standard_blitz = self.is_standard_blitz();
