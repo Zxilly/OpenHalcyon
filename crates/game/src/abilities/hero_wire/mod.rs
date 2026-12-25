@@ -5772,8 +5772,10 @@ fn collect_event_frames(
                         let followup = point_sub_ability(world, source, actor.type_id, slot, &msg);
                         let hero = EntityTemplate::from_raw(actor.type_id);
                         let reveal = hero.is_some_and(|h| cast_start_reveals(h, &msg))
-                            || (hero == Some(EntityTemplate::Ardan)
-                                && slot == AbilitySlot::A
+                            || (matches!(
+                                hero,
+                                Some(EntityTemplate::Ardan | EntityTemplate::Baron)
+                            ) && slot == AbilitySlot::A
                                 && world.is_5v5_enabled());
                         let mut batch = vec![msg];
                         if reveal {

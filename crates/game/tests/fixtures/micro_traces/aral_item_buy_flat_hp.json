@@ -1,0 +1,67 @@
+{
+  "id": "aral_item_buy_flat_hp",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    4032,
+    4035
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": 2500,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "buy_item",
+    "item_id": 534
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionBuyItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 534
+      }
+    },
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 6,
+        "sign": -1,
+        "exact_delta": -2000.0
+      }
+    },
+    {
+      "opcode": "ActionGrantItem",
+      "actor": "subject",
+      "matcher": {
+        "kind": "item",
+        "item_id": 534
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 0,
+        "layer": 1,
+        "exact_delta": 450.0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

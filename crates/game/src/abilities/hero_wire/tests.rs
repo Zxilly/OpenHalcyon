@@ -319,7 +319,7 @@ const DIRECT_RECAST_FIXTURES: [(u16, AbilitySlot, u8, u8); 6] = [
 #[tokio::test]
 async fn cast_start_reveals_once_per_verified_play_and_skips_roll_and_clothesline() {
     use AbilitySlot::{A, B, C};
-    use EntityTemplate::{Amael, Idris, Inara, Lance, Tony, Varya};
+    use EntityTemplate::{Amael, Baron, Idris, Inara, Lance, Tony, Varya};
     use Opcode::{PlayPointAbility as Point, PlayTargetAbility as Target};
 
     let (shared, _, _, _) = setup_5v5_room_with_two_peers(Idris.as_raw(), 244, 243);
@@ -350,6 +350,8 @@ async fn cast_start_reveals_once_per_verified_play_and_skips_roll_and_clotheslin
         (Amael, B, aim, Point, &[1], true),
         (Amael, C, victim, Target, &[2], true),
         (Amael, A, aim, Point, &[3], false),
+        // Rise Baron: 61 directly follows each selector 1 play.
+        (Baron, A, aim, Point, &[1], true),
         (Idris, A, aim, Point, &[2], false),
         (Tony, A, aim, Point, &[0], false),
         (Inara, B, victim, Target, &[1], false),

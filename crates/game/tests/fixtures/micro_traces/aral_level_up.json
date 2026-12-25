@@ -1,0 +1,59 @@
+{
+  "id": "aral_level_up",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    11846,
+    11848
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "grant_xp",
+    "amount": 1000.0
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 8,
+        "sign": 1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionLevelUp",
+      "actor": "subject",
+      "matcher": {
+        "kind": "level_delta",
+        "delta": 1
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 39,
+        "layer": 0,
+        "exact_delta": 130.0
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

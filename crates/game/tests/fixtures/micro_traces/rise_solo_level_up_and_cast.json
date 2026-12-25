@@ -1,0 +1,58 @@
+{
+  "id": "rise_solo_level_up_and_cast",
+  "source_capture": "vgr_decoded.jsonl",
+  "source_lines": [
+    36614,
+    36616
+  ],
+  "mode": "rise5v5_solo",
+  "subject_hero": "Baron",
+  "viewer": "subject",
+  "level": 2,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "cast_point_ability",
+    "slot": 0,
+    "x": 3.0,
+    "z": 0.0
+  },
+  "step_ticks": 5,
+  "expected_sequence": [
+    {
+      "opcode": "ActionModifyActorResource",
+      "actor": "subject",
+      "matcher": {
+        "kind": "resource",
+        "resource": 2,
+        "sign": -1,
+        "exact_delta": null
+      }
+    },
+    {
+      "opcode": "ActionPlayAbility_Point",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 61
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

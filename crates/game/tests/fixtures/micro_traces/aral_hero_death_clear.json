@@ -1,0 +1,69 @@
+{
+  "id": "aral_hero_death_clear",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    9707,
+    9724
+  ],
+  "mode": "aral",
+  "subject_hero": "Idris",
+  "viewer": "subject",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": null,
+    "items": [],
+    "active_buffs": [
+      259
+    ],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null
+  },
+  "action": {
+    "kind": "deal_lethal_damage",
+    "damage": 100000.0
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionImpactHealth",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionActorDie",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionStartRespawnTimer",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "subject",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 42,
+        "layer": 0,
+        "exact_delta": 1.0
+      }
+    }
+  ],
+  "forbidden_opcodes": [
+    {
+      "opcode": "ActionCancelBuff",
+      "definition": 259
+    }
+  ]
+}

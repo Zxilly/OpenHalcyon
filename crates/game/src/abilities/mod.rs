@@ -938,10 +938,8 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             issuer_notified = true;
         }
         let ally_release = chakram.map(|tail| {
-            let mut out = Vec::with_capacity(if stop.is_some() { 5 } else { 4 });
-            if let Some(stop) = stop {
-                out.push(stop);
-            }
+            // Teammates see the debit before the stop (CE ARAL).
+            let mut out: Batch = charge.iter().cloned().chain(stop).collect();
             out.push(message.clone());
             out.extend(tail);
             (team, TeamBatch::new(out))
