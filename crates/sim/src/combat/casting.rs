@@ -645,7 +645,7 @@ impl Room<'_> {
         let energy_spent =
             if policy.debit == DebitAt::Start && policy.start_cue == StartCue::Standard {
                 kit.and_then(|kit| kit.energy_spent).or_else(|| {
-                    matches!(prepared, Prepared::Legacy(Skill::Sigil, ..))
+                    matches!(prepared, Prepared::Legacy(skill, ..) if skill != Skill::Chakram)
                         .then_some(cost)
                         .filter(|&amount| amount > 0.)
                 })

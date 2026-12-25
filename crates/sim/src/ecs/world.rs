@@ -4108,8 +4108,7 @@ impl Room<'_> {
                 let report = self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ);
                 // These modes restore both bars once a second. A cast reports
                 // its absolute energy, so hidden partial gains would count twice.
-                let energy_pulse =
-                    standard_blitz || (lane_pulse && self.actor_secondary_resource(e.id).is_none());
+                let energy_pulse = standard_blitz || lane_pulse;
                 let restored = if !energy_pulse {
                     energy_regen_per_sec / TICK_HZ as f32
                 } else if report {
@@ -4125,11 +4124,7 @@ impl Room<'_> {
                         0.
                     })
                 .min(vitals.max_energy);
-                if self.hero_kit_enabled()
-                    && !validation_layout
-                    && vitals.max_energy > 1.0
-                    && self.actor_secondary_resource(e.id).is_none()
-                {
+                if self.hero_kit_enabled() && !validation_layout && vitals.max_energy > 1.0 {
                     let id = e.id;
                     let gained = (vitals.energy - energy_before).max(0.);
                     let delta = if energy_pulse {

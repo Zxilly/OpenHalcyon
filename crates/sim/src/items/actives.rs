@@ -2682,8 +2682,9 @@ impl Room<'_> {
         Ok(())
     }
 
-    /// Restore a discrete amount and return its receipt. Secondary meters
-    /// replicate through their own changes.
+    /// Restore a discrete amount of energy and return its receipt whenever the
+    /// actor holds an active energy pool (including secondary-resource heroes
+    /// carrying energy items).
     pub(crate) fn restore_energy(&mut self, index: usize, gain: f32) -> Option<Event> {
         let mut vitals = self.entities.vitals(index);
         let before = vitals.energy;
@@ -2694,7 +2695,7 @@ impl Room<'_> {
             crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
         );
         let id = self.entities[index].id;
-        (vitals.energy > before && self.actor_secondary_resource(id).is_none()).then(|| {
+        (vitals.energy > before && vitals.max_energy > 1.0).then(|| {
             crate::ProgressionEvent::EnergyRestored {
                 id,
                 amount: vitals.energy - before,

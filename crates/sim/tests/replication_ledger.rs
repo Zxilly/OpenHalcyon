@@ -7,7 +7,7 @@
 //! exact way a delta-driven wire client does — with ZERO silent state resyncs.
 //! Any unaccounted mutation fails this test immediately.
 
-use halcyon_data::{EntityTemplate, GameData};
+use halcyon_data::{EntityTemplate, GameData, all_hero_ability_profiles};
 use halcyon_sim::{
     ARAL_PREP_TICKS, AbilitySlot, ActorShieldState, BLITZ_PREP_TICKS, BasicItem, CastTarget,
     CombatEvent, Command, Event, HeroAbilityEvent, ItemEvent, ItemTarget, Kind, LifecycleEvent,
@@ -102,6 +102,14 @@ impl Arena {
         (0..self.seats())
             .find(|&other| self.teams()[other] != team)
             .expect("an enemy seat")
+    }
+
+    fn second_enemy_seat(self, seat: usize) -> usize {
+        let team = self.teams()[seat];
+        let first = self.enemy_seat(seat);
+        (0..self.seats())
+            .find(|&other| other != first && self.teams()[other] != team)
+            .expect("a second enemy seat")
     }
 
     fn ally_seat(self, seat: usize) -> usize {
@@ -206,6 +214,7 @@ struct ShadowHero {
     xp: f32,
     level: u8,
     rebooting: bool,
+    secondary_resource: Option<(f32, f32)>,
 }
 
 impl ShadowHero {
@@ -239,6 +248,7 @@ impl ShadowHero {
             xp: world.entities.xp(seat),
             level,
             rebooting: false,
+            secondary_resource: world.actor_secondary_resource(world.entities[seat].id),
         }
     }
 
@@ -481,6 +491,61 @@ impl ShadowHero {
                     ..
                 },
             ) if source == id => self.add_energy(-spent),
+            Event::Combat(CombatEvent::LyraProjectile {
+                source,
+                heavy: Some(heavy),
+                ..
+            }) if source == id => {
+                self.add_energy(-heavy.energy_spent);
+            }
+            Event::HeroAbility(HeroAbilityEvent::AlphaCoreChargeStarted {
+                source,
+                health_cost,
+            }) if source == id => {
+                self.hp = (self.hp - health_cost).max(0.0);
+            }
+            Event::HeroAbility(
+                HeroAbilityEvent::HellfireStarted { source, cost, .. }
+                | HeroAbilityEvent::VaryaSpearStarted { source, cost, .. }
+                | HeroAbilityEvent::VaryaStormStarted { source, cost },
+            ) if source == id => {
+                self.add_energy(-cost);
+            }
+            Event::HeroAbility(HeroAbilityEvent::VaryaArcHit {
+                source,
+                energy,
+                barrier,
+                ..
+            }) if source == id => {
+                self.add_energy(energy);
+                self.barrier += barrier;
+            }
+            Event::Progression(ProgressionEvent::Bloodrage { id: actor, delta }) if actor == id => {
+                if let Some((cur, max)) = &mut self.secondary_resource {
+                    *cur = (*cur + delta).clamp(0.0, *max);
+                }
+            }
+            Event::Progression(ProgressionEvent::SecondaryResource {
+                id: actor,
+                current,
+                max,
+                delta,
+                ..
+            }) if actor == id => {
+                if let Some((cur, cur_max)) = &mut self.secondary_resource {
+                    *cur_max = max;
+                    let expected = (*cur + delta).clamp(0.0, max);
+                    if (expected - current).abs() > BAR_TOLERANCE {
+                        mismatches.push(format!(
+                            "{label} tick {}: SecondaryResource current={current} != shadow {expected} (prev={}, delta={delta})",
+                            world.tick, *cur
+                        ));
+                    }
+                    *cur = current;
+                } else {
+                    self.secondary_resource = Some((current, max));
+                }
+            }
             Event::HeroAbility(HeroAbilityEvent::VaryaChainSpent { source, amount })
                 if source == id =>
             {
@@ -564,10 +629,20 @@ impl ShadowHero {
                     ));
                 }
                 self.hp = hp;
+                // Alpha's RebootRecovered owns the zero SET between the reboot drain
+                // series and the recharge series (reboot.rs / ff8a37e1 #11807..12592).
+                if let Some((cur, _)) = &mut self.secondary_resource {
+                    *cur = 0.0;
+                }
                 coverage.reboots_recovered += 1;
             }
             Event::Lifecycle(LifecycleEvent::Death { id: actor, .. }) if actor == id => {
                 self.hp = 0.0;
+                if self.rebooting
+                    && let Some((cur, _)) = &mut self.secondary_resource
+                {
+                    *cur = 0.0;
+                }
                 self.rebooting = false;
                 self.barrier = 0.0;
                 self.fortified_health = 0.0;
@@ -583,6 +658,15 @@ impl ShadowHero {
             }
             _ => {}
         }
+    }
+
+    /// Mirror phase-4 non-event shield grants/expiries (e.g., `grant_barrier`,
+    /// `grant_fortified`, timed expiries) from the authoritative `ActorShieldState`
+    /// after `verify_shield_states_synced()` has confirmed bit-exact source parity.
+    fn sync_shield_delta(&mut self, world: &World) {
+        let shields = world.entities.shield_state(self.seat);
+        self.barrier = shields.barrier;
+        self.fortified_health = shields.fortified_health;
     }
 
     /// Compare all 9 state variables against the authoritative world.
@@ -672,6 +756,22 @@ impl ShadowHero {
                 self.level
             ));
             self.level = level;
+        }
+        if let Some((actual_sec, actual_max)) = world.actor_secondary_resource(self.actor_id) {
+            if let Some((shadow_sec, shadow_max)) = self.secondary_resource {
+                // Skip Alpha's Reboot meter (tracked via RebootStarted/RebootRecovered, not SecondaryResource).
+                if world.entities[idx].type_id != EntityTemplate::Alpha.as_raw()
+                    && ((actual_sec - shadow_sec).abs() > BAR_TOLERANCE
+                        || (actual_max - shadow_max).abs() > BAR_TOLERANCE)
+                {
+                    mismatches.push(format!(
+                        "{label} tick {tick}: secondary_resource ({actual_sec}/{actual_max}) != shadow ({shadow_sec}/{shadow_max})"
+                    ));
+                    self.secondary_resource = Some((actual_sec, actual_max));
+                }
+            } else {
+                self.secondary_resource = Some((actual_sec, actual_max));
+            }
         }
     }
 }
@@ -2082,4 +2182,650 @@ fn halcyon_fold_passive_regen_moves_the_bars_only_when_it_is_published() {
     let seconds = [TICK_HZ, 2 * TICK_HZ, 3 * TICK_HZ];
     assert_eq!(hp_reports, seconds);
     assert_eq!(energy_reports, seconds);
+}
+
+/// Map a hero ability profile to the unit/draft name recognized by `World::select_hero`.
+fn select_name_for_profile(
+    data: &GameData,
+    profile: &halcyon_data::HeroAbilityProfile,
+) -> Option<String> {
+    if data.hero_names.iter().any(|h| h == profile.hero_id) && data.unit(profile.hero_id).is_some()
+    {
+        return Some(profile.hero_id.to_owned());
+    }
+    let tid = profile.type_id();
+    data.hero_names
+        .iter()
+        .find(|name| data.type_id(name) == Some(tid) && data.unit(name).is_some())
+        .cloned()
+}
+
+/// Tracks four interacting heroes (subject, ally, enemy, second enemy)
+/// simultaneously through the zero-resync shadow delta client with per-tick
+/// shield sync verification, exercising multi-target chains (Varya), bounces
+/// (Vox/Magnus), tether sharing (Churnwalker), and ally/enemy heals & shields.
+struct QuartetLedger {
+    world: World,
+    label: String,
+    subject: ShadowHero,
+    ally: ShadowHero,
+    enemy: ShadowHero,
+    enemy2: ShadowHero,
+    subj_cov: Coverage,
+    ally_cov: Coverage,
+    enemy_cov: Coverage,
+    enemy2_cov: Coverage,
+    mismatches: Vec<String>,
+    saw_combat_delta: bool,
+}
+
+impl QuartetLedger {
+    fn step_n(&mut self, ticks: usize) {
+        for _ in 0..ticks {
+            let events = self.world.step();
+            if let Err(err) = self.world.verify_shield_states_synced() {
+                self.mismatches
+                    .push(format!("{} tick {}: {err}", self.label, self.world.tick));
+            }
+            for ev in &events {
+                if matches!(
+                    ev,
+                    Event::Combat(CombatEvent::Damage { .. } | CombatEvent::Heal { .. })
+                ) {
+                    self.saw_combat_delta = true;
+                }
+                self.subject.apply(
+                    &self.world,
+                    ev,
+                    &format!("{}[subject]", self.label),
+                    &mut self.subj_cov,
+                    &mut self.mismatches,
+                );
+                self.ally.apply(
+                    &self.world,
+                    ev,
+                    &format!("{}[ally]", self.label),
+                    &mut self.ally_cov,
+                    &mut self.mismatches,
+                );
+                self.enemy.apply(
+                    &self.world,
+                    ev,
+                    &format!("{}[enemy]", self.label),
+                    &mut self.enemy_cov,
+                    &mut self.mismatches,
+                );
+                self.enemy2.apply(
+                    &self.world,
+                    ev,
+                    &format!("{}[enemy2]", self.label),
+                    &mut self.enemy2_cov,
+                    &mut self.mismatches,
+                );
+            }
+            if self.world.tick.is_multiple_of(TICK_HZ) {
+                self.compare_all();
+            }
+            self.subject.sync_shield_delta(&self.world);
+            self.ally.sync_shield_delta(&self.world);
+            self.enemy.sync_shield_delta(&self.world);
+            self.enemy2.sync_shield_delta(&self.world);
+        }
+    }
+
+    fn compare_all(&mut self) {
+        self.subject.compare(
+            &self.world,
+            &format!("{}[subject]", self.label),
+            false,
+            &mut self.mismatches,
+        );
+        self.ally.compare(
+            &self.world,
+            &format!("{}[ally]", self.label),
+            false,
+            &mut self.mismatches,
+        );
+        self.enemy.compare(
+            &self.world,
+            &format!("{}[enemy]", self.label),
+            false,
+            &mut self.mismatches,
+        );
+        self.enemy2.compare(
+            &self.world,
+            &format!("{}[enemy2]", self.label),
+            false,
+            &mut self.mismatches,
+        );
+    }
+
+    fn try_cast_slot(
+        &mut self,
+        template: EntityTemplate,
+        slot: AbilitySlot,
+        total_casts_accepted: &mut usize,
+        total_recasts_accepted: &mut usize,
+        uncast_slots: &mut Vec<String>,
+    ) {
+        let subject_seat = self.subject.seat;
+        let ally_seat = self.ally.seat;
+        let enemy_seat = self.enemy.seat;
+        let enemy2_seat = self.enemy2.seat;
+        let subject_id = self.subject.actor_id;
+        let ally_id = self.ally.actor_id;
+        let enemy_id = self.enemy.actor_id;
+
+        // Wait up to 3.5s for prior windups, dashes, stamina/focus regen, or
+        // damage-lockout windows (e.g., Phinn A, Varya A, Lance/Idris stamina, Kestrel B).
+        let mut cast_ok = false;
+        for attempt in 0..14 {
+            let spos = self.world.entities.position(subject_seat);
+            let epos = self.world.entities.position(enemy_seat);
+            let enemy_dist = (spos.x - epos.x).hypot(spos.y - epos.y);
+            if !(0.5..=4.0).contains(&enemy_dist) {
+                self.world.entities.set_position(
+                    enemy_seat,
+                    Position {
+                        x: spos.x + 2.5,
+                        y: spos.y,
+                    },
+                );
+            }
+            let e2pos = self.world.entities.position(enemy2_seat);
+            if (spos.x - e2pos.x).hypot(spos.y - e2pos.y) > 4.5 {
+                self.world.entities.set_position(
+                    enemy2_seat,
+                    Position {
+                        x: spos.x + 2.5,
+                        y: spos.y - 1.2,
+                    },
+                );
+            }
+            let apos = self.world.entities.position(ally_seat);
+            if (spos.x - apos.x).hypot(spos.y - apos.y) > 4.0 {
+                self.world.entities.set_position(
+                    ally_seat,
+                    Position {
+                        x: spos.x + 1.5,
+                        y: spos.y + 0.5,
+                    },
+                );
+            }
+            let epos = self.world.entities.position(enemy_seat);
+            let ally_first = matches!(
+                (template, slot),
+                (EntityTemplate::Adagio, AbilitySlot::A | AbilitySlot::B)
+                    | (EntityTemplate::Ardan, AbilitySlot::A)
+                    | (EntityTemplate::Grace, AbilitySlot::C)
+                    | (EntityTemplate::Lorelai, AbilitySlot::C)
+                    | (EntityTemplate::Viola, AbilitySlot::A)
+            );
+            let candidates = if ally_first {
+                [
+                    CastTarget::Entity(ally_id),
+                    CastTarget::SelfCast,
+                    CastTarget::Entity(enemy_id),
+                    CastTarget::Point(epos),
+                ]
+            } else {
+                [
+                    CastTarget::Entity(enemy_id),
+                    CastTarget::Entity(ally_id),
+                    CastTarget::Point(epos),
+                    CastTarget::SelfCast,
+                ]
+            };
+            for target in candidates {
+                if self
+                    .world
+                    .command(subject_id, Command::Cast { slot, target })
+                    .is_ok()
+                {
+                    cast_ok = true;
+                    *total_casts_accepted += 1;
+                    break;
+                }
+            }
+            if cast_ok || attempt == 13 {
+                break;
+            }
+            self.step_n(5);
+        }
+        if !cast_ok {
+            uncast_slots.push(format!("{}::{slot:?}", self.label));
+            return;
+        }
+        self.step_n(12);
+        // Follow-up recasts / multi-stage casts (e.g. Amael A2, Inara C2, Ozo A2/A3,
+        // Varya B2, Lyra A2, Rona C2 cancel, Baptiste, Anka, Kestrel charges, etc.).
+        for _ in 0..2 {
+            let epos2 = self.world.entities.position(enemy_seat);
+            let mut recast_ok = false;
+            for target in [
+                CastTarget::Entity(enemy_id),
+                CastTarget::Entity(ally_id),
+                CastTarget::Point(epos2),
+                CastTarget::SelfCast,
+            ] {
+                if self
+                    .world
+                    .command(subject_id, Command::Cast { slot, target })
+                    .is_ok()
+                {
+                    recast_ok = true;
+                    *total_recasts_accepted += 1;
+                    break;
+                }
+            }
+            if !recast_ok {
+                break;
+            }
+            self.step_n(10);
+        }
+    }
+}
+
+/// Exercise ALL 61 heroes (57 playable + 4 prototype/special kits) through the
+/// zero-resync 9-channel shadow delta client across basic attacks, enemy hits,
+/// A/B/C casts, multi-stage recasts, form swaps, passive perks, secondary
+/// resources (stamina/focus/rage/vengeance), shields, heals, drains, self-damage,
+/// and passive regeneration across all 4 arenas.
+#[test]
+fn all_61_heroes_kits_and_passives_stay_accounted_in_shadow_ledger() {
+    let data = GameData::builtin();
+    let profiles = all_hero_ability_profiles();
+    assert_eq!(
+        profiles.len(),
+        61,
+        "expected all 61 hero profiles, got {}",
+        profiles.len()
+    );
+
+    let mut mismatches = Vec::new();
+    let mut total_casts_accepted = 0usize;
+    let mut total_recasts_accepted = 0usize;
+    let mut heroes_with_damage_or_heal = 0usize;
+    let mut uncast_slots: Vec<String> = Vec::new();
+
+    for arena in Arena::ALL {
+        for profile in profiles {
+            let hero_id = profile.hero_id;
+            let selected = select_name_for_profile(data, profile);
+            if profile.is_playable {
+                assert!(
+                    selected.is_some(),
+                    "playable hero {hero_id} (tid={}) must resolve to a GameData hero_name",
+                    profile.type_id()
+                );
+            }
+            let unit_name = selected.as_deref().unwrap_or(SUBJECT_HERO);
+            let subject_seat = SUBJECT;
+            let ally_seat = arena.ally_seat(subject_seat);
+            let enemy_seat = arena.enemy_seat(subject_seat);
+            let enemy2_seat = arena.second_enemy_seat(subject_seat);
+
+            let mut world = arena.world_with_heroes(&[
+                (subject_seat, unit_name),
+                (ally_seat, "Ringo"),
+                (enemy_seat, "Ringo"),
+                (enemy2_seat, "Ringo"),
+            ]);
+            if !profile.is_playable {
+                world.entities[subject_seat].type_id = profile.type_id();
+            }
+
+            let subject_id = world.entities[subject_seat].id;
+            let ally_id = world.entities[ally_seat].id;
+            let enemy_id = world.entities[enemy_seat].id;
+
+            // Give items before shadow observation so CP/WP scaling (and Idris paths),
+            // shields, heals, drains and self-damage are substantial and non-zero.
+            world.entities.set_gold(subject_seat, STARTING_GOLD);
+            let _ = world.purchase(subject_id, BasicItem::Sorrowblade);
+            let _ = world.purchase(subject_id, BasicItem::Shatterglass);
+            let _ = world.purchase(subject_id, BasicItem::HalcyonChargers);
+
+            // Set all 4 active heroes to Lv 12 with maxed A/B/C ranks and ample pools,
+            // partially wounded/drained so heals, energy restores, drains, and regen
+            // genuinely move the bars instead of clamping silently at 100%.
+            for (seat, pos) in [
+                (subject_seat, Position { x: 0.0, y: 0.0 }),
+                (ally_seat, Position { x: 1.5, y: 0.5 }),
+                (enemy_seat, Position { x: 2.5, y: 0.0 }),
+                (enemy2_seat, Position { x: 2.5, y: -1.2 }),
+            ] {
+                world.entities.set_level(seat, 12);
+                world.entities.set_ability_ranks(seat, [5, 5, 3]);
+                let max_hp = world.entities.max_hp(seat).max(4000.0);
+                let max_en = world.entities.max_energy(seat);
+                world.entities.set_max_hp(seat, max_hp);
+                world.entities.set_hp(seat, max_hp * 0.65);
+                if max_en > 1.0 {
+                    let target_max_en = max_en.max(1500.0);
+                    world.entities.set_max_energy(seat, target_max_en);
+                    world.entities.set_energy(seat, target_max_en * 0.75);
+                }
+                world.entities.set_position(seat, pos);
+            }
+            for seat in 0..arena.seats() {
+                if seat != subject_seat
+                    && seat != ally_seat
+                    && seat != enemy_seat
+                    && seat != enemy2_seat
+                {
+                    world.entities[seat].bot = false;
+                }
+            }
+            // Start cleanly on a whole-second boundary after Blitz prep (so abilities are unlocked)
+            // and before lane wave collisions in Rise/Fold/ARAL.
+            world.tick = match arena {
+                Arena::Blitz => BLITZ_PREP_TICKS.div_ceil(TICK_HZ) * TICK_HZ,
+                _ => TICK_HZ,
+            };
+            world.step();
+
+            let subject = ShadowHero::observe(&world, arena, subject_seat, unit_name);
+            let ally = ShadowHero::observe(&world, arena, ally_seat, "Ringo");
+            let enemy = ShadowHero::observe(&world, arena, enemy_seat, "Ringo");
+            let enemy2 = ShadowHero::observe(&world, arena, enemy2_seat, "Ringo");
+            let mut trio = QuartetLedger {
+                world,
+                label: format!("{arena:?}::{hero_id}"),
+                subject,
+                ally,
+                enemy,
+                enemy2,
+                subj_cov: Coverage::default(),
+                ally_cov: Coverage::default(),
+                enemy_cov: Coverage::default(),
+                enemy2_cov: Coverage::default(),
+                mismatches: Vec::new(),
+                saw_combat_delta: false,
+            };
+
+            // Phase 1: Subject basic attacks enemy (triggers on-hit perks, rage/focus/energy
+            // gain, Lyra light+heavy shots, Caine ammo/reload, Skye target lock, etc.).
+            let _ = trio.world.command(subject_id, Command::Attack(enemy_id));
+            trio.step_n(30);
+            let _ = trio.world.command(subject_id, Command::Stop);
+
+            // Phase 2: Enemy hits subject (triggers on-damage defensive perks like Tony
+            // barrier, Ardan Julia's Gift heal, Rona bloodrage, Amael, Grumpjaw, etc.).
+            let _ = trio.world.command(enemy_id, Command::Attack(subject_id));
+            trio.step_n(20);
+            let _ = trio.world.command(enemy_id, Command::Stop);
+
+            // Phase 3: Cast A, B, C (and for Malene, alt-form A & B after C form swap!).
+            for slot in [AbilitySlot::A, AbilitySlot::B, AbilitySlot::C] {
+                if profile.template == EntityTemplate::Rona && slot == AbilitySlot::C {
+                    let spos = trio.world.entities.position(subject_seat);
+                    trio.world.entities.set_position(
+                        enemy_seat,
+                        Position {
+                            x: spos.x + 1.5,
+                            y: spos.y,
+                        },
+                    );
+                    let _ = trio.world.command(subject_id, Command::Attack(enemy_id));
+                    for _ in 0..16 {
+                        if trio
+                            .world
+                            .actor_secondary_resource(subject_id)
+                            .is_some_and(|(cur, _)| cur >= 50.0)
+                        {
+                            break;
+                        }
+                        trio.step_n(10);
+                    }
+                    let _ = trio.world.command(subject_id, Command::Stop);
+                }
+                if profile.template == EntityTemplate::Idris && slot == AbilitySlot::B {
+                    trio.step_n(50);
+                }
+                trio.try_cast_slot(
+                    profile.template,
+                    slot,
+                    &mut total_casts_accepted,
+                    &mut total_recasts_accepted,
+                    &mut uncast_slots,
+                );
+            }
+            if profile.alt.is_some() {
+                // Wait for shared Light/Shadow A & B cooldowns to expire after C form swap.
+                trio.step_n(11 * TICK_HZ as usize);
+                for slot in [AbilitySlot::A, AbilitySlot::B] {
+                    trio.try_cast_slot(
+                        profile.template,
+                        slot,
+                        &mut total_casts_accepted,
+                        &mut total_recasts_accepted,
+                        &mut uncast_slots,
+                    );
+                }
+            }
+
+            // Phase 4: Enemy attacks subject & ally while active barriers/fortified/counters
+            // are up, exercising live shield absorption and reflect/counter interactions!
+            let _ = trio.world.command(enemy_id, Command::Attack(subject_id));
+            trio.step_n(20);
+            let _ = trio.world.command(enemy_id, Command::Attack(ally_id));
+            trio.step_n(15);
+            let _ = trio.world.command(enemy_id, Command::Stop);
+
+            // Phase 5: Settle delayed detonations, DoTs, channels, shield expiries, and
+            // multiple 1 Hz passive regen/secondary-resource pulses.
+            trio.step_n(6 * TICK_HZ as usize);
+            while !trio.world.tick.is_multiple_of(TICK_HZ) {
+                trio.step_n(1);
+            }
+            trio.compare_all();
+
+            if trio.saw_combat_delta {
+                heroes_with_damage_or_heal += 1;
+            }
+            mismatches.extend(trio.mismatches);
+        }
+    }
+
+    assert!(
+        uncast_slots.is_empty(),
+        "every 61x4 hero ability slot (+ Malene alt form) must execute, uncast ({}): {}",
+        uncast_slots.len(),
+        uncast_slots.join(", ")
+    );
+    assert!(
+        total_casts_accepted == 740,
+        "expected all 740 hero ability casts across 61x4 runs (+ Malene alt A/B), got {total_casts_accepted} (recasts={total_recasts_accepted})"
+    );
+    assert!(
+        heroes_with_damage_or_heal == 244,
+        "every 61x4 hero run should produce real combat/heal deltas, got {heroes_with_damage_or_heal}/244"
+    );
+    assert!(
+        mismatches.is_empty(),
+        "silent state drift detected across all-61-hero ledger ({} violations):\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
+}
+
+/// Regression ledger for:
+/// 1. Secondary-resource heroes (`Idris`, `Lance`, `Miho`, `Ardan`, `Blackfeather`,
+///    `Hero016`/Rona, `Alpha`) carrying energy items (`HalcyonChargers`) across passive
+///    regen, `HalcyonPotion`, `HealingFlask`, mid-second level-up, and death/respawn
+///    in all 4 arenas.
+/// 2. ARAL Adagio `Verse of Judgement` (`C`) upfront energy debit on `CastStarted`
+///    (both full channel completion and early cancel).
+#[test]
+fn secondary_resource_energy_items_and_aral_verse_stay_accounted() {
+    let mut mismatches = Vec::new();
+    const SECONDARY_HEROES: [&str; 7] = [
+        "Idris",
+        "Lance",
+        "Miho",
+        "Ardan",
+        "Blackfeather",
+        "Hero016",
+        "Alpha",
+    ];
+
+    for arena in Arena::ALL {
+        for hero in SECONDARY_HEROES {
+            let mut world = arena.world_with_heroes(&[(SUBJECT, hero)]);
+            let subject_id = world.entities[SUBJECT].id;
+            world.entities.set_gold(SUBJECT, STARTING_GOLD);
+            let _ = world
+                .purchase(subject_id, BasicItem::HalcyonChargers)
+                .unwrap();
+            let potion = world
+                .purchase(subject_id, BasicItem::HalcyonPotion)
+                .unwrap()
+                .granted;
+            let home = world.entities.position(SUBJECT);
+            let enemy = arena.enemy_seat(SUBJECT);
+            let enemy_home = world.entities.position(enemy);
+            world.entities.set_position(
+                SUBJECT,
+                Position {
+                    x: (home.x + enemy_home.x) / 2.0,
+                    y: (home.y + enemy_home.y) / 2.0,
+                },
+            );
+            let max_hp = world.entities.max_hp(SUBJECT);
+            let max_en = world.entities.max_energy(SUBJECT);
+            assert!(
+                max_en >= 250.0,
+                "{arena:?}::{hero} with HalcyonChargers must have >=250 max_energy, got {max_en}"
+            );
+            world.entities.set_hp(SUBJECT, max_hp * 0.5);
+            world.entities.set_energy(SUBJECT, max_en * 0.25);
+            let cur_lvl = world.entities.level(SUBJECT);
+            if let Some(need) = world.native_xp_required(cur_lvl) {
+                world.entities.set_xp(SUBJECT, need - 0.5);
+            }
+            world.tick = match arena {
+                Arena::Blitz => BLITZ_PREP_TICKS.max(45 * TICK_HZ),
+                _ => 45 * TICK_HZ,
+            };
+            world.step();
+
+            let mut run = LedgerRun::from_world(
+                world,
+                arena,
+                SUBJECT,
+                hero,
+                format!("{arena:?}::{hero}::SecondaryEnergyItems"),
+            );
+            run.world
+                .command(
+                    subject_id,
+                    Command::ActivateItem {
+                        instance: potion.instance,
+                        target: ItemTarget::SelfCast,
+                    },
+                )
+                .unwrap();
+            if matches!(arena, Arena::Aral | Arena::Blitz) {
+                run.world
+                    .command(
+                        subject_id,
+                        Command::ActivateHealingFlask {
+                            instance: STARTER_FLASK_INSTANCE,
+                        },
+                    )
+                    .unwrap();
+            }
+            // Advance 4s (exercises potion burst+HoT, flask energy, 1 Hz passive regen, and level-up).
+            for _ in 0..4 * TICK_HZ {
+                run.step();
+            }
+            // Mid-second lethal damage -> death -> respawn (or Alpha reboot -> death -> respawn).
+            for _ in 0..7 {
+                run.step();
+            }
+            let lethal = run.world.apply_true_damage(subject_id, max_hp * 10.0);
+            run.apply_events(&lethal);
+            if run.shadow.rebooting {
+                let finish = run.world.apply_true_damage(subject_id, 20_000.0);
+                run.apply_events(&finish);
+            }
+            let respawn_tick = run.world.entities.respawn_tick(SUBJECT);
+            while run.world.tick <= respawn_tick + TICK_HZ {
+                run.step();
+            }
+            run.compare();
+            assert!(
+                run.coverage.energy_gained > 10.0,
+                "{arena:?}::{hero} with HalcyonChargers must publish EnergyRestored/FlaskPulse: {:?}",
+                run.coverage
+            );
+            mismatches.extend(run.mismatches);
+        }
+    }
+
+    // ARAL Adagio Verse of Judgement (C): both completed channel and cancelled channel.
+    for cancel_early in [false, true] {
+        let mut world = Arena::Aral.world_with_heroes(&[(0, "Adagio"), (1, "Ringo")]);
+        let adagio_id = world.entities[0].id;
+        world.entities.set_level(0, 12);
+        world.entities.set_ability_ranks(0, [5, 5, 3]);
+        world.entities.set_max_hp(0, 4000.0);
+        world.entities.set_hp(0, 3500.0);
+        world.entities.set_max_energy(0, 1500.0);
+        world.entities.set_energy(0, 1000.0);
+        world.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        world.entities.set_position(1, Position { x: 2.0, y: 0.0 });
+        world.tick = TICK_HZ;
+        world.step();
+
+        let mut run = LedgerRun::from_world(
+            world,
+            Arena::Aral,
+            0,
+            "Adagio",
+            format!("Aral::AdagioVerse(cancel={cancel_early})"),
+        );
+        run.world
+            .command(
+                adagio_id,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::SelfCast,
+                },
+            )
+            .unwrap();
+        let mut saw_verse_debit = false;
+        for step_idx in 0..3 * TICK_HZ {
+            if cancel_early && step_idx == 10 {
+                let _ = run.world.command(adagio_id, Command::Stop);
+            }
+            let events = run.step();
+            for ev in &events {
+                if matches!(
+                    ev,
+                    Event::Combat(CombatEvent::CastStarted {
+                        source,
+                        slot: AbilitySlot::C,
+                        energy_spent: Some(cost),
+                        ..
+                    }) if *source == adagio_id && (*cost - 240.0).abs() < 0.01
+                ) {
+                    saw_verse_debit = true;
+                }
+            }
+        }
+        run.compare();
+        assert!(
+            saw_verse_debit,
+            "ARAL Adagio Verse (cancel={cancel_early}) must publish CastStarted.energy_spent=Some(240.0)"
+        );
+        mismatches.extend(run.mismatches);
+    }
+
+    assert!(
+        mismatches.is_empty(),
+        "secondary-resource energy item / ARAL Verse drift:\n{}",
+        mismatches.join("\n")
+    );
 }

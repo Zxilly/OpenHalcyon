@@ -312,11 +312,7 @@ impl Room<'_> {
             );
         }
         let delta = (vitals.energy - energy_before).max(0.) + pending.max(0.);
-        if delta > 0.
-            && self.hero_kit_enabled()
-            && vitals.max_energy > 1.0
-            && self.actor_secondary_resource(id).is_none()
-        {
+        if delta > 0. && self.hero_kit_enabled() && vitals.max_energy > 1.0 {
             events.push(
                 ProgressionEvent::EnergyRestored {
                     id,
@@ -371,7 +367,7 @@ impl Room<'_> {
             );
         }
         let vitals = self.entities.vitals(i);
-        if en_delta > 0. && vitals.max_energy > 1.0 && self.actor_secondary_resource(id).is_none() {
+        if en_delta > 0. && vitals.max_energy > 1.0 {
             events.push(
                 ProgressionEvent::EnergyRestored {
                     id,
@@ -425,11 +421,7 @@ impl Room<'_> {
         self.entities.combat_clock_mut(i).clear_pending_regen();
         let id = self.entities[i].id;
         let vitals = self.entities.vitals(i);
-        if en_delta > 0.
-            && self.hero_kit_enabled()
-            && vitals.max_energy > 1.0
-            && self.actor_secondary_resource(id).is_none()
-        {
+        if en_delta > 0. && self.hero_kit_enabled() && vitals.max_energy > 1.0 {
             events.push(
                 ProgressionEvent::EnergyRestored {
                     id,

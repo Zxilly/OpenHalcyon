@@ -160,10 +160,7 @@ impl Room<'_> {
         let energy_before = vitals.energy;
         vitals.energy = (energy_before + energy).min(vitals.max_energy);
         // A pulsed flask already reports its energy with the pulse.
-        if !self.uses_flask_pulses()
-            && vitals.energy > energy_before
-            && self.actor_secondary_resource(actor).is_none()
-        {
+        if !self.uses_flask_pulses() && vitals.energy > energy_before && vitals.max_energy > 1.0 {
             events.push(
                 ProgressionEvent::EnergyRestored {
                     id: actor,
