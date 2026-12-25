@@ -303,18 +303,21 @@ mod tests {
         room.world.entities.set_position(0, pos);
         room.world.entities.set_hp(index, 1.);
         room.world.command(killer, Command::Attack(victim)).unwrap();
-        for _ in 0..50 {
-            room.tick();
-            if room.world.entities.gameplay_index(victim).is_none() {
-                break;
-            }
-        }
+        let mut timeline = Vec::new();
         let mut records = || {
             std::iter::from_fn(|| rx.try_recv().ok())
                 .flat_map(Delivery::into_records)
                 .collect::<Vec<_>>()
         };
-        let mut live = records();
+        let initial_base = records();
+        timeline.push((CAMP_SPAWN_TICK, initial_base));
+        for _ in 0..50 {
+            room.tick();
+            timeline.push((room.world.tick, records()));
+            if room.world.entities.gameplay_index(victim).is_none() {
+                break;
+            }
+        }
         let shot = |m: &Message| {
             let ProjectileAction::FireTracked(f) =
                 ProjectileAction::read_body(m.known_opcode()?, &m.body)?
@@ -329,27 +332,32 @@ mod tests {
             };
             (app.prefix.target == hero).then_some((app.prefix, app.extras))
         };
-        assert!(live.iter().all(|m| shot(m).is_none()));
+        assert!(
+            timeline
+                .iter()
+                .flat_map(|(_, batch)| batch)
+                .all(|m| shot(m).is_none())
+        );
 
         for _ in 0..27 {
             room.tick();
+            let waiting = records();
+            assert!(waiting.iter().all(|m| shot(m).is_none()));
+            timeline.push((room.world.tick, waiting));
         }
-        let waiting = records();
-        assert!(waiting.iter().all(|m| shot(m).is_none()));
-        live.extend(waiting);
         room.tick();
         let launch = records();
         assert_eq!(
             launch.iter().filter_map(shot).collect::<Vec<_>>(),
             [(45, [camp_slot, camp_slot, hero_slot])]
         );
-        live.extend(launch);
+        timeline.push((room.world.tick, launch));
         for _ in 0..13 {
             room.tick();
+            let flight = records();
+            assert!(flight.iter().all(|m| buff(m).is_none()));
+            timeline.push((room.world.tick, flight));
         }
-        let flight = records();
-        assert!(flight.iter().all(|m| buff(m).is_none()));
-        live.extend(flight);
         room.world.entities.set_level(0, 2);
         let mut observer = room.test_spectator(&[0]);
         room.tick();
@@ -378,12 +386,12 @@ mod tests {
         }
         let heal = Message::health_impact(hero, source, f32::from_bits(0x4107_c1f0), 5, 0, 0);
         assert_eq!(landing.iter().filter(|m| **m == heal).count(), 1);
-        live.extend(landing);
+        timeline.push((room.world.tick, landing));
 
         for _ in 0..7 {
             room.tick();
+            timeline.push((room.world.tick, records()));
         }
-        live.extend(records());
         let expected = [recovery, barrier].map(|mut prefix| {
             prefix.set_duration(15. - 7. / 20.);
             (
@@ -394,7 +402,7 @@ mod tests {
                 }),
             )
         });
-        let seek = Snapshot::capture(&room, 0, room.world.tick).render_observed(&live);
+        let seek = Snapshot::capture(&room, 0, room.world.tick).render_timeline(&timeline);
         let rejoin = crate::modes::scene::solo_opening(&mut room, 0).unwrap();
         for batch in [&seek, &rejoin] {
             let mut grants: Vec<_> = batch.iter().filter_map(buff).collect();

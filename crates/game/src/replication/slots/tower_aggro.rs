@@ -106,7 +106,7 @@ pub(crate) struct View {
     pub(crate) shop_river_declared: bool,
     pub(crate) shop_can_icon_sent: bool,
     pub(crate) shop_allow_active_instance: Option<crate::modes::scene::ShopGrant>,
-    pub(crate) rise_shop_refresh: HashMap<u32, crate::modes::scene::ShopGrant>,
+    pub(crate) rise_shop_refresh: HashMap<u32, crate::modes::scene::rise_shop::ShopVisit>,
     pub(crate) rise_shop_respawns: HashMap<u32, crate::modes::scene::rise_shop::BaseRespawn>,
     actors: HashMap<u32, u8>,
     slots: HashMap<u8, u32>,

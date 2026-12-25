@@ -1105,31 +1105,24 @@ impl Effects {
                 if let Some(original) = scene::rise_shop::refreshed_base_grant(app) {
                     let actor = app.prefix.target;
                     let range = (actor, 0)..=(actor, u32::MAX);
-                    // During a public respawn only the icon is cancelled.
-                    // c65272bb at 50.042 folds self and keeper pulses into
-                    // the first permission and preserves seven recharge stacks.
-                    let replace = app.prefix.definition
-                        == BuffDefinition::ShopAllowStorePurchase.as_raw()
-                        && app.prefix.source == actor
-                        && !self.buffs.range(range.clone()).any(|(_, b)| {
-                            b.active_at(now)
-                                && scene::rise_shop::respawn_recharge(b.prefix, b.extras)
-                        });
-                    if let Some((&key, active)) = self.buffs.range_mut(range).find(|(_, b)| {
+                    let is_store_grant =
+                        app.prefix.definition == BuffDefinition::ShopAllowStorePurchase.as_raw();
+                    // Purchase permissions (`174`) expire naturally; only the icon is
+                    // cancelled. Fold self and base-keeper pulses into the first active
+                    // permission and preserve seven recharge stacks (c65272bb at 50.042).
+                    if let Some((_, active)) = self.buffs.range_mut(range).find(|(_, b)| {
                         b.active_at(now)
-                            && b.prefix.source == actor
+                            && (b.prefix.source == actor
+                                || (is_store_grant
+                                    && scene::rise_shop::is_base_keeper(b.prefix.source)))
                             && b.prefix.definition == app.prefix.definition
                             && b.extras == Some(original)
                     }) {
-                        if !replace {
-                            active.end = active
-                                .end
-                                .zip(end)
-                                .map(|(previous, next)| previous.max(next));
-                            continue;
-                        }
-                        // An ordinary shop exit revokes the newest self grant.
-                        self.buffs.remove(&key);
+                        active.end = active
+                            .end
+                            .zip(end)
+                            .map(|(previous, next)| previous.max(next));
+                        continue;
                     }
                 }
                 // c65272bb turret 2009 grants 9671, 9828, 9970, 10077 and 10194
@@ -3688,7 +3681,9 @@ mod tests {
                 && b.extras == Some(BuffExtras { stacks: 1, words: [0; 4] })));
     }
 
-    fn assert_rise_seek_cancellation(definition: BuffDefinition) {
+    #[tokio::test]
+    async fn rise_seek_after_second_homeguard_pulse_retires_boost_on_interrupt() {
+        let definition = BuffDefinition::SpawnStageMidMatchSpeedBoost;
         let (_rooms, _, shared, _rx, _) =
             crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
         let mut room = shared.lock().unwrap();
@@ -3730,22 +3725,16 @@ mod tests {
         room.world
             .entities
             .set_position(0, halcyon_sim::Position::default());
-        let exit = if definition == BuffDefinition::ShopAllowStorePurchase {
-            let mut frame = replication::SeatTickFrame::default();
-            scene::collect_shops_into_frames(&mut room, std::slice::from_mut(&mut frame));
-            frame.into_combined()
-        } else {
-            // The interrupted simulation boost has ended before the sent timer.
-            vec![
-                scene::spawn_stage::visible_rise_homeguard(
-                    &room,
-                    hero,
-                    true,
-                    &room.scene_views[0].mirror,
-                )
-                .unwrap(),
-            ]
-        };
+        // The interrupted simulation boost has ended before the sent timer.
+        let exit = vec![
+            scene::spawn_stage::visible_rise_homeguard(
+                &room,
+                hero,
+                true,
+                &room.scene_views[0].mirror,
+            )
+            .unwrap(),
+        ];
         assert!(
             exit.iter()
                 .filter_map(Message::buff_mutation)
@@ -3766,13 +3755,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rise_seek_after_base_refresh_retires_permission_on_exit() {
-        assert_rise_seek_cancellation(BuffDefinition::ShopAllowStorePurchase);
-    }
+    async fn rise_seek_after_base_refresh_expires_permission_naturally_and_cancels_icon() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let hero = room.world.entities[0].id;
+        let actor = u32::from(messages::wire_id(hero));
+        let icon = scene::spawn_stage::periodic_instance(BuffDefinition::ShopCanShopIcon, hero);
+        let handles = |batch: &[Message]| {
+            batch
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(app))
+                        if app.prefix.target == actor
+                            && app.prefix.definition
+                                == BuffDefinition::ShopAllowStorePurchase.as_raw() =>
+                    {
+                        Some(app.prefix.instance)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut history = Vec::new();
+        let [first, latest] = [40 * TICK_HZ, 41 * TICK_HZ].map(|tick| {
+            room.world.tick = tick;
+            let mut frame = replication::SeatTickFrame::default();
+            scene::spawn_stage::collect_into_frames(&mut room, std::slice::from_mut(&mut frame));
+            scene::collect_shops_into_frames(&mut room, std::slice::from_mut(&mut frame));
+            let live = frame.into_combined();
+            room.scene_views[0].mirror.observe_batch(&live, tick);
+            let instances = handles(&live);
+            assert_eq!(instances.len(), 1);
+            history.push((tick, live));
+            instances[0]
+        });
+        assert_ne!(first, latest);
+        let seek = room.world.tick + 1;
+        let checkpoint = Snapshot::capture(&room, 0, seek).render_timeline(&history);
+        assert_eq!(handles(&checkpoint), [first]);
 
-    #[tokio::test]
-    async fn rise_seek_after_second_homeguard_pulse_retires_boost_on_interrupt() {
-        assert_rise_seek_cancellation(BuffDefinition::SpawnStageMidMatchSpeedBoost);
+        room.world.tick = seek;
+        room.world
+            .entities
+            .set_position(0, halcyon_sim::Position::default());
+        let mut frame = replication::SeatTickFrame::default();
+        scene::collect_shops_into_frames(&mut room, std::slice::from_mut(&mut frame));
+        assert!(frame.into_combined().is_empty());
+
+        let lapse = 41 * TICK_HZ + 3 * TICK_HZ / 2;
+        room.world.tick = lapse;
+        let mut frame = replication::SeatTickFrame::default();
+        scene::collect_shops_into_frames(&mut room, std::slice::from_mut(&mut frame));
+        let exit = frame.into_combined();
+        let cancels: Vec<_> = exit
+            .iter()
+            .filter_map(Message::buff_mutation)
+            .filter(|m| m.target == actor && m.change == BuffChange::Cancel)
+            .map(|m| m.instance)
+            .collect();
+        assert_eq!(cancels, [icon]);
+
+        let mut restored = Effects::default();
+        restored.observe_for(seek, &checkpoint, true);
+        assert!(restored.buffs.contains_key(&(actor, first)));
+        restored.observe_for(lapse, &exit, true);
+        assert!(!restored.buffs.values().any(|b| b.prefix.target == actor
+            && b.prefix.definition == BuffDefinition::ShopCanShopIcon.as_raw()));
+        // Binary16 remaining duration (1.45s -> 1.4501953s) expires by the next tick.
+        assert!(
+            !restored
+                .buffs
+                .values()
+                .any(|b| b.active_at(seconds(lapse + 1))
+                    && b.prefix.target == actor
+                    && b.prefix.definition == BuffDefinition::ShopAllowStorePurchase.as_raw())
+        );
     }
 
     #[test]

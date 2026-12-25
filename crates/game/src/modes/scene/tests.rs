@@ -359,6 +359,16 @@ async fn solo_promotes_only_the_requesting_socket_and_reconnects_with_fog() {
                     assert_eq!(effect.prefix.target, effect.prefix.source);
                     let actor = u16::try_from(effect.prefix.target).unwrap();
                     assert!(hero_ids.contains(&actor) && speeds.insert(actor));
+                } else if effect.prefix.definition
+                    == halcyon_protocol::BuffDefinition::ShopCanShopIcon.as_raw()
+                {
+                    assert!(reconnect);
+                    assert_eq!(
+                        effect.prefix.duration_bits,
+                        halcyon_protocol::BuffApplication::INFINITE_DURATION_BITS
+                    );
+                    let actor = u16::try_from(effect.prefix.target).unwrap();
+                    assert!(hero_ids.contains(&actor));
                 } else if matches!(effect.prefix.definition, 186 | 202) {
                     assert!(crate::replication::rise_map::recordable(effect));
                     assert!(map_effects.insert((effect.prefix.definition, effect.prefix.target)));
@@ -1714,17 +1724,21 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
                 == halcyon_protocol::SoloStructure::BASE_SHOP_LEFT_ACTOR
     }));
     let mut saw_173 = false;
+    let mut icon_inst = None;
     let mut allow_inst = None;
+    let base_keeper = halcyon_protocol::SoloStructure::BASE_SHOP_LEFT_ACTOR;
     for m in &open_msgs {
         if let Ok(Fields::BuffApplication(b)) = m.fields()
             && b.prefix.target == 1500
         {
             if b.prefix.definition == 173 {
+                assert_eq!(b.prefix.source, base_keeper);
                 saw_173 = true;
+                icon_inst = Some(b.prefix.instance);
             }
             if b.prefix.definition == 174 {
-                // Solo c65272bb carries self as source at base.
-                assert_eq!(b.prefix.source, b.prefix.target);
+                // Retail c65272bb #37972-37973: living base-shop grants come from the base keeper.
+                assert_eq!(b.prefix.source, base_keeper);
                 assert_eq!(b.prefix.duration_bits, 0x3e00);
                 assert_eq!(b.extras.unwrap().words[2], 451);
                 allow_inst = Some(b.prefix.instance);
@@ -1732,6 +1746,7 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
         }
     }
     assert!(saw_173, "expected Buff_Shop_CanShopIcon (173)");
+    let icon_inst = icon_inst.expect("expected Buff_Shop_CanShopIcon instance");
     let allow_inst = allow_inst.expect("expected Buff_Shop_AllowStorePurchase (174)");
 
     // Overlapping permissions have independent lifetimes.
@@ -1744,6 +1759,7 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
             && b.prefix.target == 1500
             && b.prefix.definition == 174
         {
+            assert_eq!(b.prefix.source, base_keeper);
             Some(b.prefix.instance)
         } else {
             None
@@ -1754,7 +1770,8 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
     assert_ne!(refreshed_inst, 0);
     assert_ne!(refreshed_inst, allow_inst);
 
-    // Walk outside shop -> expect CancelBuff (0x0445) for the active Buff 174 instance.
+    // Walk outside shop -> 174 expires naturally (never cancelled via 0x0445);
+    // only 173 is cancelled 1.5s after the last 174 refresh (c65272bb #39290).
     {
         let mut r = shared.lock().unwrap();
         r.world
@@ -1762,18 +1779,28 @@ async fn solo_and_5v5_shops_grant_store_access_buff_174_and_cancel_on_exit() {
             .set_position(0, halcyon_sim::Position { x: 0.0, y: 0.0 });
     }
     shared.lock().unwrap().tick();
-    let exit_msgs = drain_all(&mut rx);
+    let immediate_exit_msgs = drain_all(&mut rx);
     assert!(
-        exit_msgs.iter().any(|m| {
-            matches!(
-                m.buff_mutation(),
-                Some(muta)
-                    if muta.target == 1500
-                        && muta.instance == refreshed_inst
-                        && muta.change == halcyon_protocol::BuffChange::Cancel
-            )
-        }),
-        "expected CancelBuff when leaving shop range"
+        immediate_exit_msgs
+            .iter()
+            .filter_map(Message::buff_mutation)
+            .all(|muta| muta.target != 1500),
+        "leaving shop must not cancel 174 or prematurely cancel 173"
+    );
+    for _ in 1..(3 * halcyon_sim::TICK_HZ / 2) {
+        shared.lock().unwrap().tick();
+    }
+    let lapse_msgs = drain_all(&mut rx);
+    let cancels: Vec<_> = lapse_msgs
+        .iter()
+        .filter_map(Message::buff_mutation)
+        .filter(|muta| muta.target == 1500 && muta.change == halcyon_protocol::BuffChange::Cancel)
+        .map(|muta| muta.instance)
+        .collect();
+    assert_eq!(
+        cancels,
+        [icon_inst],
+        "expected CancelBuff only for 173 after 1.5s lapse, never for 174"
     );
 
     // At 4:00 (RIVER_SHOP_SPAWN_TICK), RiverShop 330 (6532/6533) spawns and LRiverShop grants 174.
@@ -2043,7 +2070,7 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
         let at_base: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
             .flat_map(crate::transport::Delivery::into_records)
             .collect();
-        let mut got_173 = false;
+        let mut icon_instance = None;
         let mut allow_instance = None;
         let mut allow_operand = None;
         // Solo declares the fountain in the scene. Fold and Blitz grant
@@ -2051,10 +2078,8 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
         for m in scene.iter().chain(&at_base) {
             if let Ok(Fields::BuffApplication(b)) = m.fields() {
                 if b.prefix.definition == 173 && b.prefix.target == wire_hero {
-                    got_173 = true;
+                    icon_instance = Some(b.prefix.instance);
                 }
-                // Keeper grants extend the fountain permission. Cancellation
-                // still references the original self-sourced instance.
                 if b.prefix.definition == 174
                     && b.prefix.target == wire_hero
                     && (!expects_base_decl || b.prefix.source == wire_hero)
@@ -2064,14 +2089,15 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
                 }
             }
         }
-        assert!(got_173, "missing Buff 173 in {mode}");
+        let icon_instance = icon_instance.expect("missing Buff 173 in base shop");
         let instance = allow_instance.expect("missing Buff 174 in base shop");
         if let Some(op) = expected_store_operand {
             assert_eq!(allow_operand, Some(op), "store operand mismatch in {mode}");
         }
         assert_eq!(room.scene_views[0].shop_base_declared, expects_base_decl);
 
-        // Moving away from shop cancels Buff 174 uniformly across modes.
+        // Moving away from shop: Solo Rise lets 174 expire naturally and cancels
+        // only 173 after the opening store lifetime; Fold and Blitz cancel 174 immediately.
         room.world
             .entities
             .set_position(0, halcyon_sim::Position { x: 0.0, y: 0.0 });
@@ -2079,18 +2105,43 @@ async fn unified_sync_shops_parity_across_5v5_fold_and_blitz() {
         let left: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
             .flat_map(crate::transport::Delivery::into_records)
             .collect();
-        assert!(
-            left.iter().any(|m| {
-                matches!(
-                    m.buff_mutation(),
-                    Some(bm)
-                        if bm.target == wire_hero
-                            && bm.instance == instance
-                            && bm.change == BuffChange::Cancel
-                )
-            }),
-            "leaving shop must emit BuffMutation::Cancel in {mode}"
-        );
+        if expects_base_decl {
+            assert!(
+                left.iter()
+                    .filter_map(Message::buff_mutation)
+                    .all(|bm| bm.target != wire_hero),
+                "Solo Rise must not cancel 174 or prematurely cancel 173 in {mode}"
+            );
+            room.world.tick = halcyon_sim::TICK_HZ * 11 / 10;
+            super::sync_shops(&mut room);
+            let lapsed: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .flat_map(crate::transport::Delivery::into_records)
+                .collect();
+            let cancels: Vec<_> = lapsed
+                .iter()
+                .filter_map(Message::buff_mutation)
+                .filter(|bm| bm.target == wire_hero && bm.change == BuffChange::Cancel)
+                .map(|bm| bm.instance)
+                .collect();
+            assert_eq!(
+                cancels,
+                [icon_instance],
+                "Solo Rise must cancel only 173 after opening permission expires in {mode}"
+            );
+        } else {
+            assert!(
+                left.iter().any(|m| {
+                    matches!(
+                        m.buff_mutation(),
+                        Some(bm)
+                            if bm.target == wire_hero
+                                && bm.instance == instance
+                                && bm.change == BuffChange::Cancel
+                    )
+                }),
+                "leaving shop must emit BuffMutation::Cancel in {mode}"
+            );
+        }
     }
 }
 

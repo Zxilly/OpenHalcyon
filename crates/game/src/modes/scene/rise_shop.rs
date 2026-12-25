@@ -1,7 +1,7 @@
 //! Rise's loading snapshot includes fountain effects for every declared hero.
 //! A public base respawn starts a new shop lifetime. Only visible shoppers
 //! can extend it. Hidden movement must never change the icon's expiry.
-use super::{ShopGrant, respawn_icon, spawn_stage::periodic_instance};
+use super::{respawn_icon, spawn_stage::periodic_instance};
 use crate::Room;
 use crate::replication::{
     Batch, SeatTickFrame,
@@ -19,14 +19,44 @@ use std::collections::BTreeSet;
 // Normal pulses resume with the full 1.5 / 5 second durations.
 const OPENING_RECHARGE: u16 = 0x3c66;
 const OPENING_SPEED: u16 = 0x44cc;
+const OPENING_STORE_LIFETIME: u64 = TICK_HZ * 11 / 10;
 const STORE_LIFETIME: u64 = TICK_HZ * 3 / 2;
+const STORE_REFRESH_INTERVAL: u64 = TICK_HZ;
 const KEEPER_INTERVAL: u64 = TICK_HZ / 5;
 const RESPAWN_RECHARGE_TICKS: u64 = 2 * TICK_HZ;
-const RESPAWN_RECHARGE_SECONDS: f32 = RESPAWN_RECHARGE_TICKS as f32 / TICK_HZ as f32;
 const RECHARGE: BuffExtras = BuffExtras {
     stacks: 7,
     words: [0; 4],
 };
+
+/// Active non-respawn Rise shop visit. Purchase permission (`174`) expires
+/// naturally after `STORE_LIFETIME`; only the permanent HUD icon (`173`) is
+/// cancelled when that window lapses (c65272bb: 15 icon cancels, 0 permission
+/// cancels across 3,140 grants).
+#[derive(Clone, Copy)]
+pub(crate) struct ShopVisit {
+    icon_source: u32,
+    refresh: u64,
+    expires: u64,
+}
+
+impl ShopVisit {
+    fn new(icon_source: u32, tick: u64) -> Self {
+        Self {
+            icon_source,
+            refresh: tick + STORE_REFRESH_INTERVAL,
+            expires: tick + STORE_LIFETIME,
+        }
+    }
+
+    fn opening(icon_source: u32, tick: u64) -> Self {
+        Self {
+            icon_source,
+            refresh: tick + STORE_REFRESH_INTERVAL,
+            expires: tick + OPENING_STORE_LIFETIME,
+        }
+    }
+}
 
 pub(crate) struct BaseRespawn {
     icon: u32,
@@ -34,11 +64,10 @@ pub(crate) struct BaseRespawn {
     next_keeper: u64,
 }
 
-pub(super) fn opening(room: &Room, hero: u32, out: &mut Batch) -> ShopGrant {
-    let mut grant = ShopGrant::new(room.allocate_combat_buff_instance(), room.world.tick);
-    // The initial snapshot carries only the remainder of the first pulse.
-    grant.expires = room.world.tick + TICK_HZ * 11 / 10;
+pub(super) fn opening(room: &Room, hero: u32, out: &mut Batch) -> ShopVisit {
     let actor = u32::from(wire_id(hero));
+    let visit = ShopVisit::opening(actor, room.world.tick);
+    let allow = room.allocate_combat_buff_instance();
     for (definition, duration_bits, stacks, store) in [
         (
             Buff::SpawnStageRecharge,
@@ -68,7 +97,7 @@ pub(super) fn opening(room: &Room, hero: u32, out: &mut Batch) -> ShopGrant {
                     duration_bits,
                     instance: match definition {
                         Buff::ShopCanShopIcon => periodic_instance(definition, hero),
-                        Buff::ShopAllowStorePurchase => grant.instance,
+                        Buff::ShopAllowStorePurchase => allow,
                         _ => room.allocate_combat_buff_instance(),
                     },
                     definition: definition.as_raw(),
@@ -83,14 +112,14 @@ pub(super) fn opening(room: &Room, hero: u32, out: &mut Batch) -> ShopGrant {
             .expect("extended Rise fountain effect"),
         );
     }
-    grant
+    visit
 }
 
-fn compact_icon(actor: u32, instance: u32) -> Message {
+fn compact_icon(actor: u32, source: u32, instance: u32) -> Message {
     BuffApplication {
         prefix: BuffPrefix {
             target: actor,
-            source: actor,
+            source,
             instance,
             definition: Buff::ShopCanShopIcon.as_raw(),
             duration_bits: BuffApplication::INFINITE_DURATION_BITS,
@@ -113,7 +142,7 @@ fn cancel(actor: u32, instance: u32) -> Message {
     .expect("revoke known shop effect")
 }
 
-fn is_base_keeper(keeper: u32) -> bool {
+pub(crate) fn is_base_keeper(keeper: u32) -> bool {
     matches!(
         keeper,
         SoloStructure::BASE_SHOP_LEFT_ACTOR | SoloStructure::BASE_SHOP_RIGHT_ACTOR
@@ -243,16 +272,7 @@ pub(crate) fn keeper_self_effect(prefix: BuffPrefix) -> bool {
         )
 }
 
-/// The public respawn starts with a full two-second recharge. The opening
-/// fountain also advertises seven stacks, but only a partial first pulse.
-pub(crate) fn respawn_recharge(prefix: BuffPrefix, extras: Option<BuffExtras>) -> bool {
-    prefix.definition == Buff::SpawnStageRecharge.as_raw()
-        && prefix.source == prefix.target
-        && prefix.duration() == RESPAWN_RECHARGE_SECONDS
-        && extras == Some(RECHARGE)
-}
-
-/// Return the self-grant payload matched by a base pulse in a checkpoint.
+/// Return the base-grant payload matched by a base pulse in a checkpoint.
 pub(crate) fn refreshed_base_grant(app: BuffApplication<'_>) -> Option<BuffExtras> {
     let self_sourced = app.prefix.source == app.prefix.target;
     match Buff::from_raw(app.prefix.definition) {
@@ -296,32 +316,46 @@ pub(super) fn restore_respawn(room: &mut Room, seat: usize, index: usize, out: &
     let world = &room.world;
     let tick = world.entities.respawn_tick(index);
     let hero = world.entities[index].id;
-    let visits = &mut room.scene_views[seat].rise_shop_respawns;
-    let prior = visits.remove(&hero);
-    if tick == 0 || tick > world.tick {
-        return;
-    }
     let actor = u32::from(wire_id(hero));
-    let icon = respawn_icon(actor, tick);
-    let state = prior
-        .filter(|visit| visit.icon == icon)
-        .unwrap_or(BaseRespawn {
-            icon,
-            until: tick + STORE_LIFETIME,
-            next_keeper: tick + KEEPER_INTERVAL,
-        });
-    if world.tick < state.until {
-        out.push(compact_icon(actor, icon));
-        visits.insert(hero, state);
+    let mut restored_respawn_icon = false;
+    {
+        let visits = &mut room.scene_views[seat].rise_shop_respawns;
+        let prior = visits.remove(&hero);
+        if tick != 0 && tick <= world.tick {
+            let icon = respawn_icon(actor, tick);
+            let state = prior
+                .filter(|visit| visit.icon == icon)
+                .unwrap_or(BaseRespawn {
+                    icon,
+                    until: tick + STORE_LIFETIME,
+                    next_keeper: tick + KEEPER_INTERVAL,
+                });
+            if world.tick < state.until {
+                out.push(compact_icon(actor, actor, icon));
+                visits.insert(hero, state);
+                restored_respawn_icon = true;
+            }
+            // Keeper-only store grants do not extend recharge. Only a compact
+            // pulse visible to this team can outlast the public respawn grant.
+            let refresh = super::spawn_stage::recharge_until(room, hero, world.entities[seat].team);
+            let remaining = (tick + RESPAWN_RECHARGE_TICKS)
+                .max(refresh)
+                .saturating_sub(world.tick);
+            if remaining > 0 {
+                out.push(recharge(room, actor, remaining));
+            }
+        }
     }
-    // Keeper-only store grants do not extend recharge. Only a compact
-    // pulse visible to this team can outlast the public respawn grant.
-    let refresh = super::spawn_stage::recharge_until(room, hero, world.entities[seat].team);
-    let remaining = (tick + RESPAWN_RECHARGE_TICKS)
-        .max(refresh)
-        .saturating_sub(world.tick);
-    if remaining > 0 {
-        out.push(recharge(room, actor, remaining));
+    if let Some(visit) = room.scene_views[seat].rise_shop_refresh.remove(&hero)
+        && !restored_respawn_icon
+        && world.tick < visit.expires
+    {
+        out.push(compact_icon(
+            actor,
+            visit.icon_source,
+            periodic_instance(Buff::ShopCanShopIcon, hero),
+        ));
+        room.scene_views[seat].rise_shop_refresh.insert(hero, visit);
     }
 }
 
@@ -360,9 +394,10 @@ fn begin_respawn(
     if let Some(index) = recharge_index(frame, actor) {
         frame.phase1_declare_aoi.remove(index);
     }
-    frame
-        .phase4_impacts_health
-        .splice(after..after, [recharge, grant, compact_icon(actor, icon)]);
+    frame.phase4_impacts_health.splice(
+        after..after,
+        [recharge, grant, compact_icon(actor, actor, icon)],
+    );
     BaseRespawn {
         icon,
         until: room.world.tick + STORE_LIFETIME,
@@ -428,7 +463,7 @@ pub(super) fn sync(room: &mut Room, seat: usize, frame: &mut SeatTickFrame) {
             .then(|| room.world.shop_5v5_keeper_for_actor(hero))
             .flatten();
         if let Some(mut state) = room.scene_views[seat].rise_shop_respawns.remove(&hero) {
-            if !known {
+            if !known || room.world.entities.hp(index) <= 0. {
                 continue;
             }
             if let Some(base) = keeper.filter(|&id| is_base_keeper(id)) {
@@ -448,33 +483,36 @@ pub(super) fn sync(room: &mut Room, seat: usize, frame: &mut SeatTickFrame) {
         let view = &mut room.scene_views[seat];
         let icon = periodic_instance(Buff::ShopCanShopIcon, hero);
 
-        if let Some(keeper) = keeper {
+        if let Some(keeper) = keeper.filter(|&id| view.knows(id - u32::from(wire_id(0)))) {
             let due = view.rise_shop_refresh.get(&hero).copied();
-            if due.is_some_and(|grant| world.tick < grant.refresh) {
+            if due.is_some_and(|visit| world.tick < visit.refresh) {
                 continue;
             }
-            let source = match keeper {
-                SoloStructure::BASE_SHOP_LEFT_ACTOR | SoloStructure::BASE_SHOP_RIGHT_ACTOR => actor,
-                _ => keeper,
-            };
             let allow = room.allocate_combat_buff_instance();
             out.push(SoloStructure::shop_allow_purchase_message(
-                actor, source, allow,
+                actor, keeper, allow,
             ));
-            if due.is_none() {
-                // Re-entry uses the compact application. The initial scene
-                // carries the same permanent icon with extended stack data.
-                out.push(compact_icon(actor, icon));
-            }
+            let icon_source = match due {
+                Some(visit) => visit.icon_source,
+                None => {
+                    // Retail c65272bb #37972-37973 (120.93s): a living hero entering
+                    // a 5v5 shop receives 174 then compact 173, both sourced from the
+                    // keeper. The initial scene carries the same permanent icon with
+                    // extended stack data.
+                    out.push(compact_icon(actor, keeper, icon));
+                    keeper
+                }
+            };
             room.scene_views[seat]
                 .rise_shop_refresh
-                .insert(hero, ShopGrant::new(allow, world.tick));
-        } else if let Some(grant) = view.rise_shop_refresh.remove(&hero)
-            && (index == seat || known)
-        {
-            out.push(cancel(actor, icon));
-            if world.tick < grant.expires {
-                out.push(cancel(actor, grant.instance));
+                .insert(hero, ShopVisit::new(icon_source, world.tick));
+        } else if let Some(visit) = view.rise_shop_refresh.get(&hero).copied() {
+            if (index != seat && !known) || world.entities.hp(index) <= 0. {
+                view.rise_shop_refresh.remove(&hero);
+            } else if world.tick >= visit.expires {
+                view.rise_shop_refresh.remove(&hero);
+                // 174 expires naturally after STORE_LIFETIME. Only the permanent icon has a 0445.
+                out.push(cancel(actor, icon));
             }
         }
     }
@@ -605,9 +643,16 @@ mod tests {
         room.world.entities.set_position(enemy, base);
         assert!(room.scene_views[0].knows(hero));
         assert!(!room.world.visible_index(0, enemy));
-        // Retire the opening effects. Even standing at a shop does not
-        // authorize new applications without the public respawn.
-        shop_tick(&mut room, 1, actor, None);
+        // Opening effects expire naturally at OPENING_STORE_LIFETIME; standing
+        // hidden at a shop does not authorize new grants or early cancels.
+        let tick_one = shop_tick(&mut room, 1, actor, None);
+        assert!(
+            tick_one
+                .iter()
+                .filter_map(Message::buff_mutation)
+                .next()
+                .is_none()
+        );
         // Public prep pulses depend on the shared countdown, not a hidden
         // position. They stop with the countdown even at the same base.
         for (tick, position) in [(10, base), (20, away)] {
@@ -623,6 +668,16 @@ mod tests {
                 );
             }
         }
+        let retired = shop_tick(&mut room, OPENING_STORE_LIFETIME, actor, None);
+        assert_eq!(retired.len(), 1);
+        let retired_mutation = retired[0].buff_mutation().unwrap();
+        assert_eq!(
+            (retired_mutation.instance, retired_mutation.change),
+            (
+                periodic_instance(Buff::ShopCanShopIcon, hero),
+                BuffChange::Cancel
+            )
+        );
         room.world.entities.set_position(enemy, base);
         let prep_end = room.world.match_prep_ticks().unwrap();
         assert!(shop_tick(&mut room, prep_end + 10, actor, None).is_empty());
@@ -753,38 +808,210 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn store_exit_cancels_only_the_latest_unexpired_permission() {
-        for elapsed in [1, STORE_LIFETIME] {
+    async fn living_base_entry_uses_keeper_source_and_exit_cancels_only_icon_after_store_lifetime()
+    {
+        // Retail c65272bb #37972-37973 (120.93s) and #39290 (124.97s): living
+        // base-shop entry emits 174 then compact 173 both sourced from the team's
+        // base keeper (6530 Blue / 6531 Red); exit cancels only 173 after 1.5s
+        // and never cancels 174.
+        for (team, base_pos, expected_keeper) in [
+            (
+                0u8,
+                Position { x: -94., y: 6. },
+                SoloStructure::BASE_SHOP_LEFT_ACTOR,
+            ),
+            (
+                1u8,
+                Position { x: 94., y: -6. },
+                SoloStructure::BASE_SHOP_RIGHT_ACTOR,
+            ),
+        ] {
             let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
             let mut room = shared.lock().unwrap();
-            let actor = u32::from(wire_id(room.world.entities[0].id));
-            let [first, latest] = [TICK_HZ, 2 * TICK_HZ].map(|tick| {
-                shop_tick(&mut room, tick, actor, None)
-                    .iter()
-                    .find_map(|message| match message.fields() {
-                        Ok(Fields::BuffApplication(app))
-                            if app.prefix.definition == Buff::ShopAllowStorePurchase.as_raw() =>
-                        {
-                            Some(app.prefix.instance)
-                        }
-                        _ => None,
-                    })
-                    .expect("store permission")
-            });
-            assert!(first != 0 && latest != 0 && first != latest);
+            let index = (0..room.picks.len())
+                .find(|&i| room.world.entities[i].team == team)
+                .unwrap();
+            let hero = room.world.entities[index].id;
+            let actor = u32::from(wire_id(hero));
+            let icon = periodic_instance(Buff::ShopCanShopIcon, hero);
+            // Make enemy base shop visit visible to seat 0 via a friendly ward/hero.
+            if team == 1 {
+                room.world.entities.set_position(0, base_pos);
+            }
+            // Leave base and let the opening shop visit lapse naturally.
             room.world
                 .entities
-                .set_position(0, Position { x: 0., y: 0. });
-            let exit = shop_tick(&mut room, 2 * TICK_HZ + elapsed, actor, None);
-            let cancels: Vec<_> = exit
+                .set_position(index, Position { x: 0., y: 0. });
+            let opening_lapse = shop_tick(&mut room, 40 * TICK_HZ, actor, None);
+            assert_eq!(
+                opening_lapse
+                    .iter()
+                    .filter_map(Message::buff_mutation)
+                    .map(|m| (m.instance, m.change))
+                    .collect::<Vec<_>>(),
+                [(icon, BuffChange::Cancel)]
+            );
+
+            // Living return to base shop: 174 then compact 173, both from base keeper.
+            room.world.entities.set_position(index, base_pos);
+            assert!(room.world.visible_index(0, index));
+            let entry_tick = 42 * TICK_HZ;
+            let entry = shop_tick(&mut room, entry_tick, actor, None);
+            let shop_apps: Vec<_> = entry
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(app))
+                        if matches!(app.prefix.definition, 173 | 174) =>
+                    {
+                        Some((m.known_opcode(), app))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(shop_apps.len(), 2);
+            assert_eq!(shop_apps[0].0, Some(Opcode::ApplyBuffExtended));
+            assert_eq!(
+                (
+                    shop_apps[0].1.prefix.target,
+                    shop_apps[0].1.prefix.source,
+                    shop_apps[0].1.prefix.definition,
+                    shop_apps[0].1.prefix.duration_bits,
+                ),
+                (actor, expected_keeper, 174, 0x3e00)
+            );
+            assert_eq!(shop_apps[1].0, Some(Opcode::ApplyBuffCompact));
+            assert_eq!(
+                (
+                    shop_apps[1].1.prefix.target,
+                    shop_apps[1].1.prefix.source,
+                    shop_apps[1].1.prefix.definition,
+                    shop_apps[1].1.prefix.instance,
+                    shop_apps[1].1.prefix.duration_bits,
+                    shop_apps[1].1.extras,
+                ),
+                (
+                    actor,
+                    expected_keeper,
+                    173,
+                    icon,
+                    BuffApplication::INFINITE_DURATION_BITS,
+                    None
+                )
+            );
+            let first_allow = shop_apps[0].1.prefix.instance;
+
+            // Subsequent refresh while inside emits only keeper-sourced 174 (no duplicate 173).
+            let refresh_tick = entry_tick + STORE_REFRESH_INTERVAL;
+            let refresh = shop_tick(&mut room, refresh_tick, actor, None);
+            let refreshed: Vec<_> = refresh
+                .iter()
+                .filter_map(|m| match m.fields() {
+                    Ok(Fields::BuffApplication(app))
+                        if matches!(app.prefix.definition, 173 | 174) =>
+                    {
+                        Some((
+                            app.prefix.definition,
+                            app.prefix.source,
+                            app.prefix.instance,
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(refreshed.len(), 1);
+            assert_eq!(refreshed[0].0, 174);
+            assert_eq!(refreshed[0].1, expected_keeper);
+            let latest_allow = refreshed[0].2;
+            assert_ne!(first_allow, latest_allow);
+
+            // Exit shop: no 0x0445(174) and no premature 0x0445(173) before STORE_LIFETIME.
+            room.world
+                .entities
+                .set_position(index, Position { x: 0., y: 0. });
+            for elapsed in [1, STORE_LIFETIME - 1] {
+                let pending = shop_tick(&mut room, refresh_tick + elapsed, actor, None);
+                assert!(
+                    pending
+                        .iter()
+                        .filter_map(Message::buff_mutation)
+                        .next()
+                        .is_none(),
+                    "team {team} elapsed {elapsed} should not cancel before STORE_LIFETIME"
+                );
+            }
+
+            // At STORE_LIFETIME after last 174: cancel ONLY 173, never 174.
+            let lapsed = shop_tick(&mut room, refresh_tick + STORE_LIFETIME, actor, None);
+            let cancels: Vec<_> = lapsed
                 .iter()
                 .filter_map(Message::buff_mutation)
                 .filter(|m| m.change == BuffChange::Cancel)
                 .map(|m| m.instance)
                 .collect();
-            assert!(!cancels.contains(&first));
-            assert_eq!(cancels.contains(&latest), elapsed < STORE_LIFETIME);
+            assert_eq!(cancels, [icon]);
+            assert!(!cancels.contains(&first_allow));
+            assert!(!cancels.contains(&latest_allow));
         }
+    }
+
+    #[tokio::test]
+    async fn river_shop_entry_uses_river_keeper_and_exit_cancels_only_icon_after_store_lifetime() {
+        let (_rooms, _, shared, _rx, _) = confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let hero = room.world.entities[0].id;
+        let actor = u32::from(wire_id(hero));
+        let icon = periodic_instance(Buff::ShopCanShopIcon, hero);
+        let spawn_tick = halcyon_sim::map_5v5::RIVER_SHOP_SPAWN_TICK;
+
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 0. });
+        shop_tick(&mut room, spawn_tick, actor, None);
+
+        // Stand next to the left river shopkeeper (-16.3, -33.6).
+        room.world
+            .entities
+            .set_position(0, Position { x: -16.3, y: -33.6 });
+        let entry_tick = spawn_tick + 1;
+        let entry = shop_tick(&mut room, entry_tick, actor, None);
+        let shop_apps: Vec<_> = entry
+            .iter()
+            .filter_map(|m| match m.fields() {
+                Ok(Fields::BuffApplication(app)) if matches!(app.prefix.definition, 173 | 174) => {
+                    Some((m.known_opcode(), app.prefix.definition, app.prefix.source))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            shop_apps,
+            [
+                (
+                    Some(Opcode::ApplyBuffExtended),
+                    174,
+                    SoloStructure::RIVER_SHOP_LEFT_ACTOR,
+                ),
+                (
+                    Some(Opcode::ApplyBuffCompact),
+                    173,
+                    SoloStructure::RIVER_SHOP_LEFT_ACTOR,
+                ),
+            ]
+        );
+
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 0. });
+        assert!(shop_tick(&mut room, entry_tick + STORE_LIFETIME - 1, actor, None).is_empty());
+        let lapsed = shop_tick(&mut room, entry_tick + STORE_LIFETIME, actor, None);
+        assert_eq!(
+            lapsed
+                .iter()
+                .filter_map(Message::buff_mutation)
+                .map(|m| (m.instance, m.change))
+                .collect::<Vec<_>>(),
+            [(icon, BuffChange::Cancel)]
+        );
     }
 
     #[tokio::test]
