@@ -1568,42 +1568,29 @@ fn listed(failure: &Failure) -> bool {
     } = failure.mismatch;
     match field {
         Field::Declared(_) | Field::Life | Field::Position | Field::Elevation => false,
-        Field::Buff(definition) => LISTED_BUFFS
-            .iter()
-            .any(|&listed| listed as u16 == definition),
+        Field::Buff(definition) => {
+            failure.queue == KnownQueue::CasualAral
+                && failure.seed == 0x5eed_0003
+                && matches!(
+                    (failure.tick, failure.phase),
+                    (333, Phase::PostReconnectSnapshot) | (338, Phase::PostReconnectLive)
+                )
+                && failure.mismatch.actor == 1504
+                && failure.mismatch.actual == "absent"
+                && LISTED_BUFFS
+                    .iter()
+                    .any(|listed| listed.as_raw() == definition)
+        }
         _ => LISTED_HEROES
             .iter()
             .any(|&(hero, listed)| listed == field && u32::from(hero as u16) == template),
     }
 }
 
-/// Buffs that one stream has and the other lacks after a rejoin.
-const LISTED_BUFFS: &[BuffDefinition] = &[
-    BuffDefinition::AmaelAChargeControl,
-    BuffDefinition::AmaelACharged,
-    BuffDefinition::AralHeroRegen,
-    BuffDefinition::AralHeroStats,
-    BuffDefinition::ArdanBarrier,
-    BuffDefinition::ArdanSpeedBoost,
-    BuffDefinition::CatherineStormguard,
-    BuffDefinition::FlatSpeedBoost,
-    BuffDefinition::IdrisABarrier,
-    BuffDefinition::IdrisAEmpoweredAttackAvailable,
-    BuffDefinition::IdrisStaminaPaused,
-    BuffDefinition::ItemHealingFlask,
-    BuffDefinition::KoshkaHeroicPerkBloodRush,
-    BuffDefinition::LanceStaminaPause,
-    BuffDefinition::LeoPerkSpeedBoost,
-    BuffDefinition::MaleneB1MirrorsBlessing,
-    BuffDefinition::MaleneDarkForm,
-    BuffDefinition::RiverCombatLockout,
-    BuffDefinition::SpawnStageMatchStartShoppingDelay,
-    BuffDefinition::TonyASpeedBoostAndDamage,
-    BuffDefinition::TonyPerkBarrier,
-    BuffDefinition::ViolaAShield,
-    BuffDefinition::ViolaGrantTempesta,
-    BuffDefinition::ViolaHarmonyNotes,
-];
+/// Missing grants in sync_equivalence_aral_multi_seed. At tick 318 Chakram
+/// grants Idris instance 2089 until tick 362. The rejoin omits this ally-only
+/// grant at the snapshot and it is still missing five ticks later.
+const LISTED_BUFFS: &[BuffDefinition] = &[BuffDefinition::IdrisStaminaPaused];
 
 /// Resource pools that differ after a rejoin.
 const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
