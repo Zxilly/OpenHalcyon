@@ -1477,7 +1477,9 @@ impl ClientActorMirror {
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
                     actor.active_move = None;
-                    actor.slide = None;
+                    if actor.slide.is_none_or(|s| s.start < tick) {
+                        actor.slide = None;
+                    }
                     actor.stopped_sent = true;
                 }
             }
