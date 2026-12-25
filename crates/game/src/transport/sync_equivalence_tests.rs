@@ -301,6 +301,9 @@ struct WireClientModel {
     /// Only this team is always visible. Each side can hold older facts about
     /// an enemy that the fog hides.
     fog: Option<u32>,
+    /// Enemies out of sight right now. A rejoining ARAL client gets full bars
+    /// for them on purpose, so their state is not comparable.
+    hidden: BTreeSet<u32>,
     /// A live shield delta that would leave a negative balance.
     underflow: Option<(u32, Field, f32)>,
     /// Forced moves, respawns and shield grants seen so far.
@@ -844,11 +847,13 @@ impl fmt::Display for Mismatch {
 
 fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> Vec<Mismatch> {
     let mut out = Vec::new();
-    let visible = |actor: &WireActorView| expected.fog.is_none_or(|team| team == actor.team);
+    let visible = |id: u32, actor: &WireActorView| {
+        expected.fog.is_none_or(|team| team == actor.team) && !expected.hidden.contains(&id)
+    };
     for (&id, a) in expected
         .actors
         .iter()
-        .filter(|(_, actor)| actor.hero && visible(actor))
+        .filter(|(id, actor)| actor.hero && visible(**id, actor))
     {
         let mut push = |field: Field, expected: String, actual: String| {
             out.push(Mismatch {
@@ -1461,11 +1466,15 @@ impl Run {
         assert_same_world(&self.continuous, &self.rejoining);
         self.rejoining.connect();
         let snapshot = self.rejoining.model.clone();
-        let expected = self.continuous.model.clone();
+        let hidden = self.hidden_aral_enemies();
+        let mut expected = self.continuous.model.clone();
+        expected.hidden = hidden.clone();
         self.check(Phase::PostReconnectSnapshot, &expected, &snapshot);
         // Report one lost change once, and learn maxima raised since the last spawn.
         for (id, actor) in &mut self.continuous.model.actors {
-            if let Some(current) = snapshot.actors.get(id) {
+            if !hidden.contains(id)
+                && let Some(current) = snapshot.actors.get(id)
+            {
                 (actor.hp, actor.energy, actor.full) = (current.hp, current.energy, current.full);
             }
         }
@@ -1476,8 +1485,25 @@ impl Run {
             self.step();
         }
         let live = self.rejoining.model.clone();
-        let expected = self.continuous.model.clone();
+        let mut expected = self.continuous.model.clone();
+        expected.hidden = self.hidden_aral_enemies();
         self.check(Phase::PostReconnectLive, &expected, &live);
+    }
+
+    /// Wire actors of enemy heroes that the owner cannot see on this tick.
+    fn hidden_aral_enemies(&self) -> BTreeSet<u32> {
+        if self.queue != KnownQueue::CasualAral {
+            return BTreeSet::new();
+        }
+        let room = self.continuous.room.lock().unwrap();
+        let team = room.world.entities[0].team;
+        let visible = &room.visible[usize::from(team)];
+        room.world
+            .entities
+            .iter_views()
+            .filter(|e| e.kind == Kind::Hero && e.team != team && !visible.contains(&e.id))
+            .map(|e| u32::from(wire_id(e.id)))
+            .collect()
     }
 
     fn seek(&mut self) {
@@ -1560,17 +1586,13 @@ fn listed(failure: &Failure) -> bool {
 /// Resource pools that differ after a rejoin.
 const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
     (EntityTemplate::Alpha, Field::Hp),
-    (EntityTemplate::Ardan, Field::Hp),
-    (EntityTemplate::Baron, Field::Energy),
     (EntityTemplate::Baron, Field::Hp),
-    (EntityTemplate::Gwen, Field::Energy),
     (EntityTemplate::Idris, Field::Hp),
     (EntityTemplate::Lyra, Field::Energy),
     (EntityTemplate::Lyra, Field::Hp),
     (EntityTemplate::Malene, Field::Hp),
     (EntityTemplate::Sanfeng, Field::Fortified),
     (EntityTemplate::Tony, Field::Energy),
-    (EntityTemplate::Tony, Field::Hp),
 ];
 
 fn failures(queue: KnownQueue, seeds: u64, drive: impl Fn(&mut Run)) -> Vec<Failure> {
@@ -1630,6 +1652,30 @@ fn declared_hero() -> WireClientModel {
     spawn.max_hp = 100.;
     model.ingest(&[spawn.encode()], 0);
     model
+}
+
+#[test]
+fn a_hidden_enemy_is_skipped_but_a_visible_one_is_still_compared() {
+    let mut expected = WireClientModel::default();
+    let enemies = [FIRST_HERO_ACTOR + 1, FIRST_HERO_ACTOR + 3];
+    for (slot, actor) in (17..).zip(enemies) {
+        let mut spawn =
+            HeroSpawnBody::new(EntityTemplate::Baron.as_raw().into(), 0, actor, 2, slot);
+        (spawn.hp, spawn.max_hp) = (100., 100.);
+        (spawn.energy, spawn.max_energy) = (100., 100.);
+        expected.ingest(&[spawn.encode()], 0);
+    }
+    let mut actual = expected.clone();
+    for actor in actual.actors.values_mut() {
+        (actor.hp, actor.energy) = (40., 30.);
+    }
+    let [hidden, visible] = enemies;
+    expected.hidden.insert(hidden);
+    let found: Vec<_> = compare(&expected, &actual, 0)
+        .iter()
+        .map(|mismatch| (mismatch.actor, mismatch.field))
+        .collect();
+    assert_eq!(found, [(visible, Field::Hp), (visible, Field::Energy)]);
 }
 
 fn grant(definition: BuffDefinition, instance: u32, seconds: f32) -> Message {
@@ -2871,6 +2917,62 @@ async fn rise_rejoin_inside_a_second_counts_each_regeneration_once() {
     assert_same_bars(observed_bars(&continuous), server_bars(&continuous));
 }
 
+/// Run one tick as if a command had just produced `event`.
+fn inject(client: &mut Client, event: CombatEvent) {
+    let mut room = client.room.lock().unwrap();
+    room.tick_with_command_events(vec![event.into()]);
+    let tick = room.world.tick;
+    drop(room);
+    client.drain(tick);
+}
+
+/// A cast sends the absolute energy and the pulse follows in the same frame.
+#[tokio::test]
+async fn blitz_cast_on_a_regeneration_tick_counts_the_pulse_once() {
+    const COST: f32 = 3.;
+    let seed = HEROES.iter().position(|&hero| hero == "Baron").unwrap() as u64;
+    for fountain in [false, true] {
+        let mut client = Client::open(KnownQueue::BlitzBotsSolo, seed);
+        let source = {
+            let mut room = client.room.lock().unwrap();
+            room.world.tick = 30 * TICK_HZ;
+            for seat in 0..6 {
+                room.world.entities[seat].bot = false;
+            }
+            let entities = &mut room.world.entities;
+            if !fountain {
+                entities.set_position(0, Position { x: 0., y: 0. });
+            }
+            entities.set_energy(0, entities.max_energy(0) / 2.);
+            entities[0].id
+        };
+        client.disconnect();
+        client.connect();
+        let mut pulses = 0;
+        for _ in 0..TICK_HZ {
+            let paid = server_bars(&client)[1] - COST;
+            client
+                .room
+                .lock()
+                .unwrap()
+                .world
+                .entities
+                .set_energy(0, paid);
+            let released = CombatEvent::CastReleased {
+                source,
+                slot: AbilitySlot::A,
+                target: CastTarget::Point(Position { x: 4., y: 0. }),
+                energy_spent: Some(COST),
+            };
+            inject(&mut client, released);
+            let [observed, server] = [observed_bars(&client)[1], server_bars(&client)[1]];
+            assert!((observed - server).abs() < 0.01, "{observed} != {server}");
+            pulses += u32::from(server > paid);
+        }
+        assert!(pulses > u32::from(fountain), "{fountain}: {pulses}");
+    }
+}
+
 /// Blitz kits currently pay on release, so the paid windup is injected.
 #[tokio::test]
 async fn blitz_cancelled_paid_windup_sends_the_absolute_energy() {
@@ -2887,13 +2989,6 @@ async fn blitz_cancelled_paid_windup_sends_the_absolute_energy() {
     client.step(&[]);
     let [_, full] = observed_bars(&client);
     let (slot, target) = (AbilitySlot::A, CastTarget::Point(Position { x: 4., y: 0. }));
-    let inject = |client: &mut Client, event: CombatEvent| {
-        let mut room = client.room.lock().unwrap();
-        room.tick_with_command_events(vec![event.into()]);
-        let tick = room.world.tick;
-        drop(room);
-        client.drain(tick);
-    };
     client
         .room
         .lock()

@@ -189,6 +189,9 @@ impl Snapshot {
                             // HP with the enemy's current private value.
                             hero.hp = last.last_known_hp.min(actor.max_hp());
                         }
+                        if actor.hp() > 0.0 && last.last_known_energy >= 0.0 {
+                            hero.energy = last.last_known_energy.min(actor.max_energy());
+                        }
                     }
                     hero
                 } else {
@@ -1834,6 +1837,43 @@ mod tests {
         room.world.entities.set_hp(3, 0.);
         room.world.entities.set_respawn(3, 10 * TICK_HZ);
         assert_eq!(observed(&room).hp, 0.);
+    }
+
+    #[tokio::test]
+    async fn aral_seek_keeps_the_last_seen_energy_of_a_hidden_enemy() {
+        use halcyon_protocol::{ActorResource, ResourceChange};
+
+        let (rooms, id) = aral_seek_room();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        let initial = aral::opening(&mut room, 0, None);
+        room.scene_views[0].declarations(&initial);
+        assert!(!room.world.visible_index(0, 3));
+        let maximum = room.world.entities.max_energy(3);
+        let seen = maximum - 60.;
+        assert!(seen > 0.);
+        let change = ResourceChange {
+            actor: 1503,
+            index: ActorResource::Energy.raw(),
+            value: -60.,
+            set_mode: 0,
+            flags: [1, 0],
+        };
+        let tick = room.world.tick;
+        room.scene_views[0]
+            .mirror
+            .observe_batch(&[change.message()], tick);
+        // The server's own balance must not leak through the fog.
+        room.world.entities.set_energy(3, 5.);
+        let energy = Snapshot::capture(&room, 0, tick)
+            .render_timeline(&[])
+            .into_iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_body(&m.body).unwrap())
+            .find(|h| h.actor == 1503)
+            .unwrap()
+            .energy;
+        assert_eq!(energy, seen);
     }
 
     #[tokio::test]
