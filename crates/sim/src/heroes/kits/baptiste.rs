@@ -189,16 +189,19 @@ pub(super) fn shade(
     target: crate::CastTarget,
 ) -> Result<bool, &'static str> {
     use crate::heroes::engine::{ProjectileImpact, seconds_to_ticks};
-    use halcyon_data::baptiste::{
-        SHADE_CAST_SECONDS, SHADE_LAUNCH_SECONDS, SHADE_RANGE, SHADE_SPEED,
-    };
+    use halcyon_data::baptiste::{SHADE_LAUNCH_SECONDS, SHADE_SPEED};
 
     let vars = ctx.vars("Ability__Baptiste__C", rank);
-    let range = vars.var3("Range", [SHADE_RANGE; 3]) + ctx.talent_mod("RANGE").unwrap_or_default();
+    let range = super::eval_native_range(ctx, "Ability__Baptiste__C", rank)
+        + ctx.talent_mod("RANGE").unwrap_or_default();
     let speed = vars.var3("PROJECTILE_SPEED", [SHADE_SPEED; 3]);
     let damage = vars.var3_cp("DAMAGE_PER_SECOND", [120., 160., 200.], 0.65);
     let fear = vars.var3("DEBUFF_DURATION", [1., 1.3, 1.6]);
-    let recovery = seconds_to_ticks(vars.var3("CAST_DELAY", [SHADE_CAST_SECONDS; 3]));
+    let recovery = seconds_to_ticks(super::eval_native_startup(
+        ctx,
+        "Ability__Baptiste__C",
+        rank,
+    ));
     let (origin, (x, z), _) = ctx.aim_ray(target, range);
     let goal = crate::Position {
         x: origin.x + x * range,

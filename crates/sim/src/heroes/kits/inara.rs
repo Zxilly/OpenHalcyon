@@ -1,5 +1,5 @@
 //! Inara. Capture each cast's stats and target order before resolving it.
-use super::{S, T, slot, sub, variant};
+use super::{S, T, native_cd, native_range, slot, sub, variant};
 use crate::combat::{AbilitySlot, CastTarget};
 use crate::ecs::score::DamageSchool;
 use crate::heroes::engine::{
@@ -137,18 +137,9 @@ pub(super) static INARA: HeroKitSpec = HeroKitSpec::new(
     HeroicPerkSpec::new("Sacred Grove")
         .on_tick(inara_perk_tick)
         .on_kill(inara_on_kill_assist),
-    slot(T::Inara, S::A, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::var("RANGE", [5.0; 5]))
-        .with_cost(ValueSpec::var("ENERGY COST", [30.0, 35.0, 40.0, 45.0, 0.0]))
-        .with_exec(dance::cast),
-    slot(T::Inara, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("RANGE", [5.0; 5]))
-        .with_cost(ValueSpec::var("ENERGY COST", [60.0; 5]))
-        .with_exec(kick::cast),
-    slot(T::Inara, S::C, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::var3("RANGE", [14.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [100.0; 3]))
-        .with_exec(inara_c_rally),
+    slot(T::Inara, S::A, CastTargeting::InstantSelf).with_exec(dance::cast),
+    slot(T::Inara, S::B, CastTargeting::Directional).with_exec(kick::cast),
+    slot(T::Inara, S::C, CastTargeting::InstantSelf).with_exec(inara_c_rally),
 )
 .with_variants(&[
     variant(
@@ -161,8 +152,8 @@ pub(super) static INARA: HeroKitSpec = HeroKitSpec::new(
     variant(
         HeroSlot::C2,
         sub("Ability__Inara__C2", CastTargeting::Directional)
-            .with_range(ValueSpec::constant(8.0))
-            .with_cd(ValueSpec::var3("COOLDOWN", [90.0, 75.0, 60.0]))
+            .with_range(native_range("Ability__Inara__C2"))
+            .with_cd(native_cd("Ability__Inara__C"))
             .with_effects(&[PrimitiveEffect::dash(
                 ValueSpec::constant(8.0),
                 // ARAL b98d3255, 0403 at 17615 and the following 042E.

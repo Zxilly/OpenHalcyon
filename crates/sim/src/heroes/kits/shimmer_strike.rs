@@ -214,9 +214,7 @@ fn finish(ctx: &mut HeroKitContext<'_, '_>, host: u32, aim: Option<Position>) {
     let state = ctx.kit_or_insert().shimmer_strike.take();
     let source = ctx.caster_id();
     let slot = AbilitySlot::C;
-    let base = ctx
-        .vars(ABILITY, rank(ctx))
-        .var3("Cooldown", [110., 90., 70.]);
+    let base = super::eval_native_cd(ctx, ABILITY, rank(ctx));
     let cdr = ctx.room.entities[ctx.caster].item_stats.cooldown
         + ctx.room.kit_bonus_stats(ctx.caster).cooldown_accel;
     let cooldown =
@@ -261,9 +259,7 @@ fn finish(ctx: &mut HeroKitContext<'_, '_>, host: u32, aim: Option<Position>) {
     if ctx.room.entities.hp(ctx.caster) <= 0. {
         return;
     }
-    let startup = ctx
-        .vars(ABILITY, rank(ctx))
-        .var3("Leap Startup Duration", [DELAY; 3]);
+    let startup = super::eval_native_startup(ctx, ABILITY, rank(ctx));
     let launch_at = ctx.tick + seconds_to_ticks(startup);
     ctx.kit_or_insert().shimmer_strike = Some(ShimmerStrike::Leaping {
         center,

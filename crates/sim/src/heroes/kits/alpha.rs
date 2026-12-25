@@ -181,13 +181,11 @@ pub(crate) enum Phase {
 }
 
 fn startup(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
-    ctx.vars(ABILITY, rank)
-        .var("Startup Animation Delay", [0.1; 5])
+    super::eval_native_startup(ctx, ABILITY, rank)
 }
 
 fn range(ctx: &HeroKitContext<'_, '_>, rank: u8) -> f32 {
-    ctx.vars(ABILITY, rank)
-        .var("Range", [10., 10., 10., 10., 12.])
+    super::eval_native_range(ctx, ABILITY, rank)
 }
 
 pub(super) fn prime_directive(ctx: &mut HeroKitContext<'_, '_>, rank: u8, target: CastTarget) {

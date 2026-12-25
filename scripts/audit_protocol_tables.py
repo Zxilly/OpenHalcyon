@@ -137,6 +137,7 @@ class AbilitySpec:
     file: str
     line: int
     calls: dict
+    opener: str = "slot"
 
 
 # ---------------------------------------------------------------- Rust scanning
@@ -261,8 +262,25 @@ def numbers(expression: str) -> Optional[list[float]]:
     return None
 
 
-def value_spec(expression: str) -> tuple[Optional[str], Optional[list[float]]]:
-    """Read `ValueSpec::constant/var/var3/var_scaled(...)` as `(variable, ranks)`."""
+def value_spec(
+    expression: str, native_table: Optional[dict[str, dict]] = None
+) -> tuple[Optional[str], Optional[list[float]]]:
+    """Read `ValueSpec::constant/var/var3/var_scaled(...)` or `native_*(...)` as `(variable, ranks)`."""
+    if native_table:
+        native = re.match(r"(?:\w+::)*native_(cd|cost|range|startup)(?:_\w+)?\s*\(", expression)
+        if native:
+            args, _ = arguments(expression, native.end() - 1)
+            if args and args[0].startswith('"'):
+                meta = native_table.get(args[0].strip('"'))
+                if meta:
+                    field_map = {
+                        "cd": ("cooldown_var", "cooldowns"),
+                        "cost": ("energy_cost_var", "energy_costs"),
+                        "range": ("range_var", "range"),
+                        "startup": ("startup_var", "startup"),
+                    }
+                    var_key, val_key = field_map[native[1]]
+                    return meta.get(var_key), meta.get(val_key)
     match = re.match(r"ValueSpec::(\w+)\s*\(", expression)
     if not match:
         return None, None
@@ -580,18 +598,62 @@ def parse_grants(tree: Tree) -> Grants:
     return grants
 
 
-def parse_slot_specs(tree: Tree) -> list[tuple[str, str, Optional[list[float]], int]]:
+def parse_ability_table(tree: Tree) -> dict[str, dict]:
+    """Read compiled `NATIVE_ABILITIES` metadata keyed by ability ID."""
+    if not (tree.root / ABILITY_TABLE).is_file():
+        return {}
+    match = ABILITY_ARRAY.search(tree.read(ABILITY_TABLE))
+    if not match:
+        return {}
+    table = {}
+    for row in match[2].splitlines():
+        aid = re.search(r'ability_id:\s*"([^"]+)"', row)
+        if not aid:
+            continue
+        entry = {}
+        for key in ("cooldown_var", "energy_cost_var", "range_var", "startup_var"):
+            m = re.search(rf'{key}:\s*Some\("([^"]+)"\)', row)
+            entry[key] = m[1] if m else None
+        for key in ("cooldowns", "energy_costs", "range", "startup"):
+            m = re.search(rf"{key}:\s*Some\((\[[^\]]+\])\)", row)
+            entry[key] = numbers(m[1]) if m else None
+        table[aid[1]] = entry
+    return table
+
+
+def kits_use_native_energy(tree: Tree) -> bool:
+    """Whether `kits/mod.rs` populates `slot`/`alt_slot` energy costs from `native_ability`."""
+    kits_mod = KITS / "mod.rs"
+    if not (tree.root / kits_mod).is_file():
+        return False
+    source = tree.read(kits_mod)
+    return "native_ability(" in source and "energy_costs" in source
+
+
+def parse_slot_specs(
+    tree: Tree, native_table: Optional[dict[str, dict]] = None
+) -> list[tuple[str, str, Optional[list[float]], int]]:
     """Return `(ability_id, cooldown variable, cooldowns, line)` per wire slot."""
     source = tree.read(PROFILES)
     out = []
-    for match in re.finditer(r"SlotWireSpec::(?:new|with_cd_var)\s*\(", source):
+    for match in re.finditer(r"SlotWireSpec::(new|with_cd_var|native)\s*\(", source):
         args, _ = arguments(source, match.end() - 1)
-        if len(args) < 2 or not args[0].startswith('"'):
+        if not args or not args[0].startswith('"'):
+            continue
+        ability = args[0].strip('"')
+        line = line_at(source, match.start())
+        if match[1] == "native":
+            meta = (native_table or {}).get(ability, {})
+            variable = meta.get("cooldown_var") or "Cooldown"
+            curve = meta.get("cooldowns")
+            out.append((ability, variable, curve, line))
+            continue
+        if len(args) < 2:
             continue
         named = args[1].startswith('"') and len(args) > 2
         variable = args[1].strip('"') if named else "Cooldown"
         curve = numbers(args[2 if named else 1])
-        out.append((args[0].strip('"'), variable, curve, line_at(source, match.start())))
+        out.append((ability, variable, curve, line))
     return out
 
 
@@ -630,7 +692,7 @@ def parse_kits(tree: Tree, slots: dict) -> list[AbilitySpec]:
             while link := method.match(source, end):
                 link_args, end = arguments(source, link.end() - 1)
                 calls[link[1]] = (link_args[0] if link_args else "", line_at(source, link.start(1)))
-            out.append(AbilitySpec(ability, name, line_at(source, match.start()), calls))
+            out.append(AbilitySpec(ability, name, line_at(source, match.start()), calls, match[1]))
     return out
 
 
@@ -781,7 +843,8 @@ def ability_row(ability: dict) -> str:
     return (f"    NativeAbilityMeta {{ ability_id: {json.dumps(ability_id)}, cooldown_key: 0x{key:08x}, "
             f"max_rank: {rank}, cooldown_var: {var(cd)}, cooldowns: {curve(cd)}, "
             f"energy_cost_var: {var(energy)}, energy_costs: {curve(energy)}, "
-            f"range: {curve(reach)}, startup: {curve(startup)} }},")
+            f"range_var: {var(reach)}, range: {curve(reach)}, "
+            f"startup_var: {var(startup)}, startup: {curve(startup)} }},")
 
 
 def native_abilities(heroes: list[dict]) -> list[dict]:
@@ -833,7 +896,9 @@ def differs(left: list[float], right: list[float], tolerance: float) -> bool:
 
 def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict]:
     abilities = {a["ability_id"]: (hero, a) for hero in heroes for a in hero["abilities"]}
-    specs = parse_slot_specs(tree)
+    native_table = parse_ability_table(tree)
+    native_kit_energy = kits_use_native_energy(tree)
+    specs = parse_slot_specs(tree, native_table)
     kits = parse_kits(tree, parse_profile_slots(tree))
     by_ability = {spec.ability_id: spec for spec in reversed(kits)}
     profile_file, kits_dir = PROFILES.as_posix(), KITS.as_posix()
@@ -880,7 +945,12 @@ def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict
         # Other resources (e.g. Miho's Focus) can coexist with an all-zero energy placeholder.
         if spec and any(any(ranks_of(v, rank)) for v in costs):
             expression, cost_line = spec.calls.get("with_cost", (None, line))
-            name, curve = value_spec(expression) if expression is not None else (None, None)
+            if expression is None and native_kit_energy and spec.opener in ("slot", "alt_slot") and ability in native_table:
+                meta = native_table[ability]
+                name, curve = meta.get("energy_cost_var"), meta.get("energy_costs")
+                expression = f'native_cost("{ability}")' if curve is not None else None
+            else:
+                name, curve = value_spec(expression, native_table) if expression is not None else (None, None)
             wanted = next((v for v in costs if v["name"] == name), None) if name is not None else costs[0]
             if expression is None:
                 findings.append(Finding("energy_cost_mismatch", "warn", ability, file, line,
@@ -898,7 +968,7 @@ def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict
         startups = [v for v in startups if any(ranks_of(v, rank))]
         if startups:
             expected = "; ".join(f"{v['name']}={ranks_of(v, rank)[0]:g}s" for v in startups)
-            findings.extend(audit_startup(ability, spec, startups, rank, expected, kit_sources, (file, line)))
+            findings.extend(audit_startup(ability, spec, startups, rank, expected, kit_sources, (file, line), native_table))
 
         for variable in variables.values():
             # Incoming turret mitigation (Lance B) does not scale outgoing hits.
@@ -930,7 +1000,8 @@ def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict
 
 
 def audit_startup(ability: str, spec: Optional[AbilitySpec], startups: list[dict], rank: int, expected: str,
-                  sources: list[tuple[str, str]], where: tuple[str, int]) -> list[Finding]:
+                  sources: list[tuple[str, str]], where: tuple[str, int],
+                  native_table: Optional[dict[str, dict]] = None) -> list[Finding]:
     rule = "startup_windup_mismatch"
     # Alpha's animation starts after the scan windup. Lance's roll grants a
     # subsequent empowered basic attack. Neither measures the cast windup.
@@ -944,7 +1015,7 @@ def audit_startup(ability: str, spec: Optional[AbilitySpec], startups: list[dict
         return [Finding(rule, "info", ability, *where, expected, "no kit slot was matched to this ability")]
     if "with_startup" in spec.calls:
         expression, line = spec.calls["with_startup"]
-        name, curve = value_spec(expression)
+        name, curve = value_spec(expression, native_table)
         native = [v for v in startups if v["name"] == name] or startups
         if curve is None:
             return [Finding(rule, "info", ability, spec.file, line, expected, f"non-literal startup {expression}")]
@@ -954,7 +1025,16 @@ def audit_startup(ability: str, spec: Optional[AbilitySpec], startups: list[dict
         return []
     if "with_distance_delay" in spec.calls:
         return []
+    native_eval = re.compile(rf'\beval_native_startup\s*\([^,]+,\s*"{re.escape(ability)}"')
+    const_alias = re.compile(rf'\bconst\s+(\w+)\s*:\s*&str\s*=\s*"{re.escape(ability)}"')
     for file, source in sources:
+        if match := native_eval.search(source):
+            return [Finding(rule, "info", ability, file, line_at(source, match.start()), expected,
+                            "read by the ability code instead of with_startup")]
+        for alias in const_alias.finditer(source):
+            if match := re.search(rf'\beval_native_startup\s*\([^,]+,\s*{re.escape(alias[1])}\b', source):
+                return [Finding(rule, "info", ability, file, line_at(source, match.start()), expected,
+                                "read by the ability code instead of with_startup")]
         for variable in startups:
             offset = source.find(f'"{variable["name"]}"')
             # Generic names are shared by heroes; require the hero name nearby.

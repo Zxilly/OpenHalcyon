@@ -1,7 +1,7 @@
 //! Super Punch and Lawn Mower use tracked projectiles attached to the
 //! caster. The backstep deals no damage and has no projectile.
 
-use super::{S, T, clamp_pos, lerp_pos, slot, sub, unit_dir, variant};
+use super::{S, T, clamp_pos, lerp_pos, native_cd, native_range, slot, sub, unit_dir, variant};
 use crate::combat::{AbilitySlot, CastTarget};
 use crate::ecs::score::DamageSchool;
 use crate::heroes::engine::{
@@ -575,31 +575,16 @@ fn amael_c_cast(
 static AMAEL_VARIANTS: &[AbilityVariantSpec] = &[variant(
     HeroSlot::A2,
     sub("Ability__Amael__A_Cancel", CastTargeting::Directional)
-        .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 11.0]))
-        .with_cd(ValueSpec::var("Cooldown", [14.0, 13.0, 12.0, 11.0, 8.0]))
+        .with_range(native_range("Ability__Amael__A_Cancel"))
+        .with_cd(native_cd("Ability__Amael__A_Cancel"))
         .with_exec(amael_a_release),
 )];
 
 pub(super) static AMAEL: HeroKitSpec = HeroKitSpec::new(
     T::Amael,
     HeroicPerkSpec::new("Pump It Up").on_tick(amael_tick),
-    slot(T::Amael, S::A, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 11.0]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
-        .with_exec(amael_a_cast),
-    slot(T::Amael, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("Range", [7.0; 5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [50.0, 60.0, 70.0, 80.0, 90.0],
-        ))
-        .with_exec(amael_b_cast),
-    slot(T::Amael, S::C, CastTargeting::Directional)
-        .with_range(ValueSpec::var3("Range", [7.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [80.0, 95.0, 110.0]))
-        .with_exec(amael_c_cast),
+    slot(T::Amael, S::A, CastTargeting::InstantSelf).with_exec(amael_a_cast),
+    slot(T::Amael, S::B, CastTargeting::Directional).with_exec(amael_b_cast),
+    slot(T::Amael, S::C, CastTargeting::Directional).with_exec(amael_c_cast),
 )
 .with_variants(AMAEL_VARIANTS);

@@ -1,7 +1,8 @@
 //! Captain, support & event hero kit specifications (17 heroes).
 
 use super::{
-    S, T, clamp_pos, has_nearby_active_zone, move_toward_or_dash, slot, sub, unit_dir, variant,
+    S, T, clamp_pos, has_nearby_active_zone, move_toward_or_dash, native_cd, native_cost,
+    native_range, native_startup, slot, sub, unit_dir, variant,
 };
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
@@ -158,24 +159,10 @@ fn adagio_c_cast(
 pub(super) static ADAGIO: HeroKitSpec = HeroKitSpec::new(
     T::Adagio,
     HeroicPerkSpec::new("Arcane Renewal"),
-    slot(T::Adagio, S::A, CastTargeting::TargetAllyOrSelf)
-        .with_range(ValueSpec::var("Range", [7.5; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [120.0, 135.0, 150.0, 165.0, 180.0],
-        ))
-        .with_exec(adagio_a_cast),
-    slot(T::Adagio, S::B, CastTargeting::TargetAllyOrSelf)
-        .with_range(ValueSpec::var("Range", [7.5; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [105.0, 130.0, 155.0, 180.0, 205.0],
-        ))
-        .with_exec(adagio_b_cast),
+    slot(T::Adagio, S::A, CastTargeting::TargetAllyOrSelf).with_exec(adagio_a_cast),
+    slot(T::Adagio, S::B, CastTargeting::TargetAllyOrSelf).with_exec(adagio_b_cast),
     slot(T::Adagio, S::C, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::var3("Channel_Duration", [2.0; 3]))
-        .with_range(ValueSpec::var3("EffectRadius", [9.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [140.0, 190.0, 240.0]))
         .with_exec(adagio_c_cast),
 );
 
@@ -362,16 +349,12 @@ pub(super) static ARDAN: HeroKitSpec = HeroKitSpec::new(
         .on_attack(ardan_on_basic_attack)
         .on_damaged(ardan_on_take_damage),
     slot(T::Ardan, S::A, CastTargeting::TargetAllyOrSelf)
-        .with_range(ValueSpec::var("Range", [7.0, 7.0, 7.0, 7.0, 9.0]))
         .with_target_check(super::ardan_vanguard::check_target)
         .with_exec(ardan_a_cast),
     slot(T::Ardan, S::B, CastTargeting::TargetEnemy)
-        .with_range(ValueSpec::var("Range", [7.0; 5]))
         .with_gate(CastGate::RequiresFullResource)
         .with_exec(ardan_b_cast),
-    slot(T::Ardan, S::C, CastTargeting::TargetLocationOrEntity)
-        .with_range(ValueSpec::var3("Range", [8.0; 3]))
-        .with_exec(ardan_c_cast),
+    slot(T::Ardan, S::C, CastTargeting::TargetLocationOrEntity).with_exec(ardan_c_cast),
 )
 .with_resource(ResourceKind::Vengeance, 100.0, 50.0, 4.0);
 
@@ -524,22 +507,10 @@ fn catherine_c_cast(
 pub(super) static CATHERINE: HeroKitSpec = HeroKitSpec::new(
     T::Catherine,
     HeroicPerkSpec::new("Captain of the Guard").on_cast(catherine_on_ability_cast),
-    slot(T::Catherine, S::A, CastTargeting::InstantSelf)
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [30.0, 40.0, 50.0, 60.0, 70.0],
-        ))
-        .with_exec(catherine_a_cast),
-    slot(T::Catherine, S::B, CastTargeting::InstantSelf)
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 50.0, 60.0, 70.0, 80.0],
-        ))
-        .with_exec(catherine_b_cast),
+    slot(T::Catherine, S::A, CastTargeting::InstantSelf).with_exec(catherine_a_cast),
+    slot(T::Catherine, S::B, CastTargeting::InstantSelf).with_exec(catherine_b_cast),
     slot(T::Catherine, S::C, CastTargeting::Directional)
         .with_startup(ValueSpec::var3("PreCastLock", [0.966; 3]))
-        .with_range(ValueSpec::var3("Range", [11.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [120.0, 140.0, 160.0]))
         .with_exec(catherine_c_cast),
 );
 
@@ -738,19 +709,15 @@ pub(super) static CHURNWALKER: HeroKitSpec = HeroKitSpec::new(
     T::Churnwalker,
     HeroicPerkSpec::new("Futility of Life"),
     slot(T::Churnwalker, S::A, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.4))
-        .with_range(ValueSpec::var("Range", [8.5, 8.5, 8.5, 8.5, 9.5]))
-        .with_cost(ValueSpec::var("Energy Cost", [20.0; 5]))
+        .with_startup(native_startup("Ability__Churnwalker__A"))
         .with_exec(churnwalker_a_cast),
     slot(T::Churnwalker, S::B, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::constant(0.4))
-        .with_cost(ValueSpec::var("Energy Cost", [75.0; 5]))
+        .with_startup(native_startup("Ability__Churnwalker__B"))
         .with_gate(CastGate::RequiresTetheredTarget(marks::CHURNWALKER_TETHER))
         .with_exec(churnwalker_b_cast),
     slot(T::Churnwalker, S::C, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.7))
+        .with_startup(native_startup("Ability__Churnwalker__C"))
         .with_range(ValueSpec::constant(12.0))
-        .with_cost(ValueSpec::var3("Energy Cost", [75.0; 3]))
         .with_gate(CastGate::RequiresTetheredTarget(marks::CHURNWALKER_TETHER))
         .with_exec(churnwalker_c_cast),
 );
@@ -828,36 +795,19 @@ static FLICKER_C_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::stealth(
     ValueSpec::var3("StealthDuration", [8.0, 10.0, 12.0]),
     ValueSpec::var3("SpeedBoostStrength", [1.5; 3]),
 )
-.with_stealth_opts(
-    ValueSpec::var3("PRE_CAST_DELAY", [1.0; 3]),
-    true,
-    true,
-    true,
-    1.0,
-)];
+.with_stealth_opts(native_startup("Ability__Flicker__C"), true, true, true, 1.0)];
 
 pub(super) static FLICKER: HeroKitSpec = HeroKitSpec::new(
     T::Flicker,
     HeroicPerkSpec::new("Willow Whisper").on_tick(flicker_on_tick),
     slot(T::Flicker, S::A, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.3))
-        .with_range(ValueSpec::var("Range", [8.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [30.0, 40.0, 50.0, 60.0, 70.0],
-        ))
+        .with_startup(native_startup("Ability__Flicker__A"))
         .with_effects(FLICKER_A_EFFS),
     slot(T::Flicker, S::B, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::constant(0.5))
-        .with_range(ValueSpec::var("Range", [4.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [60.0, 70.0, 80.0, 90.0, 100.0],
-        ))
+        .with_startup(native_startup("Ability__Flicker__B"))
         .with_exec(flicker_b_cast),
     slot(T::Flicker, S::C, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::var3("PRE_CAST_DELAY", [1.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [100.0; 3]))
+        .with_startup(native_startup("Ability__Flicker__C"))
         .with_effects(FLICKER_C_EFFS),
 );
 
@@ -1033,23 +983,11 @@ pub(super) static FORTRESS: HeroKitSpec = HeroKitSpec::new(
     HeroicPerkSpec::new("Packmates")
         .on_tick(fortress_on_tick)
         .on_attack(fortress_on_basic_attack),
-    slot(T::Fortress, S::A, CastTargeting::TargetEnemy)
-        .with_range(ValueSpec::var("RANGE", [7.0, 7.0, 7.0, 7.0, 9.0]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
-        .with_exec(fortress_a_cast),
+    slot(T::Fortress, S::A, CastTargeting::TargetEnemy).with_exec(fortress_a_cast),
     slot(T::Fortress, S::B, CastTargeting::TargetEnemy)
         .with_range(ValueSpec::constant(3.2))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [50.0, 55.0, 60.0, 65.0, 70.0],
-        ))
         .with_exec(fortress_b_cast),
-    slot(T::Fortress, S::C, CastTargeting::InstantSelf)
-        .with_cost(ValueSpec::var3("Energy Cost", [120.0, 140.0, 160.0]))
-        .with_effects(FORTRESS_C_EFFS),
+    slot(T::Fortress, S::C, CastTargeting::InstantSelf).with_effects(FORTRESS_C_EFFS),
 );
 
 // ============================================================================
@@ -1173,8 +1111,6 @@ pub(super) static GRACE: HeroKitSpec = HeroKitSpec::new(
     T::Grace,
     HeroicPerkSpec::new("Retribution").on_attack(grace_on_basic_attack),
     slot(T::Grace, S::A, CastTargeting::TargetEnemy)
-        .with_range(ValueSpec::var("Range", [7.0, 7.0, 7.0, 7.0, 9.0]))
-        .with_cost(ValueSpec::var("Energy Cost", [60.0; 5]))
         .with_passive(
             BuffStatKind::DamageReduction,
             ValueSpec::var("PASSIVE_DR", [0.08; 5]),
@@ -1184,10 +1120,6 @@ pub(super) static GRACE: HeroKitSpec = HeroKitSpec::new(
     slot(T::Grace, S::B, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::constant(0.6))
         .with_range(ValueSpec::constant(3.5))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [80.0, 90.0, 100.0, 110.0, 120.0],
-        ))
         .with_effects(GRACE_B_EFFS),
     slot(T::Grace, S::C, CastTargeting::TargetAllyOrSelf)
         .with_startup(ValueSpec::var3("CHANNEL_DURATION", [1.8; 3]))
@@ -1508,7 +1440,7 @@ pub(super) static LANCE: HeroKitSpec = HeroKitSpec::new(
         .with_cost(ValueSpec::var("Alt Energy Cost", [30.0; 5]))
         .with_exec(lance_a_cast),
     slot(T::Lance, S::B, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.2))
+        .with_startup(native_startup("Ability__Lance__B"))
         .with_range(ValueSpec::constant(super::lance::WALL_REACH))
         .with_cost(ValueSpec::var("Alt Energy Cost", [30.0; 5]))
         .with_exec(lance_b_cast),
@@ -1773,26 +1705,16 @@ pub(super) static LORELAI: HeroKitSpec = HeroKitSpec::new(
         .on_tick(lorelai_perk_tick)
         .on_attack(lorelai_perk_attack),
     slot(T::Lorelai, S::A, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::var("STARTUP_DELAY", [0.4; 5]))
-        .with_range(ValueSpec::var("RANGE", [8.0, 8.0, 8.0, 8.0, 9.5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [60.0, 70.0, 80.0, 90.0, 100.0],
-        ))
+        .with_startup(native_startup("Ability__Lorelai__A"))
         .with_exec(lorelai_a_cast),
     slot(T::Lorelai, S::B, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::var("STARTUP_DELAY", [0.3; 5]))
+        .with_startup(native_startup("Ability__Lorelai__B"))
         .with_range(ValueSpec::constant(9.0))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [50.0, 60.0, 70.0, 80.0, 40.0],
-        ))
         .with_charges(ValueSpec::constant(1.0), ValueSpec::constant(0.8))
         .with_exec(lorelai_b_cast),
     slot(T::Lorelai, S::C, CastTargeting::TargetAllyOrSelf)
         .with_startup(ValueSpec::var3("ANIMATION_DELAY", [0.3; 3]))
         .with_range(ValueSpec::constant(12.0))
-        .with_cost(ValueSpec::var3("ENERGY COST", [100.0, 125.0, 150.0]))
         .with_exec(lorelai_c_cast),
 );
 
@@ -1931,26 +1853,15 @@ pub(super) static LYRA: HeroKitSpec = HeroKitSpec::new(
     T::Lyra,
     HeroicPerkSpec::new("Perk__Lyra").crystal_aa(),
     slot(T::Lyra, S::A, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::var("Startup", [0.2; 5]))
-        .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [80.0, 100.0, 120.0, 140.0, 160.0],
-        ))
+        .with_startup(native_startup("Ability__Lyra__A"))
         .with_target_check(check_sigil_launch)
         .with_exec(lyra_a_cast),
     slot(T::Lyra, S::B, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::var("Startup", [0.4; 5]))
+        .with_startup(native_startup("Ability__Lyra__B"))
         .with_range(ValueSpec::var("Radius", [5.5; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [60.0, 70.0, 80.0, 90.0, 100.0],
-        ))
         .with_exec(lyra_b_cast),
     slot(T::Lyra, S::C, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::var3("Startup Delay", [0.3; 3]))
-        .with_range(ValueSpec::var3("Range", [10.0, 20.0, 30.0]))
-        .with_cost(ValueSpec::var3("Energy Cost", [150.0, 175.0, 200.0]))
+        .with_startup(native_startup("Ability__Lyra__C"))
         .with_passive(
             BuffStatKind::AttackRange,
             ValueSpec::var3("Passive Attack Range Bonus", [0.5, 1.0, 1.5]),
@@ -2065,25 +1976,15 @@ pub(super) static PHINN: HeroKitSpec = HeroKitSpec::new(
     T::Phinn,
     HeroicPerkSpec::new("Perk__Phinn").unstoppable(),
     slot(T::Phinn, S::A, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.8))
+        .with_startup(native_startup("Ability__Phinn__A"))
         .with_range(ValueSpec::constant(6.5))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
         .with_exec(phinn_a_cast),
     slot(T::Phinn, S::B, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::var("StartupDelay", [0.8; 5]))
-        .with_range(ValueSpec::var("Range", [8.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
+        .with_startup(native_startup("Ability__Phinn__B"))
         .with_exec(phinn_b_cast),
     slot(T::Phinn, S::C, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.5))
         .with_range(ValueSpec::constant(14.0))
-        .with_cost(ValueSpec::var3("Energy Cost", [60.0; 3]))
         .with_exec(phinn_c_cast),
 );
 
@@ -2391,29 +2292,20 @@ fn viola_c_cast(
     Ok(true)
 }
 
-const fn viola_chord(ability_id: &'static str, cd: [f32; 3]) -> AbilityKitSpec {
+const fn viola_chord(ability_id: &'static str) -> AbilityKitSpec {
     sub(ability_id, CastTargeting::InstantSelf)
         .with_max_rank(3)
         .with_range(ValueSpec::constant(6.5))
-        .with_cd(ValueSpec::var3("Cooldown", cd))
-        .with_cost(ValueSpec::var3("ENERGY COST", [40.0, 50.0, 60.0]))
+        .with_cd(native_cd(ability_id))
+        .with_cost(native_cost(ability_id))
         .with_gate(CastGate::RequiresMusicalChord3)
         .with_exec(viola_c_cast)
 }
 
 static VIOLA_VARIANTS: &[AbilityVariantSpec] = &[
-    variant(
-        HeroSlot::C2,
-        viola_chord("Ability__Viola__C2", [18.0, 15.0, 12.0]),
-    ),
-    variant(
-        HeroSlot::C3,
-        viola_chord("Ability__Viola__C3", [22.0, 18.0, 14.0]),
-    ),
-    variant(
-        HeroSlot::C4,
-        viola_chord("Ability__Viola__C4", [22.0, 18.0, 14.0]),
-    ),
+    variant(HeroSlot::C2, viola_chord("Ability__Viola__C2")),
+    variant(HeroSlot::C3, viola_chord("Ability__Viola__C3")),
+    variant(HeroSlot::C4, viola_chord("Ability__Viola__C4")),
 ];
 
 pub(super) static VIOLA: HeroKitSpec = HeroKitSpec::new(
@@ -2422,24 +2314,13 @@ pub(super) static VIOLA: HeroKitSpec = HeroKitSpec::new(
         .crystal_aa()
         .on_attack(viola_perk_attack),
     slot(T::Viola, S::A, CastTargeting::TargetAllyOrSelf)
-        .with_range(ValueSpec::var("Range", [11.0; 5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [20.0, 25.0, 30.0, 35.0, 40.0],
-        ))
         .with_charges(ValueSpec::constant(2.0), ValueSpec::constant(0.3))
         .with_exec(viola_a_cast),
     slot(T::Viola, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("Range", [11.0; 5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [20.0, 25.0, 30.0, 35.0, 40.0],
-        ))
         .with_charges(ValueSpec::constant(2.0), ValueSpec::constant(0.3))
         .with_exec(viola_b_cast),
     slot(T::Viola, S::C, CastTargeting::InstantSelf)
         .with_range(ValueSpec::constant(6.5))
-        .with_cost(ValueSpec::var3("ENERGY COST", [40.0, 50.0, 60.0]))
         .with_gate(CastGate::RequiresMusicalChord3)
         // HERO_ABILITY_VIOLA_C0_DESC allows Fleeting Song during stun or silence.
         .castable_while_cc()
@@ -2613,21 +2494,13 @@ pub(super) static YATES: HeroKitSpec = HeroKitSpec::new(
     HeroicPerkSpec::new("Perk__Yates").on_attack(yates_perk_attack),
     slot(T::Yates, S::A, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.15))
-        .with_range(ValueSpec::var("RANGE", [9.5; 5]))
-        .with_cost(ValueSpec::var("ENERGY COST", [80.0; 5]))
         .with_exec(yates_a_cast),
     slot(T::Yates, S::B, CastTargeting::GroundPoint)
         .with_startup(ValueSpec::constant(0.15))
         .with_range(ValueSpec::var("RADIUS", [3.5; 5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [60.0, 65.0, 70.0, 75.0, 80.0],
-        ))
         .with_effects(YATES_B_EFFECTS),
     slot(T::Yates, S::C, CastTargeting::TargetLocationOrEntity)
         .with_startup(ValueSpec::var3("CHANNEL_TIME", [1.0; 3]))
-        .with_range(ValueSpec::var3("RANGE", [180.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [100.0; 3]))
         .with_exec(yates_c_cast),
 );
 
@@ -2776,26 +2649,19 @@ fn hero057_c_cast(
 static HERO057_VARIANTS: &[AbilityVariantSpec] = &[variant(
     HeroSlot::B2,
     sub("Ability__Hero057__B_LeapOff", CastTargeting::GroundPoint)
-        .with_range(ValueSpec::var("RANGE", [6.0; 5]))
-        .with_cd(ValueSpec::constant(1.0))
+        .with_range(native_range("Ability__Hero057__B_LeapOff"))
+        .with_cd(native_cd("Ability__Hero057__B_LeapOff"))
         .with_exec(hero057_b_cast),
 )];
 
 pub(super) static HERO057: HeroKitSpec = HeroKitSpec::new(
     T::Hero057,
     HeroicPerkSpec::new("Perk__Hero057"),
-    slot(T::Hero057, S::A, CastTargeting::TargetLocationOrEntity)
-        .with_range(ValueSpec::var("RANGE", [9.5; 5]))
-        .with_cost(ValueSpec::var("ENERGY COST", [30.0; 5]))
-        .with_exec(hero057_a_cast),
-    slot(T::Hero057, S::B, CastTargeting::TargetAlly)
-        .with_range(ValueSpec::var("RANGE", [6.0; 5]))
-        .with_cost(ValueSpec::var("ENERGY COST", [30.0; 5]))
-        .with_exec(hero057_b_cast),
+    slot(T::Hero057, S::A, CastTargeting::TargetLocationOrEntity).with_exec(hero057_a_cast),
+    slot(T::Hero057, S::B, CastTargeting::TargetAlly).with_exec(hero057_b_cast),
     slot(T::Hero057, S::C, CastTargeting::InstantSelf)
-        .with_startup(ValueSpec::var3("START_UP_DELAY", [0.3; 3]))
+        .with_startup(native_startup("Ability__Hero057__C"))
         .with_range(ValueSpec::var3("Radius", [4.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [1.0; 3]))
         .with_exec(hero057_c_cast),
 )
 .with_variants(HERO057_VARIANTS);
@@ -2942,7 +2808,7 @@ static LANCEBALL_VARIANTS: &[AbilityVariantSpec] = &[variant(
         "Ability__LanceBall_Lance__ThrowBall",
         CastTargeting::Directional,
     )
-    .with_range(ValueSpec::var("RANGE", [8.0; 5]))
+    .with_range(native_range("Ability__LanceBall_Lance__ThrowBall"))
     .with_cd(ValueSpec::constant(0.5))
     .with_exec(lanceball_a_cast),
 )];
@@ -2950,15 +2816,9 @@ static LANCEBALL_VARIANTS: &[AbilityVariantSpec] = &[variant(
 pub(super) static LANCEBALL_LANCE: HeroKitSpec = HeroKitSpec::new(
     T::LanceBallLance,
     HeroicPerkSpec::new("Perk__LanceBall_Lance"),
-    slot(T::LanceBallLance, S::A, CastTargeting::Directional)
-        .with_range(ValueSpec::var("RANGE", [4.5; 5]))
-        .with_exec(lanceball_a_cast),
-    slot(T::LanceBallLance, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("RANGE", [4.5; 5]))
-        .with_exec(lanceball_b_cast),
-    slot(T::LanceBallLance, S::C, CastTargeting::Directional)
-        .with_range(ValueSpec::var3("RANGE", [5.0; 3]))
-        .with_exec(lanceball_c_cast),
+    slot(T::LanceBallLance, S::A, CastTargeting::Directional).with_exec(lanceball_a_cast),
+    slot(T::LanceBallLance, S::B, CastTargeting::Directional).with_exec(lanceball_b_cast),
+    slot(T::LanceBallLance, S::C, CastTargeting::Directional).with_exec(lanceball_c_cast),
 )
 .with_resource(ResourceKind::None, 0.0, 0.0, 0.0)
 .with_variants(LANCEBALL_VARIANTS);

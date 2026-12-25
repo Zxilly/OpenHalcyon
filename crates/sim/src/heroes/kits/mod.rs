@@ -56,7 +56,7 @@ pub(super) use halcyon_data::{AbilitySlot as S, EntityTemplate as T};
 use crate::Position;
 use crate::heroes::engine::{
     AbilityKitSpec, AbilityVariantSpec, CastTargeting, FixedDashKind, HeroKitContext, HeroKitSpec,
-    HeroSlot, KitEffect, KitEffectKind, flight::Travel, seconds_to_ticks,
+    HeroSlot, KitEffect, KitEffectKind, ValueSpec, flight::Travel, seconds_to_ticks,
 };
 
 use amael::AMAEL;
@@ -100,14 +100,133 @@ pub(super) fn lerp_pos(a: Position, b: Position, t: f32) -> Position {
     }
 }
 
+const fn eq_ignore_ascii_case(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if !a[i].eq_ignore_ascii_case(&b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+const fn native_meta(ability_id: &'static str) -> &'static halcyon_data::NativeAbilityMeta {
+    match halcyon_data::ability_table::native_ability(ability_id) {
+        Some(meta) => meta,
+        None => panic!("unknown native ability_id in hero kit"),
+    }
+}
+
+#[allow(dead_code)]
+pub(super) const fn native_cd(ability_id: &'static str) -> ValueSpec {
+    let meta = native_meta(ability_id);
+    match (meta.cooldown_var, meta.cooldowns) {
+        (Some(var), Some(ranks)) => ValueSpec::var(var, ranks),
+        _ => panic!("native ability missing cooldown curve"),
+    }
+}
+
+#[allow(dead_code)]
+pub(super) const fn native_cost(ability_id: &'static str) -> ValueSpec {
+    let meta = native_meta(ability_id);
+    match (meta.energy_cost_var, meta.energy_costs) {
+        (Some(var), Some(ranks)) => ValueSpec::var(var, ranks),
+        _ => panic!("native ability missing energy cost curve"),
+    }
+}
+
+#[allow(dead_code)]
+pub(super) const fn native_range(ability_id: &'static str) -> ValueSpec {
+    let meta = native_meta(ability_id);
+    match (meta.range_var, meta.range) {
+        (Some(var), Some(ranks)) => ValueSpec::var(var, ranks),
+        _ => panic!("native ability missing range curve"),
+    }
+}
+
+#[allow(dead_code)]
+pub(super) const fn native_range_cp(ability_id: &'static str, cp_ratio: f32) -> ValueSpec {
+    let mut spec = native_range(ability_id);
+    spec.cp_ratio = cp_ratio;
+    spec
+}
+
+#[allow(dead_code)]
+pub(super) const fn native_startup(ability_id: &'static str) -> ValueSpec {
+    let meta = native_meta(ability_id);
+    match (meta.startup_var, meta.startup) {
+        (Some(var), Some(ranks)) => ValueSpec::var(var, ranks),
+        _ => panic!("native ability missing startup curve"),
+    }
+}
+
+#[allow(dead_code)]
+pub(super) const fn native_startup_scaled(
+    ability_id: &'static str,
+    cp_ratio: f32,
+    wp_ratio: f32,
+) -> ValueSpec {
+    let mut spec = native_startup(ability_id);
+    spec.cp_ratio = cp_ratio;
+    spec.wp_ratio = wp_ratio;
+    spec
+}
+
+#[allow(dead_code)]
+pub(super) fn eval_native_range(
+    ctx: &HeroKitContext<'_, '_>,
+    ability_id: &'static str,
+    rank: u8,
+) -> f32 {
+    ctx.eval_var(ability_id, rank, native_range(ability_id))
+}
+
+#[allow(dead_code)]
+pub(super) fn eval_native_cd(
+    ctx: &HeroKitContext<'_, '_>,
+    ability_id: &'static str,
+    rank: u8,
+) -> f32 {
+    ctx.eval_var(ability_id, rank, native_cd(ability_id))
+}
+
+#[allow(dead_code)]
+pub(super) fn eval_native_startup(
+    ctx: &HeroKitContext<'_, '_>,
+    ability_id: &'static str,
+    rank: u8,
+) -> f32 {
+    ctx.eval_var(ability_id, rank, native_startup(ability_id))
+}
+
+const fn with_native_defaults(mut spec: AbilityKitSpec) -> AbilityKitSpec {
+    if let Some(meta) = halcyon_data::ability_table::native_ability(spec.ability_id) {
+        if let (Some(var), Some(ranks)) = (meta.energy_cost_var, meta.energy_costs) {
+            spec.cost = ValueSpec::var(var, ranks);
+        }
+        if let (Some(var), Some(ranks)) = (meta.range_var, meta.range)
+            && (eq_ignore_ascii_case(var, "range") || eq_ignore_ascii_case(var, "effectradius"))
+        {
+            spec.range = ValueSpec::var(var, ranks);
+        }
+    }
+    spec
+}
+
 #[allow(dead_code)]
 pub(super) const fn slot(tpl: T, s: S, targeting: CastTargeting) -> AbilityKitSpec {
-    AbilityKitSpec::for_slot(tpl, s, targeting)
+    with_native_defaults(AbilityKitSpec::for_slot(tpl, s, targeting))
 }
 
 #[allow(dead_code)]
 pub(super) const fn alt_slot(tpl: T, s: S, targeting: CastTargeting) -> AbilityKitSpec {
-    AbilityKitSpec::for_form_slot(tpl, s, 1, targeting)
+    with_native_defaults(AbilityKitSpec::for_form_slot(tpl, s, 1, targeting))
 }
 
 #[allow(dead_code)]

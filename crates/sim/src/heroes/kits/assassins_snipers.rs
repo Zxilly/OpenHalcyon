@@ -1,7 +1,10 @@
 //! Assassin & sniper hero kit specifications.
 
 #[allow(unused_imports)]
-use super::{S, T, clamp_pos, slot, sub, unit_dir, variant};
+use super::{
+    S, T, clamp_pos, native_cd, native_range, native_range_cp, native_startup,
+    native_startup_scaled, slot, sub, unit_dir, variant,
+};
 #[allow(unused_imports)]
 use crate::combat::{AbilitySlot, CastTarget};
 use crate::heroes::engine::over_time::{Damage, Repeating, Tail};
@@ -169,7 +172,7 @@ static ANKA_C_EFFS: &[PrimitiveEffect] = &[
         ValueSpec::var3("DashDuration", [0.6; 3]),
     ),
     PrimitiveEffect::dash(
-        ValueSpec::var3("Range", [6.0; 3]),
+        native_range("Ability__Anka__C"),
         ValueSpec::var3("DashDuration", [0.6; 3]),
         false,
     )
@@ -186,38 +189,24 @@ pub(super) static ANKA: HeroKitSpec = HeroKitSpec::new(
         .on_attack(anka_on_basic_attack)
         .on_kill(anka_on_kill_assist),
     slot(T::Anka, S::A, CastTargeting::Directional)
-        .with_range(ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
         .with_effects(&[PrimitiveEffect::skillshot(
             ValueSpec::dmg_cp(0, [25.0, 50.0, 75.0, 100.0, 150.0], 0.4),
             DamageKind::Crystal,
-            ValueSpec::var("Range", [10.0, 10.0, 10.0, 10.0, 12.0]),
+            native_range("Ability__Anka__A"),
             ValueSpec::constant(25.0),
             ValueSpec::constant(1.0),
         )
         .with_mark(MarkKind::Custom(marks::ANKA_MARKED), 1, 2.8)])
         .with_exec(anka_a_cast),
-    slot(T::Anka, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("Range", [8.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [30.0, 40.0, 50.0, 60.0, 70.0],
-        ))
-        .with_exec(anka_b_cast),
-    slot(T::Anka, S::C, CastTargeting::Directional)
-        .with_range(ValueSpec::var3("Range", [6.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [70.0, 80.0, 90.0]))
-        .with_effects(ANKA_C_EFFS),
+    slot(T::Anka, S::B, CastTargeting::Directional).with_exec(anka_b_cast),
+    slot(T::Anka, S::C, CastTargeting::Directional).with_effects(ANKA_C_EFFS),
 )
 .with_variants(&[variant(
     HeroSlot::A2,
     sub("Ability__Anka__A2", CastTargeting::TargetLocationOrEntity)
         .with_gate(CastGate::RequiresStoredMark(marks::ANKA_MARKED))
         .with_range(ValueSpec::constant(60.0))
-        .with_cd(ValueSpec::var("Cooldown", [12.0, 12.0, 12.0, 12.0, 8.0]))
+        .with_cd(native_cd("Ability__Anka__A"))
         .with_exec(anka_a_recast),
 )]);
 
@@ -322,34 +311,16 @@ pub(super) static BARON: HeroKitSpec = HeroKitSpec::new(
         .on_attack(baron_on_basic_attack)
         .with_aa_mult(1.25),
     slot(T::Baron, S::A, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.2))
-        .with_range(ValueSpec::var_cp("Range", [8.0; 5], 0.015))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [20.0, 30.0, 40.0, 50.0, 60.0],
-        ))
+        .with_startup(native_startup("Ability__Baron__A"))
+        .with_range(native_range_cp("Ability__Baron__A", 0.015))
         .with_charges(ValueSpec::var("Charges", [2.0; 5]), ValueSpec::zero())
         .castable_during_movement()
         .with_effects(BARON_A_EFFS),
     slot(T::Baron, S::B, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::var_scaled(
-            "MinDist Startup Delay",
-            [0.5; 5],
-            -0.002,
-            -0.002,
-            0.,
-            0.,
-        ))
+        .with_startup(native_startup_scaled("Ability__Baron__B", -0.002, -0.002))
         .with_distance_delay(&super::jump_jets::STARTUP)
-        .with_range(ValueSpec::var("Range", [10.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [130.0, 140.0, 150.0, 160.0, 170.0],
-        ))
         .with_exec(super::jump_jets::cast),
     slot(T::Baron, S::C, CastTargeting::GroundPoint)
-        .with_range(ValueSpec::var3("Range", [200.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [100.0, 125.0, 150.0]))
         .with_passive(
             BuffStatKind::AttackRange,
             ValueSpec::var3("Passive Attack Range Bonus", [0.6, 1.2, 1.8]),
@@ -557,17 +528,10 @@ pub(super) static CAINE: HeroKitSpec = HeroKitSpec::new(
         .on_tick(caine_on_tick)
         .on_attack(caine_on_basic_attack),
     slot(T::Caine, S::A, CastTargeting::Directional)
-        .with_range(ValueSpec::var("RANGE", [8.0, 8.0, 8.0, 8.0, 9.5]))
         .with_target_check(super::caine::check_ammo)
         .with_exec(caine_a_cast),
-    slot(T::Caine, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var(
-            "RANGE",
-            [halcyon_data::ability_profiles::CAINE_DASH_RANGE; 5],
-        ))
-        .with_exec(caine_b_cast),
+    slot(T::Caine, S::B, CastTargeting::Directional).with_exec(caine_b_cast),
     slot(T::Caine, S::C, CastTargeting::Directional)
-        .with_range(ValueSpec::var3("RANGE", [10.0; 3]))
         .with_target_check(super::caine::check_ammo)
         .with_exec(caine_c_cast),
 )
@@ -627,7 +591,7 @@ fn gwen_legacy_basic_attack(
 }
 
 static GWEN_A_EFFS: &[PrimitiveEffect] = &[PrimitiveEffect::cone_wave(
-    ValueSpec::var("Range", [10.0; 5]),
+    native_range("Ability__Gwen__A"),
     super::gwen::HALF_ANGLE,
     ValueSpec::dmg(0, [60.0, 105.0, 150.0, 195.0, 240.0], 2.0, 0.65, 0.0),
     DamageKind::Weapon,
@@ -698,24 +662,12 @@ pub(super) static GWEN: HeroKitSpec = HeroKitSpec::new(
         .on_tick(gwen_on_tick)
         .on_attack(gwen_legacy_basic_attack),
     slot(T::Gwen, S::A, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.3))
-        .with_range(ValueSpec::var("Range", [10.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [50.0, 55.0, 60.0, 65.0, 70.0],
-        ))
+        .with_startup(native_startup("Ability__Gwen__A"))
         .with_effects(GWEN_A_EFFS)
         .with_exec(super::gwen::buckshot),
-    slot(T::Gwen, S::B, CastTargeting::InstantSelf)
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [60.0, 65.0, 70.0, 75.0, 80.0],
-        ))
-        .with_exec(gwen_b_cast),
+    slot(T::Gwen, S::B, CastTargeting::InstantSelf).with_exec(gwen_b_cast),
     slot(T::Gwen, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::constant(0.6))
-        .with_range(ValueSpec::var3("Range", [14.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [100.0, 85.0, 70.0]))
+        .with_startup(native_startup("Ability__Gwen__C"))
         .with_exec(gwen_c_cast),
 );
 
@@ -1135,7 +1087,7 @@ pub(super) static IDRIS: HeroKitSpec = HeroKitSpec::new(
     sub("Ability__Idris__C_LeapOff", CastTargeting::Directional)
         .with_max_rank(3)
         .with_range(ValueSpec::constant(6.0))
-        .with_cd(ValueSpec::var3("Cooldown", [110.0, 90.0, 70.0]))
+        .with_cd(native_cd("Ability__Idris__C"))
         .with_target_check(super::shimmer_strike::check_leap)
         .with_exec(super::shimmer_strike::leap),
 )]);
@@ -1282,26 +1234,17 @@ pub(super) static KESTREL: HeroKitSpec = HeroKitSpec::new(
     T::Kestrel,
     HeroicPerkSpec::new("Adrenaline").on_attack(kestrel_on_basic_attack),
     slot(T::Kestrel, S::A, CastTargeting::Directional)
-        .with_startup(ValueSpec::var("FireStartupDelay", [0.5; 5]))
+        .with_startup(native_startup("Ability__Kestrel__A"))
         .with_range(ValueSpec::constant(10.0))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [30.0, 35.0, 40.0, 45.0, 50.0],
-        ))
         .with_charges(ValueSpec::var("Charges", [4.0; 5]), ValueSpec::zero())
         .with_exec(kestrel_a_cast),
     slot(T::Kestrel, S::B, CastTargeting::InstantSelf)
         .with_range(ValueSpec::constant(3.0))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [100.0, 110.0, 120.0, 130.0, 140.0],
-        ))
         .with_gate(CastGate::RequiresNotRecentlyDamaged)
         .with_exec(kestrel_b_cast),
     slot(T::Kestrel, S::C, CastTargeting::Directional)
-        .with_startup(ValueSpec::var3("StartupDuration", [0.7; 3]))
+        .with_startup(native_startup("Ability__Kestrel__C"))
         .with_range(ValueSpec::constant(200.0))
-        .with_cost(ValueSpec::var3("Energy Cost", [140.0, 155.0, 170.0]))
         .with_exec(kestrel_c_cast),
 );
 
@@ -1477,24 +1420,10 @@ fn kinetic_c_cast(
 pub(super) static KINETIC: HeroKitSpec = HeroKitSpec::new(
     T::Kinetic,
     HeroicPerkSpec::new("Tracer Shots").on_attack(kinetic_on_basic_attack),
-    slot(T::Kinetic, S::A, CastTargeting::Directional)
-        .with_range(ValueSpec::var("RANGE", [11.0; 5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [15.0, 20.0, 25.0, 30.0, 35.0],
-        ))
-        .with_exec(kinetic_a_cast),
-    slot(T::Kinetic, S::B, CastTargeting::Directional)
-        .with_range(ValueSpec::var("RANGE", [4.5; 5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [50.0, 55.0, 60.0, 65.0, 70.0],
-        ))
-        .with_exec(kinetic_b_cast),
+    slot(T::Kinetic, S::A, CastTargeting::Directional).with_exec(kinetic_a_cast),
+    slot(T::Kinetic, S::B, CastTargeting::Directional).with_exec(kinetic_b_cast),
     slot(T::Kinetic, S::C, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(1.0))
-        .with_range(ValueSpec::var3("RANGE", [20.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [100.0; 3]))
         .with_exec(kinetic_c_cast),
 );
 
@@ -1631,24 +1560,11 @@ pub(super) static KOSHKA: HeroKitSpec = HeroKitSpec::new(
     HeroicPerkSpec::new("Bloodrush")
         .on_attack(koshka_on_basic_attack)
         .on_ability_dmg(koshka_on_ability_damage),
-    slot(T::Koshka, S::A, CastTargeting::TargetEnemy)
-        .with_range(ValueSpec::var("Range", [8.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [30.0, 35.0, 40.0, 45.0, 50.0],
-        ))
-        .with_exec(koshka_a_cast),
+    slot(T::Koshka, S::A, CastTargeting::TargetEnemy).with_exec(koshka_a_cast),
     slot(T::Koshka, S::B, CastTargeting::InstantSelf)
         .with_range(ValueSpec::constant(3.9))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [30.0, 40.0, 50.0, 60.0, 70.0],
-        ))
         .with_exec(koshka_b_cast),
-    slot(T::Koshka, S::C, CastTargeting::TargetEnemy)
-        .with_range(ValueSpec::var3("Range", [6.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [120.0, 150.0, 180.0]))
-        .with_exec(koshka_c_cast),
+    slot(T::Koshka, S::C, CastTargeting::TargetEnemy).with_exec(koshka_c_cast),
 );
 
 // ============================================================================
@@ -1811,16 +1727,13 @@ pub(super) static MIHO: HeroKitSpec = HeroKitSpec::new(
     HeroicPerkSpec::new("Perk__Miho").on_attack(miho_perk_attack),
     slot(T::Miho, S::A, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.1))
-        .with_range(ValueSpec::var("Range", [9.0; 5]))
         .with_exec(miho_a_cast),
     slot(T::Miho, S::B, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.15))
-        .with_range(ValueSpec::var("RANGE", [9.0; 5]))
         .with_cost(ValueSpec::var("FOCUS_COST", [25.0; 5]))
         .with_exec(miho_b_cast),
     slot(T::Miho, S::C, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.25))
-        .with_range(ValueSpec::var3("RANGE", [25.0; 3]))
         .with_cost(ValueSpec::var3("FOCUS_COST", [35.0; 3]))
         .with_exec(miho_c_cast),
 )
@@ -1921,7 +1834,7 @@ fn reza_c_cast(
 const REZA_A_EFFECTS: &[PrimitiveEffect] = &[PrimitiveEffect::skillshot(
     ValueSpec::dmg_cp(0, [60.0, 95.0, 130.0, 165.0, 200.0], 0.5),
     DamageKind::Crystal,
-    ValueSpec::var("RANGE", [7.5, 7.5, 7.5, 7.5, 9.5]),
+    native_range("Ability__Reza__A"),
     ValueSpec::var("SHOT_SPEED", [15.0; 5]),
     ValueSpec::var("SHOT_RADIUS", [1.0; 5]),
 )
@@ -1932,20 +1845,11 @@ pub(super) static REZA: HeroKitSpec = HeroKitSpec::new(
     T::Reza,
     HeroicPerkSpec::new("Perk__Reza").on_attack(reza_perk_attack),
     slot(T::Reza, S::A, CastTargeting::Directional)
-        .with_startup(ValueSpec::var("STARTUP_DELAY", [0.2; 5]))
-        .with_range(ValueSpec::var("RANGE", [7.5, 7.5, 7.5, 7.5, 9.5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
+        .with_startup(native_startup("Ability__Reza__A"))
         .with_effects(REZA_A_EFFECTS),
     slot(T::Reza, S::B, CastTargeting::Directional)
-        .with_startup(ValueSpec::var("DASH_STARTUP_DELAY", [0.1; 5]))
+        .with_startup(native_startup("Ability__Reza__B"))
         .with_range(ValueSpec::constant(6.0))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [60.0, 75.0, 90.0, 105.0, 120.0],
-        ))
         .with_charges(
             ValueSpec::constant(2.0),
             ValueSpec::var("COOLDOWN2", [0.5, 0.5, 0.5, 0.5, 0.2]),
@@ -1954,7 +1858,6 @@ pub(super) static REZA: HeroKitSpec = HeroKitSpec::new(
     slot(T::Reza, S::C, CastTargeting::GroundPoint)
         .with_startup(ValueSpec::var3("TELEPORT_START_DELAY", [0.2; 3]))
         .with_range(ValueSpec::constant(7.5))
-        .with_cost(ValueSpec::var3("ENERGY COST", [150.0, 175.0, 200.0]))
         .with_exec(reza_c_cast),
 );
 
@@ -2222,26 +2125,15 @@ pub(super) static RINGO: HeroKitSpec = HeroKitSpec::new(
         .on_attack(ringo_perk_attack),
     slot(T::Ringo, S::A, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(0.2))
-        .with_range(ValueSpec::var("Range", [8.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
         .with_start(expose_cast)
         .with_effects(RINGO_A_EFFECTS),
     slot(T::Ringo, S::B, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::constant(0.05))
         .with_range(ValueSpec::constant(1.5))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
         .with_exec(twirling_silver)
         .with_effects(RINGO_B_EFFECTS),
     slot(T::Ringo, S::C, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(1.1))
-        .with_range(ValueSpec::var3("Range", [13.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [100.0, 115.0, 130.0]))
         .with_exec(ringo_c_cast),
 );
 
@@ -2397,23 +2289,12 @@ pub(super) static SAW: HeroKitSpec = HeroKitSpec::new(
     HeroicPerkSpec::new("Perk__SAW").on_attack(saw_perk_attack),
     slot(T::Saw, S::A, CastTargeting::InstantSelf)
         .with_range(ValueSpec::constant(2.5))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [60.0, 65.0, 70.0, 75.0, 80.0],
-        ))
         .with_exec(saw_a_cast),
     slot(T::Saw, S::B, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.3))
         .with_range(ValueSpec::constant(10.5))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 50.0, 60.0, 70.0, 80.0],
-        ))
         .with_effects(SAW_B_EFFECTS),
-    slot(T::Saw, S::C, CastTargeting::InstantSelf)
-        .with_range(ValueSpec::var3("RANGE", [9.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [40.0; 3]))
-        .with_exec(saw_c_cast),
+    slot(T::Saw, S::C, CastTargeting::InstantSelf).with_exec(saw_c_cast),
 );
 
 // ============================================================================
@@ -2758,11 +2639,6 @@ pub(super) static SILVERNAIL: HeroKitSpec = HeroKitSpec::new(
         .on_tick(silvernail_perk_tick)
         .on_attack(silvernail_perk_attack),
     slot(T::Silvernail, S::A, CastTargeting::GroundPoint)
-        .with_range(ValueSpec::var("RANGE", [8.5; 5]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [30.0, 35.0, 40.0, 45.0, 50.0],
-        ))
         .with_charges(
             ValueSpec::var("CHARGES", [2.0; 5]),
             ValueSpec::constant(0.5),
@@ -2770,16 +2646,9 @@ pub(super) static SILVERNAIL: HeroKitSpec = HeroKitSpec::new(
         .with_exec(silvernail_a_cast),
     slot(T::Silvernail, S::B, CastTargeting::GroundPoint)
         .with_startup(ValueSpec::constant(0.15))
-        .with_range(ValueSpec::var("RANGE", [9.0, 9.0, 9.0, 9.0, 11.0]))
-        .with_cost(ValueSpec::var(
-            "ENERGY COST",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
         .with_exec(silvernail_b_cast),
     slot(T::Silvernail, S::C, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.15))
-        .with_range(ValueSpec::var3("RANGE", [9.0; 3]))
-        .with_cost(ValueSpec::var3("ENERGY COST", [60.0, 70.0, 80.0]))
         .with_exec(silvernail_c_cast),
 );
 
@@ -2960,20 +2829,12 @@ pub(super) static TAKA: HeroKitSpec = HeroKitSpec::new(
         .on_attack(taka_perk_attack),
     slot(T::Sayoc, S::A, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(0.4))
-        .with_range(ValueSpec::var("Range", [3.5; 5]))
-        .with_cost(ValueSpec::var("Energy Cost", [55.0, 55.0, 55.0, 55.0, 0.0]))
         .with_exec(taka_a_cast),
     slot(T::Sayoc, S::B, CastTargeting::InstantSelf)
         .with_range(ValueSpec::constant(4.0))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 50.0, 60.0, 70.0, 80.0],
-        ))
         .with_exec(taka_b_cast),
     slot(T::Sayoc, S::C, CastTargeting::TargetEnemy)
         .with_startup(ValueSpec::constant(0.5))
-        .with_range(ValueSpec::var3("Range", [8.0; 3]))
-        .with_cost(ValueSpec::var3("Energy Cost", [80.0, 100.0, 120.0]))
         .with_exec(taka_c_cast),
 );
 
@@ -3284,24 +3145,15 @@ pub(super) static VOX: HeroKitSpec = HeroKitSpec::new(
     T::Vox,
     HeroicPerkSpec::new("Perk__Vox").on_attack(vox_perk_attack),
     slot(T::Vox, S::A, CastTargeting::GroundPoint)
-        .with_startup(ValueSpec::constant(0.1))
+        .with_startup(native_startup("Ability__Vox__A"))
         .with_range(ValueSpec::var("Dash Distance", [3.8; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [40.0, 45.0, 50.0, 55.0, 60.0],
-        ))
         .with_exec(vox_a_cast),
     slot(T::Vox, S::B, CastTargeting::InstantSelf)
         .with_range(ValueSpec::var("Pulse Max Range Radius", [10.0; 5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [60.0, 70.0, 80.0, 90.0, 100.0],
-        ))
         .with_exec(vox_b_cast),
     slot(T::Vox, S::C, CastTargeting::Directional)
         .with_startup(ValueSpec::constant(0.15))
         .with_range(ValueSpec::constant(12.0))
-        .with_cost(ValueSpec::var3("Energy Cost", [100.0; 3]))
         .with_exec(vox_c_cast),
 );
 
@@ -3526,21 +3378,10 @@ pub(super) static YLVA: HeroKitSpec = HeroKitSpec::new(
     slot(T::Ylva, S::A, CastTargeting::InstantSelf)
         .with_startup(ValueSpec::constant(0.2))
         .with_range(ValueSpec::constant(5.5))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [25.0, 30.0, 35.0, 40.0, 45.0],
-        ))
         .with_exec(ylva_a_cast),
-    slot(T::Ylva, S::B, CastTargeting::TargetEnemy)
-        .with_range(ValueSpec::var("Range", [5.5, 5.5, 5.5, 5.5, 7.5]))
-        .with_cost(ValueSpec::var(
-            "Energy Cost",
-            [25.0, 30.0, 35.0, 40.0, 45.0],
-        ))
-        .with_exec(ylva_b_cast),
+    slot(T::Ylva, S::B, CastTargeting::TargetEnemy).with_exec(ylva_b_cast),
     slot(T::Ylva, S::C, CastTargeting::GroundPoint)
         .with_range(ValueSpec::constant(6.0))
-        .with_cost(ValueSpec::var3("Energy Cost", [50.0, 60.0, 70.0]))
         .with_charges(ValueSpec::constant(1.0), ValueSpec::constant(1.0))
         .with_exec(ylva_c_cast),
 )

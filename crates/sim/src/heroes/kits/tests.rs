@@ -9538,3 +9538,64 @@ mod shimmer_strike {
         }
     }
 }
+
+#[test]
+fn kit_slots_match_native_ability_table_metadata() {
+    use halcyon_data::ability_table::native_ability;
+
+    let mut checked = 0usize;
+    for spec in all_specs() {
+        let mut slots = vec![&spec.a, &spec.b, &spec.c];
+        if spec.hero_id == "Malene" {
+            for v in spec.variants {
+                slots.push(&v.spec);
+            }
+        }
+        for ab in slots {
+            checked += 1;
+            let meta = native_ability(ab.ability_id)
+                .unwrap_or_else(|| panic!("missing native_ability for {}", ab.ability_id));
+            if ab
+                .cooldown
+                .var_name
+                .is_some_and(|v| v.eq_ignore_ascii_case("Cooldown"))
+            {
+                assert_eq!(
+                    Some(ab.cooldown.ranks),
+                    meta.cooldowns,
+                    "{} cooldown mismatch",
+                    ab.ability_id
+                );
+            }
+            if let (Some(var), Some(costs)) = (meta.energy_cost_var, meta.energy_costs) {
+                assert_eq!(
+                    ab.cost.var_name,
+                    Some(var),
+                    "{} energy cost var mismatch",
+                    ab.ability_id
+                );
+                assert_eq!(
+                    ab.cost.ranks, costs,
+                    "{} energy cost curve mismatch",
+                    ab.ability_id
+                );
+            }
+            if let (Some(var), Some(range)) = (meta.range_var, meta.range)
+                && (var.eq_ignore_ascii_case("range") || var.eq_ignore_ascii_case("effectradius"))
+            {
+                assert_eq!(
+                    ab.range.var_name,
+                    Some(var),
+                    "{} range var mismatch",
+                    ab.ability_id
+                );
+                assert_eq!(
+                    ab.range.ranks, range,
+                    "{} range curve mismatch",
+                    ab.ability_id
+                );
+            }
+        }
+    }
+    assert_eq!(checked, 186);
+}
