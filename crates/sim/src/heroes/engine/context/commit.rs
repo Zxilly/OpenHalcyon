@@ -47,7 +47,11 @@ impl Reservation {
         let i = self.caster;
         let idx = self.slot.idx();
         events.truncate(self.event_count);
-        room.entities.set_energy(i, self.energy);
+        room.entities.set_energy_accounted(
+            i,
+            self.energy,
+            crate::ecs::actors::SilentVitalsReason::CastReservationRollback,
+        );
         room.entities.cooldown_mut(i)[idx] = self.cooldown;
         if let Some(old) = self.kit {
             let k = room.entities.hero_kit_or_insert(i);
@@ -140,7 +144,11 @@ impl Room<'_> {
         match spec.resource {
             ResourceKind::Energy => {
                 let cur = self.entities.energy(i);
-                self.entities.set_energy(i, cur - cost);
+                self.entities.set_energy_accounted(
+                    i,
+                    cur - cost,
+                    crate::ecs::actors::SilentVitalsReason::CastEnergyPayment,
+                );
             }
             ResourceKind::None => {}
             _ => {

@@ -464,9 +464,9 @@ impl Room<'_> {
             view.set_progression(prog);
             view.apply_growth(delta);
             if let Some(hp) = reboot_hp {
-                view.set_hp(hp);
+                view.set_hp_accounted(hp, crate::ecs::actors::SilentVitalsReason::LevelGrowth);
             } else if was_dead {
-                view.set_hp(0.0);
+                view.set_hp_accounted(0.0, crate::ecs::actors::SilentVitalsReason::LevelGrowth);
             }
         }
         if prog.level >= 12 {
@@ -600,7 +600,11 @@ impl Room<'_> {
         if let Some(idx) = self.index(dummy_id) {
             let vitals = self.entities.vitals(idx);
             if self.entities[idx].kind == Kind::Neutral && vitals.hp < vitals.max_hp * 0.25 {
-                self.entities.set_hp(idx, vitals.max_hp);
+                self.entities.set_hp_accounted(
+                    idx,
+                    vitals.max_hp,
+                    crate::ecs::actors::SilentVitalsReason::RoundReset,
+                );
             }
         }
     }
@@ -667,7 +671,11 @@ impl Room<'_> {
                 && vitals.hp > 0.0
             {
                 let id = existing.id;
-                self.entities.set_hp(idx, vitals.max_hp);
+                self.entities.set_hp_accounted(
+                    idx,
+                    vitals.max_hp,
+                    crate::ecs::actors::SilentVitalsReason::RoundReset,
+                );
                 return Ok(id);
             }
         }
@@ -720,12 +728,15 @@ impl Room<'_> {
                     e.stats.shield = (e.stats.shield - g.shield * extra).max(0.0);
                     e.inventory.clear();
                     e.item_stats = Default::default();
-                    view.set_vitals(crate::ecs::components::ActorVitals {
-                        hp: max_hp,
-                        max_hp,
-                        energy: max_energy,
-                        max_energy,
-                    });
+                    view.set_vitals_accounted(
+                        crate::ecs::components::ActorVitals {
+                            hp: max_hp,
+                            max_hp,
+                            energy: max_energy,
+                            max_energy,
+                        },
+                        crate::ecs::actors::SilentVitalsReason::RoundReset,
+                    );
                     view.set_progression(crate::ecs::components::ActorProgression {
                         gold: opening_gold,
                         level: 1,
@@ -742,7 +753,11 @@ impl Room<'_> {
                 Kind::Tower | Kind::Crystal => {
                     *self.entities.combat_clock_mut(idx) = Default::default();
                     let max_hp = self.entities.max_hp(idx);
-                    self.entities.set_hp(idx, max_hp);
+                    self.entities.set_hp_accounted(
+                        idx,
+                        max_hp,
+                        crate::ecs::actors::SilentVitalsReason::RoundReset,
+                    );
                     self.entities.set_order(idx, Command::Stop);
                     self.entities.set_respawn(idx, 0);
                 }
@@ -809,7 +824,10 @@ impl Room<'_> {
                     let mut vitals = view.vitals();
                     vitals.hp = vitals.max_hp;
                     vitals.energy = vitals.max_energy;
-                    view.set_vitals(vitals);
+                    view.set_vitals_accounted(
+                        vitals,
+                        crate::ecs::actors::SilentVitalsReason::RoundReset,
+                    );
                     view.set_order(Command::Stop);
                     let gold = view.gold().saturating_add(round_bonus_gold);
                     view.set_gold(gold);
@@ -821,7 +839,11 @@ impl Room<'_> {
                 Kind::Tower | Kind::Crystal => {
                     *self.entities.combat_clock_mut(idx) = Default::default();
                     let max_hp = self.entities.max_hp(idx);
-                    self.entities.set_hp(idx, max_hp);
+                    self.entities.set_hp_accounted(
+                        idx,
+                        max_hp,
+                        crate::ecs::actors::SilentVitalsReason::RoundReset,
+                    );
                     self.entities.set_order(idx, Command::Stop);
                     self.entities.set_respawn(idx, 0);
                 }
@@ -1373,7 +1395,11 @@ impl Room<'_> {
         }
         let id = self.entities[i].id;
         if vitals.hp == 0. {
-            self.entities.set_hp(i, vitals.max_hp);
+            self.entities.set_hp_accounted(
+                i,
+                vitals.max_hp,
+                crate::ecs::actors::SilentVitalsReason::SpawnInit,
+            );
             events.push(LifecycleEvent::Spawn { id }.into());
         } else {
             self.heal_with_kind(id, i, vitals.max_hp, crate::HealKind::PassiveRegen, events);

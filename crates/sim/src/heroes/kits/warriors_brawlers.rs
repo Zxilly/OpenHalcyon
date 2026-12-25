@@ -39,7 +39,11 @@ fn alpha_start_core_charge(ctx: &mut HeroKitContext<'_, '_>, cast: crate::CastPr
         + v.var("Health Cost Pct Inc Per Stack", [0.02; 5]) * f32::from(stacks);
     let hp = ctx.room.entities.hp(ctx.caster);
     let health_cost = (hp * pct).min((hp - 1.).max(0.));
-    ctx.room.entities.set_hp(ctx.caster, hp - health_cost);
+    ctx.room.entities.set_hp_accounted(
+        ctx.caster,
+        hp - health_cost,
+        crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+    );
     ctx.events.push(
         crate::HeroAbilityEvent::AlphaCoreChargeStarted {
             source: ctx.caster_id(),
@@ -437,7 +441,11 @@ fn alpha_c_cast(
     // 10% of (1 + 27.168827), independently confirming live HP.
     if aral.is_some() {
         let hp = 1.;
-        ctx.room.entities.set_hp(ctx.caster, hp);
+        ctx.room.entities.set_hp_accounted(
+            ctx.caster,
+            hp,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
         ctx.events.push(
             crate::HeroAbilityEvent::AlphaTerminationStarted {
                 source: ctx.caster_id(),

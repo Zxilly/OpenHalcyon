@@ -140,9 +140,11 @@ impl SpellEffect {
             let energy_spent = energy.max(0.).min(cost);
             let cooldown_seconds = HEAVY_COOLDOWN / world.weapon_speed(source);
             // No minimum energy. Interruptions before this point cost nothing.
-            world
-                .entities
-                .set_energy(source, (energy - energy_spent).max(0.));
+            world.entities.set_energy_accounted(
+                source,
+                (energy - energy_spent).max(0.),
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+            );
             world.entities.combat_clock_mut(source).next_attack =
                 world.tick + (cooldown_seconds * TICK_HZ as f32).ceil() as u64;
             impact.critical = false;

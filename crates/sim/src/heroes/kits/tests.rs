@@ -6523,6 +6523,32 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn varya_chain_reports_the_energy_it_spends() {
+        let (mut world, _, enemy) = matchup("Varya");
+        world.select_hero(0, "Varya", GameData::builtin()).unwrap();
+        world.entities.set_energy(0, 950.);
+        let caster = world.entities[0].id;
+        let mut events = Vec::new();
+        world.kit_on_basic_attack(0, enemy, 80., false, &mut events);
+        events.extend(step_ticks(&mut world, 6));
+        let spent: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::HeroAbility(crate::HeroAbilityEvent::VaryaChainSpent { source, amount }) => {
+                    Some((*source, *amount))
+                }
+                _ => None,
+            })
+            .collect();
+        let [(source, amount)] = spent[..] else {
+            panic!("expected one chain charge, got {spent:?}");
+        };
+        assert_eq!((source, amount), (caster, 170.));
+        // Regeneration in these six ticks restores only part of the cost.
+        assert!(world.entities.energy(0) < 950. - amount / 2.);
+    }
+
+    #[test]
     fn varya_chain_rise_weapon_hit_belongs_only_to_the_damaging_primary() {
         use crate::DamageSchool::{Crystal, Weapon};
         use crate::ecs::world::Stats;

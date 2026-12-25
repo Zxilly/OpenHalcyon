@@ -1645,7 +1645,11 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                 if step_heal > 0. && !room.entities.is_rebooting(i) {
                     let before = v.hp;
                     v.hp = (v.hp + step_heal).min(v.max_hp);
-                    room.entities.set_vitals(i, v);
+                    room.entities.set_vitals_accounted(
+                        i,
+                        v,
+                        crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                    );
                     if v.hp > before {
                         events.push(
                             CombatEvent::Heal {
@@ -1841,7 +1845,11 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                         }));
                     }
                 }
-                room.entities.set_vitals(i, v);
+                room.entities.set_vitals_accounted(
+                    i,
+                    v,
+                    crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                );
                 room.credit_5v5_regen(i, 0., v.energy - energy_before);
                 if let Some(ev) = heal_ev {
                     events.push(ev);
@@ -2563,7 +2571,11 @@ impl Room<'_> {
         let mut vitals = self.entities.vitals(index);
         let before = vitals.energy;
         vitals.energy = (before + gain).min(vitals.max_energy);
-        self.entities.set_vitals(index, vitals);
+        self.entities.set_vitals_accounted(
+            index,
+            vitals,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
         let id = self.entities[index].id;
         (vitals.energy > before && self.actor_secondary_resource(id).is_none()).then(|| {
             crate::ProgressionEvent::EnergyRestored {
@@ -2602,7 +2614,11 @@ impl Room<'_> {
         let before = vitals.hp;
         vitals.hp = (vitals.hp + burst_hp).min(vitals.max_hp);
         let post_hp = vitals.hp;
-        self.entities.set_vitals(i, vitals);
+        self.entities.set_vitals_accounted(
+            i,
+            vitals,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
         let restored = self.restore_energy(i, rules.halcyon_potion_burst_energy);
         let actor_id = self.entities[i].id;
         let healed_now = post_hp - before;

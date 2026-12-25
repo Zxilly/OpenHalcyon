@@ -1850,7 +1850,11 @@ fn apply_item_delta(room: &mut Room<'_>, index: usize, delta: EffectDelta) {
     if alive || (aral && full_energy) {
         v.energy = (v.energy + delta.energy).clamp(0., v.max_energy);
     }
-    actors.set_vitals(index, v);
+    actors.set_vitals_accounted(
+        index,
+        v,
+        crate::ecs::actors::SilentVitalsReason::ItemStatDelta,
+    );
     let h = &mut actors[index];
     h.item_stats.energy_regen += delta.energy_regen;
     h.item_stats.bonus_weapon += delta.weapon_power;

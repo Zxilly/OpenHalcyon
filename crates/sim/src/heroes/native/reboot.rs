@@ -367,7 +367,11 @@ fn on_lethal(
         _ => {}
     }
     let actor_id = actors[index].id;
-    actors.set_hp(index, max_reboot_hp(actors, index));
+    actors.set_hp_accounted(
+        index,
+        max_reboot_hp(actors, index),
+        crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+    );
     actors.set_order(index, Command::Stop);
     {
         let ability = actors.ability_runtime_mut(index);
@@ -408,7 +412,11 @@ pub(crate) fn advance(
             let cooldown_seconds = cooldown(actors, index);
             let hp = actors.max_hp(index) * 0.4;
             let actor_id = actors[index].id;
-            actors.set_hp(index, hp);
+            actors.set_hp_accounted(
+                index,
+                hp,
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+            );
             actors.set_reboot(
                 index,
                 Some(Phase::recharge(

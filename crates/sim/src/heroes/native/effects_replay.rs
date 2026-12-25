@@ -73,6 +73,7 @@ fn overlapping_bulwark_and_fire_match_baseline() {
     let mut travel = Vec::new();
     let mut bulwark = Vec::new();
     let mut slow_grants = Vec::new();
+    let mut renewed = std::collections::BTreeSet::new();
     for tick in 1..=150 {
         if tick == 20 || tick == 60 {
             let y = world.entities.position(1).y;
@@ -92,6 +93,14 @@ fn overlapping_bulwark_and_fire_match_baseline() {
                 event
             {
                 travel.push((tick, *id, *delta));
+                return false;
+            }
+            if let Event::Progression(crate::ProgressionEvent::EnergyRestored {
+                id, amount, ..
+            }) = event
+            {
+                assert!(*amount > 0.);
+                renewed.insert(*id);
                 return false;
             }
             if let Event::HeroAbility(
@@ -207,7 +216,8 @@ fn overlapping_bulwark_and_fire_match_baseline() {
         format!("{:x}", before_release_costs.finalize()),
         "ac8823c9ecb92717ef99da07315f945e1a26f75f38aec0b2ce379a50081ff6d9"
     );
-    // Arcane Renewal changes these casters' energy while preserving the event stream.
+    // Arcane Renewal reports the energy it gives these casters.
+    assert_eq!(renewed.into_iter().collect::<Vec<_>>(), [2, 4]);
     assert!((world.entities.energy(1) - 468.1812).abs() < 0.001);
     assert!((world.entities.energy(3) - 473.97064).abs() < 0.001);
     // The complete checkpoint includes controls, future slows and reveal deadlines

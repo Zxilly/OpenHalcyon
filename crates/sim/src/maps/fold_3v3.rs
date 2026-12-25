@@ -708,7 +708,11 @@ impl Room<'_> {
             let mut vitals = self.entities.vitals(entity);
             vitals.max_hp = replacement.hp;
             vitals.hp = replacement.hp;
-            self.entities.set_vitals(entity, vitals);
+            self.entities.set_vitals_accounted(
+                entity,
+                vitals,
+                crate::ecs::actors::SilentVitalsReason::NeutralTierUpgrade,
+            );
         }
     }
 
@@ -798,6 +802,7 @@ impl Room<'_> {
                     member.entity_id,
                     member.anchor,
                     &mut member.last_combat_tick,
+                    events,
                 );
             }
         }
@@ -811,7 +816,7 @@ impl Room<'_> {
         };
         for mine in &mut fold.minion_mines {
             if let Some(entity_id) = mine.entity_id {
-                self.leash_neutral_unit(entity_id, mine.anchor, &mut mine.last_combat_tick);
+                self.leash_neutral_unit(entity_id, mine.anchor, &mut mine.last_combat_tick, events);
                 continue;
             }
             if let Some(due) = mine.respawn_tick
@@ -847,6 +852,7 @@ impl Room<'_> {
                 entity_id,
                 GOLD_MINE_POS,
                 &mut fold.gold_mine.last_combat_tick,
+                events,
             );
             if tick.is_multiple_of(TICK_HZ) {
                 fold.gold_mine.stored_gold =
@@ -898,7 +904,11 @@ impl Room<'_> {
             if let Some(gold_id) = fold.gold_mine.entity_id.take()
                 && let Some(idx) = self.index(gold_id)
             {
-                self.entities.set_hp(idx, 0.0);
+                self.entities.set_hp_accounted(
+                    idx,
+                    0.0,
+                    crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                );
                 self.entities.set_order(idx, Command::Stop);
                 events.push(
                     LifecycleEvent::Death {
@@ -926,7 +936,7 @@ impl Room<'_> {
             }
             KrakenPhase::Jungle { entity_id } => {
                 let mut dummy = tick;
-                self.leash_neutral_unit(entity_id, KRAKEN_POS, &mut dummy);
+                self.leash_neutral_unit(entity_id, KRAKEN_POS, &mut dummy, events);
             }
             KrakenPhase::Respawning { until_tick } if tick >= until_tick => {
                 let (stats, level) = scale_jungle_stats(fold.units.rows[15], tick, 12);
@@ -947,11 +957,38 @@ impl Room<'_> {
         self.state.halcyon_fold = Some(fold);
     }
 
+    /// Refill a neutral outside combat and publish exactly what it gained.
+    pub(crate) fn regenerate_neutral(&mut self, idx: usize, amount: f32, events: &mut Vec<Event>) {
+        let vitals = self.entities.vitals(idx);
+        let hp = (vitals.hp + amount).min(vitals.max_hp);
+        let gained = hp - vitals.hp;
+        if gained <= 0. {
+            return;
+        }
+        self.entities.set_hp_accounted(
+            idx,
+            hp,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
+        let id = self.entities[idx].id;
+        events.push(
+            CombatEvent::Heal {
+                source: id,
+                target: id,
+                amount: gained,
+                hp,
+                kind: crate::HealKind::PassiveRegen,
+            }
+            .into(),
+        );
+    }
+
     pub(crate) fn leash_neutral_unit(
         &mut self,
         entity_id: u32,
         anchor: Position,
         last_combat_tick: &mut u64,
+        events: &mut Vec<Event>,
     ) {
         let Some(idx) = self.index(entity_id) else {
             return;
@@ -982,8 +1019,7 @@ impl Room<'_> {
             self.entities.combat_clock_mut(idx).winding = None;
             self.entities.set_order(idx, Command::Stop);
             self.entities.set_position(idx, next);
-            self.entities
-                .set_hp(idx, (actor_hp + actor_max_hp * 0.02).min(actor_max_hp));
+            self.regenerate_neutral(idx, actor_max_hp * 0.02, events);
             return;
         }
         if actor_order == Command::Stop {
@@ -993,9 +1029,7 @@ impl Room<'_> {
                 self.entities.set_position(idx, next);
             }
             if tick.saturating_sub(*last_combat_tick) >= 3 * TICK_HZ && actor_hp < actor_max_hp {
-                let heal = actor_max_hp * 0.005;
-                self.entities
-                    .set_hp(idx, (actor_hp + heal).min(actor_max_hp));
+                self.regenerate_neutral(idx, actor_max_hp * 0.005, events);
             }
         }
     }
@@ -1293,7 +1327,11 @@ impl Room<'_> {
                     let heal = flat + (k_max_hp - k_hp).max(0.0) * ratio;
                     let new_hp = (k_hp + heal).min(k_max_hp);
                     let gained = new_hp - k_hp;
-                    self.entities.set_hp(k_idx, new_hp);
+                    self.entities.set_hp_accounted(
+                        k_idx,
+                        new_hp,
+                        crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                    );
                     if gained > 0.0 {
                         events.push(
                             CombatEvent::Heal {
@@ -1345,7 +1383,7 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{CombatEvent, LifecycleEvent, ObjectiveEvent};
+    use crate::{CombatEvent, HealKind, LifecycleEvent, ObjectiveEvent};
 
     use super::*;
 
@@ -1358,6 +1396,45 @@ mod tests {
         w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
         w.use_halcyon_fold().unwrap();
         w
+    }
+
+    /// Reported passive regeneration of `id`.
+    fn passive_heals(events: &[Event], id: u32) -> Vec<f32> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Heal {
+                    target,
+                    amount,
+                    kind: HealKind::PassiveRegen,
+                    ..
+                }) if *target == id => Some(*amount),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn leash_regeneration_is_reported() {
+        let mut w = fold_world();
+        let id = w.entities[0].id;
+        let max = w.entities.max_hp(0);
+        w.entities.set_hp(0, max / 2.);
+        let anchor = w.entities.position(0);
+        let far = Position {
+            x: anchor.x + CAMP_LEASH_RADIUS + 5.,
+            y: anchor.y,
+        };
+        let mut events = Vec::new();
+        w.leash_neutral_unit(id, far, &mut 0, &mut events);
+        let healed = w.entities.hp(0) - max / 2.;
+        assert!(healed > 0.);
+        assert_eq!(passive_heals(&events, id), [healed]);
+
+        w.entities.set_hp(0, max);
+        events.clear();
+        w.regenerate_neutral(0, 10., &mut events);
+        assert!(events.is_empty());
     }
 
     #[test]

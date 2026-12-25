@@ -2395,9 +2395,7 @@ pub(crate) fn varya_chain_charge(
         return true;
     }
     if !ctx.room.is_aral_lane() {
-        ctx.room
-            .entities
-            .set_energy(ctx.caster, energy - VARYA_CHAIN_ENERGY);
+        varya::pay_chain(ctx, VARYA_CHAIN_ENERGY);
     }
     // The level-up at 86.860s in c65272bb changes the shared cooldown
     // from 0x3f8ccccd to 0x3f8ae7e5. Only the simulation rounds to ticks.

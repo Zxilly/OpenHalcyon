@@ -550,7 +550,11 @@ impl Room<'_> {
             Prepared::Legacy(..) => None,
         };
         if policy.debit == DebitAt::Start {
-            self.entities.set_energy(i, self.entities.energy(i) - cost);
+            self.entities.set_energy_accounted(
+                i,
+                self.entities.energy(i) - cost,
+                crate::ecs::actors::SilentVitalsReason::CastEnergyPayment,
+            );
         }
         match policy.start_cue {
             StartCue::VaryaStorm => self

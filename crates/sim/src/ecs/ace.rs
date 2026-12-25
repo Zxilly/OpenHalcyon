@@ -235,7 +235,11 @@ impl Room<'_> {
             let before = self.entities.energy(index);
             let energy = (before + active.energy).min(self.entities.max_energy(index));
             if energy > before {
-                self.entities.set_energy(index, energy);
+                self.entities.set_energy_accounted(
+                    index,
+                    energy,
+                    crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                );
                 events.push(
                     ProgressionEvent::EnergyRestored {
                         id,

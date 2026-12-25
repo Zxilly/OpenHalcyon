@@ -726,7 +726,11 @@ impl Room<'_> {
                 let healed = (damage * kit_atk.lifesteal).min(vitals.max_hp - vitals.hp);
                 if healed > 0.0 {
                     vitals.hp += healed;
-                    self.entities.set_vitals(i, vitals);
+                    self.entities.set_vitals_accounted(
+                        i,
+                        vitals,
+                        crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                    );
                     events.push(
                         CombatEvent::Heal {
                             source,
@@ -2408,12 +2412,15 @@ impl Room<'_> {
             hero.stats = Stats::load(id, unit, data);
             hero.type_id = id;
             let hero_id = hero.id;
-            view.set_vitals(ActorVitals {
-                hp: unit.hp,
-                max_hp: unit.hp,
-                energy: unit.energy,
-                max_energy: unit.energy,
-            });
+            view.set_vitals_accounted(
+                ActorVitals {
+                    hp: unit.hp,
+                    max_hp: unit.hp,
+                    energy: unit.energy,
+                    max_energy: unit.energy,
+                },
+                crate::ecs::actors::SilentVitalsReason::SpawnInit,
+            );
             if aral_start {
                 view.apply_aral_starting_levels();
             } else {
@@ -3667,7 +3674,11 @@ impl Room<'_> {
         let mut vitals = self.entities.vitals(idx);
         vitals.max_hp += growth.hp * extra;
         vitals.hp = vitals.max_hp;
-        self.entities.set_vitals(idx, vitals);
+        self.entities.set_vitals_accounted(
+            idx,
+            vitals,
+            crate::ecs::actors::SilentVitalsReason::SpawnInit,
+        );
         self.entities.set_level(idx, level);
         self.entities[idx].stats.weapon += growth.weapon * extra;
         if matches!(self.state.layout, Layout::Aral { .. }) {
@@ -3820,8 +3831,14 @@ impl Room<'_> {
                         let mut view = self.entities.mut_view(i);
                         let max_hp = view.max_hp();
                         let max_energy = view.max_energy();
-                        view.set_hp(max_hp);
-                        view.set_energy(max_energy);
+                        view.set_hp_accounted(
+                            max_hp,
+                            crate::ecs::actors::SilentVitalsReason::SpawnInit,
+                        );
+                        view.set_energy_accounted(
+                            max_energy,
+                            crate::ecs::actors::SilentVitalsReason::SpawnInit,
+                        );
                         view.set_position(home);
                     }
                     self.entities.ability_runtime_mut(i).status = Default::default();
@@ -4028,7 +4045,12 @@ impl Room<'_> {
                     }
                 }
             }
-            self.entities.set_vitals(i, vitals);
+            let reason = if validation_layout {
+                crate::ecs::actors::SilentVitalsReason::ValidationLayoutFountain
+            } else {
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted
+            };
+            self.entities.set_vitals_accounted(i, vitals, reason);
             if let Some(seat) = aral_leave_seat
                 && !self.state.aral_left_spawn[seat]
                 && !self.in_item_shop_zone(i)
@@ -5328,7 +5350,11 @@ impl Room<'_> {
                                 (damage * kit_atk.lifesteal).min(vitals.max_hp - vitals.hp);
                             if healed > 0. {
                                 vitals.hp += healed;
-                                self.entities.set_vitals(i, vitals);
+                                self.entities.set_vitals_accounted(
+                                    i,
+                                    vitals,
+                                    crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                                );
                                 events.push(
                                     CombatEvent::Heal {
                                         source,

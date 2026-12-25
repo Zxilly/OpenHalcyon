@@ -246,7 +246,11 @@ impl Room<'_> {
             }
             let v = self.entities.vitals(seat);
             if v.hp > 0. {
-                self.entities.set_hp(seat, (v.hp + delta).min(v.max_hp));
+                self.entities.set_hp_accounted(
+                    seat,
+                    (v.hp + delta).min(v.max_hp),
+                    crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                );
             }
             events.push(
                 ProgressionEvent::HealthRegenerated {
@@ -279,7 +283,11 @@ impl Room<'_> {
         let levels = f32::from(self.entities.level(seat).saturating_sub(1));
         let delta = p.hp_regen_growth.mul_add(levels, p.hp_regen) * (1. / parts as f32);
         if delta > 0. {
-            self.entities.set_hp(seat, (v.hp + delta).min(v.max_hp));
+            self.entities.set_hp_accounted(
+                seat,
+                (v.hp + delta).min(v.max_hp),
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+            );
             events.push(
                 ProgressionEvent::HealthRegenerated {
                     id: self.entities[seat].id,
@@ -316,7 +324,11 @@ impl Room<'_> {
         let mut energy = v.energy;
         if v.hp > 0. {
             energy = (energy + amount).min(v.max_energy);
-            self.entities.set_energy(seat, energy);
+            self.entities.set_energy_accounted(
+                seat,
+                energy,
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+            );
         }
         events.push(
             ProgressionEvent::EnergyRestored {

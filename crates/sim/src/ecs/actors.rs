@@ -17,6 +17,29 @@ use std::collections::HashMap;
 use std::num::NonZeroU8;
 use std::ops::{Index, IndexMut};
 
+/// Why a production write to health or energy needs no event at the call site.
+/// `tests/vitals_accounting.rs` rejects writes that do not name one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SilentVitalsReason {
+    /// Full pools of an actor that is announced by its spawn or respawn.
+    SpawnInit,
+    /// The level event carries the new pools.
+    LevelGrowth,
+    ItemStatDelta,
+    BlitzTalentDelta,
+    /// Round, practice and structure resets that restart from a fresh state.
+    RoundReset,
+    NeutralTierUpgrade,
+    /// Published by the cast start, release or cancellation.
+    CastEnergyPayment,
+    /// Undone within the tick, before anything was published.
+    CastReservationRollback,
+    /// The caller publishes the change or adds it to a pending regen total.
+    ExplicitEventEmitted,
+    /// The validation layout keeps its legacy, event-free fountain curve.
+    ValidationLayoutFountain,
+}
+
 /// Authoritative room ECS. The ordered index stores only generational handles;
 /// gameplay IDs and payloads live on their actor component.
 pub struct Actors<'w> {
@@ -676,6 +699,33 @@ impl Actors<'_> {
         changed
     }
 
+    pub(crate) fn set_vitals_accounted(
+        &mut self,
+        index: usize,
+        vitals: ActorVitals,
+        _reason: SilentVitalsReason,
+    ) -> bool {
+        self.set_vitals(index, vitals)
+    }
+
+    pub(crate) fn set_hp_accounted(
+        &mut self,
+        index: usize,
+        hp: f32,
+        _reason: SilentVitalsReason,
+    ) -> bool {
+        self.set_hp(index, hp)
+    }
+
+    pub(crate) fn set_energy_accounted(
+        &mut self,
+        index: usize,
+        energy: f32,
+        _reason: SilentVitalsReason,
+    ) -> bool {
+        self.set_energy(index, energy)
+    }
+
     pub fn hp(&self, index: usize) -> f32 {
         self.vitals(index).hp
     }
@@ -1281,6 +1331,26 @@ impl MutView<'_> {
         self.attack_target
             .set_if_neq(ActorAttackTarget::derive(ord, vitals.hp));
         changed
+    }
+
+    pub(crate) fn set_vitals_accounted(
+        &mut self,
+        vitals: ActorVitals,
+        _reason: SilentVitalsReason,
+    ) -> bool {
+        self.set_vitals(vitals)
+    }
+
+    pub(crate) fn set_hp_accounted(&mut self, hp: f32, _reason: SilentVitalsReason) -> bool {
+        self.set_hp(hp)
+    }
+
+    pub(crate) fn set_energy_accounted(
+        &mut self,
+        energy: f32,
+        _reason: SilentVitalsReason,
+    ) -> bool {
+        self.set_energy(energy)
     }
 
     pub fn hp(&self) -> f32 {

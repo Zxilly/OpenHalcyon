@@ -1287,7 +1287,11 @@ impl Room<'_> {
                 let mut vitals = self.entities.vitals(entity);
                 vitals.max_hp = replacement.hp;
                 vitals.hp = replacement.hp;
-                self.entities.set_vitals(entity, vitals);
+                self.entities.set_vitals_accounted(
+                    entity,
+                    vitals,
+                    crate::ecs::actors::SilentVitalsReason::NeutralTierUpgrade,
+                );
             }
         }
     }
@@ -1332,7 +1336,11 @@ impl Room<'_> {
             let mut vitals = self.entities.vitals(i);
             vitals.max_hp = (vitals.max_hp - old.hp_bonus).max(1.0);
             vitals.hp = vitals.hp.min(vitals.max_hp);
-            self.entities.set_vitals(i, vitals);
+            self.entities.set_vitals_accounted(
+                i,
+                vitals,
+                crate::ecs::actors::SilentVitalsReason::BlitzTalentDelta,
+            );
         }
         // Clear any modeled or HeroKit talent state first, then re-apply if the active slot resolves.
         self.entities.set_long_shot(i, None);
@@ -1400,7 +1408,11 @@ impl Room<'_> {
         if vitals.hp > 0.0 {
             vitals.hp = (vitals.hp + applied.hp_bonus).min(vitals.max_hp);
         }
-        self.entities.set_vitals(i, vitals);
+        self.entities.set_vitals_accounted(
+            i,
+            vitals,
+            crate::ecs::actors::SilentVitalsReason::BlitzTalentDelta,
+        );
         if let Some(blitz) = &mut self.state.blitz {
             blitz.talents[seat] = Some(applied);
         }
@@ -1625,6 +1637,7 @@ impl Room<'_> {
                         id,
                         camp.positions[index],
                         &mut camp.last_combat_tick[index],
+                        events,
                     );
                 }
             }

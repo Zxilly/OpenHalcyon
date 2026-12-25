@@ -1447,7 +1447,11 @@ impl Room<'_> {
                 let en_before = vitals.energy;
                 vitals.hp = (vitals.hp + vitals.max_hp * 0.25).min(vitals.max_hp);
                 vitals.energy = (vitals.energy + vitals.max_energy * 0.25).min(vitals.max_energy);
-                self.entities.set_vitals(idx, vitals);
+                self.entities.set_vitals_accounted(
+                    idx,
+                    vitals,
+                    crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                );
                 self.emit_sim_buff_removed(id, crate::SimBuffKind::RecallChannel, true, events);
                 events.push(
                     LifecycleEvent::RecallComplete {
@@ -2048,6 +2052,34 @@ impl Room<'_> {
         }
     }
 
+    /// Add continuous health regen and its pending 5v5 total. Returns the gain.
+    pub(crate) fn accumulate_hp_regen(&mut self, index: usize, amount: f32) -> f32 {
+        let vitals = self.entities.vitals(index);
+        let hp = (vitals.hp + amount).min(vitals.max_hp);
+        let gained = (hp - vitals.hp).max(0.);
+        self.entities.set_hp_accounted(
+            index,
+            hp,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
+        self.credit_5v5_regen(index, gained, 0.);
+        gained
+    }
+
+    /// Add continuous energy regen and its pending 5v5 total. Returns the gain.
+    pub(crate) fn accumulate_energy_regen(&mut self, index: usize, amount: f32) -> f32 {
+        let vitals = self.entities.vitals(index);
+        let energy = (vitals.energy + amount).min(vitals.max_energy);
+        let gained = (energy - vitals.energy).max(0.);
+        self.entities.set_energy_accounted(
+            index,
+            energy,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
+        self.credit_5v5_regen(index, 0., gained);
+        gained
+    }
+
     pub(crate) fn advance_5v5(&mut self, events: &mut Vec<Event>) {
         self.advance_recalls(events);
         let tick = self.tick;
@@ -2122,7 +2154,11 @@ impl Room<'_> {
                     let mut v = self.entities.vitals(spawned_idx);
                     v.max_hp = max_hp;
                     v.hp = max_hp;
-                    self.entities.set_vitals(spawned_idx, v);
+                    self.entities.set_vitals_accounted(
+                        spawned_idx,
+                        v,
+                        crate::ecs::actors::SilentVitalsReason::SpawnInit,
+                    );
                     map.camps[idx].alive_ids.push(id);
                     map.neutral_homes.insert(
                         id,
@@ -2151,7 +2187,11 @@ impl Room<'_> {
             let mut v = self.entities.vitals(spawned_idx);
             v.max_hp = max_hp;
             v.hp = max_hp;
-            self.entities.set_vitals(spawned_idx, v);
+            self.entities.set_vitals_accounted(
+                spawned_idx,
+                v,
+                crate::ecs::actors::SilentVitalsReason::SpawnInit,
+            );
             map.ghostwing.entity_id = Some(id);
             map.ghostwing.ability_a_ready_tick = 0;
             map.ghostwing.ability_b_ready_tick = 0;
@@ -2186,7 +2226,11 @@ impl Room<'_> {
             let mut v = self.entities.vitals(spawned_idx);
             v.max_hp = max_hp;
             v.hp = max_hp;
-            self.entities.set_vitals(spawned_idx, v);
+            self.entities.set_vitals_accounted(
+                spawned_idx,
+                v,
+                crate::ecs::actors::SilentVitalsReason::SpawnInit,
+            );
             map.blackclaw.entity_id = Some(id);
             map.blackclaw.ability_a_ready_tick = 0;
             map.blackclaw.ability_b_ready_tick = 0;
@@ -2229,7 +2273,11 @@ impl Room<'_> {
             let mut v = self.entities.vitals(spawned_idx);
             v.max_hp = max_hp;
             v.hp = max_hp;
-            self.entities.set_vitals(spawned_idx, v);
+            self.entities.set_vitals_accounted(
+                spawned_idx,
+                v,
+                crate::ecs::actors::SilentVitalsReason::SpawnInit,
+            );
             self.entities.set_order(spawned_idx, Command::MoveTo(goal));
             map.blackclaw.captured_id = Some(id);
             map.blackclaw.captured_team = Some(team);
@@ -2321,8 +2369,7 @@ impl Room<'_> {
                 let next_pos = e_pos.advance(home, speed);
                 let e_id = self.entities[ni].id;
                 self.entities.set_position(ni, next_pos);
-                self.entities
-                    .set_hp(ni, (e_hp + e_max_hp * 0.01).min(e_max_hp));
+                self.regenerate_neutral(ni, e_max_hp * 0.01, events);
                 if next_pos != e_pos {
                     events.push(
                         LifecycleEvent::Move {
@@ -2334,7 +2381,7 @@ impl Room<'_> {
                 }
                 if next_pos.dist(home) <= 0.35 {
                     self.entities.set_position(ni, home);
-                    self.entities.set_hp(ni, e_max_hp);
+                    self.regenerate_neutral(ni, e_max_hp, events);
                     self.entities.set_order(ni, Command::Stop);
                     now_resetting = false;
                     if map.ghostwing.entity_id == Some(nid) {
@@ -2413,13 +2460,8 @@ impl Room<'_> {
 
             // Crystal Treant mana regen.
             if map.heroes[seat].crystal_treant_until > tick {
-                let mut v = self.entities.vitals(idx);
-                let before = v.energy;
-                v.energy =
-                    (v.energy + CRYSTAL_TREANT_ENERGY_PER_SEC / TICK_HZ as f32).min(v.max_energy);
-                self.entities.set_vitals(idx, v);
                 self.map_5v5 = Some(map);
-                self.credit_5v5_regen(idx, 0., v.energy - before);
+                self.accumulate_energy_regen(idx, CRYSTAL_TREANT_ENERGY_PER_SEC / TICK_HZ as f32);
                 map = self.map_5v5.take().unwrap();
             }
 
@@ -2431,14 +2473,10 @@ impl Room<'_> {
                         .saturating_add(OOC_DELAY_TICKS)
             {
                 let target_barrier = {
-                    let mut v = self.entities.vitals(idx);
-                    let hp_tick = v.max_hp * 0.04 / TICK_HZ as f32;
-                    let before = v;
-                    v.hp = (v.hp + hp_tick).min(v.max_hp);
-                    v.energy = (v.energy + v.max_energy * 0.03 / TICK_HZ as f32).min(v.max_energy);
-                    self.entities.set_vitals(idx, v);
+                    let v = self.entities.vitals(idx);
                     self.map_5v5 = Some(map);
-                    self.credit_5v5_regen(idx, v.hp - before.hp, v.energy - before.energy);
+                    self.accumulate_hp_regen(idx, v.max_hp * 0.04 / TICK_HZ as f32);
+                    self.accumulate_energy_regen(idx, v.max_energy * 0.03 / TICK_HZ as f32);
                     map = self.map_5v5.take().unwrap();
                     let lvl = self.entities.level(idx);
                     300. + 40. * f32::from(lvl.saturating_sub(1))
@@ -3038,7 +3076,7 @@ impl Room<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{CombatEvent, LifecycleEvent, ObjectiveEvent};
+    use crate::{CombatEvent, HealKind, LifecycleEvent, ObjectiveEvent};
 
     use super::*;
     use crate::World;
@@ -3059,6 +3097,34 @@ mod tests {
         }
         world.use_sovereigns_rise_5v5(data).unwrap();
         (world, data)
+    }
+
+    /// Reported passive regeneration of `id`.
+    fn passive_heals(events: &[Event], id: u32) -> Vec<f32> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Combat(CombatEvent::Heal {
+                    target,
+                    amount,
+                    kind: HealKind::PassiveRegen,
+                    ..
+                }) if *target == id => Some(*amount),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn neutral_home_snap_reports_the_missing_health() {
+        let (mut world, _) = setup_5v5_world();
+        let id = world.entities[0].id;
+        let max = world.entities.max_hp(0);
+        world.entities.set_hp(0, max / 2.);
+        let mut events = Vec::new();
+        world.regenerate_neutral(0, max, &mut events);
+        assert_eq!(world.entities.hp(0), max);
+        assert_eq!(passive_heals(&events, id), [max / 2.]);
     }
 
     /// Step `ticks` and check that every point hero 0 gained was reported or

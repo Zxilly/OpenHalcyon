@@ -2382,7 +2382,11 @@ impl SpellEffect {
                     let healed = (self.damage * lifesteal).min(vitals.max_hp - vitals.hp);
                     if healed > 0. {
                         vitals.hp += healed;
-                        world.entities.set_vitals(source, vitals);
+                        world.entities.set_vitals_accounted(
+                            source,
+                            vitals,
+                            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+                        );
                         events.push(
                             CombatEvent::Heal {
                                 source: self.src,

@@ -367,7 +367,11 @@ impl Active {
         let Some(i) = self.species.living_actor(room, owner, self.actor_id) else {
             return;
         };
-        room.entities.set_hp(i, 0.);
+        room.entities.set_hp_accounted(
+            i,
+            0.,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
         room.entities.notify_actor_defeated(i);
         events.push(
             LifecycleEvent::Death {

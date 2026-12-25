@@ -10,6 +10,9 @@ use crate::ecs::score::DamageSchool;
 use halcyon_data::{AbilityParameter as P, DamageOperand};
 use halcyon_data::{EntityTemplate, GameData};
 use serde::Serialize;
+/// Share of the damage dealt to a burning target that Adagio regains as energy.
+const ARCANE_RENEWAL_ENERGY_FRACTION: f32 = 0.25;
+
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct Rules {
     heal: Damage<5>,
@@ -86,7 +89,12 @@ impl Room<'_> {
             .spells::<Pulse>()
             .any(|p| !p.heal && p.target == target && p.src == caster && self.tick < p.end)
     }
-    pub(crate) fn restore_arcane_renewal(&mut self, target: usize, damage: f32) {
+    pub(crate) fn restore_arcane_renewal(
+        &mut self,
+        target: usize,
+        damage: f32,
+        events: &mut Vec<Event>,
+    ) {
         let target_id = self.entities[target].id;
         let tick = self.tick;
         let mut sources: Vec<_> = self
@@ -109,11 +117,7 @@ impl Room<'_> {
             if let Some(caster) = self.index(source)
                 && self.entities[caster].type_id == EntityTemplate::Adagio.as_raw()
             {
-                let vitals = self.entities.vitals(caster);
-                self.entities.set_energy(
-                    caster,
-                    (vitals.energy + damage * 0.25).min(vitals.max_energy),
-                );
+                events.extend(self.restore_energy(caster, damage * ARCANE_RENEWAL_ENERGY_FRACTION));
             }
         }
     }
@@ -290,6 +294,18 @@ mod tests {
             world.tick = TICK_HZ * 2 + 1;
             world.hurt(3, 0, 1, 20., DamageSchool::True, &mut events);
             assert_eq!(world.entities.energy(0), 65.);
+            let restored: Vec<_> = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Progression(crate::ProgressionEvent::EnergyRestored {
+                        id,
+                        amount,
+                        energy,
+                    }) => Some((*id, *amount, *energy)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(restored, [(source, 10., 60.), (source, 5., 65.)]);
         }
     }
 

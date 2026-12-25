@@ -383,7 +383,11 @@ impl Room<'_> {
         let mut vitals = self.entities.vitals(i);
         let was = vitals.hp;
         vitals.hp = (was + adjusted).min(vitals.max_hp);
-        self.entities.set_vitals(i, vitals);
+        self.entities.set_vitals_accounted(
+            i,
+            vitals,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
         if vitals.hp > was {
             events.push(
                 CombatEvent::Heal {

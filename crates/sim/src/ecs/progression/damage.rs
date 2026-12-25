@@ -335,7 +335,11 @@ impl Room<'_> {
             {
                 span.before(lockout);
             }
-            self.entities.set_hp(i, hit.hp_after);
+            self.entities.set_hp_accounted(
+                i,
+                hit.hp_after,
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+            );
             self.restore_gift(hit, gift, span);
             self.after_impact(hit, span);
             // On Rise a shield contact also grants or refreshes the ramp.
@@ -359,7 +363,7 @@ impl Room<'_> {
                 };
                 self.entities.set_respawn(i, self.state.tick + delay);
             }
-            self.restore_arcane_renewal(i, hit.hp_loss);
+            self.restore_arcane_renewal(i, hit.hp_loss, span.tail());
         }
         crate::items::hits::landed(self, hit, span);
         self.after_equipment(&hit.contact, Some(hit), span);

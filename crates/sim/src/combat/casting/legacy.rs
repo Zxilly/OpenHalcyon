@@ -210,7 +210,11 @@ impl Room<'_> {
             status.stamina_spent_at = tick;
         } else {
             let energy = self.entities.energy(i) - preview.cost;
-            self.entities.set_energy(i, energy);
+            self.entities.set_energy_accounted(
+                i,
+                energy,
+                crate::ecs::actors::SilentVitalsReason::CastEnergyPayment,
+            );
         }
         if preview.cooldown_at == CooldownAt::Release {
             self.entities.cooldown_mut(i)[slot.idx()] = tick + preview.cooldown_ticks;

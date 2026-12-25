@@ -151,7 +151,22 @@ impl Room<'_> {
                 HealKind::ItemOverTime,
             )
         };
-        vitals.energy = (vitals.energy + energy).min(vitals.max_energy);
+        let energy_before = vitals.energy;
+        vitals.energy = (energy_before + energy).min(vitals.max_energy);
+        // A pulsed flask already reports its energy with the pulse.
+        if !self.uses_flask_pulses()
+            && vitals.energy > energy_before
+            && self.actor_secondary_resource(actor).is_none()
+        {
+            events.push(
+                ProgressionEvent::EnergyRestored {
+                    id: actor,
+                    amount: vitals.energy - energy_before,
+                    energy: vitals.energy,
+                }
+                .into(),
+            );
+        }
         let before = vitals.hp;
         vitals.hp = (before + heal).min(vitals.max_hp);
         if vitals.hp > before {
@@ -267,6 +282,29 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn flask_without_pulses_reports_its_energy() {
+        let mut w = World::new(42, 6);
+        w.use_six_human_roster().unwrap();
+        w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+        w.use_halcyon_fold().unwrap();
+        assert!(!w.uses_flask_pulses());
+        w.entities.set_max_energy(0, 400.);
+        w.entities.set_energy(0, 0.);
+        let rule = w.shop.flask.unwrap();
+        w.start_flask(0, rule);
+        let mut vitals = w.entities.vitals(0);
+        let mut events = Vec::new();
+        w.advance_flask(0, &mut vitals, &mut events);
+        assert!(vitals.energy > 0.);
+        let actor = w.entities[0].id;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::Progression(ProgressionEvent::EnergyRestored { id, amount, energy })
+                if *id == actor && *amount == vitals.energy && *energy == vitals.energy
+        )));
     }
 
     #[test]

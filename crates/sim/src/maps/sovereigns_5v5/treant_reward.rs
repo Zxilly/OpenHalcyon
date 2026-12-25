@@ -243,7 +243,11 @@ impl Room<'_> {
             vitals.hp = (before + hp).min(vitals.max_hp);
             vitals.energy = (vitals.energy + energy).min(vitals.max_energy);
             let after = vitals.hp;
-            self.entities.set_vitals(hero, vitals);
+            self.entities.set_vitals_accounted(
+                hero,
+                vitals,
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+            );
             reward.publish(TreantRewardChange::Pulse { hp, energy }, events);
             if after > before {
                 events.push(

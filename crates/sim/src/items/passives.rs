@@ -1124,7 +1124,11 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
             let mut v = room.entities.vitals(i);
             let energy_before = v.energy;
             v.energy = (v.energy + rules.ironguard_energy_regen * dt).min(v.max_energy);
-            room.entities.set_vitals(i, v);
+            room.entities.set_vitals_accounted(
+                i,
+                v,
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+            );
             room.credit_5v5_regen(i, 0., v.energy - energy_before);
             if v.hp < v.max_hp {
                 room.heal_regeneration(i, rules.ironguard_hp_regen * dt, events);

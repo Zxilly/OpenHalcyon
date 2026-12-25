@@ -190,7 +190,11 @@ pub(crate) fn arc_contacts(
         let mut vitals = ctx.room.entities.vitals(ctx.caster);
         let before = vitals.energy;
         vitals.energy = (before + energy * f32::from(charges)).min(vitals.max_energy);
-        ctx.room.entities.set_vitals(ctx.caster, vitals);
+        ctx.room.entities.set_vitals_accounted(
+            ctx.caster,
+            vitals,
+            crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+        );
         // The first 975 grants an extra share. #36424..36427 are three
         // grants for two 975s, then #36820..36821 net exactly -3 shares.
         // A second dash refreshes the pool without another opening grant.
@@ -316,9 +320,11 @@ pub(crate) fn targets(
 pub(crate) fn pay_chain(ctx: &mut HeroKitContext<'_, '_>, amount: f32) {
     let source = ctx.caster_id();
     let energy = ctx.room.entities.energy(ctx.caster);
-    ctx.room
-        .entities
-        .set_energy(ctx.caster, (energy - amount).max(0.));
+    ctx.room.entities.set_energy_accounted(
+        ctx.caster,
+        (energy - amount).max(0.),
+        crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+    );
     ctx.events
         .push(HeroAbilityEvent::VaryaChainSpent { source, amount }.into());
 }
