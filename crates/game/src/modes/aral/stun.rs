@@ -412,20 +412,18 @@ fn interrupt(
 
 // b98d3255 #27716..27784 and ff8a37e1 #57777..57825: a new
 // stun during an earlier dash anchors between 0403's launch and goal.
+// Every initial retail stun still carries its 042E anchor even when the
+// forced-move window has no active horizontal slide (e.g. blink/portal/walk).
 fn anchor_slide(view: &View, tick: u64, target: u32, messages: &mut Batch) {
     if !view.mirror.in_forced_move(target, tick) {
         return;
     }
-    if let Some(pos) = view.mirror.get(target).and_then(|a| a.slide_position(tick)) {
-        if let Some(anchor) = messages
+    if let Some(pos) = view.mirror.get(target).and_then(|a| a.slide_position(tick))
+        && let Some(anchor) = messages
             .iter_mut()
             .find(|m| m.is(crate::Opcode::MoveToCorrection))
-        {
-            *anchor = Message::position(wire_id(target), pos.x, pos.y);
-        }
-    } else {
-        // No witnessed launch point: do not snap to the simulated goal.
-        messages.retain(|m| !m.is(crate::Opcode::MoveToCorrection));
+    {
+        *anchor = Message::position(wire_id(target), pos.x, pos.y);
     }
 }
 

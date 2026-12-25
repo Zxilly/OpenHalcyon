@@ -1510,3 +1510,149 @@ async fn dead_hero_stun_removal_retires_witness_without_cancel_buff() {
         }
     });
 }
+
+#[tokio::test]
+async fn same_tick_double_dash_preserves_second_slide_and_stun_correction() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_sim::Position;
+    room_test(|room| {
+        // Reproduces ff8a37e1 t=547.45s -> t=547.60s: Alpha fires Prime Directive
+        // dash and Core Charge dash in the same tick, then Varya stuns Alpha 3 ticks later.
+        let tick = room.world.tick;
+        let view = &mut room.scene_views[0];
+        let target = EntityTemplate::Alpha.as_raw();
+        let source = EntityTemplate::Varya.as_raw();
+        room.world.entities[0].type_id = target;
+        room.world.entities[4].type_id = source;
+        let mut alpha = HeroSpawnBody::new(u32::from(target), 0, 1500, 1, 14);
+        alpha.hp = 1000.;
+        alpha.max_hp = 1000.;
+        view.declarations(&[
+            alpha.encode(),
+            HeroSpawnBody::new(u32::from(source), 0, 1504, 2, 18).encode(),
+        ]);
+
+        let origin = Position {
+            x: -17.605,
+            y: 4.358,
+        };
+        let first_end = Position {
+            x: -9.401,
+            y: 4.494,
+        };
+        let first_speed = 41.0242;
+        let second_end = Position {
+            x: -13.098,
+            y: 4.433,
+        };
+        let second_speed = 16.0;
+
+        view.mirror.mark_forced_move(
+            1,
+            ForcedMoveKind::Dash,
+            origin,
+            first_end,
+            first_speed,
+            0.2,
+            tick,
+        );
+        view.mirror.mark_forced_move(
+            1,
+            ForcedMoveKind::Dash,
+            origin,
+            second_end,
+            second_speed,
+            0.2817,
+            tick,
+        );
+        view.mirror.observe_batch(
+            &[
+                halcyon_protocol::ForcedMove {
+                    actor: 1500,
+                    speed: first_speed,
+                    destination: [first_end.x, 0.037, first_end.y],
+                    mode: ForcedMoveMode::Dash,
+                }
+                .encode_padded(),
+                Message::position(1500, origin.x, origin.y),
+                halcyon_protocol::ForcedMove {
+                    actor: 1500,
+                    speed: second_speed,
+                    destination: [second_end.x, 0.037, second_end.y],
+                    mode: ForcedMoveMode::Dash,
+                }
+                .encode_padded(),
+                Message::position(1500, origin.x, origin.y),
+            ],
+            tick,
+        );
+
+        room.world.entities.set_position(0, second_end);
+        room.world.tick += 3;
+        let events = [Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
+            buff: stun(),
+        })];
+        let mut frames = [SeatTickFrame::default()];
+        collect(room, &events, &mut frames);
+        let [frame] = frames;
+        let stream = frame.into_combined();
+        assert!(stream[0].is(Opcode::ApplyBuffCompact));
+        assert!(
+            stream[1].is(Opcode::MoveToCorrection),
+            "initial stun after same-tick double dash must retain 0x042E correction"
+        );
+        let corr = PositionBody::read_body(&stream[1].body).unwrap();
+        assert_eq!(corr.actor, 1500);
+        // 3 ticks at 16.0 u/s = 2.4u along the 4.508u second dash from origin toward second_end.
+        let dist = (second_end.x - origin.x).hypot(second_end.y - origin.y);
+        let frac = (second_speed * 3.0 / 20.0) / dist;
+        let expected_x = origin.x + (second_end.x - origin.x) * frac;
+        let expected_y = origin.y + (second_end.y - origin.y) * frac;
+        assert!((corr.x - expected_x).abs() < 0.005);
+        assert!((corr.y - expected_y).abs() < 0.005);
+        assert!(stream[2..].iter().all(|m| m.is(Opcode::CancelAbility)));
+    });
+}
+
+#[tokio::test]
+async fn stun_during_non_horizontal_forced_move_retains_initial_correction() {
+    use halcyon_data::EntityTemplate;
+    use halcyon_sim::Position;
+    room_test(|room| {
+        let tick = room.world.tick;
+        let view = &mut room.scene_views[0];
+        let target = EntityTemplate::Alpha.as_raw();
+        let source = EntityTemplate::Varya.as_raw();
+        room.world.entities[0].type_id = target;
+        room.world.entities[4].type_id = source;
+        let mut alpha = HeroSpawnBody::new(u32::from(target), 0, 1500, 1, 14);
+        alpha.hp = 1000.;
+        alpha.max_hp = 1000.;
+        view.declarations(&[
+            alpha.encode(),
+            HeroSpawnBody::new(u32::from(source), 0, 1504, 2, 18).encode(),
+        ]);
+        let landed = Position { x: -12.0, y: 3.5 };
+        room.world.entities.set_position(0, landed);
+        view.mirror
+            .mark_forced_move(1, ForcedMoveKind::Blink, landed, landed, 0.0, 0.0, tick);
+        assert!(view.mirror.in_forced_move(1, tick));
+        assert_eq!(view.mirror.get(1).unwrap().slide_position(tick), None);
+
+        let events = [Event::Combat(CombatEvent::BuffApplied {
+            projectile: None,
+            buff: stun(),
+        })];
+        let mut frames = [SeatTickFrame::default()];
+        collect(room, &events, &mut frames);
+        let [frame] = frames;
+        let stream = frame.into_combined();
+        assert!(stream[0].is(Opcode::ApplyBuffCompact));
+        assert!(stream[1].is(Opcode::MoveToCorrection));
+        let corr = PositionBody::read_body(&stream[1].body).unwrap();
+        assert_eq!(corr.actor, 1500);
+        assert_eq!((corr.x, corr.y), (landed.x, landed.y));
+        assert!(stream[2..].iter().all(|m| m.is(Opcode::CancelAbility)));
+    });
+}

@@ -794,7 +794,9 @@ impl HeroPresentation {
 struct ForcedSlide {
     kind: ForcedMoveKind,
     origin: Position,
+    destination: Position,
     start: u64,
+    until_tick: u64,
     speed: f32,
     /// A dash can also publish a planar position at an exact simulation
     /// tick. Never derive that clock from a received 0403 alone.
@@ -851,6 +853,8 @@ pub(crate) struct MirroredActor {
     forced_move_dedup: Option<(ForcedMoveKind, u64)>,
     pub(crate) forced_move_dest: Option<Position>,
     slide: Option<ForcedSlide>,
+    /// Horizontal slides admitted on the current tick awaiting their emitted `0x0403`.
+    pending_slides: Vec<ForcedSlide>,
     pub(crate) pending_release_position: bool,
     pub(crate) last_stop_tick: Option<u64>,
     pub(crate) last_corr_tick: Option<u64>,
@@ -1276,6 +1280,7 @@ impl ClientActorMirror {
                 forced_move_dedup: None,
                 forced_move_dest: None,
                 slide: None,
+                pending_slides: Vec::new(),
                 pending_release_position: false,
                 last_stop_tick: None,
                 last_corr_tick: None,
@@ -1538,25 +1543,34 @@ impl ClientActorMirror {
                     } else if let Some(unit) = &mut actor.rise_unit {
                         unit.place(pos);
                     }
-                    let flight_ticks =
-                        forced_move_flight_ticks(actor.last_known_pos, pos, body.speed, 0.0);
-                    // A 0403 contains no origin. Only keep a route matched
-                    // to the simulation event queued for this connection.
-                    actor.slide = actor.slide.filter(|slide| {
-                        slide.start == tick
-                            && actor.forced_move_dest == Some(pos)
-                            && slide.speed == body.speed
-                    });
-                    if let Some(slide) = &mut actor.slide {
+                    // A 0403 contains no origin. Match against the simulation
+                    // slides admitted on this tick so a second same-tick 0403
+                    // does not lose its route when the earlier 0403 flushes first.
+                    actor.pending_slides.retain(|slide| slide.start == tick);
+                    let matched = actor
+                        .pending_slides
+                        .iter()
+                        .position(|slide| slide.destination == pos && slide.speed == body.speed)
+                        .map(|idx| actor.pending_slides.remove(idx));
+                    actor.slide = matched.map(|mut slide| {
                         slide.sent = Some(body);
-                    }
-                    let until = tick + flight_ticks;
+                        slide
+                    });
+                    let until = if let Some(slide) = actor.slide {
+                        slide.until_tick
+                    } else {
+                        let flight_ticks =
+                            forced_move_flight_ticks(actor.last_known_pos, pos, body.speed, 0.0);
+                        let inferred = tick + flight_ticks;
+                        actor
+                            .forced_move_until_tick
+                            .map_or(inferred, |u| u.max(inferred))
+                    };
                     actor.last_known_pos = pos;
                     actor.predicted_pos = pos;
                     actor.predicted_tick = tick;
                     actor.active_move = None;
-                    actor.forced_move_until_tick =
-                        Some(actor.forced_move_until_tick.map_or(until, |u| u.max(until)));
+                    actor.forced_move_until_tick = Some(until);
                     actor.forced_move_dest = Some(pos);
                     actor.stopped_sent = false;
                 }
@@ -1654,6 +1668,7 @@ impl ClientActorMirror {
                     actor.stopped_sent = true;
                     actor.forced_move_until_tick = Some(tick + 1);
                     actor.slide = None;
+                    actor.pending_slides.clear();
                     actor.forced_move_dedup = None;
                     actor.pending_release_position = false;
                     actor.forced_move_dest = Some(pos);
@@ -1672,6 +1687,7 @@ impl ClientActorMirror {
                     }
                     actor.dead = true;
                     actor.slide = None;
+                    actor.pending_slides.clear();
                     actor.pending_release_position = false;
                     actor.client_dead_via_0430 = true;
                     actor.last_known_hp = 0.0;
@@ -1721,6 +1737,7 @@ impl ClientActorMirror {
                     }
                     actor.dead = true;
                     actor.slide = None;
+                    actor.pending_slides.clear();
                     actor.last_known_hp = 0.0;
                     actor.hp_shields = ActorShieldState::default();
                     actor.active_move = None;
@@ -2186,6 +2203,7 @@ impl ClientActorMirror {
             actor.stopped_sent = true;
             actor.forced_move_until_tick = Some(tick + 1);
             actor.slide = None;
+            actor.pending_slides.clear();
             actor.forced_move_dedup = None;
             actor.pending_release_position = false;
             actor.forced_move_dest = Some(pos);
@@ -2312,13 +2330,17 @@ impl ClientActorMirror {
             actor.predicted_pos = destination;
             actor.predicted_tick = tick.saturating_add(flight_ticks - 1);
             actor.active_move = None;
-            actor.forced_move_until_tick = Some(tick.saturating_add(flight_ticks));
+            let until = tick.saturating_add(flight_ticks);
+            actor.forced_move_until_tick = Some(until);
+            actor.pending_slides.retain(|slide| slide.start == tick);
             // A wall can clip the entire knockback. The emitted 0403 still
             // has a known origin for the stun even if its distance is zero.
             actor.slide = horizontal.then_some(ForcedSlide {
                 kind,
                 origin,
+                destination,
                 start: tick,
+                until_tick: until,
                 speed,
                 dash_ticks: if kind == ForcedMoveKind::Dash && duration_seconds.is_finite() {
                     (duration_seconds * TICK_HZ as f32).round() as u64
@@ -2327,6 +2349,11 @@ impl ClientActorMirror {
                 },
                 sent: None,
             });
+            if let Some(slide) = actor.slide {
+                actor.pending_slides.push(slide);
+            } else {
+                actor.pending_slides.clear();
+            }
             actor.forced_move_dedup = Some((
                 kind,
                 tick.saturating_add(flight_ticks.max(Self::FORCED_MOVE_DEDUP_MIN_TICKS)),
@@ -2617,6 +2644,7 @@ impl ClientActorMirror {
             return false;
         }
         actor.slide = None;
+        actor.pending_slides.clear();
         actor.forced_move_until_tick = None;
         actor.forced_move_dest = None;
         actor.forced_move_dedup = None;
