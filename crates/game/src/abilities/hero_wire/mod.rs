@@ -4557,6 +4557,7 @@ fn collect_cancel_cleanup(
     }
     if state.blitz_paid_casts.remove(&(caster_id, data_slot(slot)))
         && let Some(actor) = world.entities.iter_views().find(|e| e.id == caster_id)
+        && actor.hp() > 0.
         && actor.max_energy() > 0.
         && world.actor_secondary_resource(caster_id).is_none()
     {

@@ -705,7 +705,7 @@ impl Room {
             return;
         };
         if actor.hp() > 0. {
-            body.hp = (body.hp - entities.pending_hp_regen(index)).max(0.);
+            body.hp = (body.hp - entities.pending_hp_regen(index)).max(0.01_f32.min(body.hp));
         }
         body.energy = (body.energy
             + self.ability_wire.deferred_energy(actor.id)
