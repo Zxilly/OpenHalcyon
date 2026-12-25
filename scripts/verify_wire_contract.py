@@ -629,6 +629,31 @@ class SkaarfBurns:
         return body[12:16] == self.BURN and self.active(source, target, t)
 
 
+class AdagioFires:
+    """Follow pre-death Arcane Fire (def=387) DoT ticks after Adagio dies."""
+
+    TEMPLATE = 244
+    BUFF_DEF = 387
+    BURN = struct.pack(">HBB", CRYSTAL_IMPACT_WORD, 1, 0)
+    MAX_SECONDS = 8.0
+
+    def __init__(self, heroes):
+        self.heroes = heroes
+        self.expires = {}
+
+    def observe_buff(self, source, target, buff_def, duration, t, died):
+        if (self.heroes.get(source, {}).get("template") != self.TEMPLATE
+                or buff_def != self.BUFF_DEF
+                or died is not None
+                or not (0.0 < duration <= self.MAX_SECONDS)):
+            return
+        self.expires[source, target] = max(self.expires.get((source, target), 0.0), t + duration)
+
+    def lingers(self, source, target, t, body):
+        until = self.expires.get((source, target))
+        return until is not None and body[12:16] == self.BURN and t <= until + TICK_SLACK
+
+
 def read_all_records(files: Sequence[Path]) -> List[Tuple[int, float, int, bytes]]:
     return [
         (ci, t, opcode, body)
@@ -2668,6 +2693,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
     dead_hero_casts: List[dict] = []
     dead_hero_impacts: List[dict] = []
     burns = SkaarfBurns(hero_meta)
+    adagio_fires = AdagioFires(hero_meta)
     volleys = SkyeVolleys()
     dead_hero_acted_after_death: set = set()
 
@@ -3699,6 +3725,10 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
                     window = [t, t + duration, 1.0 if src == tgt else 2.0]
                     vanguard_windows[tgt].append(window)
                     vanguard_active[tgt, inst] = window
+            if src in hero_set and df == AdagioFires.BUFF_DEF and len(body) >= 10:
+                adagio_fires.observe_buff(
+                    src, tgt, df, struct.unpack_from(">e", body, 8)[0], t, hero_dead_since.get(src)
+                )
             if src in hero_set and df >= 301 and df not in NON_HERO_HIGH_BUFF_DEFS:
                 team_hero_spec_buffs[hero_meta[src]["team"]] += 1
         elif op == OP_MOD_BUFF_DURATION:
@@ -4128,6 +4158,7 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             if src in hero_dead_since and val < 0.0 and tgt != src:
                 dt_d = t - hero_dead_since[src]
                 if (dt_d > DEAD_HERO_HIT_WINDOW and not burns.lingers(src, tgt, t, body)
+                        and not adagio_fires.lingers(src, tgt, t, body)
                         and not volleys.lingers(src, t, body)):
                     dead_hero_impacts.append({
                         "actor": src,
