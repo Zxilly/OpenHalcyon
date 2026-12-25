@@ -30,19 +30,22 @@ struct Sight {
     required: u8,
     auxiliary: u8,
     exposed: bool,
+    opponent_normal: bool,
+    opponent_aux: u8,
     flare_opponent: Option<[u8; 2]>,
 }
 
 impl Sight {
     fn current(world: &World, device: &VisionDevice, concealed_since: Option<u64>) -> Self {
         let settled = device.age(world.tick) >= VISIBILITY_DELAY;
-        let exposed = world.sees_scout_device(1 - device.team, device);
+        let enemy = 1 - device.team;
+        let exposed = world.sees_scout_device(enemy, device);
         if device.kind == VisionDeviceKind::Flare {
             // First update ~100 ms after landing. Brush is resolved on the
             // next update (01 #8656..8663, #8672..8679).
             let brush =
                 device.age(world.tick) >= 2 * VISIBILITY_DELAY && world.in_brush(device.point);
-            let opponent = if world.has_scout_cam_sight(1 - device.team, device.point) {
+            let opponent = if world.has_scout_cam_sight(enemy, device.point) {
                 [VISIBILITY_BIT_BRUSH, MASK_NORMAL]
             } else if exposed && (brush || !world.in_brush(device.point)) {
                 [MASK_BRUSH, MASK_HIDDEN]
@@ -59,6 +62,8 @@ impl Sight {
                 },
                 auxiliary: if brush { MASK_TRUE_SIGHT } else { MASK_HIDDEN },
                 exposed,
+                opponent_normal: false,
+                opponent_aux: MASK_HIDDEN,
                 flare_opponent: Some(opponent),
             };
         }
@@ -67,16 +72,24 @@ impl Sight {
         if concealed_since.is_some_and(|start| world.tick >= start + VISIBILITY_DELAY) {
             required |= VISIBILITY_BIT_STEALTH;
         }
+        let enemy_cam_sight = brush && world.has_scout_cam_sight(enemy, device.point);
+        // Official ARAL captures (`8033dd36` #3542/#3871, `b98d3255` #4000/#4204, `ff8a37e1`)
+        // keep `masks[1] = 0` on open ground for VisionTotem/ScoutTrap (`masks[1] = 7` only in
+        // brush) and preserve normal-range enemy sight (`masks[0] = 1`) on stealthed/brush cams
+        // when an opposing unit is within sight without true-sight exposure.
+        let opponent_normal = !exposed
+            && (brush || required & VISIBILITY_BIT_STEALTH != 0)
+            && world.any_ally_within_sight(enemy, device.point);
         Self {
             required,
-            auxiliary: if !settled || device.kind == VisionDeviceKind::ScoutTrap && !brush {
-                MASK_HIDDEN
-            } else if brush {
+            auxiliary: if brush { MASK_TRUE_SIGHT } else { MASK_HIDDEN },
+            exposed,
+            opponent_normal,
+            opponent_aux: if enemy_cam_sight {
                 MASK_TRUE_SIGHT
             } else {
-                MASK_NORMAL
+                MASK_HIDDEN
             },
-            exposed,
             flare_opponent: None,
         }
     }
@@ -92,8 +105,17 @@ impl Sight {
                 } else {
                     [VISIBILITY_BIT_BRUSH, MASK_HIDDEN]
                 }
-            } else if self.exposed && index == 2 - team {
-                [self.required, self.auxiliary]
+            } else if index == 2 - team {
+                if self.exposed {
+                    [self.required, self.opponent_aux]
+                } else if self.opponent_normal || self.opponent_aux != MASK_HIDDEN {
+                    [
+                        u8::from(self.opponent_normal) * MASK_NORMAL,
+                        self.opponent_aux,
+                    ]
+                } else {
+                    [MASK_HIDDEN; 2]
+                }
             } else {
                 [MASK_HIDDEN; 2]
             };
@@ -799,6 +821,8 @@ mod tests {
                 required,
                 auxiliary,
                 exposed: false,
+                opponent_normal: false,
+                opponent_aux: MASK_HIDDEN,
                 flare_opponent: None,
             };
             check(sight.rows(camera.actor(), 1).nth(2).unwrap(), index);
@@ -1049,5 +1073,49 @@ mod tests {
             spawn.slot = slot;
             assert_eq!(recordable(&spawn), accepted, "slot {slot}");
         }
+    }
+
+    #[test]
+    fn open_ground_scout_cam_keeps_mask_b_zero_and_exposes_normal_sight_when_stealthed() {
+        let mut world = world_with_cam();
+        let cam = *world.vision_devices().next().unwrap();
+        assert!(!world.in_brush(cam.point));
+
+        // After settling on open ground, owner and enemy rows must both have `masks[1] == 0`
+        // (never `1`, matching 8033dd36 #3542..3544 & #3871..3873).
+        world.tick = VISIBILITY_DELAY;
+        let open_sight = Sight::current(&world, &cam, None);
+        assert_eq!(open_sight.required, MASK_NORMAL);
+        assert_eq!(open_sight.auxiliary, MASK_HIDDEN);
+        let rows: Vec<_> = open_sight
+            .rows(4379, cam.team)
+            .map(|m| halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).unwrap())
+            .collect();
+        assert!(
+            rows.iter().all(|r| r.masks[1] == MASK_HIDDEN),
+            "open-ground VisionTotem must never set masks[1] != 0: {rows:?}"
+        );
+        assert_eq!(rows[usize::from(cam.team + 1)].masks, [MASK_FULL, 0]);
+
+        // Once stealthed on open ground (`state = 5`, after the 2.0s stealth delay) with an enemy
+        // hero within normal sight radius (no true-sight exposure), opponent gets `[1, 0]`
+        // (`2/5/1/0` in 8033dd36 #3873).
+        world.entities.set_position(1, cam.point);
+        let stealth_start = 2 * TICK_HZ - VISIBILITY_DELAY;
+        world.tick = 2 * TICK_HZ;
+        let stealthed = Sight::current(&world, &cam, Some(stealth_start));
+        assert_eq!(stealthed.required, MASK_NORMAL | VISIBILITY_BIT_STEALTH);
+        assert_eq!(stealthed.auxiliary, MASK_HIDDEN);
+        assert!(!stealthed.exposed);
+        assert!(stealthed.opponent_normal);
+        let stealth_rows: Vec<_> = stealthed
+            .rows(4379, cam.team)
+            .map(|m| halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).unwrap())
+            .collect();
+        assert!(stealth_rows.iter().all(|r| r.masks[1] == MASK_HIDDEN));
+        assert_eq!(
+            stealth_rows[usize::from(2 - cam.team)].masks,
+            [MASK_NORMAL, MASK_HIDDEN]
+        );
     }
 }

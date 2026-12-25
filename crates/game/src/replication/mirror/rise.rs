@@ -8,6 +8,7 @@ use halcyon_protocol::{
     SoloStructure, VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, WireTeam,
 };
 use halcyon_sim::{ActorView, Kind};
+#[cfg(test)]
 use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
@@ -128,11 +129,30 @@ impl MirroredActor {
 
     /// A self 61 raises bit 1 for every non-owner row. A tower always
     /// retains bit 0, even outside the opposing team's normal sight.
+    #[cfg(test)]
     pub(crate) fn append_rise_visibility(
         &self,
         actor: ActorView<'_>,
         tick: u64,
         teams: &[HashSet<u32>; 2],
+        out: &mut Batch,
+    ) -> bool {
+        self.append_rise_visibility_with_sight(
+            actor,
+            tick,
+            [teams[0].contains(&actor.id), teams[1].contains(&actor.id)],
+            out,
+        )
+    }
+
+    /// Updates Solo Rise structure, lane minion, and jungle monster `0x042B` rows using explicit
+    /// per-team normal sight flags (`normal_sight[team]`), so an attack-revealed minion out of
+    /// opposing normal sight emits `VISIBILITY_BIT_BRUSH` (`0x02`) without `MASK_NORMAL` (`0x01`).
+    pub(crate) fn append_rise_visibility_with_sight(
+        &self,
+        actor: ActorView<'_>,
+        tick: u64,
+        normal_sight: [bool; 2],
         out: &mut Batch,
     ) -> bool {
         let Some(unit) = &self.rise_unit else {
@@ -170,7 +190,7 @@ impl MirroredActor {
                     mask |= MASK_NORMAL;
                 } else if (1..=2).contains(&index) {
                     let team = index - 1;
-                    if teams[team].contains(&actor.id) {
+                    if normal_sight[team] {
                         mask |= MASK_NORMAL;
                     }
                     if actor.visibility_state().true_sight_mask & (1 << team) != 0 {
@@ -471,5 +491,58 @@ mod tests {
             .map(|viewer| (viewer, 1, [u8::from(viewer == 1), 0]))
             .collect();
         assert_eq!(visibility(&out, wire), expected_cleared);
+    }
+
+    #[tokio::test]
+    async fn rise_minion_attack_reveal_out_of_normal_sight_emits_mask_two() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        room.world.tick = 19 * TICK_HZ - 1;
+        room.tick();
+        room.tick();
+        let (index, id) = room
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .find_map(|(i, e)| (e.kind == Kind::Minion && e.team == 0).then_some((i, e.id)))
+            .expect("Solo Rise spawns Blue lane minion");
+        let wire = u32::from(wire_id(id));
+        let tick = room.world.tick;
+        let reveal_msg =
+            attack_reveal_buff_message(id, tick as u32, BuffDefinition::Revealed).unwrap();
+        room.scene_views[0].mirror.observe_sent(&reveal_msg, tick);
+
+        let mut out = Vec::new();
+        assert!(
+            room.scene_views[0]
+                .mirror
+                .get(id)
+                .unwrap()
+                .append_rise_visibility_with_sight(
+                    room.world.entities.view(index),
+                    tick,
+                    [false, false],
+                    &mut out
+                )
+        );
+        room.scene_views[0].mirror.observe_flush(&out, tick);
+        assert_eq!(
+            room.scene_views[0]
+                .mirror
+                .get(id)
+                .unwrap()
+                .rise_unit
+                .as_ref()
+                .unwrap()
+                .spawn
+                .visibility_mask,
+            [2, 15, 2, 2, 2, 2, 2, 2]
+        );
+        assert_eq!(
+            visibility(&out, wire),
+            [0, 2, 3, 4, 5, 6, 7].map(|viewer| (viewer, 1, [2, 0]))
+        );
     }
 }

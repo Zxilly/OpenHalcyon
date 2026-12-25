@@ -445,6 +445,19 @@ class ModelTests(unittest.TestCase):
         model.apply(4.0, wire.OP_ACTOR_RESPAWN, struct.pack(">I3f", ENEMY, 80.0, 1.0, 0.0))
         respawned = {a.actor_id: a for a in oracle.vgr_sample(model, 4.0).actors}[ENEMY]
         self.assertEqual((respawned.hp, respawned.pos.x), (None, None))
+        # Dual-layer 0x042B (mask0 | mask1) & state == state:
+        # - Attack reveal without normal sight (state=1, masks=[2, 0]) stays hidden.
+        model.apply(5.0, wire.OP_MOD_VIS, struct.pack(">IBBBB", ENEMY, 1, 1, 2, 0))
+        self.assertIsNone({a.actor_id: a for a in oracle.vgr_sample(model, 5.0).actors}[ENEMY].hp)
+        # - Open-ground ScoutCam sight (state=1, masks=[4, 1]) reveals via mask1.
+        model.apply(6.0, wire.OP_MOD_VIS, struct.pack(">IBBBB", ENEMY, 1, 1, 4, 1))
+        self.assertIsNotNone({a.actor_id: a for a in oracle.vgr_sample(model, 6.0).actors}[ENEMY].hp)
+        # - Normal sight outside brush (state=3, masks=[1, 0]) stays hidden.
+        model.apply(7.0, wire.OP_MOD_VIS, struct.pack(">IBBBB", ENEMY, 1, 3, 1, 0))
+        self.assertIsNone({a.actor_id: a for a in oracle.vgr_sample(model, 7.0).actors}[ENEMY].hp)
+        # - Brush ScoutCam sight (state=3, masks=[0, 7]) reveals via mask1.
+        model.apply(8.0, wire.OP_MOD_VIS, struct.pack(">IBBBB", ENEMY, 1, 3, 0, 7))
+        self.assertIsNotNone({a.actor_id: a for a in oracle.vgr_sample(model, 8.0).actors}[ENEMY].hp)
 
     def test_amael_self_stance_persistent_buffs_clear_on_death(self):
         dead = self.after(

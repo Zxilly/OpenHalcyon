@@ -67,6 +67,12 @@ impl VisibilityBody {
     pub const MASK_BRUSH: u8 = MASK_BRUSH;
     /// Number of per-viewer visibility slots (`0..8`).
     pub const VIEWER_COUNT: usize = VISIBILITY_VIEWER_COUNT;
+    /// Neutral-team viewer slot (`0`), which observes normal sight from living neutral units
+    /// independently of spectator slots (`3..=7`).
+    pub const NEUTRAL_VIEWER: u8 = 0;
+    /// Spectator/observer viewer slots (`3..=7`) updated alongside player teams (`1`, `2`) and
+    /// neutral viewer (`0`).
+    pub const SPECTATOR_VIEWERS: [u8; 5] = [3, 4, 5, 6, 7];
     /// Non-player-team viewer slots (`0` neutral + `3..=7` observer/spectator slots).
     pub const AUX_VIEWERS: [u8; 6] = VISIBILITY_AUX_VIEWERS;
     /// Normal + stealth/true-sight mask without brush/attack reveal (`0x05`).
@@ -139,6 +145,23 @@ impl VisibilityBody {
             MASK_TRUE_SIGHT
         } else {
             Self::mask_from_flags(globally_visible, attack_revealed, false)
+        }
+    }
+
+    /// Composes the `0x042B` visibility mask for the neutral-team viewer slot (`0`), combining
+    /// neutral unit sight (`0x01`, e.g. Solo Rise jungle monsters seeing a nearby hero) with
+    /// global visibility (`0x01`), attack reveal (`0x02`), and global true-sight reveal (`0x07`).
+    #[must_use]
+    pub const fn neutral_viewer_mask(
+        neutral_sees: bool,
+        globally_visible: bool,
+        attack_revealed: bool,
+        global_true_sight: bool,
+    ) -> u8 {
+        if global_true_sight {
+            MASK_TRUE_SIGHT
+        } else {
+            Self::mask_from_flags(neutral_sees || globally_visible, attack_revealed, false)
         }
     }
 }
@@ -567,6 +590,34 @@ mod tests {
         );
         assert_eq!(
             VisibilityBody::aux_viewer_mask(true, true, true),
+            MASK_TRUE_SIGHT
+        );
+
+        // Neutral-team viewer (`0`) vs spectator viewers (`3..=7`) composition.
+        assert_eq!(VisibilityBody::NEUTRAL_VIEWER, 0);
+        assert_eq!(VisibilityBody::SPECTATOR_VIEWERS, [3, 4, 5, 6, 7]);
+        assert_eq!(
+            VisibilityBody::neutral_viewer_mask(false, false, false, false),
+            MASK_HIDDEN
+        );
+        assert_eq!(
+            VisibilityBody::neutral_viewer_mask(true, false, false, false),
+            MASK_NORMAL
+        );
+        assert_eq!(
+            VisibilityBody::neutral_viewer_mask(true, false, true, false),
+            MASK_BRUSH
+        );
+        assert_eq!(
+            VisibilityBody::neutral_viewer_mask(false, false, true, false),
+            VISIBILITY_BIT_BRUSH
+        );
+        assert_eq!(
+            VisibilityBody::neutral_viewer_mask(false, true, false, false),
+            MASK_NORMAL
+        );
+        assert_eq!(
+            VisibilityBody::neutral_viewer_mask(true, false, false, true),
             MASK_TRUE_SIGHT
         );
     }

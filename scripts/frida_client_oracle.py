@@ -761,14 +761,14 @@ class WireHeroModel(Authority):
     def _modify_visibility(self, at: float, body: bytes) -> None:
         if not self.fog_masked or self.viewer_team is None or len(body) < MODIFY_VISIBILITY.size:
             return
-        actor, viewer_index, state, mask0, _mask1 = MODIFY_VISIBILITY.unpack_from(body)
+        actor, viewer_index, state, mask0, mask1 = MODIFY_VISIBILITY.unpack_from(body)
         if viewer_index != self.viewer_team:
             return
         hero = self.heroes.get(actor)
         if hero is None or hero.team is None or hero.team == self.viewer_team:
             return
         self._visibility_seen.add(actor)
-        visible = state != 0 and (mask0 & state) == state
+        visible = state != 0 and ((mask0 | mask1) & state) == state
         if visible == hero.visible_to_viewer:
             return
         settled_at = hero.settled_at if visible else None
