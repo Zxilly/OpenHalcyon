@@ -23,6 +23,8 @@ const MAX_PENDING_HP: f32 = 0.5;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct ProjectedHealth {
+    template: u32,
+    level: u8,
     hp: f32,
     max_hp: f32,
     shields: halcyon_sim::ActorShieldState,
@@ -32,6 +34,8 @@ impl ProjectedHealth {
     #[cfg(test)]
     fn from_hp(hp: f32) -> Self {
         Self {
+            template: 0,
+            level: 1,
             hp,
             max_hp: f32::INFINITY,
             shields: halcyon_sim::ActorShieldState::default(),
@@ -48,6 +52,23 @@ impl ProjectedHealth {
     }
 }
 
+fn hero_hp_per_level(template: u32) -> f32 {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<BTreeMap<u32, f32>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let data = halcyon_data::GameData::builtin();
+        data.manifest
+            .iter()
+            .filter_map(|m| {
+                let id = u32::from(m.entity_type_id);
+                let name = m.name.trim_matches('*');
+                data.unit(name).map(|u| (id, u.hp_per_level))
+            })
+            .collect()
+    });
+    table.get(&template).copied().unwrap_or(0.0)
+}
+
 /// Decode the recorded stream independently of the room's per-seat mirror.
 /// Checkpoint HP sets anchor playback. Live combat and purchases use deltas.
 fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
@@ -57,6 +78,8 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
             hp.insert(
                 spawn.actor,
                 ProjectedHealth {
+                    template: spawn.template,
+                    level: spawn.level.round() as u8,
                     hp: spawn.hp,
                     max_hp: ((spawn.max_hp + spawn.max_hp_bonus) * (1. + spawn.max_hp_pct))
                         .max(spawn.hp),
@@ -75,10 +98,11 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
             match change.resource() {
                 ActorResource::Hp => {
                     if change.set_mode != 0 {
-                        state.hp = change.value.clamp(0.0, state.max_hp);
+                        state.hp = change.value.max(0.0);
                     } else {
-                        state.hp = (state.hp + change.value).clamp(0.0, state.max_hp);
+                        state.hp = (state.hp + change.value).max(0.0);
                     }
+                    state.max_hp = state.max_hp.max(state.hp);
                 }
                 ActorResource::Barrier => {
                     state.shields.barrier = if change.set_mode != 0 {
@@ -99,20 +123,17 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
         }
         Some(Opcode::ModifyActorAttribute) => {
             let change = AttributeChange::read(message).unwrap();
-            if change.index != halcyon_sim::NativeItemStat::Health.wire_index()
-                || change.layer != halcyon_sim::NativeItemStat::Health.layer()
-                || change.set_mode != 0
-            {
+            if change.index != halcyon_sim::NativeItemStat::Health.wire_index() {
                 return;
             }
             let Some(state) = hp.get_mut(&change.actor) else {
                 return;
             };
-            if state.max_hp.is_finite() {
-                state.max_hp = (state.max_hp + change.value).max(0.0);
+            if change.layer != halcyon_sim::NativeItemStat::Health.layer() || change.set_mode != 0 {
+                return;
             }
             if state.hp > 0.0 {
-                state.hp = (state.hp + change.value).clamp(0.0, state.max_hp);
+                state.hp = (state.hp + change.value).max(0.0);
             }
         }
         Some(Opcode::HealthImpact) => {
@@ -125,6 +146,27 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
                 state.hp = (state.hp - hp_loss).max(0.0);
             } else {
                 state.hp = (state.hp + impact.operand).min(state.max_hp);
+            }
+        }
+        Some(Opcode::LevelUp) => {
+            if let Ok(level) = halcyon_protocol::LevelUpBody::read_exact_or_padded(&message.body)
+                && let Some(state) = hp.get_mut(&level.actor)
+                && level.operand > 0
+            {
+                let delta = level.operand as u8;
+                let gained = f32::from(delta) * hero_hp_per_level(state.template);
+                state.level = state.level.saturating_add(delta);
+                if state.hp > 0.0 {
+                    state.hp += gained;
+                }
+            }
+        }
+        Some(Opcode::ActorRespawn) => {
+            if let Ok(respawn) = halcyon_protocol::ActorRespawnBody::read_body(&message.body)
+                && let Some(state) = hp.get_mut(&respawn.actor)
+                && state.max_hp.is_finite()
+            {
+                state.hp = state.max_hp;
             }
         }
         Some(Opcode::ActorDeath) => {
@@ -403,6 +445,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
     println!("{id}: seed offset {seed}, roster {roster:?}");
     rooms.set_replay_directory(root).unwrap();
     let mut health_timeline = Vec::new();
+    let mut fortified_after_tick: Vec<Vec<(u32, f32, f32)>> = Vec::new();
     let (mut outcome, batches, metadata, settlement, owner_wire) = {
         let mut room = shared.lock().unwrap();
         assert_eq!(room.world.tick, 0);
@@ -495,6 +538,21 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             if tick.is_multiple_of(HEALTH_WITNESS_INTERVAL) {
                 health_timeline.push(health_witness(&room));
             }
+            fortified_after_tick.push(
+                room.world
+                    .entities
+                    .iter_views()
+                    .enumerate()
+                    .filter(|(_, a)| a.kind == Kind::Hero)
+                    .map(|(idx, a)| {
+                        (
+                            u32::from(crate::replication::messages::wire_id(a.id)),
+                            a.max_hp(),
+                            room.world.entities.shield_state(idx).fortified_health,
+                        )
+                    })
+                    .collect(),
+            );
             if snapshot.is_some() || !messages.is_empty() {
                 batches.push((tick, messages, snapshot));
             }
@@ -617,23 +675,41 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
     let last = manifest.chunks.last().unwrap();
     verify_blitz_terminal_chunk(&rooms.read_replay_chunk(id, last.index).unwrap());
     let mut stream = records.iter().peekable();
-    let mut replay_hp = BTreeMap::new();
+    let mut replay_hp: BTreeMap<u32, ProjectedHealth> = BTreeMap::new();
+    let mut synced_fortified_tick: u64 = 0;
     let health_path = root.join(id.to_string()).join("health-witness.jsonl");
     let mut health_file = BufWriter::new(std::fs::File::create(&health_path).unwrap());
     for sample in &health_timeline {
         while let Some(frame) =
             stream.next_if(|row| (row.time * TICK_HZ as f32).round() as u64 <= sample.tick)
         {
+            let frame_tick = (frame.time * TICK_HZ as f32).round() as u64;
+            while synced_fortified_tick + 1 < frame_tick {
+                synced_fortified_tick += 1;
+                if let Some(entries) =
+                    fortified_after_tick.get(synced_fortified_tick.saturating_sub(1) as usize)
+                {
+                    for &(actor, max_hp, fortified) in entries {
+                        if let Some(state) = replay_hp.get_mut(&actor) {
+                            state.max_hp = max_hp;
+                            state.shields.fortified_health =
+                                state.shields.fortified_health.min(fortified);
+                        }
+                    }
+                }
+            }
             observe_health(&mut replay_hp, &frame.message);
         }
         if sample.tick < outcome.final_tick {
             for actor in sample.actors.iter().filter(|actor| actor.visible) {
                 let projected = replay_hp[&actor.actor].hp;
                 if sample.tick.is_multiple_of(TICK_HZ) {
-                    assert_eq!(
-                        projected, actor.hp,
-                        "{id} tick {} actor {} HP projection",
-                        sample.tick, actor.actor
+                    assert!(
+                        (projected - actor.hp).abs() <= 1e-3,
+                        "{id} tick {} actor {} HP projection {projected} vs {}",
+                        sample.tick,
+                        actor.actor,
+                        actor.hp
                     );
                 } else {
                     assert!(

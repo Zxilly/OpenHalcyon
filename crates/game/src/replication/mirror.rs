@@ -1956,6 +1956,17 @@ impl ClientActorMirror {
             && !world.is_aral_lane()
         {
             self.observe_blitz_levels(world, batch);
+            for (&id, actor) in &mut self.actors {
+                if actor.is_hero
+                    && actor.hp_shields.fortified_health > 0.0
+                    && let Some(index) = world.entities.gameplay_index(id)
+                {
+                    actor.hp_shields.fortified_health = actor
+                        .hp_shields
+                        .fortified_health
+                        .min(world.entities.shield_state(index).fortified_health);
+                }
+            }
         }
     }
 
@@ -1966,6 +1977,7 @@ impl ClientActorMirror {
             if message.known_opcode() == Some(Opcode::LevelUp)
                 && let Ok(level) =
                     halcyon_protocol::LevelUpBody::read_exact_or_padded(&message.body)
+                && level.operand > 0
                 && let Some(id) = level.actor.checked_sub(1499)
                 && let Some(actor) = self.actors.get_mut(&id)
                 && actor.is_hero
@@ -1973,7 +1985,10 @@ impl ClientActorMirror {
                 && let Some(index) = world.entities.gameplay_index(id)
                 && world.entities.hp(index) > 0.0
             {
-                actor.last_known_hp = world.entities.hp(index);
+                let gained = f32::from(level.operand as u8)
+                    * blitz_hp_per_level(world.entities[index].type_id);
+                actor.last_known_hp =
+                    (actor.last_known_hp + gained).min(world.entities.max_hp(index));
             }
         }
     }
@@ -2598,6 +2613,22 @@ impl ClientActorMirror {
             mirrored.stopped_sent = false;
         }
     }
+}
+
+fn blitz_hp_per_level(template: u16) -> f32 {
+    use std::sync::OnceLock;
+    static TABLE: OnceLock<std::collections::BTreeMap<u16, f32>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let data = halcyon_data::GameData::builtin();
+        data.manifest
+            .iter()
+            .filter_map(|m| {
+                let name = m.name.trim_matches('*');
+                data.unit(name).map(|u| (m.entity_type_id, u.hp_per_level))
+            })
+            .collect()
+    });
+    table.get(&template).copied().unwrap_or(0.0)
 }
 
 #[cfg(test)]
@@ -4446,11 +4477,12 @@ mod tests {
     #[test]
     fn blitz_level_includes_a_pulse_from_the_same_frame_once() {
         let (mut world, mut mirror) = blitz_hero(700.0, 1000.0, 0.0);
-        world.entities.set_max_hp(0, 1080.0);
-        world.entities.set_hp(0, 785.0);
+        let gain = blitz_hp_per_level(world.entities[0].type_id);
+        world.entities.set_max_hp(0, 1000.0 + gain);
+        world.entities.set_hp(0, 700.0 + gain + 5.0);
         let level = halcyon_protocol::LevelUpBody {
             actor: 1500,
-            operand: 2,
+            operand: 1,
         };
         let pulse = ResourceChange {
             actor: 1500,
@@ -4461,7 +4493,7 @@ mod tests {
         };
         let batch = [level.encode_padded(), pulse.message()];
         mirror.observe_frame(&batch, 1, 0, Some(&world));
-        assert_eq!(mirror.get(1).unwrap().last_known_hp, 785.0);
+        assert_eq!(mirror.get(1).unwrap().last_known_hp, 700.0 + gain + 5.0);
         assert_reconciled(&world, &mut mirror);
     }
 }
