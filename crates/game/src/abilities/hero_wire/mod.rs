@@ -3918,9 +3918,11 @@ fn collect_cast_release_followup(
     frames: &mut AbilityTickFrames,
 ) {
     let Some(idx) = world.entities.iter().position(|e| e.id == source) else {
+        state.cast_payments.remove(&(source, data_slot(slot)));
         return;
     };
     let Some(actor) = world.entities.get_view(idx) else {
+        state.cast_payments.remove(&(source, data_slot(slot)));
         return;
     };
     if actor.type_id == EntityTemplate::Rona.as_raw()
@@ -3930,6 +3932,7 @@ fn collect_cast_release_followup(
         collect_cancel_cleanup(world, state, source, slot, frames);
         return;
     }
+    let payment = state.take_payment(source, slot);
     let Some(profile) = hero_wire_profile(actor.type_id) else {
         return;
     };
@@ -3985,7 +3988,7 @@ fn collect_cast_release_followup(
     state.last_dir.insert(source, dir);
     state.last_pos.insert(source, actor.position());
 
-    let mut batch = Vec::from_iter(state.take_payment(source, slot));
+    let mut batch = Vec::from_iter(payment);
     if emit_play_animation && scope != ProjectileScope::Aral {
         let pending_reply = seats.get(idx).and_then(|seat| {
             seat.native_abilities
@@ -6160,12 +6163,12 @@ fn collect_event_frames(
                 energy_spent,
             }) => {
                 let dslot = data_slot(slot);
-                if world.is_5v5_enabled()
-                    && let Some(cost) = energy_spent
-                {
-                    state.cast_payments.insert((source, dslot), cost);
-                }
                 if cast_released_slots.insert((source, dslot)) {
+                    if world.is_5v5_enabled()
+                        && let Some(cost) = energy_spent.filter(|&cost| cost > 0.0)
+                    {
+                        state.cast_payments.insert((source, dslot), cost);
+                    }
                     let emit_play = state.cast_started.remove(&(source, dslot)).is_none();
                     collect_cast_release_followup(
                         world,
