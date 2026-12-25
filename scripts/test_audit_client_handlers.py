@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from audit_client_handlers import (
+    DIRECT_READER_OPCODES,
     EXECUTE_SLOT,
     OPCODE_NAMES,
     ORACLE_OPCODES,
@@ -36,10 +37,14 @@ METHOD = 0x1600
 PLAIN_READER = 0x1700
 SECOND_READER = 0x1740
 TBZ_EXECUTE = 0x1780
+STACK_FAIL = 0x17C0
+DIRECT_READER = 0x17A0
+ADJACENT_READER = 0x17B0
 TABLE = 0x3010
 BASE_TABLE = 0x3110
 RET = 0xD65F03C0
 NOP = 0xD503201F
+B_NE_PLUS_8 = 0x54000041
 LDR_X8_X1 = 0xF9400028
 STR_X8_SP = 0xF90003E8
 
@@ -69,7 +74,14 @@ def library(execute_tail=NOP):
     place(EXECUTE, [0xB4000040, RET, execute_tail, branch(EXECUTE + 12, METHOD, link=False)])
     # TBZ jumps two instructions ahead past an early RET.
     place(TBZ_EXECUTE, [0x36000040, RET, NOP, RET])
-    for address in (BASE_EXECUTE, METHOD, PLAIN_READER):
+    # Direct reader ending with `-fstack-protector`'s `B.NE +8; RET; BL __stack_chk_fail`,
+    # immediately followed by an unrelated reader that constructs a vtable-backed action.
+    place(
+        DIRECT_READER,
+        [branch(DIRECT_READER, METHOD), B_NE_PLUS_8, RET, branch(DIRECT_READER + 12, STACK_FAIL)],
+    )
+    place(ADJACENT_READER, [branch(ADJACENT_READER, CONSTRUCTOR), RET])
+    for address in (BASE_EXECUTE, METHOD, PLAIN_READER, STACK_FAIL):
         place(address, [RET])
     header = struct.pack("<6s10xHHIQQQIHHHHHH", b"\x7fELF\x02\x01", 3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
     segment = struct.pack("<IIQQQQQQ", 1, 5, 0x1000, 0x1000, 0x1000, len(code), len(code), 0x1000)
@@ -80,6 +92,7 @@ def inputs():
     audit = {
         f"{opcode:#06x}": {"rx": {"size": size, "reader": f"{reader:#x}"}}
         for opcode, size, reader in (
+            (0x03E9, 105, DIRECT_READER),
             (0x041C, 19, READER),
             (0x0430, 12, INLINE_READER),
             (0x043E, 20, READER),
@@ -186,6 +199,19 @@ class ClientHandlerAuditTest(unittest.TestCase):
 
     def test_tbz_branch_extends_function_past_early_return(self):
         self.assertEqual(len(Image(library()).function(TBZ_EXECUTE).words), 4)
+
+    def test_stack_protector_epilogue_stops_before_adjacent_function_and_resolves_direct_reader(self):
+        fn = Image(library()).function(DIRECT_READER)
+        self.assertEqual(len(fn.words), 4)
+        self.assertIn(0x03E9, DIRECT_READER_OPCODES)
+        [direct] = self.handlers(0x03E9)
+        self.assertIsNone(direct["error"])
+        self.assertEqual(direct["name"], "MatchSettings")
+        self.assertIsNone(direct["constructor"])
+        self.assertIsNone(direct["vtable"])
+        self.assertEqual(direct["execute"], f"{DIRECT_READER:#x}")
+        self.assertEqual(direct["execute_sha256"], direct["reader_sha256"])
+        self.assertEqual(direct["execute_calls"], (f"{METHOD:#x}", f"{STACK_FAIL:#x}"))
 
     def test_resolve_input_precedence_and_opcode_bounds(self):
         with TemporaryDirectory() as directory:

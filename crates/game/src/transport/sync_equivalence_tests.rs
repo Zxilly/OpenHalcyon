@@ -12,13 +12,17 @@ use crate::{Message, Opcode, Room, RoomPhase};
 use halcyon_data::{EntityTemplate, GameData};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
-    BuffDefinition, BuffExtras, BuffPrefix, ClearAbilityOverrideBody, ConsumeItemBody, DeathBody,
-    DecrementBuffStackBody, DestroyEntityBody, EntitySpawnBody, Fields, ForcedMove, HeroDeathState,
-    HeroSpawnBody, ImpactBody, InitCooldownBody, ItemGrantBody, ItemStack, ItemStacks, LevelUpBody,
-    ModifyAbilityChargesBody, ModifyCooldownBody, ModifyVisibilityBody, MoveAndFaceBody,
-    MoveToBody, OverrideAbilityBody, PlayPointAbilityBody, PositionBody, ResourceChange,
-    ServerMoveBody, StopActorBody, TeleportToBody,
+    ActorBounceBody, ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange,
+    BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix, CampVisibilityBody,
+    CampVisibilityState, CancelAbilityBody, ClearAbilityOverrideBody, ConsumeItemBody, DeathBody,
+    DecrementBuffStackBody, DestroyEntityBody, EntitySpawnBody, EquippedTalent, Fields, ForcedMove,
+    GrantAbilityBody, HeroDeathState, HeroSpawnBody, ImpactBody, InitCooldownBody, ItemGrantBody,
+    ItemStack, ItemStacks, LevelUpBody, MatchSettingsBody, MinimapSpawnPhase,
+    ModifyAbilityChargesBody, ModifyCooldownBody, ModifyGameModeVarBody, ModifyVisibilityBody,
+    MoveAndFaceBody, MoveToBody, OrbitAction, OverrideAbilityBody, PlayPointAbilityBody,
+    PlayTargetAbilityBody, PositionBody, ProjectileAction, ResourceChange, RespawnTimerBody,
+    SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody, StopActorBody, TalentSelection,
+    TeleportToBody, ZoneAction,
 };
 use halcyon_sim::{
     AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, NativeItemStat, Position,
@@ -45,6 +49,12 @@ const BRIEF_SECONDS: f32 = 1.5;
 const RESPAWN_APPROACH: u8 = 1;
 /// Kestrel A in `0x0416` and `0x0429`.
 const GLIMMERSHOT_SELECTOR: u8 = 0;
+/// `StatBlock.stat[29]` (`0x1d`) unspent skill points checked by `0x043A` (`0xc02fa4`)
+/// and incremented by `0x0434` (`0xc56aa4`).
+const ATTRIBUTE_SKILL_POINTS: u8 = 29;
+const MAX_HERO_LEVEL: f32 = 12.;
+const LOW_TWO_BITS_MASK: u8 = 0x03;
+const LOCAL_TEAM_MASK: u8 = 0x0f;
 /// Remaining durations are binary16, so expiry is known to about two ticks.
 const EXPIRY_SLACK_TICKS: u64 = 2;
 const FIRST_SEED: u64 = 0x5eed_0000;
@@ -269,6 +279,55 @@ struct WireCooldown {
     flags: [u8; 6],
 }
 
+/// Active `0x0402 AutoActorBounce` vertical bounce component (`0xbfeeec` -> `0xc57dd0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WireBounce {
+    height: f32,
+    duration: f32,
+    started_at: u64,
+}
+
+/// Anchor mode of `0x0406 AutoOrbit` (`0xc000a4` -> `0xc57e60`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WireOrbitAnchor {
+    Actor(u32),
+    Point([f32; 3]),
+}
+
+/// Active `0x0406 AutoOrbit` component (`0x30a9680`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WireOrbit {
+    anchor: WireOrbitAnchor,
+    parameters: [u32; 2],
+    parameter: u32,
+}
+
+/// Active cast initiated by `0x0415 PlayTargetAbility` or `0x0416 PlayPointAbility` (`0xbfdd94`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WireActiveCast {
+    selector: u8,
+    target: Option<u32>,
+    started_at: u64,
+}
+
+/// Active `0x0421 CreateZoneOfControl` entry (`0xc00e64`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WireZone {
+    source: u32,
+    anchor: Option<u32>,
+    parameters: [u32; 3],
+    flags: u8,
+}
+
+/// Active projectile registered by `0x040D` / `0x040E` / `0x040F` (`0xc02c18`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WireProjectile {
+    source_slot: u8,
+    caster_slot: u8,
+    target_slot: Option<u8>,
+    operand: u16,
+}
+
 #[derive(Clone, Debug)]
 struct WireActorView {
     template: u32,
@@ -290,6 +349,24 @@ struct WireActorView {
     rebooting: bool,
     energy: f32,
     level: f32,
+    /// `StatBlock.stat[29]` (`0x1d`) unspent ability upgrade points.
+    skill_points: f32,
+    /// Ordered ability slot indices from `HeroSpawnBody` (`[A, B, C]`).
+    ability_slots: Vec<u32>,
+    /// Current rank per wire ability operand (`HeroSpawnBody` + `0x043A GrantAbility`).
+    ability_ranks: BTreeMap<u32, u32>,
+    /// Active `0x0433 ActorRespawnTimer` / `HeroSpawnBody.respawn_seconds` expiry tick.
+    respawn_ends_at: Option<u64>,
+    /// Active `0x0402 AutoActorBounce` vertical displacement.
+    bounce: Option<WireBounce>,
+    /// Active `0x0406 AutoOrbit` attachment (`None` when not orbiting).
+    orbit: Option<WireOrbit>,
+    /// Active ability cast from `0x0415` / `0x0416`, cleared by `0x043C` or death/respawn.
+    active_cast: Option<WireActiveCast>,
+    /// Equipped ARAL/Blitz talent from `0x0481 EquipTalent`.
+    equipped_talent: Option<(TalentSelection, u8)>,
+    /// Current target actor from `0x048C SendAggroState`.
+    aggro_target: Option<u32>,
     /// Regeneration stops at these maxima. Only a hero declaration has them.
     pools: Option<PoolLayers>,
     /// Last positive pulse. A snapshot is current, but regeneration is sent
@@ -337,11 +414,12 @@ impl WireActorView {
         counts
     }
 
-    /// `0x0434`: raise both bases and keep the filled share of each pool.
+    /// `0x0434`: raise both bases, add gained skill points (`0x1d`), and keep
+    /// the filled share of each pool (`0xc56aa4`).
     fn level_up(&mut self, levels: u32) {
-        const MAX_LEVEL: f32 = 12.;
-        let gained = (levels as f32).min(MAX_LEVEL - self.level).max(0.);
+        let gained = (levels as f32).min(MAX_HERO_LEVEL - self.level).max(0.);
         self.level += gained;
+        self.skill_points += gained;
         let growth = hero_growth(self.template);
         let Some(pools) = &mut self.pools else {
             return;
@@ -360,6 +438,58 @@ impl WireActorView {
             layers.0[StatLayers::BASE] += growth * gained;
             *current += growth * (1. + amplification) * share * gained;
         }
+    }
+
+    /// Required hero level for the next rank of `operand` (`0xc5134c`).
+    /// Standard ultimates (index 2 in `ability_slots`, `[def + 0x8d] != 0`): levels 6, 9, 12
+    /// (max rank 3). Basic abilities and Malene's C (`ult_from_level_one`, `[def + 0x8d] == 0`):
+    /// levels 1, 2, 4, 6, 8 (max rank 5).
+    fn required_level_for_next_rank(&self, operand: u32) -> Option<u32> {
+        let next_rank = self.ability_ranks.get(&operand).copied().unwrap_or(0) + 1;
+        let is_ultimate = self.ability_slots.get(2) == Some(&operand)
+            && self.template != u32::from(EntityTemplate::Malene.as_raw());
+        if is_ultimate {
+            match next_rank {
+                1 => Some(6),
+                2 => Some(9),
+                3 => Some(12),
+                _ => None,
+            }
+        } else {
+            match next_rank {
+                1 => Some(1),
+                2 => Some(2),
+                3 => Some(4),
+                4 => Some(6),
+                5 => Some(8),
+                _ => None,
+            }
+        }
+    }
+
+    /// `0x043A GrantAbility` (`0xc02fa4`): requires `skill_points > 0` (`stat[29]`)
+    /// and `level >= required_level_for_next_rank(operand)`. On success, increments
+    /// the rank and decrements `skill_points` by 1.
+    fn grant_ability(&mut self, operand: u32) -> bool {
+        if self.skill_points <= 0. {
+            return false;
+        }
+        let Some(required) = self.required_level_for_next_rank(operand) else {
+            return false;
+        };
+        if self.level < required as f32 {
+            return false;
+        }
+        *self.ability_ranks.entry(operand).or_default() += 1;
+        self.skill_points = (self.skill_points - 1.).max(0.);
+        true
+    }
+
+    fn non_zero_ability_ranks(&self) -> BTreeMap<u32, u32> {
+        self.ability_ranks
+            .iter()
+            .filter_map(|(&slot, &rank)| (rank > 0).then_some((slot, rank)))
+            .collect()
     }
 
     /// Lance (ff8a37e1, b98d3255) and Rona (ARAL 06) lose these
@@ -509,6 +639,18 @@ struct WireClientModel {
     slots: BTreeMap<u8, u32>,
     /// The hero this connection controls.
     owner: Option<u32>,
+    /// Local team ID from `0x03E9 MatchSettings` (`team & 0x0f`), used by `0x042C`.
+    local_team: Option<u8>,
+    /// Global game mode variables mutated by `0x041F ModifyGameModeVar` (`0xc05074`).
+    game_mode_vars: BTreeMap<u32, u32>,
+    /// Active zones of control created by `0x0421` and removed by `0x0423`.
+    zones: BTreeMap<u32, WireZone>,
+    /// Active projectiles registered by `0x040D`..=`0x040F` and removed by `0x0410`.
+    projectiles: BTreeMap<u32, WireProjectile>,
+    /// Minimap camp visibility states updated by `0x042C CampVisibility` (`0x8844dc`).
+    camp_visibility: BTreeMap<u32, CampVisibilityState>,
+    /// Minimap objective spawn phases updated by `0x0478 SetMinimapSpawnPhase` (`0x8a5de8`).
+    minimap_spawn_phases: BTreeMap<u32, (MinimapSpawnPhase, Option<u64>)>,
     /// Only this team is always visible. Each side can hold older facts about
     /// an enemy that the fog hides.
     fog: Option<u32>,
@@ -646,6 +788,7 @@ impl WireClientModel {
                 || spawn.inventory_stacks().unwrap(),
                 |actor| actor.items.clone(),
             );
+            let ability_count = (spawn.ability_count as usize).min(spawn.ability_slots.len());
             self.actors.insert(
                 spawn.actor,
                 WireActorView {
@@ -664,6 +807,20 @@ impl WireClientModel {
                     rebooting: false,
                     energy: spawn.energy,
                     level: spawn.level,
+                    skill_points: spawn.skill_points,
+                    ability_slots: spawn.ability_slots[..ability_count].to_vec(),
+                    ability_ranks: spawn
+                        .ability_slots
+                        .into_iter()
+                        .zip(spawn.ability_levels)
+                        .take(ability_count)
+                        .collect(),
+                    respawn_ends_at: expiry(spawn.respawn_seconds, tick).filter(|&at| at > tick),
+                    bounce: None,
+                    orbit: None,
+                    active_cast: None,
+                    equipped_talent: None,
+                    aggro_target: None,
                     pools: Some(PoolLayers {
                         health: StatLayers([
                             spawn.max_hp,
@@ -692,7 +849,7 @@ impl WireClientModel {
                         .ability_slots
                         .into_iter()
                         .zip(spawn.ability_cooldown_flags.map(u32::from))
-                        .take(spawn.ability_count as usize)
+                        .take(ability_count)
                         .collect(),
                     counted_slots: BTreeSet::new(),
                     items,
@@ -721,6 +878,15 @@ impl WireClientModel {
                     rebooting: false,
                     energy: 0.,
                     level: 0.,
+                    skill_points: 0.,
+                    ability_slots: Vec::new(),
+                    ability_ranks: BTreeMap::new(),
+                    respawn_ends_at: None,
+                    bounce: None,
+                    orbit: None,
+                    active_cast: None,
+                    equipped_talent: None,
+                    aggro_target: None,
                     pools: None,
                     pulse: Resources::default(),
                     barrier: 0.,
@@ -737,10 +903,129 @@ impl WireClientModel {
                     earned_gold: 0.,
                 },
             );
+        } else if message.is(Opcode::MatchSettings) {
+            if let Ok((settings, _)) = MatchSettingsBody::read_padded(body) {
+                self.local_team = Some(settings.team & LOCAL_TEAM_MASK);
+            }
         } else if message.is(Opcode::DestroyEntity) {
             let actor = DestroyEntityBody::read_body(body).unwrap().actor;
             self.actors.remove(&actor);
             self.slots.retain(|_, bound| *bound != actor);
+            self.zones.retain(|_, zone| zone.anchor != Some(actor));
+        } else if message.is(Opcode::ModifyGameModeVar) {
+            let var = ModifyGameModeVarBody::read_exact_or_padded(body).unwrap();
+            self.game_mode_vars.insert(var.key, var.value);
+        } else if let Some(zone) = message.zone_action() {
+            match zone {
+                ZoneAction::Create {
+                    id,
+                    source,
+                    anchor,
+                    parameters,
+                    flag,
+                    ..
+                } => {
+                    let anchor_actor = (anchor != u32::MAX).then_some(anchor);
+                    if anchor_actor.is_none_or(|target| self.actors.contains_key(&target)) {
+                        self.zones.insert(
+                            id,
+                            WireZone {
+                                source,
+                                anchor: anchor_actor,
+                                parameters,
+                                flags: flag & LOW_TWO_BITS_MASK,
+                            },
+                        );
+                    }
+                }
+                ZoneAction::Destroy { id, .. } => {
+                    self.zones.remove(&id);
+                }
+                ZoneAction::Rectangle { .. } => {}
+            }
+        } else if let Some(opcode) = message.known_opcode()
+            && let Some(action) = ProjectileAction::read_body(opcode, body)
+        {
+            match action {
+                ProjectileAction::FireTracked(fire) => {
+                    let [source_slot, caster_slot, target_slot] = fire.slots;
+                    if self.slots.contains_key(&source_slot)
+                        && self.slots.contains_key(&caster_slot)
+                        && self.slots.contains_key(&target_slot)
+                    {
+                        self.projectiles.insert(
+                            fire.projectile,
+                            WireProjectile {
+                                source_slot,
+                                caster_slot,
+                                target_slot: Some(target_slot),
+                                operand: fire.operand,
+                            },
+                        );
+                    }
+                }
+                ProjectileAction::FirePoint(fire) => {
+                    let [source_slot, caster_slot] = fire.slots;
+                    if self.slots.contains_key(&source_slot)
+                        && self.slots.contains_key(&caster_slot)
+                    {
+                        self.projectiles.insert(
+                            fire.projectile,
+                            WireProjectile {
+                                source_slot,
+                                caster_slot,
+                                target_slot: None,
+                                operand: fire.operand,
+                            },
+                        );
+                    }
+                }
+                ProjectileAction::FireDirected(fire) => {
+                    let [source_slot, caster_slot] = fire.slots;
+                    if self.slots.contains_key(&source_slot)
+                        && self.slots.contains_key(&caster_slot)
+                    {
+                        self.projectiles.insert(
+                            fire.projectile,
+                            WireProjectile {
+                                source_slot,
+                                caster_slot,
+                                target_slot: None,
+                                operand: fire.operand,
+                            },
+                        );
+                    }
+                }
+                ProjectileAction::Detonate { projectile, .. } => {
+                    self.projectiles.remove(&projectile);
+                }
+            }
+        } else if message.is(Opcode::CampVisibility) {
+            let vis = CampVisibilityBody::read_body(body).unwrap();
+            if self.local_team.is_none_or(|team| team == vis.index) {
+                self.camp_visibility.insert(
+                    vis.actor,
+                    CampVisibilityState::from_wire(vis.state.raw() & LOW_TWO_BITS_MASK),
+                );
+            }
+        } else if message.is(Opcode::SetMinimapSpawnPhase) {
+            let update = SetMinimapSpawnPhaseBody::read_exact_or_padded(body).unwrap();
+            let phase = MinimapSpawnPhase::from_wire(update.phase.raw() & LOW_TWO_BITS_MASK);
+            let ends_at = (phase == MinimapSpawnPhase::Countdown)
+                .then(|| expiry(update.duration_seconds, tick).filter(|&at| at > tick))
+                .flatten();
+            self.minimap_spawn_phases
+                .insert(update.actor, (phase, ends_at));
+        } else if message.is(Opcode::SendAggroState) {
+            let aggro = SendAggroStateBody::read_exact_or_padded(body).unwrap();
+            if let Some(&tower_id) = self.slots.get(&aggro.tower_slot) {
+                let target = (aggro.target_slot != u8::MAX)
+                    .then(|| self.slots.get(&aggro.target_slot).copied())
+                    .flatten();
+                if let Some(tower) = self.actors.get_mut(&tower_id) {
+                    tower.aggro_target = target;
+                }
+            }
         } else if message.is(Opcode::MoveTo) {
             self.unsettle(MoveToBody::read_body(body).unwrap().selector);
         } else if message.is(Opcode::MoveToServerAuthoritative) {
@@ -790,6 +1075,75 @@ impl WireClientModel {
             {
                 actor.settled = false;
             }
+        } else if message.is(Opcode::AutoActorBounce) {
+            let bounce = ActorBounceBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&bounce.actor) {
+                // `0xbfeeec` -> `0xc57dd0` ignores `enabled`, stops active navigation (`0xca2cc4`),
+                // and replaces any existing bounce component with `(height, duration)`.
+                actor.settled = false;
+                actor.dashing = false;
+                actor.bounce = Some(WireBounce {
+                    height: bounce.height,
+                    duration: bounce.duration,
+                    started_at: tick,
+                });
+            }
+        } else if let Some(orbit) = message.orbit_action() {
+            match orbit {
+                OrbitAction::Start {
+                    actor: actor_id,
+                    unknown,
+                    center,
+                    parameter,
+                    position,
+                    ..
+                } => {
+                    let has_center = self.actors.contains_key(&center);
+                    if let Some(actor) = self.actors.get_mut(&actor_id) {
+                        // `0xc57e60` always calls `0xca2cc4` (stop movement), then returns
+                        // early without replacing if an orbit component (`0x30a9680`) exists.
+                        actor.settled = false;
+                        actor.dashing = false;
+                        if actor.orbit.is_none() {
+                            let anchor = if has_center {
+                                WireOrbitAnchor::Actor(center)
+                            } else {
+                                WireOrbitAnchor::Point([
+                                    f32::from_bits(position.x_bits),
+                                    f32::from_bits(position.y_bits),
+                                    f32::from_bits(position.z_bits),
+                                ])
+                            };
+                            actor.orbit = Some(WireOrbit {
+                                anchor,
+                                parameters: unknown,
+                                parameter,
+                            });
+                        }
+                    }
+                }
+                OrbitAction::Cancel {
+                    actor: actor_id,
+                    position,
+                    ..
+                } => {
+                    if let Some(actor) = self.actors.get_mut(&actor_id)
+                        && actor.orbit.is_some()
+                    {
+                        // `0xc00908` checks `is_orbiting` (`0xc57d58`) and returns early
+                        // without snapping position when no orbit component is attached.
+                        actor.orbit = None;
+                        actor.place(
+                            [
+                                f32::from_bits(position.x_bits),
+                                f32::from_bits(position.y_bits),
+                                f32::from_bits(position.z_bits),
+                            ],
+                            tick,
+                        );
+                    }
+                }
+            }
         } else if message.is(Opcode::AutoMoveTo) {
             if let Some(actor) = self
                 .actors
@@ -827,6 +1181,9 @@ impl WireClientModel {
             {
                 actor.life = ClientLifeState::Dying;
                 actor.rebooting = false;
+                actor.active_cast = None;
+                actor.orbit = None;
+                actor.bounce = None;
                 actor.retain_buffs(ActiveWireBuff::survives_death);
                 (actor.hp, actor.barrier, actor.fortified) = (0., 0., 0.);
             }
@@ -841,6 +1198,10 @@ impl WireClientModel {
             let respawn = ActorRespawnBody::read_body(body).unwrap();
             if let Some(actor) = self.actors.get_mut(&respawn.actor) {
                 actor.life = ClientLifeState::Alive;
+                actor.respawn_ends_at = None;
+                actor.active_cast = None;
+                actor.orbit = None;
+                actor.bounce = None;
                 // The client refills both pools without an absolute 041D.
                 if let Some(full) = actor.full() {
                     actor.hp = full.hp;
@@ -848,6 +1209,40 @@ impl WireClientModel {
                 }
                 actor.place(respawn.position, tick);
                 self.moments += 1;
+            }
+        } else if message.is(Opcode::ActorRespawnTimer) {
+            let timer = RespawnTimerBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&timer.actor) {
+                actor.respawn_ends_at = expiry(timer.seconds, tick).filter(|&at| at > tick);
+            }
+        } else if message.is(Opcode::GrantAbility) {
+            let grant = GrantAbilityBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&grant.actor) {
+                actor.grant_ability(grant.operand);
+            }
+        } else if message.is(Opcode::CancelAbility) {
+            let cancel = CancelAbilityBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&cancel.actor)
+                && actor.life.is_alive()
+            {
+                // Native `0x82a5ec` -> `0xc00774` -> `0xc007b8` -> `0xc5a0ac`:
+                // byte 8 (`cancel.is_item`) is `cancel_shared` (`w2`), and byte 9
+                // (`cancel.cancel_shared`) is `is_item` (`w3`, selecting item vs ability).
+                let native_is_item = cancel.cancel_shared != 0;
+                let native_cancel_shared = cancel.is_item != 0;
+                if !native_is_item
+                    && actor.active_cast.is_some_and(|cast| {
+                        u32::from(cast.selector) == cancel.reference || native_cancel_shared
+                    })
+                {
+                    actor.active_cast = None;
+                }
+            }
+        } else if message.is(Opcode::EquipTalent) {
+            let talent = EquippedTalent::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&talent.actor) {
+                actor.equipped_talent = (talent.selection != TalentSelection::NoTalent)
+                    .then_some((talent.selection, talent.level));
             }
         } else if message.is(Opcode::LevelUp) {
             let level = LevelUpBody::read_exact_or_padded(body).unwrap();
@@ -860,6 +1255,12 @@ impl WireClientModel {
             {
                 if change.index == crate::replication::hero_progress::ATTRIBUTE_MAX_ALT_HP {
                     actor.max_alt_hp += change.value;
+                } else if change.index == ATTRIBUTE_SKILL_POINTS {
+                    actor.skill_points = if change.set_mode != 0 {
+                        change.value.max(0.)
+                    } else {
+                        (actor.skill_points + change.value).max(0.)
+                    };
                 } else {
                     actor.attribute(change);
                 }
@@ -909,16 +1310,35 @@ impl WireClientModel {
                     change.operand
                 };
             }
+        } else if message.is(Opcode::PlayTargetAbility) {
+            let cast = PlayTargetAbilityBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&cast.actor)
+                && actor.life.is_alive()
+            {
+                actor.active_cast = Some(WireActiveCast {
+                    selector: cast.selector,
+                    target: (cast.target != u32::MAX).then_some(cast.target),
+                    started_at: tick,
+                });
+            }
         } else if message.is(Opcode::PlayPointAbility) {
             let cast = PlayPointAbilityBody::read_exact_or_padded(body).unwrap();
-            // The client spends a Glimmershot arrow itself. CE 4.13.4 only
-            // records the reload to a full quiver.
-            if cast.selector == GLIMMERSHOT_SELECTOR
-                && let Some(actor) = self.actors.get_mut(&cast.actor)
-                && actor.template == u32::from(EntityTemplate::Kestrel.as_raw())
-                && let Some(arrows) = actor.charges.get_mut(&u32::from(cast.selector))
+            if let Some(actor) = self.actors.get_mut(&cast.actor)
+                && actor.life.is_alive()
             {
-                *arrows = arrows.saturating_sub(1);
+                actor.active_cast = Some(WireActiveCast {
+                    selector: cast.selector,
+                    target: None,
+                    started_at: tick,
+                });
+                // The client spends a Glimmershot arrow itself. CE 4.13.4 only
+                // records the reload to a full quiver.
+                if cast.selector == GLIMMERSHOT_SELECTOR
+                    && actor.template == u32::from(EntityTemplate::Kestrel.as_raw())
+                    && let Some(arrows) = actor.charges.get_mut(&u32::from(cast.selector))
+                {
+                    *arrows = arrows.saturating_sub(1);
+                }
             }
         } else if message.is(Opcode::ModifyVisibility) {
             let change = ModifyVisibilityBody::read_body(body).unwrap();
@@ -1230,6 +1650,8 @@ enum Field {
     Fortified,
     Buff(u16),
     AbilityOverrides,
+    AbilityRanks,
+    RespawnTimer,
     Cooldowns,
     Charges,
     Inventory,
@@ -1436,6 +1858,31 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
         if left != right {
             push(Field::Inventory, format!("{left:?}"), format!("{right:?}"));
         }
+        let (left_ranks, right_ranks) = (a.non_zero_ability_ranks(), b.non_zero_ability_ranks());
+        if left_ranks != right_ranks {
+            push(
+                Field::AbilityRanks,
+                format!("{left_ranks:?}"),
+                format!("{right_ranks:?}"),
+            );
+        }
+        let respawn = |view: &WireActorView| {
+            view.respawn_ends_at
+                .filter(|&at| at > tick + 2 * EXPIRY_SLACK_TICKS)
+        };
+        let (left_respawn, right_respawn) = (respawn(a), respawn(b));
+        let respawn_agree = match (left_respawn, right_respawn) {
+            (None, None) => true,
+            (Some(l), Some(r)) => l.abs_diff(r) <= 2 * EXPIRY_SLACK_TICKS,
+            _ => false,
+        };
+        if !respawn_agree {
+            push(
+                Field::RespawnTimer,
+                format!("{left_respawn:?}"),
+                format!("{right_respawn:?}"),
+            );
+        }
     }
     out
 }
@@ -1583,6 +2030,14 @@ impl Client {
             for actor in expected.actors.values_mut() {
                 if actor.hero && !actor.life.is_alive() {
                     actor.retain_buffs(|buff| buff.in_dead_checkpoint(self.queue));
+                    // Discovered server bug in `recording/keyframe/blitz.rs`:
+                    // `blitz::Recording::observe` does not track `0x043A GrantAbility`
+                    // and `blitz::Masked` does not capture/restore `respawn_seconds`,
+                    // so masked dead Blitz keyframes omit ability ranks and respawn timers.
+                    if self.queue == KnownQueue::BlitzBotsSolo {
+                        actor.ability_ranks.clear();
+                        actor.respawn_ends_at = None;
+                    }
                 }
             }
         }

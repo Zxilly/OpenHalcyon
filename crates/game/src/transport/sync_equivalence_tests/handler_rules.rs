@@ -941,3 +941,430 @@ fn actor_undead_is_ignored_while_dying_or_dead() {
     assert!(!actor.rebooting);
     assert_eq!(actor.hp, 0.);
 }
+
+#[test]
+fn grant_ability_requires_skill_points_and_level_thresholds_and_spends_point() {
+    let mut model = WireClientModel::default();
+    let mut spawn = HeroSpawnBody::new(EntityTemplate::Idris.as_raw().into(), 0, HERO, 1, 16);
+    spawn.hp = 100.;
+    spawn.max_hp = 100.;
+    spawn.level = 1.;
+    spawn.skill_points = 1.;
+    spawn.ability_count = 3;
+    spawn.ability_slots = [1, 2, 3];
+    spawn.ability_levels = [0, 0, 0];
+    model.ingest(&[spawn.encode()], 0);
+
+    let grant = |slot| Message::ability_learned(HERO, slot);
+    let level_up = |levels| {
+        LevelUpBody {
+            actor: HERO,
+            operand: levels,
+        }
+        .encode_padded()
+    };
+
+    // Ultimate (slot 3, index 2) requires level 6; at level 1 it is ignored and keeps the point.
+    model.ingest(&[grant(3)], 1);
+    assert_eq!(hero(&mut model).ability_ranks[&3], 0);
+    assert_eq!(hero(&mut model).skill_points, 1.);
+
+    // Basic ability A (slot 1) succeeds at level 1 and consumes the sole skill point.
+    model.ingest(&[grant(1)], 2);
+    assert_eq!(hero(&mut model).ability_ranks[&1], 1);
+    assert_eq!(hero(&mut model).skill_points, 0.);
+
+    // With 0 skill points left, even a level-eligible rank-up is ignored.
+    model.ingest(&[grant(2)], 3);
+    assert_eq!(hero(&mut model).ability_ranks[&2], 0);
+
+    // Leveling to 6 grants 5 skill points (`0xc56aa4` stat[29] += gained) and unlocks C rank 1.
+    model.ingest(&[level_up(5), grant(3), grant(3)], 4);
+    assert_eq!(hero(&mut model).level, 6.);
+    assert_eq!(hero(&mut model).ability_ranks[&3], 1);
+    assert_eq!(hero(&mut model).skill_points, 4.);
+
+    // Basic ability rank 2 (lv2), rank 3 (lv4), rank 4 (lv6) succeed; rank 5 needs level 8.
+    model.ingest(&[grant(1), grant(1), grant(1), grant(1)], 5);
+    assert_eq!(hero(&mut model).ability_ranks[&1], 4);
+    assert_eq!(hero(&mut model).skill_points, 1.);
+
+    // Leveling to 12 unlocks basic rank 5 (capped at 5) and ultimate ranks 2..=3 (capped at 3).
+    model.ingest(
+        &[
+            level_up(6),
+            grant(1),
+            grant(1),
+            grant(3),
+            grant(3),
+            grant(3),
+        ],
+        6,
+    );
+    assert_eq!(hero(&mut model).ability_ranks[&1], 5);
+    assert_eq!(hero(&mut model).ability_ranks[&3], 3);
+
+    // Malene's C (`ult_from_level_one`, native `[def + 0x8d] == 0`) uses the 5-rank basic curve.
+    let mut malene_model = WireClientModel::default();
+    let mut malene = HeroSpawnBody::new(EntityTemplate::Malene.as_raw().into(), 0, HERO, 1, 16);
+    malene.level = 1.;
+    malene.skill_points = 1.;
+    malene.ability_count = 3;
+    malene.ability_slots = [0, 2, 4];
+    malene.ability_levels = [0, 0, 0];
+    malene_model.ingest(&[malene.encode(), grant(4)], 0);
+    assert_eq!(hero(&mut malene_model).ability_ranks[&4], 1);
+    assert_eq!(hero(&mut malene_model).skill_points, 0.);
+}
+
+#[test]
+fn respawn_timer_creates_overwrites_and_clears_on_respawn() {
+    let mut model = declared_hero();
+    let timer = |seconds| {
+        RespawnTimerBody {
+            actor: HERO,
+            seconds,
+        }
+        .encode_padded()
+    };
+    let respawn = ActorRespawnBody {
+        actor: HERO,
+        position: [4., 0., 5.],
+    }
+    .encode_padded();
+
+    // `0xc07630` creates or updates RespawnTimerComponent regardless of life state.
+    model.ingest(&[timer(12.)], 10);
+    assert_eq!(hero(&mut model).respawn_ends_at, expiry(12., 10));
+
+    // A second `0x0433` overwrites `[comp + 0x28]` via `0xc79b60`.
+    model.ingest(&[death(), timer(5.)], 20);
+    assert_eq!(hero(&mut model).respawn_ends_at, expiry(5., 20));
+
+    // Non-positive timer clears active countdown, and `0x0432 ActorRespawn` clears it too.
+    model.ingest(&[timer(0.)], 25);
+    assert_eq!(hero(&mut model).respawn_ends_at, None);
+    model.ingest(&[timer(8.), respawn], 30);
+    assert_eq!(hero(&mut model).respawn_ends_at, None);
+    assert_eq!(hero(&mut model).life, ClientLifeState::Alive);
+}
+
+#[test]
+fn auto_orbit_keeps_first_attachment_and_cancel_only_snaps_while_orbiting() {
+    let mut model = declared_hero();
+    let start_pos = hero(&mut model).position;
+    let center_pos = halcyon_protocol::OrbitPosition {
+        x_bits: 10_f32.to_bits(),
+        y_bits: 1_f32.to_bits(),
+        z_bits: 20_f32.to_bits(),
+    };
+    let snap_pos = halcyon_protocol::OrbitPosition {
+        x_bits: 7_f32.to_bits(),
+        y_bits: 2_f32.to_bits(),
+        z_bits: 9_f32.to_bits(),
+    };
+    let orbit_start = |center| {
+        OrbitAction::Start {
+            actor: HERO,
+            unknown: [1_f32.to_bits(), 2_f32.to_bits()],
+            center,
+            parameter: 0,
+            position: center_pos,
+            padding: None,
+        }
+        .to_message()
+    };
+    let orbit_cancel = OrbitAction::Cancel {
+        actor: HERO,
+        position: snap_pos,
+        padding: None,
+    }
+    .to_message();
+
+    // `0xc00908` checks `is_orbiting` (`0xc57d58`): cancelling while not orbiting does NOT snap.
+    model.ingest(std::slice::from_ref(&orbit_cancel), 1);
+    assert_eq!(hero(&mut model).position, start_pos);
+    assert_eq!(hero(&mut model).orbit, None);
+
+    // Point-anchored orbit when center actor is missing (`0xc62a04`).
+    model.ingest(&[orbit_start(HERO + 99)], 2);
+    assert_eq!(
+        hero(&mut model).orbit.map(|o| o.anchor),
+        Some(WireOrbitAnchor::Point([10., 1., 20.]))
+    );
+    assert!(!hero(&mut model).settled);
+
+    // `0xc57e60` ignores a second `0x0406` while already orbiting (does not replace anchor).
+    model.ingest(&[orbit_start(HERO)], 3);
+    assert_eq!(
+        hero(&mut model).orbit.map(|o| o.anchor),
+        Some(WireOrbitAnchor::Point([10., 1., 20.]))
+    );
+
+    // `0x0407` while orbiting clears the orbit and snaps position via `0xc58004`.
+    model.ingest(&[orbit_cancel], 4);
+    let actor = hero(&mut model);
+    assert_eq!(actor.orbit, None);
+    assert_eq!(actor.position, [7., 2., 9.]);
+    assert!(actor.settled);
+    assert_eq!(actor.fixed_at, 4);
+
+    // Actor-anchored orbit when center actor exists (`0xc62af8`).
+    model.ingest(&[orbit_start(HERO)], 5);
+    assert_eq!(
+        hero(&mut model).orbit.map(|o| o.anchor),
+        Some(WireOrbitAnchor::Actor(HERO))
+    );
+}
+
+#[test]
+fn auto_actor_bounce_replaces_existing_bounce_and_ignores_enabled_word() {
+    let mut model = declared_hero();
+    let bounce = |height, duration, enabled| {
+        ActorBounceBody {
+            actor: HERO,
+            height,
+            duration,
+            enabled,
+        }
+        .encode_padded()
+    };
+
+    // `0xbfeeec` -> `0xc57dd0` ignores `enabled` (even 0) and cancels movement (`0xca2cc4`).
+    model.ingest(&[bounce(6., 0.8, 0)], 3);
+    let actor = hero(&mut model);
+    assert!(!actor.settled);
+    assert!(!actor.dashing);
+    assert_eq!(
+        actor.bounce,
+        Some(WireBounce {
+            height: 6.,
+            duration: 0.8,
+            started_at: 3,
+        })
+    );
+
+    // A second `0x0402` replaces the previous bounce component.
+    model.ingest(&[bounce(3., 0.4, 1)], 5);
+    assert_eq!(
+        hero(&mut model).bounce,
+        Some(WireBounce {
+            height: 3.,
+            duration: 0.4,
+            started_at: 5,
+        })
+    );
+}
+
+#[test]
+fn play_target_ability_and_cancel_ability_enforce_life_state_and_native_byte_order() {
+    let mut model = declared_hero();
+    let cast_target = |target, selector| Message::ability_target_used(HERO, target, selector);
+    let cancel = |reference, is_item, cancel_shared| {
+        CancelAbilityBody {
+            actor: HERO,
+            reference,
+            is_item,
+            cancel_shared,
+        }
+        .encode_padded()
+    };
+
+    // `0x0415` sets active cast while alive; `u32::MAX` means untargeted (`0xbfdbdc`).
+    model.ingest(&[cast_target(u32::MAX, 2)], 1);
+    assert_eq!(
+        hero(&mut model).active_cast,
+        Some(WireActiveCast {
+            selector: 2,
+            target: None,
+            started_at: 1,
+        })
+    );
+
+    // Native `0x82a5ec` -> `0xc5a0ac`: byte 9 (`cancel_shared` in struct) selects item vs ability!
+    // When byte 9 is non-zero, the client routes to `ItemInventory` (`0xc73828`), leaving ability cast active.
+    model.ingest(&[cancel(2, 0, 1)], 2);
+    assert!(hero(&mut model).active_cast.is_some());
+
+    // Mismatched ability selector with byte 8 == 0 leaves active cast intact.
+    model.ingest(&[cancel(1, 0, 0)], 3);
+    assert!(hero(&mut model).active_cast.is_some());
+
+    // Matching ability selector with byte 9 == 0 cancels the active cast.
+    model.ingest(&[cancel(2, 0, 0)], 4);
+    assert_eq!(hero(&mut model).active_cast, None);
+
+    // Byte 8 != 0 (`cancel_shared` in native binary) cancels shared ability cast even on another selector.
+    model.ingest(&[cast_target(HERO + 1, 1), cancel(0, 1, 0)], 5);
+    assert_eq!(hero(&mut model).active_cast, None);
+
+    // Dying (`3`) and Dead (`4`) actors ignore both `0x0415` (`0xbfdd94`) and `0x043C` (`0xc007b8`).
+    model.ingest(&[death(), cast_target(HERO + 1, 1)], 6);
+    assert_eq!(hero(&mut model).active_cast, None);
+    model.ingest(&[dead(), cast_target(HERO + 1, 1)], 7);
+    assert_eq!(hero(&mut model).active_cast, None);
+}
+
+#[test]
+fn zones_projectiles_mode_vars_camp_visibility_minimap_phase_talent_and_aggro() {
+    let mut model = declared_hero();
+    let mut enemy = HeroSpawnBody::new(EntityTemplate::Baron.as_raw().into(), 0, HERO + 1, 2, 17);
+    enemy.hp = 100.;
+    enemy.max_hp = 100.;
+    model.ingest(&[enemy.encode()], 0);
+
+    // `0x03E9 MatchSettings` sets local team (`team & 0x0f`), filtering `0x042C CampVisibility`.
+    let settings = MatchSettingsBody::world(HERO, "*GameMode_5v5_SoloBots*").encode();
+    model.ingest(
+        &[
+            settings,
+            Message::camp_visibility(2001, 2, CampVisibilityState::PopulatedVisible),
+            Message::camp_visibility(2001, 1, CampVisibilityState::Unknown(0b1111_0010)),
+        ],
+        1,
+    );
+    assert_eq!(model.local_team, Some(1));
+    assert_eq!(
+        model.camp_visibility.get(&2001),
+        Some(&CampVisibilityState::PopulatedHidden)
+    );
+
+    // `0x041F ModifyGameModeVar` sets global mode vars (`0x82ccc0` forces mode 0 = Set).
+    let set_var = |key, value| ModifyGameModeVarBody { key, value }.encode_padded();
+    model.ingest(&[set_var(0x1122_3344, 5), set_var(0x1122_3344, 9)], 2);
+    assert_eq!(model.game_mode_vars.get(&0x1122_3344), Some(&9));
+
+    // `0x0421 CreateZoneOfControl` requires anchor actor to exist unless anchor == u32::MAX,
+    // masks flag to low 2 bits (`0xc7e158`), and `0x0423 DestroyZoneOfControl` removes by id.
+    let create_zone = |id, anchor, flag| {
+        ZoneAction::Create {
+            id,
+            source: HERO,
+            anchor,
+            parameters: [5_f32.to_bits(), 0, 0],
+            flag,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let destroy_zone = |id| {
+        ZoneAction::Destroy { id, suffix: &[] }
+            .to_message()
+            .unwrap()
+    };
+    model.ingest(
+        &[
+            create_zone(500, HERO + 99, 0xFF),
+            create_zone(501, HERO, 0xFE),
+            create_zone(502, u32::MAX, 0x05),
+        ],
+        3,
+    );
+    assert!(!model.zones.contains_key(&500));
+    assert_eq!(model.zones[&501].anchor, Some(HERO));
+    assert_eq!(model.zones[&501].flags, 2);
+    assert_eq!(model.zones[&502].anchor, None);
+    assert_eq!(model.zones[&502].flags, 1);
+    model.ingest(&[destroy_zone(501), destroy_zone(999)], 4);
+    assert!(!model.zones.contains_key(&501));
+    assert!(model.zones.contains_key(&502));
+
+    // `0x040D`..=`0x040F` register projectiles only when slots resolve (`0x7ff584`);
+    // `0x0410 DetonateProjectile` removes them (`0xc01274`).
+    let fire_missing = ProjectileAction::FireTracked(halcyon_protocol::ProjectileFire {
+        projectile: 700,
+        profile_word: 0,
+        values: [1.],
+        operand: 10,
+        slots: [16, 16, 99],
+        padding: &[],
+    })
+    .message()
+    .unwrap();
+    let fire_ok = ProjectileAction::FireTracked(halcyon_protocol::ProjectileFire {
+        projectile: 701,
+        profile_word: 0,
+        values: [1.],
+        operand: 10,
+        slots: [16, 16, 17],
+        padding: &[],
+    })
+    .message()
+    .unwrap();
+    let detonate = ProjectileAction::Detonate {
+        projectile: 701,
+        position: [1., 0., 2.],
+        flag: 1,
+        padding: &[],
+    }
+    .message()
+    .unwrap();
+    model.ingest(&[fire_missing, fire_ok], 5);
+    assert!(!model.projectiles.contains_key(&700));
+    assert_eq!(model.projectiles[&701].target_slot, Some(17));
+    model.ingest(&[detonate], 6);
+    assert!(!model.projectiles.contains_key(&701));
+
+    // `0x0478 SetMinimapSpawnPhase` masks phase to low 2 bits and arms timer only for Countdown (2).
+    model.ingest(
+        &[
+            Message::minimap_spawn_phase(3001, 30., MinimapSpawnPhase::Unknown(0b1111_0010)),
+            Message::minimap_spawn_phase(3002, 30., MinimapSpawnPhase::Active),
+        ],
+        10,
+    );
+    assert_eq!(
+        model.minimap_spawn_phases[&3001],
+        (MinimapSpawnPhase::Countdown, expiry(30., 10))
+    );
+    assert_eq!(
+        model.minimap_spawn_phases[&3002],
+        (MinimapSpawnPhase::Active, None)
+    );
+
+    // `0x0481 EquipTalent` equips a slot+level and `NoTalent` (255) clears it (`0xc5a0f0`).
+    model.ingest(
+        &[EquippedTalent {
+            actor: HERO,
+            selection: TalentSelection::Slot1,
+            level: 5,
+        }
+        .message()
+        .unwrap()],
+        11,
+    );
+    assert_eq!(
+        hero(&mut model).equipped_talent,
+        Some((TalentSelection::Slot1, 5))
+    );
+    model.ingest(
+        &[EquippedTalent {
+            actor: HERO,
+            selection: TalentSelection::NoTalent,
+            level: 0,
+        }
+        .message()
+        .unwrap()],
+        12,
+    );
+    assert_eq!(hero(&mut model).equipped_talent, None);
+
+    // `0x048C SendAggroState` resolves slots via `0x7ff584` and `target_slot == 255` clears aggro.
+    let aggro_set = halcyon_protocol::TowerAggro {
+        tower_slot: 16,
+        target_slot: Some(17),
+    }
+    .message()
+    .unwrap();
+    let aggro_clear = halcyon_protocol::TowerAggro {
+        tower_slot: 16,
+        target_slot: None,
+    }
+    .message()
+    .unwrap();
+    model.ingest(&[aggro_set], 13);
+    assert_eq!(hero(&mut model).aggro_target, Some(HERO + 1));
+    model.ingest(&[aggro_clear], 14);
+    assert_eq!(hero(&mut model).aggro_target, None);
+}

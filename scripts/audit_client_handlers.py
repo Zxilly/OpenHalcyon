@@ -31,35 +31,54 @@ STACK_POINTER = 31
 # Opcodes whose client behaviour the WireClientModel oracle reproduces, plus adjacent
 # binary-verified S->C cooldown, buff, item, and announcement handlers.
 OPCODE_NAMES: dict[int, str] = {
+    0x03E9: "MatchSettings",
+    0x03EE: "PlayerInfo",
     0x03F2: "EntitySpawn",
     0x03F3: "HeroSpawn",
     0x03F8: "MoveTo",
     0x03F9: "MoveToServerAuthoritative",
     0x03FA: "MoveAndFace",
     0x03FB: "StopActor",
+    0x0402: "AutoActorBounce",
     0x0403: "AutoMoveTo",
+    0x0406: "AutoOrbit",
+    0x0407: "CancelAutoOrbit",
     0x0409: "TeleportTo",
     0x040B: "DestroyEntity",
+    0x040D: "FireProjectile",
+    0x040E: "FirePointProjectile",
+    0x040F: "FireDirectedProjectile",
+    0x0410: "DetonateProjectile",
+    0x0415: "PlayTargetAbility",
     0x0416: "PlayPointAbility",
+    0x0419: "PlayPfxAtLocation",
     0x041A: "OverrideAbility",
     0x041B: "ClearAbilityOverride",
     0x041C: "ModifyActorAttribute",
     0x041D: "ModifyActorResource",
     0x041E: "HealthImpact",
+    0x041F: "ModifyGameModeVar",
+    0x0421: "CreateZoneOfControl",
+    0x0423: "DestroyZoneOfControl",
     0x0427: "PauseCooldown",
     0x0428: "ModifyCooldown",
     0x0429: "ModifyAbilityCharges",
     0x042B: "ModifyVisibility",
+    0x042C: "CampVisibility",
     0x042E: "MoveToCorrection",
     0x042F: "ActorUndead",
     0x0430: "ActorDeath",
     0x0431: "ActorDead",
     0x0432: "ActorRespawn",
+    0x0433: "ActorRespawnTimer",
     0x0434: "LevelUp",
     0x0435: "MakeAnnouncement",
+    0x043A: "GrantAbility",
+    0x043C: "CancelAbility",
     0x043D: "ItemGrant",
     0x043E: "ApplyBuffCompact",
     0x043F: "ApplyBuffExtended",
+    0x0440: "ShowFlyoutText",
     0x0441: "ModifyBuffDuration",
     0x0443: "ModifyBuffStack",
     0x0444: "ModifyItemStack",
@@ -69,9 +88,18 @@ OPCODE_NAMES: dict[int, str] = {
     0x044B: "ConsumeItem",
     0x044C: "ItemActivated",
     0x044D: "SellItem",
+    0x0478: "SetMinimapSpawnPhase",
+    0x0481: "EquipTalent",
     0x048A: "InitCooldown",
+    0x048C: "SendAggroState",
 }
 ORACLE_OPCODES = tuple(sorted(OPCODE_NAMES))
+
+# Opcodes whose reader applies state directly without constructing a vtable-backed Action.
+DIRECT_READER_OPCODES: frozenset[int] = frozenset({
+    0x03E9,  # MatchSettings (reader 0x8292e4 executes inline)
+    0x03EE,  # PlayerInfo (reader 0x8298c8 executes inline)
+})
 
 DEFAULT_LIBRARY = Path(r"E:\Project\CS_Project\2026\vg\_ana\apk\lib\arm64-v8a\libGameKindred.so")
 DEFAULT_OPCODE_AUDIT = Path(r"E:\Project\CS_Project\2026\vg\_ana\opcode_master_audit.json")
@@ -168,6 +196,7 @@ class Image:
         """Read up to the first exit that no earlier branch jumps past."""
         words = []
         furthest = address
+        stack_fail_targets: set[int] = set()
         for position in range(address, address + MAX_FUNCTION_INSTRUCTIONS * INSTRUCTION_BYTES, INSTRUCTION_BYTES):
             word = self.word(position)
             if word is None:
@@ -176,10 +205,20 @@ class Image:
             target = conditional_target(position, word)
             if target is not None:
                 furthest = max(furthest, target)
+                if word & 0xFF00001F == 0x54000001:  # B.NE (stack-protector mismatch branch)
+                    stack_fail_targets.add(target)
             leaves = word & 0xFFFFFC1F in (0xD65F0000, 0xD61F0000)  # RET, BR
             jump = None if is_call(word) else branch_target(position, word)
             if (leaves or jump is not None) and position >= furthest:
                 return Function(address, tuple(words))
+            next_position = position + INSTRUCTION_BYTES
+            # Stop after `-fstack-protector`'s trailing `RET; BL __stack_chk_fail` epilogue
+            # so noreturn canary checks do not bleed into the adjacent function.
+            if leaves and next_position == furthest and next_position in stack_fail_targets:
+                next_word = self.word(next_position)
+                if next_word is not None and is_call(next_word):
+                    words.append(next_word)
+                    return Function(address, tuple(words))
         raise AuditInputError(f"function {address:#x} has no exit")
 
 
@@ -195,7 +234,7 @@ def stored_pointers(function: Function) -> list[int]:
         elif word & 0xFF800000 == 0x91000000 and source in registers:  # ADD Xd, Xn, #imm
             immediate = (word >> 10 & 0xFFF) << (12 if word & 1 << 22 else 0)
             registers[destination] = registers[source] + immediate
-        elif word & 0xFFFFFC00 == 0xF9000000:  # STR Xt, [Xn]
+        elif word & 0xFFFFFC00 == 0xF9000000 or word & 0xFFFF8000 == 0xA9000000:  # STR Xt, [Xn] / STP Xt1, Xt2, [Xn]
             if destination in registers and source != STACK_POINTER:
                 stored.append(registers[destination])
         elif word & 0xFFC00000 == 0xF9400000:  # LDR Xt, [Xn, #imm]
@@ -267,6 +306,17 @@ class Auditor:
             constructor, table = self.constructor(reader)
             execute = self.image.function(self.slots[table + EXECUTE_SLOT * POINTER_BYTES])
         except AuditInputError as error:
+            if opcode in DIRECT_READER_OPCODES:
+                return Handler(
+                    opcode=tag,
+                    size=size,
+                    reader=address,
+                    name=name,
+                    execute=address,
+                    execute_calls=tuple(f"{target:#x}" for target in calls(reader)),
+                    reader_sha256=reader.digest(),
+                    execute_sha256=reader.digest(),
+                )
             return Handler(
                 tag, size, address, name=name, reader_sha256=reader.digest(), error=str(error)
             )
