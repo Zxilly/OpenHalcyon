@@ -21,9 +21,9 @@ use halcyon_protocol::{
     ItemStacks, LevelUpBody, MatchSettingsBody, MinimapSpawnPhase, ModifyAbilityChargesBody,
     ModifyBuffMaxStacksBody, ModifyCooldownBody, ModifyGameModeVarBody, ModifyVisibilityBody,
     MoveAndFaceBody, MoveToBody, NativeBuffFlags, OrbitAction, OverrideAbilityBody,
-    PlayPointAbilityBody, PlayTargetAbilityBody, PositionBody, ProjectileAction, ResourceChange,
-    RespawnTimerBody, SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody, StopActorBody,
-    TalentSelection, TeleportToBody, UnequipTalentBody, ZoneAction,
+    PauseTutorialBody, PlayPointAbilityBody, PlayTargetAbilityBody, PositionBody, ProjectileAction,
+    ResourceChange, RespawnTimerBody, SendAggroStateBody, ServerMoveBody, SetMinimapSpawnPhaseBody,
+    StopActorBody, TalentSelection, TeleportToBody, UnequipTalentBody, ZoneAction,
 };
 use halcyon_sim::{
     AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, NativeItemStat, Position,
@@ -116,7 +116,7 @@ impl ActiveWireBuff {
     }
 
     fn in_dead_checkpoint(&self, queue: KnownQueue) -> bool {
-        if queue == KnownQueue::BlitzBotsSolo {
+        if matches!(queue, KnownQueue::BlitzBotsSolo | KnownQueue::SoloBotsFold) {
             // A dead Blitz hero is masked. Even grants that survive death
             // on the live client cannot restore another caster's effects here.
             if self.prefix.source != self.prefix.target {
@@ -668,6 +668,10 @@ struct WireClientModel {
     camp_visibility: BTreeMap<u32, CampVisibilityState>,
     /// Minimap objective spawn phases updated by `0x0478 SetMinimapSpawnPhase` (`0x8a5de8`).
     minimap_spawn_phases: BTreeMap<u32, (MinimapSpawnPhase, Option<u64>)>,
+    /// Pause state set by `0x0475 PauseTutorial` (`0xc05f68`: non-zero pauses, 0 resumes).
+    paused: bool,
+    /// Last `0x045B DraftRosterRanked` snapshot received by the client.
+    ranked_draft: Option<halcyon_protocol::draft::RankedDraftStatePacket>,
     /// Only this team is always visible. Each side can hold older facts about
     /// an enemy that the fog hides.
     fog: Option<u32>,
@@ -1047,6 +1051,12 @@ impl WireClientModel {
                     tower.aggro_target = target;
                 }
             }
+        } else if message.is(Opcode::PauseTutorial) {
+            let pause = PauseTutorialBody::read_exact_or_padded(body).unwrap();
+            self.paused = pause.state != 0;
+        } else if message.is(Opcode::DraftRosterRanked) {
+            let state = halcyon_protocol::draft::RankedDraftStatePacket::decode(body).unwrap();
+            self.ranked_draft = Some(state);
         } else if message.is(Opcode::MoveTo) {
             self.unsettle(MoveToBody::read_body(body).unwrap().selector);
         } else if message.is(Opcode::MoveToServerAuthoritative) {
@@ -2018,9 +2028,10 @@ impl Client {
         let (rooms, room) = if queue == KnownQueue::CasualAral {
             aral_room(seed)
         } else {
-            let roster = (queue == KnownQueue::BlitzBotsSolo).then(|| {
-                std::array::from_fn(|seat| HEROES[(seed as usize + seat * 3) % HEROES.len()])
-            });
+            let roster = matches!(queue, KnownQueue::BlitzBotsSolo | KnownQueue::SoloBotsFold)
+                .then(|| {
+                    std::array::from_fn(|seat| HEROES[(seed as usize + seat * 3) % HEROES.len()])
+                });
             let (rooms, _, room, _, _) =
                 confirm_seeded_solo_room(queue.as_str(), roster, None, Some(seed));
             (rooms, room)
@@ -2087,7 +2098,10 @@ impl Client {
         );
         self.model
             .ingest_delivery(&batch, &reservation.rewritten(&batch).unwrap(), tick);
-        if self.queue == KnownQueue::BlitzBotsSolo {
+        if matches!(
+            self.queue,
+            KnownQueue::BlitzBotsSolo | KnownQueue::SoloBotsFold
+        ) {
             self.model.fog = self
                 .model
                 .actors
@@ -2114,7 +2128,7 @@ impl Client {
         let mut expected = self.model.clone();
         if matches!(
             self.queue,
-            KnownQueue::CasualAral | KnownQueue::BlitzBotsSolo
+            KnownQueue::CasualAral | KnownQueue::BlitzBotsSolo | KnownQueue::SoloBotsFold
         ) {
             for actor in expected.actors.values_mut() {
                 if actor.hero && !actor.life.is_alive() {
@@ -4252,6 +4266,7 @@ fn missing_heroes_are_never_listed_in_any_phase() {
         };
         for queue in [
             KnownQueue::BlitzBotsSolo,
+            KnownQueue::SoloBotsFold,
             KnownQueue::CasualAral,
             KnownQueue::SoloBots,
         ] {
@@ -4290,8 +4305,18 @@ async fn sync_equivalence_blitz_multi_seed() {
 }
 
 #[tokio::test]
+async fn sync_equivalence_halcyon_fold_multi_seed() {
+    let failures = failures(KnownQueue::SoloBotsFold, 4, |run| run.fuzz(SOLO_TICKS));
+    assert_equivalent("sync_equivalence_halcyon_fold_multi_seed", &failures);
+}
+
+#[tokio::test]
 async fn sync_equivalence_back_to_back_reconnect_stress() {
-    for queue in [KnownQueue::CasualAral, KnownQueue::SoloBots] {
+    for queue in [
+        KnownQueue::CasualAral,
+        KnownQueue::SoloBots,
+        KnownQueue::SoloBotsFold,
+    ] {
         let failures = failures(queue, 2, |run| run.stress(200));
         assert_equivalent("sync_equivalence_back_to_back_reconnect_stress", &failures);
     }
@@ -4600,6 +4625,576 @@ fn unequip_clears_a_talent_while_invalidate_only_disables_it() {
     assert_eq!(talent(&model), (None, false));
     model.ingest(&[InvalidateTalentBody { actor }.encode()], 4);
     assert_eq!(talent(&model), (None, false));
+}
+
+#[tokio::test]
+async fn halcyon_fold_spectator_attach_dead_seek_and_mid_second_rejoin_stay_equivalent() {
+    let queue = KnownQueue::SoloBotsFold;
+    let roster = ["Idris", "Gwen", "Catherine", "Lance", "Malene", "Tony"];
+    let (rooms, id, room, _, _) =
+        confirm_seeded_solo_room(queue.as_str(), Some(roster), None, Some(FIRST_SEED));
+    let mut client = Client::from_room(queue, rooms, room);
+    {
+        let mut room = client.room.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        // Leave fountain so HP regeneration is active and mid-second pending_hp_regen accumulates.
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 0. });
+        let max_hp = room.world.entities.max_hp(0);
+        room.world.entities.set_hp(0, max_hp / 2.);
+    }
+    client.disconnect();
+    client.connect();
+    // Advance mid-second (not on a 1 Hz boundary) so pending_hp_regen > 0 on Halcyon Fold.
+    for _ in 0..TICK_HZ / 2 {
+        client.step(&[]);
+    }
+    let live_before_rejoin = client.model.clone();
+    assert!(
+        live_before_rejoin.actors[&FIRST_HERO_ACTOR]
+            .buffs
+            .values()
+            .any(|b| b.prefix.definition == BuffDefinition::ShopCanShopIcon.as_raw()),
+        "Halcyon Fold owner must hold ShopCanShopIcon before reconnect"
+    );
+
+    // Mid-second reconnect must preserve ShopCanShopIcon and match live HP without regen drift.
+    client.disconnect();
+    client.connect();
+    let tick = client.room.lock().unwrap().world.tick;
+    let mismatches = compare(&live_before_rejoin, &client.model, tick);
+    assert!(
+        mismatches.is_empty(),
+        "Halcyon Fold mid-second reconnect mismatches: {mismatches:?}"
+    );
+
+    // Live spectator attach on Halcyon Fold sees all 6 heroes cleanly.
+    let (_socket, history) = client.rooms.attach_test_spectator(id).await;
+    let mut observer = WireClientModel::default();
+    {
+        let history = history.lock().unwrap();
+        let opening = &history.frames[0];
+        observer.ingest(&opening.batch, opening.tick);
+    }
+    assert_eq!(
+        observer.actors.values().filter(|a| a.hero).count(),
+        6,
+        "Halcyon Fold spectator opening must declare all 6 heroes"
+    );
+
+    // Kill Idris and verify KeyframeSeek declares the dead hero with 0 HP on Halcyon Fold.
+    let (killer, victim) = {
+        let mut room = client.room.lock().unwrap();
+        let enemy = heroes(&room)
+            .find(|&i| room.world.entities[i].team != room.world.entities[0].team)
+            .unwrap();
+        room.world
+            .entities
+            .set_position(enemy, Position { x: 1., y: 0. });
+        room.world.entities.set_hp(0, 1.);
+        (room.world.entities[enemy].id, room.world.entities[0].id)
+    };
+    client.step(&[(killer, Command::Attack(victim))]);
+    for _ in 0..3 * TICK_HZ {
+        if !client.model.actors[&FIRST_HERO_ACTOR].life.is_alive() {
+            break;
+        }
+        client.step(&[]);
+    }
+    assert!(!client.model.actors[&FIRST_HERO_ACTOR].life.is_alive());
+    let (expected, seek) = client.keyframe_models();
+    let dead_tick = client.room.lock().unwrap().world.tick;
+    let dead_hero = &seek.actors[&FIRST_HERO_ACTOR];
+    assert!(!dead_hero.life.is_alive());
+    assert_eq!(dead_hero.hp, 0.);
+    let seek_mismatches: Vec<_> = compare(&expected, &seek, dead_tick)
+        .into_iter()
+        .filter(|m| Phase::KeyframeSeek.carries(m.field))
+        .collect();
+    assert!(
+        seek_mismatches.is_empty(),
+        "Halcyon Fold dead-hero keyframe seek mismatches: {seek_mismatches:?}"
+    );
+}
+
+#[tokio::test]
+async fn practice_downgrade_ability_043b_refunds_owner_and_preserves_rank_across_reconnect_and_seek()
+ {
+    let queue = KnownQueue::Practice;
+    let (rooms, _, room, _, _) =
+        confirm_seeded_solo_room(queue.as_str(), None, None, Some(FIRST_SEED));
+    let mut client = Client::from_room(queue, rooms, room);
+    let hero_type = client.room.lock().unwrap().world.entities[0].type_id;
+    let slot_a =
+        crate::abilities::catalog::learn_operand(hero_type, AbilitySlot::A).map_or(0u32, u32::from);
+    {
+        let mut room = client.room.lock().unwrap();
+        let mut prog = room.world.entities.progression(0);
+        prog.level = 4;
+        prog.ability_ranks = [2, 1, 0];
+        prog.skill_points = 0;
+        room.world.entities.set_progression(0, prog);
+    }
+    client.disconnect();
+    client.connect();
+    assert_eq!(
+        client.model.actors[&FIRST_HERO_ACTOR].ability_ranks[&slot_a],
+        2
+    );
+    assert_eq!(client.model.actors[&FIRST_HERO_ACTOR].skill_points, 0.);
+
+    // Stock client sends `(slot, 0)`; room must reply with real non-null `actor_id` + stat[29] +1.
+    let request = DowngradeAbilityBody {
+        actor: 0,
+        ability_slot: 0,
+    }
+    .encode();
+    let (ack, tick) = {
+        let mut room = client.room.lock().unwrap();
+        let ack = room.receive(0, 0, request).unwrap();
+        (ack, room.world.tick)
+    };
+    assert_eq!(
+        ack.len(),
+        2,
+        "0x043B must reply with downgrade + stat[29] refund"
+    );
+    let downgrade = DowngradeAbilityBody::read_exact(&ack[0].body).unwrap();
+    assert_eq!(downgrade.actor, FIRST_HERO_ACTOR);
+    assert_ne!(downgrade.actor, 0);
+    assert_eq!(downgrade.ability_slot, slot_a);
+    let refund = AttributeChange::read(&ack[1]).expect("paired 0x041C stat[29] refund");
+    assert_eq!(
+        (refund.actor, refund.index, refund.set_mode, refund.value),
+        (FIRST_HERO_ACTOR, ATTRIBUTE_SKILL_POINTS, 0, 1.0)
+    );
+
+    client.model.ingest(&ack, tick);
+    client.history.push((tick, ack));
+    assert_eq!(
+        client.model.actors[&FIRST_HERO_ACTOR].ability_ranks[&slot_a],
+        1
+    );
+    assert_eq!(client.model.actors[&FIRST_HERO_ACTOR].skill_points, 1.);
+
+    // Reconnect and keyframe seek must both preserve downgraded rank (1) and refunded skill point (1).
+    let expected_live = client.model.clone();
+    client.disconnect();
+    client.connect();
+    assert_eq!(
+        client.model.actors[&FIRST_HERO_ACTOR].ability_ranks[&slot_a],
+        1
+    );
+    assert_eq!(client.model.actors[&FIRST_HERO_ACTOR].skill_points, 1.);
+    let rejoin_mismatches = compare(&expected_live, &client.model, tick);
+    assert!(
+        rejoin_mismatches.is_empty(),
+        "0x043B reconnect mismatches: {rejoin_mismatches:?}"
+    );
+
+    let (expected_seek, seek_model) = client.keyframe_models();
+    assert_eq!(
+        seek_model.actors[&FIRST_HERO_ACTOR].ability_ranks[&slot_a],
+        1
+    );
+    assert_eq!(seek_model.actors[&FIRST_HERO_ACTOR].skill_points, 1.);
+    let seek_mismatches: Vec<_> = compare(&expected_seek, &seek_model, tick)
+        .into_iter()
+        .filter(|m| Phase::KeyframeSeek.carries(m.field))
+        .collect();
+    assert!(
+        seek_mismatches.is_empty(),
+        "0x043B keyframe seek mismatches: {seek_mismatches:?}"
+    );
+}
+
+#[tokio::test]
+async fn modify_buff_max_stacks_0442_f2e_survival_matches_across_keyframe_seek() {
+    const PERSISTENT_INSTANCE: u32 = 40_000;
+    const TERMINATING_INSTANCE: u32 = 40_001;
+    let mut client = Client::open(KnownQueue::SoloBotsFold, FIRST_SEED);
+    client.step(&[]);
+    let tick = client.room.lock().unwrap().world.tick;
+
+    let batch = vec![
+        grant_with_extras(
+            BuffDefinition::SawHeroicPerkSpinUp,
+            PERSISTENT_INSTANCE,
+            -1.,
+            Some(BuffExtras {
+                stacks: 4,
+                words: [0; 4],
+            }),
+        ),
+        grant_with_extras(
+            BuffDefinition::Stunned,
+            TERMINATING_INSTANCE,
+            5.,
+            Some(BuffExtras {
+                stacks: 3,
+                words: [0; 4],
+            }),
+        ),
+        ModifyBuffMaxStacksBody {
+            target: FIRST_HERO_ACTOR,
+            instance: PERSISTENT_INSTANCE,
+            max_stacks: 0,
+        }
+        .encode(),
+        ModifyBuffMaxStacksBody {
+            target: FIRST_HERO_ACTOR,
+            instance: TERMINATING_INSTANCE,
+            max_stacks: 0,
+        }
+        .encode(),
+    ];
+    client.model.ingest(&batch, tick);
+    client.history.push((tick, batch));
+
+    let (expected, mut seek) = client.keyframe_models();
+    let mismatches: Vec<_> = compare(&expected, &seek, tick)
+        .into_iter()
+        .filter(|m| Phase::KeyframeSeek.carries(m.field))
+        .collect();
+    assert!(
+        mismatches.is_empty(),
+        "0x0442 f2e=0/f2e=1 keyframe seek mismatches: {mismatches:?}"
+    );
+
+    // `f2e=0` persistent meter survives at (0, Some(0)); `f2e=1` Stunned terminated on both sides.
+    for (label, model) in [("live", &expected), ("seek", &seek)] {
+        let buffs = &model.actors[&FIRST_HERO_ACTOR].buffs;
+        let meter = buffs
+            .get(&PERSISTENT_INSTANCE)
+            .unwrap_or_else(|| panic!("{label}: f2e=0 meter must survive 0x0442(0)"));
+        assert_eq!((meter.stacks, meter.max_stacks), (0, Some(0)), "{label}");
+        assert!(
+            !buffs.contains_key(&TERMINATING_INSTANCE),
+            "{label}: f2e=1 buff must terminate at 0x0442(0)"
+        );
+    }
+
+    // Restored `max_stacks = 0` must keep clamping follow-up `0x0443` writes after seek.
+    let write_five = halcyon_protocol::BuffStack {
+        target: FIRST_HERO_ACTOR,
+        instance: PERSISTENT_INSTANCE,
+        count: 5,
+        suffix: &[],
+    }
+    .to_message()
+    .unwrap();
+    seek.ingest(&[write_five], tick + 1);
+    assert_eq!(
+        seek.actors[&FIRST_HERO_ACTOR].buffs[&PERSISTENT_INSTANCE].stacks,
+        0
+    );
+}
+
+#[tokio::test]
+async fn blitz_talent_invalidate_0483_and_unequip_0482_survive_reconnect_equivalence() {
+    use halcyon_data::TalentLevels;
+    use std::num::NonZeroU8;
+
+    let queue = KnownQueue::BlitzBotsSolo;
+    let data = GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        8,
+        Some(Arc::clone(data)),
+    );
+    let match_id = Uuid::new_v4();
+    let player = Uuid::new_v4();
+    let mut grants = TalentLevels::default();
+    grants.insert(EntityTemplate::Amael.as_raw(), NonZeroU8::new(5).unwrap());
+    rooms
+        .reserve(Reservation {
+            match_id,
+            players: vec![player],
+            teams: Vec::new(),
+            mode: queue.as_str().into(),
+            difficulty: None,
+            talent_levels: vec![grants],
+        })
+        .unwrap();
+    let shared = rooms.room(match_id).unwrap();
+    {
+        let mut room = shared.lock().unwrap();
+        room.admitted = true;
+        crate::modes::fold_blitz::prepare_world(&mut room).unwrap();
+        for (seat, hero) in ["Amael", "Idris", "Baron", "Ringo", "Ardan", "Gwen"]
+            .into_iter()
+            .enumerate()
+        {
+            room.world.select_hero(seat, hero, data).unwrap();
+            room.picks[seat].name = hero.into();
+        }
+        room.world.enable_builtin_hero_kits();
+        room.seats[0].locked = true;
+        room.seats[0].control_world = true;
+        room.phase(RoomPhase::Running);
+    }
+
+    let mut client = Client::from_room(queue, rooms, shared);
+    let talent_state = |model: &WireClientModel| {
+        let view = &model.actors[&FIRST_HERO_ACTOR];
+        (view.equipped_talent, view.talent_disabled)
+    };
+
+    let receive = |client: &mut Client, msg: Message| -> (Batch, u64) {
+        let (out, reservation, tick) = {
+            let mut room = client.room.lock().unwrap();
+            let out = room.receive(0, 0, msg).unwrap();
+            let reservation = room
+                .wire_buff_instances
+                .reserve_for(Viewer::Peer(client.generation), &out);
+            (out, reservation, room.world.tick)
+        };
+        client
+            .model
+            .ingest_delivery(&out, &reservation.rewritten(&out).unwrap(), tick);
+        (out, tick)
+    };
+
+    // 1. Equip Slot1 -> active and preserved across reconnect.
+    let (_equip_reply, _) = receive(&mut client, TalentSelection::Slot1.request());
+    let equipped = talent_state(&client.model).0.expect("Slot1 equipped");
+    assert_eq!(talent_state(&client.model), (Some(equipped), false));
+    client.disconnect();
+    client.connect();
+    assert_eq!(talent_state(&client.model), (Some(equipped), false));
+
+    // 2. `0x0483 InvalidateTalent` disables the effect while keeping the talent equipped across reconnect.
+    let (inv_reply, tick) = receive(&mut client, InvalidateTalentBody { actor: 0 }.encode());
+    assert_eq!(
+        inv_reply[0],
+        InvalidateTalentBody {
+            actor: FIRST_HERO_ACTOR
+        }
+        .encode()
+    );
+    assert!(!inv_reply.iter().any(|m| m.is(Opcode::UnequipTalent)));
+    assert_eq!(talent_state(&client.model), (Some(equipped), true));
+    let expected_invalidated = client.model.clone();
+    client.disconnect();
+    client.connect();
+    assert_eq!(
+        talent_state(&client.model),
+        (Some(equipped), true),
+        "disabled talent must stay equipped-but-invalidated across reconnect"
+    );
+    assert!(compare(&expected_invalidated, &client.model, tick).is_empty());
+
+    // 3. Re-equipping restores the enabled talent across reconnect.
+    let (_reequip_reply, _) = receive(&mut client, TalentSelection::Slot1.request());
+    assert_eq!(talent_state(&client.model), (Some(equipped), false));
+    client.disconnect();
+    client.connect();
+    assert_eq!(talent_state(&client.model), (Some(equipped), false));
+
+    // 4. `0x0482 UnequipTalent` clears the talent completely across reconnect.
+    let (unequip_reply, _) = receive(&mut client, UnequipTalentBody { actor: 0 }.encode());
+    assert_eq!(
+        unequip_reply[0],
+        UnequipTalentBody {
+            actor: FIRST_HERO_ACTOR
+        }
+        .encode()
+    );
+    assert_eq!(talent_state(&client.model), (None, false));
+    client.disconnect();
+    client.connect();
+    assert_eq!(talent_state(&client.model), (None, false));
+}
+
+#[tokio::test]
+async fn practice_pause_tutorial_0475_is_idempotent_across_room_client_and_observer() {
+    use halcyon_protocol::SpectatorTimelineControl;
+
+    let queue = KnownQueue::Practice;
+    let (rooms, id, room, _, _) =
+        confirm_seeded_solo_room(queue.as_str(), None, None, Some(FIRST_SEED));
+    let mut client = Client::from_room(queue, rooms, room);
+    let (_socket, observer_history) = client.rooms.attach_test_spectator(id).await;
+
+    // Repeated `0x0475 PauseTutorial(1)` must keep room, WireClientModel, and observer paused.
+    for attempt in 1..=2 {
+        let (reply, tick, room_paused) = {
+            let mut room = client.room.lock().unwrap();
+            let out = room
+                .receive(0, 0, PauseTutorialBody::pause().encode())
+                .unwrap();
+            (out, room.world.tick, room.tutorial_paused)
+        };
+        assert_eq!(reply, [PauseTutorialBody::pause().encode()]);
+        client.model.ingest(&reply, tick);
+        assert!(room_paused, "attempt {attempt}: room must stay paused");
+        assert!(
+            client.model.paused,
+            "attempt {attempt}: WireClientModel must stay paused"
+        );
+        let mut history = observer_history.lock().unwrap();
+        assert!(
+            history.apply_timeline_control(SpectatorTimelineControl::Pause(
+                PauseTutorialBody::pause()
+            ))
+        );
+        assert!(
+            history.paused,
+            "attempt {attempt}: observer must stay paused"
+        );
+    }
+
+    // Repeated `0x0475 PauseTutorial(0)` resumes and stays resumed.
+    for attempt in 1..=2 {
+        let (reply, tick, room_paused) = {
+            let mut room = client.room.lock().unwrap();
+            let out = room
+                .receive(0, 0, PauseTutorialBody::resume().encode())
+                .unwrap();
+            (out, room.world.tick, room.tutorial_paused)
+        };
+        assert_eq!(reply, [PauseTutorialBody::resume().encode()]);
+        client.model.ingest(&reply, tick);
+        assert!(!room_paused, "attempt {attempt}: room must stay resumed");
+        assert!(
+            !client.model.paused,
+            "attempt {attempt}: WireClientModel must stay resumed"
+        );
+        let mut history = observer_history.lock().unwrap();
+        assert!(
+            history.apply_timeline_control(SpectatorTimelineControl::Pause(
+                PauseTutorialBody::resume()
+            ))
+        );
+        assert!(
+            !history.paused,
+            "attempt {attempt}: observer must stay resumed"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ranked_draft_045b_reconnect_preserves_actor_wire_id_hero_template_phase_and_turn() {
+    use halcyon_protocol::draft::{DraftAction, RankedDraftPhase};
+
+    let data = GameData::builtin();
+    let rooms = Rooms::new(
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.1".into(),
+        8,
+        Some(Arc::clone(data)),
+    );
+    let match_id = Uuid::new_v4();
+    let players: Vec<Uuid> = (0..10).map(|_| Uuid::new_v4()).collect();
+    rooms
+        .reserve(Reservation {
+            match_id,
+            players: players.clone(),
+            teams: vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1],
+            mode: KnownQueue::PvpRankedFive.as_str().into(),
+            difficulty: None,
+            talent_levels: Vec::new(),
+        })
+        .unwrap();
+    let shared = rooms.room(match_id).unwrap();
+
+    let mut live_seat0 = WireClientModel::default();
+    let mut seat0_gen = 0u64;
+    for (seat, &pid) in players.iter().enumerate() {
+        let mut room = shared.lock().unwrap();
+        let (tx, _rx) = mpsc::channel(256);
+        let (_, ch, generation, initial) = room.attach(pid, tx, watch::channel(false).0).unwrap();
+        assert_eq!(ch, 0);
+        if seat == 0 {
+            seat0_gen = generation;
+            live_seat0.ingest(&initial, 0);
+        }
+    }
+    let opening = live_seat0
+        .ranked_draft
+        .clone()
+        .expect("ranked attach must deliver 0x045B");
+    assert_eq!(opening.phase, RankedDraftPhase::Ban);
+    assert_eq!(opening.active_turn, 1);
+
+    // Advance through all 4 bans (alternating captains 0, 5, 0, 5) into Pick phase and lock seat 0.
+    let ban_heroes = [
+        EntityTemplate::Ringo,
+        EntityTemplate::Gwen,
+        EntityTemplate::Baron,
+        EntityTemplate::Lance,
+    ];
+    for (turn, hero) in ban_heroes.into_iter().enumerate() {
+        let captain = if turn % 2 == 0 { 0 } else { 5 };
+        let mut room = shared.lock().unwrap();
+        room.receive(
+            captain,
+            0,
+            DraftAction::SelectBan {
+                hero_id: u32::from(hero.as_raw()),
+            }
+            .encode(),
+        )
+        .unwrap();
+        let out = room
+            .receive(captain, 0, DraftAction::ConfirmBan { confirm: 1 }.encode())
+            .unwrap();
+        live_seat0.ingest(&out, turn as u64 + 1);
+    }
+    let pick_hero = u32::from(EntityTemplate::Idris.as_raw());
+    {
+        let mut room = shared.lock().unwrap();
+        room.receive(
+            0,
+            0,
+            DraftAction::SelectHero {
+                hero_id: pick_hero,
+                flags: 0,
+            }
+            .encode(),
+        )
+        .unwrap();
+        let out = room
+            .receive(0, 0, DraftAction::LockHero { confirm: 1 }.encode())
+            .unwrap();
+        live_seat0.ingest(&out, 10);
+    }
+    let live_state = live_seat0
+        .ranked_draft
+        .expect("live seat 0 must have post-pick 0x045B");
+    assert_eq!(live_state.phase, RankedDraftPhase::Pick);
+    assert_eq!(live_state.active_turn, 1);
+    assert_eq!(live_state.seats[0].actor_wire_id, FIRST_HERO_ACTOR as u16);
+    assert_eq!(live_state.seats[0].hero_template, pick_hero as u16);
+    assert!(live_state.seats[0].locked);
+
+    // Detach and reconnect seat 0 during ranked draft: 0x045B must roundtrip identically.
+    let reconnect_batch = {
+        let mut room = shared.lock().unwrap();
+        room.detach(0, 0, seat0_gen);
+        let (tx, _rx) = mpsc::channel(256);
+        let (_, ch, _, batch) = room
+            .attach(players[0], tx, watch::channel(false).0)
+            .unwrap();
+        assert_eq!(ch, 0);
+        batch
+    };
+    let mut rejoined_seat0 = WireClientModel::default();
+    rejoined_seat0.ingest(&reconnect_batch, 11);
+    let rejoined_state = rejoined_seat0
+        .ranked_draft
+        .expect("reconnected seat 0 must receive 0x045B");
+    assert_eq!(rejoined_state.phase, live_state.phase);
+    assert_eq!(rejoined_state.active_turn, live_state.active_turn);
+    assert_eq!(rejoined_state.ban_teams, live_state.ban_teams);
+    assert_eq!(rejoined_state.bans, live_state.bans);
+    assert_eq!(rejoined_state.ban_locked, live_state.ban_locked);
+    assert_eq!(rejoined_state.seats, live_state.seats);
 }
 
 mod handler_rules;

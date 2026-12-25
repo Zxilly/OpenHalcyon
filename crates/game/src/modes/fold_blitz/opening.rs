@@ -82,7 +82,12 @@ pub(crate) fn solo_opening(room: &mut Room, seat: usize) -> std::io::Result<Opti
         if initial_standard_blitz(room) {
             aral::inventory::append_starters(room, &mut out);
         }
-        if !initial && room.known_queue == Some(KnownQueue::BlitzBotsSolo) {
+        if !initial
+            && matches!(
+                room.known_queue,
+                Some(KnownQueue::BlitzBotsSolo | KnownQueue::SoloBotsFold)
+            )
+        {
             let owner = room.world.entities.view(seat);
             if owner.hp() <= 0.0
                 && !declared.contains(&owner.id)
@@ -607,13 +612,22 @@ fn append_opening_with_slot(
                 if e.hp() <= 0.0 {
                     messages::append_dead_hero_reconnect_state(batch, &room.world, e.id);
                 } else {
+                    let visible_to_viewer = team.is_none_or(|side| room.world.visible(side, &e));
                     if !initial {
                         if room.standard_blitz_pvp() && room.world.blitz_prep_active() {
                             scene::spawn_stage::standard_blitz_pad(room, e.id, true, batch);
                         }
                         scene::spawn_stage::opening(room, e.id, batch);
+                        if !blitz && reconnect {
+                            scene::spawn_stage::opening_rise_mid_match_speed(
+                                room,
+                                e.id,
+                                team,
+                                visible_to_viewer,
+                                batch,
+                            );
+                        }
                     }
-                    let visible_to_viewer = team.is_none_or(|side| room.world.visible(side, &e));
                     if visible_to_viewer {
                         if reconnect {
                             crate::replication::mirror::append_active_sim_buffs_snapshot(

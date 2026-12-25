@@ -622,8 +622,10 @@ pub(crate) fn collect_shops_into_frames(
             rise_shop::sync(room, seat_idx, seat_frame);
             continue;
         }
-        if room.known_queue == Some(KnownQueue::BlitzBotsSolo)
-            && room.world.entities.hp(seat_idx) <= 0.
+        if matches!(
+            room.known_queue,
+            Some(KnownQueue::BlitzBotsSolo | KnownQueue::SoloBotsFold)
+        ) && room.world.entities.hp(seat_idx) <= 0.
         {
             // Death clears the owner's icon. Reissue it on the next living frame.
             room.scene_views[seat_idx].shop_can_icon_sent = false;

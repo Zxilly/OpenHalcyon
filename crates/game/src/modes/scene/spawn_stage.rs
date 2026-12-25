@@ -248,13 +248,21 @@ fn match_start_ticks(world: &World, hero: u32, end: u64) -> u64 {
         return world.blitz_spawn_speed_remaining_ticks(hero);
     }
     let ticks = (end + BOOST_TICKS).saturating_sub(world.tick);
-    if ticks > 0
-        && world.is_5v5_enabled()
-        && !world
-            .hero_5v5_status(hero)
-            .is_some_and(|s| s.homeguard_active)
-    {
-        return 0;
+    if ticks > 0 {
+        if world.is_5v5_enabled() {
+            if !world
+                .hero_5v5_status(hero)
+                .is_some_and(|s| s.homeguard_active)
+            {
+                return 0;
+            }
+        } else if world
+            .entities
+            .gameplay_index(hero)
+            .is_some_and(|i| world.entities.respawn_tick(i) > 0)
+        {
+            return 0;
+        }
     }
     ticks
 }
@@ -305,29 +313,38 @@ pub(crate) fn opening_rise_mid_match_speed(
     batch: &mut Vec<Message>,
 ) {
     let world = &room.world;
-    if !world.is_5v5_enabled() || world.tick == 0 {
+    let is_fold = room
+        .known_queue
+        .is_some_and(|queue| queue.mode().is_halcyon_fold());
+    if (!world.is_5v5_enabled() && !is_fold) || world.tick == 0 {
         return;
     }
     let Some(end) = prep_ticks(world) else { return };
     if world.tick > end && !visible {
         return;
     }
-    let remaining = if world.tick <= end {
+    let remaining = if world.tick <= end && world.is_5v5_enabled() {
         HOMEGUARD_DURATION_TICKS - world.tick % BLITZ_STAGE_SPEED_PULSE_TICKS
     } else {
         let Some(index) = hero_index(hero) else {
             return;
         };
-        // Respawn runs after the simulation's pad update. A pulse can
-        // already be on the wire one tick before homeguard becomes active.
-        let live = world.homeguard_remaining_ticks_5v5(hero);
-        if live == 0 && world.entities.respawn_tick(index) != world.tick {
-            return;
-        }
+        let live = if world.is_5v5_enabled() {
+            // Respawn runs after the simulation's pad update. A pulse can
+            // already be on the wire one tick before homeguard becomes active.
+            let live = world.homeguard_remaining_ticks_5v5(hero);
+            if live == 0 && world.entities.respawn_tick(index) != world.tick {
+                return;
+            }
+            live
+        } else {
+            0
+        };
         let deadlines = room.rise_pulses[index].speed_until;
         let latest = deadlines[0].max(deadlines[1]);
         let until = team.map_or(latest, |t| deadlines[usize::from(t)]);
-        if world.tick >= end + BOOST_TICKS
+        if world.is_5v5_enabled()
+            && world.tick >= end + BOOST_TICKS
             && until < latest
             && world
                 .hero_5v5_status(hero)
@@ -399,9 +416,13 @@ pub(crate) fn collect_into_frames(
             if hero.kind != Kind::Hero || hero.team > 1 {
                 continue;
             }
-            if room.world.is_5v5_enabled()
-                && let Some(i) = hero_index(hero.id)
-                && (hero.hp() <= 0. || room.world.homeguard_remaining_ticks_5v5(hero.id) == 0)
+            if let Some(i) = hero_index(hero.id)
+                && ((room.world.is_5v5_enabled()
+                    && (hero.hp() <= 0. || room.world.homeguard_remaining_ticks_5v5(hero.id) == 0))
+                    || (room
+                        .known_queue
+                        .is_some_and(|queue| queue.mode().is_halcyon_fold())
+                        && hero.hp() <= 0.))
             {
                 room.rise_pulses[i].speed_until = [0; 2];
             }
@@ -523,7 +544,10 @@ pub(crate) fn collect_into_frames(
                 (solo_rise && !public_spawn && own_stage) || (refresh_match_start && !unlock);
             let eligible =
                 [0, 1].map(|team| !private_visit || room.world.visible_index(team, index));
-            if room.world.is_5v5_enabled()
+            if (room.world.is_5v5_enabled()
+                || room
+                    .known_queue
+                    .is_some_and(|queue| queue.mode().is_halcyon_fold()))
                 && own_stage
                 && let Some(i) = hero_index(id)
             {

@@ -1766,3 +1766,312 @@ fn draft_direct_readers_and_aral_reroll_match_native_decode_sites() {
         AralRerollStateBody::new(30, 3, 1, 1, 250, 0)
     );
 }
+
+#[test]
+fn downgrade_ability_043b_wire_layout_and_server_owned_skill_point_refund() {
+    const SLOT_A: u32 = 1;
+    let mut model = WireClientModel::default();
+    let mut spawn = HeroSpawnBody::new(EntityTemplate::Idris.as_raw().into(), 0, HERO, 1, 16);
+    spawn.hp = 100.;
+    spawn.max_hp = 100.;
+    spawn.level = 4.;
+    spawn.skill_points = 0.;
+    spawn.ability_count = 3;
+    spawn.ability_slots = [SLOT_A, 2, 3];
+    spawn.ability_levels = [2, 1, 0];
+    model.ingest(&[spawn.encode()], 0);
+
+    // `0x043B DowngradeAbility` (`0xc01370`): 8B BE (`actor` +0..+4, `ability_slot` +4..+8).
+    // Native `0xc01370` dereferences the actor lookup unchecked, so responses must carry the
+    // real non-null `actor_id`, and `stat[29]` refund is server-gated (`IsServer()` `0xbeab48`).
+    let downgrade = DowngradeAbilityBody {
+        actor: HERO,
+        ability_slot: SLOT_A,
+    }
+    .encode();
+    assert_eq!(downgrade.opcode, Opcode::DowngradeAbility.raw());
+    assert_eq!(downgrade.body.len(), DowngradeAbilityBody::BODY_LEN);
+    assert_eq!(&downgrade.body[0..4], &HERO.to_be_bytes());
+    assert_eq!(&downgrade.body[4..8], &SLOT_A.to_be_bytes());
+
+    // Null/undeclared actor (e.g. an unrewritten `(slot, 0)` request) is ignored by the model.
+    let null_actor = DowngradeAbilityBody {
+        actor: 0,
+        ability_slot: SLOT_A,
+    }
+    .encode();
+    model.ingest(&[null_actor], 1);
+    assert_eq!(hero(&mut model).ability_ranks[&SLOT_A], 2);
+
+    // Client-side downgrade alone lowers the rank without refunding `stat[29]`.
+    model.ingest(std::slice::from_ref(&downgrade), 2);
+    assert_eq!(hero(&mut model).ability_ranks[&SLOT_A], 1);
+    assert_eq!(hero(&mut model).skill_points, 0.);
+
+    // Paired server-owned `0x041C` (`index = 29`, `+1.0`) restores the unspent skill point so a
+    // subsequent `0x043A GrantAbility` succeeds.
+    let refund =
+        AttributeChange::buff_modifier(HERO, u32::MAX, ATTRIBUTE_SKILL_POINTS, 0, 1.0).encode();
+    model.ingest(&[refund], 3);
+    assert_eq!(hero(&mut model).skill_points, 1.);
+
+    model.ingest(&[Message::ability_learned(HERO, SLOT_A)], 4);
+    assert_eq!(hero(&mut model).ability_ranks[&SLOT_A], 2);
+    assert_eq!(hero(&mut model).skill_points, 0.);
+}
+
+#[test]
+fn modify_buff_max_stacks_0442_distinguishes_f2e_zero_meters_from_f2e_one_buffs() {
+    const PERSISTENT_INSTANCE: u32 = 3100;
+    const TERMINATING_INSTANCE: u32 = 3101;
+    let limit = |instance, max_stacks| {
+        ModifyBuffMaxStacksBody {
+            target: HERO,
+            instance,
+            max_stacks,
+        }
+        .encode()
+    };
+    let set_stacks = |instance, count| {
+        BuffStack {
+            target: HERO,
+            instance,
+            count,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+
+    // Exact 12-byte wire layout (`0xc047cc -> 0xc67c30`): target (+0), instance (+4), max_stacks (+8).
+    let wire = limit(PERSISTENT_INSTANCE, 0x0002_0003);
+    assert_eq!(wire.opcode, Opcode::ModifyBuffMaxStacks.raw());
+    assert_eq!(wire.body.len(), ModifyBuffMaxStacksBody::BODY_LEN);
+    assert_eq!(&wire.body[0..4], &HERO.to_be_bytes());
+    assert_eq!(&wire.body[4..8], &PERSISTENT_INSTANCE.to_be_bytes());
+    assert_eq!(&wire.body[8..12], &0x0002_0003u32.to_be_bytes());
+    assert_eq!(
+        ModifyBuffMaxStacksBody::read_exact(&wire.body)
+            .unwrap()
+            .native_max_stacks(),
+        3
+    );
+
+    // Verify native `f2e` table bits: persistent meters have `f2e=0`; mortal buffs have `f2e=1`.
+    assert!(
+        !BuffDefinition::SawHeroicPerkSpinUp
+            .native_flags()
+            .ends_on_zero_stacks()
+    );
+    assert!(BuffDefinition::Stunned.native_flags().ends_on_zero_stacks());
+
+    let mut model = declared_hero();
+    model.ingest(
+        &[
+            grant_with_extras(
+                BuffDefinition::SawHeroicPerkSpinUp,
+                PERSISTENT_INSTANCE,
+                -1.,
+                Some(BuffExtras {
+                    stacks: 5,
+                    words: [0; 4],
+                }),
+            ),
+            grant_with_extras(
+                BuffDefinition::Stunned,
+                TERMINATING_INSTANCE,
+                4.,
+                Some(BuffExtras {
+                    stacks: 3,
+                    words: [0; 4],
+                }),
+            ),
+        ],
+        1,
+    );
+
+    // Lowering max_stacks to 0 clamps the `f2e=0` meter to 0 and keeps it alive, while terminating
+    // the `f2e=1` buff via `0xc67218`.
+    model.ingest(
+        &[
+            limit(PERSISTENT_INSTANCE, 0),
+            limit(TERMINATING_INSTANCE, 0),
+        ],
+        2,
+    );
+    let persistent = hero(&mut model).buffs[&PERSISTENT_INSTANCE];
+    assert_eq!((persistent.stacks, persistent.max_stacks), (0, Some(0)));
+    assert!(!hero(&mut model).buffs.contains_key(&TERMINATING_INSTANCE));
+
+    // Later `0x0443` writes stay clamped to the stored `max_stacks = 0` cap (`0xc67518`).
+    model.ingest(&[set_stacks(PERSISTENT_INSTANCE, 4)], 3);
+    assert_eq!(hero(&mut model).buffs[&PERSISTENT_INSTANCE].stacks, 0);
+}
+
+#[test]
+fn talent_unequip_0482_and_invalidate_0483_wire_layouts_and_state_semantics() {
+    let equip = |selection, level| {
+        EquippedTalent {
+            actor: HERO,
+            selection,
+            level,
+        }
+        .encode()
+    };
+    let unequip = UnequipTalentBody { actor: HERO }.encode();
+    let invalidate = InvalidateTalentBody { actor: HERO }.encode();
+
+    assert_eq!(unequip.opcode, Opcode::UnequipTalent.raw());
+    assert_eq!(unequip.body.len(), UnequipTalentBody::BODY_LEN);
+    assert_eq!(&unequip.body[0..4], &HERO.to_be_bytes());
+    assert_eq!(invalidate.opcode, Opcode::InvalidateTalent.raw());
+    assert_eq!(invalidate.body.len(), InvalidateTalentBody::BODY_LEN);
+    assert_eq!(&invalidate.body[0..4], &HERO.to_be_bytes());
+
+    let mut model = declared_hero();
+    model.ingest(
+        &[
+            grant(BuffDefinition::IdrisPerkWeaponPath, 4100, -1.),
+            equip(TalentSelection::Slot2, 7),
+        ],
+        1,
+    );
+    assert_eq!(
+        hero(&mut model).equipped_talent,
+        Some((TalentSelection::Slot2, 7))
+    );
+    assert!(!hero(&mut model).talent_disabled);
+
+    // `0x0483 InvalidateTalent` (`0xc019d0 -> 0xc7b9f0`) disables the effect while keeping the
+    // talent equipped and leaving existing buff handles to server-driven `0x0445 CancelBuff`.
+    model.ingest(std::slice::from_ref(&invalidate), 2);
+    assert_eq!(
+        hero(&mut model).equipped_talent,
+        Some((TalentSelection::Slot2, 7))
+    );
+    assert!(hero(&mut model).talent_disabled);
+    assert!(hero(&mut model).buffs.contains_key(&4100));
+
+    // Re-equipping clears the invalidated state (`0x0481`).
+    model.ingest(&[equip(TalentSelection::Slot2, 7)], 3);
+    assert_eq!(
+        hero(&mut model).equipped_talent,
+        Some((TalentSelection::Slot2, 7))
+    );
+    assert!(!hero(&mut model).talent_disabled);
+
+    // `0x0482 UnequipTalent` (`0xc07ec4 -> 0xc7b938`) clears both equipped talent and disabled flag.
+    model.ingest(&[unequip], 4);
+    assert_eq!(hero(&mut model).equipped_talent, None);
+    assert!(!hero(&mut model).talent_disabled);
+    assert!(hero(&mut model).buffs.contains_key(&4100));
+
+    // Invalidating without an equipped talent keeps `(None, false)`.
+    model.ingest(&[invalidate], 5);
+    assert_eq!(hero(&mut model).equipped_talent, None);
+    assert!(!hero(&mut model).talent_disabled);
+}
+
+#[test]
+fn pause_tutorial_0475_uses_idempotent_state_semantics() {
+    use halcyon_protocol::{PauseCommand, PauseTutorialBody};
+
+    let pause = PauseTutorialBody::pause();
+    let resume = PauseTutorialBody::resume();
+    assert_eq!(pause.command(), PauseCommand::Pause);
+    assert_eq!(resume.command(), PauseCommand::Resume);
+    assert_eq!(pause.encode().body, 1u32.to_be_bytes());
+    assert_eq!(resume.encode().body, 0u32.to_be_bytes());
+
+    let mut model = declared_hero();
+    assert!(!model.paused);
+
+    // Native `0xc05f10 -> 0xc05f68` sets time scale from the echoed state word: repeating
+    // `pause()` must keep the simulation paused rather than toggling back to running.
+    model.ingest(&[pause.encode(), pause.encode_padded()], 1);
+    assert!(model.paused, "repeated 0x0475 pause must stay paused");
+
+    model.ingest(&[resume.encode(), resume.encode_padded()], 2);
+    assert!(!model.paused, "repeated 0x0475 resume must stay resumed");
+
+    // Any non-zero word pauses in native `0xc05f68` (`cmp w0, #0; fcsel s0, ...`).
+    model.ingest(&[PauseTutorialBody { state: 2 }.encode()], 3);
+    assert!(model.paused);
+    model.ingest(&[resume.encode()], 4);
+    assert!(!model.paused);
+}
+
+#[test]
+fn ranked_draft_roster_045b_matches_native_offsets_and_roundtrips_all_phases() {
+    use halcyon_protocol::draft::{RankedDraftPhase, RankedDraftSeat, RankedDraftStatePacket};
+
+    for (phase, active_turn) in [
+        (RankedDraftPhase::Ban, 1),
+        (RankedDraftPhase::Pick, 4),
+        (RankedDraftPhase::Swap, 0),
+        (RankedDraftPhase::Complete, 10),
+    ] {
+        let mut seats = [RankedDraftSeat::default(); 10];
+        for (idx, seat) in seats.iter_mut().enumerate() {
+            seat.present = true;
+            seat.seat_index = idx as u8;
+            seat.selected = idx < 6;
+            seat.locked = idx < 4;
+            seat.position = (idx % 5) as u8;
+            seat.build_path = (idx % 3) as u8;
+            seat.team = u8::from(idx >= 5) + 1;
+            // Distinct template vs actor wire ID to verify row +9 (`0x8fcf70`) vs +11 (`0xacce70`).
+            seat.hero_template = if idx < 6 { 100 + idx as u16 } else { 0xffff };
+            seat.actor_wire_id = 1500 + idx as u16;
+        }
+        let packet = RankedDraftStatePacket {
+            phase,
+            active_turn,
+            ban_teams: [1, 2, 1, 2],
+            bans: [110, 141, 200, 0],
+            ban_locked: [true, true, true, false],
+            seats,
+            timer_total_seconds: 30.0,
+            timer_remaining_seconds: 18.5,
+        };
+        let encoded = packet.encode();
+        assert_eq!(encoded.opcode, Opcode::DraftRosterRanked.raw());
+        assert_eq!(encoded.body.len(), RankedDraftStatePacket::BODY_LEN);
+
+        // Verify exact ARM64 `0x82d514` / UI `+0x1e8` offsets.
+        let seat3_hero =
+            RankedDraftStatePacket::seat_field_offset(3, RankedDraftSeat::HERO_TEMPLATE_OFFSET);
+        let seat3_actor =
+            RankedDraftStatePacket::seat_field_offset(3, RankedDraftSeat::ACTOR_WIRE_ID_OFFSET);
+        assert_eq!(
+            (seat3_hero, seat3_actor),
+            (264 + 3 * 166 + 9, 264 + 3 * 166 + 11)
+        );
+        assert_eq!(
+            &encoded.body[seat3_hero..seat3_hero + 2],
+            &103u16.to_be_bytes()
+        );
+        assert_eq!(
+            &encoded.body[seat3_actor..seat3_actor + 2],
+            &1503u16.to_be_bytes()
+        );
+        assert_eq!(
+            encoded.body[RankedDraftStatePacket::PHASE_OFFSET],
+            phase.to_wire()
+        );
+        assert_eq!(
+            encoded.body[RankedDraftStatePacket::ACTIVE_TURN_OFFSET],
+            active_turn
+        );
+        assert_eq!(0x1e8 + RankedDraftStatePacket::PHASE_OFFSET, 0xa3c);
+        assert_eq!(0x1e8 + RankedDraftStatePacket::ACTIVE_TURN_OFFSET, 0xa3d);
+
+        // Feed through WireClientModel and verify full roundtrip.
+        let mut model = WireClientModel::default();
+        model.ingest(&[encoded], 1);
+        let decoded = model
+            .ranked_draft
+            .expect("0x045B decoded into WireClientModel");
+        assert_eq!(decoded, packet);
+    }
+}

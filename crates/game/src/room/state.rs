@@ -715,7 +715,11 @@ impl Room {
         actor: ActorView<'_>,
         body: &mut halcyon_protocol::HeroSpawnBody,
     ) {
-        if !self.world.is_5v5_enabled() {
+        if !self.world.is_5v5_enabled()
+            && !self
+                .known_queue
+                .is_some_and(|queue| queue.mode().is_halcyon_fold())
+        {
             return;
         }
         let entities = &self.world.entities;

@@ -18,8 +18,9 @@ use crate::replication::{self, Batch, compact, messages, slots::actor_slots::Act
 use halcyon_protocol::{
     AttributeChange, BuffApplication, BuffChange, BuffDefinition, BuffExtras, BuffPrefix,
     ConsumeItemBody, CooldownMode, DestroyEntityBody, EntitySpawnBody, Fields, HeroDeathState,
-    HeroSpawnBody, InitCooldownBody, ItemGrantBody, MatchSettingsBody, Message, ModifyCooldownBody,
-    Opcode, PlayerInfoBody, ce::KnownQueue,
+    HeroSpawnBody, InitCooldownBody, ItemGrantBody, MatchSettingsBody, Message,
+    ModifyBuffMaxStacksBody, ModifyCooldownBody, NativeBuffFlags, Opcode, PlayerInfoBody,
+    ce::KnownQueue,
 };
 use halcyon_sim::{Kind, TICK_HZ};
 use std::{
@@ -124,7 +125,7 @@ impl Snapshot {
             let inline_visibility = full_roster || rise_unit.is_some();
             if !(in_sight || inline_visibility || public_aral) {
                 if actor.kind == Kind::Hero
-                    && room.is_standard_blitz()
+                    && (room.is_standard_blitz() || fold_blitz::is_managed(room.known_queue))
                     && let Some(hero) = blitz::Masked::capture(room, seat, index, slot)
                 {
                     masked_blitz.push(hero);
@@ -273,7 +274,10 @@ impl Snapshot {
                 }
                 // The next additive 041C is relative to this seat's published
                 // layers, including any anonymous slow still awaiting removal.
-                if (solo_rise || room.is_standard_blitz() || (aral && in_sight))
+                if (solo_rise
+                    || room.is_standard_blitz()
+                    || fold_blitz::is_managed(room.known_queue)
+                    || (aral && in_sight))
                     && let Some(sent) = view.mirror.get(actor.id)
                     && sent.move_speed_base > 0.
                 {
@@ -835,6 +839,7 @@ struct ActiveBuff {
     extras: Option<BuffExtras>,
     end: Option<f64>,
     stacks: Option<u32>,
+    max_stacks: Option<u16>,
 }
 
 impl ActiveBuff {
@@ -968,6 +973,7 @@ impl Effects {
                         | Opcode::ModifyBuffDuration
                         | Opcode::CancelBuff
                         | Opcode::TimeoutBuff
+                        | Opcode::ModifyBuffMaxStacks
                         | Opcode::ModifyBuffStack
                         | Opcode::DecrementBuffStack
                         | Opcode::InitCooldown
@@ -1176,6 +1182,7 @@ impl Effects {
                             extras: app.extras,
                             end: None,
                             stacks: None,
+                            max_stacks: None,
                         },
                     );
                     continue;
@@ -1189,6 +1196,7 @@ impl Effects {
                         extras: app.extras,
                         end,
                         stacks: None,
+                        max_stacks: None,
                     },
                 );
                 continue;
@@ -1213,28 +1221,86 @@ impl Effects {
                 continue;
             }
             if let Some(stack) = message.buff_stack() {
-                if let Some(buff) = self.buffs.get_mut(&(stack.target, stack.instance))
+                let key = (stack.target, stack.instance);
+                let mut remove = false;
+                let mut clear_other_bloodsong = false;
+                if let Some(buff) = self.buffs.get_mut(&key)
                     && buff.active_at(now)
                 {
-                    buff.stacks = Some(stack.count);
-                    if stack.count == 0 && buff.bloodsong() {
-                        self.buffs.retain(|&(target, instance), other| {
-                            target != stack.target
-                                || instance == stack.instance
-                                || !other.bloodsong()
-                        });
+                    let clamped = buff
+                        .max_stacks
+                        .map_or(stack.count, |max| stack.count.min(u32::from(max)));
+                    buff.stacks = Some(clamped);
+                    if stack.count == 0 {
+                        if NativeBuffFlags::from_raw(buff.prefix.definition)
+                            .is_some_and(NativeBuffFlags::ends_on_zero_stacks)
+                        {
+                            remove = true;
+                        } else if buff.bloodsong() {
+                            clear_other_bloodsong = true;
+                        }
                     }
+                }
+                if remove {
+                    self.buffs.remove(&key);
+                } else if clear_other_bloodsong {
+                    self.buffs.retain(|&(target, instance), other| {
+                        target != stack.target || instance == stack.instance || !other.bloodsong()
+                    });
+                }
+                continue;
+            }
+            if message.is(Opcode::ModifyBuffMaxStacks)
+                && let Ok(limit) = ModifyBuffMaxStacksBody::read_exact_or_padded(&message.body)
+            {
+                let key = (limit.target, limit.instance);
+                let mut remove = false;
+                if let Some(buff) = self.buffs.get_mut(&key)
+                    && buff.active_at(now)
+                {
+                    let cap = limit.native_max_stacks();
+                    buff.max_stacks = Some(cap);
+                    let current = buff.stacks.unwrap_or_else(|| {
+                        buff.extras.map_or(1, |extras| u32::from(extras.stacks))
+                    });
+                    let max = u32::from(cap);
+                    if current > max {
+                        buff.stacks = Some(max);
+                        if max == 0
+                            && NativeBuffFlags::from_raw(buff.prefix.definition)
+                                .is_some_and(NativeBuffFlags::ends_on_zero_stacks)
+                        {
+                            remove = true;
+                        }
+                    }
+                }
+                if remove {
+                    self.buffs.remove(&key);
                 }
                 continue;
             }
             if message.is(Opcode::DecrementBuffStack)
                 && let Ok(delta) =
                     halcyon_protocol::DecrementBuffStackBody::read_exact_or_padded(&message.body)
-                && let Some(buff) = self.buffs.get_mut(&(delta.target, delta.instance))
-                && buff.active_at(now)
             {
-                let initial = buff.extras.map_or(1, |extras| u32::from(extras.stacks));
-                buff.stacks = Some(buff.stacks.unwrap_or(initial).saturating_sub(delta.count));
+                let key = (delta.target, delta.instance);
+                let mut remove = false;
+                if let Some(buff) = self.buffs.get_mut(&key)
+                    && buff.active_at(now)
+                {
+                    let initial = buff.extras.map_or(1, |extras| u32::from(extras.stacks));
+                    let next = buff.stacks.unwrap_or(initial).saturating_sub(delta.count);
+                    buff.stacks = Some(next);
+                    if next == 0
+                        && NativeBuffFlags::from_raw(buff.prefix.definition)
+                            .is_some_and(NativeBuffFlags::ends_on_zero_stacks)
+                    {
+                        remove = true;
+                    }
+                }
+                if remove {
+                    self.buffs.remove(&key);
+                }
             }
             if message.is(Opcode::InitCooldown)
                 && let Ok(body) = InitCooldownBody::read_exact_or_padded(&message.body)
@@ -1381,12 +1447,8 @@ impl Effects {
         ordered.sort_by_key(|(key, _)| *key);
         for (_, buff) in ordered {
             let meter = buff.bloodsong()
-                || matches!(
-                    BuffDefinition::from_raw(buff.prefix.definition),
-                    Some(
-                        BuffDefinition::AmaelEmpowerMeter | BuffDefinition::BaptistePerkSoulStacks
-                    )
-                );
+                || NativeBuffFlags::from_raw(buff.prefix.definition)
+                    .is_some_and(|flags| !flags.ends_on_zero_stacks());
             let masked =
                 masked_blitz.contains(&buff.prefix.target) && blitz::observed_controller(buff);
             if !(visible.contains(&buff.prefix.target) || masked)
@@ -1473,6 +1535,16 @@ impl Effects {
                 {
                     out.push(stack);
                 }
+                if let Some(max) = buff.max_stacks {
+                    out.push(
+                        ModifyBuffMaxStacksBody {
+                            target: prefix.target,
+                            instance: prefix.instance,
+                            max_stacks: u32::from(max),
+                        }
+                        .encode(),
+                    );
+                }
             }
         }
         for (&(owner, key), &until) in &self.standalone_timers {
@@ -1540,6 +1612,7 @@ pub(super) fn remove_restored_effects(checkpoint: &[Message], opening: &mut Batc
             Some(
                 Opcode::ApplyBuffCompact
                     | Opcode::ApplyBuffExtended
+                    | Opcode::ModifyBuffMaxStacks
                     | Opcode::ModifyBuffStack
                     | Opcode::InitCooldown
                     | Opcode::ActorUndead

@@ -1395,7 +1395,7 @@ impl Room {
                         scene::rise_shop::KeeperPhase::Live,
                     );
                 }
-            } else if self.world.is_5v5_enabled() {
+            } else if self.world.is_5v5_enabled() || fold_blitz::is_managed(self.known_queue) {
                 o.view.declarations_at(&batch, tick);
             }
             let mut stopped_actors = std::collections::HashSet::new();
