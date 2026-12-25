@@ -2031,6 +2031,23 @@ impl Room<'_> {
         }
     }
 
+    /// Report continuous Rise gains with the next one-second regeneration
+    /// pulse. The map must be in place, since Alpha's meter depends on it.
+    pub(crate) fn credit_5v5_regen(&mut self, index: usize, hp: f32, energy: f32) {
+        // Only hero kits flush these totals.
+        if !self.is_5v5_enabled() || !self.hero_kit_enabled() {
+            return;
+        }
+        let primary_energy = self
+            .actor_secondary_resource(self.entities[index].id)
+            .is_none();
+        let clock = self.entities.combat_clock_mut(index);
+        clock.pending_hp_regen += hp.max(0.);
+        if primary_energy {
+            clock.pending_energy_regen += energy.max(0.);
+        }
+    }
+
     pub(crate) fn advance_5v5(&mut self, events: &mut Vec<Event>) {
         self.advance_recalls(events);
         let tick = self.tick;
@@ -2360,17 +2377,11 @@ impl Room<'_> {
             let in_own = self.in_spawn_stage(team, cur_pos);
             let in_enemy = self.in_spawn_stage(1 - team, cur_pos);
             if in_own {
-                // Buff_SpawnStage_Recharge + Homeguard refresh (preserve longer 20s match-start window).
+                // Homeguard refresh (preserve longer 20s match-start window). The regeneration
+                // step already applies and reports Buff_SpawnStage_Recharge.
                 map.heroes[seat].homeguard_until = map.heroes[seat]
                     .homeguard_until
                     .max(tick + HOMEGUARD_DURATION_TICKS);
-                let mut v = self.entities.vitals(idx);
-                let heal_amt = v.max_hp * 0.003;
-                if v.hp < v.max_hp {
-                    v.hp = (v.hp + heal_amt).min(v.max_hp);
-                }
-                v.energy = (v.energy + 1.5).min(v.max_energy);
-                self.entities.set_vitals(idx, v);
             }
             if in_enemy {
                 // Buff_SpawnStage_Murder laser: bypasses shields/barriers to kill divers.
@@ -2403,9 +2414,13 @@ impl Room<'_> {
             // Crystal Treant mana regen.
             if map.heroes[seat].crystal_treant_until > tick {
                 let mut v = self.entities.vitals(idx);
+                let before = v.energy;
                 v.energy =
                     (v.energy + CRYSTAL_TREANT_ENERGY_PER_SEC / TICK_HZ as f32).min(v.max_energy);
                 self.entities.set_vitals(idx, v);
+                self.map_5v5 = Some(map);
+                self.credit_5v5_regen(idx, 0., v.energy - before);
+                map = self.map_5v5.take().unwrap();
             }
 
             // Ghostwing out-of-combat HP/energy regen + regenerating barrier.
@@ -2418,22 +2433,13 @@ impl Room<'_> {
                 let target_barrier = {
                     let mut v = self.entities.vitals(idx);
                     let hp_tick = v.max_hp * 0.04 / TICK_HZ as f32;
-                    let before = v.hp;
+                    let before = v;
                     v.hp = (v.hp + hp_tick).min(v.max_hp);
-                    if tick.is_multiple_of(TICK_HZ) && v.hp > before {
-                        events.push(
-                            CombatEvent::Heal {
-                                source: id,
-                                target: id,
-                                amount: v.hp - before,
-                                hp: v.hp,
-                                kind: crate::HealKind::PassiveRegen,
-                            }
-                            .into(),
-                        );
-                    }
                     v.energy = (v.energy + v.max_energy * 0.03 / TICK_HZ as f32).min(v.max_energy);
                     self.entities.set_vitals(idx, v);
+                    self.map_5v5 = Some(map);
+                    self.credit_5v5_regen(idx, v.hp - before.hp, v.energy - before.energy);
+                    map = self.map_5v5.take().unwrap();
                     let lvl = self.entities.level(idx);
                     300. + 40. * f32::from(lvl.saturating_sub(1))
                 };
@@ -3053,6 +3059,123 @@ mod tests {
         }
         world.use_sovereigns_rise_5v5(data).unwrap();
         (world, data)
+    }
+
+    /// Step `ticks` and check that every point hero 0 gained was reported or
+    /// is waiting for the next regeneration pulse. Returns the reported gains.
+    fn accounted_gains(world: &mut World, ticks: u64) -> [f32; 2] {
+        let bars = |world: &World| [world.entities.hp(0), world.entities.energy(0)];
+        let pending = |world: &World| {
+            [
+                world.entities.pending_hp_regen(0),
+                world.entities.pending_energy_regen(0),
+            ]
+        };
+        let id = world.entities[0].id;
+        let (before, owed) = (bars(world), pending(world));
+        let mut reported = [0.; 2];
+        for _ in 0..ticks {
+            for event in world.step() {
+                match event {
+                    Event::Combat(CombatEvent::Heal { target, amount, .. }) if target == id => {
+                        reported[0] += amount;
+                    }
+                    Event::Progression(crate::ProgressionEvent::HealthRegenerated {
+                        id: healed,
+                        delta,
+                    }) if healed == id => reported[0] += delta,
+                    Event::Progression(crate::ProgressionEvent::EnergyRestored {
+                        id: restored,
+                        amount,
+                        ..
+                    }) if restored == id => reported[1] += amount,
+                    _ => {}
+                }
+            }
+        }
+        let (after, waiting) = (bars(world), pending(world));
+        for bar in 0..2 {
+            let gained = after[bar] - before[bar];
+            let accounted = reported[bar] + waiting[bar] - owed[bar];
+            assert!(gained > 0.);
+            assert!(
+                (gained - accounted).abs() < 0.05,
+                "bar {bar} gained {gained}, accounted {accounted}"
+            );
+        }
+        reported
+    }
+
+    fn drained_5v5_world(position: Position) -> World {
+        let (mut world, _) = setup_5v5_world();
+        world.enable_builtin_hero_kits();
+        for hero in 0..10 {
+            world.entities[hero].bot = false;
+        }
+        world.entities.set_position(0, position);
+        let mut vitals = world.entities.vitals(0);
+        (vitals.max_hp, vitals.max_energy) = (5000., 2000.);
+        (vitals.hp, vitals.energy) = (500., 100.);
+        world.entities.set_vitals(0, vitals);
+        world
+    }
+
+    const OPEN_LANE: Position = Position { x: -5., y: 0. };
+
+    #[test]
+    fn spawn_stage_recharge_is_applied_once_and_reported() {
+        let (setup, _) = setup_5v5_world();
+        let home = setup.layout.home(1, 0, Kind::Hero);
+        let mut world = drained_5v5_world(home);
+        assert!(world.in_spawn_stage(0, home));
+        accounted_gains(&mut world, 12);
+        let homeguard = world.map_5v5.as_ref().unwrap().heroes[0].homeguard_until;
+        assert!(homeguard >= world.tick + HOMEGUARD_DURATION_TICKS - 1);
+    }
+
+    #[test]
+    fn treant_and_ghostwing_regen_joins_the_one_second_pulse() {
+        const SECONDS: u64 = 3;
+        let mut plain = drained_5v5_world(OPEN_LANE);
+        let mut buffed = drained_5v5_world(OPEN_LANE);
+        for world in [&mut plain, &mut buffed] {
+            world.tick = OOC_DELAY_TICKS + TICK_HZ;
+        }
+        let until = buffed.tick + 60 * TICK_HZ;
+        let hero = &mut buffed.map_5v5.as_mut().unwrap().heroes[0];
+        (hero.crystal_treant_until, hero.ghostwing_until) = (until, until);
+        let base = accounted_gains(&mut plain, SECONDS * TICK_HZ);
+        let gains = accounted_gains(&mut buffed, SECONDS * TICK_HZ);
+        // At least two whole pulses of 4% health and 3% energy a second.
+        assert!(gains[0] - base[0] >= 2. * 5000. * 0.04 - 1.);
+        assert!(gains[1] - base[1] >= 2. * (2000. * 0.03 + CRYSTAL_TREANT_ENERGY_PER_SEC) - 1.);
+    }
+
+    #[test]
+    fn potion_and_ironguard_energy_joins_the_one_second_pulse() {
+        use crate::BasicItem;
+        for item in [BasicItem::HalcyonPotion, BasicItem::IronguardContract] {
+            let (setup, _) = setup_5v5_world();
+            let mut world = drained_5v5_world(setup.layout.home(1, 0, Kind::Hero));
+            let seat = world.entities[0].id;
+            world.entities.set_gold(0, 10_000);
+            let held = world.purchase(seat, item).unwrap().granted;
+            world.entities.set_position(0, OPEN_LANE);
+            if item == BasicItem::HalcyonPotion {
+                world
+                    .command(
+                        seat,
+                        Command::ActivateItem {
+                            instance: held.instance,
+                            target: crate::ItemTarget::SelfCast,
+                        },
+                    )
+                    .unwrap();
+                // The burst has its own receipts.
+                world.pending_item_events.clear();
+            }
+            accounted_gains(&mut world, 3 * TICK_HZ);
+        }
     }
 
     #[test]

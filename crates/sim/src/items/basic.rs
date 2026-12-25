@@ -60,16 +60,20 @@ pub(super) fn resolve(
     0.
 }
 
-fn spellsword(room: &mut Room<'_>, attacker_idx: usize, hit: &BasicHit, _: &mut ImpactSpan<'_>) {
+fn spellsword(
+    room: &mut Room<'_>,
+    attacker_idx: usize,
+    hit: &BasicHit,
+    output: &mut ImpactSpan<'_>,
+) {
     let rules = room.state.shop.effect_rules.passive;
     let gain = if hit.victim_kind == Kind::Hero {
         rules.spellsword_hero_energy
     } else {
         rules.spellsword_non_hero_energy
     };
-    let mut v = room.entities.vitals(attacker_idx);
-    v.energy = (v.energy + gain).min(v.max_energy);
-    room.entities.set_vitals(attacker_idx, v);
+    let restored = room.restore_energy(attacker_idx, gain);
+    output.tail().extend(restored);
 }
 
 fn tornado(room: &mut Room<'_>, attacker_idx: usize, _: &BasicHit, _: &mut ImpactSpan<'_>) {

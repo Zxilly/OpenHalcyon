@@ -1825,6 +1825,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     hot.heal_per_tick * hot.amp * mw * room.entities.recovery_multiplier(i);
                 let rebooting = room.entities.is_rebooting(i);
                 let mut v = room.entities.vitals(i);
+                let energy_before = v.energy;
                 v.energy = (v.energy + hot.energy_per_tick).min(v.max_energy);
                 let mut heal_ev = None;
                 if step_hp > 0. && !rebooting {
@@ -1841,6 +1842,7 @@ pub(crate) fn advance_active_effects(room: &mut Room<'_>, events: &mut Vec<Event
                     }
                 }
                 room.entities.set_vitals(i, v);
+                room.credit_5v5_regen(i, 0., v.energy - energy_before);
                 if let Some(ev) = heal_ev {
                     events.push(ev);
                 }
@@ -2555,6 +2557,24 @@ impl Room<'_> {
         Ok(())
     }
 
+    /// Restore a discrete amount and return its receipt. Secondary meters
+    /// replicate through their own changes.
+    pub(crate) fn restore_energy(&mut self, index: usize, gain: f32) -> Option<Event> {
+        let mut vitals = self.entities.vitals(index);
+        let before = vitals.energy;
+        vitals.energy = (before + gain).min(vitals.max_energy);
+        self.entities.set_vitals(index, vitals);
+        let id = self.entities[index].id;
+        (vitals.energy > before && self.actor_secondary_resource(id).is_none()).then(|| {
+            crate::ProgressionEvent::EnergyRestored {
+                id,
+                amount: vitals.energy - before,
+                energy: vitals.energy,
+            }
+            .into()
+        })
+    }
+
     fn activate_halcyon_potion(&mut self, i: usize, held: HeldItem) -> Result<(), &'static str> {
         let tick = self.state.tick;
         let rules = self.state.shop.effect_rules.active;
@@ -2581,9 +2601,9 @@ impl Room<'_> {
         let mut vitals = self.entities.vitals(i);
         let before = vitals.hp;
         vitals.hp = (vitals.hp + burst_hp).min(vitals.max_hp);
-        vitals.energy = (vitals.energy + rules.halcyon_potion_burst_energy).min(vitals.max_energy);
         let post_hp = vitals.hp;
         self.entities.set_vitals(i, vitals);
+        let restored = self.restore_energy(i, rules.halcyon_potion_burst_energy);
         let actor_id = self.entities[i].id;
         let healed_now = post_hp - before;
         let dur = rules.halcyon_potion_hot_duration.max(1);
@@ -2608,6 +2628,7 @@ impl Room<'_> {
                 .into(),
             );
         }
+        self.state.pending_item_events.extend(restored);
         self.state.pending_item_events.push(
             ItemEvent::ItemActivated {
                 actor: actor_id,

@@ -924,9 +924,7 @@ pub(super) fn trigger_ironguard_contract_on_kill(
     };
     let holder_id = room.entities[hj].id;
     for recipient_idx in [hj, killer_idx] {
-        let mut v = room.entities.vitals(recipient_idx);
-        v.energy = (v.energy + rules.ironguard_energy).min(v.max_energy);
-        room.entities.set_vitals(recipient_idx, v);
+        events.extend(room.restore_energy(recipient_idx, rules.ironguard_energy));
         room.heal_with_kind(
             holder_id,
             recipient_idx,
@@ -1124,8 +1122,10 @@ pub(crate) fn advance_passives(room: &mut Room<'_>, events: &mut Vec<Event>) {
         // Ironguard Contract ambient health & energy regen.
         if room.entities[i].has_item(BasicItem::IronguardContract) {
             let mut v = room.entities.vitals(i);
+            let energy_before = v.energy;
             v.energy = (v.energy + rules.ironguard_energy_regen * dt).min(v.max_energy);
             room.entities.set_vitals(i, v);
+            room.credit_5v5_regen(i, 0., v.energy - energy_before);
             if v.hp < v.max_hp {
                 room.heal_regeneration(i, rules.ironguard_hp_regen * dt, events);
             }

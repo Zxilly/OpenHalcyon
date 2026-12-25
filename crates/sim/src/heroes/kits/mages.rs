@@ -1426,9 +1426,8 @@ fn samuel_perk_attack(
             heal *= ctx.talent_mod("HEALING_MODIFIER").unwrap_or(1.5);
         }
         ctx.heal_unit(ctx.caster, heal);
-        let mut v = ctx.room.entities.vitals(ctx.caster);
-        v.energy = (v.energy + energy).min(v.max_energy);
-        ctx.room.entities.set_vitals(ctx.caster, v);
+        let restored = ctx.room.restore_energy(ctx.caster, energy);
+        ctx.events.extend(restored);
         (50.0 + lvl * 15.0 + cp * 0.6, DamageSchool::Crystal)
     } else {
         (0.0, DamageSchool::Crystal)

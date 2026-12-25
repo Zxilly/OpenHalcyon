@@ -2069,6 +2069,21 @@ fn slumbering_husk_seraphic_shell_metal_jacket_and_warmail() {
     assert_eq!(w.entities[0].stats.shield, 30.);
 }
 
+/// `(amount, energy after)` for each discrete restore reported for `actor`.
+fn energy_receipts(events: &[Event], actor: u32) -> Vec<(f32, f32)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Progression(ProgressionEvent::EnergyRestored { id, amount, energy })
+                if *id == actor =>
+            {
+                Some((*amount, *energy))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minions_foot() {
     let mut w = sim_room(13);
@@ -2093,26 +2108,45 @@ fn spellsword_stormcrown_banner_bonesaw_pulseweave_tornado_lifespring_and_minion
     // Spellsword: +12 energy vs hero, +4 vs minion.
     let ss = w.purchase(1, BasicItem::Spellsword).unwrap().granted;
     w.entities.set_energy(0, 100.);
+    let mut hero_hit = Vec::new();
     w.basic_hit(
         1,
         0,
         1,
         10.,
         crate::ecs::score::DamageSchool::Weapon,
-        &mut Vec::new(),
+        &mut hero_hit,
     );
     assert_eq!(w.entities.energy(0), 112.);
+    assert_eq!(energy_receipts(&hero_hit, 1), [(12., 112.)]);
     let minion = w.spawn_with_stats(1, Kind::Minion, w.stats[4], p0, false);
     let m_idx = w.index(minion).unwrap();
+    let mut minion_hit = Vec::new();
     w.basic_hit(
         1,
         0,
         m_idx,
         10.,
         crate::ecs::score::DamageSchool::Weapon,
-        &mut Vec::new(),
+        &mut minion_hit,
     );
     assert_eq!(w.entities.energy(0), 116.);
+    assert_eq!(energy_receipts(&minion_hit, 1), [(4., 116.)]);
+    let mut full_hit = Vec::new();
+    let full = w.entities.max_energy(0);
+    w.entities.set_energy(0, full);
+    w.basic_hit(
+        1,
+        0,
+        m_idx,
+        10.,
+        crate::ecs::score::DamageSchool::Weapon,
+        &mut full_hit,
+    );
+    assert!(
+        energy_receipts(&full_hit, 1).is_empty(),
+        "a full pool restores nothing"
+    );
     w.sell_item(1, ss.instance).unwrap();
 
     // StormguardBanner + Stormcrown (non-stacking, Stormcrown wins, 25% vs hero, 100% vs Neutral, cooldown key 0xdb161949).
@@ -2536,6 +2570,13 @@ fn ironguard_contract_ambient_regen_and_nearby_ally_kill_sustain_gold_share() {
     assert!((w.entities.energy(0) - (en1_before + 10.0)).abs() < 1e-2);
     assert!((w.entities.hp(2) - (hp3_before + 75.0)).abs() < 1e-2);
     assert!((w.entities.energy(2) - (en3_before + 10.0)).abs() < 1e-2);
+    for (index, before) in [(0, en1_before), (2, en3_before)] {
+        let [(amount, energy)] = energy_receipts(&kill_events, w.entities[index].id)[..] else {
+            panic!("the kill restores each recipient's energy once");
+        };
+        assert!((amount - 10.).abs() < 1e-2);
+        assert!((energy - (before + 10.)).abs() < 1e-2);
+    }
     assert_eq!(w.entities.gold(0), gold_holder_before + 15);
     assert!(kill_events.iter().any(|e| matches!(
         e,
@@ -2694,6 +2735,11 @@ fn halcyon_potion_consumes_grants_burst_and_hot_health_and_energy() {
     assert!(w.entities[0].inventory.is_empty());
     assert!((w.entities.hp(0) - 1080.0).abs() < 1e-2);
     assert!((w.entities.energy(0) - 235.0).abs() < 1e-2);
+    assert_eq!(
+        energy_receipts(&w.pending_item_events, 1),
+        [(35., 235.)],
+        "the burst reports its energy apart from the HoT"
+    );
 
     // Over 8 seconds, HoT restores additional ~160 HP and ~80 Energy (+ base regen).
     step_ticks(&mut w, 8 * TICK_HZ);

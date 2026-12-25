@@ -6964,6 +6964,29 @@ mod mage_mechanics {
     }
 
     #[test]
+    fn samuel_corrupted_genius_reports_the_energy_it_restores() {
+        const START: f32 = 50.;
+        let (mut world, samuel, enemy) = matchup("Samuel");
+        world.entities.set_energy(0, START);
+        let mut events = Vec::new();
+        world.kit_on_basic_attack(0, enemy, 60., false, &mut events);
+        let after = world.entities.energy(0);
+        assert!(after > START);
+        let restored: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Progression(crate::ProgressionEvent::EnergyRestored {
+                    id,
+                    amount,
+                    energy,
+                }) if *id == samuel => Some((*amount, *energy)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(restored, [(after - START, after)]);
+    }
+
+    #[test]
     fn samuel_cloud_empowers_two_bolts_and_damage_wakes_oblivion() {
         let (mut world, samuel, enemy) = matchup("Samuel");
         let point = CastTarget::Point(world.entities.position(enemy));
