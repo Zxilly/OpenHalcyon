@@ -146,7 +146,7 @@ impl Room<'_> {
                 let cur = self.entities.energy(i);
                 self.entities.set_energy_accounted(
                     i,
-                    cur - cost,
+                    (cur - cost).max(0.0),
                     crate::ecs::actors::SilentVitalsReason::CastEnergyPayment,
                 );
             }

@@ -552,7 +552,7 @@ impl Room<'_> {
         if policy.debit == DebitAt::Start {
             self.entities.set_energy_accounted(
                 i,
-                self.entities.energy(i) - cost,
+                (self.entities.energy(i) - cost).max(0.0),
                 crate::ecs::actors::SilentVitalsReason::CastEnergyPayment,
             );
         }
