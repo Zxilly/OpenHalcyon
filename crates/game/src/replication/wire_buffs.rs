@@ -403,8 +403,8 @@ impl WireBuffInstances {
         } else {
             Self::deadline(tick, buff.prefix.duration())
         };
-        let cleared = BuffDefinition::from_raw(buff.prefix.definition)
-            .is_some_and(crate::abilities::hero_wire::cleared_by_death)
+        let cleared = halcyon_protocol::NativeBuffFlags::from_raw(buff.prefix.definition)
+            .is_some_and(halcyon_protocol::NativeBuffFlags::cleared_by_death)
             && !Self::outlives_native_clear(buff.prefix);
         (expires, cleared)
     }

@@ -116,6 +116,7 @@ impl Room<'_> {
         for source in sources {
             if let Some(caster) = self.index(source)
                 && self.entities[caster].type_id == EntityTemplate::Adagio.as_raw()
+                && self.entities.hp(caster) > 0.
             {
                 events.extend(self.restore_energy(caster, damage * ARCANE_RENEWAL_ENERGY_FRACTION));
             }

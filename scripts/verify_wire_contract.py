@@ -205,6 +205,8 @@ BUFF_DEFS_CLEARED_BY_DEATH = (
 )
 # Sprint Boots, Stormguard Banner and Stormcrown also have inventory controllers.
 DEATH_CLEAR_INVENTORY_DEFS = frozenset({274, 333, 335})
+# Self grants the captures keep across death although native f2c=0 (mirrors wire_buffs.rs::outlives_native_clear).
+OUTLIVES_NATIVE_SELF_DEFS = frozenset({275, 411, 684, 822, 823, 824})
 INFINITE_DURATION_BITS = 0xBC00
 ARAL_MODE_PREFIX = b"*GameMode_Aral_"
 SINGLE_STACK_EXTRAS = struct.pack(">H4I", 1, 0, 0, 0, 0)
@@ -2465,7 +2467,10 @@ def buff_lifecycle_check(records):
             # Rise's simulation grants use the same duration but die with the hero.
             # In a headerless checkpoint only ARAL declares these as compact
             # grants. Rise promotes checkpoint grants to extended applications.
-            clears = definition in BUFF_DEFS_CLEARED_BY_DEATH
+            clears = (
+                definition in BUFF_DEFS_CLEARED_BY_DEATH
+                and not (actor == source and definition in OUTLIVES_NATIVE_SELF_DEFS)
+            )
             if (
                 definition in DEATH_CLEAR_INVENTORY_DEFS
                 and actor == source and bits == INFINITE_DURATION_BITS

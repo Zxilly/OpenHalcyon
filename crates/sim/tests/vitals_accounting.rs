@@ -36,15 +36,47 @@ fn blank_non_code(source: &str) -> String {
                 .position(|byte| *byte == b'\n')
                 .map_or(bytes.len(), |n| at + n)
         } else if rest.starts_with(b"/*") {
-            rest.windows(2)
-                .position(|pair| pair == b"*/")
-                .map_or(bytes.len(), |n| at + n + 2)
+            let mut end = at + 2;
+            let mut depth = 1_u32;
+            while end + 1 < bytes.len() && depth > 0 {
+                if &bytes[end..end + 2] == b"/*" {
+                    depth += 1;
+                    end += 2;
+                } else if &bytes[end..end + 2] == b"*/" {
+                    depth -= 1;
+                    end += 2;
+                } else {
+                    end += 1;
+                }
+            }
+            if depth > 0 { bytes.len() } else { end }
+        } else if rest[0] == b'r'
+            && let Some(hashes) = rest[1..].iter().position(|&b| b != b'#')
+            && rest.get(1 + hashes) == Some(&b'"')
+        {
+            let mut end = at + 2 + hashes;
+            while end < bytes.len() {
+                if bytes[end] == b'"'
+                    && bytes[end + 1..].len() >= hashes
+                    && bytes[end + 1..end + 1 + hashes].iter().all(|&b| b == b'#')
+                {
+                    end += 1 + hashes;
+                    break;
+                }
+                end += 1;
+            }
+            end.min(bytes.len())
         } else if rest[0] == b'"' {
             let mut end = at + 1;
             while end < bytes.len() && bytes[end] != b'"' {
                 end += if bytes[end] == 92 { 2 } else { 1 };
             }
             (end + 1).min(bytes.len())
+        } else if rest.starts_with(b"b'\"'")
+            || rest.starts_with(b"b'{'")
+            || rest.starts_with(b"b'}'")
+        {
+            at + 4
         } else if rest.starts_with(b"'\"'") || rest.starts_with(b"'{'") || rest.starts_with(b"'}'")
         {
             at + 3
