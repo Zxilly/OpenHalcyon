@@ -12,14 +12,15 @@ use crate::{Message, Opcode, Room, RoomPhase};
 use halcyon_data::{EntityTemplate, GameData};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
-    ActorDeadBody, ActorResource, ActorRespawnBody, BuffApplication, BuffChange, BuffDefinition,
-    BuffExtras, BuffPrefix, ClearAbilityOverrideBody, DeathBody, DestroyEntityBody,
+    ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
+    BuffDefinition, BuffExtras, BuffPrefix, ClearAbilityOverrideBody, DeathBody, DestroyEntityBody,
     EntitySpawnBody, Fields, ForcedMove, HeroDeathState, HeroSpawnBody, ImpactBody, LevelUpBody,
     MoveAndFaceBody, MoveToBody, OverrideAbilityBody, PositionBody, ResourceChange, ServerMoveBody,
     StopActorBody, TeleportToBody,
 };
 use halcyon_sim::{
-    AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, Position, TICK_HZ,
+    AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, NativeItemStat, Position,
+    TICK_HZ,
 };
 use halcyon_types::{MatchHost, Reservation};
 use std::{
@@ -288,7 +289,35 @@ impl WireActorView {
             self.fortified -= fortified;
             damage -= fortified;
         }
-        self.hp = (self.hp - damage).max(0.);
+        // Heals carry their full amount even when the bar cannot take it.
+        let limit = self.full.map_or(f32::MAX, |full| full.hp);
+        self.hp = (self.hp - damage).clamp(0., limit);
+    }
+
+    /// A flat item bonus changes both the pool and its maximum. The client
+    /// receives no separate `0x041D` for it.
+    fn item_pool(&mut self, change: AttributeChange) {
+        let is = |stat: NativeItemStat| {
+            change.index == stat.wire_index() && change.layer == stat.layer()
+        };
+        let alive = self.life == ClientLifeState::Alive;
+        let (value, maximum) = if is(NativeItemStat::Health) {
+            (&mut self.hp, self.full.as_mut().map(|full| &mut full.hp))
+        } else if is(NativeItemStat::Energy) {
+            (
+                &mut self.energy,
+                self.full.as_mut().map(|full| &mut full.energy),
+            )
+        } else {
+            return;
+        };
+        let limit = maximum.map_or(f32::MAX, |maximum| {
+            *maximum = (*maximum + change.value).max(0.);
+            *maximum
+        });
+        if alive {
+            *value = (*value + change.value).clamp(0., limit);
+        }
     }
 
     /// Persistent instances must match one for one. A timed aura is renewed by
@@ -575,6 +604,13 @@ impl WireClientModel {
                 .get_mut(&LevelUpBody::read_body(body).unwrap().actor)
             {
                 actor.full = None;
+            }
+        } else if message.is(Opcode::ModifyActorAttribute) {
+            if let Some(change) = AttributeChange::read(message)
+                && change.set_mode == 0
+                && let Some(actor) = self.actors.get_mut(&change.actor)
+            {
+                actor.item_pool(change);
             }
         } else if message.is(Opcode::OverrideAbility) {
             let change = OverrideAbilityBody::read_body(body).unwrap();
@@ -1102,7 +1138,11 @@ impl Client {
         );
         self.model
             .ingest_delivery(&batch, &reservation.rewritten(&batch).unwrap(), tick);
-        if self.queue == KnownQueue::BlitzBotsSolo {
+        // Both queues mask hidden enemies when a seat rejoins.
+        if matches!(
+            self.queue,
+            KnownQueue::BlitzBotsSolo | KnownQueue::CasualAral
+        ) {
             self.model.fog = self
                 .model
                 .actors
@@ -1590,14 +1630,10 @@ const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
     (EntityTemplate::Baron, Field::Energy),
     (EntityTemplate::Baron, Field::Hp),
     (EntityTemplate::Gwen, Field::Energy),
-    (EntityTemplate::Gwen, Field::Hp),
     (EntityTemplate::Idris, Field::Hp),
-    (EntityTemplate::Lance, Field::Hp),
     (EntityTemplate::Lyra, Field::Energy),
     (EntityTemplate::Lyra, Field::Hp),
     (EntityTemplate::Malene, Field::Hp),
-    (EntityTemplate::Ringo, Field::Energy),
-    (EntityTemplate::Samuel, Field::Energy),
     (EntityTemplate::Sanfeng, Field::Fortified),
     (EntityTemplate::Tony, Field::Hp),
 ];
@@ -1678,6 +1714,66 @@ fn grant_with_extras(
     }
     .to_message()
     .unwrap()
+}
+
+#[test]
+fn positive_health_impact_clamps_to_full_hp() {
+    const HEAL: f32 = 35.;
+    let mut model = declared_hero();
+    model.actors.get_mut(&FIRST_HERO_ACTOR).unwrap().hp = 90.;
+    let mut heal = [0; ImpactBody::BODY_LEN];
+    ImpactBody {
+        target: FIRST_HERO_ACTOR,
+        source: FIRST_HERO_ACTOR,
+        operand: HEAL,
+        word: 0,
+        byte: 0,
+        flag: 0,
+    }
+    .write_body(&mut heal)
+    .unwrap();
+    model.ingest(&[Message::known(Opcode::HealthImpact, heal)], 1);
+    assert_eq!(model.actors[&FIRST_HERO_ACTOR].hp, 100.);
+}
+
+#[test]
+fn item_health_and_energy_attribute_deltas_raise_both_pool_and_maximum() {
+    const START: Resources = Resources {
+        hp: 100.,
+        energy: 200.,
+    };
+    let change = |stat: NativeItemStat, value: f32| {
+        let mut body = [0; AttributeChange::BODY_LEN];
+        AttributeChange {
+            actor: FIRST_HERO_ACTOR,
+            source: FIRST_HERO_ACTOR,
+            value,
+            index: stat.wire_index(),
+            layer: stat.layer(),
+            set_mode: 0,
+        }
+        .write_body(&mut body)
+        .unwrap();
+        Message::known(Opcode::ModifyActorAttribute, body)
+    };
+    let items = [
+        change(NativeItemStat::Health, 200.),
+        change(NativeItemStat::Energy, 150.),
+    ];
+    for (life, hp, energy) in [
+        (ClientLifeState::Alive, 260., 190.),
+        (ClientLifeState::Dead, 60., 40.),
+    ] {
+        let mut model = declared_hero();
+        let actor = model.actors.get_mut(&FIRST_HERO_ACTOR).unwrap();
+        (actor.life, actor.hp, actor.energy) = (life, 60., 40.);
+        actor.full = Some(START);
+        model.ingest(&items, 1);
+        let actor = &model.actors[&FIRST_HERO_ACTOR];
+        let full = actor.full.as_ref().unwrap();
+        assert_eq!((full.hp, full.energy), (300., 350.));
+        assert_eq!((actor.hp, actor.energy), (hp, energy));
+    }
 }
 
 #[test]
@@ -1941,7 +2037,7 @@ async fn modern_learn_delivers_glaive_rank_and_crit_delta_to_the_owner() {
         let index = batch.iter().position(|m| *m == rank).unwrap();
         let delta = &batch[index + 1];
         assert!(delta.is(Opcode::ModifyActorAttribute));
-        let crit = halcyon_protocol::AttributeChange::read_exact_or_padded(&delta.body).unwrap();
+        let crit = AttributeChange::read_exact_or_padded(&delta.body).unwrap();
         assert_eq!(crit.actor, FIRST_HERO_ACTOR);
         assert_eq!(
             crit.index,
