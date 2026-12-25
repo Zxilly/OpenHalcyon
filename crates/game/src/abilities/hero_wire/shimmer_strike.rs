@@ -368,6 +368,8 @@ pub(super) fn collect(
                     source,
                     host,
                     instance: orbit.host_buff,
+                    last_instance: orbit.stamina,
+                    healed_host: !hostile && heal_fraction > 0.,
                 });
                 state.shimmer.insert(source, orbit);
             }
@@ -485,6 +487,8 @@ pub(super) enum Placement {
         source: u32,
         host: u32,
         instance: u32,
+        last_instance: u32,
+        healed_host: bool,
     },
     FinalPulse {
         source: u32,
@@ -509,6 +513,7 @@ impl Placement {
                 source,
                 host,
                 instance,
+                ..
             } => (
                 source,
                 host,
@@ -547,6 +552,75 @@ impl Placement {
             .find(|h| (h.source, h.target, h.effect) == (source, target, effect))
         {
             edits.push(Edit::Cast { hit: *hit, anchor });
+        }
+    }
+
+    /// If same-tick damage landed on Idris (or a healed allied host) in phase 4
+    /// before `IdrisAttach` executed in simulation, move the atomic `IdrisAttach`
+    /// packet group (which carries the `0x041E` heal) into phase 4 at the exact
+    /// event split so the client subtracts the damage before applying the heal.
+    pub(super) fn defer_after_earlier_damage(&self, frame: &mut crate::replication::SeatTickFrame) {
+        use halcyon_protocol::{Fields, ImpactBody, Opcode};
+        let Self::Attach {
+            source,
+            host,
+            instance,
+            last_instance,
+            healed_host,
+        } = *self
+        else {
+            return;
+        };
+        let Some(&(_, raw_split)) = frame
+            .shimmer_attach_splits
+            .iter()
+            .find(|&&(id, _)| id == source)
+        else {
+            return;
+        };
+        let split = raw_split.min(frame.phase4_impacts_health.len());
+        let source_wire = actor(source);
+        let host_wire = actor(host);
+        let has_earlier_damage = frame.phase4_impacts_health[..split].iter().any(|m| {
+            m.is(Opcode::HealthImpact)
+                && ImpactBody::read_body(&m.body).is_ok_and(|impact| {
+                    impact.operand < 0.0
+                        && (impact.target == source_wire
+                            || (healed_host && impact.target == host_wire))
+                })
+        });
+        if !has_earlier_damage {
+            return;
+        }
+        let matches_instance = |m: &Message, wanted: u32| {
+            matches!(
+                m.known_opcode(),
+                Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended)
+            ) && matches!(m.fields(), Ok(Fields::BuffApplication(app)) if app.prefix.instance == wanted)
+        };
+        let Some(start) = frame
+            .phase3_cast_launch
+            .iter()
+            .position(|m| matches_instance(m, instance))
+        else {
+            return;
+        };
+        let Some(end) = frame
+            .phase3_cast_launch
+            .iter()
+            .skip(start)
+            .position(|m| matches_instance(m, last_instance))
+            .map(|offset| start + offset)
+        else {
+            return;
+        };
+        let group: Vec<Message> = frame.phase3_cast_launch.drain(start..=end).collect();
+        let inserted = group.len();
+        frame.phase4_impacts_health.splice(split..split, group);
+        for (_, other_split) in &mut frame.shimmer_attach_splits {
+            if *other_split > split {
+                *other_split += inserted;
+            }
         }
     }
 }
@@ -626,5 +700,79 @@ mod tests {
         assert_eq!(seats[0].phase3_cast_launch, group(&[99564, 99567, 99578]));
         assert_eq!(seats[1].phase4_impacts_health, earlier);
         assert_eq!(seats[1].phase3_cast_launch, group(&[99564, 99578]));
+    }
+
+    #[test]
+    fn attach_defers_past_earlier_same_tick_damage_on_idris() {
+        let host_buff = 40_001;
+        let stamina = 40_002;
+        let earlier_hit = Message::health_impact(
+            actor(1),
+            actor(2),
+            -384.62,
+            HEAL_PRESENTATION,
+            HealthImpactType::Weapon.raw(),
+            0,
+        );
+        let idris_heal = Message::health_impact(
+            actor(1),
+            actor(1),
+            1287.82,
+            HEAL_PRESENTATION,
+            HealthImpactType::Weapon.raw(),
+            0,
+        );
+        let later_other_hit = Message::health_impact(
+            actor(3),
+            actor(2),
+            -120.0,
+            HEAL_PRESENTATION,
+            HealthImpactType::Weapon.raw(),
+            0,
+        );
+        let attach_group = vec![
+            packets::grant_effect(
+                actor(2),
+                actor(1),
+                host_buff,
+                Def::IdrisCAttachedEnemy,
+                INFINITE,
+                None,
+            ),
+            idris_heal.clone(),
+            grant(1, stamina, Def::IdrisStaminaPaused, ACTION_DURATION),
+        ];
+        let mut plan = AbilityTickFrames::default();
+        plan.shimmer.push(Placement::Attach {
+            source: 1,
+            host: 2,
+            instance: host_buff,
+            last_instance: stamina,
+            healed_host: false,
+        });
+        let mut damaged = SeatTickFrame {
+            phase3_cast_launch: attach_group.clone(),
+            phase4_impacts_health: vec![earlier_hit.clone(), later_other_hit.clone()],
+            shimmer_attach_splits: vec![(1, 1)],
+            ..Default::default()
+        };
+        let mut undamaged = SeatTickFrame {
+            phase3_cast_launch: attach_group.clone(),
+            phase4_impacts_health: vec![later_other_hit.clone()],
+            shimmer_attach_splits: vec![(1, 1)],
+            ..Default::default()
+        };
+        let mut seats = [damaged.clone(), undamaged.clone()];
+        plan.place_contacts(true, &mut seats);
+        // Seat 0 had earlier damage to Idris: attach group (with heal) must follow it
+        // and stay ahead of later phase-4 hits.
+        assert!(seats[0].phase3_cast_launch.is_empty());
+        assert_eq!(seats[0].phase4_impacts_health[0], earlier_hit);
+        assert_eq!(&seats[0].phase4_impacts_health[1..4], &attach_group[..]);
+        assert_eq!(seats[0].phase4_impacts_health[4], later_other_hit);
+        // Seat 1 had no earlier damage on Idris: attach group stays in phase 3.
+        assert_eq!(seats[1].phase3_cast_launch, attach_group);
+        assert_eq!(seats[1].phase4_impacts_health, vec![later_other_hit]);
+        let _ = (&mut damaged, &mut undamaged);
     }
 }

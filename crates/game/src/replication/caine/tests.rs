@@ -568,3 +568,34 @@ fn caine_last_rites_markers_are_per_view_and_clear_once_on_recovery() {
         include_str!("../../modes/aral/fixtures/aral_caine_markers.tsv"),
     );
 }
+
+#[tokio::test]
+async fn hidden_full_reload_on_live_clip_reveals_with_grant_not_max_stack() {
+    let shared = crate::replication::aral_tests::room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    let clip = loaded(&mut room.world);
+    let mut view = View::default();
+    let spawn = halcyon_protocol::HeroSpawnBody::new(915, 0, 1500, 1, 16).encode();
+    view.declarations(&[spawn]);
+    // Viewer last saw Caine at partial rounds on the same clip anchor; Caine
+    // then reloaded to full capacity in fog before returning to sight.
+    view.caine_ammo[0].balance = Some(Balance {
+        instance: clip.instance,
+        perk: clip.perk,
+        rounds: clip.perk.capacity() - 3,
+    });
+    let mut out = Vec::new();
+    reveal(&mut view, 1, clip, room.world.tick, &mut out);
+    assert_eq!(
+        balances(&out),
+        [(handle(clip.instance), u16::from(clip.perk.capacity()))]
+    );
+    assert!(
+        !out.iter().any(|m| m.buff_stack().is_some()),
+        "reveal at full capacity must emit 0x043F, never 0x0443 count=capacity"
+    );
+    assert_eq!(
+        view.caine_ammo[0].balance.unwrap().rounds,
+        clip.perk.capacity()
+    );
+}

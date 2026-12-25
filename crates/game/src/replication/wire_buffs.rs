@@ -438,7 +438,10 @@ impl WireBuffInstances {
                 && matches!(
                     BuffDefinition::from_raw(prefix.definition),
                     Some(
-                        BuffDefinition::RebootCooldown | BuffDefinition::GlaiveAbilityPerkBloodsong
+                        BuffDefinition::RebootCooldown
+                            | BuffDefinition::GlaiveAbilityPerkBloodsong
+                            | BuffDefinition::CaineAmmoPerk
+                            | BuffDefinition::CaineAmmoPerkTalent
                     )
                 ))
     }
@@ -1244,5 +1247,41 @@ mod tests {
             .rewritten(&checker)
             .unwrap();
         assert_eq!(wire(&rejoin), [CHECKER_ID]);
+    }
+
+    #[test]
+    fn caine_ammo_perk_outlives_death_and_keeps_handle_across_checkpoint_and_stack_updates() {
+        for def in [
+            BuffDefinition::CaineAmmoPerk,
+            BuffDefinition::CaineAmmoPerkTalent,
+        ] {
+            let table = SharedWireBuffInstances::default();
+            let internal = 3_018;
+            let grant = [application(1500, internal, def.as_raw(), PERMANENT)];
+            let initial = send(&table, &grant)[0];
+
+            // Caine dies; client keeps indefinite self-buff 1203/1204 across death.
+            table.mark_deaths(&HashSet::from([1]));
+            table.set_tick(20);
+            let boundary = table.boundary();
+            let checkpoint = table
+                .reserve_checkpoint(&grant, boundary)
+                .rewritten(&grant)
+                .unwrap();
+            assert_eq!(
+                wire(&checkpoint),
+                [initial],
+                "checkpoint must reuse live wire handle for {def:?}"
+            );
+
+            // Post-respawn 0x0443 stack decrements must still address the original handle.
+            table.set_tick(40);
+            let stack = [reference(Opcode::ModifyBuffStack, 1500, internal)];
+            assert_eq!(
+                send(&table, &stack),
+                [initial],
+                "post-death 0x0443 must reuse original handle for {def:?}"
+            );
+        }
     }
 }

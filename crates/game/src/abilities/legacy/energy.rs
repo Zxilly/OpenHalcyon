@@ -304,4 +304,186 @@ mod tests {
             }
         }
     }
+
+    #[tokio::test]
+    async fn solo_aral_ringo_hellfire_debits_energy_at_cast_start() {
+        let data = GameData::builtin();
+        let rooms = Rooms::new(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.1".into(),
+            1,
+            Some(Arc::clone(data)),
+        );
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: vec![Uuid::new_v4()],
+                mode: KnownQueue::BattleRoyaleBotsSolo.as_str().into(),
+                teams: vec![0],
+                difficulty: None,
+                talent_levels: vec![],
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.world
+            .select_hero(0, EntityTemplate::Ringo.hero_id().unwrap(), data)
+            .unwrap();
+        room.world.use_aral_lane().unwrap();
+        room.world.set_external_bot_driver(true);
+        room.world.tick = 30 * TICK_HZ;
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 4. });
+        room.world
+            .entities
+            .set_position(1, Position { x: 4., y: 4. });
+        room.world.entities.set_level(0, 6);
+        room.world.entities.set_ability_ranks(0, [2, 2, 1]);
+        let (tx, mut rx) = mpsc::channel(64);
+        room.seats[0].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        let enemy_type = room.world.entities[1].type_id;
+        room.scene_views[0].declarations(&[
+            HeroSpawnBody::new(EntityTemplate::Ringo.as_raw().into(), 0, 1500, 1, 16).encode(),
+            HeroSpawnBody::new(enemy_type.into(), 1, 1501, 1, 17).encode(),
+        ]);
+        room.visible[0].insert(1);
+        room.visible[0].insert(2);
+        let target = room.world.entities[1].id;
+        room.world
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::C,
+                    target: CastTarget::Entity(target),
+                },
+            )
+            .unwrap();
+        room.tick();
+        let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        let debit_idx = batch
+            .iter()
+            .position(|m| {
+                ResourceChange::read(m).is_some_and(|rc| {
+                    rc.actor == 1500
+                        && rc.resource() == ActorResource::Energy
+                        && rc.set_mode == 0
+                        && rc.value < 0.0
+                })
+            })
+            .expect("Ringo Hellfire Brew in BattleRoyaleBotsSolo must emit 0x041D energy debit at CastStarted");
+        let play_idx = batch
+            .iter()
+            .position(|m| m.is(Opcode::PlayTargetAbility))
+            .expect("Ringo Hellfire Brew must emit 0x0415 at CastStarted");
+        assert!(
+            debit_idx < play_idx,
+            "0x041D debit ({debit_idx}) must precede 0x0415 play ({play_idx})"
+        );
+    }
+
+    #[tokio::test]
+    async fn aral_same_tick_level_up_precedes_cast_energy_debit() {
+        let data = GameData::builtin();
+        let rooms = Rooms::new(
+            "127.0.0.1".parse().unwrap(),
+            "127.0.0.1".into(),
+            1,
+            Some(Arc::clone(data)),
+        );
+        let id = Uuid::new_v4();
+        rooms
+            .reserve(Reservation {
+                match_id: id,
+                players: (0..6).map(|_| Uuid::new_v4()).collect(),
+                mode: KnownQueue::CasualAral.as_str().into(),
+                teams: vec![0, 1, 0, 1, 0, 1],
+                difficulty: None,
+                talent_levels: vec![],
+            })
+            .unwrap();
+        let shared = rooms.room(id).unwrap();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.world
+            .select_hero(0, EntityTemplate::Magnus.hero_id().unwrap(), data)
+            .unwrap();
+        room.world.use_aral_lane().unwrap();
+        room.world.set_external_bot_driver(true);
+        // Magnus A has 0-tick windup and DebitAt::Release in ARAL, so queueing
+        // the cast right before a 1 Hz PeriodicIncome boundary runs `LevelUp`
+        // (SpawnersAndEconomy) and `CastReleased` (ActorTurns) in the same tick.
+        room.world.tick = 73 * TICK_HZ - 1;
+        room.world
+            .entities
+            .set_position(0, Position { x: 0., y: 4. });
+        room.world
+            .entities
+            .set_position(1, Position { x: 4., y: 4. });
+        room.world.entities.set_level(0, 4);
+        room.world.entities.set_ability_ranks(0, [2, 1, 0]);
+        let need = room
+            .world
+            .native_xp_required(4)
+            .expect("ARAL XP requirement for level 4");
+        room.world.entities.set_xp(0, need);
+        let mut vitals = room.world.entities.vitals(0);
+        vitals.energy = (vitals.max_energy * 0.5).max(100.0);
+        room.world.entities.set_vitals(0, vitals);
+        let (tx, mut rx) = mpsc::channel(64);
+        room.seats[0].peers[1] = Some(Peer {
+            wire_buffs: room.wire_buff_instances.clone(),
+            generation: 1,
+            tx,
+            stalled: watch::channel(false).0,
+        });
+        let enemy_type = room.world.entities[1].type_id;
+        room.scene_views[0].declarations(&[
+            HeroSpawnBody::new(EntityTemplate::Magnus.as_raw().into(), 0, 1500, 4, 16).encode(),
+            HeroSpawnBody::new(enemy_type.into(), 1, 1501, 4, 17).encode(),
+        ]);
+        room.visible[0].insert(1);
+        room.visible[0].insert(2);
+        room.world
+            .command(
+                1,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(Position { x: 4., y: 4. }),
+                },
+            )
+            .unwrap();
+        room.tick();
+        let batch: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        let level_idx = batch
+            .iter()
+            .position(|m| m.is(Opcode::LevelUp))
+            .expect("hero 0 should emit 0x0434 LevelUp on periodic income tick");
+        let debit_idx = batch
+            .iter()
+            .position(|m| {
+                ResourceChange::read(m).is_some_and(|rc| {
+                    rc.actor == 1500
+                        && rc.resource() == ActorResource::Energy
+                        && rc.set_mode == 0
+                        && rc.value < 0.0
+                })
+            })
+            .expect("hero 0 cast must emit 0x041D energy debit");
+        assert!(
+            level_idx < debit_idx,
+            "0x0434 LevelUp ({level_idx}) must precede same-tick cast 0x041D debit ({debit_idx})"
+        );
+    }
 }

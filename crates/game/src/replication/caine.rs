@@ -162,7 +162,17 @@ pub(super) fn reveal(
     if let Some(old) = seen.take() {
         if old.instance == clip.instance {
             if old.rounds != clip.remaining {
-                out.push(stack(actor, old.instance, clip.remaining));
+                if clip.remaining == clip.perk.capacity() {
+                    out.push(grant(
+                        actor,
+                        clip.instance,
+                        clip.perk,
+                        clip.remaining,
+                        false,
+                    ));
+                } else {
+                    out.push(stack(actor, old.instance, clip.remaining));
+                }
             }
             *seen = (clip.remaining > 0).then_some(Balance {
                 instance: clip.instance,

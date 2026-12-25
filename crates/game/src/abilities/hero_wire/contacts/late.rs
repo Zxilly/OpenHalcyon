@@ -75,7 +75,24 @@ impl AbilityTickFrames {
             }
             edits.sort_by_key(Edit::position);
             for edit in edits.drain(..).rev() {
+                let pos = edit.position().0;
+                let before_len = frame.phase4_impacts_health.len();
                 edit.apply(frame);
+                let after_len = frame.phase4_impacts_health.len();
+                if before_len != after_len {
+                    for (_, split) in &mut frame.shimmer_attach_splits {
+                        if pos < *split {
+                            if after_len > before_len {
+                                *split += after_len - before_len;
+                            } else {
+                                *split = split.saturating_sub(before_len - after_len);
+                            }
+                        }
+                    }
+                }
+            }
+            for adjustment in &self.shimmer {
+                adjustment.defer_after_earlier_damage(frame);
             }
         }
         if aral && self.rise_hits.iter().any(|h| h.current) {

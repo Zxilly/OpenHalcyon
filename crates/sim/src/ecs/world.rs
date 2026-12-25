@@ -3957,6 +3957,9 @@ impl Room<'_> {
                 .blitz
                 .as_deref()
                 .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard);
+            let passive_regen_done = is_hero
+                && self.is_5v5_enabled()
+                && self.entities.combat_clock(i).passive_regen_tick == self.state.tick;
             if is_hero && standard_blitz {
                 if self.state.tick.is_multiple_of(TICK_HZ) && vitals.hp < vitals.max_hp {
                     let before = vitals.hp;
@@ -3969,7 +3972,9 @@ impl Room<'_> {
                         .into(),
                     );
                 }
-            } else if e.kind == Kind::Minion || (is_hero && !self.uses_aral_regen()) {
+            } else if !passive_regen_done
+                && (e.kind == Kind::Minion || (is_hero && !self.uses_aral_regen()))
+            {
                 let before = vitals.hp;
                 vitals.hp = (vitals.hp + regen / TICK_HZ as f32).min(vitals.max_hp);
                 // In 3v3 Halcyon Fold and 5v5 Sovereign's Rise (with hero kits),
@@ -4057,7 +4062,7 @@ impl Room<'_> {
                     );
                 }
             }
-            if is_hero && !self.uses_aral_regen() {
+            if is_hero && !self.uses_aral_regen() && !passive_regen_done {
                 let energy_before = vitals.energy;
                 let energy_regen_per_sec = e.item_stats.energy_regen
                     + e.stats

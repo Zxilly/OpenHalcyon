@@ -448,13 +448,54 @@ pub(crate) fn recordable_dash(m: &Message) -> bool {
         })
 }
 
+#[cfg(test)]
 pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
+    publish_before_impacts_inner(room, events, false);
+}
+
+pub(crate) fn publish_before_impacts_for_tick(room: &mut Room, events: &[Event]) {
+    publish_before_impacts_inner(room, events, true);
+}
+
+fn legacy_event_actor(event: &Event) -> Option<u32> {
+    match *event {
+        Event::Combat(
+            CombatEvent::CastStarted { source, .. }
+            | CombatEvent::CastReleased { source, .. }
+            | CombatEvent::Cast { source, .. },
+        ) => Some(source),
+        Event::HeroAbility(
+            HeroAbilityEvent::HellfireStarted { source, .. }
+            | HeroAbilityEvent::VaryaSpearStarted { source, .. }
+            | HeroAbilityEvent::VaryaStormStarted { source, .. }
+            | HeroAbilityEvent::VaryaDash { source, .. }
+            | HeroAbilityEvent::AmaelKick { source, .. }
+            | HeroAbilityEvent::ChillWinds { source, .. }
+            | HeroAbilityEvent::Skedaddle { source, .. },
+        ) => Some(source),
+        _ => None,
+    }
+}
+
+fn publish_before_impacts_inner(room: &mut Room, events: &[Event], defer_after_level: bool) {
     if !room.legacy_aral() {
         return;
     }
+    room.ability_wire.deferred_legacy_casts.clear();
+    room.ability_wire.defer_legacy_event = None;
+    let mut leveled_actors = std::collections::HashSet::new();
     hero_wire::varya::expire(&mut room.ability_wire, room.world.tick);
     legacy::learned::publish(room, events);
     for (index, event) in events.iter().enumerate() {
+        if defer_after_level
+            && let Event::Progression(halcyon_sim::ProgressionEvent::Level { id, .. }) = *event
+        {
+            leveled_actors.insert(id);
+        }
+        let defer = defer_after_level
+            && !leveled_actors.is_empty()
+            && legacy_event_actor(event).is_some_and(|actor| leveled_actors.contains(&actor));
+        room.ability_wire.defer_legacy_event = defer.then_some(index);
         if !legacy::recasts::publish(room, &events[index..]) {
             energy::publish(room, event);
         }
@@ -560,6 +601,7 @@ pub(crate) fn publish_before_impacts(room: &mut Room, events: &[Event]) {
             chill_winds::publish(room, source, position, heading, events);
         }
         skedaddle::publish(room, event, events);
+        room.ability_wire.defer_legacy_event = None;
     }
     legacy::followups::tick(room);
 }
@@ -576,6 +618,38 @@ fn publish_projected(
     frames: &[Message],
     project: impl Fn(&crate::replication::slots::tower_aggro::View) -> Option<Batch>,
 ) {
+    if let Some(event_index) = room.ability_wire.defer_legacy_event {
+        let legacy = room.legacy_aral();
+        let mut seat_batches = Vec::new();
+        for (i, seat) in room.seats.iter().enumerate() {
+            let team = usize::from(room.world.entities[i].team);
+            if seat.scene_events_ready()
+                && actors.iter().all(|id| {
+                    room.scene_views[i].knows(*id) && (!legacy || room.visible[team].contains(id))
+                })
+                && seat.gameplay_peer().is_some()
+            {
+                let records = project(&room.scene_views[i]).unwrap_or_else(|| frames.to_vec());
+                seat_batches.push((i, records));
+            }
+        }
+        let observer_batches = room.collect_observer_projections(|view| {
+            actors
+                .iter()
+                .all(|&id| view.knows(id))
+                .then(|| project(view).unwrap_or_else(|| frames.to_vec()))
+        });
+        if !seat_batches.is_empty() || !observer_batches.is_empty() {
+            room.ability_wire
+                .deferred_legacy_casts
+                .push(hero_wire::DeferredLegacyCast {
+                    event_index,
+                    seat_batches,
+                    observer_batches,
+                });
+        }
+        return;
+    }
     publish_projected_to_seats(room, actors, frames, &project);
     room.project_observer_views(|view, _| {
         actors

@@ -51,6 +51,9 @@ pub(crate) struct SeatTickFrame {
     pub(crate) visible_deaths: Vec<u32>,
     /// Causal positions in phase 4, recorded only for late contact projections.
     pub(crate) delivered: Vec<impact::Delivered>,
+    /// Phase-4 offsets at the exact simulation position of each `IdrisAttach`
+    /// (`(source, offset)`), used when earlier same-tick damage precedes the heal.
+    pub(crate) shimmer_attach_splits: Vec<(u32, usize)>,
     /// A missile cannot leave the muzzle before the release that owns it.
     pub(crate) displaced_shots: Vec<halcyon_sim::ProjectileId>,
     pub(crate) impact_prelude: Option<impact::Prelude>,
@@ -62,6 +65,9 @@ pub(crate) struct SeatTickFrame {
     /// Phase 2: Forced moves (`0x0403`/`0x0409(1)`/`0x0402`), unified movement projector
     /// (`0x03F8`/`0x03F9`/`0x03FB(0)`), protective `0x042E`, lane routes and tower aggro.
     pub(crate) phase2_movement: Batch,
+    /// Pre-cast economy progression (`XpGain`/`EnergyRestored`/`LevelUp`) that ran in
+    /// `SpawnersAndEconomy` before a same-tick `ActorTurns` cast debit in Phase 3.
+    pub(crate) phase2b_pre_cast_progress: Batch,
     /// Phase 3: Basic attack releases, NPC/hero projectiles (`0x040D`/`0x040E`/`0x040F`),
     /// ability cast start & launch (`0x0415`/`0x0416`, child `0x03F2`, startup buffs, `0x0428`),
     /// and `AttackReveal` buffs.
@@ -109,12 +115,14 @@ impl SeatTickFrame {
         let phase1_len = self.phase1_declare_aoi.len();
         let len = phase1_len
             + self.phase2_movement.len()
+            + self.phase2b_pre_cast_progress.len()
             + self.phase3_cast_launch.len()
             + self.phase4_impacts_health.len()
             + self.phase5_cleanup_clock.len();
         let mut out = Vec::with_capacity(len);
         out.extend(self.phase1_declare_aoi);
         out.extend(self.phase2_movement);
+        out.extend(self.phase2b_pre_cast_progress);
         out.extend(self.phase3_cast_launch);
         out.extend(self.phase4_impacts_health);
         out.extend(self.phase5_cleanup_clock);
@@ -2823,6 +2831,38 @@ impl Room {
                 );
             }
         }
+        // In non-legacy modes, casts emit their energy debit in Phase 3 while
+        // `SpawnersAndEconomy` progression normally lands in Phase 4. If a hero
+        // levels up before casting on the same tick, stage its pre-cast
+        // progression before Phase 3 so `0x0434 LevelUp` precedes the debit.
+        let mut pre_cast_level_cutoff: std::collections::HashMap<u32, usize> =
+            std::collections::HashMap::new();
+        if !legacy_aral {
+            let mut last_level: std::collections::HashMap<u32, usize> =
+                std::collections::HashMap::new();
+            for (idx, event) in frame.events.iter().enumerate() {
+                match *event {
+                    Event::Progression(ProgressionEvent::Level { id, .. }) => {
+                        last_level.insert(id, idx);
+                    }
+                    Event::Combat(
+                        CombatEvent::CastStarted { source, .. }
+                        | CombatEvent::CastReleased { source, .. }
+                        | CombatEvent::Cast { source, .. },
+                    )
+                    | Event::HeroAbility(
+                        HeroAbilityEvent::HellfireStarted { source, .. }
+                        | HeroAbilityEvent::VaryaSpearStarted { source, .. }
+                        | HeroAbilityEvent::VaryaStormStarted { source, .. },
+                    ) => {
+                        if let Some(&lvl_idx) = last_level.get(&source) {
+                            pre_cast_level_cutoff.insert(source, lvl_idx);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         for step in frame.contacts.iter() {
             let (ev_idx, ev) = match step {
                 contacts::Step::Event(index, event) => (index, event),
@@ -2863,6 +2903,37 @@ impl Room {
                     continue;
                 }
             };
+            if legacy_aral && !self.ability_wire.deferred_legacy_casts.is_empty() {
+                let mut has_match = false;
+                for deferred in &self.ability_wire.deferred_legacy_casts {
+                    if deferred.event_index == ev_idx {
+                        if !has_match {
+                            SeatTickFrame::flush_impacts(
+                                &mut phase4_shared,
+                                &team_seats,
+                                seat_frames,
+                            );
+                            has_match = true;
+                        }
+                        for (seat, batch) in &deferred.seat_batches {
+                            if team_seats.contains(seat) {
+                                seat_frames[*seat]
+                                    .phase4_impacts_health
+                                    .extend(batch.iter().cloned());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Event::HeroAbility(HeroAbilityEvent::IdrisAttach { source, .. }) = *ev {
+                SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                for &seat in &team_seats {
+                    let split = seat_frames[seat].phase4_impacts_health.len();
+                    seat_frames[seat]
+                        .shimmer_attach_splits
+                        .push((source, split));
+                }
+            }
             if matches!(ev, Event::Combat(CombatEvent::ForcedMove { .. })) {
                 pending_motion.project(
                     ev_idx,
@@ -3226,6 +3297,24 @@ impl Room {
             // fogged enemies from `known(id)`. Passive payments (c65272bb),
             // level-ups (0x0434), and credit for a projectile still in flight
             // continue on already-declared heroes without making them visible.
+            let pre_cast_progress_actor = (!pre_cast_level_cutoff.is_empty())
+                .then(|| match *ev {
+                    Event::Progression(
+                        ProgressionEvent::XpGain { id, .. }
+                        | ProgressionEvent::GoldAward { id, .. }
+                        | ProgressionEvent::PassiveIncomePulse { id, .. }
+                        | ProgressionEvent::HealthRegenerated { id, .. }
+                        | ProgressionEvent::EnergyRestored { id, .. }
+                        | ProgressionEvent::Level { id, .. },
+                    ) if pre_cast_level_cutoff
+                        .get(&id)
+                        .is_some_and(|&lvl_idx| ev_idx <= lvl_idx) =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                })
+                .flatten();
             let aral_solo = frame.profile.mode == ReplicationMode::AralSolo;
             if ((full_broadcast && self.world.is_5v5_enabled()) || aral_solo)
                 && let Event::Progression(
@@ -3248,15 +3337,72 @@ impl Room {
                 } else {
                     &team_seats
                 };
-                SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                if pre_cast_progress_actor.is_none() {
+                    SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
+                }
                 for &seat in seats {
                     if !self.scene_views[seat].knows(id) || partial_spawns.contains(&(seat, id)) {
                         continue;
                     }
-                    let out = &mut seat_frames[seat].phase4_impacts_health;
+                    let out = if pre_cast_progress_actor.is_some() {
+                        &mut seat_frames[seat].phase2b_pre_cast_progress
+                    } else {
+                        &mut seat_frames[seat].phase4_impacts_health
+                    };
                     hero_progress::append_declared_award(&self.world, out, ev);
                 }
                 continue;
+            }
+            if pre_cast_progress_actor.is_some() {
+                let mut staged = Batch::new();
+                if hero_progress::append(&self.world, &mut staged, ev, |id| {
+                    !newly_declared.contains(&id)
+                        && (known(id)
+                            || self.world.entities.gameplay_index(id).is_some_and(|i| {
+                                let actor = &self.world.entities[i];
+                                actor.kind == Kind::Hero
+                                    && actor.team == viewer_team
+                                    && !previous.contains(&id)
+                            }))
+                }) {
+                    for &seat in &team_seats {
+                        seat_frames[seat]
+                            .phase2b_pre_cast_progress
+                            .extend(staged.iter().cloned());
+                    }
+                    continue;
+                }
+                if let Event::Progression(ProgressionEvent::GoldAward { id, amount, reward }) = *ev
+                {
+                    if known(id)
+                        || self.world.entities.gameplay_index(id).is_some_and(|index| {
+                            let actor = &self.world.entities[index];
+                            actor.kind == Kind::Hero && actor.team == viewer_team
+                        })
+                    {
+                        let msg = hero_progress::reward_change(
+                            id,
+                            amount as f32,
+                            halcyon_protocol::ActorResource::SpendableGold,
+                            reward,
+                        );
+                        for &seat in &team_seats {
+                            seat_frames[seat]
+                                .phase2b_pre_cast_progress
+                                .push(msg.clone());
+                        }
+                    }
+                    continue;
+                }
+                if matches!(ev, Event::Progression(ProgressionEvent::Level { .. })) {
+                    messages::append_combat(&mut staged, &self.world, ev, known);
+                    for &seat in &team_seats {
+                        seat_frames[seat]
+                            .phase2b_pre_cast_progress
+                            .extend(staged.iter().cloned());
+                    }
+                    continue;
+                }
             }
             if hero_progress::append(&self.world, &mut phase4_shared, ev, |id| {
                 !newly_declared.contains(&id)

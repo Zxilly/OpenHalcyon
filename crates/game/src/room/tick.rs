@@ -271,7 +271,7 @@ impl Room {
         let after_purchases = self.publish_aral_items(&events);
         self.record_combat_metrics(&events);
         if legacy {
-            abilities::publish_before_impacts(self, &events);
+            abilities::publish_before_impacts_for_tick(self, &events);
             abilities::hero_wire::lorelai::prepare_snaps(
                 &self.world,
                 &mut self.ability_wire,
@@ -290,6 +290,7 @@ impl Room {
         // 4. Impacts, Health & Deaths -> 5. Cleanup & Clock.
         let mut seat_frames =
             self.project_replication_frames(&contacts, &actor_deltas, &team_camps, &releases);
+        self.ability_wire.deferred_legacy_casts.clear();
         let reactions =
             legacy.then(|| abilities::hero_wire::prepare_aral(self, &contacts, &seat_frames));
         if let Some(frame) = observers {

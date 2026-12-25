@@ -1093,6 +1093,14 @@ struct ActiveChurnwalkerChain {
     expires_tick: u64,
 }
 
+/// Legacy ARAL cast batch deferred past a same-tick `ProgressionEvent::Level`
+/// for the same actor so the client scales energy before debiting the cast cost.
+pub(crate) struct DeferredLegacyCast {
+    pub(crate) event_index: usize,
+    pub(crate) seat_batches: Vec<(usize, Vec<Message>)>,
+    pub(crate) observer_batches: Vec<(uuid::Uuid, Vec<Message>)>,
+}
+
 /// Room-wide authoritative ability wire state (decoupled from `seats[0]`).
 pub(crate) struct AbilityWireState {
     queue: Option<KnownQueue>,
@@ -1175,6 +1183,8 @@ pub(crate) struct AbilityWireState {
     recasts: Vec<ActiveRecast>,
     global_reveal_until: BTreeMap<u32, u64>,
     global_true_sight_until: BTreeMap<u32, u64>,
+    pub(in crate::abilities) defer_legacy_event: Option<usize>,
+    pub(crate) deferred_legacy_casts: Vec<DeferredLegacyCast>,
 }
 
 impl Default for AbilityWireState {
@@ -1254,6 +1264,8 @@ impl Default for AbilityWireState {
             recasts: Vec::new(),
             global_reveal_until: BTreeMap::new(),
             global_true_sight_until: BTreeMap::new(),
+            defer_legacy_event: None,
+            deferred_legacy_casts: Vec::new(),
         }
     }
 }
@@ -5517,6 +5529,13 @@ fn collect_event_frames(
                 cast_released_slots.insert(key);
                 state.cast_started.remove(&key);
             }
+            Event::HeroAbility(HeroAbilityEvent::VaryaSpearStarted { source, cost, .. })
+                if scope != ProjectileScope::Aral && cost > 0.0 =>
+            {
+                state
+                    .cast_payments
+                    .insert((source, DataAbilitySlot::A), cost);
+            }
             Event::HeroAbility(HeroAbilityEvent::VoxPulse { ref slowed, .. }) => {
                 impact_slows.extend(slowed.iter().copied());
             }
@@ -5887,9 +5906,9 @@ fn collect_event_frames(
             }) => {
                 if let Some(cost) = energy_spent {
                     let key = (source, data_slot(slot));
-                    if world.is_5v5_enabled() {
+                    if world.is_5v5_enabled() || world.is_aral_lane() {
                         state.cast_payments.insert(key, cost);
-                    } else if !world.is_aral_lane() {
+                    } else {
                         state.blitz_paid_casts.insert(key);
                     }
                 }

@@ -3219,6 +3219,107 @@ mod tests {
         world
     }
 
+    #[test]
+    fn five_v_five_level_up_flushes_pending_regen_before_level_event() {
+        let mut world = drained_5v5_world(Position { x: 0., y: 0. });
+        let id = world.entities[0].id;
+        // 5v5 PeriodicIncome starts at 40s; begin right on a 1 Hz boundary after that.
+        world.tick = 40 * TICK_HZ;
+        // Advance 19 ticks so pending HP and energy regen accumulate in `vitals`
+        // without having emitted their 1 Hz wire events yet.
+        for _ in 0..(TICK_HZ - 1) {
+            world.step();
+        }
+        assert!(world.entities.pending_hp_regen(0) > 0.0);
+        assert!(world.entities.pending_energy_regen(0) > 0.0);
+        // Simulate what a client knows right before tick 20 (missing pending regen).
+        let client_hp_before = world.entities.hp(0) - world.entities.pending_hp_regen(0);
+        let client_en_before = world.entities.energy(0) - world.entities.pending_energy_regen(0);
+        let old_max_hp = world.entities.max_hp(0);
+        let old_max_en = world.entities.max_energy(0);
+        let growth = world.entities[0].stats.growth;
+        // Put hero 0 at XP >= threshold so tick 20's PeriodicIncome triggers LevelUp.
+        let need = world
+            .native_xp_required(world.entities.level(0))
+            .expect("5v5 XP threshold");
+        world.entities.set_xp(0, need);
+
+        let events = world.step();
+        let level_pos = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Event::Progression(crate::ProgressionEvent::Level { id: who, .. }) if *who == id
+                )
+            })
+            .expect("hero 0 should level up on 1 Hz PeriodicIncome");
+        let hp_regen_pos = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Event::Progression(crate::ProgressionEvent::HealthRegenerated { id: who, .. })
+                        if *who == id
+                )
+            })
+            .expect("5v5 level-up tick must flush pending HP regen");
+        let en_regen_pos = events
+            .iter()
+            .position(|e| {
+                matches!(
+                    e,
+                    Event::Progression(crate::ProgressionEvent::EnergyRestored { id: who, .. })
+                        if *who == id
+                )
+            })
+            .expect("5v5 level-up tick must flush pending energy regen");
+        assert!(
+            hp_regen_pos < level_pos && en_regen_pos < level_pos,
+            "pending regen must precede 0x0434 LevelUp (hp={hp_regen_pos}, en={en_regen_pos}, lvl={level_pos})"
+        );
+        assert_eq!(world.entities.pending_hp_regen(0), 0.0);
+        assert_eq!(world.entities.pending_energy_regen(0), 0.0);
+
+        // Replaying the wire events in order must match authoritative sim vitals.
+        let mut client_hp = client_hp_before;
+        let mut client_en = client_en_before;
+        let mut max_hp = old_max_hp;
+        let mut max_en = old_max_en;
+        for event in &events {
+            match *event {
+                Event::Progression(crate::ProgressionEvent::HealthRegenerated {
+                    id: who,
+                    delta,
+                }) if who == id => client_hp = (client_hp + delta).min(max_hp),
+                Event::Progression(crate::ProgressionEvent::EnergyRestored {
+                    id: who,
+                    amount,
+                    ..
+                }) if who == id => client_en = (client_en + amount).min(max_en),
+                Event::Progression(crate::ProgressionEvent::Level { id: who, .. }) if who == id => {
+                    client_hp =
+                        (growth.hp * (client_hp / max_hp) + client_hp).min(max_hp + growth.hp);
+                    client_en = (growth.energy * (client_en / max_en) + client_en)
+                        .min(max_en + growth.energy);
+                    max_hp += growth.hp;
+                    max_en += growth.energy;
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            (client_hp - world.entities.hp(0)).abs() < 1e-3,
+            "HP drift: client={client_hp}, sim={}",
+            world.entities.hp(0)
+        );
+        assert!(
+            (client_en - world.entities.energy(0)).abs() < 1e-3,
+            "Energy drift: client={client_en}, sim={}",
+            world.entities.energy(0)
+        );
+    }
+
     const OPEN_LANE: Position = Position { x: -5., y: 0. };
 
     #[test]

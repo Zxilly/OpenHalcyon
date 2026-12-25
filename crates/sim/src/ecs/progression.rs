@@ -204,7 +204,112 @@ impl Room<'_> {
         }
     }
 
+    /// In 5v5 Rise, passive HP/energy regen accrues into `vitals` on every
+    /// 20 Hz tick while buffering its wire delta for the 1 Hz report. When a
+    /// hero levels up in `SpawnersAndEconomy` before `ActorTurns`, flush the
+    /// buffered regen (and the current 1 Hz tick's slice at the old level)
+    /// before `apply_level_up` so the client scales the exact same pool.
+    fn flush_5v5_regen_before_level_up(&mut self, i: usize, events: &mut Vec<Event>) {
+        const MIN_NON_REPORT_FLUSH: f32 = 0.2;
+        let tick = self.state.tick;
+        let report = tick > 0 && tick.is_multiple_of(crate::TICK_HZ);
+        let id = self.entities[i].id;
+        let mut vitals = self.entities.vitals(i);
+        if report
+            && vitals.hp > 0.
+            && !self.uses_aral_regen()
+            && self.entities.combat_clock(i).passive_regen_tick != tick
+        {
+            let level = self.entities.level(i);
+            let levels = f32::from(level.saturating_sub(1));
+            let hp_regen = self.entities[i]
+                .stats
+                .physiology
+                .map_or(0., |p| p.hp_regen + levels * p.hp_regen_growth);
+            let hp_before = vitals.hp;
+            vitals.hp = (vitals.hp + hp_regen / crate::TICK_HZ as f32).min(vitals.max_hp);
+            if self.hero_kit_enabled()
+                && matches!(
+                    self.state.layout,
+                    Layout::HalcyonFold { .. } | Layout::SoloMid { .. }
+                )
+                && hp_regen > 0.
+            {
+                self.entities.combat_clock_mut(i).pending_hp_regen +=
+                    (vitals.hp - hp_before).max(0.);
+            }
+            let energy_regen = self.entities[i].item_stats.energy_regen
+                + self.entities[i]
+                    .stats
+                    .physiology
+                    .map_or(2.0, |p| p.energy_regen + levels * p.energy_regen_growth);
+            let energy_before = vitals.energy;
+            vitals.energy =
+                (vitals.energy + energy_regen / crate::TICK_HZ as f32).min(vitals.max_energy);
+            if self.hero_kit_enabled()
+                && !matches!(self.state.layout, Layout::Validation)
+                && vitals.max_energy > 1.0
+                && self.actor_secondary_resource(id).is_none()
+            {
+                self.entities.combat_clock_mut(i).pending_energy_regen +=
+                    (vitals.energy - energy_before).max(0.);
+            }
+            self.entities.set_vitals_accounted(
+                i,
+                vitals,
+                crate::ecs::actors::SilentVitalsReason::ExplicitEventEmitted,
+            );
+            self.entities.combat_clock_mut(i).passive_regen_tick = tick;
+        }
+        let hp_delta = {
+            let pending = &mut self.entities.combat_clock_mut(i).pending_hp_regen;
+            if *pending > 0. && (report || *pending >= MIN_NON_REPORT_FLUSH) {
+                std::mem::take(pending)
+            } else {
+                0.
+            }
+        };
+        if hp_delta > 0. {
+            events.push(
+                ProgressionEvent::HealthRegenerated {
+                    id,
+                    delta: hp_delta,
+                }
+                .into(),
+            );
+        }
+        let energy_delta = {
+            let pending = &mut self.entities.combat_clock_mut(i).pending_energy_regen;
+            if *pending > 0. && (report || *pending >= MIN_NON_REPORT_FLUSH) {
+                std::mem::take(pending)
+            } else {
+                0.
+            }
+        };
+        if energy_delta > 0. {
+            events.push(
+                ProgressionEvent::EnergyRestored {
+                    id,
+                    amount: energy_delta,
+                    energy: vitals.energy,
+                }
+                .into(),
+            );
+        }
+    }
+
     pub(super) fn apply_earned_levels(&mut self, i: usize, events: &mut Vec<Event>) {
+        if self.is_5v5_enabled() && self.entities[i].kind == Kind::Hero {
+            let prog = self.entities.progression(i);
+            let need = self
+                .state
+                .layout
+                .native_xp_required(prog.level)
+                .unwrap_or_else(|| 90. + 8. * f32::from(prog.level - 1));
+            if prog.level < 12 && prog.xp >= need {
+                self.flush_5v5_regen_before_level_up(i, events);
+            }
+        }
         let layout = &self.state.layout;
         let is_rebooting = self.entities.is_rebooting(i);
         let aral_bonus = (self.uses_aral_regen() && self.entities[i].kind == Kind::Hero)

@@ -196,6 +196,7 @@ enum Projection<'a> {
     Ammo(u32, halcyon_sim::CaineAmmo),
     TauntStarted(u32, crate::replication::mirror::TauntStart),
     TauntInterrupted(u32, u32),
+    DeferredLegacyCast(Vec<(Uuid, Batch)>),
 }
 
 /// Capture ordinary records before the seat pass consumes shared state.
@@ -840,6 +841,16 @@ impl Room {
                     continue;
                 }
             };
+            if aral && !self.ability_wire.deferred_legacy_casts.is_empty() {
+                for deferred in &self.ability_wire.deferred_legacy_casts {
+                    if deferred.event_index == ev_idx && !deferred.observer_batches.is_empty() {
+                        projections.push((
+                            out.len(),
+                            Projection::DeferredLegacyCast(deferred.observer_batches.clone()),
+                        ));
+                    }
+                }
+            }
             if aral
                 && let Some(update) = crate::abilities::hero_wire::impact_update::update(
                     &self.world,
@@ -1193,7 +1204,7 @@ impl Room {
         let empty = aral::stun::Interruptions::default();
         let interruptions = reactions.map_or(&empty, AralFrame::interruptions);
         let tick = self.world.tick;
-        self.observers.retain(|_, o| {
+        self.observers.retain(|&grant, o| {
             if o.live.is_none() {
                 return true;
             }
@@ -1290,6 +1301,13 @@ impl Room {
                             change,
                             out,
                         );
+                    }
+                    Projection::DeferredLegacyCast(ref batches) => {
+                        for (observer_grant, messages) in batches {
+                            if *observer_grant == grant {
+                                out.extend(messages.iter().cloned());
+                            }
+                        }
                     }
                 });
             if let Some(reactions) = reactions {
@@ -1426,6 +1444,23 @@ impl Room {
         project: impl Fn(Option<&mut tower_aggro::View>) -> Option<Batch>,
     ) {
         self.project_observer_views(|view, live| project(live.then_some(view)));
+    }
+
+    /// Collect per-observer projected batches without sending immediately (used
+    /// when a legacy ARAL cast must be spliced after a same-tick `LevelUp`).
+    pub(crate) fn collect_observer_projections(
+        &self,
+        project: impl Fn(&tower_aggro::View) -> Option<Batch>,
+    ) -> Vec<(Uuid, Batch)> {
+        let mut collected = Vec::new();
+        for (&grant, observer) in &self.observers {
+            if observer.live.is_some()
+                && let Some(batch) = project(&observer.view)
+            {
+                collected.push((grant, batch));
+            }
+        }
+        collected
     }
 
     /// Even observers without a live scene have the slots declared in their opening.
