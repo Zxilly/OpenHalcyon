@@ -184,6 +184,39 @@ class AuditProtocolTablesTests(unittest.TestCase):
             with self.subTest(variant=variant):
                 self.assertTrue(any(site.finite and site.file.endswith(path) for site in grants.direct[variant]))
 
+    def test_native_ability_table_matches_shipped_data(self):
+        root = Path(audit.__file__).resolve().parent.parent
+        heroes = audit.load_rows(root / audit.ABILITIES_FALLBACK, {"hero_id", "abilities"})
+        findings, stats = audit.audit_ability_table(audit.Tree(root), heroes)
+        self.assertEqual(findings, [])
+        self.assertEqual(stats, {"native_abilities_matched": 277, "native_abilities_total": 277})
+
+    @patch.object(audit, "NATIVE_ABILITY_COUNT", 3)
+    def test_ability_generator_preserves_helpers_and_reports_drift(self):
+        path = self.root / audit.ABILITY_TABLE
+        path.write_text("fn helper() {}\npub const NATIVE_ABILITIES: [NativeAbilityMeta; 0] = [\n];\n",
+                        encoding="utf-8")
+        args = ("--write-ability-table", "--abilities-json", self.abilities)
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        source = path.read_text(encoding="utf-8")
+        self.assertTrue(source.startswith("fn helper() {}"))
+        self.assertIn("Some([90.0, 80.0, 70.0, 70.0, 70.0])", source)
+        self.assertNotIn("0.35", source)
+        self.assertEqual(self.run_cli(*args)[0], 0)
+        self.assertEqual(path.read_text(encoding="utf-8"), source)
+        path.write_text(source.replace("90.0", "91.0"), encoding="utf-8")
+        drift = self.find("native_ability_table_drift")
+        self.assertEqual(drift["Ability__Hero__C"]["severity"], "error")
+        path.write_text(source.replace("; 3]", "; 4]"), encoding="utf-8")
+        self.assertEqual(self.find("native_ability_table_length")["NATIVE_ABILITIES"]["severity"], "error")
+
+    def test_ability_row_uses_primary_cooldown_and_discards_free_energy(self):
+        row = audit.ability_row(ability("C", 3, variable("Cooldown2", [0.2], 44),
+                                        variable("Cooldown", [30.0, 25.0, 20.0], 48),
+                                        variable("ENERGY_COST", [0.0], 54)))
+        self.assertIn("cooldowns: Some([30.0, 25.0, 20.0, 20.0, 20.0])", row)
+        self.assertIn("energy_costs: None", row)
+
     def test_buff_rules_against_native_tables(self):
         root = Path(audit.__file__).resolve().parent.parent
         buffs = Path(os.environ.get("HALCYON_KINDRED_BUFFS_JSON") or root / audit.BUFFS_FALLBACK)
@@ -195,7 +228,11 @@ class AuditProtocolTablesTests(unittest.TestCase):
         self.assertNotIn("structure_damage_rule_missing", {f["rule"] for f in warnings})
         self.assertNotIn("f24_one_redundant_cancel", {f["rule"] for f in warnings})
         cleared = report["summary"]["cleared_by_death"]
-        self.assertEqual(len(cleared), 38)
+        # The packed table replaced the former 38-variant allowlist.
+        definitions = {raw for _, raw, _ in audit.parse_buff_enum(audit.Tree(root))}
+        native = audit.load_rows(buffs, {"id", "f2c"})
+        self.assertEqual({r["id"] for r in cleared},
+                         {r["id"] for r in native if r["id"] in definitions and not r["f2c"]})
         self.assertEqual({row["f2c"] for row in cleared}, {0})
 
     def test_prefix_overrides_mark_deadline_and_only_transformed_direct_calls(self):
@@ -319,6 +356,15 @@ fn end() { let cleared_by_death = dead && cleared_by_death(BuffDefinition::Mappe
         self.assertIn("no .with_startup", startups["Ability__Hero__C"]["actual"])
         self.assertEqual(set(self.find("unknown_ability_id")), {"Ability__Hero__Gone"})
         self.assertEqual(self.find("energy_cost_mismatch"), {})
+
+    def test_animation_and_empowered_attack_are_separate_from_cast_windup(self):
+        for ability_id, phase in [("Ability__Alpha__A", "Startup Animation Delay"),
+                                  ("Ability__Lance__C", "Empowered Attack Startup Duration")]:
+            with self.subTest(ability=ability_id):
+                findings = audit.audit_startup(ability_id, None, [variable(phase, [0.3])],
+                                               1, phase, [], ("kit.rs", 1))
+                self.assertEqual(findings[0].severity, "info")
+                self.assertIn("after", findings[0].actual)
 
     def test_cost_bound_to_a_matching_non_energy_curve_is_still_wrong(self):
         path = audit.KITS / "hero.rs"

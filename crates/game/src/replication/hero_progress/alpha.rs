@@ -3,7 +3,7 @@ use halcyon_sim::World;
 
 use super::wire_id;
 
-const ATTRIBUTE_MAX_ALT_HP: u8 = 44;
+pub(crate) const ATTRIBUTE_MAX_ALT_HP: u8 = 44;
 
 pub(super) fn append_level(out: &mut Vec<Message>, world: &World, id: u32, level: u8) {
     let Some((growth, capacity)) = world.alpha_reboot_level(id, level) else {

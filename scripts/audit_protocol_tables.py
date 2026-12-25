@@ -24,6 +24,11 @@ SEVERITIES = ("error", "warn", "info")
 BUFF_ENUM = Path("crates/protocol/src/packets/combat/buffs.rs")
 BUFF_FLAGS = BUFF_ENUM.with_name("buff_flags.rs")
 NATIVE_BUFF_COUNT = 1381
+ABILITY_TABLE = Path("crates/data/src/ability_table.rs")
+NATIVE_ABILITY_COUNT = 277
+ABILITY_ARRAY = re.compile(
+    r"\bNATIVE_ABILITIES\s*:\s*\[NativeAbilityMeta;\s*(\d+)\]\s*=\s*\[(.*?)\];", re.S
+)
 # Native columns packed into each NATIVE_BUFF_FLAGS byte, lowest bit first.
 FLAG_CLIENT_EXPIRES_ON_TIMEOUT = 0x01
 FLAG_SURVIVES_DEATH = 0x02
@@ -50,7 +55,9 @@ ABILITIES_FALLBACK = Path("crates/data/assets/extra/abilities.json")
 COOLDOWN_TOLERANCE = 0.05
 ENERGY_TOLERANCE = 0.5
 STARTUP_TOLERANCE = 0.02
+COOLDOWN_LABEL = 44
 ENERGY_LABEL = 54
+RANGE_LABEL = 56
 
 # These grants last for the match, an equipped item or an actor's lifetime.
 PASSIVE_NAME = re.compile(
@@ -732,6 +739,94 @@ def ranks_of(variable: dict, max_rank: int) -> list[float]:
     return [float(value) for value in ranks[:max_rank]]
 
 
+def ability_row(ability: dict) -> str:
+    """Canonical one-line Rust initializer, including rank padding and the wire FNV-1a key."""
+    ability_id = ability["ability_id"]
+    key = 0x811c9dc5
+    for byte in ability_id.encode():
+        key = ((key ^ byte) * 0x01000193) & 0xffffffff
+    rank = min(max(ability.get("max_rank_guess", 5), 1), 5)
+    variables = select_variables(ability).values()
+
+    def stat(label: int, name: str, positive: bool = False) -> Optional[dict]:
+        # Cooldown2 can have label 44 while Cooldown is the actual charge refill.
+        by_label = None
+        for v in variables:
+            named = v["name"].casefold().replace("_", " ") == name
+            if not named and v.get("stat_label_id") != label:
+                continue
+            if positive and not any(x > 0 for x in ranks_of(v, rank)):
+                continue
+            if named:
+                return v
+            if by_label is None:
+                by_label = v
+        return by_label
+
+    def curve(v: Optional[dict]) -> str:
+        if v is None:
+            return "None"
+        values = ranks_of(v, rank)
+        values += [values[-1]] * (5 - len(values))
+        return f"Some({values})"
+
+    def var(v: Optional[dict]) -> str:
+        return f"Some({json.dumps(v['name'])})" if v else "None"
+
+    cd = stat(COOLDOWN_LABEL, "cooldown")
+    energy = stat(ENERGY_LABEL, "energy cost", positive=True)
+    reach = stat(RANGE_LABEL, "range")
+    startup = next((v for v in variables if STARTUP_NAME.search(v["name"])
+                    and not NOT_A_DELAY.search(v["name"]) and any(x > 0 for x in ranks_of(v, rank))), None)
+    return (f"    NativeAbilityMeta {{ ability_id: {json.dumps(ability_id)}, cooldown_key: 0x{key:08x}, "
+            f"max_rank: {rank}, cooldown_var: {var(cd)}, cooldowns: {curve(cd)}, "
+            f"energy_cost_var: {var(energy)}, energy_costs: {curve(energy)}, "
+            f"range: {curve(reach)}, startup: {curve(startup)} }},")
+
+
+def native_abilities(heroes: list[dict]) -> list[dict]:
+    abilities = sorted((a for h in heroes for a in h["abilities"]), key=lambda a: a["ability_id"])
+    if len({a["ability_id"] for a in abilities}) != len(abilities):
+        raise AuditInputError("duplicate ability_id in abilities.json")
+    return abilities
+
+
+def render_ability_table(source: str, heroes: list[dict]) -> str:
+    abilities = native_abilities(heroes)
+    if len(abilities) != NATIVE_ABILITY_COUNT:
+        raise AuditInputError(f"expected {NATIVE_ABILITY_COUNT} native abilities, found {len(abilities)}")
+    rows = "\n".join(map(ability_row, abilities))
+    array = f"NATIVE_ABILITIES: [NativeAbilityMeta; {len(abilities)}] = [\n{rows}\n];"
+    rendered, count = ABILITY_ARRAY.subn(lambda _: array, source)
+    if count != 1:
+        raise AuditInputError(f"expected one NATIVE_ABILITIES array in {ABILITY_TABLE.as_posix()}")
+    return rendered
+
+
+def audit_ability_table(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict]:
+    source = tree.read(ABILITY_TABLE)
+    expected = native_abilities(heroes)
+    match = ABILITY_ARRAY.search(source)
+    actual = match[2].strip("\n").splitlines() if match else []
+    declared = int(match[1]) if match else 0
+    path = ABILITY_TABLE.as_posix()
+    line = line_at(source, match.start()) if match else 1
+    findings = []
+    if not declared == len(actual) == len(expected) == NATIVE_ABILITY_COUNT:
+        findings.append(Finding("native_ability_table_length", "error", "NATIVE_ABILITIES", path, line,
+                                f"{NATIVE_ABILITY_COUNT} entries", f"{declared} declared, {len(actual)} rows, "
+                                f"{len(expected)} source abilities"))
+    matched = 0
+    for i, (ability, row) in enumerate(zip(expected, actual), 1):
+        want = ability_row(ability)
+        if want == row:
+            matched += 1
+        else:
+            findings.append(Finding("native_ability_table_drift", "error", ability["ability_id"],
+                                    path, line + i, want, row))
+    return findings, {"native_abilities_matched": matched, "native_abilities_total": len(expected)}
+
+
 def differs(left: list[float], right: list[float], tolerance: float) -> bool:
     return any(abs(a - b) > tolerance for a, b in zip(left, right))
 
@@ -837,6 +932,14 @@ def audit_abilities(tree: Tree, heroes: list[dict]) -> tuple[list[Finding], dict
 def audit_startup(ability: str, spec: Optional[AbilitySpec], startups: list[dict], rank: int, expected: str,
                   sources: list[tuple[str, str]], where: tuple[str, int]) -> list[Finding]:
     rule = "startup_windup_mismatch"
+    # Alpha's animation starts after the scan windup. Lance's roll grants a
+    # subsequent empowered basic attack. Neither measures the cast windup.
+    phase_delays = {
+        ("Ability__Alpha__A", "Startup Animation Delay"): "animation delay after the scan windup",
+        ("Ability__Lance__C", "Empowered Attack Startup Duration"): "attack startup after the roll",
+    }
+    if len(startups) == 1 and (phase := phase_delays.get((ability, startups[0]["name"]))):
+        return [Finding(rule, "info", ability, *where, expected, phase)]
     if spec is None:
         return [Finding(rule, "info", ability, *where, expected, "no kit slot was matched to this ability")]
     if "with_startup" in spec.calls:
@@ -960,6 +1063,10 @@ def build_report(root: Path, buffs: Path, abilities: Path, units: Optional[Path]
         buff_findings += flag_findings
         buff_stats.update(flag_stats)
     ability_findings, ability_stats = audit_abilities(tree, heroes)
+    if (root / ABILITY_TABLE).is_file():
+        findings, stats = audit_ability_table(tree, heroes)
+        ability_findings += findings
+        ability_stats.update(stats)
     inputs = {"kindred_buffs": buffs.name, "abilities": abilities.name}
     stats = {**buff_stats, "native_buffs": len(table), **ability_stats}
     if units:
@@ -1053,6 +1160,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--abilities-json", type=Path, help="abilities.json")
     parser.add_argument("--write-buff-flags", "--generate-buff-flags", action="store_true",
                         help=f"regenerate {BUFF_FLAGS.as_posix()} from the native buff table and exit")
+    parser.add_argument("--write-ability-table", action="store_true",
+                        help=f"regenerate {ABILITY_TABLE.as_posix()} from abilities.json and exit")
     parser.add_argument("--units-json", type=Path, help="optional units_full.json")
     parser.add_argument("--md-out", "--out-md", type=Path)
     parser.add_argument("--json-out", "--out-json", type=Path)
@@ -1060,6 +1169,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         root = args.repo_root
+        if args.write_ability_table:
+            abilities = resolve_input(args.abilities_json, "HALCYON_ABILITIES_JSON",
+                                      root / ABILITIES_FALLBACK, "ability table")
+            heroes = load_rows(abilities, {"hero_id", "abilities"})
+            path = root / ABILITY_TABLE
+            rendered = render_ability_table(path.read_text(encoding="utf-8"), heroes)
+            with path.open("w", encoding="utf-8", newline="") as output:
+                output.write(rendered)
+            print(f"wrote {NATIVE_ABILITY_COUNT} abilities to {ABILITY_TABLE.as_posix()}")
+            return 0
         buffs = resolve_input(args.buffs_table, "HALCYON_KINDRED_BUFFS_JSON", root / BUFFS_FALLBACK, "native buff table")
         if args.write_buff_flags:
             flags = packed_table(load_rows(buffs, {"id", "name", "f24", "f2c", "f2d"}))

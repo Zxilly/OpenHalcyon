@@ -4,9 +4,10 @@
 //! descriptors, and PFX asset lookups between `halcyon-sim` (`heroes/kits`) and
 //! `halcyon-game` (`abilities/hero_wire`).
 
+use crate::ability_table::{curve, native_ability, native_energy_costs, startup, stat};
 use crate::basic_attacks::fnv1a_32_const;
 use crate::pfx_effects::{PfxArchetype, PfxEffectEntry, PfxRole, archetype_pfx, hero_ability_pfx};
-use crate::{AbilityForm, AbilitySlot, EntityTemplate, GameData};
+use crate::{AbilityForm, AbilityParameter, AbilitySlot, EntityTemplate, GameData};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -961,6 +962,8 @@ pub fn resolve_slot_pfx(
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct HydratedSlotParams {
     pub cooldowns: [f32; 5],
+    pub energy_costs: Option<[f32; 5]>,
+    pub startup: Option<[f32; 5]>,
     pub range: Option<f32>,
     pub radius: Option<f32>,
     pub speed: Option<f32>,
@@ -973,20 +976,18 @@ pub struct HydratedAbilityCatalog {
     by_ability_id: BTreeMap<String, HydratedSlotParams>,
 }
 
-fn pad_ranks5(ranks: &[f32]) -> Option<[f32; 5]> {
-    let &first = ranks.first()?;
-    if !first.is_finite() || first <= 0.0 {
-        return None;
+impl SlotWireSpec {
+    fn compiled_cooldowns(&self) -> [f32; 5] {
+        // Some slots use a different timer (Kestrel A uses RELOAD_TIME).
+        native_ability(self.ability_id)
+            .filter(|meta| {
+                meta.cooldown_var
+                    .is_some_and(|v| v.eq_ignore_ascii_case(self.cooldown_var))
+            })
+            .and_then(|meta| meta.cooldowns)
+            .filter(|r| r.iter().all(|&v| v > 0.))
+            .unwrap_or(self.cooldowns)
     }
-    let out = match ranks {
-        [r0] => [*r0; 5],
-        [r0, r1] => [*r0, *r1, *r1, *r1, *r1],
-        [r0, r1, r2] => [*r0, *r1, *r2, *r2, *r2],
-        [r0, r1, r2, r3] => [*r0, *r1, *r2, *r3, *r3],
-        [r0, r1, r2, r3, r4, ..] => [*r0, *r1, *r2, *r3, *r4],
-        [] => return None,
-    };
-    out.iter().all(|v| v.is_finite() && *v > 0.0).then_some(out)
 }
 
 fn first_positive_var(ab: &crate::combat_content::Ability, candidates: &[&str]) -> Option<f32> {
@@ -1022,12 +1023,27 @@ impl HydratedAbilityCatalog {
                 let Some(ab) = content.ability(profile.hero_id, spec.ability_id) else {
                     return;
                 };
-                let cooldowns = ab
-                    .variable(spec.cooldown_var)
-                    .and_then(|v| v.ranks.as_deref())
-                    .and_then(pad_ranks5)
-                    .unwrap_or(spec.cooldowns);
-                let range = first_positive_var(ab, &["Range", "RANGE", "EffectRadius"]);
+                let native = native_ability(spec.ability_id);
+                let cooldown = if spec.cooldown_var == AbilityParameter::Cooldown.as_str() {
+                    stat(ab, AbilityParameter::Cooldown)
+                } else {
+                    ab.variable(spec.cooldown_var)
+                };
+                let cooldowns = cooldown
+                    .and_then(|v| curve(ab, v))
+                    .filter(|r| r.iter().all(|&v| v > 0.))
+                    .unwrap_or_else(|| spec.compiled_cooldowns());
+                let energy_costs = stat(ab, AbilityParameter::EnergyCost)
+                    .and_then(|v| curve(ab, v))
+                    .or_else(|| native?.energy_costs);
+                let startup = startup(ab).or_else(|| native?.startup);
+                let range = first_positive_var(ab, &["Range", "RANGE", "EffectRadius"])
+                    .or_else(|| {
+                        stat(ab, AbilityParameter::Range)
+                            .and_then(|v| curve(ab, v))
+                            .map(|r| r[0])
+                    })
+                    .or_else(|| native?.range.map(|r| r[0]));
                 let radius = first_positive_var(
                     ab,
                     &[
@@ -1051,6 +1067,8 @@ impl HydratedAbilityCatalog {
                     spec.ability_id.to_owned(),
                     HydratedSlotParams {
                         cooldowns,
+                        energy_costs,
+                        startup,
                         range,
                         radius,
                         speed,
@@ -1085,7 +1103,21 @@ impl HydratedAbilityCatalog {
         let spec = profile.slot(slot, usize::from(form == AbilityForm::Alternate) as u8);
         self.by_ability_id
             .get(spec.ability_id)
-            .map_or(spec.cooldowns, |p| p.cooldowns)
+            .map_or_else(|| spec.compiled_cooldowns(), |p| p.cooldowns)
+    }
+
+    /// Energy costs exclude stamina, focus and all-zero placeholder curves.
+    #[must_use]
+    pub fn slot_energy_costs(
+        &self,
+        type_id: u16,
+        slot: AbilitySlot,
+        form: AbilityForm,
+    ) -> Option<[f32; 5]> {
+        let spec =
+            hero_ability_profile(type_id)?.slot(slot, u8::from(form == AbilityForm::Alternate));
+        self.get(spec.ability_id)
+            .map_or_else(|| native_energy_costs(spec.ability_id), |p| p.energy_costs)
     }
 
     /// Returns `true` when no `GameData` entries were hydrated.

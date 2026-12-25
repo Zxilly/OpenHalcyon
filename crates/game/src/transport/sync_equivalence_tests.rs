@@ -285,6 +285,9 @@ struct WireActorView {
     /// No movement order followed the last absolute position.
     settled: bool,
     hp: f32,
+    alt_hp: f32,
+    max_alt_hp: f32,
+    rebooting: bool,
     energy: f32,
     level: f32,
     /// Regeneration stops at these maxima. Only a hero declaration has them.
@@ -367,6 +370,10 @@ impl WireActorView {
             // Lance (ff8a37e1, b98d3255) and Rona (ARAL 06) lose these
             // replacements with the buff, without a ClearAbilityOverride.
             let keys = match BuffDefinition::from_raw(buff.prefix.definition) {
+                Some(BuffDefinition::Rebooting) => {
+                    self.rebooting = false;
+                    return false;
+                }
                 Some(BuffDefinition::LanceEmpoweredAutoattackAvailable) => [8, 9, 10],
                 Some(BuffDefinition::RonaSecondHitAvailable) => [10, 11, 12],
                 _ => return false,
@@ -402,7 +409,11 @@ impl WireActorView {
             damage -= fortified;
         }
         // Heals carry their full amount even when the bar cannot take it.
-        let limit = self.full().map_or(f32::MAX, |full| full.hp);
+        let limit = if self.rebooting {
+            self.max_alt_hp
+        } else {
+            self.full().map_or(f32::MAX, |full| full.hp)
+        };
         self.hp = (self.hp - damage).min(limit).max(0.);
     }
 
@@ -503,6 +514,46 @@ impl WireClientModel {
         }
     }
 
+    /// Only replay deltas witnessed by the spectator and missing from the
+    /// seat while the enemy was hidden. Later visible packets still have
+    /// to account for every change, including clamping at full energy.
+    fn track_fog_bars(
+        &mut self,
+        seat: &Self,
+        delivered: &[Message],
+        observed: &[Message],
+        hidden: &BTreeSet<u32>,
+        tick: u64,
+    ) {
+        if !self.actors.is_empty() {
+            for message in delivered {
+                self.apply_actor(message, tick);
+            }
+            self.actors
+                .retain(|_, actor| actor.life == ClientLifeState::Alive);
+        }
+        for message in observed {
+            let id = if message.is(Opcode::HealthImpact) {
+                ImpactBody::read_body(&message.body).unwrap().target
+            } else if let Some(change) = ResourceChange::read(message)
+                && change.set_mode == 0
+                && matches!(change.resource(), ActorResource::Hp | ActorResource::Energy)
+            {
+                change.actor
+            } else {
+                continue;
+            };
+            if hidden.contains(&id)
+                && !delivered.contains(message)
+                && let Some(actor) = seat.actors.get(&id)
+                && actor.life == ClientLifeState::Alive
+            {
+                self.actors.entry(id).or_insert_with(|| actor.clone());
+                self.apply_actor(message, tick);
+            }
+        }
+    }
+
     /// Twin rooms can allocate different compact IDs. Compare the grant keys
     /// across rooms, and the actual wire handles across connections to one room.
     fn ingest_delivery(&mut self, batch: &[Message], wire: &[Message], tick: u64) {
@@ -573,6 +624,10 @@ impl WireClientModel {
                     settled: true,
                     dashing: false,
                     hp: spawn.hp,
+                    alt_hp: spawn.alt_hp,
+                    max_alt_hp: (spawn.max_alt_hp + spawn.max_alt_hp_bonus)
+                        * (1. + spawn.max_alt_hp_pct),
+                    rebooting: false,
                     energy: spawn.energy,
                     level: spawn.level,
                     pools: Some(PoolLayers {
@@ -627,6 +682,9 @@ impl WireClientModel {
                     settled: true,
                     dashing: false,
                     hp: spawn.hp,
+                    alt_hp: 0.,
+                    max_alt_hp: 0.,
+                    rebooting: false,
                     energy: 0.,
                     level: 0.,
                     pools: None,
@@ -714,12 +772,26 @@ impl WireClientModel {
             if let Some(actor) = self.actors.get_mut(&impact.target) {
                 actor.impact(impact.operand);
             }
+        } else if message.is(Opcode::ActorUndead) {
+            let undead = halcyon_protocol::ActorUndeadBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&undead.actor)
+                && !actor.rebooting
+                && actor.max_alt_hp > 0.
+            {
+                // A restored spawn already carries the damaged reboot body in HP.
+                // Resource 1 may still be empty until the first level-up.
+                if actor.declared_at != tick || actor.hp <= 0. {
+                    actor.hp = actor.max_alt_hp;
+                }
+                actor.rebooting = true;
+            }
         } else if message.is(Opcode::ActorDeath) {
             let victim = DeathBody::read_body(body).unwrap().victim;
             if let Some(actor) = self.actors.get_mut(&victim)
                 && actor.life.is_alive()
             {
                 actor.life = ClientLifeState::Dying;
+                actor.rebooting = false;
                 actor.retain_buffs(ActiveWireBuff::survives_death);
                 (actor.hp, actor.barrier, actor.fortified) = (0., 0., 0.);
             }
@@ -751,7 +823,11 @@ impl WireClientModel {
             if let Some(change) = AttributeChange::read(message)
                 && let Some(actor) = self.actors.get_mut(&change.actor)
             {
-                actor.attribute(change);
+                if change.index == crate::replication::hero_progress::ATTRIBUTE_MAX_ALT_HP {
+                    actor.max_alt_hp += change.value;
+                } else {
+                    actor.attribute(change);
+                }
             }
         } else if message.is(Opcode::InitCooldown) {
             let init = InitCooldownBody::read_exact_or_padded(body).unwrap();
@@ -844,7 +920,26 @@ impl WireClientModel {
         });
         let mut ignored = 0.;
         let (value, limit, pulse, shield) = match resource {
-            ActorResource::Hp => (&mut actor.hp, full.hp, &mut actor.pulse.hp, None),
+            ActorResource::Hp => {
+                if change.set_mode != 0 {
+                    // Termination clears only the primary pool. Recovery sets it.
+                    if actor.rebooting && change.value < 0. {
+                        return;
+                    }
+                    if change.value > 0. {
+                        actor.rebooting = false;
+                    }
+                    actor.hp = change.value.max(0.);
+                    return;
+                }
+                let cap = if actor.rebooting {
+                    actor.max_alt_hp
+                } else {
+                    full.hp
+                };
+                (&mut actor.hp, cap, &mut actor.pulse.hp, None)
+            }
+            ActorResource::AlternateHp => (&mut actor.alt_hp, actor.max_alt_hp, &mut ignored, None),
             ActorResource::Energy => (
                 &mut actor.energy,
                 full.energy,
@@ -1692,6 +1787,9 @@ struct Run {
     continuous: Client,
     rejoining: Client,
     failures: Vec<Failure>,
+    /// ARAL does not refresh bars on ordinary re-entry. Keep a separate
+    /// projection for reconnects so the live seat and replay stay wire-only.
+    aral_bars: WireClientModel,
     /// First combat tick, after the walk to the middle.
     start: u64,
 }
@@ -1714,6 +1812,7 @@ impl Run {
             continuous,
             rejoining: Client::open(queue, seed),
             failures: Vec::new(),
+            aral_bars: WireClientModel::default(),
             start: 0,
         };
         while run.tick() < RALLY_LIMIT_TICKS {
@@ -1740,8 +1839,17 @@ impl Run {
         self.continuous.step(orders);
         self.rejoining.step(orders);
         let tick = self.tick();
-        for spectator in &mut self.spectators {
-            spectator.drain(tick);
+        let native = self.spectators[0].drain(tick);
+        self.spectators[1].drain(tick);
+        if self.queue == KnownQueue::CasualAral {
+            let (_, seat) = self.continuous.history.last().unwrap();
+            self.aral_bars.track_fog_bars(
+                &self.continuous.model,
+                seat,
+                &native,
+                &self.hidden_aral_enemies(),
+                tick,
+            );
         }
     }
 
@@ -1784,6 +1892,11 @@ impl Run {
         let snapshot = self.rejoining.model.clone();
         let hidden = self.hidden_aral_enemies();
         let mut expected = self.continuous.model.clone();
+        for (&id, bars) in &self.aral_bars.actors {
+            if let Some(actor) = expected.actors.get_mut(&id) {
+                (actor.hp, actor.energy) = (bars.hp, bars.energy);
+            }
+        }
         expected.hidden = hidden.clone();
         self.check(Phase::PostReconnectSnapshot, &expected, &snapshot);
         // Report one lost change once, and learn maxima raised since the last spawn.
@@ -1793,6 +1906,7 @@ impl Run {
             {
                 (actor.hp, actor.energy) = (current.hp, current.energy);
                 (actor.level, actor.pools) = (current.level, current.pools);
+                self.aral_bars.actors.remove(id);
             }
         }
     }
@@ -1901,16 +2015,7 @@ fn listed(failure: &Failure) -> bool {
 }
 
 /// Resource pools that differ after a rejoin.
-const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
-    (EntityTemplate::Alpha, Field::Hp),
-    (EntityTemplate::Baron, Field::Hp),
-    (EntityTemplate::Idris, Field::Hp),
-    (EntityTemplate::Lyra, Field::Energy),
-    (EntityTemplate::Lyra, Field::Hp),
-    (EntityTemplate::Malene, Field::Hp),
-    (EntityTemplate::Sanfeng, Field::Fortified),
-    (EntityTemplate::Tony, Field::Energy),
-];
+const LISTED_HEROES: &[(EntityTemplate, Field)] = &[(EntityTemplate::Sanfeng, Field::Fortified)];
 
 fn failures(queue: KnownQueue, seeds: u64, drive: impl Fn(&mut Run)) -> Vec<Failure> {
     (FIRST_SEED..FIRST_SEED + seeds)
@@ -2012,6 +2117,93 @@ fn grant_with_extras(
     }
     .to_message()
     .unwrap()
+}
+
+#[test]
+fn fog_replay_accounts_only_for_unseen_changes_and_preserves_visible_drift() {
+    let actor = FIRST_HERO_ACTOR;
+    let hidden = BTreeSet::from([actor]);
+    let mut seat = declared_hero();
+    let mut bars = WireClientModel::default();
+    let hit = |amount| {
+        Message::health_impact(
+            actor,
+            actor + 1,
+            amount,
+            crate::replication::impact::STANDARD_PRESENTATION,
+            halcyon_protocol::HealthImpactType::Weapon.raw(),
+            0,
+        )
+    };
+    let delivered = [hit(-10.)];
+    seat.ingest(&delivered, 1);
+    bars.track_fog_bars(&seat, &delivered, &[hit(-10.), hit(-20.)], &hidden, 1);
+    assert_eq!(seat.actors[&actor].hp, 90.);
+    assert_eq!(bars.actors[&actor].hp, 70.);
+    // An additional hit missed in plain sight must still fail comparison.
+    seat.ingest(&delivered, 2);
+    bars.track_fog_bars(
+        &seat,
+        &delivered,
+        &[hit(-10.), hit(-5.)],
+        &BTreeSet::new(),
+        2,
+    );
+    assert_eq!(bars.actors[&actor].hp, 60.);
+    let death = [Message::actor_death(actor, actor + 1)];
+    bars.track_fog_bars(&seat, &death, &[], &hidden, 3);
+    assert!(bars.actors.is_empty());
+}
+
+#[test]
+fn alpha_reboot_undead_hp_survives_explosion_and_partial_reconnect() {
+    let actor = FIRST_HERO_ACTOR;
+    let mut spawn = HeroSpawnBody::new(EntityTemplate::Alpha.as_raw().into(), 0, actor, 1, 16);
+    (spawn.hp, spawn.max_hp, spawn.max_alt_hp) = (100., 800., 600.);
+    let undead = halcyon_protocol::ActorUndeadBody { actor }.encode();
+    let effect = grant(BuffDefinition::Rebooting, 2000, 3.5);
+    let hp = |value| {
+        ResourceChange {
+            actor,
+            value,
+            index: ActorResource::Hp.raw(),
+            set_mode: 1,
+            flags: [1, 0],
+        }
+        .message()
+    };
+    let hit = |amount| {
+        Message::health_impact(
+            actor,
+            actor + 1,
+            amount,
+            crate::replication::impact::STANDARD_PRESENTATION,
+            halcyon_protocol::HealthImpactType::Weapon.raw(),
+            0,
+        )
+    };
+    let mut model = WireClientModel::default();
+    model.ingest(&[spawn.encode()], 0);
+    model.ingest(
+        &[
+            hit(-200.),
+            undead.clone(),
+            effect.clone(),
+            hp(-10_000.),
+            hit(-50.),
+        ],
+        1,
+    );
+    assert_eq!(model.actors[&actor].hp, 550.);
+    let mut restored = WireClientModel::default();
+    spawn.hp = 550.;
+    restored.ingest(&[spawn.encode(), undead, effect], 2);
+    assert_eq!(model.actors[&actor].hp, restored.actors[&actor].hp);
+    model.ingest(&[hp(750.), hit(100.)], 3);
+    assert_eq!(model.actors[&actor].hp, 800.);
+    assert!(!model.actors[&actor].rebooting);
+    model.ingest(&[hp(-10_000.)], 4);
+    assert_eq!(model.actors[&actor].hp, 0.);
 }
 
 #[test]

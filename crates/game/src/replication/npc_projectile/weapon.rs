@@ -161,6 +161,7 @@ pub(super) struct Direct {
     projectile: Option<ProjectileId>,
     pub(super) muzzle: Muzzle,
     heavy: Option<halcyon_sim::LyraHeavyRelease>,
+    sight: Sight,
     unlearned_jump_jets: bool,
 }
 
@@ -232,13 +233,18 @@ impl Direct {
             world.entities.gameplay_index(source)?
         };
         let a = world.entities.get_view(actor)?;
-        let (_, b) = entity_by_id(world, target)?;
-        if a.kind != Kind::Hero
-            || a.team == b.team
-            || profile.is_some() && (a.hp() <= 0. || b.hp() <= 0.)
-        {
+        if a.kind != Kind::Hero {
             return None;
         }
+        // A heavy release already spent energy. World::step can even remove a
+        // fallen minion before this pass, leaving no target for tracked fire.
+        let sight = match entity_by_id(world, target) {
+            Some((_, b)) if a.team == b.team => return None,
+            Some((_, b)) if a.hp() > 0. && b.hp() > 0. => Sight::Visible,
+            _ if heavy.is_some() => Sight::DebitOnly,
+            Some(_) if profile.is_none() => Sight::Visible,
+            _ => return None,
+        };
         let template = EntityTemplate::from_raw(a.type_id)?;
         if template == EntityTemplate::Saw && world.saw_roadie_ready(source) {
             return None;
@@ -267,6 +273,7 @@ impl Direct {
             projectile,
             muzzle,
             heavy,
+            sight,
             unlearned_jump_jets: template == EntityTemplate::Baron
                 && world.is_5v5_enabled()
                 && a.ability_ranks()[halcyon_data::AbilitySlot::B.ordinal()] == 0,
@@ -275,7 +282,7 @@ impl Direct {
 
     pub(super) fn fire(self, muzzle: Muzzle, next: &mut ProjectileIds) -> Shot {
         Shot {
-            sight: Sight::Visible,
+            sight: self.sight,
             lyra_heavy: self.heavy,
             perk_timer: None,
             unlearned_jump_jets: self.unlearned_jump_jets,

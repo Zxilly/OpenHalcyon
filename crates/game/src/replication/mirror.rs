@@ -867,6 +867,14 @@ impl MirroredActor {
         {
             self.last_known_hp = if self.dead {
                 0.
+            } else if world.entities[index].type_id == halcyon_data::EntityTemplate::Alpha.as_raw()
+                && matches!(
+                    world.alpha_reboot_timer(id),
+                    Some(halcyon_sim::AlphaRebootTimer::Rebooting { .. })
+                )
+                && let Some((_, capacity)) = world.actor_alt_hp(id)
+            {
+                self.last_known_hp.min(capacity)
             } else {
                 self.last_known_hp.min(world.entities.max_hp(index))
             };
@@ -1749,6 +1757,13 @@ impl ClientActorMirror {
                         ActorResource::FortifiedHealth => &mut actor.shields.fortified_health,
                         _ => return,
                     };
+                    if matches!(change.resource(), ActorResource::Hp)
+                        && change.set_mode != 0
+                        && change.value < 0.0
+                        && hp_cap_world.is_some_and(|w| w.actor_alt_hp(id).is_some())
+                    {
+                        return;
+                    }
                     if change.set_mode != 0 {
                         *value = change.value;
                     } else if *value >= 0.0 {
@@ -1759,6 +1774,19 @@ impl ClientActorMirror {
                         ActorResource::Energy => actor.cap_hero_energy(id, hp_cap_world),
                         _ => {}
                     }
+                }
+            }
+            Some(Opcode::ActorUndead) => {
+                // Blitz reconciles after this frame. Start at the reboot capacity
+                // so subsequent hits are counted once, before computing the delta.
+                if let Some(world) = hp_cap_world
+                    && let Ok(body) =
+                        halcyon_protocol::ActorUndeadBody::read_exact_or_padded(&message.body)
+                    && let Some(id) = body.actor.checked_sub(u32::from(wire_id(0)))
+                    && let Some((_, capacity)) = world.actor_alt_hp(id)
+                    && let Some(actor) = self.actors.get_mut(&id)
+                {
+                    actor.last_known_hp = capacity;
                 }
             }
             Some(Opcode::HealthImpact) => {
@@ -4522,6 +4550,27 @@ mod tests {
         let mut out = Vec::new();
         super::super::hero_progress::reconcile_hp(world, mirror, &mut out);
         assert!(out.is_empty(), "{out:?}");
+    }
+
+    #[test]
+    fn blitz_reboot_absorbs_later_hits_without_a_second_hp_delta() {
+        let (mut world, mut mirror) = blitz_hero(100., 1000., 0.);
+        world.enable_builtin_hero_kits();
+        world.entities[0].type_id = halcyon_data::EntityTemplate::Alpha.as_raw();
+        let (_, capacity) = world.actor_alt_hp(1).unwrap();
+        world.tick = 60 * TICK_HZ;
+        world.apply_true_damage(1, 50000.);
+        assert_eq!(world.entities.hp(0), capacity);
+        world.apply_true_damage(1, 80.);
+        assert_eq!(world.entities.hp(0), capacity - 80.);
+        let undead = halcyon_protocol::ActorUndeadBody { actor: 1500 }.encode();
+        mirror.observe_frame(
+            &[impact(-50000.), undead, impact(-80.)],
+            world.tick,
+            0,
+            Some(&world),
+        );
+        assert_reconciled(&world, &mut mirror);
     }
 
     #[test]

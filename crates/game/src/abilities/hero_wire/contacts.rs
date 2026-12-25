@@ -67,6 +67,7 @@ enum Action<'a> {
         contact: stun::Contact,
     },
     Guard(u8),
+    Heal(Heal),
     DoubleDown(ringo::Transition),
     Equipment(&'a ItemEvent),
     Flight(PendingProjectileFire),
@@ -88,6 +89,34 @@ enum Action<'a> {
         actor: u32,
         batch: Batch,
     },
+}
+
+struct Heal {
+    source: u32,
+    target: u32,
+    amount: f32,
+}
+
+impl Heal {
+    fn project(&self, view: &View, visible: impl Fn(u32) -> bool) -> Option<Message> {
+        // A sigil can keep healing after its caster dies or leaves sight.
+        if !visible(self.target) || !view.knows(self.target) {
+            return None;
+        }
+        let source = if visible(self.source) && view.knows(self.source) {
+            u32::from(super::wire_id(self.source))
+        } else {
+            u32::MAX
+        };
+        Some(Message::health_impact(
+            u32::from(super::wire_id(self.target)),
+            source,
+            self.amount,
+            crate::replication::impact::STANDARD_PRESENTATION,
+            halcyon_protocol::HealthImpactType::Weapon.raw(),
+            0,
+        ))
+    }
 }
 
 /// A boundary can have several projections, including both a suffix of
@@ -479,15 +508,14 @@ impl<'a> Plan<'a> {
                         target,
                         amount,
                     } => {
-                        let heal = Message::health_impact(
-                            u32::from(super::wire_id(target)),
-                            u32::from(super::wire_id(source)),
-                            amount,
-                            crate::replication::impact::STANDARD_PRESENTATION,
-                            halcyon_protocol::HealthImpactType::Weapon.raw(),
-                            0,
+                        at.schedule(
+                            PlacementAt::Before,
+                            Action::Heal(Heal {
+                                source,
+                                target,
+                                amount,
+                            }),
                         );
-                        at.pair(source, target, vec![heal]);
                     }
                     Ability::IdrisContactLockout { target } => {
                         if let Some(m) = state.idris_contact_lockout(world, target, index) {
@@ -1031,6 +1059,11 @@ impl Projection<'_> {
                     transition.apply(view, visible, out);
                 }
             }
+            Action::Heal(heal) => {
+                if ready {
+                    out.extend(heal.project(view, visible));
+                }
+            }
             Action::Guard(slot) => {
                 if ready {
                     view.witnessed_guard_death(*slot, out);
@@ -1094,6 +1127,7 @@ impl Projection<'_> {
                     view.witnessed_guard_death(*slot, out);
                 }
             }
+            Action::Heal(heal) => out.extend(heal.project(view, |_| true)),
             Action::Show { .. } if !scene => {}
             Action::Show { audience, batch } | Action::Status { audience, batch } => {
                 if audience.permits(view, None, |_| true, self.2) {

@@ -56,6 +56,7 @@ impl Default for ProjectileIds {
 #[derive(Clone, Copy)]
 enum Sight {
     Visible,
+    DebitOnly,
     /// A witness of the target's death can still use its old slot.
     Committed {
         double_down: Option<u32>,
@@ -318,7 +319,8 @@ impl Shot {
     }
 
     fn project(&self, view: &View, visible: &impl Fn(u32) -> bool) -> Option<Message> {
-        if !visible(self.source) || !visible(self.target) {
+        if matches!(self.sight, Sight::DebitOnly) || !visible(self.source) || !visible(self.target)
+        {
             return None;
         }
         let a = view.slot(self.source)?;
@@ -339,6 +341,20 @@ impl Shot {
         .message()
     }
 
+    pub(crate) fn energy_debit(&self, view: &View) -> Option<Message> {
+        let heavy = self.lyra_heavy?;
+        (heavy.energy_spent > 0. && view.knows(self.source)).then(|| {
+            halcyon_protocol::ResourceChange {
+                actor: u32::from(super::wire_id(self.source)),
+                value: -heavy.energy_spent,
+                index: halcyon_protocol::ActorResource::Energy.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message()
+        })
+    }
+
     fn append_messages(
         &self,
         view: &View,
@@ -350,20 +366,8 @@ impl Shot {
         // All 72 releases in ff8a37e1 put the actual energy debit immediately
         // before tracked fire and the attack reset immediately after it.
         // A seat that sees Lyra but not her target still needs the debit.
-        if let Some(heavy) = self.lyra_heavy
-            && (fired || (visible(self.source) && view.knows(self.source)))
-            && heavy.energy_spent > 0.
-        {
-            out.push(
-                halcyon_protocol::ResourceChange {
-                    actor: u32::from(super::wire_id(self.source)),
-                    value: -heavy.energy_spent,
-                    index: halcyon_protocol::ActorResource::Energy.raw(),
-                    set_mode: 0,
-                    flags: [1, 0],
-                }
-                .message(),
-            );
+        if fired || visible(self.source) {
+            out.extend(self.energy_debit(view));
         }
         out.extend(shot);
         if let Some(heavy) = self.lyra_heavy
@@ -530,12 +534,14 @@ fn project_shots(room: &mut Room, shots: &[Shot], frames: &mut [super::SeatTickF
                     &|id| {
                         full_broadcast
                             || visible.contains(&id)
-                            || (matches!(primary.sight, Sight::Committed { .. })
-                                && id == primary.target
-                                && room
-                                    .dead_actors
-                                    .iter()
-                                    .any(|d| d.witnessed_by(id, i, peer.generation)))
+                            || ((match primary.sight {
+                                Sight::Committed { .. } => id == primary.target,
+                                Sight::DebitOnly => id == primary.source,
+                                _ => false,
+                            }) && room
+                                .dead_actors
+                                .iter()
+                                .any(|d| d.witnessed_by(id, i, peer.generation)))
                     },
                     if follows_hit {
                         &mut frame.phase4_impacts_health
@@ -1511,6 +1517,49 @@ mod tests {
             };
             let msg = shot.project(&view, &|_| true).expect("0x040D message");
             assert!(recordable(&msg), "{template:?} must be recordable");
+        }
+    }
+
+    #[test]
+    fn lyra_heavy_debit_on_same_tick_target_or_attacker_death() {
+        use super::super::npc_attack::Profile;
+        let mut view = View::default();
+        register(&mut view, 1, 17);
+        register(&mut view, 2, 18);
+        for (dead, target) in [(Some(0), 2), (Some(1), 2), (None, 9000)] {
+            let mut world = World::new(1, 6);
+            world.use_six_human_roster().unwrap();
+            world.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+            world.entities[0].type_id = EntityTemplate::Lyra.as_raw();
+            let attack = Event::Combat(CombatEvent::Attack {
+                source: 1,
+                target: 2,
+                projectile: None,
+            });
+            let profile = Profile::read(&world, &attack, false, &[]).unwrap();
+            let release = Event::Combat(CombatEvent::LyraProjectile {
+                source: 1,
+                target,
+                projectile: halcyon_sim::ProjectileId::Hero(10),
+                heavy: Some(halcyon_sim::LyraHeavyRelease {
+                    energy_before: 10.,
+                    energy_spent: 10.,
+                    cooldown_seconds: 1.2,
+                }),
+            });
+            if let Some(dead) = dead {
+                world.entities.set_hp(dead, 0.);
+            }
+            for play in [None, Some(profile)] {
+                let direct = weapon::Direct::read(&world, &release, play, false, &[]).unwrap();
+                let muzzle = direct.muzzle;
+                let shot = direct.fire(muzzle, &mut ProjectileIds::default());
+                let sent = batch(&[shot], &view, |_| true);
+                assert_eq!(sent.len(), 1);
+                let debit = halcyon_protocol::ResourceChange::read(&sent[0]).unwrap();
+                assert_eq!(debit.resource(), halcyon_protocol::ActorResource::Energy);
+                assert_eq!((debit.actor, debit.value, debit.set_mode), (1500, -10., 0));
+            }
         }
     }
 

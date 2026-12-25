@@ -1533,8 +1533,16 @@ impl Room {
         });
     }
     pub(crate) fn publish_observer_projectiles(&mut self, shots: &[npc_projectile::Shot]) {
-        self.project_all_observers(|view| {
-            let batch = npc_projectile::batch(shots, view?, |_| true);
+        self.project_observer_views(|view, live| {
+            let batch = if live {
+                npc_projectile::batch(shots, view, |_| true)
+            } else {
+                // A bare observer knows the hero but has no projectile slots.
+                shots
+                    .iter()
+                    .filter_map(|shot| shot.energy_debit(view))
+                    .collect()
+            };
             (!batch.is_empty()).then_some(batch)
         });
     }

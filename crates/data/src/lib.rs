@@ -18,6 +18,11 @@ pub use ability_slots::{
     HeroSystemAbility, all_hero_ability_slots, lookup_hero_ability_slots,
     lookup_hero_ability_slots_by_id, lookup_hero_ability_slots_by_raw,
 };
+pub mod ability_table;
+pub use ability_table::{
+    NATIVE_ABILITIES, NativeAbilityMeta, native_ability, native_ability_by_key, native_cooldowns,
+    native_energy_costs, native_range, native_startup,
+};
 pub mod baptiste;
 mod basic_attacks;
 pub use basic_attacks::{

@@ -266,6 +266,42 @@ fn sigil_child(id: u64, actor: u32, slot: u8) -> super::super::ActiveReconnectCh
 }
 
 #[test]
+fn ability_heal_delivers_when_source_hidden_or_dead() {
+    let mut world = aral();
+    world.select_hero(0, "Lyra", GameData::builtin()).unwrap();
+    let events = [Event::HeroAbility(Ability::AbilityHeal {
+        source: 1,
+        target: 2,
+        amount: 42.,
+    })];
+    for dead in [false, true] {
+        if dead {
+            world.entities.set_hp(0, 0.);
+        }
+        let plan = Plan::for_events(&world, &mut AbilityWireState::default(), &events, true, &[]);
+        for (omit, hidden, source) in [
+            (None, &[][..], 1500),
+            (None, &[1][..], u32::MAX),
+            (Some(1), &[][..], u32::MAX),
+        ] {
+            let sent = project_at(&plan, &world, &mut roster(omit), 1, hidden);
+            assert_eq!(sent.len(), 1);
+            let hit = halcyon_protocol::ImpactBody::read_body(&sent[0].body).unwrap();
+            assert_eq!((hit.target, hit.source, hit.operand), (1501, source, 42.));
+        }
+        assert!(project_at(&plan, &world, &mut roster(None), 1, &[2]).is_empty());
+        assert!(project_at(&plan, &world, &mut roster(Some(2)), 1, &[]).is_empty());
+        let mut bare = Vec::new();
+        for step in plan.iter() {
+            if let Step::Project(p) = step {
+                p.observer(&mut roster(None), false, &mut bare);
+            }
+        }
+        assert_eq!(bare, project_at(&plan, &world, &mut roster(None), 1, &[]));
+    }
+}
+
+#[test]
 fn sigil_feedback_requires_one_simulation_handle_and_the_current_child_slot() {
     let mut world = aral();
     world.select_hero(0, "Lyra", GameData::builtin()).unwrap();
