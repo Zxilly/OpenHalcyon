@@ -235,16 +235,36 @@ impl Room<'_> {
             hero_bounty,
             publish_native_counters,
         };
-        let respawn_tick = self.state.tick
-            + match self.state.layout {
-                Layout::HalcyonFold { .. } => crate::maps::fold_3v3::respawn_ticks(self.state.tick),
-                Layout::Blitz { variant, .. } => crate::maps::blitz::respawn_ticks(variant),
-                Layout::Aral { .. } => crate::maps::aral::respawn_ticks(self.state.tick),
-                Layout::SoloMid { .. } => {
-                    crate::maps::sovereigns_5v5::hero_respawn_ticks(self.state.tick)
-                }
-                Layout::Validation => RESPAWN + (self.state.tick / 60).min(900),
-            };
+        let (respawn_ticks, initial_respawn_seconds) = match self.state.layout {
+            Layout::HalcyonFold { .. } => {
+                let ticks = crate::maps::fold_3v3::respawn_ticks(self.state.tick);
+                (ticks, ticks as f32 / TICK_HZ as f32)
+            }
+            Layout::Blitz { variant, .. } => {
+                let ticks = crate::maps::blitz::respawn_ticks(variant);
+                (ticks, ticks as f32 / TICK_HZ as f32)
+            }
+            Layout::Aral { .. } => (
+                crate::maps::aral::respawn_ticks(self.state.tick),
+                crate::maps::aral::respawn_seconds(self.state.tick),
+            ),
+            Layout::SoloMid { .. } => (
+                crate::maps::sovereigns_5v5::hero_respawn_ticks(self.state.tick),
+                crate::maps::sovereigns_5v5::hero_respawn_seconds(self.state.tick),
+            ),
+            Layout::Validation => {
+                let ticks = RESPAWN + (self.state.tick / 60).min(900);
+                (ticks, ticks as f32 / TICK_HZ as f32)
+            }
+        };
+        let respawn_tick = self.state.tick + respawn_ticks;
+        if kind == Kind::Hero
+            && let Some(score) = id
+                .checked_sub(1)
+                .and_then(|seat| self.state.scores.get_mut(seat as usize))
+        {
+            score.respawn_seconds_charged += f64::from(initial_respawn_seconds);
+        }
         if kind != Kind::Armory {
             self.entities.set_respawn(i, respawn_tick);
         }

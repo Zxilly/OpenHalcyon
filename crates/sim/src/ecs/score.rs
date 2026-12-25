@@ -240,9 +240,14 @@ pub struct PlayerScore {
     /// Accepted orders, purchases and item uses while alive.
     #[serde(skip)]
     pub interactions: u32,
-    /// Match ticks spent alive, the denominator of the 048D interaction rate.
+    /// Match ticks spent alive, the denominator of the non-ARAL 048D interaction rate.
     #[serde(skip)]
     pub alive_ticks: u64,
+    /// Sum of initial `0x0433` respawn timer durations charged on each hero death.
+    /// Retail ARAL deducts each death's full initial timer from match elapsed time,
+    /// including fractional timers before minute 10 and timers still running at `0x048D`.
+    #[serde(skip)]
+    pub respawn_seconds_charged: f64,
     pub turret_deaths: u32,
     #[serde(skip_serializing_if = "is_zero")]
     pub scout_cam_uses: u32,

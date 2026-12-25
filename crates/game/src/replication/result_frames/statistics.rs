@@ -46,6 +46,27 @@ fn completed_build(score: &PlayerScore) -> ([u32; 10], ItemBuild) {
     (items, build)
 }
 
+/// Computes the `0x048D` interaction rate for a seat.
+///
+/// Retail ARAL deducts the full initial `0x0433` respawn timer on each death
+/// from the common match clock (`world.tick / TICK_HZ`), including fractional
+/// pre-10-minute timers and timers still running at settlement.
+fn interaction_rate(world: &World, score: &PlayerScore) -> f32 {
+    if world.is_aral_lane() {
+        if score.interactions == 0 {
+            return 0.;
+        }
+        let match_seconds = world.tick as f64 / halcyon_sim::TICK_HZ as f64;
+        let alive_seconds = match_seconds - score.respawn_seconds_charged;
+        if alive_seconds <= 0. {
+            return 0.;
+        }
+        (f64::from(score.interactions) * 60. / alive_seconds) as f32
+    } else {
+        score.average_interactions_per_minute_alive()
+    }
+}
+
 pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
     let mut players = Vec::new();
     // Match the player-info stream: each actual hero in reserved seat order, including bots.
@@ -85,7 +106,7 @@ pub(crate) fn snapshot(world: &World) -> io::Result<Message> {
             counter_jungle_farm: 0,
             scout_cam_uses: u8::try_from(score.scout_cam_uses).unwrap_or(u8::MAX),
             smurf_score: 0.,
-            average_interactions_per_minute_alive: score.average_interactions_per_minute_alive(),
+            average_interactions_per_minute_alive: interaction_rate(world, score),
             item_build: build as u8,
             items,
         });
@@ -546,5 +567,163 @@ mod tests {
                 .average_interactions_per_minute_alive
                 > 0.
         }));
+    }
+
+    #[test]
+    fn aral_interaction_rates_deduct_full_initial_respawn_timers_and_recover_one_clock() {
+        use halcyon_sim::{Command, Position, TICK_HZ};
+
+        let mut world = World::new(17, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+
+        // Advance to a non-integer-tick respawn duration (< 6 minutes), then give
+        // three heroes distinct actions and death histories:
+        // - seat 0 (actor 1): acts, dies at t=30.65s (fractional 0433 timer), respawns, acts again
+        // - seat 1 (actor 2): acts, never dies
+        // - seat 2 (actor 3): acts, dies 5s before settlement and is STILL DEAD at 0x048D
+        // - seat 3 (actor 4): never acts -> rate 0.0
+        for _ in 0..20 * TICK_HZ {
+            world.step();
+        }
+        let move_hero = |world: &mut World, seat: usize, dx: f32| {
+            let id = world.entities[seat].id;
+            let pos = world.entities.position(seat);
+            world
+                .command(
+                    id,
+                    Command::MoveTo(Position {
+                        x: pos.x + dx,
+                        y: pos.y,
+                    }),
+                )
+                .unwrap();
+        };
+        for step in 1..=5 {
+            move_hero(&mut world, 0, step as f32 * 0.5);
+            move_hero(&mut world, 1, step as f32 * 0.5);
+            move_hero(&mut world, 2, step as f32 * 0.5);
+        }
+
+        // Advance to t = 30.65s (tick 613), where ARAL initial respawn timer is fractional
+        // (~12.128472s, whereas respawn_ticks is ceil(12.128472 * 20) = 243 ticks = 12.15s).
+        while world.tick < 613 {
+            world.step();
+        }
+        // Move seat 0 off the protected ARAL spawn platform before lethal damage.
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        let lethal = world.entities.max_hp(0) * 10.;
+        let _ = world.apply_true_damage(world.entities[0].id, lethal);
+        let first_timer = world
+            .respawn_seconds(world.entities[0].id)
+            .expect("seat 0 dead with initial 0433 timer");
+        assert!(
+            (first_timer * TICK_HZ as f32).fract() > 0.01,
+            "expected fractional initial respawn timer, got {first_timer}"
+        );
+
+        // Step past seat 0's respawn, then issue another action.
+        for _ in 0..30 * TICK_HZ {
+            world.step();
+        }
+        assert!(world.entities.hp(0) > 0.);
+        move_hero(&mut world, 0, 1.5);
+
+        // Kill seat 2 with only 5s left before settlement; its full ~14.2s timer must still count.
+        world.entities.set_position(2, Position { x: 0., y: 0. });
+        let lethal_seat2 = world.entities.max_hp(2) * 10.;
+        let _ = world.apply_true_damage(world.entities[2].id, lethal_seat2);
+        let late_timer = world
+            .respawn_seconds(world.entities[2].id)
+            .expect("seat 2 dead with initial 0433 timer");
+        for _ in 0..5 * TICK_HZ {
+            world.step();
+        }
+        assert!(
+            world.entities.hp(2) <= 0.,
+            "seat 2 must still be dead at 048D"
+        );
+
+        let msg = snapshot(&world).unwrap();
+        let Fields::MatchStatistics(report) = msg.fields().unwrap() else {
+            panic!("expected match statistics");
+        };
+
+        let elapsed = world.tick as f64 / TICK_HZ as f64;
+        let timers = [f64::from(first_timer), 0.0, f64::from(late_timer)];
+        let mut clocks = Vec::new();
+        for (seat, charged) in timers.into_iter().enumerate() {
+            let rate = report
+                .slot(seat)
+                .unwrap()
+                .average_interactions_per_minute_alive;
+            assert!(rate > 0., "seat {seat} expected positive rate, got {rate}");
+            let count = (f64::from(rate) * (elapsed - charged) / 60.0).round();
+            assert_eq!(
+                count as u32,
+                world
+                    .player_score(world.entities[seat].id)
+                    .unwrap()
+                    .interactions
+            );
+            clocks.push(60.0 * count / f64::from(rate) + charged);
+        }
+        assert_eq!(
+            report
+                .slot(3)
+                .unwrap()
+                .average_interactions_per_minute_alive,
+            0.
+        );
+
+        let min_clock = clocks.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_clock = clocks.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            (max_clock - min_clock) / max_clock <= 1e-6,
+            "ARAL interaction clocks diverged: {clocks:?} (elapsed={elapsed})"
+        );
+    }
+
+    #[test]
+    fn aral_interaction_rate_returns_zero_when_charged_respawn_exceeds_match_clock() {
+        use halcyon_sim::{Command, Position, TICK_HZ};
+
+        let mut world = World::new(17, 6);
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+
+        for _ in 0..2 * TICK_HZ {
+            world.step();
+        }
+        let id = world.entities[0].id;
+        let pos = world.entities.position(0);
+        world
+            .command(
+                id,
+                Command::MoveTo(Position {
+                    x: pos.x + 1.,
+                    y: pos.y,
+                }),
+            )
+            .unwrap();
+        // Move off the protected ARAL spawn platform and die at t=2s with a >10s initial timer
+        // so elapsed - respawn_seconds_charged < 0.
+        world.entities.set_position(0, Position { x: 0., y: 0. });
+        let lethal = world.entities.max_hp(0) * 10.;
+        let _ = world.apply_true_damage(id, lethal);
+        assert!(world.respawn_seconds(id).is_some());
+        assert!(world.player_score(id).unwrap().respawn_seconds_charged >= 10.);
+
+        let msg = snapshot(&world).unwrap();
+        let Fields::MatchStatistics(report) = msg.fields().unwrap() else {
+            panic!("expected match statistics");
+        };
+        assert_eq!(
+            report
+                .slot(0)
+                .unwrap()
+                .average_interactions_per_minute_alive,
+            0.
+        );
     }
 }
