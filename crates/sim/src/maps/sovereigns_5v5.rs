@@ -1863,7 +1863,11 @@ impl Room<'_> {
                 };
                 if hero_kind == Kind::Hero && hero_team == killer_team {
                     let cur_gold = self.entities.gold(i);
-                    self.entities.set_gold(i, cur_gold + 160);
+                    self.entities.set_gold_accounted(
+                        i,
+                        cur_gold + 160,
+                        crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                    );
                     self.state.scores[(hero_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += 160;
@@ -1880,7 +1884,12 @@ impl Room<'_> {
                         let barrier = 300. + 40. * f32::from(lvl.saturating_sub(1));
                         {
                             let status = self.entities.status_mut(i);
-                            status.barrier = status.barrier.max(barrier);
+                            let current = if status.barrier_until > tick {
+                                status.barrier
+                            } else {
+                                0.
+                            };
+                            status.barrier = current.max(barrier);
                             status.barrier_until =
                                 status.barrier_until.max(tick + GHOSTWING_DURATION_TICKS);
                         }
@@ -1916,7 +1925,11 @@ impl Room<'_> {
                 };
                 if hero_kind == Kind::Hero && hero_team == killer_team {
                     let cur_gold = self.entities.gold(i);
-                    self.entities.set_gold(i, cur_gold + 160);
+                    self.entities.set_gold_accounted(
+                        i,
+                        cur_gold + 160,
+                        crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                    );
                     self.state.scores[(hero_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += 160;
@@ -2002,7 +2015,11 @@ impl Room<'_> {
             };
             if share > 0 {
                 let cur_gold = self.entities.gold(j);
-                self.entities.set_gold(j, cur_gold + share);
+                self.entities.set_gold_accounted(
+                    j,
+                    cur_gold + share,
+                    crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                );
                 let income = &mut self.state.scores[(aid - 1) as usize].gold_income;
                 if aid == killer_id {
                     income.last_hit_bounties += u64::from(share);
@@ -2150,7 +2167,11 @@ impl Room<'_> {
                     let pos = map.camps[idx].spawns[u_i.min(1)];
                     let id = self.spawn_rise_unit(NEUTRAL_TEAM, Kind::Neutral, scaled, pos);
                     let spawned_idx = self.entities.len() - 1;
-                    self.entities.set_level(spawned_idx, camp_level);
+                    self.entities.set_level_accounted(
+                        spawned_idx,
+                        camp_level,
+                        crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                    );
                     let mut v = self.entities.vitals(spawned_idx);
                     v.max_hp = max_hp;
                     v.hp = max_hp;
@@ -2183,7 +2204,11 @@ impl Room<'_> {
                 scaled_unit_stats(map.palette.stats_for_raw(TEMPLATE_GHOSTWING), level);
             let id = self.spawn_rise_unit(NEUTRAL_TEAM, Kind::Neutral, scaled, GHOSTWING_PIT_POS);
             let spawned_idx = self.entities.len() - 1;
-            self.entities.set_level(spawned_idx, level);
+            self.entities.set_level_accounted(
+                spawned_idx,
+                level,
+                crate::ecs::actors::SilentProgressionReason::SpawnInit,
+            );
             let mut v = self.entities.vitals(spawned_idx);
             v.max_hp = max_hp;
             v.hp = max_hp;
@@ -2222,7 +2247,11 @@ impl Room<'_> {
             );
             let id = self.spawn_rise_unit(NEUTRAL_TEAM, Kind::Neutral, scaled, BLACKCLAW_PIT_POS);
             let spawned_idx = self.entities.len() - 1;
-            self.entities.set_level(spawned_idx, level);
+            self.entities.set_level_accounted(
+                spawned_idx,
+                level,
+                crate::ecs::actors::SilentProgressionReason::SpawnInit,
+            );
             let mut v = self.entities.vitals(spawned_idx);
             v.max_hp = max_hp;
             v.hp = max_hp;
@@ -2269,7 +2298,11 @@ impl Room<'_> {
             let goal = self.layout.objective(1 - team);
             let id = self.spawn_rise_unit(team, Kind::Minion, scaled, pos);
             let spawned_idx = self.entities.len() - 1;
-            self.entities.set_level(spawned_idx, effective_level);
+            self.entities.set_level_accounted(
+                spawned_idx,
+                effective_level,
+                crate::ecs::actors::SilentProgressionReason::SpawnInit,
+            );
             let mut v = self.entities.vitals(spawned_idx);
             v.max_hp = max_hp;
             v.hp = max_hp;
@@ -4642,5 +4675,48 @@ mod tests {
             world.entities.hp(0) < hp0_after_spit,
             "Ghostwing Venomous Spit must apply follow-up venom DoT"
         );
+    }
+
+    #[test]
+    fn ghostwing_capture_does_not_resurrect_an_expired_larger_barrier() {
+        let (mut world, _) = setup_5v5_world();
+        world.tick = GHOSTWING_SPAWN_TICK - 1;
+        world.step();
+        let gw_id = world
+            .ghostwing_status()
+            .unwrap()
+            .0
+            .expect("Ghostwing spawned");
+        let gwi = world.index(gw_id).unwrap();
+        let gw_pos = world.entities.position(gwi);
+        world.entities.set_position(0, gw_pos);
+        world.entities.set_level(0, 1);
+        world.entities.set_hp(gwi, 1.0);
+        // Leave an expired barrier larger than the level-1 Ghostwing barrier (300).
+        let tick = world.tick;
+        {
+            let status = world.entities.status_mut(0);
+            status.barrier = 999.0;
+            status.barrier_until = tick;
+        }
+        world.entities.sync_shield_state(0, world.tick);
+        assert_eq!(world.entities.shield_state(0).barrier, 0.0);
+        let hero_id = world.entities[0].id;
+        let hero_team = world.entities[0].team;
+        let mut events = Vec::new();
+        world.hurt_basic(
+            hero_id,
+            hero_team,
+            gwi,
+            500.0,
+            DamageSchool::Weapon,
+            &mut events,
+        );
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Event::Objective(ObjectiveEvent::GhostwingCaptured { team: 0 })
+        )));
+        assert_eq!(world.entities.shield_state(0).barrier, 300.0);
+        assert_eq!(world.verify_shield_states_synced(), Ok(()));
     }
 }

@@ -1,14 +1,17 @@
-//! Production health and energy writes must say how the client learns of them.
+//! Production vitals, shield and progression writes must say how the client learns of them.
 //!
-//! Every write outside `ecs/actors.rs` goes through a `set_*_accounted` helper
-//! with a `SilentVitalsReason`, or through a helper that emits its own event.
+//! Every health/energy or gold/level/XP/progression write outside `ecs/actors.rs`
+//! goes through a `set_*_accounted` helper with a `SilentVitalsReason` or
+//! `SilentProgressionReason`, or through a helper that emits its own event.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use halcyon_data::GameData;
+use halcyon_data::items::StoreSettings;
+use halcyon_data::{EntityTemplate, GameData};
 use halcyon_sim::{
-    AbilitySlot, BasicItem, CastTarget, Command, ItemTarget, Position, TICK_HZ, World,
+    AbilitySlot, BasicItem, CastTarget, Command, ItemTarget, Kind, Position, TICK_HZ, World,
+    map_5v5::CAMP_SPAWN_TICK,
 };
 
 const RAW_VITALS_CALLS: [&str; 7] = [
@@ -19,6 +22,14 @@ const RAW_VITALS_CALLS: [&str; 7] = [
     ".set_max_hp(",
     ".set_max_energy(",
     ".set_shield_state(",
+];
+const RAW_PROGRESSION_CALLS: [&str; 6] = [
+    ".set_gold(",
+    ".set_level(",
+    ".set_xp(",
+    ".set_progression(",
+    ".set_skill_points(",
+    ".set_ability_ranks(",
 ];
 /// Fields that `sync_shield_state` adds up into an actor's replicated shield.
 const SHIELD_SOURCE_FIELDS: [&str; 12] = [
@@ -60,7 +71,7 @@ const SHIELD_SOURCE_OWNERS: [&str; 18] = [
     "maps/sovereigns_5v5/treant_reward.rs",
     VITALS_OWNER,
 ];
-const TEST_ATTRIBUTE: &str = "#[cfg(test)]";
+const TEST_ATTRIBUTES: [&str; 2] = ["#[cfg(test)]", "#[test]"];
 /// The only file allowed to touch the vitals component directly.
 const VITALS_OWNER: &str = "ecs/actors.rs";
 
@@ -143,24 +154,28 @@ fn blank_non_code(source: &str) -> String {
     String::from_utf8(out).expect("blanking only writes ASCII spaces")
 }
 
-/// Drop each `#[cfg(test)]` item and collect the out-of-line modules it names.
+/// Drop each `#[cfg(test)]` or `#[test]` item and collect out-of-line test modules.
 fn strip_test_items(code: &str) -> (String, Vec<String>) {
     let mut out = code.as_bytes().to_vec();
     let mut modules = Vec::new();
     let mut from = 0;
-    while let Some(found) = code[from..].find(TEST_ATTRIBUTE) {
-        let start = from + found;
-        let body = start + TEST_ATTRIBUTE.len();
+    while let Some((offset, attr)) = TEST_ATTRIBUTES
+        .iter()
+        .filter_map(|&attr| code[from..].find(attr).map(|pos| (pos, attr)))
+        .min_by_key(|&(pos, _)| pos)
+    {
+        let start = from + offset;
+        let body = start + attr.len();
         let mut depth = 0_i32;
         let mut end = code.len();
-        for (offset, byte) in code[body..].bytes().enumerate() {
+        for (idx, byte) in code[body..].bytes().enumerate() {
             match byte {
                 b'{' | b'(' | b'[' => depth += 1,
                 b'}' | b')' | b']' => depth -= 1,
                 _ => {}
             }
             if depth == 0 && (byte == b'}' || byte == b';') {
-                end = body + offset + 1;
+                end = body + idx + 1;
                 break;
             }
         }
@@ -185,10 +200,18 @@ fn strip_test_items(code: &str) -> (String, Vec<String>) {
 }
 
 fn violations(source: &str) -> Vec<Violation> {
+    call_violations(source, &RAW_VITALS_CALLS)
+}
+
+fn progression_violations(source: &str) -> Vec<Violation> {
+    call_violations(source, &RAW_PROGRESSION_CALLS)
+}
+
+fn call_violations(source: &str, calls: &[&str]) -> Vec<Violation> {
     let (code, _) = strip_test_items(&blank_non_code(source));
     code.lines()
         .enumerate()
-        .filter(|(_, line)| RAW_VITALS_CALLS.iter().any(|call| line.contains(call)))
+        .filter(|(_, line)| calls.iter().any(|call| line.contains(call)))
         .map(|(index, line)| Violation {
             line: index + 1,
             text: line.trim().to_owned(),
@@ -378,6 +401,38 @@ fn production_vitals_writes_are_accounted() {
 }
 
 #[test]
+fn production_progression_writes_are_accounted() {
+    let mut report = Vec::new();
+    for (relative, source) in production_sources() {
+        if relative == VITALS_OWNER {
+            continue;
+        }
+        for violation in progression_violations(&source) {
+            report.push(format!(
+                "crates/sim/src/{relative}:{}: {}",
+                violation.line, violation.text
+            ));
+        }
+    }
+    assert!(
+        report.is_empty(),
+        "raw progression writes in production code; use a set_*_accounted helper with a \
+         SilentProgressionReason, or a helper that emits its event:\n{}",
+        report.join("\n")
+    );
+}
+
+#[test]
+fn the_progression_scan_reports_raw_writes_and_ignores_accounted_ones() {
+    let source = "fn a() {\n    room.entities.set_gold(0, 100);\n    actors\n        .set_level(0, 5);\n    view.set_xp(10.);\n    view.set_progression(p);\n    actors.set_gold_accounted(0, 100, reason);\n    actors.set_level_accounted(0, 5, reason);\n    actors.set_xp_accounted(0, 10., reason);\n    view.set_progression_accounted(p, reason);\n}\n";
+    let lines: Vec<usize> = progression_violations(source)
+        .iter()
+        .map(|found| found.line)
+        .collect();
+    assert_eq!(lines, [2, 4, 5, 6]);
+}
+
+#[test]
 fn the_scan_reports_raw_writes_and_ignores_accounted_ones() {
     let source = "fn a() {\n    room.entities.set_hp(0, 1.);\n    actors\n        .set_energy(0, 1.);\n    actors.set_hp_accounted(0, 1., reason);\n}\n";
     let lines: Vec<usize> = violations(source).iter().map(|found| found.line).collect();
@@ -386,9 +441,9 @@ fn the_scan_reports_raw_writes_and_ignores_accounted_ones() {
 
 #[test]
 fn the_scan_ignores_tests_comments_and_strings_but_not_code_after_them() {
-    let source = "// a.set_hp(0, 1.)\nconst A: &str = \".set_vitals(\";\n#[cfg(test)]\nmod tests {\n    fn b() { a.set_hp(0, 1.); }\n}\nfn c() { a.set_vitals(0, v); }\n";
+    let source = "// a.set_hp(0, 1.)\nconst A: &str = \".set_vitals(\";\n#[cfg(test)]\nmod tests {\n    fn b() { a.set_hp(0, 1.); }\n}\n#[test]\nfn standalone_test() { a.set_hp(0, 1.); }\nfn c() { a.set_vitals(0, v); }\n";
     let lines: Vec<usize> = violations(source).iter().map(|found| found.line).collect();
-    assert_eq!(lines, [7]);
+    assert_eq!(lines, [9]);
 }
 
 const SUBJECT: usize = 0;
@@ -407,38 +462,119 @@ enum ShieldGrant {
     AllyCast(AbilitySlot),
     /// Cast an ability on the ground under the enemy.
     PointCast(AbilitySlot),
+    /// Open a self-cast recast window, then recast on the enemy's position (Varya B).
+    RecastPoint(AbilitySlot),
     ReflexBlock,
     Item(BasicItem),
     /// Hold the item and lose enough health for it to react.
     Burst(BasicItem),
+    /// Activate the starter Healing Flask in an ARAL layout (pulsed path).
+    HealingFlask,
+    /// Activate the starter Healing Flask in a Blitz layout (continuous path).
+    BlitzHealingFlask,
+    /// Attack an enemy hero in ARAL to trigger native Reim Frostguard fortified health.
+    AralBasicAttack,
+    /// Wait for Solo Rise backdoor protection on an outer turret.
+    SoloRiseBackdoor,
+    /// Kill a 5v5 Healing Treant and wait for its barrier orb to land.
+    HealingTreant,
 }
 
 /// A running match that checks every actor's shield after each step.
 struct ShieldTrial {
     world: World,
     name: String,
+    holder_override: Option<usize>,
 }
 
 impl ShieldTrial {
     fn start(hero: &str, grant: ShieldGrant) -> Self {
         let data = GameData::builtin();
-        let mut world = World::from_data(51, 3, data).unwrap();
-        world.assign_teams(&[0, 1, 0]).unwrap();
-        world.enable_builtin_hero_kits();
-        for (seat, name) in [(SUBJECT, hero), (ENEMY, "Ringo"), (ALLY, "Catherine")] {
-            world.select_hero(seat, name, data).unwrap();
-            world.entities[seat].bot = false;
-            world.entities.set_level(seat, 12);
-            world.entities.set_ability_ranks(seat, [3, 3, 2]);
-            world.entities.set_max_energy(seat, 2000.);
-            world.entities.set_energy(seat, 2000.);
-            world.entities.set_max_hp(seat, 5000.);
-            world.entities.set_hp(seat, 4000.);
-            world.entities.set_gold(seat, 20_000);
-        }
+        let world = match grant {
+            ShieldGrant::HealingFlask | ShieldGrant::AralBasicAttack => {
+                let mut w = World::from_data(51, 6, data).unwrap();
+                w.use_six_human_roster().unwrap();
+                w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+                w.enable_builtin_hero_kits();
+                for (seat, name) in [(SUBJECT, hero), (ENEMY, "Ringo"), (ALLY, "Catherine")] {
+                    w.select_hero(seat, name, data).unwrap();
+                }
+                w.use_aral_lane().unwrap();
+                for seat in 0..6 {
+                    w.entities[seat].bot = false;
+                    w.entities.set_level(seat, 12);
+                    w.entities.set_ability_ranks(seat, [3, 3, 2]);
+                    w.entities.set_max_energy(seat, 2000.);
+                    w.entities.set_energy(seat, 2000.);
+                    w.entities.set_max_hp(seat, 5000.);
+                    w.entities.set_hp(seat, 4000.);
+                    w.entities.set_gold(seat, 20_000);
+                }
+                w
+            }
+            ShieldGrant::BlitzHealingFlask => {
+                let mut w = World::from_data(51, 6, data).unwrap();
+                w.use_six_human_roster().unwrap();
+                w.assign_teams(&[0, 1, 0, 1, 0, 1]).unwrap();
+                w.enable_builtin_hero_kits();
+                for (seat, name) in [(SUBJECT, hero), (ENEMY, "Ringo"), (ALLY, "Catherine")] {
+                    w.select_hero(seat, name, data).unwrap();
+                }
+                w.use_blitz().unwrap();
+                for seat in 0..6 {
+                    w.entities[seat].bot = false;
+                    w.entities.set_level(seat, 12);
+                    w.entities.set_ability_ranks(seat, [3, 3, 2]);
+                    w.entities.set_max_energy(seat, 2000.);
+                    w.entities.set_energy(seat, 2000.);
+                    w.entities.set_max_hp(seat, 5000.);
+                    w.entities.set_hp(seat, 4000.);
+                    w.entities.set_gold(seat, 20_000);
+                }
+                w
+            }
+            ShieldGrant::SoloRiseBackdoor | ShieldGrant::HealingTreant => {
+                let mut w = World::from_data(51, 10, data).unwrap();
+                w.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+                w.enable_builtin_hero_kits();
+                w.select_hero(SUBJECT, hero, data).unwrap();
+                w.use_sovereigns_rise_5v5(Some(data)).unwrap();
+                w.configure_solo_rise_owner(SUBJECT);
+                for seat in 0..10 {
+                    w.entities[seat].bot = false;
+                    w.entities.set_level(seat, 12);
+                    w.entities.set_max_energy(seat, 2000.);
+                    w.entities.set_energy(seat, 2000.);
+                    w.entities.set_max_hp(seat, 5000.);
+                    w.entities.set_hp(seat, 4000.);
+                }
+                w
+            }
+            _ => {
+                let mut w = World::from_data(51, 3, data).unwrap();
+                w.assign_teams(&[0, 1, 0]).unwrap();
+                w.enable_builtin_hero_kits();
+                if matches!(grant, ShieldGrant::Item(BasicItem::Aegis)) {
+                    w.use_catalog_store(StoreSettings::Five);
+                }
+                for (seat, name) in [(SUBJECT, hero), (ENEMY, "Ringo"), (ALLY, "Catherine")] {
+                    w.select_hero(seat, name, data).unwrap();
+                    w.entities[seat].bot = false;
+                    w.entities.set_level(seat, 12);
+                    w.entities.set_ability_ranks(seat, [3, 3, 2]);
+                    w.entities.set_max_energy(seat, 2000.);
+                    w.entities.set_energy(seat, 2000.);
+                    w.entities.set_max_hp(seat, 5000.);
+                    w.entities.set_hp(seat, 4000.);
+                    w.entities.set_gold(seat, 20_000);
+                }
+                w
+            }
+        };
         let mut trial = Self {
             world,
             name: format!("{hero} {grant:?}"),
+            holder_override: None,
         };
         // Shops only sell at the base, so buy before walking out.
         let instance = match grant {
@@ -446,12 +582,27 @@ impl ShieldTrial {
             ShieldGrant::Item(item) | ShieldGrant::Burst(item) => Some(trial.buy(item)),
             _ => None,
         };
-        for seat in [SUBJECT, ENEMY, ALLY] {
-            let x = 24. + 2. * seat as f32;
-            trial
-                .world
-                .entities
-                .set_position(seat, Position { x, y: 0. });
+        match grant {
+            ShieldGrant::HealingFlask
+            | ShieldGrant::BlitzHealingFlask
+            | ShieldGrant::AralBasicAttack => {
+                for (seat, x) in [(SUBJECT, 0.), (ENEMY, 2.), (ALLY, -2.)] {
+                    trial
+                        .world
+                        .entities
+                        .set_position(seat, Position { x, y: 0. });
+                }
+            }
+            ShieldGrant::SoloRiseBackdoor | ShieldGrant::HealingTreant => {}
+            _ => {
+                for seat in [SUBJECT, ENEMY, ALLY] {
+                    let x = 24. + 2. * seat as f32;
+                    trial
+                        .world
+                        .entities
+                        .set_position(seat, Position { x, y: 0. });
+                }
+            }
         }
         trial.use_grant(grant, instance);
         for _ in 0..GRANT_LIMIT_TICKS {
@@ -461,6 +612,12 @@ impl ShieldTrial {
             trial.step();
         }
         assert!(trial.holder().is_some(), "{} grants a shield", trial.name);
+        if matches!(grant, ShieldGrant::AralBasicAttack) {
+            let subject = trial.world.entities[SUBJECT].id;
+            let enemy = trial.world.entities[ENEMY].id;
+            let _ = trial.world.command(subject, Command::Stop);
+            let _ = trial.world.command(enemy, Command::Stop);
+        }
         trial
     }
 
@@ -475,6 +632,15 @@ impl ShieldTrial {
             ShieldGrant::PointCast(slot) => {
                 cast(slot, CastTarget::Point(self.world.entities.position(ENEMY)))
             }
+            ShieldGrant::RecastPoint(slot) => {
+                self.world
+                    .command(subject, cast(slot, CastTarget::SelfCast))
+                    .unwrap();
+                self.step();
+                let target = CastTarget::Point(self.world.entities.position(ENEMY));
+                self.world.command(subject, cast(slot, target)).unwrap();
+                return;
+            }
             ShieldGrant::ReflexBlock => Command::ActivateReflexBlock {
                 instance: instance.unwrap(),
             },
@@ -486,6 +652,49 @@ impl ShieldTrial {
                 self.world.entities.set_max_hp(SUBJECT, 250.);
                 self.world.entities.set_hp(SUBJECT, 250.);
                 self.world.command(enemy, Command::Attack(subject)).unwrap();
+                return;
+            }
+            ShieldGrant::HealingFlask | ShieldGrant::BlitzHealingFlask => {
+                // Seat 0 holds its starter Healing Flask at instance 2000.
+                Command::ActivateHealingFlask { instance: 2000 }
+            }
+            ShieldGrant::AralBasicAttack => {
+                self.world.command(subject, Command::Attack(enemy)).unwrap();
+                return;
+            }
+            ShieldGrant::SoloRiseBackdoor => {
+                let tower = self
+                    .world
+                    .entities
+                    .iter()
+                    .position(|e| e.kind == Kind::Tower && e.team == 1)
+                    .expect("enemy 5v5 tower");
+                self.holder_override = Some(tower);
+                return;
+            }
+            ShieldGrant::HealingTreant => {
+                self.world.tick = CAMP_SPAWN_TICK - 1;
+                self.step();
+                let treant = self
+                    .world
+                    .entities
+                    .iter()
+                    .position(|e| e.type_id == EntityTemplate::HealingTreant.as_raw())
+                    .expect("Healing Treant spawned");
+                let treant_id = self.world.entities[treant].id;
+                let origin = self.world.entities.position(treant);
+                self.world.entities.set_position(
+                    SUBJECT,
+                    Position {
+                        x: origin.x + 1.5,
+                        y: origin.y,
+                    },
+                );
+                self.world.entities.set_hp(treant, 1.);
+                self.world
+                    .command(subject, Command::Attack(treant_id))
+                    .unwrap();
+                self.holder_override = Some(SUBJECT);
                 return;
             }
         };
@@ -531,6 +740,9 @@ impl ShieldTrial {
     }
 
     fn holder(&self) -> Option<usize> {
+        if let Some(index) = self.holder_override {
+            return (self.shield(index) > 0.).then_some(index);
+        }
         [SUBJECT, ALLY, ENEMY]
             .into_iter()
             .find(|&index| self.shield(index) > 0.)
@@ -546,9 +758,16 @@ fn shield_states_stay_synced_from_grant_to_death() {
         ("Adagio", ShieldGrant::OwnCast(AbilitySlot::C)),
         ("Ardan", ShieldGrant::AllyCast(AbilitySlot::A)),
         ("Yates", ShieldGrant::PointCast(AbilitySlot::C)),
+        ("Varya", ShieldGrant::RecastPoint(AbilitySlot::B)),
         ("Ringo", ShieldGrant::ReflexBlock),
         ("Ringo", ShieldGrant::Item(BasicItem::Crucible)),
+        ("Ringo", ShieldGrant::Item(BasicItem::Aegis)),
         ("Ringo", ShieldGrant::Burst(BasicItem::SlumberingHusk)),
+        ("Ringo", ShieldGrant::HealingFlask),
+        ("Ringo", ShieldGrant::BlitzHealingFlask),
+        ("Reim", ShieldGrant::AralBasicAttack),
+        ("Ringo", ShieldGrant::SoloRiseBackdoor),
+        ("Ringo", ShieldGrant::HealingTreant),
     ];
     let failed: Vec<String> = sources
         .into_iter()
@@ -567,6 +786,18 @@ fn live_and_die_shielded(hero: &str, grant: ShieldGrant) {
     let id = trial.world.entities[holder].id;
     trial.world.apply_true_damage(id, 1.);
     trial.check();
+    if matches!(grant, ShieldGrant::SoloRiseBackdoor) {
+        // Contest the enemy turret with an opposing lane minion so backdoor drops cleanly.
+        let tower_pos = trial.world.entities.position(holder);
+        let _ = trial.world.practice_spawn_wave();
+        let minion_idx = trial
+            .world
+            .entities
+            .iter()
+            .position(|e| e.kind == Kind::Minion && e.team == 0)
+            .expect("team 0 lane minion");
+        trial.world.entities.set_position(minion_idx, tower_pos);
+    }
     for _ in 0..EXPIRY_LIMIT_TICKS {
         if trial.shield(holder) == 0. {
             break;
@@ -580,6 +811,7 @@ fn live_and_die_shielded(hero: &str, grant: ShieldGrant) {
     let holder = trial.holder().unwrap();
     let id = trial.world.entities[holder].id;
     trial.world.apply_true_damage(id, 1_000_000.);
+    trial.check();
     trial.step();
     if trial.world.entities.hp(holder) <= 0. {
         assert_eq!(trial.shield(holder), 0., "{} dies with it", trial.name);

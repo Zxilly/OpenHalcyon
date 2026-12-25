@@ -40,6 +40,27 @@ pub(crate) enum SilentVitalsReason {
     ValidationLayoutFountain,
 }
 
+/// Why a production write to gold, level, XP or progression needs no separate
+/// event at the call site. `tests/vitals_accounting.rs` rejects writes outside
+/// `ecs/actors.rs` that do not name one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SilentProgressionReason {
+    /// Opening match setup or a newly spawned actor announced by its spawn.
+    SpawnInit,
+    /// Round or practice resets that restart from a fresh state.
+    RoundReset,
+    /// In-place neutral tier scaling (e.g. Blitz sentries) before native tier events.
+    NeutralTierUpgrade,
+    /// ARAL turret level schedule replicated directly via `aral_turret_level_tick()`.
+    AralTurretSchedule,
+    /// Out-of-band practice command whose caller returns the updated hero state.
+    PracticeCommand,
+    /// Temporary affordability override and rollback while mirroring a remote purchase.
+    ObservedPurchaseMirror,
+    /// The caller publishes its own progression, item, combat, or objective event.
+    ExplicitEventEmitted,
+}
+
 /// Authoritative room ECS. The ordered index stores only generational handles;
 /// gameplay IDs and payloads live on their actor component.
 pub struct Actors<'w> {
@@ -788,6 +809,42 @@ impl Actors<'_> {
             .set_if_neq(progression)
     }
 
+    pub(crate) fn set_progression_accounted(
+        &mut self,
+        index: usize,
+        progression: ActorProgression,
+        _reason: SilentProgressionReason,
+    ) -> bool {
+        self.set_progression(index, progression)
+    }
+
+    pub(crate) fn set_gold_accounted(
+        &mut self,
+        index: usize,
+        gold: u32,
+        _reason: SilentProgressionReason,
+    ) -> bool {
+        self.set_gold(index, gold)
+    }
+
+    pub(crate) fn set_level_accounted(
+        &mut self,
+        index: usize,
+        level: u8,
+        _reason: SilentProgressionReason,
+    ) -> bool {
+        self.set_level(index, level)
+    }
+
+    pub(crate) fn set_xp_accounted(
+        &mut self,
+        index: usize,
+        xp: f32,
+        _reason: SilentProgressionReason,
+    ) -> bool {
+        self.set_xp(index, xp)
+    }
+
     pub fn gold(&self, index: usize) -> u32 {
         self.progression(index).gold
     }
@@ -1402,6 +1459,22 @@ impl MutView<'_> {
 
     pub fn set_progression(&mut self, progression: ActorProgression) -> bool {
         self.progression.set_if_neq(progression)
+    }
+
+    pub(crate) fn set_progression_accounted(
+        &mut self,
+        progression: ActorProgression,
+        _reason: SilentProgressionReason,
+    ) -> bool {
+        self.set_progression(progression)
+    }
+
+    pub(crate) fn set_gold_accounted(
+        &mut self,
+        gold: u32,
+        _reason: SilentProgressionReason,
+    ) -> bool {
+        self.set_gold(gold)
     }
 
     pub fn gold(&self) -> u32 {

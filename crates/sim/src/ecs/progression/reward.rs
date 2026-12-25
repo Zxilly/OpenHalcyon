@@ -332,7 +332,11 @@ impl Room<'_> {
                     self.pay_kill_gold(j, bounty);
                 } else {
                     let gold = self.entities.gold(j) + amount;
-                    self.entities.set_gold(j, gold);
+                    self.entities.set_gold_accounted(
+                        j,
+                        gold,
+                        crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                    );
                     let income = &mut self.state.scores[(a_id - 1) as usize].gold_income;
                     if a_id == src {
                         income.last_hit_bounties += u64::from(amount);

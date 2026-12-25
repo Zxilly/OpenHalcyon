@@ -3742,7 +3742,11 @@ impl Room<'_> {
             vitals,
             crate::ecs::actors::SilentVitalsReason::SpawnInit,
         );
-        self.entities.set_level(idx, level);
+        self.entities.set_level_accounted(
+            idx,
+            level,
+            crate::ecs::actors::SilentProgressionReason::SpawnInit,
+        );
         self.entities[idx].stats.weapon += growth.weapon * extra;
         if matches!(self.state.layout, Layout::Aral { .. }) {
             self.entities[idx].stats.speed += crate::maps::aral::aral_lane_move_bonus(level);

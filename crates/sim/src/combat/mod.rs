@@ -748,7 +748,11 @@ impl Room<'_> {
         let mut prog = self.entities.progression(i);
         prog.skill_points -= 1;
         prog.ability_ranks[slot.idx()] += 1;
-        self.entities.set_progression(i, prog);
+        self.entities.set_progression_accounted(
+            i,
+            prog,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+        );
         if slot == AbilitySlot::B
             && prog.ability_ranks[slot.idx()] == 1
             && self.entities[i].type_id == halcyon_data::EntityTemplate::Gwen.as_raw()

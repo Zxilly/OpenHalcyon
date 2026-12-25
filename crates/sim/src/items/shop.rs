@@ -1736,7 +1736,11 @@ impl Room<'_> {
             let advanced = slots.with_transient_grant().ok_or("item instance limit")?;
             let actor = h.id;
             self.apply_infusion(i, granted, None)?;
-            self.entities.set_gold(i, gold - price as u32);
+            self.entities.set_gold_accounted(
+                i,
+                gold - price as u32,
+                crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+            );
             *self.entities[i]
                 .aral_inventory
                 .as_deref_mut()
@@ -1800,7 +1804,11 @@ impl Room<'_> {
         }
         apply_item_delta(self, i, delta);
         let new_gold = self.entities.gold(i) - price as u32;
-        self.entities.set_gold(i, new_gold);
+        self.entities.set_gold_accounted(
+            i,
+            new_gold,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+        );
         let h = &mut self.entities[i];
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
@@ -2139,7 +2147,11 @@ impl Room<'_> {
         h.consume_inventory_unit(offset)?;
         crate::items::attack_items::refresh(h, &self.state.shop);
         h.item_stats.boot_speed = self.state.shop.boot_speed(&h.inventory);
-        self.entities.set_gold(index, balance);
+        self.entities.set_gold_accounted(
+            index,
+            balance,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+        );
         crate::items::passives::sync_after_inventory_change(self, index, None);
         apply_item_delta(self, index, delta);
         self.record_interaction(index);

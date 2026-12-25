@@ -636,7 +636,11 @@ impl Room<'_> {
             }
             let id = hero.id;
             let gold = self.entities.gold(j) + amount;
-            self.entities.set_gold(j, gold);
+            self.entities.set_gold_accounted(
+                j,
+                gold,
+                crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+            );
             self.state.scores[j].gold_income.tower_team_awards += u64::from(amount);
             events.push(
                 ProgressionEvent::GoldAward {
@@ -705,7 +709,11 @@ impl Room<'_> {
                 prog.level = START_LEVEL;
                 prog.skill_points = START_LEVEL;
                 prog.gold = 2000;
-                self.entities.set_progression(idx, prog);
+                self.entities.set_progression_accounted(
+                    idx,
+                    prog,
+                    crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                );
             }
             self.entities.mut_view(idx).apply_aral_starting_levels();
             self.entities[idx].aral_inventory = Some(Box::new(crate::AralInventory::starting()));

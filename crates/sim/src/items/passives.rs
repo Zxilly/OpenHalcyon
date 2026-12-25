@@ -935,8 +935,11 @@ pub(super) fn trigger_ironguard_contract_on_kill(
     }
     if rules.ironguard_gold_share > 0 {
         let cur_gold = room.entities.gold(hj);
-        room.entities
-            .set_gold(hj, cur_gold + rules.ironguard_gold_share);
+        room.entities.set_gold_accounted(
+            hj,
+            cur_gold + rules.ironguard_gold_share,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+        );
         if let Some(seat) = holder_id
             .checked_sub(1)
             .and_then(|s| usize::try_from(s).ok())

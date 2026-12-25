@@ -129,9 +129,10 @@ impl Room<'_> {
         let pending = u64::from(income.assist_remainder_96ths) + paid;
         income.assist_quarter_coins += pending / GoldIncome::PARTS_PER_QUARTER;
         income.assist_remainder_96ths = (pending % GoldIncome::PARTS_PER_QUARTER) as u8;
-        self.entities.set_gold(
+        self.entities.set_gold_accounted(
             index,
             balance + (income.cumulative_coins(lane_half) - before) as u32,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
         );
         paid as f32 / GoldIncome::PARTS_PER_COIN as f32
     }
@@ -146,9 +147,10 @@ impl Room<'_> {
         let quarters = u64::from(bounty.0) + u64::from(income.last_hit_quarters);
         income.last_hit_bounties += quarters / 4;
         income.last_hit_quarters = (quarters % 4) as u8;
-        self.entities.set_gold(
+        self.entities.set_gold_accounted(
             index,
             balance.saturating_add((income.cumulative_coins(lane_half) - before) as u32),
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
         );
     }
 }

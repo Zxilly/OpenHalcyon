@@ -184,7 +184,12 @@ impl Room<'_> {
             }
             self.apply_earned_levels(i, events);
         }
-        self.entities.set_xp(i, self.entities.xp(i) + xp);
+        let next_xp = self.entities.xp(i) + xp;
+        self.entities.set_xp_accounted(
+            i,
+            next_xp,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+        );
         if !timed {
             self.apply_earned_levels(i, events);
         }
@@ -219,7 +224,10 @@ impl Room<'_> {
             prog.xp -= need;
             prog.level += 1;
             prog.skill_points += 1;
-            view.set_progression(prog);
+            view.set_progression_accounted(
+                prog,
+                crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+            );
             if let Some(bonus) = aral_bonus {
                 view.apply_aral_level(bonus, is_rebooting);
             } else {
@@ -241,7 +249,10 @@ impl Room<'_> {
         if !native && prog.level == 12 {
             prog.xp = 0.;
         }
-        view.set_progression(prog);
+        view.set_progression_accounted(
+            prog,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+        );
         if prog.level != old_level && aral_bonus.is_some() {
             self.refresh_aral_shield(i);
         }

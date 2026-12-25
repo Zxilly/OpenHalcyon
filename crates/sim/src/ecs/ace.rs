@@ -181,7 +181,11 @@ impl Room<'_> {
         if let AceChange::Apply { level_up: true } = change {
             let level = self.entities.level(index);
             self.entities.mut_view(index).apply_level_up(1, None);
-            self.entities.set_level(index, level.saturating_add(1));
+            self.entities.set_level_accounted(
+                index,
+                level.saturating_add(1),
+                crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+            );
         }
         events.push(
             ObjectiveEvent::AceEffect {

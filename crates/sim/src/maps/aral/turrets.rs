@@ -155,7 +155,11 @@ impl Room<'_> {
                 // Growth adds 13 armor/shield, zero HP or attack damage.
                 let level = self.entities.level(i);
                 self.entities.apply_growth(i, 1);
-                self.entities.set_level(i, level + 1);
+                self.entities.set_level_accounted(
+                    i,
+                    level + 1,
+                    crate::ecs::actors::SilentProgressionReason::AralTurretSchedule,
+                );
             }
         }
     }

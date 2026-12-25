@@ -384,7 +384,11 @@ impl Room<'_> {
             };
             let home = self.state.layout.home(id, team, kind);
             self.entities.set_solo_side(idx, lanes[(id - 1) as usize]);
-            self.entities.set_gold(idx, 600);
+            self.entities.set_gold_accounted(
+                idx,
+                600,
+                crate::ecs::actors::SilentProgressionReason::SpawnInit,
+            );
             self.state.scores[(id - 1) as usize]
                 .gold_income
                 .starting_balance = 600;
@@ -445,7 +449,11 @@ impl Room<'_> {
     pub fn practice_add_gold(&mut self, actor_id: u32, amount: u32) -> Result<u32, String> {
         let idx = self.hero_index(actor_id)?;
         let gold = self.entities.gold(idx).saturating_add(amount);
-        self.entities.set_gold(idx, gold);
+        self.entities.set_gold_accounted(
+            idx,
+            gold,
+            crate::ecs::actors::SilentProgressionReason::PracticeCommand,
+        );
         Ok(gold)
     }
 
@@ -461,7 +469,10 @@ impl Room<'_> {
             let reboot_hp = is_rebooting.then_some(view.hp());
             prog.level = target;
             prog.skill_points = prog.skill_points.saturating_add(delta);
-            view.set_progression(prog);
+            view.set_progression_accounted(
+                prog,
+                crate::ecs::actors::SilentProgressionReason::PracticeCommand,
+            );
             view.apply_level_up(delta, None);
             if let Some(hp) = reboot_hp {
                 view.set_hp_accounted(hp, crate::ecs::actors::SilentVitalsReason::LevelGrowth);
@@ -471,7 +482,10 @@ impl Room<'_> {
         }
         if prog.level >= 12 {
             prog.xp = 0.0;
-            view.set_progression(prog);
+            view.set_progression_accounted(
+                prog,
+                crate::ecs::actors::SilentProgressionReason::PracticeCommand,
+            );
         }
         Ok((prog.level, prog.skill_points))
     }
@@ -737,13 +751,16 @@ impl Room<'_> {
                         },
                         crate::ecs::actors::SilentVitalsReason::RoundReset,
                     );
-                    view.set_progression(crate::ecs::components::ActorProgression {
-                        gold: opening_gold,
-                        level: 1,
-                        xp: 0.0,
-                        skill_points: 1,
-                        ability_ranks: [0; 3],
-                    });
+                    view.set_progression_accounted(
+                        crate::ecs::components::ActorProgression {
+                            gold: opening_gold,
+                            level: 1,
+                            xp: 0.0,
+                            skill_points: 1,
+                            ability_ranks: [0; 3],
+                        },
+                        crate::ecs::actors::SilentProgressionReason::RoundReset,
+                    );
                     view.set_order(Command::Stop);
                     view.set_position(home);
                     view.set_respawn(0);
@@ -830,7 +847,10 @@ impl Room<'_> {
                     );
                     view.set_order(Command::Stop);
                     let gold = view.gold().saturating_add(round_bonus_gold);
-                    view.set_gold(gold);
+                    view.set_gold_accounted(
+                        gold,
+                        crate::ecs::actors::SilentProgressionReason::RoundReset,
+                    );
                     view.set_position(home);
                     view.set_respawn(0);
                     self.entities.sync_shield_state(idx, tick);
@@ -891,7 +911,11 @@ impl Room<'_> {
             };
             let home = self.state.layout.home(id, team, kind);
             self.entities.set_position(idx, home);
-            self.entities.set_gold(idx, starting_gold);
+            self.entities.set_gold_accounted(
+                idx,
+                starting_gold,
+                crate::ecs::actors::SilentProgressionReason::SpawnInit,
+            );
             if let Some(score) = self.state.scores.get_mut((id - 1) as usize) {
                 score.gold_income.starting_balance = starting_gold;
             }
@@ -994,7 +1018,11 @@ impl Room<'_> {
                 let id = self.entities[idx].id;
                 self.set_5v5_jungle_assignment(idx, false);
                 self.entities.set_solo_side(idx, 0);
-                self.entities.set_gold(idx, starting_gold);
+                self.entities.set_gold_accounted(
+                    idx,
+                    starting_gold,
+                    crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                );
                 if let Some(score) = self.state.scores.get_mut((id - 1) as usize) {
                     score.gold_income.starting_balance = starting_gold;
                 }
@@ -1004,7 +1032,10 @@ impl Room<'_> {
                     let delta = target_level - prog.level;
                     prog.level = target_level;
                     prog.skill_points = prog.skill_points.saturating_add(delta);
-                    view.set_progression(prog);
+                    view.set_progression_accounted(
+                        prog,
+                        crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                    );
                     view.apply_growth(delta);
                 }
             }
@@ -1030,7 +1061,11 @@ impl Room<'_> {
             }
             if bonus_gold > 0 {
                 let new_gold = self.entities.gold(i).saturating_add(bonus_gold);
-                self.entities.set_gold(i, new_gold);
+                self.entities.set_gold_accounted(
+                    i,
+                    new_gold,
+                    crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                );
                 events.push(
                     ProgressionEvent::GoldAward {
                         id: self.entities[i].id,

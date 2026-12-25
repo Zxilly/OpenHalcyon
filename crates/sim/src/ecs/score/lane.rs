@@ -102,8 +102,12 @@ impl Room<'_> {
         let before = income.cumulative_coins(previous);
         income.lane_proximity_awards += u64::from(half_coins / 2);
         let coins = (income.cumulative_coins(current) - before) as u32;
-        self.entities
-            .set_gold(index, self.entities.gold(index).saturating_add(coins));
+        let next_gold = self.entities.gold(index).saturating_add(coins);
+        self.entities.set_gold_accounted(
+            index,
+            next_gold,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+        );
         payout
     }
 }
@@ -159,8 +163,12 @@ impl Room<'_> {
         if let Some(j) = killer
             && bounty > 0
         {
-            self.entities
-                .set_gold(j, self.entities.gold(j).saturating_add(bounty));
+            let next_gold = self.entities.gold(j).saturating_add(bounty);
+            self.entities.set_gold_accounted(
+                j,
+                next_gold,
+                crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+            );
             self.scores[j].gold_income.last_hit_bounties += u64::from(bounty);
             events.push(
                 ProgressionEvent::GoldAward {

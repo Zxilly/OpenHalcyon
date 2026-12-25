@@ -574,7 +574,11 @@ impl Room<'_> {
             };
             let home = self.state.layout.home(id, team, kind);
             self.entities.set_position(idx, home);
-            self.entities.set_gold(idx, 600);
+            self.entities.set_gold_accounted(
+                idx,
+                600,
+                crate::ecs::actors::SilentProgressionReason::SpawnInit,
+            );
             self.state.scores[(id - 1) as usize]
                 .gold_income
                 .starting_balance = 600;
@@ -785,7 +789,11 @@ impl Room<'_> {
                             false,
                         );
                         let spawned_idx = self.entities.len() - 1;
-                        self.entities.set_level(spawned_idx, level);
+                        self.entities.set_level_accounted(
+                            spawned_idx,
+                            level,
+                            crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                        );
                         slot.members.push(CampMember {
                             entity_id: id,
                             unit: spec.unit,
@@ -829,7 +837,11 @@ impl Room<'_> {
                     .unwrap_or(crate::maps::native_camps::NEUTRAL_TEAM);
                 let id = self.spawn_with_stats(team, Kind::Neutral, stats, mine.anchor, false);
                 let spawned_idx = self.entities.len() - 1;
-                self.entities.set_level(spawned_idx, level);
+                self.entities.set_level_accounted(
+                    spawned_idx,
+                    level,
+                    crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                );
                 mine.entity_id = Some(id);
                 mine.last_combat_tick = tick;
                 events.push(LifecycleEvent::Spawn { id }.into());
@@ -885,7 +897,11 @@ impl Room<'_> {
                 .unwrap_or(crate::maps::native_camps::NEUTRAL_TEAM);
             let id = self.spawn_with_stats(team, Kind::Neutral, stats, GOLD_MINE_POS, false);
             let spawned_idx = self.entities.len() - 1;
-            self.entities.set_level(spawned_idx, level);
+            self.entities.set_level_accounted(
+                spawned_idx,
+                level,
+                crate::ecs::actors::SilentProgressionReason::SpawnInit,
+            );
             fold.gold_mine.entity_id = Some(id);
             fold.gold_mine.last_combat_tick = tick;
             events.push(LifecycleEvent::Spawn { id }.into());
@@ -930,7 +946,11 @@ impl Room<'_> {
                     false,
                 );
                 let spawned_idx = self.entities.len() - 1;
-                self.entities.set_level(spawned_idx, level);
+                self.entities.set_level_accounted(
+                    spawned_idx,
+                    level,
+                    crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                );
                 fold.kraken = KrakenPhase::Jungle { entity_id: id };
                 events.push(LifecycleEvent::Spawn { id }.into());
             }
@@ -948,7 +968,11 @@ impl Room<'_> {
                     false,
                 );
                 let spawned_idx = self.entities.len() - 1;
-                self.entities.set_level(spawned_idx, level);
+                self.entities.set_level_accounted(
+                    spawned_idx,
+                    level,
+                    crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                );
                 fold.kraken = KrakenPhase::Jungle { entity_id: id };
                 events.push(LifecycleEvent::Spawn { id }.into());
             }
@@ -1066,7 +1090,11 @@ impl Room<'_> {
                 continue;
             }
             let cur_gold = self.entities.gold(seat);
-            self.entities.set_gold(seat, cur_gold + amount);
+            self.entities.set_gold_accounted(
+                seat,
+                cur_gold + amount,
+                crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+            );
             let id = self.entities[seat].id;
             self.state.scores[(id - 1) as usize]
                 .gold_income
@@ -1126,7 +1154,11 @@ impl Room<'_> {
                 let captured_id =
                     self.spawn_with_stats(killer_team, Kind::Minion, stats, KRAKEN_POS, false);
                 let spawned_idx = self.entities.len() - 1;
-                self.entities.set_level(spawned_idx, level);
+                self.entities.set_level_accounted(
+                    spawned_idx,
+                    level,
+                    crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                );
                 fold.kraken = KrakenPhase::Captured {
                     entity_id: captured_id,
                     team: killer_team,
@@ -1300,7 +1332,11 @@ impl Room<'_> {
             if killer_kind == Kind::Hero && killer_team_val == killer_team {
                 if bounty > 0 {
                     let cur_gold = self.entities.gold(k_idx);
-                    self.entities.set_gold(k_idx, cur_gold + bounty);
+                    self.entities.set_gold_accounted(
+                        k_idx,
+                        cur_gold + bounty,
+                        crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                    );
                     self.state.scores[(killer_id - 1) as usize]
                         .gold_income
                         .last_hit_bounties += u64::from(bounty);
@@ -1362,7 +1398,11 @@ impl Room<'_> {
                     && self.entities.position(j).dist(pos) <= 10.0
                 {
                     let cur_gold = self.entities.gold(j);
-                    self.entities.set_gold(j, cur_gold + ambient_gold);
+                    self.entities.set_gold_accounted(
+                        j,
+                        cur_gold + ambient_gold,
+                        crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                    );
                     self.state.scores[(aid - 1) as usize]
                         .gold_income
                         .lane_proximity_awards += u64::from(ambient_gold);

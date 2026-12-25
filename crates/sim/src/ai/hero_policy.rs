@@ -446,9 +446,17 @@ impl Room<'_> {
     ) -> Result<(), &'static str> {
         let i = self.index(actor).ok_or("unknown actor")?;
         let gold = self.entities.gold(i);
-        self.entities.set_gold(i, u32::MAX / 2);
+        self.entities.set_gold_accounted(
+            i,
+            u32::MAX / 2,
+            crate::ecs::actors::SilentProgressionReason::ObservedPurchaseMirror,
+        );
         let result = self.buy(i, item).map(|_| ());
-        self.entities.set_gold(i, gold);
+        self.entities.set_gold_accounted(
+            i,
+            gold,
+            crate::ecs::actors::SilentProgressionReason::ObservedPurchaseMirror,
+        );
         result
     }
 

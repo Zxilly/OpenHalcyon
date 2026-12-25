@@ -468,7 +468,11 @@ impl Room<'_> {
         if amount == 0 {
             return None;
         }
-        self.entities.set_gold(index, balance + amount);
+        self.entities.set_gold_accounted(
+            index,
+            balance + amount,
+            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+        );
         self.scores[index].gold_income.last_hit_bounties += u64::from(amount);
         Some(ProgressionEvent::GoldAward {
             id: self.entities[index].id,
@@ -578,7 +582,11 @@ impl Room<'_> {
                 // payment. Fractional credit changes when 0434 becomes due.
                 let carry = (earned + rate.xp) - need;
                 self.state.scores[i].spent_pulse_xp += rate.xp - carry;
-                self.entities.set_xp(i, need);
+                self.entities.set_xp_accounted(
+                    i,
+                    need,
+                    crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                );
             }
             self.apply_earned_levels(i, events);
             for paid in level..self.entities.level(i) {
@@ -589,7 +597,12 @@ impl Room<'_> {
         self.state.scores[i].pulse_balance = Some(balance);
         if self.tick.is_multiple_of(TICK_HZ) {
             let remaining = rate.xp - std::mem::take(&mut self.state.scores[i].spent_pulse_xp);
-            self.entities.set_xp(i, self.entities.xp(i) + remaining);
+            let next_xp = self.entities.xp(i) + remaining;
+            self.entities.set_xp_accounted(
+                i,
+                next_xp,
+                crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+            );
         }
     }
 
@@ -657,7 +670,11 @@ impl Room<'_> {
                 }
             }
             let amount = rate.gold.min(u32::MAX - cur_gold);
-            self.entities.set_gold(i, cur_gold + amount);
+            self.entities.set_gold_accounted(
+                i,
+                cur_gold + amount,
+                crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+            );
             self.state.scores[i].gold_income.passive_awards += u64::from(amount);
             if !split && amount > 0 {
                 events.push(

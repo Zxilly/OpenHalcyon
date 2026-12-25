@@ -1153,7 +1153,11 @@ impl Room<'_> {
                 prog.level = variant.start_level();
                 prog.skill_points = variant.start_level();
                 prog.gold = BLITZ_START_GOLD;
-                self.entities.set_progression(idx, prog);
+                self.entities.set_progression_accounted(
+                    idx,
+                    prog,
+                    crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                );
             }
             self.entities.apply_growth(idx, variant.start_level() - 1);
             if variant == BlitzVariant::Standard {
@@ -1630,7 +1634,11 @@ impl Room<'_> {
                         let levels = level.saturating_sub(self.entities.level(actor));
                         if levels != 0 {
                             self.entities.apply_growth(actor, levels);
-                            self.entities.set_level(actor, level);
+                            self.entities.set_level_accounted(
+                                actor,
+                                level,
+                                crate::ecs::actors::SilentProgressionReason::NeutralTierUpgrade,
+                            );
                         }
                     }
                     self.leash_neutral_unit(
@@ -1663,7 +1671,12 @@ impl Room<'_> {
                         camp.positions[index],
                         false,
                     );
-                    self.entities.set_level(self.entities.len() - 1, level);
+                    let spawned_idx = self.entities.len() - 1;
+                    self.entities.set_level_accounted(
+                        spawned_idx,
+                        level,
+                        crate::ecs::actors::SilentProgressionReason::SpawnInit,
+                    );
                     camp.members[index] = Some(id);
                     camp.last_combat_tick[index] = tick;
                     events.push(LifecycleEvent::Spawn { id }.into());
@@ -1783,7 +1796,11 @@ impl Room<'_> {
                         && self.entities[seat].team == killer_team
                     {
                         let cur_gold = self.entities.gold(seat);
-                        self.entities.set_gold(seat, cur_gold + per_hero);
+                        self.entities.set_gold_accounted(
+                            seat,
+                            cur_gold + per_hero,
+                            crate::ecs::actors::SilentProgressionReason::ExplicitEventEmitted,
+                        );
                         let hid = self.entities[seat].id;
                         self.state.scores[(hid - 1) as usize]
                             .gold_income
