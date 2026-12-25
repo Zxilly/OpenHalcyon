@@ -95,6 +95,7 @@ pub enum ImpactEffect {
         reveal: Option<u32>,
     },
     IdrisChakram,
+    IdrisCrystalAttack,
     IdrisLatch,
     IdrisPulse,
     IdrisSweep,
@@ -130,6 +131,7 @@ pub enum ImpactEffect {
     CelesteField {
         reveal: u32,
     },
+    CelesteYoungStar,
 }
 
 /// A skill contact and a basic attack have different visibility lifetimes.
@@ -188,7 +190,11 @@ impl Room<'_> {
         use ImpactSight::*;
         let sight = match effect {
             // ARAL 04 #14711, #25425..30. The moving burn grants no new sight.
-            RingoHellfireBurn | RingoTwirlingSilver => Unchanged,
+            // ARAL 00 #14719..20/#16445..46 (Idris CP) and ARAL 01 #12290..92
+            // (Celeste Young Star) likewise emit no extra sight grant.
+            RingoHellfireBurn | RingoTwirlingSilver | IdrisCrystalAttack | CelesteYoungStar => {
+                Unchanged
+            }
             // ARAL 08 #8863, #8872. The mine's owner stays hidden.
             YlvaBindingMine => Victim,
             // 00 #65446..78 and #65931..66420. A two-second 987..989

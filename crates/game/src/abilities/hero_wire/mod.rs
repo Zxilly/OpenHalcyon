@@ -910,6 +910,34 @@ pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
             }
             continue;
         }
+        // c65272bb: Tony Jawbreaker first punch (sel=1, #11389..11391) and
+        // Alpha Core Charge (sel=1) emit 0415, self-reveal, then 0403 Dash.
+        if matches!(
+            EntityTemplate::from_raw(actor.type_id),
+            Some(EntityTemplate::Tony | EntityTemplate::Alpha)
+        ) {
+            let expected = if actor.type_id == EntityTemplate::Tony.as_raw() {
+                lookup_hero_ability_slots_by_raw(actor.type_id)
+                    .and_then(|slots| slots.index_of("Ability__Tony__A1"))
+            } else {
+                catalog::primary_selector(actor.type_id, AbilitySlot::B)
+            };
+            if let Some(selector) = expected
+                && let Some(offset) = batch[i + 1..].iter().position(|message| {
+                    message.is(Opcode::PlayTargetAbility)
+                        && PlayTargetAbilityBody::read_exact_or_padded(&message.body).is_ok_and(
+                            |play| {
+                                play.actor == motion.actor
+                                    && play.target != motion.actor
+                                    && play.selector == selector
+                            },
+                        )
+                })
+            {
+                play_before_dash(batch, motion.actor, i, i + 1 + offset);
+            }
+            continue;
+        }
         // ARAL 02/03: 15 Amael releases, his 13 backsteps and Inara's
         // recast play before 0403. Leave intervening effects in place.
         // ARAL 01: Varya's first dash has two B plays and the second has one.

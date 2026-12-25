@@ -29,7 +29,7 @@ use halcyon_data::CombatChildTemplate as Child;
 // 10. Celeste (tid=285)
 // ============================================================================
 
-const CELESTE_STAR_ZONE: u8 = 1;
+pub(crate) const CELESTE_STAR_ZONE: u8 = 1;
 const JULIAS_LIGHT_SECONDS: f32 = 1.5;
 
 fn celeste_on_basic_attack(
@@ -175,6 +175,9 @@ fn celeste_a_cast(
             pos,
             pos,
         );
+        // ARAL 01 (8033dd36) #5106 (-171.60 minion) and #11588 (-130.00 on 32-shield turret):
+        // Young Star's persistent DoT ticks deal full unreduced damage to minions and turrets.
+        let dot_minion_mult = if dot_dps > 0.0 { 1.0 } else { minion_mult };
         ctx.spawn_child_effect(
             KitEffectKind::ground_zone(
                 0,
@@ -186,7 +189,7 @@ fn celeste_a_cast(
                 DamageSchool::Crystal,
             )
             .with_zone_opts(CELESTE_STAR_ZONE, 0.0, 0.0, false, (0.0, 0.0))
-            .with_minion_mult(minion_mult),
+            .with_minion_mult(dot_minion_mult),
             pos,
             pos,
             Child::CelesteStar,

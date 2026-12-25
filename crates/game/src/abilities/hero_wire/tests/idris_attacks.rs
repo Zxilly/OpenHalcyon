@@ -321,3 +321,49 @@ async fn idris_melee_swings_adjust_both_cooldowns_and_chakrams_never_do() {
         assert!(adjusted.chunks(2).all(|seen| seen == pair));
     }
 }
+
+#[tokio::test]
+async fn idris_crystal_path_attacks_emit_word_one_crystal_bonus_for_ranged_and_melee() {
+    use halcyon_protocol::{HealthImpactType, ImpactBody};
+    // ARAL 00 (ff8a37e1) #14246/#14720/#16446: both ranged and melee CP-path
+    // basic attacks emit a word=1 Crystal impact alongside the word=5 Weapon hit.
+    for ranged in [true, false] {
+        let (shared, mut owner, mut ally, _enemy) =
+            setup_5v5_room_with_two_peers(EntityTemplate::Idris.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        room.world
+            .select_hero(0, "Idris", halcyon_data::GameData::builtin())
+            .unwrap();
+        let source = room.world.entities[0].id;
+        let target = room.world.entities[5].id;
+        room.world.entities[0].item_stats.crystal = 120.;
+        let mut target_pos = room.world.entities.position(0);
+        target_pos.x += if ranged { 5.0 } else { 1.5 };
+        room.world.entities.set_position(5, target_pos);
+        room.world.entities.set_hp(5, 5000.);
+        assert_eq!(room.world.idris_unlocked_paths(source), (false, true));
+        room.world
+            .command(source, halcyon_sim::Command::Attack(target))
+            .unwrap();
+        let [stream, _] = tick_peers(&mut room, &mut owner, &mut ally, 60);
+        let hits: Vec<_> = stream
+            .iter()
+            .filter(|m| m.is(Opcode::HealthImpact))
+            .map(|m| ImpactBody::read_body(&m.body).unwrap())
+            .filter(|b| (b.source, b.target) == (1500, 1505) && b.operand < 0.)
+            .collect();
+        let weapon_hits = hits
+            .iter()
+            .filter(|b| b.word == 5 && b.impact_type() == HealthImpactType::Weapon)
+            .count();
+        let crystal_bonus_hits = hits
+            .iter()
+            .filter(|b| b.word == 1 && b.impact_type() == HealthImpactType::Crystal && b.flag == 0)
+            .count();
+        assert!(weapon_hits >= 2, "ranged={ranged}: {hits:?}");
+        assert_eq!(
+            crystal_bonus_hits, weapon_hits,
+            "every CP-path basic attack must emit a word=1 Crystal bonus hit (ranged={ranged}): {hits:?}"
+        );
+    }
+}

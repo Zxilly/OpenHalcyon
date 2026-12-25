@@ -37,8 +37,8 @@ pub(crate) use captains_supports::{
 };
 pub(crate) use inara::inara_treant_leap;
 pub(crate) use mages::{
-    WARHAWK_GRENADE_ZONE, magnus_apply_mark, magnus_oblivion, magnus_split, petal_seed_tick,
-    skye_barrage_cooldown, skye_barrage_damage, varya_beam, varya_chain_charge,
+    CELESTE_STAR_ZONE, WARHAWK_GRENADE_ZONE, magnus_apply_mark, magnus_oblivion, magnus_split,
+    petal_seed_tick, skye_barrage_cooldown, skye_barrage_damage, varya_beam, varya_chain_charge,
     warhawk_fire_barrage,
 };
 #[cfg(test)]

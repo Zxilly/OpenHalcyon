@@ -122,3 +122,53 @@ async fn jawbreaker_punches_send_their_hit_and_next_stage_with_the_play() {
         assert_eq!(*steps, expected);
     }
 }
+
+#[tokio::test]
+async fn jawbreaker_first_punch_lunge_follows_play_in_live_room() {
+    let (shared, mut owner, mut ally, _enemy) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Tony.as_raw(),
+        EntityTemplate::Catherine.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    room.world
+        .select_hero(0, "Tony", halcyon_data::GameData::builtin())
+        .unwrap();
+    room.world.entities.set_ability_ranks(0, [1, 0, 0]);
+    let source = room.world.entities[0].id;
+    let target = room.world.entities[5].id;
+    let mut lunge_target = room.world.entities.position(0);
+    lunge_target.x += 3.0;
+    room.world.entities.set_position(5, lunge_target);
+    room.world.entities.set_hp(5, 5000.);
+    mage_cast(&mut room, AbilitySlot::A, CastTarget::SelfCast);
+    tick_peers(&mut room, &mut owner, &mut ally, 1);
+    room.world
+        .command(source, halcyon_sim::Command::Attack(target))
+        .unwrap();
+
+    let mut found = false;
+    for _ in 0..40 {
+        let [sent, _] = tick_peers(&mut room, &mut owner, &mut ally, 1);
+        let play_idx = sent.iter().position(|m| {
+            m.is(Opcode::PlayTargetAbility)
+                && PlayTargetAbilityBody::read_exact_or_padded(&m.body)
+                    .is_ok_and(|p| p.actor == 1500 && p.selector == 1)
+        });
+        let dash_idx = sent.iter().position(|m| {
+            m.forced_move().is_some_and(|f| {
+                f.actor == 1500 && f.mode == halcyon_protocol::ForcedMoveMode::Dash
+            })
+        });
+        if let Some(play) = play_idx {
+            let dash = dash_idx.expect("Tony first punch beyond standoff must emit 0x0403 Dash");
+            assert!(
+                play < dash,
+                "0x0415 sel=1 ({play}) must precede 0x0403 Dash ({dash})"
+            );
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "expected Tony first punch with lunge");
+}

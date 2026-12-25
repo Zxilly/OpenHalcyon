@@ -145,3 +145,43 @@ async fn recast_precedes_its_own_dash_without_moving_other_play_messages() {
         }
     }
 }
+
+#[tokio::test]
+async fn tony_first_punch_and_alpha_core_charge_precede_their_dash() {
+    // c65272bb: Tony Jawbreaker first punch (sel=1, #11389..11391) and
+    // Alpha Core Charge (sel=1) send 0415, self-reveal, then 0403 Dash.
+    for hero in [EntityTemplate::Tony, EntityTemplate::Alpha] {
+        let (shared, _, _, _) = setup_5v5_room_with_two_peers(hero.as_raw(), 244, 243);
+        let room = shared.lock().unwrap();
+        let motion = |mode| {
+            ForcedMove {
+                actor: 1500,
+                speed: 20.,
+                destination: [4., 0., 0.],
+                mode,
+            }
+            .encode()
+        };
+        let dash = motion(ForcedMoveMode::Dash);
+        let play = Message::ability_target_used(1500, 1505, 1);
+        let reveal = packets::apply_buff(1500, 1500, 9001, BuffDefinition::Revealed, 2.2).unwrap();
+        let other = Message::ability_target_used(1501, 1505, 1);
+        let mut batch = [dash.clone(), other.clone(), play.clone(), reveal.clone()];
+        order_dash_plays(&room.world, &mut batch);
+        assert_eq!(
+            batch,
+            [play.clone(), reveal.clone(), other.clone(), dash.clone()]
+        );
+        for original in [
+            [motion(ForcedMoveMode::Knockback), play.clone()],
+            [dash.clone(), other],
+            [dash.clone(), Message::ability_target_used(1500, 1500, 1)],
+            [dash.clone(), Message::ability_target_used(1500, 1505, 2)],
+            [play, dash],
+        ] {
+            let mut batch = original.clone();
+            order_dash_plays(&room.world, &mut batch);
+            assert_eq!(batch, original);
+        }
+    }
+}

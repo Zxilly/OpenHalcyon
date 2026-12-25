@@ -278,8 +278,12 @@ impl ImpactStyle {
             RingoHellfireBurn => base
                 .word(PERSISTENT_DAMAGE)
                 .class(HealthImpactType::Crystal),
-            IdrisLatch | SkaarfBurn | SpellfireBurn | ReimFrost => base.word(PERSISTENT_DAMAGE),
-            AlternatingCurrent | Aftershock | RingoTwirlingSilver => base.word(BONUS_HIT),
+            IdrisLatch | SkaarfBurn | SpellfireBurn | ReimFrost | CelesteYoungStar => {
+                base.word(PERSISTENT_DAMAGE)
+            }
+            AlternatingCurrent | Aftershock | RingoTwirlingSilver | IdrisCrystalAttack => {
+                base.word(BONUS_HIT)
+            }
             PulseweaveBurst => base.word(PULSEWEAVE_BURST),
             TurretExplosion if damage.is_some_and(|d| d.school == DamageSchool::True) => base
                 .word(CRYSTAL_ABILITY_PRESENTATION)
@@ -511,5 +515,144 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn celeste_young_star_and_idris_crystal_attack_resolve_official_words() {
+        let crystal = DamagePresentation {
+            origin: DamageOrigin::Ability,
+            school: DamageSchool::Crystal,
+            source_kind: Some(Kind::Hero),
+            critical: false,
+            basic_projectile_release_tick: None,
+            unclamped_hp_damage: 130.0,
+            absorbed: 0.,
+            shield_before: Default::default(),
+            shield_after: Default::default(),
+        };
+        for mode in [ImpactMode::Aral, ImpactMode::Rise] {
+            assert_eq!(
+                ImpactStyle::resolve(mode, ImpactEffect::CelesteYoungStar, Some(crystal)),
+                ImpactStyle {
+                    word: PERSISTENT_DAMAGE,
+                    kind: HealthImpactType::Crystal,
+                    critical: false,
+                    sight: SightCue::None,
+                }
+            );
+            assert_eq!(
+                ImpactStyle::resolve(mode, ImpactEffect::IdrisCrystalAttack, Some(crystal)),
+                ImpactStyle {
+                    word: BONUS_HIT,
+                    kind: HealthImpactType::Crystal,
+                    critical: false,
+                    sight: SightCue::None,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn celeste_young_star_dot_hits_hero_minion_and_turret_with_word_sixteen() {
+        use halcyon_protocol::ImpactBody;
+        use halcyon_sim::{AbilitySlot, CastTarget, Command, Event, Position};
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world.select_hero(0, "Celeste", data).unwrap();
+        world.entities.set_ability_ranks(0, [5, 1, 1]);
+        world.entities[0].item_stats.crystal = 100.0;
+        let celeste = world.entities[0].id;
+        world
+            .set_named_talent(
+                celeste,
+                Some(("Talent_Celeste_YoungStar", std::num::NonZeroU8::MIN)),
+                data,
+            )
+            .unwrap();
+        let turret_idx = world
+            .entities
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.team == 1 && e.kind == Kind::Tower)
+            .min_by(|(a, _), (b, _)| {
+                world
+                    .entities
+                    .position(*a)
+                    .x
+                    .total_cmp(&world.entities.position(*b).x)
+            })
+            .map(|(i, _)| i)
+            .expect("enemy outer turret");
+        let turret_pos = world.entities.position(turret_idx);
+        let turret_id = world.entities[turret_idx].id;
+        let enemy_hero_idx = world
+            .entities
+            .iter()
+            .position(|e| e.team == 1 && e.kind == Kind::Hero)
+            .expect("enemy hero");
+        let enemy_hero_id = world.entities[enemy_hero_idx].id;
+        world.entities.set_position(
+            0,
+            Position {
+                x: turret_pos.x - 5.0,
+                y: turret_pos.y,
+            },
+        );
+        world.entities.set_position(enemy_hero_idx, turret_pos);
+        world.entities.set_hp(enemy_hero_idx, 5000.0);
+        world.entities.set_hp(turret_idx, 5000.0);
+        world
+            .command(
+                celeste,
+                Command::Cast {
+                    slot: AbilitySlot::A,
+                    target: CastTarget::Point(turret_pos),
+                },
+            )
+            .unwrap();
+        let mut turret_dot = 0usize;
+        let mut hero_dot = 0usize;
+        for _ in 0..60 {
+            let events = world.step();
+            for event in &events {
+                if let Event::Combat(halcyon_sim::CombatEvent::Damage {
+                    source,
+                    target,
+                    effect: ImpactEffect::CelesteYoungStar,
+                    ..
+                }) = *event
+                    && source == celeste
+                {
+                    let mut out = Vec::new();
+                    crate::replication::messages::append_combat(&mut out, &world, event, |_| true);
+                    let impact = out
+                        .iter()
+                        .find_map(|m| {
+                            m.is(crate::Opcode::HealthImpact)
+                                .then(|| ImpactBody::read_body(&m.body).unwrap())
+                        })
+                        .expect("YoungStar 0x041E");
+                    assert_eq!(impact.word, PERSISTENT_DAMAGE);
+                    assert_eq!(impact.impact_type(), HealthImpactType::Crystal);
+                    assert_eq!(impact.flag, 0);
+                    assert!(impact.operand < 0.0);
+                    if target == turret_id {
+                        turret_dot += 1;
+                    } else if target == enemy_hero_id {
+                        hero_dot += 1;
+                    }
+                }
+            }
+        }
+        assert!(
+            turret_dot >= 2,
+            "expected YoungStar DoT on turret, got {turret_dot}"
+        );
+        assert!(
+            hero_dot >= 2,
+            "expected YoungStar DoT on hero, got {hero_dot}"
+        );
     }
 }

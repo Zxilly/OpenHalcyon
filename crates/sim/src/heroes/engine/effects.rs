@@ -2141,15 +2141,53 @@ impl KitEffect {
                         * ctx.talent_dmg_mult(slot);
                     if per_tick > 0. {
                         let eff_dmg = per_tick;
-                        let enemies = ctx.enemies_in_radius(center, *radius, false);
+                        let celeste_star = *zone_kind == crate::heroes::kits::CELESTE_STAR_ZONE;
+                        let enemies: Vec<usize> = if celeste_star {
+                            let team = ctx.caster_team();
+                            (0..ctx.room.entities.len())
+                                .filter(|&j| {
+                                    let e = &ctx.room.entities[j];
+                                    e.team != team
+                                        && ctx.room.entities.hp(j) > 0.0
+                                        && !ctx.room.is_untargetable(j)
+                                        && !ctx.room.structure_protected(e)
+                                        && matches!(
+                                            e.kind,
+                                            Kind::Hero
+                                                | Kind::Minion
+                                                | Kind::Neutral
+                                                | Kind::Tower
+                                                | Kind::Armory
+                                                | Kind::Crystal
+                                        )
+                                        && ctx.room.entities.position(j).dist(center) <= *radius
+                                })
+                                .collect()
+                        } else {
+                            ctx.enemies_in_radius(center, *radius, false)
+                        };
                         for e in enemies {
-                            let is_hero = ctx.room.entities[e].kind == Kind::Hero;
-                            let d = if is_hero {
+                            let kind = ctx.room.entities[e].kind;
+                            let is_hero = kind == Kind::Hero;
+                            let is_structure =
+                                matches!(kind, Kind::Tower | Kind::Armory | Kind::Crystal);
+                            let d = if is_hero || (celeste_star && is_structure) {
                                 eff_dmg
                             } else {
                                 eff_dmg * *minion_mult
                             };
-                            ctx.deal_damage(e, d, *school, 0.0, false);
+                            if celeste_star {
+                                ctx.deal_damage_with_effect(
+                                    e,
+                                    d,
+                                    *school,
+                                    0.0,
+                                    false,
+                                    crate::ImpactEffect::CelesteYoungStar,
+                                );
+                            } else {
+                                ctx.deal_damage(e, d, *school, 0.0, false);
+                            }
                             if owner_type == EntityTemplate::Samuel.as_raw()
                                 && slot == AbilitySlot::B
                             {

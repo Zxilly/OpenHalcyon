@@ -703,7 +703,7 @@ fn idris_paths(ctx: &HeroKitContext<'_, '_>) -> (bool, bool) {
 
 fn idris_on_basic_attack(
     ctx: &mut HeroKitContext<'_, '_>,
-    _target: usize,
+    target: usize,
     _base: f32,
     _crit: bool,
 ) -> (f32, DamageSchool) {
@@ -714,10 +714,19 @@ fn idris_on_basic_attack(
         ctx.reduce_slot_cd(AbilitySlot::C, 1.0);
     }
     if cp_path {
-        return (
-            ctx.room.entities[ctx.caster].item_stats.crystal * 0.8,
-            DamageSchool::Crystal,
-        );
+        let bonus = ctx.room.entities[ctx.caster].item_stats.crystal * 0.8;
+        if bonus > 0.0 {
+            // ARAL 00 (ff8a37e1) #14246/#14720/#16446: both ranged and melee
+            // Crystal Path attacks emit the crystal component with word=1.
+            ctx.deal_damage_with_effect(
+                target,
+                bonus,
+                DamageSchool::Crystal,
+                0.0,
+                false,
+                crate::ImpactEffect::IdrisCrystalAttack,
+            );
+        }
     }
     (0.0, DamageSchool::Weapon)
 }
