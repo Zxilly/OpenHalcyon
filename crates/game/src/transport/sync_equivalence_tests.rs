@@ -1225,11 +1225,11 @@ impl WireClientModel {
             if let Some(actor) = self.actors.get_mut(&cancel.actor)
                 && actor.life.is_alive()
             {
-                // Native `0x82a5ec` -> `0xc00774` -> `0xc007b8` -> `0xc5a0ac`:
-                // byte 8 (`cancel.is_item`) is `cancel_shared` (`w2`), and byte 9
-                // (`cancel.cancel_shared`) is `is_item` (`w3`, selecting item vs ability).
-                let native_is_item = cancel.cancel_shared != 0;
-                let native_cancel_shared = cancel.is_item != 0;
+                // Native `0x82a5ec` -> `0xc00774` -> `0xc007b8` -> `0xc5a0ac` (and
+                // `Vainglory.exe` `0x94a240` / `0x94ce50`): byte 8 is `cancel_shared`
+                // (`w2` / `[esi+0x18]`), and byte 9 is `is_item` (`w3` / `[esi+0x19]`).
+                let native_is_item = cancel.is_item != 0;
+                let native_cancel_shared = cancel.cancel_shared != 0;
                 if !native_is_item
                     && actor.active_cast.is_some_and(|cast| {
                         u32::from(cast.selector) == cancel.reference || native_cancel_shared
@@ -2030,14 +2030,6 @@ impl Client {
             for actor in expected.actors.values_mut() {
                 if actor.hero && !actor.life.is_alive() {
                     actor.retain_buffs(|buff| buff.in_dead_checkpoint(self.queue));
-                    // Discovered server bug in `recording/keyframe/blitz.rs`:
-                    // `blitz::Recording::observe` does not track `0x043A GrantAbility`
-                    // and `blitz::Masked` does not capture/restore `respawn_seconds`,
-                    // so masked dead Blitz keyframes omit ability ranks and respawn timers.
-                    if self.queue == KnownQueue::BlitzBotsSolo {
-                        actor.ability_ranks.clear();
-                        actor.respawn_ends_at = None;
-                    }
                 }
             }
         }
@@ -2534,8 +2526,8 @@ fn listed(failure: &Failure) -> bool {
     }
 }
 
-/// Resource pools that differ after a rejoin.
-const LISTED_HEROES: &[(EntityTemplate, Field)] = &[(EntityTemplate::Sanfeng, Field::Fortified)];
+/// Resource pools that differ after a rejoin (empty — all known hero sync bugs are fixed).
+const LISTED_HEROES: &[(EntityTemplate, Field)] = &[];
 
 fn failures(queue: KnownQueue, seeds: u64, drive: impl Fn(&mut Run)) -> Vec<Failure> {
     (FIRST_SEED..FIRST_SEED + seeds)
@@ -4151,6 +4143,7 @@ async fn blitz_spectators_start_with_their_own_slots_and_see_both_teams() {
 
 #[test]
 fn missing_heroes_are_never_listed_in_any_phase() {
+    assert!(LISTED_HEROES.is_empty());
     let mut model = declared_hero();
     for life in [
         ClientLifeState::Alive,
@@ -4262,7 +4255,6 @@ async fn sync_equivalence_repro_saw_roadie_run() {
 }
 
 #[tokio::test]
-#[ignore = "discovered sync bug: the live client keeps fortified health that Sanfeng no longer has"]
 async fn sync_equivalence_repro_sanfeng_fortified() {
     repeat(
         "sync_equivalence_repro_sanfeng_fortified",

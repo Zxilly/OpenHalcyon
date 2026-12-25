@@ -237,6 +237,13 @@ pub struct ClearAbilityOverrideBody {
 fixed_packet!(ClearAbilityOverrideBody, Opcode::ClearAbilityOverride, 8);
 
 /// `0x043c CancelAbility`: 10-byte server ability/item cast cancellation frame (up to 14B padded).
+///
+/// Verified against both Android `libGameKindred.so` (`0x82a5ec` -> `0xc00774` -> `0xc007b8` ->
+/// `0xc5a0ac`) and Windows `Vainglory.exe` (`0x94a240` / `0x94ce50`), as well as all 4 official
+/// retail captures (143/143 ARAL item cancels carry `00 01`, 915/915 ability cancels carry `00 00`):
+/// - byte 8 (`cancel_shared`): cancels shared-group abilities/items when non-zero (`w2` / `[esi+0x18]`).
+/// - byte 9 (`is_item`): routes to `ItemInventory` (`[actor+0x68]` / `[edx+0x34]`) when non-zero,
+///   otherwise `AbilitySet` (`[actor+0x58]` / `[edx+0x2c]`) (`w3` / `[esi+0x19]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, BinRead, BinWrite)]
 #[brw(big)]
 pub struct CancelAbilityBody {
@@ -244,10 +251,10 @@ pub struct CancelAbilityBody {
     pub actor: u32,
     /// Selector or item instance reference being cancelled.
     pub reference: u32,
-    /// Non-zero when cancelling an item activation rather than an ability slot.
-    pub is_item: u8,
-    /// Non-zero when shared channel state should also be cancelled.
+    /// Non-zero when shared channel/group state should also be cancelled (wire byte 8).
     pub cancel_shared: u8,
+    /// Non-zero when cancelling an item activation rather than an ability slot (wire byte 9).
+    pub is_item: u8,
 }
 fixed_packet!(CancelAbilityBody, Opcode::CancelAbility, 10);
 
@@ -983,8 +990,8 @@ mod tests {
         let cancel = CancelAbilityBody {
             actor: 1500,
             reference: 2,
-            is_item: 0,
             cancel_shared: 0,
+            is_item: 0,
         };
         assert_eq!(cancel.encode().body.len(), 10);
         assert_eq!(
@@ -994,6 +1001,57 @@ mod tests {
         assert_eq!(
             CancelAbilityBody::read_padded_zero(&cancel.encode_padded().body).ok(),
             Some(cancel)
+        );
+
+        // Retail ARAL `ff8a37e1` item cancel: byte 8 = 0 (`cancel_shared`), byte 9 = 1 (`is_item`).
+        let retail_item_wire: [u8; 14] = [
+            0x00, 0x00, 0x05, 0xdc, 0x00, 0x00, 0x07, 0xd0, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let parsed_item = CancelAbilityBody::read_padded_zero(&retail_item_wire).unwrap();
+        assert_eq!(
+            parsed_item,
+            CancelAbilityBody {
+                actor: 1500,
+                reference: 2000,
+                cancel_shared: 0,
+                is_item: 1,
+            }
+        );
+        assert_eq!(parsed_item.encode_padded().body, retail_item_wire);
+
+        // Retail 5v5 Rise `c65272bb` ability cancel: byte 8 = 0, byte 9 = 0.
+        let retail_ability_wire: [u8; 14] = [
+            0x00, 0x00, 0x23, 0xf3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let parsed_ability = CancelAbilityBody::read_padded_zero(&retail_ability_wire).unwrap();
+        assert_eq!(
+            parsed_ability,
+            CancelAbilityBody {
+                actor: 9203,
+                reference: 0,
+                cancel_shared: 0,
+                is_item: 0,
+            }
+        );
+        assert_eq!(parsed_ability.encode_padded().body, retail_ability_wire);
+
+        // Shared ability cancel sets byte 8 (`cancel_shared = 1`) and keeps byte 9 (`is_item = 0`).
+        let shared_ability = CancelAbilityBody {
+            actor: 1500,
+            reference: 4,
+            cancel_shared: 1,
+            is_item: 0,
+        };
+        let shared_wire = shared_ability.encode_padded();
+        assert_eq!(
+            shared_wire.body,
+            [
+                0x00, 0x00, 0x05, 0xdc, 0x00, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00
+            ]
+        );
+        assert_eq!(
+            CancelAbilityBody::read_padded_zero(&shared_wire.body).ok(),
+            Some(shared_ability)
         );
 
         let req_cancel = RequestCancelAbilityBody {

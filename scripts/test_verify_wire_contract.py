@@ -121,10 +121,17 @@ class JouleBeamTests(unittest.TestCase):
         result = self.audit()
         self.assertEqual(result["joule_confirmed_player_hits"], 9)
         self.assertEqual(result["orphan_player_dmg_count"], 0)
+        # Item cancellation (byte 9 = is_item = 1) must not cancel Joule's ability beam.
+        self.assertEqual(
+            self.audit(stop=(0x043C, struct.pack(">II2B", 1501, 2, 0, 1)))[
+                "orphan_player_dmg_count"
+            ],
+            0,
+        )
         for change in (
             dict(actor=255), dict(selector=1), dict(pfx=1), dict(angle=3.14), dict(word=5),
             dict(last=27), dict(last=30), dict(same_tick=True),
-            dict(stop=(0x043C, struct.pack(">II2B", 1501, 2, 0, 1))),
+            dict(stop=(0x043C, struct.pack(">II2B", 1501, 2, 1, 0))),
             dict(stop=(0x0430, struct.pack(">II6x", 1501, 1500))),
         ):
             with self.subTest(change=change):

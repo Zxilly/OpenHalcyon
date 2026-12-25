@@ -1160,12 +1160,12 @@ fn auto_actor_bounce_replaces_existing_bounce_and_ignores_enabled_word() {
 fn play_target_ability_and_cancel_ability_enforce_life_state_and_native_byte_order() {
     let mut model = declared_hero();
     let cast_target = |target, selector| Message::ability_target_used(HERO, target, selector);
-    let cancel = |reference, is_item, cancel_shared| {
+    let cancel = |reference, cancel_shared, is_item| {
         CancelAbilityBody {
             actor: HERO,
             reference,
-            is_item,
             cancel_shared,
+            is_item,
         }
         .encode_padded()
     };
@@ -1181,21 +1181,25 @@ fn play_target_ability_and_cancel_ability_enforce_life_state_and_native_byte_ord
         })
     );
 
-    // Native `0x82a5ec` -> `0xc5a0ac`: byte 9 (`cancel_shared` in struct) selects item vs ability!
-    // When byte 9 is non-zero, the client routes to `ItemInventory` (`0xc73828`), leaving ability cast active.
-    model.ingest(&[cancel(2, 0, 1)], 2);
+    // Native `0x82a5ec` -> `0xc5a0ac` (and `Vainglory.exe` `0x94ce50`): byte 9 (`is_item`)
+    // routes to `ItemInventory` (`0xc73828`), leaving the active ability cast untouched.
+    let item_cancel = cancel(2, 0, 1);
+    assert_eq!((item_cancel.body[8], item_cancel.body[9]), (0, 1));
+    model.ingest(&[item_cancel], 2);
     assert!(hero(&mut model).active_cast.is_some());
 
-    // Mismatched ability selector with byte 8 == 0 leaves active cast intact.
+    // Mismatched ability selector with byte 8 == 0 (`cancel_shared = 0`) leaves active cast intact.
     model.ingest(&[cancel(1, 0, 0)], 3);
     assert!(hero(&mut model).active_cast.is_some());
 
-    // Matching ability selector with byte 9 == 0 cancels the active cast.
+    // Matching ability selector with byte 9 == 0 (`is_item = 0`) cancels the active cast.
     model.ingest(&[cancel(2, 0, 0)], 4);
     assert_eq!(hero(&mut model).active_cast, None);
 
-    // Byte 8 != 0 (`cancel_shared` in native binary) cancels shared ability cast even on another selector.
-    model.ingest(&[cast_target(HERO + 1, 1), cancel(0, 1, 0)], 5);
+    // Byte 8 != 0 (`cancel_shared = 1`) cancels shared ability cast even on another selector.
+    let shared_cancel = cancel(0, 1, 0);
+    assert_eq!((shared_cancel.body[8], shared_cancel.body[9]), (1, 0));
+    model.ingest(&[cast_target(HERO + 1, 1), shared_cancel], 5);
     assert_eq!(hero(&mut model).active_cast, None);
 
     // Dying (`3`) and Dead (`4`) actors ignore both `0x0415` (`0xbfdd94`) and `0x043C` (`0xc007b8`).

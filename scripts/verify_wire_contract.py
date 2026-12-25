@@ -4032,7 +4032,8 @@ def verify_replay(target: Path, include_partial: bool = False, strict_advisories
             cancel_ab_total += 1
             if len(body) >= 8:
                 a_c, slot_c = struct.unpack_from(">II", body, 0)
-                if slot_c == JouleBeam.SELECTOR and len(body) >= 10 and not body[8]:
+                # Wire byte 8 = cancel_shared, byte 9 = is_item (`libGameKindred.so` 0xc5a0ac).
+                if slot_c == JouleBeam.SELECTOR and len(body) >= 10 and not body[9]:
                     joule.cancel(a_c)
                 if a_c in hero_set and slot_c <= 5:
                     lc_t = hero_last_slot_cast_t.get((a_c, slot_c))

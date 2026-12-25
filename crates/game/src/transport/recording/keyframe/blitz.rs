@@ -2,14 +2,16 @@
 //! their counters while they are in fog. A seeker needs the same handles.
 use super::{ActiveBuff, Batch, BlitzInventory, Room, messages};
 use halcyon_protocol::{
-    AttributeChange, BuffApplication, BuffDefinition, DestroyEntityBody, HeroDeathState,
-    HeroSpawnBody, ItemStacks, LevelUpBody, Message, Opcode,
+    AttributeChange, BuffApplication, BuffDefinition, DestroyEntityBody, GrantAbilityBody,
+    HeroDeathState, HeroSpawnBody, ItemStacks, LevelUpBody, Message, Opcode,
 };
 use halcyon_sim::NativeItemStat;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 const MAX_HERO_LEVEL: f32 = 12.0;
+/// `StatBlock.stat[29]` (`0x1d`) unspent ability upgrade points (`0xc02fa4` / `0xc56aa4`).
+const ATTRIBUTE_SKILL_POINTS: u8 = 29;
 
 fn hero_pool_growth(template: u32) -> (f32, f32) {
     static TABLE: OnceLock<BTreeMap<u32, (f32, f32)>> = OnceLock::new();
@@ -45,6 +47,13 @@ fn apply_pool_attribute(body: &mut HeroSpawnBody, change: AttributeChange) {
             2 => &mut body.max_energy_pct,
             _ => return,
         }
+    } else if change.index == ATTRIBUTE_SKILL_POINTS {
+        body.skill_points = if change.set_mode != 0 {
+            change.value.max(0.0)
+        } else {
+            (body.skill_points + change.value).max(0.0)
+        };
+        return;
     } else {
         return;
     };
@@ -52,6 +61,44 @@ fn apply_pool_attribute(body: &mut HeroSpawnBody, change: AttributeChange) {
         *slot = change.value;
     } else {
         *slot += change.value;
+    }
+}
+
+/// Mirror `0x043A GrantAbility` (`0xc02fa4` -> `0xc5134c`) on an observed Blitz hero declaration.
+fn apply_grant_ability(body: &mut HeroSpawnBody, operand: u32) {
+    if body.skill_points <= 0.0 {
+        return;
+    }
+    let count = (body.ability_count as usize).min(body.ability_slots.len());
+    let Some(slot_index) = body.ability_slots[..count]
+        .iter()
+        .position(|&slot| slot == operand)
+    else {
+        return;
+    };
+    let next_rank = body.ability_levels[slot_index] + 1;
+    let is_ultimate = slot_index == 2
+        && body.template != u32::from(halcyon_data::EntityTemplate::Malene.as_raw());
+    let required = if is_ultimate {
+        match next_rank {
+            1 => Some(6),
+            2 => Some(9),
+            3 => Some(12),
+            _ => None,
+        }
+    } else {
+        match next_rank {
+            1 => Some(1),
+            2 => Some(2),
+            3 => Some(4),
+            4 => Some(6),
+            5 => Some(8),
+            _ => None,
+        }
+    };
+    if required.is_some_and(|level| body.level >= level as f32) {
+        body.ability_levels[slot_index] = next_rank;
+        body.skill_points = (body.skill_points - 1.0).max(0.0);
     }
 }
 
@@ -99,9 +146,17 @@ impl Recording {
                             .min(MAX_HERO_LEVEL - body.level)
                             .max(0.0);
                         body.level += gained;
+                        body.skill_points += gained;
                         let (hp_per_level, energy_per_level) = hero_pool_growth(body.template);
                         body.max_hp += hp_per_level * gained;
                         body.max_energy += energy_per_level * gained;
+                    }
+                }
+                Some(Opcode::GrantAbility) => {
+                    if let Ok(grant) = GrantAbilityBody::read_exact_or_padded(&row.body)
+                        && let Some(body) = self.declarations.get_mut(&grant.actor)
+                    {
+                        apply_grant_ability(body, grant.operand);
                     }
                 }
                 _ => {}
@@ -148,6 +203,7 @@ pub(super) struct Masked {
     position: [f32; 3],
     hp: f32,
     death: HeroDeathState,
+    respawn_seconds: f32,
     barrier: f32,
     fortified_health: f32,
     speed: [f32; 3],
@@ -177,6 +233,11 @@ impl Masked {
             position: hero.position,
             hp: sent.last_known_hp,
             death: hero.death,
+            respawn_seconds: if hero.death == HeroDeathState::Alive {
+                -1.0
+            } else {
+                room.world.respawn_seconds(entity.id).unwrap_or(0.0)
+            },
             barrier: sent.shields.barrier,
             fortified_health: sent.shields.fortified_health,
             speed: [
@@ -193,6 +254,7 @@ impl Masked {
         body.set_team_visibility();
         body.position = self.position;
         body.death_state = self.death;
+        body.respawn_seconds = self.respawn_seconds;
         if self.death != HeroDeathState::Alive {
             body.hp = 0.;
         } else if self.hp > 0. {
@@ -463,5 +525,70 @@ mod tests {
             ((masked.max_hp + masked.max_hp_bonus) * (1.0 + masked.max_hp_pct)) >= masked.hp,
             "restored masked max_hp must cover observed HP so subsequent 0x041E heals are not clamped"
         );
+    }
+
+    #[tokio::test]
+    async fn masked_blitz_seek_preserves_observed_ability_grants_and_dead_respawn_timer() {
+        let (_rooms, _, shared, _rx, opening) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            Some(["Baron", "Churnwalker", "Grace", "Malene", "Reim", "Varya"]),
+            None,
+            Some(20_261_126),
+        );
+        let mut room = shared.lock().unwrap();
+        let mut recording = Recording::default();
+        recording.begin_scene(&opening);
+        let actor = 1501;
+        let initial = hero(&opening, actor).unwrap();
+        assert!(!room.world.visible_index(0, 1));
+        assert_eq!(initial.ability_levels, [0, 0, 0]);
+        assert!(initial.skill_points >= 3.0);
+
+        let slot_a = initial.ability_slots[0];
+        let slot_c = initial.ability_slots[2];
+        recording.observe(&[
+            GrantAbilityBody {
+                actor,
+                operand: slot_a,
+            }
+            .encode_padded(),
+            GrantAbilityBody {
+                actor,
+                operand: slot_a,
+            }
+            .encode_padded(),
+            GrantAbilityBody {
+                actor,
+                operand: slot_c,
+            }
+            .encode_padded(),
+        ]);
+
+        // Unobserved world edits must not leak into an alive masked hero.
+        let respawn_tick = room.world.tick + 12 * TICK_HZ;
+        room.world.entities.set_ability_ranks(1, [5, 5, 3]);
+        room.world.entities.set_hp(1, 0.0);
+        room.world.entities.set_respawn(1, respawn_tick);
+        let alive_snap = Snapshot::capture(&room, 0, 90 * TICK_HZ);
+        assert!(!alive_snap.visible.contains(&actor));
+        let alive_out = alive_snap.render_recorded(&Effects::default(), &[], Some(&recording));
+        let alive_masked = hero(&alive_out, actor).unwrap();
+        assert_eq!(alive_masked.ability_levels, [2, 0, 1]);
+        assert_eq!(alive_masked.skill_points, initial.skill_points - 3.0);
+        assert_eq!(alive_masked.death_state, HeroDeathState::Alive);
+        assert_eq!(alive_masked.respawn_seconds, -1.0);
+
+        // Once this seat observes death (0x0430 + public 0x0433), the dead masked keyframe
+        // preserves both observed ability ranks and the remaining respawn countdown.
+        let sent = room.scene_views[0].mirror.get_mut(2).unwrap();
+        sent.hero.as_mut().unwrap().death = HeroDeathState::Dead;
+        let dead_snap = Snapshot::capture(&room, 0, 90 * TICK_HZ);
+        assert!(!dead_snap.visible.contains(&actor));
+        let dead_out = dead_snap.render_recorded(&Effects::default(), &[], Some(&recording));
+        let dead_masked = hero(&dead_out, actor).unwrap();
+        assert_eq!(dead_masked.ability_levels, [2, 0, 1]);
+        assert_eq!(dead_masked.death_state, HeroDeathState::Dead);
+        assert_eq!(dead_masked.hp, 0.0);
+        assert!((dead_masked.respawn_seconds - 12.0).abs() < 1e-3);
     }
 }

@@ -436,8 +436,8 @@ class _Scan:
             actor, key = struct.unpack_from(">II", b)
             self.note(actor, "override", "clear", f"key={key}", follow=f"clear/{key}")
         elif op == wire.OP_CANCEL_ABILITY and n >= 10:
-            actor, reference, item, shared = struct.unpack_from(">IIBB", b)
-            # ARAL item cancels use 00 01 even for confirmed item grants.
+            actor, reference, shared, item = struct.unpack_from(">IIBB", b)
+            # Wire byte 8 = cancel_shared, byte 9 = is_item (`libGameKindred.so` 0xc5a0ac).
             # Keep both flags as evidence independently of the identifier.
             template = self.items[actor].template(reference)
             if reference == NO_ACTOR:

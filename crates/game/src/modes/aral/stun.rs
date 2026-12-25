@@ -242,13 +242,14 @@ fn controller(
         CancelAbilityBody {
             actor,
             reference: u32::from(selector),
-            is_item: 0,
             cancel_shared: 0,
+            is_item: 0,
         }
         .encode()
     }));
     if kind == Kind::Hero {
-        // All 202 observed item references have trailing bytes 00 01.
+        // All 143 retail ARAL item cancellations carry byte 8 = 0 (`cancel_shared = 0`),
+        // byte 9 = 1 (`is_item = 1`), matching `libGameKindred.so` `0xc5a0ac` and `Vainglory.exe` `0x94ce50`.
         let mut handles = items
             .filter(|item| item.has_activation())
             .map(|item| item.instance)
@@ -258,8 +259,8 @@ fn controller(
             CancelAbilityBody {
                 actor,
                 reference,
-                is_item: 0,
-                cancel_shared: 1,
+                cancel_shared: 0,
+                is_item: 1,
             }
             .encode()
         }));

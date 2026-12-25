@@ -1105,8 +1105,8 @@ pub(super) fn cancel_message(actor_wire: u32, selector: u8, cancel_shared: bool)
     halcyon_protocol::CancelAbilityBody {
         actor: actor_wire,
         reference: u32::from(selector),
-        is_item: 0,
         cancel_shared: u8::from(cancel_shared),
+        is_item: 0,
     }
     .encode_padded()
 }

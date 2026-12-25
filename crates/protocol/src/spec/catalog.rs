@@ -470,8 +470,8 @@ pub static CATALOG: &[Entry] = &[
         layout: Some(Layout { body_bytes: 10, fields: &[
             Field::new("actor_id", 0, 4, U32),
             Field::new("slot_or_item_id", 4, 4, U32),
-            Field::new("is_item", 8, 1, U8),
-            Field::new("cancel_shared_flag", 9, 1, U8),
+            Field::new("cancel_shared_flag", 8, 1, U8),
+            Field::new("is_item", 9, 1, U8),
         ] }) },
     Entry { opcode: Opcode::ItemGrant, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 12, fields: &[

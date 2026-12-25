@@ -275,7 +275,7 @@ class HeroParity(unittest.TestCase):
                 start,
                 cast,
                 swap,
-                (0x043C, struct.pack(">IIBB", 1501, 2, 0, 1)),
+                (0x043C, struct.pack(">IIBB", 1501, 2, 1, 0)),
                 clear,
                 cast,
                 *[(0xFFFF, b"")] * 20,
@@ -321,7 +321,7 @@ class HeroParity(unittest.TestCase):
                 (0x03F9, struct.pack(">B12xB", 16, 1)),
                 actor_packet(0x043D, 1500, 457, 39000),
                 (0x044C, struct.pack(">III8xB", 1500, 39000, 1500, 0)),
-                (0x043C, struct.pack(">IIBB", 1500, 39000, 1, 0)),
+                (0x043C, struct.pack(">IIBB", 1500, 39000, 0, 1)),
                 (0x0421, struct.pack(">III12xB", 123, 1500, 1500, 1)),
                 actor_packet(0x0423, 123),
                 (0x0406, struct.pack(">I8xII12x", 600, 1500, 0x3E3270A0)),
@@ -353,30 +353,30 @@ class HeroParity(unittest.TestCase):
         self.assertIn(("273", "orbit", "center_end"), rows)
         self.assertEqual(sum(rows.values()), 12)  # includes roster and skin
 
-    def test_aral_item_cancels_resolve_by_owner_even_without_item_flag(self):
+    def test_aral_item_cancels_resolve_by_owner_with_item_flag(self):
         rows = collect(
             [
                 hero(273, 1500, 1, 16),
                 hero(269, 1502, 1, 18),
-                # ff8a37e1, original grant and later cancellation of item 457.
+                # ff8a37e1, original grant and later cancellation of item 457 (byte 8=0, byte 9=1).
                 (0x043D, bytes.fromhex("000005dc000001c9000007d00000")),
                 (0x043C, bytes.fromhex("000005dc000007d0000100000000")),
                 (0x043C, struct.pack(">IIBB", 1502, 2000, 0, 1)),
                 (0x043C, struct.pack(">IIBB", 1500, 0xFFFFFFFF, 0, 1)),
-                (0x043C, struct.pack(">IIBB", 1500, 3, 0, 1)),
+                (0x043C, struct.pack(">IIBB", 1500, 3, 1, 0)),
             ],
             aral=True,
         )
         self.assertEqual(
             {
-                (k[0], k[2])
+                (k[0], k[2], k[3], k[4])
                 for k in rows
-                if k[1] == "cancel" and k[3:] == ("item_flag=0", "shared=1")
+                if k[1] == "cancel"
             },
             {
-                ("273", "item=457"),
-                ("269", "item=unknown"),
-                ("273", "reference=none"),
-                ("273", "selector=3"),
+                ("273", "item=457", "item_flag=1", "shared=0"),
+                ("269", "item=unknown", "item_flag=1", "shared=0"),
+                ("273", "reference=none", "item_flag=1", "shared=0"),
+                ("273", "selector=3", "item_flag=0", "shared=1"),
             },
         )
