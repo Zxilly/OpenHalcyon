@@ -344,6 +344,12 @@ fn action(world: &World, event: &Event) -> Option<(u32, Batch)> {
                 .ok()?,
             ],
         )),
+        // Retail ARAL match 4 (`team_items.tsv` #96602/#96605 -> #96871/#96872)
+        // emits `0x0446 TimeoutBuff` on `ItemReflexBlock (268)` at natural 1.5s
+        // expiry (gated by server timeout-callback bit 7 of `[buff+0x340]` at
+        // `libGameKindred.so 0xc66a74..0xc66abc`, independent of `f24=1`;
+        // `8033dd36 #45410` ended 77 packets / ~1.0s later at EOF #45487 before
+        // its 1.5s timer could elapse).
         Event::Item(ItemEvent::ReflexExpired { actor, effect }) => {
             let m = halcyon_protocol::BuffMutation {
                 target: u32::from(wire_id(actor)),

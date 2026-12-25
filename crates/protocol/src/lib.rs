@@ -80,6 +80,6 @@ pub use packets::match_ui::{
     WorldClockBody,
 };
 pub use packets::spawn::{
-    EntityLifeState, EntitySpawnBody, EntityStatMask, HeroDeathState, HeroSpawnBody,
-    HeroSpawnPrefix, WireTeam,
+    EntityLifeState, EntitySpawnBody, EntityStatMask, HeroDeathState, HeroDraftBuildPath,
+    HeroDraftRole, HeroSpawnBody, HeroSpawnPrefix, WireTeam,
 };

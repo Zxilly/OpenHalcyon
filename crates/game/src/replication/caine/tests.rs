@@ -570,32 +570,82 @@ fn caine_last_rites_markers_are_per_view_and_clear_once_on_recovery() {
 }
 
 #[tokio::test]
-async fn hidden_full_reload_on_live_clip_reveals_with_grant_not_max_stack() {
+async fn hidden_full_reload_on_live_clip_reveals_with_fresh_grant_and_keeps_anchor() {
+    use crate::replication::wire_buffs::{SharedWireBuffInstances, Viewer};
+    use std::collections::BTreeSet;
+
     let shared = crate::replication::aral_tests::room_with_six_seats();
     let mut room = shared.lock().unwrap();
     let clip = loaded(&mut room.world);
     let mut view = View::default();
     let spawn = halcyon_protocol::HeroSpawnBody::new(915, 0, 1500, 1, 16).encode();
-    view.declarations(&[spawn]);
-    // Viewer last saw Caine at partial rounds on the same clip anchor; Caine
-    // then reloaded to full capacity in fog before returning to sight.
-    view.caine_ammo[0].balance = Some(Balance {
-        instance: clip.instance,
-        perk: clip.perk,
-        rounds: clip.perk.capacity() - 3,
-    });
-    let mut out = Vec::new();
-    reveal(&mut view, 1, clip, room.world.tick, &mut out);
-    assert_eq!(
-        balances(&out),
-        [(handle(clip.instance), u16::from(clip.perk.capacity()))]
-    );
-    assert!(
-        !out.iter().any(|m| m.buff_stack().is_some()),
-        "reveal at full capacity must emit 0x043F, never 0x0443 count=capacity"
-    );
-    assert_eq!(
-        view.caine_ammo[0].balance.unwrap().rounds,
-        clip.perk.capacity()
-    );
+    let mut opening = vec![spawn];
+    messages::append_hero_snapshot(&mut opening, &room.world, room.world.entities.view(0));
+    view.declarations(&opening);
+
+    let wire = SharedWireBuffInstances::default();
+    let viewer = Viewer::Peer(1);
+    wire.set_tick(room.world.tick);
+    let opening_res = wire.reserve_for(viewer, &opening);
+    let mut opening_wire = opening.clone();
+    opening_res.rewrite(&mut opening_wire).unwrap();
+    let anchor_wire = balances(&opening_wire)[0].0;
+
+    let mut seen_grants = BTreeSet::from([anchor_wire]);
+    for step in [1_u64, 41_u64] {
+        room.world.tick += step;
+        wire.set_tick(room.world.tick);
+        // Viewer last saw Caine at partial rounds on the same clip anchor; Caine
+        // then reloaded to full capacity in fog before returning to sight.
+        view.caine_ammo[0].balance = Some(Balance {
+            instance: clip.instance,
+            perk: clip.perk,
+            rounds: clip.perk.capacity() - 3,
+        });
+        let mut out = Vec::new();
+        reveal(&mut view, 1, clip, room.world.tick, &mut out);
+        let raw_balances = balances(&out);
+        assert_eq!(raw_balances.len(), 1);
+        assert_eq!(raw_balances[0].1, u16::from(clip.perk.capacity()));
+        assert_ne!(
+            raw_balances[0].0,
+            handle(clip.instance),
+            "full-clip reveal must never reuse the live anchor handle"
+        );
+        assert!(
+            !out.iter().any(|m| m.buff_stack().is_some()),
+            "reveal at full capacity must emit 0x043F, never 0x0443 count=capacity"
+        );
+        let balance = view.caine_ammo[0].balance.unwrap();
+        assert_eq!(balance.instance, clip.instance);
+        assert_eq!(balance.rounds, clip.perk.capacity());
+
+        // Rewrite through wire_buffs and verify every 0x043F gets a strictly unique
+        // wire handle while a subsequent visible shot still mutates the original anchor.
+        let shot = CaineAmmo::Fire {
+            instance: clip.instance,
+            remaining: clip.perk.capacity() - 1,
+            control: clip.instance + step as u32 + 10,
+            empty: None,
+        };
+        deliver(&mut view, &room.world, 1, shot, &mut out);
+        let res = wire.reserve_for(viewer, &out);
+        res.rewrite(&mut out).unwrap();
+        let wire_balances = balances(&out);
+        assert_eq!(wire_balances.len(), 1);
+        assert!(
+            seen_grants.insert(wire_balances[0].0),
+            "duplicate 0x043F wire instance {} on repeated hidden reload",
+            wire_balances[0].0
+        );
+        let stack_update = out
+            .iter()
+            .find_map(Message::buff_stack)
+            .expect("shot after reveal must emit 0x0443");
+        assert_eq!(
+            stack_update.instance, anchor_wire,
+            "subsequent 0x0443 must still target the original live anchor"
+        );
+        assert_eq!(stack_update.count, u32::from(clip.perk.capacity() - 1));
+    }
 }

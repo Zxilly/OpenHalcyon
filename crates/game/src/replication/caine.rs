@@ -22,12 +22,29 @@ const BASIC_ATTACK_KEYS: [CaineBasicAttack; 3] = [
 const TRIPLE_TAP: u32 = fnv1a_32_const("Ability__Caine__A");
 const LAST_RITES: u32 = fnv1a_32_const("Ability__Caine__C");
 const ONCE_MORE: u32 = fnv1a_32_const("Ability__Caine__B");
+/// Internal instance namespace for full-clip reveal grants that repair an
+/// already-live anchor after a hidden reload. Keeping them disjoint from
+/// simulation handles (`handle(id)`) ensures `wire_buffs` allocates a fresh
+/// wire handle (matching retail `8033dd36` `#4589/#4879/#6568/#8246`) while
+/// subsequent `0x0443` shots still mutate the original live anchor.
+const REVEAL_RELOAD_INSTANCE_BASE: u32 = 0x7200_0000;
+const REVEAL_RELOAD_TICK_MASK: u32 = 0x00ff_ffff;
 
 fn handle(id: u32) -> u32 {
     u32::from(wire_id(0)) + id
 }
 
-fn grant(actor: u32, id: u32, perk: CainePerk, rounds: u8, increment: bool) -> Message {
+fn reveal_reload_instance(tick: u64) -> u32 {
+    REVEAL_RELOAD_INSTANCE_BASE | ((tick as u32) & REVEAL_RELOAD_TICK_MASK)
+}
+
+fn grant_instance(
+    actor: u32,
+    wire_instance: u32,
+    perk: CainePerk,
+    rounds: u8,
+    increment: bool,
+) -> Message {
     let definition = match perk {
         CainePerk::Standard => Def::CaineAmmoPerk,
         CainePerk::DoubleBullets => Def::CaineAmmoPerkTalent,
@@ -36,7 +53,7 @@ fn grant(actor: u32, id: u32, perk: CainePerk, rounds: u8, increment: bool) -> M
     // restored balances use the ordinary untimed -1 sentinel.
     let duration = if increment { f32::INFINITY } else { -1. };
     BuffApplication {
-        prefix: BuffPrefix::timed_self(actor, handle(id), definition, duration),
+        prefix: BuffPrefix::timed_self(actor, wire_instance, definition, duration),
         extras: Some(BuffExtras {
             stacks: u16::from(rounds),
             words: [0; 4],
@@ -45,6 +62,10 @@ fn grant(actor: u32, id: u32, perk: CainePerk, rounds: u8, increment: bool) -> M
     }
     .to_message()
     .expect("Peacemaker ammunition grant")
+}
+
+fn grant(actor: u32, id: u32, perk: CainePerk, rounds: u8, increment: bool) -> Message {
+    grant_instance(actor, handle(id), perk, rounds, increment)
 }
 
 #[derive(Clone, Copy, Default)]
@@ -163,9 +184,9 @@ pub(super) fn reveal(
         if old.instance == clip.instance {
             if old.rounds != clip.remaining {
                 if clip.remaining == clip.perk.capacity() {
-                    out.push(grant(
+                    out.push(grant_instance(
                         actor,
-                        clip.instance,
+                        reveal_reload_instance(tick),
                         clip.perk,
                         clip.remaining,
                         false,

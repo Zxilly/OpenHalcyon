@@ -4,4 +4,6 @@ mod entity_spawn;
 mod hero_spawn;
 
 pub use entity_spawn::{EntityLifeState, EntitySpawnBody, EntityStatMask, WireTeam};
-pub use hero_spawn::{HeroDeathState, HeroSpawnBody, HeroSpawnPrefix};
+pub use hero_spawn::{
+    HeroDeathState, HeroDraftBuildPath, HeroDraftRole, HeroSpawnBody, HeroSpawnPrefix,
+};

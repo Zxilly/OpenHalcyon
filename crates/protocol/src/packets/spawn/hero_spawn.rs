@@ -5,6 +5,119 @@ use crate::{Message, Opcode};
 use binrw::{BinRead, BinWrite};
 use std::io::{self, Cursor, Read, Seek, Write};
 
+/// Closed lossless enum for byte `16` (`flags16 >> 8`, draft lane/position role) in `0x03F3`
+/// (`HeroSpawn`).
+///
+/// CE 4.13.4 (`libGameKindred.so`: decode `0x82c104` skips byte-swapping `+0x10..+0x12`; exec
+/// `0x828d58` loads `[x19, #0x10]` into `ActionHeroSpawn+0x2c`; `ActionHeroSpawn::Execute`
+/// `0xc039d4..0xc03a04` stores it via `0xbec6a8` into `PlayerInfo+0x94` only when `!= 0xff`;
+/// HUD widget `0xb12090` dispatches `0..=5` through jump table `0x1abbb64` to the six
+/// `role_*` icon keys, also present verbatim in Windows 4.13.0 `Vainglory.exe`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeroDraftRole {
+    /// Captain (`0`, `"role_captain"`).
+    Captain,
+    /// Jungler (`1`, `"role_jungler"`).
+    Jungler,
+    /// Top lane (`2`, `"role_top"`).
+    Top,
+    /// Middle lane (`3`, `"role_middle"`).
+    Middle,
+    /// Bottom lane (`4`, `"role_bottom"`).
+    Bottom,
+    /// Carry (`5`, `"role_carry"`).
+    Carry,
+    /// Unset sentinel (`0xff`): causes `ActionHeroSpawn::Execute` (`0xc039d8`) to skip updating
+    /// both `PlayerInfo+0x94` (role) and `PlayerInfo+0x98` (build path).
+    #[default]
+    Unset,
+    /// Unobserved byte value preserved losslessly.
+    Unknown(u8),
+}
+
+impl HeroDraftRole {
+    #[must_use]
+    pub const fn from_wire(raw: u8) -> Self {
+        match raw {
+            0 => Self::Captain,
+            1 => Self::Jungler,
+            2 => Self::Top,
+            3 => Self::Middle,
+            4 => Self::Bottom,
+            5 => Self::Carry,
+            0xff => Self::Unset,
+            other => Self::Unknown(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::Captain => 0,
+            Self::Jungler => 1,
+            Self::Top => 2,
+            Self::Middle => 3,
+            Self::Bottom => 4,
+            Self::Carry => 5,
+            Self::Unset => 0xff,
+            Self::Unknown(other) => other,
+        }
+    }
+}
+
+/// Closed lossless enum for byte `17` (`flags16 & 0xff`, draft build path / role icon tint) in
+/// `0x03F3` (`HeroSpawn`).
+///
+/// CE 4.13.4 (`libGameKindred.so`: `0x828d5c` loads `[x19, #0x11]` into `ActionHeroSpawn+0x30`;
+/// `ActionHeroSpawn::Execute` `0xc039d4..0xc03a04` stores it via `0xbec704` into `PlayerInfo+0x98`
+/// only when byte `16` != `0xff`; HUD widget `0xb12150..0xb12194` maps `0..=2` to RGBA8888
+/// little-endian tint words `0xff5271eb` Red/Weapon, `0xfffae076` Cyan/Crystal, `0xff3ac8f6`
+/// Gold/Utility, and all other values to neutral gray `0xffc8c8c8`).
+///
+/// In live ARAL matchmaking (`ff8a37e1`, `8033dd36`, `b98d3255`), byte `16` is always `0xff`
+/// (no lane-role draft), while a human who sent `0x0462` (`SelectBuildPath`) in lobby may carry
+/// `0xff00` (`Weapon`, e.g. `ff8a37e1 #635` -> Glaive `1501`), `0xff01` (`Crystal`), or `0xff02`
+/// (`Utility`, e.g. `8033dd36 #583` -> Amael `1504`); the client's `0xc039d8` guard ignores byte
+/// `17` whenever byte `16 == 0xff`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeroDraftBuildPath {
+    /// Weapon path (`0`, RGBA8888 `#eb7152ff` / `0xff5271eb`).
+    Weapon,
+    /// Crystal path (`1`, RGBA8888 `#76e0faff` / `0xfffae076`).
+    Crystal,
+    /// Utility path (`2`, RGBA8888 `#f6c83aff` / `0xff3ac8f6`).
+    Utility,
+    /// Unset sentinel (`0xff`, neutral gray `#c8c8c8ff` / `0xffc8c8c8`).
+    #[default]
+    Unset,
+    /// Unobserved byte value preserved losslessly.
+    Unknown(u8),
+}
+
+impl HeroDraftBuildPath {
+    #[must_use]
+    pub const fn from_wire(raw: u8) -> Self {
+        match raw {
+            0 => Self::Weapon,
+            1 => Self::Crystal,
+            2 => Self::Utility,
+            0xff => Self::Unset,
+            other => Self::Unknown(other),
+        }
+    }
+
+    #[must_use]
+    pub const fn raw(self) -> u8 {
+        match self {
+            Self::Weapon => 0,
+            Self::Crystal => 1,
+            Self::Utility => 2,
+            Self::Unset => 0xff,
+            Self::Unknown(other) => other,
+        }
+    }
+}
+
 /// Closed lossless enum for bytes `330..334` (`death_state`) in `0x03F3` (`HeroSpawn`).
 ///
 /// CE 4.13.x (`0x828bd0` -> `0xc55ac4` -> `0xc55dd4` -> `0xc5538c`, shared with `EntitySpawn`
@@ -100,7 +213,9 @@ pub struct HeroSpawnBody {
     pub actor: u32,
     /// One-based wire team (`12..16`: `1` Blue, `2` Red, `0` Neutral).
     pub team: u32,
-    /// Fixed descriptor halfword (`16..18`, `0xffff` in standard declarations).
+    /// Packed two-byte draft descriptor (`16..18`, never byte-swapped by CE 4.13.4 `0x82c104`):
+    /// high byte (`body[16]`) is [`HeroDraftRole`] and low byte (`body[17]`) is
+    /// [`HeroDraftBuildPath`]. Defaults to `0xffff` (`Unset`, `Unset`).
     pub flags16: u16,
     /// World `[x, y_or_height, z]` position (`18..30`).
     pub position: [f32; 3],
@@ -436,8 +551,9 @@ impl HeroSpawnBody {
     pub const BODY_LEN: usize = 750;
     /// Unpadded Android `0x03F3` struct size in bytes before the 4-byte alignment tail.
     pub const UNPADDED_LEN: usize = 746;
-    /// Default descriptor halfword at bytes `16..18`.
-    pub const DEFAULT_FLAGS16: u16 = 0xffff;
+    /// Default descriptor halfword at bytes `16..18` (`HeroDraftRole::Unset`, `HeroDraftBuildPath::Unset`).
+    pub const DEFAULT_FLAGS16: u16 =
+        Self::pack_draft_descriptor(HeroDraftRole::Unset, HeroDraftBuildPath::Unset);
     /// Measured Solo opening ground Y coordinate bits (`0x3d75_be29`).
     pub const GROUND_HEIGHT_BITS: u32 = EntitySpawnBody::GROUND_HEIGHT_BITS;
     /// Active hero declaration marker written at bytes `705..709`.
@@ -510,6 +626,29 @@ impl HeroSpawnBody {
     /// Encodes as an `Opcode::HeroSpawn` (`0x03F3`) [`Message`].
     pub fn encode(&self) -> Message {
         Message::known(Opcode::HeroSpawn, self.to_vec())
+    }
+
+    /// Packs a `(HeroDraftRole, HeroDraftBuildPath)` pair into big-endian `flags16` (`body[16..18]`).
+    #[must_use]
+    pub const fn pack_draft_descriptor(role: HeroDraftRole, path: HeroDraftBuildPath) -> u16 {
+        u16::from_be_bytes([role.raw(), path.raw()])
+    }
+
+    /// Decodes the draft lane/position role byte at `body[16]` (`flags16 >> 8`).
+    #[must_use]
+    pub const fn draft_role(&self) -> HeroDraftRole {
+        HeroDraftRole::from_wire(self.flags16.to_be_bytes()[0])
+    }
+
+    /// Decodes the draft build path byte at `body[17]` (`flags16 & 0xff`).
+    #[must_use]
+    pub const fn draft_build_path(&self) -> HeroDraftBuildPath {
+        HeroDraftBuildPath::from_wire(self.flags16.to_be_bytes()[1])
+    }
+
+    /// Updates `flags16` (`body[16..18]`) from typed draft role and build path enums.
+    pub fn set_draft_descriptor(&mut self, role: HeroDraftRole, path: HeroDraftBuildPath) {
+        self.flags16 = Self::pack_draft_descriptor(role, path);
     }
 
     /// Compares two bodies byte-for-byte on the wire, distinguishing `-0.0` and NaN payloads.
@@ -988,5 +1127,40 @@ mod tests {
 
         assert_eq!(HeroDeathState::from_wire(77), HeroDeathState::Unknown(77));
         assert_eq!(HeroDeathState::Unknown(77).raw(), 77);
+    }
+
+    #[test]
+    fn draft_descriptor_bytes_match_ce_role_and_build_path_tables() {
+        // Observed retail ARAL values (ff8a37e1/b98d3255 0xff00, match 6 0xff01, 8033dd36 0xff02,
+        // and standard unset 0xffff) plus all six CE 4.13.4 lane roles.
+        for (raw, role, path) in [
+            (0xffff, HeroDraftRole::Unset, HeroDraftBuildPath::Unset),
+            (0xff00, HeroDraftRole::Unset, HeroDraftBuildPath::Weapon),
+            (0xff01, HeroDraftRole::Unset, HeroDraftBuildPath::Crystal),
+            (0xff02, HeroDraftRole::Unset, HeroDraftBuildPath::Utility),
+            (0x0002, HeroDraftRole::Captain, HeroDraftBuildPath::Utility),
+            (0x0100, HeroDraftRole::Jungler, HeroDraftBuildPath::Weapon),
+            (0x0201, HeroDraftRole::Top, HeroDraftBuildPath::Crystal),
+            (0x0301, HeroDraftRole::Middle, HeroDraftBuildPath::Crystal),
+            (0x0400, HeroDraftRole::Bottom, HeroDraftBuildPath::Weapon),
+            (0x0500, HeroDraftRole::Carry, HeroDraftBuildPath::Weapon),
+            (
+                0x2a55,
+                HeroDraftRole::Unknown(0x2a),
+                HeroDraftBuildPath::Unknown(0x55),
+            ),
+        ] {
+            assert_eq!(HeroSpawnBody::pack_draft_descriptor(role, path), raw);
+            let mut body = HeroSpawnBody::new(261, 0, 1500, 1, 16);
+            body.set_draft_descriptor(role, path);
+            assert_eq!(body.flags16, raw);
+            assert_eq!(body.draft_role(), role);
+            assert_eq!(body.draft_build_path(), path);
+            let wire = body.to_vec();
+            assert_eq!(&wire[16..18], &[role.raw(), path.raw()]);
+            let decoded = HeroSpawnBody::read_body(&wire).unwrap();
+            assert_eq!(decoded.draft_role(), role);
+            assert_eq!(decoded.draft_build_path(), path);
+        }
     }
 }
