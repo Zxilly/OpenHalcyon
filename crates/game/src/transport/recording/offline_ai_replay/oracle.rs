@@ -1,10 +1,18 @@
 //! Test-only replay witness. Read the simulation before visibility filters or
 //! replay corrections, using the same actor IDs and X/Z plane as the client.
+//! When wire batches are observed via [`Oracle::observe`], `buff_defs` reflects
+//! the authoritative wire-layer buff definitions visible to the client.
 use super::{TICK_HZ, wire_id};
 use crate::abilities::hero_wire::resolve_sim_buff_for_actor;
+use crate::modes::scene::hero_passives;
+use halcyon_protocol::{
+    BuffChange, BuffDefinition, BuffPrefix, DeathBody, DestroyEntityBody, Fields, HeroDeathState,
+    HeroSpawnBody, Message, Opcode,
+};
 use halcyon_sim::World;
 use serde::Serialize;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::{self, BufWriter, Write},
     num::NonZeroU64,
@@ -13,6 +21,294 @@ use std::{
 use uuid::Uuid;
 
 const DEFAULT_STRIDE: u64 = 4;
+const TIMEOUT_SLACK_SECONDS: f64 = 0.1;
+
+// Persistent wire definitions whose client controller folds/refreshes/replaces
+// grants on reapplication, matching WireClientModel and WireHeroModel.
+const REAPPLY_REPLACE_DEFS: [BuffDefinition; 4] = [
+    BuffDefinition::InaraCSpeedBoost,
+    BuffDefinition::TonyPerkBarrierControl,
+    BuffDefinition::MaleneLightEmpAttack,
+    BuffDefinition::MaleneDarkEmpAttack,
+];
+const REAPPLY_REFRESH_DEFS: [BuffDefinition; 12] = [
+    BuffDefinition::AmbientGoldStacks,
+    BuffDefinition::SpeedDecayingUsingBuffVar,
+    BuffDefinition::AralOnSpawnPlatform,
+    BuffDefinition::SpawnStageMidMatchSpeedBoost,
+    BuffDefinition::SpawnStageMatchStartSpeedBoost,
+    BuffDefinition::SpawnStageMatchStartShoppingDelay,
+    BuffDefinition::RevealToBestowersTeam,
+    BuffDefinition::IdrisABarrierLockout,
+    BuffDefinition::LanceCircleStrafing,
+    BuffDefinition::SkyeLockedOnSkye,
+    BuffDefinition::SkyeLockedOnTarget,
+    BuffDefinition::SkyeCircleStrafing,
+];
+const MAP_DEFS_KEPT_BY_DEATH: [BuffDefinition; 2] = [
+    BuffDefinition::RiverAuraChecker,
+    BuffDefinition::RiverCombatLockout,
+];
+const DEATH_CLEAR_INVENTORY_DEFS: [BuffDefinition; 3] = [
+    BuffDefinition::ItemSprintBoots,
+    BuffDefinition::ItemStormguardBanner,
+    BuffDefinition::ItemStormcrown,
+];
+
+#[derive(Clone, Copy)]
+struct TrackedWireBuff {
+    prefix: BuffPrefix,
+    /// `None` means indefinite (persistent) until cancel or death.
+    expires_at: Option<f64>,
+    refreshed_at: Option<u64>,
+}
+
+#[derive(Default)]
+struct WireBuffTracker {
+    alive: BTreeMap<u32, bool>,
+    buffs: BTreeMap<u32, Vec<TrackedWireBuff>>,
+}
+
+fn wire_seconds(tick: u64) -> f64 {
+    f64::from(tick as f32 / TICK_HZ as f32)
+}
+
+fn buff_client_expires_on_timeout(definition: u16) -> bool {
+    if definition == BuffDefinition::Withdraw.as_raw() {
+        return false;
+    }
+    BuffDefinition::from_raw(definition)
+        .is_none_or(|def| def.native_flags().client_expires_on_timeout())
+}
+
+fn buff_native_survives_death(definition: u16) -> bool {
+    BuffDefinition::from_raw(definition).is_none_or(|def| def.native_flags().survives_death())
+}
+
+fn is_in_defs(definition: u16, defs: &[BuffDefinition]) -> bool {
+    defs.iter().any(|def| def.as_raw() == definition)
+}
+
+fn is_caine_ammo_def(definition: u16) -> bool {
+    matches!(
+        BuffDefinition::from_raw(definition),
+        Some(BuffDefinition::CaineAmmoPerk | BuffDefinition::CaineAmmoPerkTalent)
+    )
+}
+
+impl WireBuffTracker {
+    fn observe(&mut self, tick: u64, messages: &[Message]) {
+        let now = wire_seconds(tick);
+        for message in messages {
+            match message.known_opcode() {
+                Some(Opcode::HeroSpawn) => {
+                    if let Ok(spawn) = HeroSpawnBody::read_unpadded_or_padded(&message.body) {
+                        self.alive
+                            .insert(spawn.actor, spawn.death_state == HeroDeathState::Alive);
+                    }
+                }
+                Some(Opcode::ActorRespawn) => {
+                    if let Ok(respawn) =
+                        halcyon_protocol::ActorRespawnBody::read_body(&message.body)
+                    {
+                        self.alive.insert(respawn.actor, true);
+                    }
+                }
+                Some(Opcode::DestroyEntity) => {
+                    if let Ok(body) = DestroyEntityBody::read_body(&message.body) {
+                        self.alive.remove(&body.actor);
+                        self.buffs.remove(&body.actor);
+                    }
+                }
+                Some(Opcode::ActorDeath) => {
+                    if let Ok(death) = DeathBody::read_body(&message.body) {
+                        let was_alive = self.alive.get(&death.victim).copied().unwrap_or(true);
+                        if !was_alive {
+                            continue;
+                        }
+                        self.alive.insert(death.victim, false);
+                        if let Some(entries) = self.buffs.get_mut(&death.victim) {
+                            entries.retain(|buff| Self::survives_death(death.victim, *buff));
+                        }
+                    }
+                }
+                Some(Opcode::ApplyBuffCompact | Opcode::ApplyBuffExtended) => {
+                    if let Ok(Fields::BuffApplication(app)) = message.fields() {
+                        self.apply_buff(now, app);
+                    }
+                }
+                Some(Opcode::ModifyBuffDuration) => {
+                    if let Some(mutation) = message.buff_mutation()
+                        && let BuffChange::Duration(duration) = mutation.change
+                        && let Some(entries) = self.buffs.get_mut(&mutation.target)
+                        && let Some(buff) = entries
+                            .iter_mut()
+                            .find(|b| b.prefix.instance == mutation.instance)
+                    {
+                        if duration.is_finite() && duration >= 0.0 {
+                            buff.expires_at = Some(now + f64::from(duration));
+                            buff.refreshed_at = Some(tick);
+                        } else {
+                            buff.expires_at = None;
+                            buff.refreshed_at = None;
+                        }
+                    }
+                }
+                Some(Opcode::CancelBuff) => {
+                    if let Some(mutation) = message.buff_mutation() {
+                        let is_dead = !self.alive.get(&mutation.target).copied().unwrap_or(true);
+                        if let Some(entries) = self.buffs.get_mut(&mutation.target) {
+                            let dropped_lock_source = is_dead
+                                .then(|| {
+                                    entries
+                                        .iter()
+                                        .find(|b| {
+                                            b.expires_at.is_none()
+                                                && b.prefix.instance == mutation.instance
+                                                && b.prefix.definition
+                                                    == BuffDefinition::SkyeHardLockIndicator
+                                                        .as_raw()
+                                        })
+                                        .map(|b| b.prefix.source)
+                                })
+                                .flatten();
+                            entries.retain(|b| {
+                                b.prefix.instance != mutation.instance
+                                    && !(b.expires_at.is_none()
+                                        && dropped_lock_source == Some(b.prefix.source)
+                                        && b.prefix.definition
+                                            == BuffDefinition::SkyeLockedOnTarget.as_raw())
+                            });
+                        }
+                    }
+                }
+                Some(Opcode::TimeoutBuff) => {
+                    if let Some(mutation) = message.buff_mutation()
+                        && let Some(entries) = self.buffs.get_mut(&mutation.target)
+                    {
+                        let keep = entries
+                            .iter()
+                            .find(|b| b.prefix.instance == mutation.instance)
+                            .is_some_and(|buff| {
+                                (buff.refreshed_at.is_some()
+                                    && buff
+                                        .expires_at
+                                        .is_some_and(|end| end > now + TIMEOUT_SLACK_SECONDS))
+                                    || !buff_client_expires_on_timeout(buff.prefix.definition)
+                            });
+                        if !keep {
+                            entries.retain(|b| b.prefix.instance != mutation.instance);
+                        }
+                    }
+                }
+                Some(Opcode::ModifyBuffStack) => {
+                    if let Some(stack) = message.buff_stack()
+                        && stack.count == 0
+                        && let Some(entries) = self.buffs.get_mut(&stack.target)
+                    {
+                        entries.retain(|b| {
+                            !(b.expires_at.is_none()
+                                && b.prefix.instance == stack.instance
+                                && is_caine_ammo_def(b.prefix.definition))
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn apply_buff(&mut self, now: f64, app: halcyon_protocol::BuffApplication<'_>) {
+        let prefix = app.prefix;
+        let duration = prefix.duration();
+        let entries = self.buffs.entry(prefix.target).or_default();
+        if duration.is_finite() && duration >= 0.0 {
+            entries.retain(|b| {
+                b.prefix.instance != prefix.instance
+                    && b.expires_at.is_none_or(|end| {
+                        end > now || b.prefix.definition == BuffDefinition::Withdraw.as_raw()
+                    })
+            });
+            entries.push(TrackedWireBuff {
+                prefix,
+                expires_at: Some(now + f64::from(duration)),
+                refreshed_at: None,
+            });
+            return;
+        }
+        if entries
+            .iter()
+            .any(|b| b.expires_at.is_none() && b.prefix.instance == prefix.instance)
+        {
+            return;
+        }
+        let has_own = entries.iter().any(|b| {
+            b.expires_at.is_none()
+                && b.prefix.definition == prefix.definition
+                && b.prefix.source == prefix.source
+        });
+        if prefix.source == prefix.target {
+            if hero_passives::increment_capacity(&app).is_some() {
+                return;
+            }
+            if prefix.definition == BuffDefinition::BaronPerkAAlternateTubes.as_raw()
+                && (has_own || app.extras.is_none())
+            {
+                return;
+            }
+            if is_caine_ammo_def(prefix.definition) && has_own {
+                return;
+            }
+        }
+        if is_in_defs(prefix.definition, &REAPPLY_REFRESH_DEFS) && has_own {
+            return;
+        }
+        if is_in_defs(prefix.definition, &REAPPLY_REPLACE_DEFS) {
+            entries.retain(|b| {
+                !(b.expires_at.is_none()
+                    && b.prefix.definition == prefix.definition
+                    && b.prefix.source == prefix.source)
+            });
+        }
+        entries.push(TrackedWireBuff {
+            prefix,
+            expires_at: None,
+            refreshed_at: None,
+        });
+    }
+
+    fn survives_death(actor: u32, buff: TrackedWireBuff) -> bool {
+        let def = buff.prefix.definition;
+        if buff.expires_at.is_some() {
+            return buff_native_survives_death(def)
+                || is_in_defs(def, &MAP_DEFS_KEPT_BY_DEATH)
+                || (buff.prefix.source == actor && def == BuffDefinition::RebootCooldown.as_raw());
+        }
+        if is_in_defs(def, &DEATH_CLEAR_INVENTORY_DEFS) {
+            return false;
+        }
+        buff.prefix.source == actor
+            || is_in_defs(def, &MAP_DEFS_KEPT_BY_DEATH)
+            || buff_native_survives_death(def)
+    }
+
+    fn active_defs(&self, actor: u32, tick: u64) -> Vec<u16> {
+        let now = wire_seconds(tick);
+        let Some(entries) = self.buffs.get(&actor) else {
+            return Vec::new();
+        };
+        let defs: BTreeSet<u16> = entries
+            .iter()
+            .filter(|buff| {
+                buff.expires_at.is_none_or(|end| {
+                    end > now || buff.prefix.definition == BuffDefinition::Withdraw.as_raw()
+                })
+            })
+            .map(|buff| buff.prefix.definition)
+            .collect();
+        defs.into_iter().collect()
+    }
+}
 
 #[derive(Serialize)]
 struct OracleSnapshot {
@@ -40,7 +336,7 @@ struct OracleActorSnapshot {
 }
 
 impl OracleSnapshot {
-    fn capture(world: &World) -> Self {
+    fn capture(world: &World, wire_buffs: Option<&WireBuffTracker>) -> Self {
         let actors = world
             .entities
             .iter_views()
@@ -49,16 +345,23 @@ impl OracleSnapshot {
                 let vitals = actor.vitals();
                 let progression = actor.progression();
                 let shields = actor.shield_state();
-                let mut buff_defs: Vec<_> = world
-                    .active_actor_buffs(actor.id)
-                    .into_iter()
-                    .filter_map(|mut buff| resolve_sim_buff_for_actor(world, &mut buff))
-                    .map(|definition| definition.as_raw())
-                    .collect();
-                buff_defs.sort_unstable();
-                buff_defs.dedup();
+                let entity_id = u32::from(wire_id(actor.id));
+                let buff_defs = match wire_buffs {
+                    Some(tracker) => tracker.active_defs(entity_id, world.tick),
+                    None => {
+                        let mut defs: Vec<_> = world
+                            .active_actor_buffs(actor.id)
+                            .into_iter()
+                            .filter_map(|mut buff| resolve_sim_buff_for_actor(world, &mut buff))
+                            .map(|definition| definition.as_raw())
+                            .collect();
+                        defs.sort_unstable();
+                        defs.dedup();
+                        defs
+                    }
+                };
                 OracleActorSnapshot {
-                    entity_id: u32::from(wire_id(actor.id)),
+                    entity_id,
                     template_id: u32::from(actor.type_id),
                     x: position.x,
                     z: position.y,
@@ -91,13 +394,21 @@ impl OracleSnapshot {
     }
 }
 
-pub(super) struct Oracle(Option<(BufWriter<File>, NonZeroU64)>);
+pub(super) struct Oracle {
+    output: Option<(BufWriter<File>, NonZeroU64)>,
+    wire_buffs: WireBuffTracker,
+    observed_wire: bool,
+}
 
 impl Oracle {
     pub(super) fn from_env(room: Uuid) -> Self {
         let Some(path) = std::env::var_os("HALCYON_ORACLE_STATE_JSONL").filter(|p| !p.is_empty())
         else {
-            return Self(None);
+            return Self {
+                output: None,
+                wire_buffs: WireBuffTracker::default(),
+                observed_wire: false,
+            };
         };
         let stride = std::env::var_os("HALCYON_ORACLE_STATE_STRIDE")
             .map(|s| {
@@ -116,21 +427,34 @@ impl Oracle {
         }
         let file =
             File::create(&path).unwrap_or_else(|e| panic!("create oracle state {path}: {e}"));
-        Self(Some((BufWriter::new(file), stride)))
+        Self {
+            output: Some((BufWriter::new(file), stride)),
+            wire_buffs: WireBuffTracker::default(),
+            observed_wire: false,
+        }
+    }
+
+    pub(super) fn observe(&mut self, tick: u64, messages: &[Message]) {
+        if self.output.is_none() {
+            return;
+        }
+        self.observed_wire = true;
+        self.wire_buffs.observe(tick, messages);
     }
 
     pub(super) fn sample(&mut self, world: &World) {
-        if let Some((out, stride)) = &mut self.0
+        if let Some((out, stride)) = &mut self.output
             && world.tick.is_multiple_of(stride.get())
         {
-            OracleSnapshot::capture(world)
+            let tracker = self.observed_wire.then_some(&self.wire_buffs);
+            OracleSnapshot::capture(world, tracker)
                 .write_line(out)
                 .expect("write oracle state");
         }
     }
 
     pub(super) fn finish(self) {
-        if let Some((mut out, _)) = self.0 {
+        if let Some((mut out, _)) = self.output {
             out.flush().expect("flush oracle state");
         }
     }
@@ -174,10 +498,14 @@ fn oracle_actor_jsonl_matches_python_fixture() {
 fn oracle_samples_opening_and_completed_ticks_at_stride() {
     let mut world = World::new(1, 1);
     let file = tempfile::NamedTempFile::new().unwrap();
-    let mut oracle = Oracle(Some((
-        BufWriter::new(file.reopen().unwrap()),
-        NonZeroU64::new(DEFAULT_STRIDE).unwrap(),
-    )));
+    let mut oracle = Oracle {
+        output: Some((
+            BufWriter::new(file.reopen().unwrap()),
+            NonZeroU64::new(DEFAULT_STRIDE).unwrap(),
+        )),
+        wire_buffs: WireBuffTracker::default(),
+        observed_wire: false,
+    };
     for tick in 0..=DEFAULT_STRIDE {
         world.tick = tick;
         oracle.sample(&world);
@@ -198,4 +526,100 @@ fn oracle_samples_opening_and_completed_ticks_at_stride() {
     assert_eq!(actor["template_id"], first.type_id);
     assert_eq!(actor["z"].as_f64().unwrap() as f32, first.position().y);
     assert_eq!(actor["hp"].as_f64().unwrap() as f32, first.hp());
+}
+
+#[test]
+fn wire_buff_tracker_matches_client_timeout_cancel_and_death_rules() {
+    use halcyon_protocol::{BuffApplication, BuffMutation};
+
+    const HERO: u32 = 1500;
+    const ENEMY: u32 = 1501;
+    let grant = |instance, def: BuffDefinition, duration: f32, source: u32| {
+        let mut prefix = BuffPrefix {
+            target: HERO,
+            source,
+            duration_bits: 0,
+            instance,
+            definition: def.as_raw(),
+        };
+        prefix.set_duration(duration);
+        BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+    let mutate = |instance, change| {
+        BuffMutation {
+            target: HERO,
+            instance,
+            change,
+            padding: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+
+    let mut tracker = WireBuffTracker::default();
+    tracker.observe(
+        0,
+        &[
+            grant(1, BuffDefinition::BlitzRegeneration, -1.0, HERO),
+            grant(2, BuffDefinition::Withdraw, 2.0, HERO),
+            grant(3, BuffDefinition::Stunned, 2.0, ENEMY),
+            grant(4, BuffDefinition::Revealed, 5.0, ENEMY),
+        ],
+    );
+    assert_eq!(
+        tracker.active_defs(HERO, 0),
+        vec![
+            BuffDefinition::Stunned.as_raw(),
+            BuffDefinition::Withdraw.as_raw(),
+            BuffDefinition::Revealed.as_raw(),
+            BuffDefinition::BlitzRegeneration.as_raw(),
+        ]
+    );
+    // Timeout spares Withdraw (bit 9) while dropping Stunned (f24=1).
+    tracker.observe(
+        40,
+        &[
+            mutate(2, BuffChange::Timeout),
+            mutate(3, BuffChange::Timeout),
+        ],
+    );
+    assert_eq!(
+        tracker.active_defs(HERO, 40),
+        vec![
+            BuffDefinition::Withdraw.as_raw(),
+            BuffDefinition::Revealed.as_raw(),
+            BuffDefinition::BlitzRegeneration.as_raw(),
+        ]
+    );
+    // Explicit Cancel removes Withdraw.
+    tracker.observe(41, &[mutate(2, BuffChange::Cancel)]);
+    assert_eq!(
+        tracker.active_defs(HERO, 41),
+        vec![
+            BuffDefinition::Revealed.as_raw(),
+            BuffDefinition::BlitzRegeneration.as_raw(),
+        ]
+    );
+    // Death keeps self persistent controller (BlitzRegeneration) and f2c=1 timed Revealed,
+    // while clearing f2c=0 timed Stunned.
+    tracker.observe(
+        50,
+        &[
+            grant(5, BuffDefinition::Stunned, 5.0, HERO),
+            Message::actor_death(HERO, ENEMY),
+        ],
+    );
+    assert_eq!(
+        tracker.active_defs(HERO, 50),
+        vec![
+            BuffDefinition::Revealed.as_raw(),
+            BuffDefinition::BlitzRegeneration.as_raw(),
+        ]
+    );
 }

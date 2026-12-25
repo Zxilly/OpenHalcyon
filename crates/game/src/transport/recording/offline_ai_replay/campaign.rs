@@ -508,6 +508,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
         let mut locomotion = crate::transport::recording::locomotion::ReplayLocomotion::default();
         replay_health.append(&room, 0, &mut opening, true);
         health_timeline.push(health_witness(&room));
+        oracle.observe(0, &opening);
         oracle.sample(&room.world);
         let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
         while room.world.winner.is_none() && room.world.tick < MAX_TICKS {
@@ -516,7 +517,6 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
                 .is_multiple_of(CHUNK_TICKS)
                 .then(|| keyframe::Snapshot::capture(&room, 0, tick));
             let events = room.tick_with_bot_diagnostics(&mut diagnostics);
-            oracle.sample(&room.world);
             assert_eq!(room.world.tick, tick, "{id}: Room must advance one tick");
             digest.update(tick.to_be_bytes());
             serde_json::to_writer(&mut digest, &events).unwrap();
@@ -549,6 +549,8 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             while let Ok(delivery) = rx.try_recv() {
                 messages.extend(delivery.into_records());
             }
+            oracle.observe(tick, &messages);
+            oracle.sample(&room.world);
             if snapshot.is_some() {
                 replay_health.append(&room, 0, &mut messages, true);
                 locomotion.append(&room, 0, &mut messages, true);

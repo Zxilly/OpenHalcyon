@@ -514,6 +514,7 @@ async fn play(root: &Path, reference: &Reference) {
     let (mut streams, mut recorder) = {
         let mut room = shared.lock().unwrap();
         let (streams, opening) = enter_scene(&mut room, reference);
+        oracle.observe(0, &opening[viewer]);
         oracle.sample(&room.world);
         let metadata = RecordingMetadata {
             queue: room.queue.clone(),
@@ -573,9 +574,10 @@ async fn play(root: &Path, reference: &Reference) {
             .is_multiple_of(CHUNK_TICKS)
             .then(|| keyframe::Snapshot::capture(&room, viewer, next));
         let events = room.tick_capturing_events();
-        oracle.sample(&room.world);
         assert_eq!(room.world.tick, next);
         let reserved = drain(&mut streams, &mut deliveries);
+        oracle.observe(next, &deliveries[viewer]);
+        oracle.sample(&room.world);
         energy.observe(
             &room.scene_views[viewer],
             &events,

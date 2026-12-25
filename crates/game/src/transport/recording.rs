@@ -1981,8 +1981,9 @@ mod offline_ai_replay {
             let mut replay_health = super::health::ReplayHealth::default();
             let mut locomotion = super::locomotion::ReplayLocomotion::default();
             replay_health.append(&room, 0, &mut opening, true);
-            let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
+            oracle.observe(0, &opening);
             oracle.sample(&room.world);
+            let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
             if let Some(audit) = &mut audit {
                 audit.capture(&room, &[]);
             }
@@ -1992,7 +1993,6 @@ mod offline_ai_replay {
                     .is_multiple_of(CHUNK_TICKS)
                     .then(|| keyframe::Snapshot::capture(&room, 0, next));
                 let events = room.tick_capturing_events();
-                oracle.sample(&room.world);
                 if let Some(audit) = &mut audit {
                     audit.capture(&room, &events);
                 }
@@ -2019,6 +2019,8 @@ mod offline_ai_replay {
                 while let Ok(delivery) = rx.try_recv() {
                     messages.extend(delivery.into_records());
                 }
+                oracle.observe(room.world.tick, &messages);
+                oracle.sample(&room.world);
                 if checkpoint.is_some() {
                     replay_health.append(&room, 0, &mut messages, true);
                     locomotion.append(&room, 0, &mut messages, true);
