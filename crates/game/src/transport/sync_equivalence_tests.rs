@@ -14,11 +14,11 @@ use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
     BuffDefinition, BuffExtras, BuffPrefix, ClearAbilityOverrideBody, ConsumeItemBody, DeathBody,
-    DestroyEntityBody, EntitySpawnBody, Fields, ForcedMove, HeroDeathState, HeroSpawnBody,
-    ImpactBody, InitCooldownBody, ItemGrantBody, ItemStack, ItemStacks, LevelUpBody,
-    ModifyAbilityChargesBody, ModifyVisibilityBody, MoveAndFaceBody, MoveToBody,
-    OverrideAbilityBody, PlayPointAbilityBody, PositionBody, ResourceChange, ServerMoveBody,
-    StopActorBody, TeleportToBody,
+    DecrementBuffStackBody, DestroyEntityBody, EntitySpawnBody, Fields, ForcedMove, HeroDeathState,
+    HeroSpawnBody, ImpactBody, InitCooldownBody, ItemGrantBody, ItemStack, ItemStacks, LevelUpBody,
+    ModifyAbilityChargesBody, ModifyCooldownBody, ModifyVisibilityBody, MoveAndFaceBody,
+    MoveToBody, OverrideAbilityBody, PlayPointAbilityBody, PositionBody, ResourceChange,
+    ServerMoveBody, StopActorBody, TeleportToBody,
 };
 use halcyon_sim::{
     AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, NativeItemStat, Position,
@@ -775,6 +775,7 @@ impl WireClientModel {
         } else if message.is(Opcode::ActorUndead) {
             let undead = halcyon_protocol::ActorUndeadBody::read_exact_or_padded(body).unwrap();
             if let Some(actor) = self.actors.get_mut(&undead.actor)
+                && actor.life.is_alive()
                 && !actor.rebooting
                 && actor.max_alt_hp > 0.
             {
@@ -841,6 +842,27 @@ impl WireClientModel {
                         flags: init.flags,
                     })
                     .ends_at = expiry(init.value, tick).filter(|&at| at > tick);
+            }
+        } else if message.is(Opcode::ModifyCooldown) {
+            let change = ModifyCooldownBody::read_exact_or_padded(body).unwrap();
+            if change.value.is_finite()
+                && let Some(actor) = self.actors.get_mut(&change.owner)
+                && let Some(slot) = actor.cooldowns.get_mut(&change.key)
+            {
+                let next = if change.mode != 0 {
+                    change.value
+                } else {
+                    let remaining = slot
+                        .ends_at
+                        .map_or(0., |at| at.saturating_sub(tick) as f32 / TICK_HZ as f32);
+                    let sum = remaining + change.value;
+                    if slot.max_duration > 0. {
+                        sum.clamp(0., slot.max_duration)
+                    } else {
+                        sum.max(0.)
+                    }
+                };
+                slot.ends_at = expiry(next, tick).filter(|&at| at > tick);
             }
         } else if message.is(Opcode::ModifyAbilityCharges) {
             let change = ModifyAbilityChargesBody::read_exact_or_padded(body).unwrap();
@@ -999,6 +1021,11 @@ impl WireClientModel {
                 } else {
                     buff.stacks = stack.count;
                 }
+            }
+        } else if message.is(Opcode::DecrementBuffStack) {
+            let dec = DecrementBuffStackBody::read_exact_or_padded(&message.body).unwrap();
+            if let Some(buff) = self.buff_mut(dec.target, dec.instance) {
+                buff.stacks = buff.stacks.saturating_sub(dec.count);
             }
         } else if let Some(mutation) = message.buff_mutation() {
             match mutation.change {

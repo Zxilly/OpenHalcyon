@@ -2,7 +2,8 @@
 //! `scripts/audit_client_handlers.py` prints the handler addresses.
 use super::*;
 use halcyon_protocol::{
-    ActorUndeadBody, BuffMutation, BuffStack, ForcedMoveMode, ItemAction, ItemActivationMode,
+    ActorUndeadBody, BuffMutation, BuffStack, CooldownMode, ForcedMoveMode, ItemAction,
+    ItemActivationMode,
 };
 
 const HERO: u32 = FIRST_HERO_ACTOR;
@@ -829,4 +830,114 @@ fn entity_spawn_and_destroy_manage_actor_and_slot_bindings() {
     );
     assert!(!model.actors.contains_key(&MINION));
     assert!(!model.slots.contains_key(&SLOT));
+}
+
+#[test]
+fn modify_cooldown_ignores_missing_key_and_applies_adjust_or_set_mode() {
+    const KEY: u32 = 88;
+    const MISSING: u32 = 89;
+    let init = |value, config_value| {
+        InitCooldownBody {
+            owner: HERO,
+            key: KEY,
+            value,
+            config_value,
+            flags: [0; 6],
+        }
+        .encode_padded()
+    };
+    let modify =
+        |key, value, mode| ModifyCooldownBody::from_mode(HERO, key, value, mode).encode_padded();
+
+    let mut model = declared_hero();
+    // Missing cooldown key is a no-op (FindCooldown 0xc9f258 returns NULL).
+    model.ingest(&[modify(MISSING, 5., CooldownMode::Set)], 0);
+    assert!(!hero(&mut model).cooldowns.contains_key(&MISSING));
+
+    // Start 4s cooldown with 9s max_duration at tick 0.
+    model.ingest(&[init(4., 9.)], 0);
+    assert_eq!(hero(&mut model).cooldowns[&KEY].ends_at, expiry(4., 0));
+
+    // At tick 10 (1s elapsed -> 3s remaining), delta +10s clamps to max_duration (9s).
+    model.ingest(&[modify(KEY, 10., CooldownMode::Adjust)], TICK_HZ);
+    assert_eq!(
+        hero(&mut model).cooldowns[&KEY].ends_at,
+        expiry(9., TICK_HZ)
+    );
+
+    // At tick 20 (1s later -> 8s remaining), delta -3s drops remaining to 5s.
+    model.ingest(&[modify(KEY, -3., CooldownMode::Adjust)], 2 * TICK_HZ);
+    assert_eq!(
+        hero(&mut model).cooldowns[&KEY].ends_at,
+        expiry(5., 2 * TICK_HZ)
+    );
+
+    // Delta subtracting past 0 clears the running cooldown.
+    model.ingest(&[modify(KEY, -10., CooldownMode::Adjust)], 2 * TICK_HZ);
+    assert_eq!(hero(&mut model).cooldowns[&KEY].ends_at, None);
+
+    // Absolute Set replaces remaining duration directly, and 0 clears it.
+    model.ingest(&[modify(KEY, 6., CooldownMode::Set)], 3 * TICK_HZ);
+    assert_eq!(
+        hero(&mut model).cooldowns[&KEY].ends_at,
+        expiry(6., 3 * TICK_HZ)
+    );
+    model.ingest(&[modify(KEY, 0., CooldownMode::Set)], 3 * TICK_HZ);
+    assert_eq!(hero(&mut model).cooldowns[&KEY].ends_at, None);
+}
+
+#[test]
+fn decrement_buff_stack_saturates_at_zero_and_ignores_missing_instance() {
+    let dec = |instance, count| {
+        DecrementBuffStackBody {
+            target: HERO,
+            instance,
+            count,
+        }
+        .encode_padded()
+    };
+
+    let mut model = declared_hero();
+    model.ingest(
+        &[
+            grant_with_extras(
+                BuffDefinition::Stunned,
+                10,
+                5.,
+                Some(BuffExtras {
+                    stacks: 5,
+                    words: [0; 4],
+                }),
+            ),
+            dec(999, 1),
+            dec(10, 2),
+        ],
+        1,
+    );
+    assert_eq!(hero(&mut model).buffs[&10].stacks, 3);
+
+    // Subtracting more than the remaining stacks saturates at zero without removing the buff.
+    model.ingest(&[dec(10, 10)], 2);
+    assert_eq!(hero(&mut model).buffs[&10].stacks, 0);
+}
+
+#[test]
+fn actor_undead_is_ignored_while_dying_or_dead() {
+    let mut model = declared_hero();
+    hero(&mut model).max_alt_hp = 200.;
+    let undead = ActorUndeadBody { actor: HERO }.encode_padded();
+
+    // Dying (native state 3) ignores 0x042F ActorUndead.
+    model.ingest(&[death(), undead.clone()], 1);
+    let actor = hero(&mut model);
+    assert_eq!(actor.life, ClientLifeState::Dying);
+    assert!(!actor.rebooting);
+    assert_eq!(actor.hp, 0.);
+
+    // Dead (native state 4) also ignores 0x042F ActorUndead.
+    model.ingest(&[dead(), undead], 2);
+    let actor = hero(&mut model);
+    assert_eq!(actor.life, ClientLifeState::Dead);
+    assert!(!actor.rebooting);
+    assert_eq!(actor.hp, 0.);
 }
