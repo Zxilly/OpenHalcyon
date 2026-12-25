@@ -1,0 +1,60 @@
+{
+  "id": "aral_item_activate_war_treads",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    78622,
+    78630
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      497
+    ],
+    "active_buffs": [],
+    "target_hero": null,
+    "target_position": null,
+    "target_hp": null,
+    "subject_seat": 4
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 497
+  },
+  "step_ticks": 1,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "subject",
+      "matcher": {
+        "kind": "buff",
+        "definition": 282
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "ally",
+      "matcher": {
+        "kind": "buff",
+        "definition": 282
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

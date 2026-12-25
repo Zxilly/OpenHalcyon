@@ -13,8 +13,8 @@ use halcyon_data::{AbilityAction, AbilitySetEntry, EntityTemplate};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     ActorResource, AttributeChange, BuyItemBody, ConfirmSceneOwnerBody, GrantAbilityBody,
-    ImpactBody, ItemAction, ItemGrantBody, LevelUpBody, NativeBuffFlags, OverrideAbilityBody,
-    RequestPointAbilityBody, ResourceChange, VisibilityBody,
+    ImpactBody, ItemAction, ItemGrantBody, LevelUpBody, ModifyCooldownBody, NativeBuffFlags,
+    OverrideAbilityBody, RequestPointAbilityBody, ResourceChange, TalentSelection, VisibilityBody,
 };
 use halcyon_sim::{AbilitySlot, BasicItem, CastTarget, Command, Event, Kind, Position, TICK_HZ};
 use serde::{Deserialize, Deserializer, de::Error as _};
@@ -47,6 +47,17 @@ const STARTER_FLASK_INSTANCE: u32 = 2000;
 const HEALING_FLASK_BUFF: u16 = 259;
 const FOUNTAIN_ITEM_TEMPLATE: u32 = 487;
 const FOUNTAIN_BUFF: u16 = 270;
+const WAR_TREADS_ITEM_TEMPLATE: u32 = 497;
+const WAR_TREADS_BUFF: u16 = 282;
+const ATLAS_PAULDRON_ITEM_TEMPLATE: u32 = 498;
+const ATLAS_PAULDRON_BUFF: u16 = 295;
+const WEAPON_INFUSION_BUFF: u16 = 283;
+const GLAIVE_AFTERBURN_BUFF: u16 = 408;
+const CAINE_B_FAST_CAST_BUFF: u16 = 1210;
+const AMAEL_CHARGED_BUFF: u16 = 1365;
+const VARYA_A_IMPACT_BUFF: u16 = 966;
+const ALPHA_OVERLOAD_BUFF: u16 = 689;
+const ALPHA_OVERLOAD_DEBUFF: u16 = 690;
 const STUNNED_BUFF: u16 = 22;
 /// Body offsets shared by `0x043E` and `0x043F`.
 const BUFF_INSTANCE_OFFSET: usize = 10;
@@ -108,6 +119,12 @@ struct MicroPreState {
     /// The match's first hero kill, which pays extra, already happened.
     #[serde(default)]
     first_blood_taken: bool,
+    /// Optional ARAL talent slot (0 = Rare, 1 = Epic, 2 = Legendary) equipped before the action.
+    #[serde(default)]
+    talent_slot: Option<u8>,
+    /// Optional seat index when descending-seat iteration places subject above its ally (e.g. War Treads).
+    #[serde(default)]
+    subject_seat: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -219,6 +236,14 @@ enum PacketConstraint {
     AbilityGrant {
         slot: u32,
     },
+    Cooldown {
+        key: u32,
+        value: f32,
+        mode: u8,
+    },
+    BuffStack {
+        count: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -278,6 +303,14 @@ enum PacketDetail {
     },
     HealthImpact {
         amount: f32,
+    },
+    Cooldown {
+        key: u32,
+        value: f32,
+        mode: u8,
+    },
+    BuffStack {
+        count: u32,
     },
 }
 
@@ -357,6 +390,17 @@ impl PacketConstraint {
             ) => (selector, ability) == (key, replacement),
             (Self::AbilityGrant { slot }, PacketDetail::AbilityGrant { slot: actual }) => {
                 slot == actual
+            }
+            (
+                Self::Cooldown { key, value, mode },
+                PacketDetail::Cooldown {
+                    key: actual_key,
+                    value: actual_value,
+                    mode: actual_mode,
+                },
+            ) => (key, mode) == (actual_key, actual_mode) && close(Some(value), actual_value),
+            (Self::BuffStack { count }, PacketDetail::BuffStack { count: actual }) => {
+                count == actual
             }
             _ => false,
         }
@@ -503,6 +547,7 @@ struct Replay {
     client: Client,
     /// Present when someone other than the subject recorded the capture.
     observer: Option<Observer>,
+    subject_seat: usize,
     subject: u32,
     ally: u32,
     ally2: u32,
@@ -516,9 +561,11 @@ struct Replay {
 impl Replay {
     fn open(fixture: &MicroTraceFixture) -> Self {
         let subject = fixture.subject_hero.as_str();
+        let subject_seat = fixture.pre_state.subject_seat.unwrap_or(SUBJECT_SEAT);
         let client = match fixture.mode {
             MicroMode::Aral => {
-                let mut heroes = [subject, "Gwen", "Ardan", "Alpha", "Lyra", "Malene"];
+                let mut heroes = ["Ardan", "Gwen", "Ardan", "Alpha", "Lyra", "Malene"];
+                heroes[subject_seat] = subject;
                 if let Some(target) = &fixture.pre_state.target_hero {
                     heroes[TARGET_SEAT] = target;
                 }
@@ -542,18 +589,38 @@ impl Replay {
             let room = client.room.lock().unwrap();
             let entities = &room.world.entities;
             let team = |seat: usize| entities[seat].team;
+            let ally_seat = if subject_seat == TEAMMATE_SEAT {
+                SUBJECT_SEAT
+            } else {
+                TEAMMATE_SEAT
+            };
+            let ally2_seat = if subject_seat == TEAMMATE2_SEAT {
+                SUBJECT_SEAT
+            } else {
+                TEAMMATE2_SEAT
+            };
             if matches!(fixture.mode, MicroMode::Aral) {
-                assert_eq!(team(TEAMMATE_SEAT), team(SUBJECT_SEAT));
-                assert_eq!(team(TEAMMATE2_SEAT), team(SUBJECT_SEAT));
-                assert_ne!(team(TARGET_SEAT), team(SUBJECT_SEAT));
+                assert_eq!(team(ally_seat), team(subject_seat));
+                assert_eq!(team(ally2_seat), team(subject_seat));
+                assert_ne!(team(TARGET_SEAT), team(subject_seat));
                 assert_eq!(team(SECOND_TARGET_SEAT), team(TARGET_SEAT));
                 assert_eq!(team(ENEMY_SEAT), team(TARGET_SEAT));
             }
+            let target_seat = if matches!(fixture.mode, MicroMode::Rise5v5Solo)
+                && fixture.pre_state.target_hero.is_some()
+            {
+                let subject_team = team(subject_seat);
+                (0..entities.len())
+                    .find(|&i| entities[i].kind == Kind::Hero && entities[i].team != subject_team)
+                    .expect("expected enemy hero in Solo Rise roster")
+            } else {
+                TARGET_SEAT
+            };
             (
-                entities[SUBJECT_SEAT].id,
-                entities[TEAMMATE_SEAT].id,
-                entities[TEAMMATE2_SEAT].id,
-                entities[TARGET_SEAT].id,
+                entities[subject_seat].id,
+                entities[ally_seat].id,
+                entities[ally2_seat].id,
+                entities[target_seat].id,
                 entities[SECOND_TARGET_SEAT].id,
             )
         };
@@ -565,6 +632,7 @@ impl Replay {
         Self {
             client,
             observer,
+            subject_seat,
             subject,
             ally,
             ally2,
@@ -580,6 +648,22 @@ impl Replay {
         // Team sight is computed by the first tick. Item results are withheld
         // from every client until then.
         self.client.step(&[]);
+        if let Some(slot) = state.talent_slot {
+            let selection = match slot {
+                0 => TalentSelection::Slot0,
+                1 => TalentSelection::Slot1,
+                2 => TalentSelection::Slot2,
+                _ => panic!("unknown talent slot {slot}"),
+            };
+            let reply = {
+                let mut room = self.client.room.lock().unwrap();
+                room.unlock_all_talents = true;
+                room.receive(self.subject_seat, 0, selection.request())
+                    .unwrap()
+            };
+            assert!(!reply.is_empty(), "room refused talent slot {slot}");
+            self.client.step(&[]);
+        }
         if state.first_blood_taken {
             self.spend_first_blood();
         }
@@ -623,26 +707,63 @@ impl Replay {
             self.grant_gold(gold.trunc() as u32);
             self.grant_quarter_coins((gold.fract() * 4.) as u8);
         }
+        let subject_seat = self.subject_seat;
+        let target_seat = self.target_index();
         {
             let mut room = self.client.room.lock().unwrap();
             let entities = &mut room.world.entities;
             if let Some(hp) = state.hp {
-                entities.set_hp(SUBJECT_SEAT, hp);
+                entities.set_hp(subject_seat, hp);
             }
             if let Some(energy) = state.energy {
-                entities.set_energy(SUBJECT_SEAT, energy);
+                entities.set_energy(subject_seat, energy);
             }
             if let Some(hp) = state.target_hp {
-                entities.set_hp(TARGET_SEAT, hp);
+                entities.set_hp(target_seat, hp);
             }
             for (seat, point) in [
-                (SUBJECT_SEAT, state.position),
-                (TARGET_SEAT, state.target_position),
+                (subject_seat, state.position),
+                (target_seat, state.target_position),
                 (SECOND_TARGET_SEAT, state.target2_position),
             ] {
                 if let Some([x, y]) = point {
                     entities.set_position(seat, Position { x, y });
                 }
+            }
+            if matches!(
+                fixture.action,
+                MicroAction::ActivateItem {
+                    item_id: WAR_TREADS_ITEM_TEMPLATE
+                }
+            ) {
+                let origin = entities.position(subject_seat);
+                entities.set_position(
+                    TEAMMATE_SEAT,
+                    Position {
+                        x: origin.x + 2.,
+                        y: origin.y,
+                    },
+                );
+            }
+            if matches!(fixture.viewer, Viewer::Enemy)
+                && matches!(fixture.mode, MicroMode::Aral)
+                && !matches!(
+                    fixture.action,
+                    MicroAction::ActivateItem {
+                        item_id: FOUNTAIN_ITEM_TEMPLATE
+                    } | MicroAction::CastStunOnAttackingTarget { .. }
+                        | MicroAction::KillLaneMinion
+                        | MicroAction::BasicAttack
+                )
+            {
+                let origin = entities.position(subject_seat);
+                entities.set_position(
+                    ENEMY_SEAT,
+                    Position {
+                        x: origin.x + 3.,
+                        y: origin.y + 3.,
+                    },
+                );
             }
             if matches!(
                 fixture.action,
@@ -707,8 +828,11 @@ impl Replay {
             fixture.action,
             MicroAction::ActivateItem {
                 item_id: FOUNTAIN_ITEM_TEMPLATE
+                    | WAR_TREADS_ITEM_TEMPLATE
+                    | ATLAS_PAULDRON_ITEM_TEMPLATE
             } | MicroAction::CastStunOnAttackingTarget { .. }
-        ) {
+        ) || (matches!(fixture.viewer, Viewer::Enemy) && matches!(fixture.mode, MicroMode::Aral))
+        {
             // Recompute team sight after placing the enemy observer near the action.
             self.client.step(&[]);
         }
@@ -793,7 +917,7 @@ impl Replay {
             .unwrap()
             .world
             .entities
-            .set_gold(SUBJECT_SEAT, gold);
+            .set_gold(self.subject_seat, gold);
     }
 
     fn grant_quarter_coins(&self, quarters: u8) {
@@ -824,8 +948,16 @@ impl Replay {
     }
 
     fn activate(&mut self, item: u32) {
+        let instance = self.held_instance(item);
+        if self.subject_seat != SUBJECT_SEAT {
+            self.command(Command::ActivateItem {
+                instance,
+                target: halcyon_sim::ItemTarget::SelfCast,
+            });
+            return;
+        }
         let request = ItemAction::Activate {
-            instance: self.held_instance(item),
+            instance,
             suffix: &[],
         };
         self.request_item(request.to_message().unwrap());
@@ -835,7 +967,7 @@ impl Replay {
     fn held_instance(&self, item: u32) -> u32 {
         let kind = BasicItem::from_template(item).unwrap();
         let room = self.client.room.lock().unwrap();
-        let inventory = &room.world.entities[SUBJECT_SEAT].inventory;
+        let inventory = &room.world.entities[self.subject_seat].inventory;
         let held = inventory.iter().find(|held| held.kind == kind);
         held.expect("the subject does not hold the item").instance
     }
@@ -1369,6 +1501,16 @@ fn decode(message: &Message, definitions: &mut BTreeMap<u32, u16>) -> PacketDeta
                         amount: impact.operand,
                     })
             }
+            Some(Opcode::ModifyCooldown) => ModifyCooldownBody::read_exact_or_padded(body)
+                .ok()
+                .map(|cd| PacketDetail::Cooldown {
+                    key: cd.key,
+                    value: cd.value,
+                    mode: cd.mode,
+                }),
+            Some(Opcode::ModifyBuffStack) => message
+                .buff_stack()
+                .map(|stack| PacketDetail::BuffStack { count: stack.count }),
             _ => None,
         };
     detail.unwrap_or(PacketDetail::Opaque)
@@ -1898,6 +2040,192 @@ async fn micro_trace_aral_dash_idris_a_shroudstep() {
         after.x > before.x + 1.,
         "Idris must displace along the dash vector: before={before:?} after={after:?}"
     );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_weapon_infusion() {
+    let actual = checked_replay("aral_item_activate_weapon_infusion");
+    let stacks: Vec<u32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Subject)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::BuffStack { count } => Some(count),
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(
+        stacks,
+        [7],
+        "level 7 Weapon Infusion must emit 0x0443 stack=7"
+    );
+    let buffs = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(WEAPON_INFUSION_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(buffs, 1, "Weapon Infusion applies buff 283 once");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_war_treads() {
+    let actual = checked_replay("aral_item_activate_war_treads");
+    let recipients: Vec<ActorRoleOnWire> = actual
+        .iter()
+        .filter(|packet| {
+            packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(WAR_TREADS_BUFF),
+                    }
+        })
+        .map(|packet| packet.actor)
+        .collect();
+    assert!(
+        recipients.contains(&ActorRoleOnWire::Subject)
+            && recipients.contains(&ActorRoleOnWire::Ally),
+        "War Treads must apply buff 282 to both caster and nearby ally: {recipients:?}"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_item_activate_atlas_pauldron() {
+    let actual = checked_replay("aral_item_activate_atlas_pauldron");
+    let slows = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(ATLAS_PAULDRON_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(slows, 1, "Atlas Pauldron applies debuff 295 once to target");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_dash_glaive_a_afterburn() {
+    let actual = checked_replay("aral_dash_glaive_a_afterburn");
+    let overrides = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject && packet.opcode == Opcode::OverrideAbility
+        })
+        .count();
+    assert_eq!(
+        overrides, 3,
+        "Afterburn must override all three basic attack selectors"
+    );
+    let has_windup = actual.iter().any(|packet| {
+        packet.actor == ActorRoleOnWire::Subject
+            && packet.opcode == Opcode::ApplyBuffCompact
+            && packet.detail
+                == PacketDetail::Buff {
+                    definition: Some(GLAIVE_AFTERBURN_BUFF),
+                }
+    });
+    assert!(has_windup, "Afterburn must grant knockback windup buff 408");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_caine_b_once_more() {
+    let actual = checked_replay("aral_cast_caine_b_once_more");
+    let resets: Vec<u32> = actual
+        .iter()
+        .filter_map(|packet| {
+            (packet.actor == ActorRoleOnWire::Subject)
+                .then_some(packet.detail)
+                .and_then(|detail| match detail {
+                    PacketDetail::Cooldown { key, value, .. } if value.abs() <= FLOAT_TOLERANCE => {
+                        Some(key)
+                    }
+                    _ => None,
+                })
+        })
+        .collect();
+    assert_eq!(
+        resets.len(),
+        2,
+        "Once More must reset both A and C cooldowns to 0: {resets:?}"
+    );
+    let has_fast_cast = actual.iter().any(|packet| {
+        packet.actor == ActorRoleOnWire::Subject
+            && packet.opcode == Opcode::ApplyBuffCompact
+            && packet.detail
+                == PacketDetail::Buff {
+                    definition: Some(CAINE_B_FAST_CAST_BUFF),
+                }
+    });
+    assert!(has_fast_cast, "Once More must grant FastCast buff 1210");
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_amael_a_charge() {
+    let actual = checked_replay("aral_cast_amael_a_charge");
+    let charged = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Subject
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(AMAEL_CHARGED_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        charged, 1,
+        "Amael A must transition into Charged buff 1365 once"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_aral_cast_varya_a_stormforged_spear() {
+    let actual = checked_replay("aral_cast_varya_a_stormforged_spear");
+    let impacts = actual
+        .iter()
+        .filter(|packet| {
+            packet.actor == ActorRoleOnWire::Target
+                && packet.opcode == Opcode::ApplyBuffCompact
+                && packet.detail
+                    == PacketDetail::Buff {
+                        definition: Some(VARYA_A_IMPACT_BUFF),
+                    }
+        })
+        .count();
+    assert_eq!(
+        impacts, 1,
+        "Stormforged Spear must apply Impact buff 966 once on hit"
+    );
+}
+
+#[tokio::test]
+async fn micro_trace_rise_solo_alpha_b_core_charge() {
+    let actual = checked_replay("rise_solo_alpha_b_core_charge");
+    for def in [ALPHA_OVERLOAD_BUFF, ALPHA_OVERLOAD_DEBUFF] {
+        let count = actual
+            .iter()
+            .filter(|packet| {
+                packet.actor == ActorRoleOnWire::Subject
+                    && packet.opcode == Opcode::ApplyBuffCompact
+                    && packet.detail
+                        == PacketDetail::Buff {
+                            definition: Some(def),
+                        }
+            })
+            .count();
+        assert_eq!(count, 1, "Core Charge must apply overload buff {def} once");
+    }
 }
 
 #[tokio::test]

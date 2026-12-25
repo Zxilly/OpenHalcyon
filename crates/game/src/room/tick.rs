@@ -641,6 +641,7 @@ impl Room {
         }
         ability_frames.place_solar_stops(seat_frames);
         ability_frames.place_dash_projectiles(seat_frames);
+        ability_frames.place_alpha_charge_dashes(&self.world, seat_frames);
 
         // Coalesce all observer frames for this tick into one batch per observer.
         let has_observer_work = ability_frames.has_view_dependent_launches()

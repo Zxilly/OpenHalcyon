@@ -33,9 +33,11 @@ FIRE_POINT_PROJECTILE = 0x040E
 PLAY_TARGET_ABILITY = 0x0415
 PLAY_POINT_ABILITY = 0x0416
 OVERRIDE_ABILITY = 0x041A
+CLEAR_ABILITY_OVERRIDE = 0x041B
 MODIFY_ATTRIBUTE = 0x041C
 MODIFY_RESOURCE = 0x041D
 HEALTH_IMPACT = 0x041E
+MODIFY_COOLDOWN = 0x0428
 MODIFY_VISIBILITY = 0x042B
 ACTOR_DEATH = 0x0430
 ACTOR_RESPAWN = 0x0432
@@ -47,6 +49,7 @@ CANCEL_ABILITY = 0x043C
 ITEM_GRANT = 0x043D
 APPLY_BUFF_COMPACT = 0x043E
 APPLY_BUFF_EXTENDED = 0x043F
+MODIFY_BUFF_STACK = 0x0443
 CANCEL_BUFF = 0x0445
 TIMEOUT_BUFF = 0x0446
 DECREMENT_BUFF_STACK = 0x0447
@@ -64,8 +67,11 @@ REMOVED_INSTANCE_OFFSET = 4
 IMPACT_SOURCE_OFFSET = 4
 VISIBILITY_STATE_OFFSET = 6
 OVERRIDE_SELECTOR_OFFSET = 4
+COOLDOWN_KEY_OFFSET = 4
+BUFF_STACK_COUNT_OFFSET = 8
 ABILITY_GRANT_OFFSET = 4
 
+HEALTH = 0
 ENERGY = 2
 STAMINA = 3
 BARRIER = 4
@@ -270,6 +276,61 @@ SLICES = (
           "aral", "Idris", 1, state(position=[-10.0, 0.0]),
           {"kind": "cast_point_ability", "slot": 0, "x": 4.0, "z": 0.0}, 10,
           viewer="teammate", resources=frozenset({(STAMINA, -1)})),
+    # Weapon Infusion at level 7 sets 0x0443 stack=7, applies 12 split stat deltas, and consumes the item.
+    Slice("aral_item_activate_weapon_infusion", ARAL_B98D, (25927, 25942), 0x05DD,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_BUFF_STACK, MODIFY_ATTRIBUTE, CONSUME_ITEM),
+          "aral", "Lance", 7, state(items=[493]), {"kind": "activate_item", "item_id": 493}, 1,
+          viewer="enemy"),
+    # War Treads applies Buff_Item_WarTreads_Speed (282) to the caster and nearby allies.
+    Slice("aral_item_activate_war_treads", ARAL, (78622, 78630), 0x05E1,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT), "aral", "Lance", 1,
+          state(position=[0.0, 0.0], items=[497], subject_seat=4), {"kind": "activate_item", "item_id": 497}, 1,
+          buffs=frozenset({282}), viewer="enemy", ally=0x05E0, ally_opcodes=(APPLY_BUFF_COMPACT,)),
+    # Atlas Pauldron detonates after delay, applying slow buff (295) and attack-speed/WP debuffs to targets.
+    Slice("aral_item_activate_atlas_pauldron", ARAL, (74756, 74932), 0x05E1,
+          (ITEM_ACTIVATED, APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE), "aral", "Lance", 1,
+          state(position=[0.0, 0.0], items=[498], target_hero="Alpha", target_position=[2.0, 0.0]),
+          {"kind": "activate_item", "item_id": 498}, 25, buffs=frozenset({295}), viewer="enemy",
+          target=0x05DD, target_opcodes=(APPLY_BUFF_COMPACT, MODIFY_ATTRIBUTE),
+          attributes=frozenset({13, 15})),
+    # Glaive A (Afterburn) dashes via self-projectile + 0x0403, damages target, empowers range and overrides attacks.
+    Slice("aral_dash_glaive_a_afterburn", ARAL_B98D, (15251, 15306), 0x05E0,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, APPLY_BUFF_EXTENDED,
+           FIRE_PROJECTILE, AUTO_MOVE_TO, HEALTH_IMPACT, MODIFY_ATTRIBUTE, OVERRIDE_ABILITY),
+          "aral", "Glaive", 1,
+          state(position=[-6.0, 0.0], target_hero="Inara", target_position=[-2.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 0, "x": 8.0, "z": 0.0}, 20,
+          buffs=frozenset({52, 61, 408}), viewer="teammate", target=0x05DF,
+          resources=frozenset({(ENERGY, -1)})),
+    # Caine B (Once More) with Double Bullets talent refills ammo (+inf), cancels OutOfAmmo (1208),
+    # clears all 3 NoAmmo basic-attack overrides, resets A and C cooldowns, and grants FastCast (1210).
+    Slice("aral_cast_caine_b_once_more", ARAL_8033, (11679, 11686), 0x05DC,
+          (APPLY_BUFF_EXTENDED, CANCEL_BUFF, CLEAR_ABILITY_OVERRIDE, MODIFY_COOLDOWN, APPLY_BUFF_COMPACT),
+          "aral", "Caine", 1, state(position=[0.0, 0.0], talent_slot=2),
+          {"kind": "cast_point_ability", "slot": 1, "x": 4.0, "z": 0.0}, 2,
+          buffs=frozenset({1204, 1208, 1210}), viewer="enemy"),
+    # Amael A (Super Punch) pays energy, enters ChargeControl (1363) + Charging (1364), and transitions to Charged (1365).
+    Slice("aral_cast_amael_a_charge", ARAL_8033, (4001, 4113), 0x05E0,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT),
+          "aral", "Amael", 1, state(position=[0.0, 0.0]),
+          {"kind": "cast_self_ability", "slot": 0, "rank": 1}, 35,
+          buffs=frozenset({61, 1363, 1364, 1365}), viewer="enemy",
+          resources=frozenset({(ENERGY, -1)})),
+    # Varya A (Stormforged Spear) pays energy, channels WatchForStun (965), fires point projectile, and lands Impact (966) + damage.
+    Slice("aral_cast_varya_a_stormforged_spear", ARAL, (5568, 5780), 0x05E0,
+          (MODIFY_RESOURCE, STOP_ACTOR, PLAY_POINT_ABILITY, APPLY_BUFF_COMPACT, FIRE_POINT_PROJECTILE, HEALTH_IMPACT),
+          "aral", "Varya", 1,
+          state(position=[-6.0, 0.0], target_hero="Idris", target_position=[0.0, 0.0]),
+          {"kind": "cast_point_ability", "slot": 0, "x": 6.0, "z": 0.0}, 35,
+          buffs=frozenset({965, 966}), viewer="enemy", target=0x05DC,
+          target_opcodes=(APPLY_BUFF_COMPACT,), resources=frozenset({(ENERGY, -1)})),
+    # Alpha B (Core Charge) pays health, applies ThrusterPfx (693) + 0x0403 lunge, and stacks Overload buff/debuff (689/690).
+    Slice("rise_solo_alpha_b_core_charge", RISE, (9952, 9968), 0x05F0,
+          (STOP_ACTOR, PLAY_TARGET_ABILITY, APPLY_BUFF_COMPACT, MODIFY_RESOURCE, AUTO_MOVE_TO),
+          "rise5v5_solo", "Alpha", 1,
+          state(position=[0.0, 0.0], target_hero="Tony", target_position=[4.0, 0.0]),
+          {"kind": "cast_target_ability", "slot": 1}, 15,
+          buffs=frozenset({61, 689, 690, 693}), resources=frozenset({(HEALTH, -1)})),
 )
 
 
@@ -359,6 +420,12 @@ def constraint(opcode: int, body: bytes, granted: dict[int, int]) -> dict:
     if opcode == OVERRIDE_ABILITY:
         selector, ability = struct.unpack_from(">II", body, OVERRIDE_SELECTOR_OFFSET)
         return {"kind": "override", "selector": selector, "ability": ability}
+    if opcode == MODIFY_COOLDOWN:
+        key, value, mode = struct.unpack_from(">IfB", body, COOLDOWN_KEY_OFFSET)
+        return {"kind": "cooldown", "key": key, "value": number(value), "mode": mode}
+    if opcode == MODIFY_BUFF_STACK:
+        count = struct.unpack_from(">I", body, BUFF_STACK_COUNT_OFFSET)[0]
+        return {"kind": "buff_stack", "count": count}
     if opcode in BUFF_GRANTS:
         return {"kind": "buff", "definition": struct.unpack_from(">H", body, BUFF_DEFINITION_OFFSET)[0]}
     if opcode in BUFF_REMOVALS:

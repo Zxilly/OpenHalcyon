@@ -263,6 +263,23 @@ class ExtractMicroTracesTests(unittest.TestCase):
             ],
         )
 
+    def test_cooldown_and_buff_stack_matchers_are_decoded(self):
+        cooldown = packet(traces.MODIFY_COOLDOWN, ACTOR, struct.pack(">IfB", 0x332DE7E0, 0.0, 0))
+        stack = packet(traces.MODIFY_BUFF_STACK, ACTOR, struct.pack(">II", 8578, 7))
+        self.write({"dir": "S->C", "payload": data.hex()} for data in [cooldown, stack])
+        spec = self.spec(
+            rows=(0, 1),
+            opcodes=(traces.MODIFY_COOLDOWN, traces.MODIFY_BUFF_STACK),
+        )
+        sequence = traces.expected_sequence(self.capture, spec, self.names)
+        self.assertEqual(
+            [entry["matcher"] for entry in sequence],
+            [
+                {"kind": "cooldown", "key": 0x332DE7E0, "value": 0.0, "mode": 0},
+                {"kind": "buff_stack", "count": 7},
+            ],
+        )
+
     def test_checked_in_fixtures_cover_every_slice(self):
         fixtures = {path.stem for path in (traces.ROOT / traces.FIXTURES).glob("*.json")}
         self.assertEqual(fixtures, {spec.id for spec in traces.SLICES})

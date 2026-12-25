@@ -1,0 +1,74 @@
+{
+  "id": "aral_item_activate_atlas_pauldron",
+  "source_capture": "20260403_150848_ff8a37e1.jsonl",
+  "source_lines": [
+    74756,
+    74932
+  ],
+  "mode": "aral",
+  "subject_hero": "Lance",
+  "viewer": "enemy",
+  "level": 1,
+  "pre_state": {
+    "hp": null,
+    "energy": null,
+    "gold": null,
+    "position": [
+      0.0,
+      0.0
+    ],
+    "items": [
+      498
+    ],
+    "active_buffs": [],
+    "target_hero": "Alpha",
+    "target_position": [
+      2.0,
+      0.0
+    ],
+    "target_hp": null
+  },
+  "action": {
+    "kind": "activate_item",
+    "item_id": 498
+  },
+  "step_ticks": 25,
+  "expected_sequence": [
+    {
+      "opcode": "ActionItemActivated",
+      "actor": "subject",
+      "matcher": {
+        "kind": "any"
+      }
+    },
+    {
+      "opcode": "ActionApplyBuff_Compact",
+      "actor": "target",
+      "matcher": {
+        "kind": "buff",
+        "definition": 295
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 15,
+        "layer": 2,
+        "exact_delta": -0.5
+      }
+    },
+    {
+      "opcode": "ActionModifyActorAttribute",
+      "actor": "target",
+      "matcher": {
+        "kind": "attribute",
+        "attr": 13,
+        "layer": 1,
+        "exact_delta": -0.3
+      }
+    }
+  ],
+  "forbidden_opcodes": []
+}

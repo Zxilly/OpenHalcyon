@@ -12,6 +12,7 @@ use halcyon_sim::{AbilitySlot, CastTarget, Kind};
 #[derive(Clone, Copy)]
 enum Motion {
     Keep,
+    StopOnly,
     Position,
     StopAndPosition,
 }
@@ -78,7 +79,7 @@ impl Cast {
     fn cue(&self, hero: Option<Hero>, recipient: Option<Kind>) -> Cue {
         use AbilitySlot::{A, B, C};
         use Cue::Play;
-        use Motion::{Keep, Position, StopAndPosition};
+        use Motion::{Keep, Position, StopAndPosition, StopOnly};
         use Sight::{Global, Reveal};
         if let (Some(Hero::Varya), A | B, Some(cost)) = (hero, self.slot, self.cost) {
             return Cue::Varya(cost);
@@ -89,6 +90,8 @@ impl Cast {
             (Some(Hero::Inara), C, _) => Play(Position, Reveal),
             // 02 #6744..46 and #14960..63. Only an active walk adds 03FB.
             (Some(Hero::Alpha | Hero::Gwen | Hero::Inara), A, _) => Play(StopAndPosition, Reveal),
+            // 01 #4001..08 stops an active walk before PlayTargetAbility without adding a post-play anchor.
+            (Some(Hero::Amael), A, _) => Play(StopOnly, Reveal),
             (Some(Hero::Alpha), B, _) => Play(StopAndPosition, targeted_sight(recipient)),
             (Some(Hero::Gwen), C, _) => Play(Position, Reveal),
             (Some(Hero::Alpha), C, _) => Cue::Termination,
@@ -183,11 +186,11 @@ impl Cast {
                     }
                     other => other,
                 };
-                if matches!(motion, Motion::StopAndPosition) {
+                if matches!(motion, Motion::StopOnly | Motion::StopAndPosition) {
                     hero_wire::field::stop_for_cast(room, index, &mut batch);
                 }
                 batch.push(play);
-                if !matches!(motion, Motion::Keep) {
+                if matches!(motion, Motion::Position | Motion::StopAndPosition) {
                     if matches!(motion, Motion::Position) {
                         anchor = Some(batch.len());
                     }
@@ -217,6 +220,7 @@ impl Cast {
                 hero_wire::alpha::activate(&room.world, &mut room.ability_wire, source, &mut batch);
             }
             Cue::Afterburn => {
+                hero_wire::field::stop_for_cast(room, index, &mut batch);
                 batch.push(play);
                 hero_wire::afterburn::arm(source, origin, &mut room.ability_wire, &mut batch);
             }

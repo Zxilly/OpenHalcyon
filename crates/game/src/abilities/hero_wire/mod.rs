@@ -328,10 +328,76 @@ pub(crate) struct AbilityTickFrames {
     shimmer: Vec<shimmer_strike::Placement>,
     solar_stops: Vec<celeste::Stop>,
     dash_starts: Vec<dash_projectile::Start>,
+    alpha_charge_starts: Vec<u32>,
     interruptions: Interruptions,
 }
 
 impl AbilityTickFrames {
+    pub(crate) fn place_alpha_charge_dashes(
+        &self,
+        world: &World,
+        frames: &mut [crate::replication::SeatTickFrame],
+    ) {
+        use halcyon_protocol::{
+            Fields, ForcedMoveMode, Opcode, PlayTargetAbilityBody, StopActorBody,
+        };
+
+        for &source in &self.alpha_charge_starts {
+            let actor = u32::from(wire_id(source));
+            let was_walking = world
+                .entities
+                .gameplay_index(source)
+                .filter(|&i| {
+                    world
+                        .entities
+                        .movement_step(i, world.tick.saturating_sub(1))
+                        .is_some()
+                })
+                .map(|i| world.entities.position(i));
+            for frame in &mut *frames {
+                let Some(thruster_pos) = frame.phase3_cast_launch.iter().position(|m| {
+                    matches!(
+                        m.fields(),
+                        Ok(Fields::BuffApplication(b))
+                            if b.prefix.target == actor
+                                && b.prefix.definition == BuffDefinition::AlphaThrusterPfx.as_raw()
+                    )
+                }) else {
+                    continue;
+                };
+                if let Some(dash_idx) = frame.phase2_movement.iter().position(|m| {
+                    m.forced_move()
+                        .is_some_and(|d| d.actor == actor && d.mode == ForcedMoveMode::Dash)
+                }) {
+                    let dash = frame.phase2_movement.remove(dash_idx);
+                    frame.phase3_cast_launch.insert(thruster_pos + 1, dash);
+                }
+                if let Some(origin) = was_walking {
+                    let has_stop = |slice: &[Message]| {
+                        slice.iter().any(|m| {
+                            m.is(Opcode::StopActor)
+                                && StopActorBody::read_exact_or_padded(&m.body)
+                                    .is_ok_and(|s| s.actor == actor)
+                        })
+                    };
+                    if !has_stop(&frame.phase2_movement)
+                        && !has_stop(&frame.phase3_cast_launch)
+                        && let Some(play_pos) = frame.phase3_cast_launch.iter().position(|m| {
+                            m.is(Opcode::PlayTargetAbility)
+                                && PlayTargetAbilityBody::read_exact_or_padded(&m.body)
+                                    .is_ok_and(|p| p.actor == actor)
+                        })
+                    {
+                        frame.phase3_cast_launch.insert(
+                            play_pos,
+                            crate::replication::slots::point_move::stop(world, source, origin),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) fn has_view_dependent_launches(&self) -> bool {
         !self.observer_launches.is_empty() || !self.observer_beams.is_empty()
     }
@@ -5567,6 +5633,7 @@ fn collect_event_frames(
                 source,
                 health_cost,
             }) => {
+                frames.alpha_charge_starts.push(source);
                 frames.cast_and_launch.push((
                     TargetedDelivery::VisibleTo {
                         source,
