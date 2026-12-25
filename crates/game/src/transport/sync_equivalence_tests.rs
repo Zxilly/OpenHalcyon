@@ -559,6 +559,11 @@ impl WireClientModel {
             let respawn = ActorRespawnBody::read_body(body).unwrap();
             if let Some(actor) = self.actors.get_mut(&respawn.actor) {
                 actor.life = ClientLifeState::Alive;
+                // The client refills both pools without an absolute 041D.
+                if let Some(full) = actor.full {
+                    actor.hp = full.hp;
+                    actor.energy = full.energy;
+                }
                 actor.place(respawn.position, tick);
                 self.moments += 1;
             }
@@ -1616,13 +1621,11 @@ const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
     (EntityTemplate::Ozo, Field::Hp),
     (EntityTemplate::Phinn, Field::Hp),
     (EntityTemplate::Ringo, Field::Energy),
-    (EntityTemplate::Ringo, Field::Hp),
     (EntityTemplate::Samuel, Field::Energy),
     (EntityTemplate::Samuel, Field::Hp),
     (EntityTemplate::Sanfeng, Field::Fortified),
     (EntityTemplate::Skaarf, Field::Energy),
     (EntityTemplate::Skye, Field::Energy),
-    (EntityTemplate::Tony, Field::Energy),
     (EntityTemplate::Tony, Field::Hp),
     (EntityTemplate::Varya, Field::Energy),
     (EntityTemplate::Ylva, Field::Energy),
@@ -1704,6 +1707,47 @@ fn grant_with_extras(
     }
     .to_message()
     .unwrap()
+}
+
+#[test]
+fn respawn_refills_both_pools_without_an_absolute_resource_change() {
+    const FULL: Resources = Resources {
+        hp: 100.,
+        energy: 200.,
+    };
+    let mut spawn = HeroSpawnBody::new(
+        EntityTemplate::Idris.as_raw().into(),
+        0,
+        FIRST_HERO_ACTOR,
+        1,
+        16,
+    );
+    (spawn.hp, spawn.max_hp) = (60., FULL.hp);
+    (spawn.energy, spawn.max_energy) = (40., FULL.energy);
+    let mut death = [0; DeathBody::BODY_LEN];
+    DeathBody {
+        victim: FIRST_HERO_ACTOR,
+        source: FIRST_HERO_ACTOR + 1,
+    }
+    .write_body(&mut death)
+    .unwrap();
+    let respawn = ActorRespawnBody {
+        actor: FIRST_HERO_ACTOR,
+        position: [1., 0., 2.],
+    };
+    let mut model = WireClientModel::default();
+    let pools = |model: &WireClientModel| {
+        let actor = &model.actors[&FIRST_HERO_ACTOR];
+        (actor.life, actor.hp, actor.energy)
+    };
+    model.ingest(&[spawn.encode()], 0);
+    model.ingest(&[Message::known(Opcode::ActorDeath, death)], 1);
+    assert_eq!(pools(&model), (ClientLifeState::Dead, 0., 40.));
+    model.ingest(&[respawn.encode_padded()], 2);
+    assert_eq!(
+        pools(&model),
+        (ClientLifeState::Alive, FULL.hp, FULL.energy)
+    );
 }
 
 #[test]
