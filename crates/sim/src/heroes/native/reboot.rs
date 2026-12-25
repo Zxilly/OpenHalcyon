@@ -104,6 +104,7 @@ impl crate::Room<'_> {
         ) {
             return false;
         }
+        self.flush_pending_energy_and_clear_regen(index, events);
         let mut ctx = HeroKitContext::new(self, events, index);
         ctx.consume_mark(index, marks::CORE_OVERLOAD);
         ctx.consume_mark(index, marks::CORE_OVERLOAD_COST);

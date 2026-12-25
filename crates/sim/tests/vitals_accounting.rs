@@ -1264,6 +1264,8 @@ fn shield_states_stay_synced_from_grant_to_death() {
         ("Alpha", ShieldGrant::OwnCast(AbilitySlot::C)),
         ("Hero016", ShieldGrant::OwnCast(AbilitySlot::C)),
         ("Phinn", ShieldGrant::OwnCast(AbilitySlot::B)),
+        ("Sanfeng", ShieldGrant::OwnCast(AbilitySlot::A)),
+        ("Lorelai", ShieldGrant::AllyCast(AbilitySlot::C)),
         ("Adagio", ShieldGrant::OwnCast(AbilitySlot::C)),
         ("Ardan", ShieldGrant::AllyCast(AbilitySlot::A)),
         ("Yates", ShieldGrant::PointCast(AbilitySlot::C)),

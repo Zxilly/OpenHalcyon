@@ -3934,9 +3934,14 @@ impl Room<'_> {
 
         let tick = self.tick;
         // Snapshot the post-barrier balance before on_take_damage perks
-        // (e.g. Tony's heroic perk) can grant a replacement barrier.
+        // (e.g. Tony's heroic perk) can grant a replacement barrier, and
+        // record any fortified health already spent by `spend_barriers`
+        // (Slumbering Husk or Adagio Verse).
         self.entities.sync_shield_state(target_idx, tick);
-        let barrier_after_absorb = self.entities.shield_state(target_idx).barrier;
+        let state_after_spend_barriers = self.entities.shield_state(target_idx);
+        let barrier_after_absorb = state_after_spend_barriers.barrier;
+        let fort_spent_by_spend_barriers =
+            (shield_before.fortified_health - state_after_spend_barriers.fortified_health).max(0.0);
 
         // Record combat timestamp & trigger on_take_damage perk before Fortified
         // Health absorption so damage reduction multipliers (Sanfeng counter
@@ -3972,14 +3977,19 @@ impl Room<'_> {
 
         // Snapshot fortified health *after* on_take_damage (and any re-entrant
         // reflect hits it triggered, e.g. Sanfeng counter -> Pulseweave/thorns)
-        // so the outer hit's `shield_before` does not double-count fortified
-        // already spent by those inner hits.
+        // while preserving any fortified already spent by `spend_barriers`
+        // (Slumbering Husk or Adagio Verse) so `DamagePresentation` never erases
+        // that absorption or double-counts inner reflect hits.
         self.entities.sync_shield_state(target_idx, tick);
-        shield_before.fortified_health = self.entities.shield_state(target_idx).fortified_health;
+        shield_before.fortified_health =
+            self.entities.shield_state(target_idx).fortified_health + fort_spent_by_spend_barriers;
 
-        // Fortified Health absorbs 50% of remaining post-reduction damage.
+        // Fortified Health absorbs at most 50% of remaining post-barrier/post-DR
+        // damage across all fortified pools combined (Husk/Verse + kit fortified).
         if let Some(k) = self.entities.hero_kit_mut(target_idx) {
-            let cap = amount * 0.5;
+            let cap = ((amount + fort_spent_by_spend_barriers) * 0.5
+                - fort_spent_by_spend_barriers)
+                .max(0.0);
             let other_saved = if tick < k.fortified_until && k.fortified_health > 0.0 {
                 let saved = k.fortified_health.min(cap);
                 k.fortified_health -= saved;
@@ -3991,7 +4001,7 @@ impl Room<'_> {
             if let Some(state) = k.rona_whirlwind_fortification.as_mut()
                 && !state.expired(tick)
             {
-                let saved = state.amount.min(cap - other_saved);
+                let saved = state.amount.min((cap - other_saved).max(0.0));
                 state.amount -= saved;
                 total_saved += saved;
             }

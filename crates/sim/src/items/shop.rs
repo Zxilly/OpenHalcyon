@@ -1864,10 +1864,11 @@ fn resize_pool(current: f32, maximum: f32, delta: f32) -> f32 {
 
 fn apply_item_delta(room: &mut Room<'_>, index: usize, delta: EffectDelta) {
     let aral = room.uses_aral_regen();
-    let actors = &mut room.entities;
-    *actors.bonus_hp_mut(index) += delta.health;
-    let mut v = actors.vitals(index);
-    let alive = v.hp > 0.;
+    let v_before = room.entities.vitals(index);
+    let alive = v_before.hp > 0.;
+    let full_energy = v_before.energy > 0. && v_before.energy == v_before.max_energy;
+    let energy_resized = alive || (aral && full_energy);
+    let mut v = v_before;
     if alive {
         v.hp = resize_pool(v.hp, v.max_hp, delta.health);
     }
@@ -1875,16 +1876,25 @@ fn apply_item_delta(room: &mut Room<'_>, index: usize, delta: EffectDelta) {
     // 00 #40709..14 and #62265..71. A full energy pool remains full
     // across a dead hero's upgrade. A newly granted pool starts empty
     // during respawn (Idris #57725, Lance in 02 #19962).
-    let full_energy = v.energy > 0. && v.energy == v.max_energy;
-    if alive || (aral && full_energy) {
+    if energy_resized {
         v.energy = resize_pool(v.energy, v.max_energy, delta.energy);
     }
     v.max_energy += delta.energy;
-    actors.set_vitals_accounted(
+    *room.entities.bonus_hp_mut(index) += delta.health;
+    room.entities.set_vitals_accounted(
         index,
         v,
         crate::ecs::actors::SilentVitalsReason::ItemStatDelta,
     );
+    room.adjust_pending_regen_for_pool_resize(
+        index,
+        v_before,
+        v,
+        delta.health,
+        delta.energy,
+        resize_pool,
+    );
+    let actors = &mut room.entities;
     let h = &mut actors[index];
     h.item_stats.energy_regen += delta.energy_regen;
     h.item_stats.bonus_weapon += delta.weapon_power;

@@ -383,6 +383,64 @@ impl Room<'_> {
         }
     }
 
+    /// Rescales or clamps unpublished per-tick passive HP/energy regen when an
+    /// item purchase or sale resizes a hero's max pools mid-second so the next
+    /// 1 Hz pulse bridges the exact gap between the client's resized pools and
+    /// the server's resized pools.
+    pub(crate) fn adjust_pending_regen_for_pool_resize(
+        &mut self,
+        i: usize,
+        before: crate::ActorVitals,
+        after: crate::ActorVitals,
+        hp_delta: f32,
+        energy_delta: f32,
+        resize: impl Fn(f32, f32, f32) -> f32,
+    ) {
+        let hp_resized = before.hp > 0.;
+        let full_energy = before.energy > 0. && before.energy == before.max_energy;
+        let energy_resized = hp_resized || (self.uses_aral_regen() && full_energy);
+        let clock = self.entities.combat_clock_mut(i);
+        if hp_resized && clock.pending_hp_regen > 0. {
+            let client_before = (before.hp - clock.pending_hp_regen).max(0.);
+            let client_after = resize(client_before, before.max_hp, hp_delta);
+            clock.pending_hp_regen = (after.hp - client_after).max(0.);
+        }
+        if energy_resized && clock.pending_energy_regen > 0. {
+            let client_before = (before.energy - clock.pending_energy_regen).max(0.);
+            let client_after = resize(client_before, before.max_energy, energy_delta);
+            clock.pending_energy_regen = (after.energy - client_after).max(0.);
+        }
+    }
+
+    /// Clears unpublished per-tick passive HP regen (superseded by a death or
+    /// Alpha reboot HP reset) and flushes any unpublished per-tick passive
+    /// energy regen so live clients keep exact energy parity across death,
+    /// level-up while dead, and Alpha reboot.
+    pub(crate) fn flush_pending_energy_and_clear_regen(
+        &mut self,
+        i: usize,
+        events: &mut Vec<Event>,
+    ) {
+        let en_delta = std::mem::take(&mut self.entities.combat_clock_mut(i).pending_energy_regen);
+        self.entities.combat_clock_mut(i).clear_pending_regen();
+        let id = self.entities[i].id;
+        let vitals = self.entities.vitals(i);
+        if en_delta > 0.
+            && self.hero_kit_enabled()
+            && vitals.max_energy > 1.0
+            && self.actor_secondary_resource(id).is_none()
+        {
+            events.push(
+                ProgressionEvent::EnergyRestored {
+                    id,
+                    amount: en_delta,
+                    energy: vitals.energy,
+                }
+                .into(),
+            );
+        }
+    }
+
     pub(super) fn apply_earned_levels(&mut self, i: usize, events: &mut Vec<Event>) {
         if self.entities[i].kind == Kind::Hero {
             let prog = self.entities.progression(i);

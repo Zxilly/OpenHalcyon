@@ -1568,6 +1568,118 @@ mod tests {
         assert_eq!(word(&relevant[2].body, 8), 100f32.to_bits());
         assert_eq!(relevant[2].body[12..], [39, 0, 1, 0, 0, 0, 0, 0, 0, 0]);
     }
+
+    #[test]
+    fn slumbering_husk_follow_up_impact_keeps_wire_client_hp_and_fortified_synced() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(47, 10, data).unwrap();
+        world.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+        world.enable_builtin_hero_kits();
+        world.select_hero(0, "Sanfeng", data).unwrap();
+        world.select_hero(5, "Ringo", data).unwrap();
+        world.use_sovereigns_rise_5v5(Some(data)).unwrap();
+        world.tick = halcyon_sim::SOVEREIGNS_5V5_PREP_TICKS;
+        for seat in 0..10 {
+            world.entities[seat].bot = false;
+        }
+        world.entities.set_gold(0, 20_000);
+        world.entities.set_gold(5, 20_000);
+        world
+            .purchase(world.entities[0].id, halcyon_sim::BasicItem::SlumberingHusk)
+            .unwrap();
+        for _ in 0..3 {
+            world
+                .purchase(world.entities[5].id, halcyon_sim::BasicItem::Sorrowblade)
+                .unwrap();
+        }
+        world.entities.set_max_hp(0, 500.0);
+        world.entities.set_hp(0, 500.0);
+        world
+            .entities
+            .set_position(0, halcyon_sim::Position { x: 0.0, y: 0.0 });
+        world
+            .entities
+            .set_position(5, halcyon_sim::Position { x: 2.0, y: 0.0 });
+        world.step();
+
+        let sf_id = world.entities[0].id;
+        let enemy_id = world.entities[5].id;
+        world
+            .command(enemy_id, halcyon_sim::Command::Attack(sf_id))
+            .unwrap();
+        for _ in 0..20 {
+            world.step();
+            if world.entities.shield_state(0).fortified_health > 50.0 {
+                break;
+            }
+        }
+        let _ = world.command(enemy_id, halcyon_sim::Command::Stop);
+        let hp_before = world.entities.hp(0);
+        let fort_before = world.entities.shield_state(0).fortified_health;
+        assert!(fort_before > 100.0);
+
+        // Seed a wire client mirror from the authoritative 0x03F3 snapshot.
+        let mut spawn = HeroSpawnBody::new(446, 0, u32::from(wire_id(sf_id)), 1, 17);
+        spawn.hp = hp_before;
+        set_spawn(&world, &mut spawn, world.entities.view(0));
+        let mut mirror = super::super::mirror::ClientActorMirror::default();
+        mirror.observe_declaration(&spawn.encode(), world.tick, true);
+
+        // Apply 200 true damage and stream the exact shield-prepare + 0x041E messages.
+        let mut shields_map =
+            std::collections::HashMap::from([(sf_id, world.entities.shield_state(0))]);
+        let events = world.apply_true_damage(sf_id, 200.0);
+        let mut out = Vec::new();
+        for ev in &events {
+            super::super::messages::prepare_shield_impact(&mut out, &mut shields_map, ev, |_| true);
+            append_combat(&mut out, &world, ev, |_| true);
+        }
+        mirror.observe_batch_with_world(&out, world.tick, &world);
+
+        let client = mirror.get(sf_id).expect("mirror tracks Sanfeng");
+        assert!(
+            (client.last_known_hp - world.entities.hp(0)).abs() < 1e-3,
+            "client HP {} drifted from server HP {} after Slumbering Husk 0x041E",
+            client.last_known_hp,
+            world.entities.hp(0)
+        );
+        assert!(
+            (shields_map[&sf_id].fortified_health
+                - world.entities.shield_state(0).fortified_health)
+                .abs()
+                < 1e-3,
+            "replicated fortified {} drifted from server fortified {} after Slumbering Husk 0x041E",
+            shields_map[&sf_id].fortified_health,
+            world.entities.shield_state(0).fortified_health
+        );
+        // A second 200-damage hit exercises the client's post-hit fortified
+        // balance directly: any drift in hp_shields shows up immediately in HP.
+        let events_2 = world.apply_true_damage(sf_id, 200.0);
+        let mut out_2 = Vec::new();
+        for ev in &events_2 {
+            super::super::messages::prepare_shield_impact(&mut out_2, &mut shields_map, ev, |_| {
+                true
+            });
+            append_combat(&mut out_2, &world, ev, |_| true);
+        }
+        mirror.observe_batch_with_world(&out_2, world.tick, &world);
+        let client = mirror.get(sf_id).expect("mirror tracks Sanfeng");
+        assert!(
+            (client.last_known_hp - world.entities.hp(0)).abs() < 1e-3,
+            "client HP {} drifted from server HP {} after second Slumbering Husk 0x041E",
+            client.last_known_hp,
+            world.entities.hp(0)
+        );
+        assert!(
+            (shields_map[&sf_id].fortified_health
+                - world.entities.shield_state(0).fortified_health)
+                .abs()
+                < 1e-3,
+            "replicated fortified {} drifted from server fortified {} after second hit",
+            shields_map[&sf_id].fortified_health,
+            world.entities.shield_state(0).fortified_health
+        );
+    }
 }
 
 #[cfg(test)]

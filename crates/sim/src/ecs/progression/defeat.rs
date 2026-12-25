@@ -277,7 +277,7 @@ impl Room<'_> {
         };
         self.entities.notify_actor_defeated(i);
         if kind == Kind::Hero {
-            self.entities.combat_clock_mut(i).clear_pending_regen();
+            self.flush_pending_energy_and_clear_regen(i, events);
         }
         events.push(LifecycleEvent::Death { id, killer: src }.into());
         Rule::run(ON_DEATH, self, i, &defeat, output);
