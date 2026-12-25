@@ -1,8 +1,12 @@
-//! Production vitals, shield and progression writes must say how the client learns of them.
+//! Production vitals, shield, progression, stat and secondary resource writes
+//! must say how the client learns of them.
 //!
 //! Every health/energy or gold/level/XP/progression write outside `ecs/actors.rs`
 //! goes through a `set_*_accounted` helper with a `SilentVitalsReason` or
 //! `SilentProgressionReason`, or through a helper that emits its own event.
+//! Direct writes to `HeroKitState.resource`, `Entity.stats`, and combat fields
+//! on `Entity.item_stats` are restricted to audited owners so future silent
+//! replication drift is caught at test time.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -70,6 +74,48 @@ const SHIELD_SOURCE_OWNERS: [&str; 18] = [
     "maps/sovereigns_5v5/backdoor.rs",
     "maps/sovereigns_5v5/treant_reward.rs",
     VITALS_OWNER,
+];
+const SECONDARY_RESOURCE_FIELD: &str = ".resource";
+/// `HeroKitSpec::with_resource` assigns `ResourceKind` on a static kit spec, not runtime state.
+const SECONDARY_RESOURCE_LOOKALIKES: [&str; 1] = ["self.resource = resource"];
+/// Files permitted to assign `HeroKitState.resource` directly; all other callers
+/// must route through `Room::set_kit_resource` or `HeroKitContext::{add,spend}_resource`.
+const SECONDARY_RESOURCE_OWNERS: [&str; 4] = [
+    "heroes/engine/context.rs",
+    "heroes/engine/context/commit.rs",
+    "heroes/kits/blood_for_blood.rs",
+    "items/shop.rs",
+];
+/// Combat stat fields on `ItemStats` (excludes local cooldown timestamps and sprint timers).
+const COMBAT_ITEM_STAT_FIELDS: [&str; 11] = [
+    ".item_stats.bonus_weapon",
+    ".item_stats.crystal",
+    ".item_stats.attack_speed",
+    ".item_stats.cooldown",
+    ".item_stats.energy_regen",
+    ".item_stats.armor_pierce",
+    ".item_stats.shield_pierce",
+    ".item_stats.move_speed_amp",
+    ".item_stats.boot_speed",
+    ".item_stats.crit_chance",
+    ".item_stats.crit_damage",
+];
+/// Files permitted to assign `Entity.stats` (or its fields) or combat fields on
+/// `Entity.item_stats`; each either runs at setup/reset or publishes a stat delta / item event.
+const ACTOR_STAT_OWNERS: [&str; 13] = [
+    VITALS_OWNER,
+    "ecs/rules.rs",
+    "ecs/world.rs",
+    "items/actives.rs",
+    "items/attack_items.rs",
+    "items/infusions.rs",
+    "items/passives.rs",
+    "items/shop.rs",
+    "maps/aral.rs",
+    "maps/blitz.rs",
+    "maps/fold_3v3.rs",
+    "maps/sovereigns_5v5.rs",
+    "maps/sovereigns_5v5/auras.rs",
 ];
 const TEST_ATTRIBUTES: [&str; 2] = ["#[cfg(test)]", "#[test]"];
 /// The only file allowed to touch the vitals component directly.
@@ -254,6 +300,107 @@ fn shield_source_writes(source: &str) -> Vec<Violation> {
         .collect()
 }
 
+/// Whether `rest` begins with an assignment operator (`=`, `+=`, `-=`, `*=`, `/=`),
+/// rejecting comparisons (`==`) and match arms (`=>`).
+fn starts_with_assignment(rest: &str) -> bool {
+    let trimmed = rest.trim_start();
+    if let Some(after) = trimmed.strip_prefix('=') {
+        !after.starts_with('=') && !after.starts_with('>')
+    } else {
+        ["+=", "-=", "*=", "/="]
+            .iter()
+            .any(|op| trimmed.starts_with(op))
+    }
+}
+
+/// Whether a line assigns `HeroKitState.resource` directly.
+fn writes_secondary_resource(line: &str) -> bool {
+    if SECONDARY_RESOURCE_LOOKALIKES
+        .iter()
+        .any(|name| line.contains(name))
+    {
+        return false;
+    }
+    line.match_indices(SECONDARY_RESOURCE_FIELD).any(|(at, _)| {
+        let rest = &line[at + SECONDARY_RESOURCE_FIELD.len()..];
+        if rest.starts_with(|next: char| next.is_alphanumeric() || next == '_') {
+            return false;
+        }
+        starts_with_assignment(rest)
+    })
+}
+
+fn secondary_resource_writes(source: &str) -> Vec<Violation> {
+    let (code, _) = strip_test_items(&blank_non_code(source));
+    code.lines()
+        .enumerate()
+        .filter(|(_, line)| writes_secondary_resource(line))
+        .map(|(index, line)| Violation {
+            line: index + 1,
+            text: line.trim().to_owned(),
+        })
+        .collect()
+}
+
+/// Skip zero or more `.ident` field segments following a root field access.
+fn skip_field_chain(mut rest: &str) -> &str {
+    while let Some(after_dot) = rest.strip_prefix('.') {
+        let len = after_dot
+            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .unwrap_or(after_dot.len());
+        if len == 0 {
+            break;
+        }
+        rest = &after_dot[len..];
+    }
+    rest
+}
+
+/// Whether a line assigns `Entity.stats` (or any field on it) or a combat field on `Entity.item_stats`.
+fn writes_actor_stat(line: &str) -> bool {
+    let writes_stats = line.match_indices(".stats").any(|(at, _)| {
+        let rest = &line[at + ".stats".len()..];
+        if rest.starts_with(|next: char| next.is_alphanumeric() || next == '_') {
+            return false;
+        }
+        starts_with_assignment(skip_field_chain(rest))
+    });
+    if writes_stats {
+        return true;
+    }
+    let replaces_item_stats = line.match_indices(".item_stats").any(|(at, _)| {
+        let rest = &line[at + ".item_stats".len()..];
+        if rest.starts_with(|next: char| next.is_alphanumeric() || next == '_' || next == '.') {
+            return false;
+        }
+        starts_with_assignment(rest)
+    });
+    if replaces_item_stats {
+        return true;
+    }
+    COMBAT_ITEM_STAT_FIELDS.iter().any(|field| {
+        line.match_indices(field).any(|(at, _)| {
+            let rest = &line[at + field.len()..];
+            if rest.starts_with(|next: char| next.is_alphanumeric() || next == '_') {
+                return false;
+            }
+            starts_with_assignment(rest)
+        })
+    })
+}
+
+fn actor_stat_writes(source: &str) -> Vec<Violation> {
+    let (code, _) = strip_test_items(&blank_non_code(source));
+    code.lines()
+        .enumerate()
+        .filter(|(_, line)| writes_actor_stat(line))
+        .map(|(index, line)| Violation {
+            line: index + 1,
+            text: line.trim().to_owned(),
+        })
+        .collect()
+}
+
 fn rust_files(directory: &Path, files: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(directory).expect("source directory is readable") {
         let path = entry.expect("directory entry is readable").path();
@@ -376,6 +523,115 @@ fn the_shield_scan_reports_writes_and_ignores_reads() {
         .map(|found| found.line)
         .collect();
     assert_eq!(lines, [1, 4, 6]);
+}
+
+#[test]
+fn production_secondary_resource_writes_have_known_owners() {
+    let mut report = Vec::new();
+    let mut idle_owners = SECONDARY_RESOURCE_OWNERS.to_vec();
+    for (relative, source) in production_sources() {
+        let writes = secondary_resource_writes(&source);
+        if SECONDARY_RESOURCE_OWNERS.contains(&relative.as_str()) {
+            if !writes.is_empty() {
+                idle_owners.retain(|owner| *owner != relative);
+            }
+            continue;
+        }
+        for write in writes {
+            report.push(format!(
+                "crates/sim/src/{relative}:{}: {}",
+                write.line, write.text
+            ));
+        }
+    }
+    assert!(
+        report.is_empty(),
+        "secondary hero resource written outside audited owners; route through \
+         Room::set_kit_resource / HeroKitContext::{{add,spend}}_resource so \
+         ProgressionEvent::SecondaryResource or Bloodrage is emitted:\n{}",
+        report.join("\n")
+    );
+    assert!(
+        idle_owners.is_empty(),
+        "secondary resource owners that no longer write: {idle_owners:?}"
+    );
+}
+
+#[test]
+fn the_secondary_resource_scan_reports_writes_and_ignores_reads() {
+    let source = [
+        "k.resource = 50.0;",
+        "k.resource += 10.0;",
+        "k.resource-=5.0;",
+        "k.resource *= 0.5;",
+        "k.resource /= 2.0;",
+        "k.resource_initialized = true;",
+        "if spec.resource == ResourceKind::Stamina {}",
+        "self.resource = resource;",
+        "match k.resource => {}",
+    ]
+    .join("\n");
+    let lines: Vec<usize> = secondary_resource_writes(&source)
+        .iter()
+        .map(|found| found.line)
+        .collect();
+    assert_eq!(lines, [1, 2, 3, 4, 5]);
+}
+
+#[test]
+fn production_actor_stat_writes_have_known_owners() {
+    let mut report = Vec::new();
+    let mut idle_owners = ACTOR_STAT_OWNERS.to_vec();
+    for (relative, source) in production_sources() {
+        let writes = actor_stat_writes(&source);
+        if ACTOR_STAT_OWNERS.contains(&relative.as_str()) {
+            if !writes.is_empty() {
+                idle_owners.retain(|owner| *owner != relative);
+            }
+            continue;
+        }
+        for write in writes {
+            report.push(format!(
+                "crates/sim/src/{relative}:{}: {}",
+                write.line, write.text
+            ));
+        }
+    }
+    assert!(
+        report.is_empty(),
+        "actor combat stats written outside audited owners; emit CombatEvent::DynamicStatDelta \
+         (or the matching item/setup event) and register the owner:\n{}",
+        report.join("\n")
+    );
+    assert!(
+        idle_owners.is_empty(),
+        "actor stat owners that no longer write: {idle_owners:?}"
+    );
+}
+
+#[test]
+fn the_actor_stat_scan_reports_writes_and_ignores_reads_and_cooldowns() {
+    let source = [
+        "e.stats.weapon += 10.;",
+        "e.stats.armor -= 5.;",
+        "e.stats.shield = 20.;",
+        "e.stats.speed *= 1.1;",
+        "target.stats = replacement;",
+        "e.item_stats = Default::default();",
+        "h.item_stats.crystal += 40.;",
+        "h.item_stats.attack_speed=0.25;",
+        "if predicted <= e.stats.weapon => {}",
+        "if e.stats.armor == 0. {}",
+        "hero.item_stats.sprint_ready = 0;",
+        "hero.item_stats.reflex_ready = None;",
+        "hero.item_stats.infusion = Some(active);",
+    ]
+    .join("\n");
+    let lines: Vec<usize> = actor_stat_writes(&source)
+        .iter()
+        .map(|found| found.line)
+        .collect();
+    assert_eq!(lines, [1, 2, 3, 4, 5, 6, 7, 8]);
 }
 
 #[test]

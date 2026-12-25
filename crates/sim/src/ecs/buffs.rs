@@ -321,6 +321,12 @@ impl Room<'_> {
             {
                 crate::heroes::kits::baptiste::clear(kit, actor_id, self.state.tick, true, events);
             }
+            if !alive
+                && self.entities[idx].type_id == EntityTemplate::Saw.as_raw()
+                && let Some(kit) = self.entities.hero_kit_mut(idx)
+            {
+                crate::heroes::engine::spin_up::clear(kit, actor_id, events);
+            }
             if (!alive || !dead_sources.is_empty())
                 && let Some(kit) = self.entities.hero_kit_mut(idx)
             {

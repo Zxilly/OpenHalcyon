@@ -38,6 +38,12 @@ pub(crate) fn decay(kit: &mut HeroKitState, actor: u32, tick: u64, events: &mut 
     }
 }
 
+pub(crate) fn clear(kit: &mut HeroKitState, actor: u32, events: &mut Vec<Event>) {
+    if let Some(mark) = kit.marks.remove(&marks::SPIN_UP) {
+        change(actor, mark.stacks, 0, events);
+    }
+}
+
 impl Room<'_> {
     pub(crate) fn spin_up_on_release(&mut self, seat: usize, events: &mut Vec<Event>) {
         if self.entities[seat].type_id != EntityTemplate::Saw.as_raw() || !self.hero_kit_enabled() {
@@ -148,6 +154,70 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e,Event::Combat(CombatEvent::DynamicStatDelta{
             actor:1,stat:NativeItemStat::AttackSpeed,delta,..})if (*delta + 1.8).abs()<1e-5))
+        );
+    }
+
+    #[test]
+    fn death_clears_spin_up_and_reverts_attack_speed_once() {
+        let mut w = saw();
+        let mut events = Vec::new();
+        let mut net_delta = 0.0_f32;
+        for tick in 1..=8 {
+            events.clear();
+            w.tick = tick;
+            w.spin_up_on_release(0, &mut events);
+            w.reconcile_sim_buffs(&mut events);
+            for event in &events {
+                if let Event::Combat(CombatEvent::DynamicStatDelta {
+                    actor: 1,
+                    stat: NativeItemStat::AttackSpeed,
+                    delta,
+                    ..
+                }) = event
+                {
+                    net_delta += *delta;
+                }
+            }
+        }
+        assert_eq!(w.kit_mark_stacks(1, marks::SPIN_UP), 8);
+        assert!((net_delta - 8.0 * SPIN_UP_ATTACK_SPEED).abs() < 1e-5);
+        assert!((w.hero_stat_layers(0).attack_speed_bonus - net_delta).abs() < 1e-5);
+
+        w.entities.set_hp(0, 0.0);
+        events.clear();
+        w.reconcile_sim_buffs(&mut events);
+        let death_deltas: Vec<f32> = events
+            .iter()
+            .filter_map(|event| match *event {
+                Event::Combat(CombatEvent::DynamicStatDelta {
+                    actor: 1,
+                    source: 1,
+                    stat: NativeItemStat::AttackSpeed,
+                    delta,
+                }) => Some(delta),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(death_deltas.len(), 1);
+        assert!((death_deltas[0] + 8.0 * SPIN_UP_ATTACK_SPEED).abs() < 1e-5);
+        net_delta += death_deltas[0];
+        assert!(net_delta.abs() < 1e-5);
+        assert_eq!(w.kit_mark_stacks(1, marks::SPIN_UP), 0);
+        assert!(w.hero_stat_layers(0).attack_speed_bonus.abs() < 1e-5);
+
+        // Subsequent dead ticks must not emit duplicate attack-speed revert deltas.
+        events.clear();
+        w.reconcile_sim_buffs(&mut events);
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                Event::Combat(CombatEvent::DynamicStatDelta {
+                    actor: 1,
+                    stat: NativeItemStat::AttackSpeed,
+                    ..
+                })
+            )),
+            "duplicate Spin Up revert emitted after death"
         );
     }
 }
