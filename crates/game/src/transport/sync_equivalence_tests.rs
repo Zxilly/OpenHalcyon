@@ -18,7 +18,9 @@ use halcyon_protocol::{
     MoveAndFaceBody, MoveToBody, OverrideAbilityBody, PositionBody, ResourceChange, ServerMoveBody,
     StopActorBody, TeleportToBody,
 };
-use halcyon_sim::{AbilitySlot, CainePerk, CastTarget, Command, Kind, Position, TICK_HZ};
+use halcyon_sim::{
+    AbilitySlot, CainePerk, CastTarget, CombatEvent, Command, Kind, Position, TICK_HZ,
+};
 use halcyon_types::{MatchHost, Reservation};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1572,19 +1574,8 @@ fn listed(failure: &Failure) -> bool {
         template, field, ..
     } = failure.mismatch;
     match field {
-        Field::Declared(_) | Field::Life | Field::Position | Field::Elevation => false,
-        Field::Buff(definition) => {
-            failure.queue == KnownQueue::CasualAral
-                && failure.seed == 0x5eed_0003
-                && matches!(
-                    (failure.tick, failure.phase),
-                    (333, Phase::PostReconnectSnapshot) | (338, Phase::PostReconnectLive)
-                )
-                && failure.mismatch.actor == 1504
-                && failure.mismatch.actual == "absent"
-                && LISTED_BUFFS
-                    .iter()
-                    .any(|listed| listed.as_raw() == definition)
+        Field::Declared(_) | Field::Life | Field::Position | Field::Elevation | Field::Buff(_) => {
+            false
         }
         _ => LISTED_HEROES
             .iter()
@@ -1592,43 +1583,23 @@ fn listed(failure: &Failure) -> bool {
     }
 }
 
-/// Missing grants in sync_equivalence_aral_multi_seed. At tick 318 Chakram
-/// grants Idris instance 2089 until tick 362. The rejoin omits this ally-only
-/// grant at the snapshot and it is still missing five ticks later.
-const LISTED_BUFFS: &[BuffDefinition] = &[BuffDefinition::IdrisStaminaPaused];
-
 /// Resource pools that differ after a rejoin.
 const LISTED_HEROES: &[(EntityTemplate, Field)] = &[
     (EntityTemplate::Alpha, Field::Hp),
     (EntityTemplate::Ardan, Field::Hp),
     (EntityTemplate::Baron, Field::Energy),
     (EntityTemplate::Baron, Field::Hp),
-    (EntityTemplate::Caine, Field::Hp),
-    (EntityTemplate::Catherine, Field::Energy),
-    (EntityTemplate::Grumpjaw, Field::Energy),
     (EntityTemplate::Gwen, Field::Energy),
     (EntityTemplate::Gwen, Field::Hp),
     (EntityTemplate::Idris, Field::Hp),
-    (EntityTemplate::Karas, Field::Energy),
-    (EntityTemplate::Kestrel, Field::Energy),
-    (EntityTemplate::Koshka, Field::Hp),
     (EntityTemplate::Lance, Field::Hp),
-    (EntityTemplate::Leo, Field::Energy),
     (EntityTemplate::Lyra, Field::Energy),
     (EntityTemplate::Lyra, Field::Hp),
-    (EntityTemplate::Malene, Field::Energy),
     (EntityTemplate::Malene, Field::Hp),
-    (EntityTemplate::Ozo, Field::Hp),
-    (EntityTemplate::Phinn, Field::Hp),
     (EntityTemplate::Ringo, Field::Energy),
     (EntityTemplate::Samuel, Field::Energy),
-    (EntityTemplate::Samuel, Field::Hp),
     (EntityTemplate::Sanfeng, Field::Fortified),
-    (EntityTemplate::Skaarf, Field::Energy),
-    (EntityTemplate::Skye, Field::Energy),
     (EntityTemplate::Tony, Field::Hp),
-    (EntityTemplate::Varya, Field::Energy),
-    (EntityTemplate::Ylva, Field::Energy),
 ];
 
 fn failures(queue: KnownQueue, seeds: u64, drive: impl Fn(&mut Run)) -> Vec<Failure> {
@@ -2710,6 +2681,205 @@ async fn blitz_rejoin_declares_tonys_live_barrier_cooldown_once() {
         .collect::<Vec<_>>();
     assert_eq!(grants.len(), 1);
     assert_eq!(cooldown(&client), live);
+}
+
+/// An allied Baron watches Idris in seat 2 throw the Chakram.
+fn aral_ally_of_throwing_idris() -> (Client, u32) {
+    let seed = HEROES.iter().position(|&hero| hero == "Baron").unwrap() as u64;
+    let mut client = Client::open(KnownQueue::CasualAral, seed);
+    let idris = client.room.lock().unwrap().world.entities[2].id;
+    assert_eq!(
+        client.model.actors[&u32::from(wire_id(idris))].template,
+        u32::from(EntityTemplate::Idris as u16)
+    );
+    client.step(&[(idris, Command::Learn(AbilitySlot::B))]);
+    for _ in 0..2 * TICK_HZ {
+        if stamina_pause(&client, idris).is_some() {
+            break;
+        }
+        let position = client.room.lock().unwrap().world.entities.position(2);
+        let target = CastTarget::Point(Position {
+            x: position.x + 3.,
+            y: position.y,
+        });
+        let slot = AbilitySlot::B;
+        client.step(&[(idris, Command::Cast { slot, target })]);
+    }
+    (client, idris)
+}
+
+fn stamina_pause(client: &Client, idris: u32) -> Option<(u32, f32)> {
+    client.model.actors[&u32::from(wire_id(idris))]
+        .buffs
+        .values()
+        .find(|b| b.prefix.definition == BuffDefinition::IdrisStaminaPaused.as_raw())
+        .map(|b| (b.wire_instance, b.prefix.duration()))
+}
+
+#[tokio::test]
+async fn aral_ally_rejoins_with_the_rest_of_idris_stamina_pause() {
+    let (mut client, idris) = aral_ally_of_throwing_idris();
+    let (instance, granted) = stamina_pause(&client, idris).unwrap();
+    assert!((granted - 2.2).abs() < 0.001, "{granted}");
+    for _ in 0..TICK_HZ / 2 {
+        client.step(&[]);
+    }
+    client.disconnect();
+    client.connect();
+    let (resumed, left) = stamina_pause(&client, idris).unwrap();
+    assert_eq!(resumed, instance);
+    assert!((left - 1.7).abs() < 0.06, "{left}");
+    for _ in 0..2 * TICK_HZ {
+        client.step(&[]);
+    }
+    client.disconnect();
+    client.connect();
+    assert_eq!(stamina_pause(&client, idris), None);
+}
+
+#[tokio::test]
+async fn aral_ally_rejoin_omits_the_stamina_pause_of_a_dead_idris() {
+    let (mut client, idris) = aral_ally_of_throwing_idris();
+    assert!(stamina_pause(&client, idris).is_some());
+    let enemy = {
+        let mut room = client.room.lock().unwrap();
+        let entities = &mut room.world.entities;
+        entities.set_position(2, Position { x: 0., y: 0. });
+        entities.set_position(1, Position { x: 1., y: 0. });
+        entities.set_hp(2, 1.);
+        entities[1].id
+    };
+    client.step(&[(enemy, Command::Attack(idris))]);
+    let actor = u32::from(wire_id(idris));
+    // The grant would otherwise last 44 ticks.
+    for _ in 0..3 * TICK_HZ / 2 {
+        if client.model.actors[&actor].life == ClientLifeState::Dead {
+            break;
+        }
+        client.step(&[]);
+    }
+    assert_eq!(client.model.actors[&actor].life, ClientLifeState::Dead);
+    client.disconnect();
+    client.connect();
+    assert_eq!(stamina_pause(&client, idris), None);
+}
+
+fn observed_bars(client: &Client) -> [f32; 2] {
+    let actor = &client.model.actors[&FIRST_HERO_ACTOR];
+    [actor.hp, actor.energy]
+}
+
+fn server_bars(client: &Client) -> [f32; 2] {
+    let vitals = client.room.lock().unwrap().world.entities.vitals(0);
+    [vitals.hp, vitals.energy]
+}
+
+fn assert_same_bars(actual: [f32; 2], expected: [f32; 2]) {
+    for (actual, expected) in actual.into_iter().zip(expected) {
+        assert!((actual - expected).abs() < 0.01, "{actual} != {expected}");
+    }
+}
+
+#[tokio::test]
+async fn rise_rejoin_inside_a_second_counts_each_regeneration_once() {
+    let open = || {
+        let mut client = Client::open(KnownQueue::SoloBots, FIRST_SEED);
+        {
+            let mut room = client.room.lock().unwrap();
+            for index in heroes(&room).collect::<Vec<_>>() {
+                room.world.entities[index].bot = false;
+            }
+            let entities = &mut room.world.entities;
+            entities.set_position(0, Position { x: 0., y: 0. });
+        }
+        client.step(&[]);
+        while !client
+            .room
+            .lock()
+            .unwrap()
+            .world
+            .tick
+            .is_multiple_of(TICK_HZ)
+        {
+            client.step(&[]);
+        }
+        {
+            let mut room = client.room.lock().unwrap();
+            let vitals = room.world.entities.vitals(0);
+            room.world.entities.set_hp(0, vitals.max_hp / 2.);
+            room.world.entities.set_energy(0, vitals.max_energy / 2.);
+        }
+        // Setting the bars directly sends nothing, so start from a snapshot.
+        client.disconnect();
+        client.connect();
+        client
+    };
+    let (mut continuous, mut rejoined) = (open(), open());
+    assert_same_bars(observed_bars(&continuous), server_bars(&continuous));
+    for _ in 0..TICK_HZ / 2 {
+        continuous.step(&[]);
+        rejoined.step(&[]);
+    }
+    rejoined.disconnect();
+    rejoined.connect();
+    // The world already holds half a second that no client has been told about.
+    assert!(server_bars(&rejoined)[0] - observed_bars(&rejoined)[0] > 0.1);
+    assert_same_bars(observed_bars(&rejoined), observed_bars(&continuous));
+    for _ in 0..TICK_HZ / 2 {
+        continuous.step(&[]);
+        rejoined.step(&[]);
+    }
+    assert_same_bars(observed_bars(&rejoined), server_bars(&rejoined));
+    assert_same_bars(observed_bars(&continuous), server_bars(&continuous));
+}
+
+/// Blitz kits currently pay on release, so the paid windup is injected.
+#[tokio::test]
+async fn blitz_cancelled_paid_windup_sends_the_absolute_energy() {
+    let seed = HEROES.iter().position(|&hero| hero == "Baron").unwrap() as u64;
+    let mut client = Client::open(KnownQueue::BlitzBotsSolo, seed);
+    let source = {
+        let mut room = client.room.lock().unwrap();
+        room.world.tick = 30 * TICK_HZ;
+        for seat in 0..6 {
+            room.world.entities[seat].bot = false;
+        }
+        room.world.entities[0].id
+    };
+    client.step(&[]);
+    let [_, full] = observed_bars(&client);
+    let (slot, target) = (AbilitySlot::A, CastTarget::Point(Position { x: 4., y: 0. }));
+    let inject = |client: &mut Client, event: CombatEvent| {
+        let mut room = client.room.lock().unwrap();
+        room.tick_with_command_events(vec![event.into()]);
+        let tick = room.world.tick;
+        drop(room);
+        client.drain(tick);
+    };
+    client
+        .room
+        .lock()
+        .unwrap()
+        .world
+        .entities
+        .set_energy(0, full - 40.);
+    let started = CombatEvent::CastStarted {
+        source,
+        slot,
+        selector_override: None,
+        target,
+        windup_ticks: 10,
+        aim_height: None,
+        energy_spent: Some(40.),
+    };
+    inject(&mut client, started);
+    assert_eq!(observed_bars(&client)[1], full);
+    inject(&mut client, CombatEvent::CastCancelled { source, slot });
+    assert_eq!(observed_bars(&client)[1], full - 40.);
+    assert_same_bars(observed_bars(&client), server_bars(&client));
+    client.disconnect();
+    client.connect();
+    assert_eq!(observed_bars(&client)[1], full - 40.);
 }
 
 #[tokio::test]
