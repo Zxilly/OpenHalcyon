@@ -329,6 +329,8 @@ pub(crate) struct AbilityTickFrames {
     solar_stops: Vec<celeste::Stop>,
     dash_starts: Vec<dash_projectile::Start>,
     alpha_charge_starts: Vec<u32>,
+    pub(crate) reboot_start_prior_hits: BTreeMap<u32, usize>,
+    pub(crate) reboot_recovery_prior_impacts: BTreeMap<u32, usize>,
     interruptions: Interruptions,
 }
 
@@ -4111,15 +4113,55 @@ fn append_blitz_energy_set(
 }
 
 /// Phase 4 sends the same pulses with the same lower limit.
+/// Non-legacy modes stage pre-cast `EnergyRestored` (at or before a hero's
+/// pre-cast `Level` event) into `phase2b_pre_cast_progress` before Phase 3,
+/// while `ItemEvent::FlaskPulse` energy lands in Phase 4 after Phase 3.
 fn restored_energy(events: &[Event]) -> BTreeMap<u32, f32> {
+    let mut pre_cast_level_cutoff: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut last_level: BTreeMap<u32, usize> = BTreeMap::new();
+    for (idx, event) in events.iter().enumerate() {
+        match *event {
+            Event::Progression(halcyon_sim::ProgressionEvent::Level { id, .. }) => {
+                last_level.insert(id, idx);
+            }
+            Event::Combat(
+                CombatEvent::CastStarted { source, .. }
+                | CombatEvent::CastReleased { source, .. }
+                | CombatEvent::Cast { source, .. },
+            )
+            | Event::HeroAbility(
+                HeroAbilityEvent::HellfireStarted { source, .. }
+                | HeroAbilityEvent::VaryaSpearStarted { source, .. }
+                | HeroAbilityEvent::VaryaStormStarted { source, .. },
+            ) => {
+                if let Some(&lvl_idx) = last_level.get(&source) {
+                    pre_cast_level_cutoff.insert(source, lvl_idx);
+                }
+            }
+            _ => {}
+        }
+    }
+
     let mut restored = BTreeMap::new();
-    for event in events {
-        if let Event::Progression(halcyon_sim::ProgressionEvent::EnergyRestored {
-            id, amount, ..
-        }) = *event
-            && amount >= crate::replication::hero_progress::MIN_INCREMENTAL_RESOURCE_DELTA
-        {
-            *restored.entry(id).or_default() += amount;
+    for (idx, event) in events.iter().enumerate() {
+        match *event {
+            Event::Progression(halcyon_sim::ProgressionEvent::EnergyRestored {
+                id,
+                amount,
+                ..
+            }) if amount >= crate::replication::hero_progress::MIN_INCREMENTAL_RESOURCE_DELTA
+                && !pre_cast_level_cutoff
+                    .get(&id)
+                    .is_some_and(|&lvl_idx| idx <= lvl_idx) =>
+            {
+                *restored.entry(id).or_default() += amount;
+            }
+            Event::Item(halcyon_sim::ItemEvent::FlaskPulse { actor, energy, .. })
+                if energy > 0. =>
+            {
+                *restored.entry(actor).or_default() += energy;
+            }
+            _ => {}
         }
     }
     restored
@@ -5245,6 +5287,7 @@ fn aral_handled_separately(world: &World, event: &Event) -> bool {
             | HeroAbilityEvent::AlphaCoreChargeStarted { .. }
             | HeroAbilityEvent::AlphaSelfDestruct { .. }
             | HeroAbilityEvent::RebootStarted { .. }
+            | HeroAbilityEvent::RebootRecovered { .. }
             | HeroAbilityEvent::VaryaDash { .. }
             | HeroAbilityEvent::VaryaStrikeHit { .. }
             | HeroAbilityEvent::VaryaSpearHit { .. },
@@ -5634,7 +5677,7 @@ fn collect_event_frames(
     // its cancellation is queued for phase four, a later grant on that
     // same slot must follow it even if its normal phase would be earlier.
     let mut retired_after_impact = BTreeSet::new();
-    for event in events {
+    for (ev_idx, event) in events.iter().enumerate() {
         // ARAL 01 #6306..6326. Only divert charge cleanup *after* the
         // effective stun. A shot already fired in this tick keeps its own
         // release order, and blocked or downgraded stuns cannot claim it.
@@ -5746,6 +5789,80 @@ fn collect_event_frames(
                 if let Some(batch) =
                     crate::abilities::legacy::reboot::start_messages(actor, instance)
                 {
+                    let prior_hits = events[..ev_idx]
+                        .iter()
+                        .filter(|ev| {
+                            matches!(
+                                ev,
+                                Event::Combat(CombatEvent::Damage {
+                                    target,
+                                    amount,
+                                    presentation,
+                                    ..
+                                }) if *target == actor
+                                    && presentation
+                                        .map_or(*amount, |d| world.impact_damage(d, *amount))
+                                        > 0.0
+                            )
+                        })
+                        .count();
+                    frames
+                        .reboot_start_prior_hits
+                        .insert(u32::from(wire_id(actor)), prior_hits);
+                    frames.impact_and_cleanup.push((
+                        TargetedDelivery::VisibleTo {
+                            source: actor,
+                            target: None,
+                        },
+                        batch,
+                    ));
+                }
+            }
+            Event::HeroAbility(HeroAbilityEvent::RebootRecovered {
+                actor,
+                instance,
+                cooldown_seconds,
+                hp,
+            }) => {
+                let is_alpha = world.entities.gameplay_index(actor).is_some_and(|i| {
+                    let e = &world.entities[i];
+                    e.kind == Kind::Hero && e.type_id == EntityTemplate::Alpha.as_raw()
+                });
+                if is_alpha
+                    && let Some(batch) = crate::abilities::legacy::reboot::recovery_messages(
+                        actor,
+                        instance,
+                        cooldown_seconds,
+                        hp,
+                    )
+                {
+                    let prior_impacts = events[..ev_idx]
+                        .iter()
+                        .filter(|ev| {
+                            matches!(
+                                ev,
+                                Event::Combat(CombatEvent::Damage {
+                                    target,
+                                    amount,
+                                    presentation,
+                                    ..
+                                }) if *target == actor
+                                    && presentation
+                                        .map_or(*amount, |d| world.impact_damage(d, *amount))
+                                        > 0.0
+                            ) || matches!(
+                                ev,
+                                Event::Combat(CombatEvent::Heal {
+                                    target,
+                                    amount,
+                                    ..
+                                }) if *target == actor && *amount > 0.0
+                            )
+                        })
+                        .count();
+                    frames
+                        .reboot_recovery_prior_impacts
+                        .insert(u32::from(wire_id(actor)), prior_impacts);
                     frames.impact_and_cleanup.push((
                         TargetedDelivery::VisibleTo {
                             source: actor,

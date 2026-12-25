@@ -71,6 +71,7 @@ struct TrackedWireBuff {
 struct WireBuffTracker {
     alive: BTreeMap<u32, bool>,
     buffs: BTreeMap<u32, Vec<TrackedWireBuff>>,
+    wire_buffs: crate::replication::wire_buffs::SharedWireBuffInstances,
 }
 
 fn wire_seconds(tick: u64) -> f64 {
@@ -101,6 +102,10 @@ fn is_caine_ammo_def(definition: u16) -> bool {
 
 impl WireBuffTracker {
     fn observe(&mut self, tick: u64, messages: &[Message]) {
+        self.wire_buffs.set_tick(tick);
+        let reserved = self.wire_buffs.reserve(messages);
+        let rewritten = reserved.rewritten(messages).ok();
+        let messages = rewritten.as_deref().unwrap_or(messages);
         let now = wire_seconds(tick);
         for message in messages {
             match message.known_opcode() {
@@ -679,5 +684,71 @@ fn wire_buff_tracker_uses_native_flags_table_and_clears_self_stances_on_death() 
     assert_eq!(
         tracker.active_defs(HERO, 10),
         vec![BuffDefinition::BlitzRegeneration.as_raw()]
+    );
+}
+
+#[test]
+fn wire_buff_tracker_preserves_river_aura_checker_on_raw_instance_collision() {
+    use halcyon_protocol::BuffApplication;
+
+    const HERO: u32 = 1500;
+    const ENEMY: u32 = 1501;
+    const COLLIDING_RAW: u32 = 6541;
+    let grant = |target, source, instance, def: BuffDefinition, duration: f32| {
+        let mut prefix = BuffPrefix {
+            target,
+            source,
+            duration_bits: 0,
+            instance,
+            definition: def.as_raw(),
+        };
+        prefix.set_duration(duration);
+        BuffApplication {
+            prefix,
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap()
+    };
+
+    let mut tracker = WireBuffTracker::default();
+    tracker.observe(
+        1,
+        &[grant(
+            HERO,
+            u32::MAX,
+            COLLIDING_RAW,
+            BuffDefinition::RiverAuraChecker,
+            -1.0,
+        )],
+    );
+    assert_eq!(
+        tracker.active_defs(HERO, 1),
+        vec![BuffDefinition::RiverAuraChecker.as_raw()]
+    );
+
+    // A colliding timed buff with the same raw instance ID is remapped onto a
+    // fresh wire handle by SharedWireBuffInstances, preserving RiverAuraChecker (186).
+    tracker.observe(
+        7800,
+        &[grant(
+            HERO,
+            ENEMY,
+            COLLIDING_RAW,
+            BuffDefinition::Stunned,
+            0.2,
+        )],
+    );
+    assert_eq!(
+        tracker.active_defs(HERO, 7800),
+        vec![
+            BuffDefinition::Stunned.as_raw(),
+            BuffDefinition::RiverAuraChecker.as_raw(),
+        ]
+    );
+    assert_eq!(
+        tracker.active_defs(HERO, 7810),
+        vec![BuffDefinition::RiverAuraChecker.as_raw()]
     );
 }

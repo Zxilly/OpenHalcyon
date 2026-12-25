@@ -634,11 +634,25 @@ impl Room {
         use abilities::TargetedDelivery;
 
         for (delivery, batch) in &ability_frames.cast_and_launch {
-            self.route_ability_delivery_to_seats(*delivery, batch, true, seat_frames);
+            self.route_ability_delivery_to_seats(
+                *delivery,
+                batch,
+                true,
+                &ability_frames.reboot_start_prior_hits,
+                &ability_frames.reboot_recovery_prior_impacts,
+                seat_frames,
+            );
         }
         ability_frames.place_contacts(self.world.is_aral_lane(), seat_frames);
         for (delivery, batch) in &ability_frames.impact_and_cleanup {
-            self.route_ability_delivery_to_seats(*delivery, batch, false, seat_frames);
+            self.route_ability_delivery_to_seats(
+                *delivery,
+                batch,
+                false,
+                &ability_frames.reboot_start_prior_hits,
+                &ability_frames.reboot_recovery_prior_impacts,
+                seat_frames,
+            );
         }
         ability_frames.place_solar_stops(seat_frames);
         ability_frames.place_dash_projectiles(seat_frames);
@@ -742,6 +756,8 @@ impl Room {
         delivery: abilities::TargetedDelivery,
         batch: &[crate::Message],
         is_cast_or_launch: bool,
+        reboot_start_prior_hits: &std::collections::BTreeMap<u32, usize>,
+        reboot_recovery_prior_impacts: &std::collections::BTreeMap<u32, usize>,
         seat_frames: &mut [crate::replication::SeatTickFrame],
     ) {
         use crate::Opcode;
@@ -752,15 +768,39 @@ impl Room {
         }
         let push_to_frame = |frame: &mut crate::replication::SeatTickFrame,
                              msgs: &[crate::Message]| {
-            if !is_cast_or_launch
-                && abilities::hero_wire::bloodsong::place(
+            if !is_cast_or_launch {
+                if abilities::hero_wire::bloodsong::place(
                     &self.world,
                     &mut frame.phase4_impacts_health,
                     delivery,
                     msgs,
-                )
-            {
-                return;
+                ) {
+                    return;
+                }
+                if let Some(first) = msgs
+                    .first()
+                    .and_then(halcyon_protocol::ResourceChange::read)
+                    && let Some(&prior_impacts) = reboot_recovery_prior_impacts.get(&first.actor)
+                    && abilities::legacy::reboot::place_recovery(
+                        &mut frame.phase4_impacts_health,
+                        msgs,
+                        prior_impacts,
+                    )
+                {
+                    return;
+                }
+                if let Some(first) = msgs.first().filter(|m| m.is(Opcode::ActorUndead))
+                    && let Ok(undead) =
+                        halcyon_protocol::ActorUndeadBody::read_exact_or_padded(&first.body)
+                    && let Some(&prior_hits) = reboot_start_prior_hits.get(&undead.actor)
+                    && abilities::legacy::reboot::place_start(
+                        &mut frame.phase4_impacts_health,
+                        msgs,
+                        prior_hits,
+                    )
+                {
+                    return;
+                }
             }
             if is_cast_or_launch {
                 if abilities::hero_wire::ring::formation(msgs) {
@@ -974,20 +1014,12 @@ impl Room {
     }
 
     /// Publishes only the legacy hero-ability events not yet subsumed by `collect_tick_frames`
-    /// (`Skedaddle`, `RebootRecovered`, Silvernail tripwires).
+    /// (`Skedaddle`, Silvernail tripwires).
     fn publish_legacy_hero_ability_fallbacks(&mut self, events: &[Event]) {
         use halcyon_sim::HeroAbilityEvent;
         let legacy_subset: Vec<Event> = events
             .iter()
-            .filter(|ev| {
-                matches!(
-                    ev,
-                    Event::HeroAbility(
-                        HeroAbilityEvent::Skedaddle { .. }
-                            | HeroAbilityEvent::RebootRecovered { .. }
-                    )
-                )
-            })
+            .filter(|ev| matches!(ev, Event::HeroAbility(HeroAbilityEvent::Skedaddle { .. })))
             .cloned()
             .collect();
         abilities::publish(self, &legacy_subset);

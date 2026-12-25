@@ -267,16 +267,111 @@ impl Resume {
     }
 }
 
+pub(crate) fn recovery_messages(actor: u32, instance: u32, seconds: f32, hp: f32) -> Option<Batch> {
+    let instance = instance.checked_add(1499)?;
+    Some(recovery(u32::from(wire_id(actor)), instance, seconds, hp))
+}
+
+/// Inserts a `RebootRecovered` batch into `phase4` immediately after the
+/// `prior_impacts`-th `0x041E HealthImpact` on Alpha and before any later
+/// same-tick impacts or HP regeneration deltas, matching exact simulation order.
+pub(crate) fn place_recovery(phase4: &mut Batch, msgs: &[Message], prior_impacts: usize) -> bool {
+    let Some(first) = msgs.first().and_then(ResourceChange::read) else {
+        return false;
+    };
+    if first.resource() != ActorResource::Hp || first.set_mode != 1 {
+        return false;
+    }
+    let has_cooldown_buff = msgs.iter().any(|m| {
+        matches!(
+            m.fields(),
+            Ok(halcyon_protocol::Fields::BuffApplication(b))
+                if b.prefix.target == first.actor
+                    && b.prefix.definition == BuffDefinition::RebootCooldown.as_raw()
+        )
+    });
+    if !has_cooldown_buff {
+        return false;
+    }
+    let actor = first.actor;
+    let is_actor_impact = |m: &Message| {
+        m.is(Opcode::HealthImpact)
+            && halcyon_protocol::ImpactBody::read_body(&m.body).is_ok_and(|imp| imp.target == actor)
+    };
+    let is_actor_hp_change = |m: &Message| {
+        is_actor_impact(m)
+            || ResourceChange::read(m)
+                .is_some_and(|rc| rc.actor == actor && rc.resource() == ActorResource::Hp)
+    };
+    let insert_at = if prior_impacts == 0 {
+        phase4
+            .iter()
+            .position(is_actor_hp_change)
+            .unwrap_or(phase4.len())
+    } else {
+        let mut seen = 0usize;
+        phase4
+            .iter()
+            .position(|m| {
+                if is_actor_impact(m) {
+                    seen += 1;
+                    seen == prior_impacts
+                } else {
+                    false
+                }
+            })
+            .map_or(phase4.len(), |pos| pos + 1)
+    };
+    phase4.splice(insert_at..insert_at, msgs.iter().cloned());
+    true
+}
+
+/// Inserts a `RebootStarted` (`[ActorUndead, Rebooting(683)]`) batch into
+/// `phase4` immediately after the `prior_hits`-th negative `0x041E HealthImpact`
+/// on Alpha so any subsequent same-tick damage hits the new reboot health pool
+/// instead of being dropped by the native client's 0-HP guard.
+pub(crate) fn place_start(phase4: &mut Batch, msgs: &[Message], prior_hits: usize) -> bool {
+    let Some(first) = msgs.first().filter(|m| m.is(Opcode::ActorUndead)) else {
+        return false;
+    };
+    let Ok(undead) = halcyon_protocol::ActorUndeadBody::read_exact_or_padded(&first.body) else {
+        return false;
+    };
+    let actor = undead.actor;
+    let is_negative_hit = |m: &Message| {
+        m.is(Opcode::HealthImpact)
+            && halcyon_protocol::ImpactBody::read_body(&m.body)
+                .is_ok_and(|imp| imp.target == actor && imp.operand < 0.0)
+    };
+    let insert_at = if prior_hits == 0 {
+        phase4
+            .iter()
+            .position(is_negative_hit)
+            .unwrap_or(phase4.len())
+    } else {
+        let mut seen = 0usize;
+        phase4
+            .iter()
+            .position(|m| {
+                if is_negative_hit(m) {
+                    seen += 1;
+                    seen == prior_hits
+                } else {
+                    false
+                }
+            })
+            .map_or(phase4.len(), |pos| pos + 1)
+    };
+    phase4.splice(insert_at..insert_at, msgs.iter().cloned());
+    true
+}
+
 pub(crate) fn publish(room: &mut Room, actor: u32, instance: u32, seconds: f32, hp: f32) {
-    let Some(instance) = instance.checked_add(1499) else {
+    let Some(batch) = recovery_messages(actor, instance, seconds, hp) else {
         return;
     };
     if is_alpha(room, actor) {
-        publish_transition(
-            room,
-            actor,
-            &recovery(u32::from(wire_id(actor)), instance, seconds, hp),
-        );
+        publish_transition(room, actor, &batch);
     }
 }
 
@@ -626,5 +721,85 @@ mod tests {
             halcyon_protocol::ActorUndeadBody::read_padded_zero(&undead.body).ok(),
             Some(halcyon_protocol::ActorUndeadBody { actor: owner })
         );
+    }
+
+    #[test]
+    fn place_recovery_precedes_same_tick_hp_regen_and_impacts() {
+        let regen = ResourceChange {
+            actor: 1503,
+            value: 5.54,
+            index: ActorResource::Hp.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        let gold = ResourceChange {
+            actor: 1503,
+            value: 3.0,
+            index: ActorResource::SpendableGold.raw(),
+            set_mode: 0,
+            flags: [0, 0],
+        }
+        .message();
+        let mut phase4 = vec![gold, regen];
+        let rec = recovery_messages(4, 100, 68.0, 682.736).unwrap();
+        assert!(place_recovery(&mut phase4, &rec, 0));
+        let set_pos = phase4
+            .iter()
+            .position(|m| {
+                ResourceChange::read(m).is_some_and(|rc| {
+                    rc.actor == 1503 && rc.resource() == ActorResource::Hp && rc.set_mode == 1
+                })
+            })
+            .unwrap();
+        let delta_pos = phase4
+            .iter()
+            .position(|m| {
+                ResourceChange::read(m).is_some_and(|rc| {
+                    rc.actor == 1503 && rc.resource() == ActorResource::Hp && rc.set_mode == 0
+                })
+            })
+            .unwrap();
+        assert!(
+            set_pos < delta_pos,
+            "RebootRecovered SET HP must precede same-tick HP regen delta"
+        );
+
+        // A pre-recovery impact in the same tick must precede RebootRecovered's SET HP.
+        let prior_hit = Message::health_impact(1503, 1504, -75.8214, 5, 0, 0);
+        let regen2 = ResourceChange {
+            actor: 1503,
+            value: 5.54,
+            index: ActorResource::Hp.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        let mut phase4_with_hit = vec![prior_hit, regen2];
+        assert!(place_recovery(&mut phase4_with_hit, &rec, 1));
+        assert!(phase4_with_hit[0].is(Opcode::HealthImpact));
+        assert!(
+            ResourceChange::read(&phase4_with_hit[1]).is_some_and(|rc| rc.set_mode == 1),
+            "RebootRecovered SET HP must follow pre-recovery HealthImpact"
+        );
+        assert!(
+            ResourceChange::read(phase4_with_hit.last().unwrap())
+                .is_some_and(|rc| rc.set_mode == 0),
+            "Post-recovery HP regen delta must follow RebootRecovered"
+        );
+    }
+
+    #[test]
+    fn place_start_splits_same_tick_lethal_and_post_reboot_impacts() {
+        let hit1 = Message::health_impact(1509, 1500, -150.0, 5, 0, 0);
+        let hit2 = Message::health_impact(1509, 1501, -80.0, 5, 0, 0);
+        let mut phase4 = vec![hit1, hit2];
+        let start = start_messages(10, 500).unwrap();
+        assert!(place_start(&mut phase4, &start, 1));
+        assert_eq!(phase4.len(), 4);
+        assert!(phase4[0].is(Opcode::HealthImpact));
+        assert!(phase4[1].is(Opcode::ActorUndead));
+        assert!(phase4[2].is(Opcode::ApplyBuffCompact));
+        assert!(phase4[3].is(Opcode::HealthImpact));
     }
 }

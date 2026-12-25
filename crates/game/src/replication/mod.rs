@@ -3496,7 +3496,12 @@ impl Room {
                 })
                 .flatten();
             let aral_solo = frame.profile.mode == ReplicationMode::AralSolo;
-            if ((full_broadcast && self.world.is_5v5_enabled()) || aral_solo)
+            let dead_fold_blitz_level = full_broadcast
+                && !self.world.is_5v5_enabled()
+                && matches!(ev, Event::Progression(ProgressionEvent::Level { .. }));
+            if ((full_broadcast && self.world.is_5v5_enabled())
+                || aral_solo
+                || dead_fold_blitz_level)
                 && let Event::Progression(
                     ProgressionEvent::GoldAward { id, .. }
                     | ProgressionEvent::PassiveIncomePulse { id, .. }
@@ -3936,7 +3941,7 @@ impl Room {
                     // fog. A delayed spell or burn may outlive its caster.
                     // Dropping the contact here also loses its 048D damage.
                     || (full_broadcast
-                        && self.world.is_solo_rise()
+                        && (self.world.is_solo_rise() || self.world.is_aral_lane())
                         && known(target)
                         && self.world.entities.gameplay_index(target)
                             .is_some_and(|i| self.world.entities[i].kind == Kind::Hero))
