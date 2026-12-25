@@ -356,6 +356,7 @@ fn append_routes(
                                 || tick.saturating_sub(path.tick) >= PATH_UPDATE_TICKS)
                 })
             };
+            let mut emitted_route_index = None;
             if should_emit {
                 let speed = world.actor_move_speed_snapshot(index).effective;
                 view.movement.active.insert(
@@ -385,6 +386,7 @@ fn append_routes(
                             published_origin = true;
                         }
                     } else {
+                        emitted_route_index = Some(out.len());
                         out.push(route(point, target));
                     }
                 }
@@ -403,6 +405,7 @@ fn append_routes(
                 view.mirror
                     .update_active_move_speed(id, world.actor_move_speed_snapshot(index).effective);
                 let pos = actor.position();
+                let before_sync = out.len();
                 let corrected = view.mirror.protective_position_sync(
                     id,
                     pos,
@@ -410,6 +413,18 @@ fn append_routes(
                     tick,
                     out,
                 );
+                // A protective `0x0409 TeleportTo` snaps the client actor to rest, cancelling
+                // any `0x03F8`/`0x03F9` emitted earlier in the same tick. Move the newly emitted
+                // route after `0x0409 + 0x042E` so the client snaps first and then walks cleanly.
+                if let Some(route_idx) = emitted_route_index
+                    && corrected
+                    && out[before_sync..]
+                        .iter()
+                        .any(|m| m.is(crate::Opcode::TeleportTo))
+                {
+                    let route_msg = out.remove(route_idx);
+                    out.push(route_msg);
+                }
                 // When a mid-walk hero correction fires on a tick that did not emit a new route,
                 // re-affirm the currently active route (without bypassing the flip debounce) so
                 // the client continues walking cleanly from the corrected anchor.
@@ -1641,5 +1656,36 @@ mod tests {
             "cast-lock tick must emit 0x03FB StopActor immediately: {out:?}"
         );
         assert!(!view.movement.active.contains_key(&1));
+    }
+
+    #[test]
+    fn protective_teleport_snap_precedes_same_tick_new_route() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(3, 4, data).unwrap();
+        world.entities.set_position(0, Position { x: 21.0, y: 4.0 });
+        world.entities.set_position(1, Position { x: 0.0, y: 0.0 });
+        let mut view = View::default();
+        for index in 0..2 {
+            let mut spawn =
+                messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+            spawn.slot = 14 + index as u8;
+            view.declarations(&[spawn.encode()]);
+        }
+        let visible = HashSet::from([1, 2]);
+        // Server hero is >5u away from the mirror's last known position (e.g. a dash cut short
+        // by terrain) on the exact tick a new walk order begins.
+        world.entities.set_position(0, Position { x: 15.0, y: 4.0 });
+        world
+            .command(1, halcyon_sim::Command::MoveTo(Position { x: 6.5, y: 2.0 }))
+            .unwrap();
+        world.step();
+        let mut out = Vec::new();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        let opcodes: Vec<_> = out.iter().filter_map(Message::known_opcode).collect();
+        assert_eq!(
+            opcodes,
+            vec![Opcode::TeleportTo, Opcode::MoveToCorrection, Opcode::MoveTo,],
+            "protective 0x0409 snap must precede same-tick 0x03F8 MoveTo so teleport does not cancel the walk"
+        );
     }
 }

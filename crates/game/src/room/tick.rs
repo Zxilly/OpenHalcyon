@@ -323,6 +323,7 @@ impl Room {
         }
         crate::replication::caine::collect_markers(self, &mut seat_frames);
         aral::announcements::collect_into_frames(self, &announcements, &mut seat_frames);
+        defer_post_level_energy_sets(&self.world, &mut seat_frames);
         self.flush_seat_frames(seat_frames);
         if legacy {
             let legacy_events: Vec<Event> = events
@@ -1076,6 +1077,85 @@ fn wire_to_sim_id(wire: u32) -> Option<u32> {
         .then(|| wire - 1499)
 }
 
+/// Move Phase 3 absolute Energy sets (`0x041D`, `set_mode != 0`) after any same-tick
+/// Phase 4 `0x0434 LevelUp` for the same actor.
+///
+/// Blitz ability cast handlers compute `0x041D` Energy sets from end-of-tick
+/// `world.entities.energy()` (which already includes any Phase 4 kill-XP level-up
+/// scaling). Delivering that post-level value in Phase 3 before `0x0434 LevelUp`
+/// causes the client to scale the already-scaled energy up a second time.
+fn defer_post_level_energy_sets(
+    world: &halcyon_sim::World,
+    seat_frames: &mut [crate::replication::SeatTickFrame],
+) {
+    use halcyon_protocol::{ActorResource, LevelUpBody, ResourceChange};
+
+    for frame in seat_frames {
+        let mut last_level_by_actor = std::collections::BTreeMap::new();
+        for (idx, msg) in frame.phase4_impacts_health.iter().enumerate() {
+            if msg.is(crate::Opcode::LevelUp)
+                && let Ok(body) = LevelUpBody::read_exact_or_padded(&msg.body)
+                && body.operand > 0
+            {
+                last_level_by_actor.insert(body.actor, idx);
+            }
+        }
+        if last_level_by_actor.is_empty() {
+            continue;
+        }
+        let mut moved = std::collections::BTreeMap::new();
+        frame.phase3_cast_launch.retain(|msg| {
+            if let Some(change) = ResourceChange::read(msg)
+                && change.resource() == ActorResource::Energy
+                && change.set_mode != 0
+                && last_level_by_actor.contains_key(&change.actor)
+            {
+                moved.insert(change.actor, (change.flags, msg.clone()));
+                return false;
+            }
+            true
+        });
+        if moved.is_empty() {
+            continue;
+        }
+        let mut insertions: Vec<(usize, crate::Message)> = moved
+            .into_iter()
+            .filter_map(|(actor, (flags, mut msg))| {
+                let level_idx = *last_level_by_actor.get(&actor)?;
+                if let Some(sim_id) = wire_to_sim_id(actor)
+                    && let Some(entity_idx) = world.entities.gameplay_index(sim_id)
+                {
+                    let post_level_deltas: f32 = frame.phase4_impacts_health[level_idx + 1..]
+                        .iter()
+                        .filter_map(ResourceChange::read)
+                        .filter(|c| {
+                            c.actor == actor
+                                && c.resource() == ActorResource::Energy
+                                && c.set_mode == 0
+                        })
+                        .map(|c| c.value)
+                        .sum();
+                    let target_energy =
+                        (world.entities.energy(entity_idx) - post_level_deltas).max(0.0);
+                    msg = ResourceChange {
+                        actor,
+                        value: target_energy,
+                        index: ActorResource::Energy.raw(),
+                        set_mode: 1,
+                        flags,
+                    }
+                    .message();
+                }
+                Some((level_idx + 1, msg))
+            })
+            .collect();
+        insertions.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        for (insert_at, msg) in insertions {
+            frame.phase4_impacts_health.insert(insert_at, msg);
+        }
+    }
+}
+
 fn point_visible_to_team(world: &halcyon_sim::World, team: u8, pos: halcyon_sim::Position) -> bool {
     const TEAM_VISION_RADIUS: f32 = 12.0;
     if !pos.x.is_finite() || !pos.y.is_finite() {
@@ -1439,5 +1519,56 @@ mod surrender_tail_tests {
             "virtual bot must move via unified Room pipeline"
         );
         assert!(diagnostics.heroes()[&bot_id].decisions > 0);
+    }
+
+    #[test]
+    fn phase3_energy_set_is_deferred_after_same_tick_phase4_level_up() {
+        use halcyon_protocol::{ActorResource, LevelUpBody, ResourceChange};
+
+        let mut world = halcyon_sim::World::new(3, 1);
+        let hero_wire = u32::from(crate::replication::messages::wire_id(1));
+        world.entities.set_max_energy(0, 395.0);
+        world.entities.set_energy(0, 245.63);
+
+        let energy_set = ResourceChange {
+            actor: hero_wire,
+            value: 235.63,
+            index: ActorResource::Energy.raw(),
+            set_mode: 1,
+            flags: [1, 0],
+        }
+        .message();
+        let level_up = LevelUpBody {
+            actor: hero_wire,
+            operand: 1,
+        }
+        .encode_padded();
+        let post_level_regen = ResourceChange {
+            actor: hero_wire,
+            value: 10.0,
+            index: ActorResource::Energy.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+
+        let mut frames = vec![crate::replication::SeatTickFrame {
+            phase3_cast_launch: vec![energy_set],
+            phase4_impacts_health: vec![level_up, post_level_regen],
+            ..Default::default()
+        }];
+
+        defer_post_level_energy_sets(&world, &mut frames);
+        assert!(frames[0].phase3_cast_launch.is_empty());
+        assert_eq!(frames[0].phase4_impacts_health.len(), 3);
+        assert!(frames[0].phase4_impacts_health[0].is(Opcode::LevelUp));
+        let deferred = ResourceChange::read(&frames[0].phase4_impacts_health[1]).unwrap();
+        assert_eq!(deferred.actor, hero_wire);
+        assert_eq!(deferred.resource(), ActorResource::Energy);
+        assert_eq!(deferred.set_mode, 1);
+        assert!((deferred.value - 235.63).abs() < 1e-4);
+        let tail_regen = ResourceChange::read(&frames[0].phase4_impacts_health[2]).unwrap();
+        assert_eq!(tail_regen.set_mode, 0);
+        assert_eq!(tail_regen.value, 10.0);
     }
 }
