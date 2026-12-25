@@ -127,15 +127,45 @@ pub static CATALOG: &[Entry] = &[
             Field::new("stop_flag", 16, 1, U8),
         ] }) },
     Entry { opcode: Opcode::ResetMovement, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // reader 0x827d40, ctor 0x8855cc
+        layout: Some(Layout { body_bytes: 17, fields: &[
+            Field::new("actor_slot", 0, 1, U8),
+            Field::new("pos_x", 1, 4, F32),
+            Field::new("pos_z", 5, 4, F32),
+            Field::new("target_x", 9, 4, F32),
+            Field::new("target_z", 13, 4, F32),
+        ] }) },
     Entry { opcode: Opcode::MoveToPredictive, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82c808, ctor 0x884790
+        layout: Some(Layout { body_bytes: 9, fields: &[
+            Field::new("actor_slot", 0, 1, U8),
+            Field::new("dest_x", 1, 4, F32),
+            Field::new("dest_z", 5, 4, F32),
+        ] }) },
     Entry { opcode: Opcode::MoveToAuthoritative, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // reader 0x827e9c, ctor 0x884598
+        layout: Some(Layout { body_bytes: 17, fields: &[
+            Field::new("actor_slot", 0, 1, U8),
+            Field::new("pos_x", 1, 4, F32),
+            Field::new("pos_z", 5, 4, F32),
+            Field::new("dest_x", 9, 4, F32),
+            Field::new("dest_z", 13, 4, F32),
+        ] }) },
     Entry { opcode: Opcode::StopAuthoritative, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // reader 0x827f14, ctor 0x885b6c
+        layout: Some(Layout { body_bytes: 10, fields: &[
+            Field::new("actor_slot", 0, 1, U8),
+            Field::new("pos_x", 1, 4, F32),
+            Field::new("pos_z", 5, 4, F32),
+            Field::new("stop_flag", 9, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::StopNavigating, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82d020, ctor 0x885cc8
+        layout: Some(Layout { body_bytes: 9, fields: &[
+            Field::new("actor_slot", 0, 1, U8),
+            Field::new("pos_x", 1, 4, F32),
+            Field::new("pos_z", 5, 4, F32),
+        ] }) },
     Entry { opcode: Opcode::FaceDir, direction: Direction::Bidirectional, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 16, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -160,9 +190,25 @@ pub static CATALOG: &[Entry] = &[
             Field::new("move_flags", 20, 1, U8),
         ] }) },
     Entry { opcode: Opcode::AutoMoveToActorResponse, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // reader 0x828160, ctor 0x883f88. Execute 0x883fc4 never reads the first pair.
+        layout: Some(Layout { body_bytes: 15, fields: &[
+            Field::new("actor_slot", 0, 1, U8),
+            Field::new("unread_x", 1, 4, F32),
+            Field::new("unread_z", 5, 4, F32),
+            Field::new("move_scalar", 9, 4, F32),
+            Field::new("target_actor_slot", 13, 1, U8),
+            Field::new("move_flag", 14, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::AutoMoveToLocation, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // reader 0x8281e0, ctor 0x884098
+        layout: Some(Layout { body_bytes: 21, fields: &[
+            Field::new("actor_slot", 0, 1, U8),
+            Field::new("pos_x", 1, 4, F32),
+            Field::new("pos_z", 5, 4, F32),
+            Field::new("dest_x", 9, 4, F32),
+            Field::new("dest_z", 13, 4, F32),
+            Field::new("move_scalar", 17, 4, F32),
+        ] }) },
     Entry { opcode: Opcode::AutoOrbit, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 32, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -182,7 +228,12 @@ pub static CATALOG: &[Entry] = &[
             Field::new("final_z", 12, 4, F32),
         ] }) },
     Entry { opcode: Opcode::AttachToActor, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82baec, ctor 0x883e5c. The word is passed by reference to 0x910ff8.
+        layout: Some(Layout { body_bytes: 6, fields: &[
+            Field::new("attach_operand", 0, 4, U32),
+            Field::new("actor_slot", 4, 1, U8),
+            Field::new("anchor_actor_slot", 5, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::TeleportTo, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 17, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -192,7 +243,14 @@ pub static CATALOG: &[Entry] = &[
             Field::new("teleport_flag", 16, 1, U8),
         ] }) },
     Entry { opcode: Opcode::Teleport, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // reader 0x828444, ctor 0x885fa4
+        layout: Some(Layout { body_bytes: 17, fields: &[
+            Field::new("actor_slot", 0, 1, U8),
+            Field::new("pos_x", 1, 4, F32),
+            Field::new("pos_z", 5, 4, F32),
+            Field::new("target_x", 9, 4, F32),
+            Field::new("target_z", 13, 4, F32),
+        ] }) },
     Entry { opcode: Opcode::DestroyEntity, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 4, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -287,9 +345,21 @@ pub static CATALOG: &[Entry] = &[
             Field::new("ability_selector", 16, 1, U8),
         ] }) },
     Entry { opcode: Opcode::PlayAbility, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // reader 0x828634, ctor 0xbfdc94
+        layout: Some(Layout { body_bytes: 21, fields: &[
+            Field::new("caster_actor_id", 0, 4, U32),
+            Field::new("target_actor_id", 4, 4, U32),
+            Field::new("target_x", 8, 4, F32),
+            Field::new("target_y", 12, 4, F32),
+            Field::new("target_z", 16, 4, F32),
+            Field::new("ability_selector", 20, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::PlayVoiceOver, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // site 0x82cbf0, ctor 0xc0644c
+        layout: Some(Layout { body_bytes: 8, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("voice_over_id", 4, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::PlayPfxAtLocation, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 24, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -343,7 +413,17 @@ pub static CATALOG: &[Entry] = &[
             Field::new("value", 4, 4, F32),
         ] }) },
     Entry { opcode: Opcode::CreateZoneOfControlUnseen, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // reader 0x82a194, ctor 0xc00d20. The reader supplies y = 0.
+        layout: Some(Layout { body_bytes: 29, fields: &[
+            Field::new("zone_id", 0, 4, U32),
+            Field::new("owner_actor_id", 4, 4, U32),
+            Field::new("center_x", 8, 4, F32),
+            Field::new("center_z", 12, 4, F32),
+            Field::new("radius", 16, 4, F32),
+            Field::new("cone_angle", 20, 4, F32),
+            Field::new("facing_angle", 24, 4, F32),
+            Field::new("zone_flags", 28, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::CreateZoneOfControl, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 25, fields: &[
             Field::new("zone_id", 0, 4, U32),
@@ -379,7 +459,12 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::ReservedNoop0426, direction: Direction::Reserved, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::PauseCooldown, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // site 0x82cd58, ctor 0xc06024
+        layout: Some(Layout { body_bytes: 9, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("ability_key", 4, 4, U32),
+            Field::new("is_paused", 8, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::ModifyCooldown, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 13, fields: &[
             Field::new("owner_actor_id", 0, 4, U32),
@@ -388,7 +473,13 @@ pub static CATALOG: &[Entry] = &[
             Field::new("mode", 12, 1, U8),
         ] }) },
     Entry { opcode: Opcode::ModifyAbilityCharges, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // site 0x82bd30, ctor 0xc040ec
+        layout: Some(Layout { body_bytes: 13, fields: &[
+            Field::new("owner_actor_id", 0, 4, U32),
+            Field::new("ability_slot", 4, 4, U32),
+            Field::new("operand", 8, 4, U32),
+            Field::new("mode", 12, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::ReservedNoop042A, direction: Direction::Reserved, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::ModifyVisibility, direction: Direction::ServerToClient, phase: Phase::Combat,
@@ -400,7 +491,12 @@ pub static CATALOG: &[Entry] = &[
             Field::new("vis_byte3", 7, 1, U8),
         ] }) },
     Entry { opcode: Opcode::CampVisibility, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82d1e0, reader 0x82aee0
+        layout: Some(Layout { body_bytes: 6, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("team_index", 4, 1, U8),
+            Field::new("visibility_state", 5, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::ReservedNoop042D, direction: Direction::Reserved, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::MoveToCorrection, direction: Direction::ServerToClient, phase: Phase::Combat,
@@ -453,7 +549,10 @@ pub static CATALOG: &[Entry] = &[
             Field::new("ability_slot", 0, 1, U8),
         ] }) },
     Entry { opcode: Opcode::QuickBuyItem, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // site 0x82ce30, ctor 0xc065d8. Client receiver resolves an entity; the request carries an item.
+        layout: Some(Layout { body_bytes: 4, fields: &[
+            Field::new("operand", 0, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::ReorderItem, direction: Direction::Bidirectional, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 6, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -534,7 +633,12 @@ pub static CATALOG: &[Entry] = &[
             Field::new("stacks_value", 8, 4, I32),
         ] }) },
     Entry { opcode: Opcode::ModifyItemStack, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // site 0x82ba80, ctor 0xc0531c
+        layout: Some(Layout { body_bytes: 12, fields: &[
+            Field::new("owner_actor_id", 0, 4, U32),
+            Field::new("item_operand", 4, 4, U32),
+            Field::new("stack_operand", 8, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::CancelBuff, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 8, fields: &[
             Field::new("actor_id", 0, 4, U32),
@@ -649,7 +753,22 @@ pub static CATALOG: &[Entry] = &[
             Field::new("seats_16x161", 8, 2576, Bytes),
         ] }) },
     Entry { opcode: Opcode::DraftRosterRanked, direction: Direction::ServerToClient, phase: Phase::Draft,
-        layout: None },
+        // site 0x82d514, reader 0x8e080c; same regions as RankedDraftStatePacket
+        layout: Some(Layout { body_bytes: 2134, fields: &[
+            Field::new("ban_teams", 0, 4, Bytes),
+            Field::new("ban_hero_0", 4, 4, U32),
+            Field::new("ban_hero_1", 8, 4, U32),
+            Field::new("ban_hero_2", 12, 4, U32),
+            Field::new("ban_hero_3", 16, 4, U32),
+            Field::new("ban_locked", 20, 4, Bytes),
+            Field::new("seat_words", 24, 240, Bytes),
+            Field::new("seats", 264, 1660, Bytes),
+            Field::new("reserved_1924", 1924, 200, Bytes),
+            Field::new("timer_total_seconds", 2124, 4, F32),
+            Field::new("timer_remaining_seconds", 2128, 4, F32),
+            Field::new("phase", 2132, 1, U8),
+            Field::new("active_turn", 2133, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::SceneReadinessRows, direction: Direction::ServerToClient, phase: Phase::Loading,
         layout: Some(Layout { body_bytes: 96, fields: &[
             Field::new("readiness_rows_16x6", 0, 96, Bytes),
@@ -744,16 +863,27 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::SpectatorExitMatchRequest, direction: Direction::ClientToServer, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::PauseTutorial, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // site 0x82be10, ctor 0xc05f10. The whole word is compared with zero.
+        layout: Some(Layout { body_bytes: 4, fields: &[
+            Field::new("is_paused", 0, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::SetSimulationSpeed, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82d84c, ctor 0xc06dd8
+        layout: Some(Layout { body_bytes: 4, fields: &[
+            Field::new("simulation_speed", 0, 4, F32),
+        ] }) },
     Entry { opcode: Opcode::SetPlayerAsSpectator, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 5, fields: &[
             Field::new("actor_id", 0, 4, U32),
             Field::new("is_spectator", 4, 1, U8),
         ] }) },
     Entry { opcode: Opcode::SetMinimapSpawnPhase, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82cf5c, reader 0x82af68
+        layout: Some(Layout { body_bytes: 9, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("duration_seconds", 4, 4, F32),
+            Field::new("spawn_phase", 8, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::KickPlayer, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 66, fields: &[
             Field::new("player_uuid", 0, 64, Text),
@@ -764,7 +894,10 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::Unresolved047B, direction: Direction::ClientToServer, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::Unresolved047C, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82bad4, reader 0x81a468
+        layout: Some(Layout { body_bytes: 1, fields: &[
+            Field::new("state_flag", 0, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::TutorialStateChangedResponse, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 4, fields: &[
             Field::new("state_hash_le32", 0, 4, U32Le),
@@ -775,7 +908,10 @@ pub static CATALOG: &[Entry] = &[
             Field::new("state_hash_le32", 4, 4, U32Le),
         ] }) },
     Entry { opcode: Opcode::Unresolved047F, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82cfa0, reader 0x829864
+        layout: Some(Layout { body_bytes: 4, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+        ] }) },
     Entry { opcode: Opcode::AralRerollState, direction: Direction::ServerToClient, phase: Phase::Draft,
         layout: Some(Layout { body_bytes: 82, fields: &[
             Field::new("word0", 0, 4, U32),
@@ -811,14 +947,28 @@ pub static CATALOG: &[Entry] = &[
     Entry { opcode: Opcode::RequestLevelLogicEvent, direction: Direction::ClientToServer, phase: Phase::Combat,
         layout: None },
     Entry { opcode: Opcode::SetBuildPath, direction: Direction::ServerToClient, phase: Phase::Combat,
-        layout: None },
+        // site 0x82d6a4, reader 0x8294ac, ctor 0xc06b64. Counts select BE32 items and tag bytes.
+        layout: Some(Layout { body_bytes: 99, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("item_words", 4, 80, Bytes),
+            Field::new("item_tags", 84, 12, Bytes),
+            Field::new("item_count", 96, 1, U8),
+            Field::new("tag_count", 97, 1, U8),
+            Field::new("build_path_selector", 98, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::SetRecommendedBuildPath, direction: Direction::ServerToClient, phase: Phase::Combat,
         layout: Some(Layout { body_bytes: 5, fields: &[
             Field::new("actor_id", 0, 4, U32),
             Field::new("build_path", 4, 1, U8),
         ] }) },
     Entry { opcode: Opcode::SyncAbilityBehavior, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // site 0x82b9cc, ctor 0xc078b4
+        layout: Some(Layout { body_bytes: 10, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("ability_operand", 4, 4, U32),
+            Field::new("behavior", 8, 1, U8),
+            Field::new("container_flag", 9, 1, U8),
+        ] }) },
     Entry { opcode: Opcode::InitCooldown, direction: Direction::ServerToClient, phase: Phase::Loading,
         layout: Some(Layout { body_bytes: 22, fields: &[
             Field::new("owner_actor_id", 0, 4, U32),
@@ -860,16 +1010,21 @@ pub static CATALOG: &[Entry] = &[
         layout: Some(Layout { body_bytes: 0, fields: &[
         ] }) },
     Entry { opcode: Opcode::BroadcastSwapTarget, direction: Direction::Bidirectional, phase: Phase::Combat,
-        layout: None },
+        // site 0x82b9f8, ctor 0xc002ac
+        layout: Some(Layout { body_bytes: 8, fields: &[
+            Field::new("actor_id", 0, 4, U32),
+            Field::new("target_actor_id", 4, 4, U32),
+        ] }) },
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        DowngradeAbilityBody, EndMatchBody, EndMatchReason, FaceDirBody, InvalidateTalentBody,
-        MapPing, Message, ModifyBuffMaxStacksBody, Opcode, PlayerLoadedSceneBody,
-        PlayerSpectatorState, UnequipTalentBody,
+        AndroidLayout, DowngradeAbilityBody, EndMatchBody, EndMatchReason, FaceDirBody,
+        InvalidateTalentBody, MapPing, Message, ModifyBuffMaxStacksBody, Opcode,
+        PlayerLoadedSceneBody, PlayerSpectatorState, READ_SIZES, StaticActionLayout, StaticValue,
+        UnequipTalentBody,
     };
 
     #[test]
@@ -1091,6 +1246,269 @@ mod tests {
                 fields_of(&message),
                 [("actor_id", 0, 4, Value::Unsigned(1502))]
             );
+        }
+    }
+
+    const ONE: Value<'static> = Value::Float32Bits(0x3f80_0000);
+    const TWO: Value<'static> = Value::Float32Bits(0x4000_0000);
+    const HALF: Value<'static> = Value::Float32Bits(0x3f00_0000);
+    const MINUS_THREE: Value<'static> = Value::Float32Bits(0xc040_0000);
+    const TWENTY: Value<'static> = Value::Float32Bits(0x41a0_0000);
+    const ZERO: Value<'static> = Value::Float32Bits(0);
+    const ACTOR: Value<'static> = Value::Unsigned(1502);
+    const TARGET: Value<'static> = Value::Unsigned(1505);
+
+    /// A native body and the names and values that its byte-swapping site exposes.
+    type NativeCase = (
+        Opcode,
+        &'static [u8],
+        &'static [(&'static str, Value<'static>)],
+    );
+
+    /// Bodies written by hand from the swap widths at each `libGameKindred.so` site.
+    #[rustfmt::skip]
+    const NATIVE_CASES: &[NativeCase] = &[
+        (Opcode::ResetMovement,
+            &[7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 0x3f, 0, 0, 0, 0xc0, 0x40, 0, 0],
+            &[("actor_slot", Value::Unsigned(7)), ("pos_x", ONE), ("pos_z", TWO), ("target_x", HALF), ("target_z", MINUS_THREE)]),
+        (Opcode::MoveToPredictive,
+            &[7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0],
+            &[("actor_slot", Value::Unsigned(7)), ("dest_x", ONE), ("dest_z", TWO)]),
+        (Opcode::MoveToAuthoritative,
+            &[7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 0x3f, 0, 0, 0, 0xc0, 0x40, 0, 0],
+            &[("actor_slot", Value::Unsigned(7)), ("pos_x", ONE), ("pos_z", TWO), ("dest_x", HALF), ("dest_z", MINUS_THREE)]),
+        (Opcode::StopAuthoritative,
+            &[7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 1],
+            &[("actor_slot", Value::Unsigned(7)), ("pos_x", ONE), ("pos_z", TWO), ("stop_flag", Value::Unsigned(1))]),
+        (Opcode::StopNavigating,
+            &[7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0],
+            &[("actor_slot", Value::Unsigned(7)), ("pos_x", ONE), ("pos_z", TWO)]),
+        (Opcode::AutoMoveToActorResponse,
+            &[7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 0x3f, 0, 0, 0, 9, 1],
+            &[("actor_slot", Value::Unsigned(7)), ("unread_x", ONE), ("unread_z", TWO), ("move_scalar", HALF), ("target_actor_slot", Value::Unsigned(9)), ("move_flag", Value::Unsigned(1))]),
+        (Opcode::AutoMoveToLocation,
+            &[7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 0x3f, 0, 0, 0, 0xc0, 0x40, 0, 0, 0x41, 0xa0, 0, 0],
+            &[("actor_slot", Value::Unsigned(7)), ("pos_x", ONE), ("pos_z", TWO), ("dest_x", HALF), ("dest_z", MINUS_THREE), ("move_scalar", TWENTY)]),
+        (Opcode::AttachToActor,
+            &[0x12, 0x34, 0x56, 0x78, 7, 9],
+            &[("attach_operand", Value::Unsigned(0x1234_5678)), ("actor_slot", Value::Unsigned(7)), ("anchor_actor_slot", Value::Unsigned(9))]),
+        (Opcode::Teleport,
+            &[7, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 0x3f, 0, 0, 0, 0xc0, 0x40, 0, 0],
+            &[("actor_slot", Value::Unsigned(7)), ("pos_x", ONE), ("pos_z", TWO), ("target_x", HALF), ("target_z", MINUS_THREE)]),
+        (Opcode::PlayAbility,
+            &[0, 0, 5, 0xde, 0, 0, 5, 0xe1, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 0x3f, 0, 0, 0, 3],
+            &[("caster_actor_id", ACTOR), ("target_actor_id", TARGET), ("target_x", ONE), ("target_y", TWO), ("target_z", HALF), ("ability_selector", Value::Unsigned(3))]),
+        (Opcode::PlayVoiceOver,
+            &[0, 0, 5, 0xde, 0, 0, 0, 42],
+            &[("actor_id", ACTOR), ("voice_over_id", Value::Unsigned(42))]),
+        (Opcode::CreateZoneOfControlUnseen,
+            &[0, 0, 0, 77, 0, 0, 5, 0xde, 0x3f, 0x80, 0, 0, 0x40, 0, 0, 0, 0x3f, 0, 0, 0, 0xc0, 0x40, 0, 0, 0x41, 0xa0, 0, 0, 1],
+            &[("zone_id", Value::Unsigned(77)), ("owner_actor_id", ACTOR), ("center_x", ONE), ("center_z", TWO), ("radius", HALF), ("cone_angle", MINUS_THREE), ("facing_angle", TWENTY), ("zone_flags", Value::Unsigned(1))]),
+        (Opcode::PauseCooldown,
+            &[0, 0, 5, 0xde, 0x12, 0x34, 0x56, 0x78, 1],
+            &[("actor_id", ACTOR), ("ability_key", Value::Unsigned(0x1234_5678)), ("is_paused", Value::Unsigned(1))]),
+        (Opcode::ModifyAbilityCharges,
+            &[0, 0, 5, 0xde, 0, 0, 0, 2, 0, 0, 0, 3, 1],
+            &[("owner_actor_id", ACTOR), ("ability_slot", Value::Unsigned(2)), ("operand", Value::Unsigned(3)), ("mode", Value::Unsigned(1))]),
+        (Opcode::QuickBuyItem,
+            &[0, 0, 5, 0xde],
+            &[("operand", ACTOR)]),
+        (Opcode::ModifyItemStack,
+            &[0, 0, 5, 0xde, 0, 0, 0, 2, 0, 0, 0, 3],
+            &[("owner_actor_id", ACTOR), ("item_operand", Value::Unsigned(2)), ("stack_operand", Value::Unsigned(3))]),
+        (Opcode::PauseTutorial,
+            &[0, 0, 0, 1],
+            &[("is_paused", Value::Unsigned(1))]),
+        (Opcode::SetSimulationSpeed,
+            &[0x3f, 0, 0, 0],
+            &[("simulation_speed", HALF)]),
+        (Opcode::Unresolved047C,
+            &[1],
+            &[("state_flag", Value::Unsigned(1))]),
+        (Opcode::Unresolved047F,
+            &[0, 0, 5, 0xde],
+            &[("actor_id", ACTOR)]),
+        (Opcode::SyncAbilityBehavior,
+            &[0, 0, 5, 0xde, 0, 0, 0, 2, 4, 1],
+            &[("actor_id", ACTOR), ("ability_operand", Value::Unsigned(2)), ("behavior", Value::Unsigned(4)), ("container_flag", Value::Unsigned(1))]),
+        (Opcode::BroadcastSwapTarget,
+            &[0, 0, 5, 0xde, 0, 0, 5, 0xe1],
+            &[("actor_id", ACTOR), ("target_actor_id", TARGET)]),
+    ];
+
+    /// Checks a native body and the same body behind nonzero block padding.
+    fn assert_native_case(&(opcode, body, expected): &NativeCase) {
+        const PADDING_MARKER: u8 = 0xa5;
+        let mut padded = body.to_vec();
+        padded.resize((body.len() + 2).next_multiple_of(8) - 2, PADDING_MARKER);
+        for wire in [body, &padded[..]] {
+            let message = Message::known(opcode, wire);
+            let view = message
+                .spec_view()
+                .unwrap_or_else(|| panic!("{opcode:?} has no {} byte view", wire.len()));
+            assert_eq!(view.padding(), &wire[body.len()..], "{opcode:?}");
+            assert_eq!(
+                view.fields().map(|(f, v)| (f.name, v)).collect::<Vec<_>>(),
+                expected,
+                "{opcode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_matches_native_swap_widths_for_receivers_absent_from_retail() {
+        NATIVE_CASES.iter().for_each(assert_native_case);
+    }
+
+    /// Bodies copied from the official Solo replay `c65272bb`.
+    #[test]
+    #[rustfmt::skip]
+    fn catalog_reads_retail_camp_markers() {
+        let marker = Value::Unsigned(0x19b4);
+        type ExpectedFields = [(&'static str, Value<'static>); 3];
+        let phases: [(&[u8], ExpectedFields); 2] = [
+            // S->C record 3595.
+            (&[0, 0, 0x19, 0xa6, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+                [("actor_id", Value::Unsigned(0x19a6)), ("duration_seconds", ZERO), ("spawn_phase", Value::Unsigned(1))]),
+            // S->C record 7013.
+            (&[0, 0, 0x19, 0xb4, 0x41, 0xa0, 0, 0, 2, 0, 0, 0, 0, 0],
+                [("actor_id", marker), ("duration_seconds", TWENTY), ("spawn_phase", Value::Unsigned(2))]),
+        ];
+        for (wire, expected) in phases {
+            let message = Message::known(Opcode::SetMinimapSpawnPhase, wire);
+            let view = message.spec_view().unwrap();
+            assert_eq!(view.padding(), [0; 5]);
+            assert_eq!(view.fields().map(|(f, v)| (f.name, v)).collect::<Vec<_>>(), expected);
+        }
+        // S->C records 7014 through 7016: one row per team.
+        for (wire, team) in [([0, 0, 0x19, 0xb4, 0, 0], 0), ([0, 0, 0x19, 0xb4, 1, 0], 1), ([0, 0, 0x19, 0xb4, 2, 0], 2)] {
+            assert_eq!(
+                fields_of(&Message::known(Opcode::CampVisibility, wire)),
+                [("actor_id", 0, 4, marker), ("team_index", 4, 1, Value::Unsigned(team)), ("visibility_state", 5, 1, Value::Unsigned(0))]
+            );
+        }
+    }
+
+    #[test]
+    fn catalog_separates_build_path_items_tags_and_counts() {
+        const ITEM_WORDS: std::ops::Range<usize> = 4..84;
+        const ITEM_TAGS: std::ops::Range<usize> = 84..96;
+        let mut body = [0; 99];
+        body[..4].copy_from_slice(&1502u32.to_be_bytes());
+        body[ITEM_WORDS].fill(0x11);
+        body[ITEM_TAGS].fill(0x22);
+        body[96..].copy_from_slice(&[20, 12, 3]);
+        assert_eq!(
+            fields_of(&Message::known(Opcode::SetBuildPath, body)),
+            [
+                ("actor_id", 0, 4, ACTOR),
+                ("item_words", 4, 80, Value::Bytes(&[0x11; 80])),
+                ("item_tags", 84, 12, Value::Bytes(&[0x22; 12])),
+                ("item_count", 96, 1, Value::Unsigned(20)),
+                ("tag_count", 97, 1, Value::Unsigned(12)),
+                ("build_path_selector", 98, 1, Value::Unsigned(3)),
+            ]
+        );
+    }
+
+    #[test]
+    fn catalog_places_ranked_draft_regions_like_the_native_swaps() {
+        let mut body = [0; 2134];
+        body[..4].copy_from_slice(&[1, 2, 1, 2]);
+        body[4..20].copy_from_slice(&[0, 0, 0, 200, 0, 0, 0, 201, 0, 0, 0, 202, 0, 0, 0, 203]);
+        body[20..24].copy_from_slice(&[1, 1, 0, 0]);
+        body[24..264].fill(0x11);
+        body[264..1924].fill(0x22);
+        body[1924..2124].fill(0x33);
+        body[2124..2128].copy_from_slice(&20f32.to_be_bytes());
+        body[2128..2132].copy_from_slice(&0.5f32.to_be_bytes());
+        body[2132..].copy_from_slice(&[4, 6]);
+        assert_eq!(
+            fields_of(&Message::known(Opcode::DraftRosterRanked, body)),
+            [
+                ("ban_teams", 0, 4, Value::Bytes(&[1, 2, 1, 2])),
+                ("ban_hero_0", 4, 4, Value::Unsigned(200)),
+                ("ban_hero_1", 8, 4, Value::Unsigned(201)),
+                ("ban_hero_2", 12, 4, Value::Unsigned(202)),
+                ("ban_hero_3", 16, 4, Value::Unsigned(203)),
+                ("ban_locked", 20, 4, Value::Bytes(&[1, 1, 0, 0])),
+                ("seat_words", 24, 240, Value::Bytes(&[0x11; 240])),
+                ("seats", 264, 1660, Value::Bytes(&[0x22; 1660])),
+                ("reserved_1924", 1924, 200, Value::Bytes(&[0x33; 200])),
+                ("timer_total_seconds", 2124, 4, TWENTY),
+                ("timer_remaining_seconds", 2128, 4, HALF),
+                ("phase", 2132, 1, Value::Unsigned(4)),
+                ("active_turn", 2133, 1, Value::Unsigned(6)),
+            ]
+        );
+    }
+
+    /// Every fixed Android receiver has a layout that covers its body without gaps.
+    #[test]
+    fn every_native_receiver_has_a_complete_catalog_layout() {
+        for &(opcode, frame_bytes) in READ_SIZES {
+            let Some(frame_bytes) = frame_bytes else {
+                continue;
+            };
+            let layout = Entry::lookup(opcode)
+                .and_then(|entry| entry.layout)
+                .unwrap_or_else(|| panic!("{opcode:#06x} has a receiver and no layout"));
+            // The handshake acknowledgement is sent before the cipher starts. Its operator
+            // layout follows the short plaintext frame, not the receiver's 10-byte table row.
+            if opcode != Opcode::ServerHelloAck.raw() {
+                assert_eq!(layout.body_bytes, frame_bytes - 4, "{opcode:#06x}");
+            }
+            let covered = layout.fields.iter().fold(0, |offset, field| {
+                assert_eq!(field.offset, offset, "{opcode:#06x} {}", field.name);
+                offset + field.width
+            });
+            assert_eq!(covered, layout.body_bytes, "{opcode:#06x}");
+        }
+    }
+
+    #[test]
+    fn entries_without_a_layout_have_no_native_receiver() {
+        let missing = CATALOG.iter().filter(|entry| entry.layout.is_none());
+        for entry in missing.clone() {
+            assert!(
+                !matches!(
+                    AndroidLayout::for_opcode(entry.opcode.raw()),
+                    AndroidLayout::Fixed { .. }
+                ),
+                "{:?}",
+                entry.opcode
+            );
+            assert!(matches!(
+                entry.direction,
+                Direction::ClientToServer | Direction::Reserved
+            ));
+        }
+        assert_eq!(missing.count(), 20);
+    }
+
+    /// The Windows receiver table was recovered separately from the Android catalog.
+    #[test]
+    fn native_cases_agree_with_the_windows_receiver_primitives() {
+        for &(opcode, body, _) in NATIVE_CASES {
+            let action = StaticActionLayout::for_opcode(opcode.raw())
+                .and_then(|layout| layout.read(body))
+                .unwrap_or_else(|| panic!("{opcode:?} has no Windows receiver"));
+            let message = Message::known(opcode, body);
+            let fields = fields_of(&message);
+            for (offset, primitive) in action.primitives() {
+                let expected = match primitive {
+                    StaticValue::Byte(value) => Value::Unsigned(value.into()),
+                    StaticValue::Be16(value) => Value::Unsigned(value.into()),
+                    StaticValue::Be32(value) => Value::Unsigned(value),
+                    StaticValue::BeFloatBits(bits) => Value::Float32Bits(bits),
+                };
+                assert!(
+                    fields
+                        .iter()
+                        .any(|&(_, at, _, value)| at == offset && value == expected),
+                    "{opcode:?} at {offset}"
+                );
+            }
         }
     }
 }
