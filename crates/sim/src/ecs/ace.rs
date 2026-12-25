@@ -180,7 +180,7 @@ impl Room<'_> {
         self.entities.status_mut(index).ace = Some(active);
         if let AceChange::Apply { level_up: true } = change {
             let level = self.entities.level(index);
-            self.entities.apply_growth(index, 1);
+            self.entities.mut_view(index).apply_level_up(1, None);
             self.entities.set_level(index, level.saturating_add(1));
         }
         events.push(

@@ -1832,24 +1832,36 @@ impl Room<'_> {
     }
 }
 
+/// The client applies `0x041C` itself. A larger maximum keeps the filled share
+/// of the pool, and a smaller one only clamps the current value.
+fn resize_pool(current: f32, maximum: f32, delta: f32) -> f32 {
+    if delta <= 0. {
+        current.min(maximum + delta).max(0.)
+    } else if current > 0. && maximum > 0. {
+        current + current * (delta / maximum)
+    } else {
+        current
+    }
+}
+
 fn apply_item_delta(room: &mut Room<'_>, index: usize, delta: EffectDelta) {
     let aral = room.uses_aral_regen();
     let actors = &mut room.entities;
     *actors.bonus_hp_mut(index) += delta.health;
     let mut v = actors.vitals(index);
     let alive = v.hp > 0.;
-    v.max_hp += delta.health;
     if alive {
-        v.hp = (v.hp + delta.health).clamp(0., v.max_hp);
+        v.hp = resize_pool(v.hp, v.max_hp, delta.health);
     }
+    v.max_hp += delta.health;
     // 00 #40709..14 and #62265..71. A full energy pool remains full
     // across a dead hero's upgrade. A newly granted pool starts empty
     // during respawn (Idris #57725, Lance in 02 #19962).
     let full_energy = v.energy > 0. && v.energy == v.max_energy;
-    v.max_energy += delta.energy;
     if alive || (aral && full_energy) {
-        v.energy = (v.energy + delta.energy).clamp(0., v.max_energy);
+        v.energy = resize_pool(v.energy, v.max_energy, delta.energy);
     }
+    v.max_energy += delta.energy;
     actors.set_vitals_accounted(
         index,
         v,

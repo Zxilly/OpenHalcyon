@@ -761,13 +761,17 @@ mod tests {
             let mut v0 = w.entities.vitals(0);
             v0.energy = 400.0;
             v0.max_energy = 400.0;
-            v0.hp = v0.max_hp * 0.50;
+            let unequipped_max_hp = v0.max_hp;
             w.entities.set_vitals(0, v0);
             let tick = w.tick;
             w.entities.status_mut(0).slow_from(2, 0.75, tick + 50, tick);
             w.entities.set_gold(0, 5000);
             w.shop.enable_all_store_for_test();
             w.purchase(1, BasicItem::Aegis).unwrap();
+            // Buying keeps the filled share, and at exactly half health the bot
+            // retreats. Wound it afterwards by half of its unequipped health.
+            let wounded_hp = w.entities.max_hp(0) - unequipped_max_hp * 0.50;
+            w.entities.set_hp(0, wounded_hp);
             w.entities.set_position(0, Position { x: 17.0, y: 0.0 });
             w.entities.set_position(1, Position { x: 20.0, y: 0.0 });
             // Place a second enemy hero close by to guarantee high teamfight threat for Aegis.

@@ -1652,7 +1652,11 @@ impl Room {
                                 !newly_declared.contains(&receipt.actor),
                                 Some(&self.scene_views[seat].mirror),
                             );
-                            self.scene_views[seat].mirror.observe_batch(&buf, tick);
+                            self.scene_views[seat].mirror.observe_batch_with_world(
+                                &buf,
+                                tick,
+                                &self.world,
+                            );
                             seat_frames[seat].phase1_declare_aoi.extend(buf);
                         }
                     }

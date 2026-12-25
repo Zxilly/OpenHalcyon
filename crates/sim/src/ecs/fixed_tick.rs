@@ -123,7 +123,16 @@ impl Room<'static> {
                     matches!(event, Event::Lifecycle(crate::LifecycleEvent::End { .. }))
                 })
                 .unwrap_or(events.len());
-            events.splice(end..end, self.finish_projectiles());
+            // The killing shot reports its arrival after the crystal falls, and
+            // shots that advance later in the step end there too. Every
+            // projectile still has to end before the match does.
+            let (late_ends, after_end): (Vec<_>, Vec<_>) =
+                events.split_off(end).into_iter().partition(|event| {
+                    matches!(event, Event::Combat(CombatEvent::ProjectileEnded { .. }))
+                });
+            events.extend(late_ends);
+            events.extend(self.finish_projectiles());
+            events.extend(after_end);
         }
         let native_seats = self.native_counter_seats();
         super::score::tally_combat_counters(&mut self.state.scores, &events, native_seats);

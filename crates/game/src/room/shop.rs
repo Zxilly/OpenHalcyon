@@ -145,7 +145,7 @@ impl Room {
         let tick = self.world.tick;
         let project = |mirror: &mut ClientActorMirror| {
             let ack = build(&self.world, mirror);
-            mirror.observe_batch(&ack, tick);
+            mirror.observe_batch_with_world(&ack, tick, &self.world);
             ack
         };
         let ack = project(&mut self.scene_views[i].mirror);

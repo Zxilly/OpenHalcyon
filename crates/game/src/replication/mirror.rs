@@ -906,7 +906,12 @@ impl MirroredActor {
         let blocked = self.hp_shields.barrier.min(damage);
         self.hp_shields.barrier -= blocked;
         damage -= blocked;
-        let fortified = self.hp_shields.fortified_health.min(damage * 0.5);
+        // The client never lets fortified health absorb more than the current HP.
+        let fortified = self
+            .hp_shields
+            .fortified_health
+            .min(self.last_known_hp.max(0.0))
+            .min(damage * 0.5);
         self.hp_shields.fortified_health -= fortified;
         damage -= fortified;
         -damage
@@ -1323,6 +1328,10 @@ impl ClientActorMirror {
                 // In c65272bb, actors 1515 and 1517 gain 150 current HP
                 // between the 10s and 20s snapshots solely from this flat
                 // item modifier. Purchases are observed once, before flush.
+                let world_vitals = hp_cap_world.and_then(|world| {
+                    let index = world.entities.gameplay_index(id)?;
+                    Some(world.entities.vitals(index))
+                });
                 let health = halcyon_sim::NativeItemStat::Health;
                 if attr.index == health.wire_index()
                     && attr.layer == health.layer()
@@ -1330,7 +1339,11 @@ impl ClientActorMirror {
                     && actor.is_hero
                     && actor.last_known_hp > 0.0
                 {
-                    actor.last_known_hp = (actor.last_known_hp + attr.value).max(0.0);
+                    actor.last_known_hp = resized_pool(
+                        actor.last_known_hp,
+                        attr.value,
+                        world_vitals.map(|v| v.max_hp),
+                    );
                 }
                 let energy = halcyon_sim::NativeItemStat::Energy;
                 if attr.index == energy.wire_index()
@@ -1340,7 +1353,11 @@ impl ClientActorMirror {
                     && !actor.dead
                     && actor.last_known_energy >= 0.0
                 {
-                    actor.last_known_energy = (actor.last_known_energy + attr.value).max(0.0);
+                    actor.last_known_energy = resized_pool(
+                        actor.last_known_energy,
+                        attr.value,
+                        world_vitals.map(|v| v.max_energy),
+                    );
                 }
                 if attr.index != MOVE_SPEED_ATTRIBUTE_INDEX {
                     return;
@@ -1737,6 +1754,8 @@ impl ClientActorMirror {
                     && let Some(id) = impact.target.checked_sub(1499)
                     && let Some(actor) = self.actors.get_mut(&id)
                     && actor.last_known_hp >= 0.0
+                    // The client drops an impact on an empty bar.
+                    && !(actor.is_hero && actor.last_known_hp == 0.0)
                 {
                     let delta = actor.health_after_absorption(impact.operand);
                     actor.last_known_hp = (actor.last_known_hp + delta).max(0.0);
@@ -1901,6 +1920,12 @@ impl ClientActorMirror {
         }
     }
 
+    pub(crate) fn observe_batch_with_world(&mut self, batch: &[Message], tick: u64, world: &World) {
+        for message in batch {
+            self.observe_with_limits(message, tick, Some(world));
+        }
+    }
+
     /// Observes a combined single-tick flush without double-counting additive `set_mode=0`
     /// attribute deltas or re-declaring spawn frames already observed during frame assembly.
     pub(crate) fn observe_flush(&mut self, batch: &[Message], tick: u64) {
@@ -1916,8 +1941,16 @@ impl ClientActorMirror {
         mut applied_items: usize,
         hp_cap_world: Option<&World>,
     ) {
-        for message in batch {
+        for (position, message) in batch.iter().enumerate() {
             match message.known_opcode() {
+                Some(Opcode::LevelUp) => {
+                    self.observe_with_limits(message, tick, hp_cap_world);
+                    if let Some(world) = hp_cap_world
+                        && !world.is_aral_lane()
+                    {
+                        self.observe_blitz_level(world, message, &batch[position + 1..]);
+                    }
+                }
                 Some(Opcode::ItemGrant | Opcode::ConsumeItem | Opcode::ItemActivated)
                     if applied_items != 0 =>
                 {
@@ -1957,7 +1990,6 @@ impl ClientActorMirror {
         if let Some(world) = hp_cap_world
             && !world.is_aral_lane()
         {
-            self.observe_blitz_levels(world, batch);
             for (&id, actor) in &mut self.actors {
                 if actor.is_hero
                     && actor.hp_shields.fortified_health > 0.0
@@ -1972,26 +2004,28 @@ impl ClientActorMirror {
         }
     }
 
-    /// A level raises current HP without a health record. Read the result after
-    /// the whole batch, because a pulse later in it is already in the world.
-    fn observe_blitz_levels(&mut self, world: &World, batch: &[Message]) {
-        for message in batch {
-            if message.known_opcode() == Some(Opcode::LevelUp)
-                && let Ok(level) =
-                    halcyon_protocol::LevelUpBody::read_exact_or_padded(&message.body)
-                && level.operand > 0
-                && let Some(id) = level.actor.checked_sub(1499)
-                && let Some(actor) = self.actors.get_mut(&id)
-                && actor.is_hero
-                && !actor.dead
-                && let Some(index) = world.entities.gameplay_index(id)
-                && world.entities.hp(index) > 0.0
-            {
-                let gained = f32::from(level.operand as u8)
-                    * blitz_hp_per_level(world.entities[index].type_id);
-                actor.last_known_hp =
-                    (actor.last_known_hp + gained).min(world.entities.max_hp(index));
-            }
+    /// A level raises current HP without a health record. The client scales the
+    /// gain by the filled share, so this must run in wire order: a pulse later
+    /// in the frame is added to the result and is not scaled.
+    fn observe_blitz_level(&mut self, world: &World, message: &Message, rest: &[Message]) {
+        if let Some((id, levels)) = level_gain(message)
+            && let Some(actor) = self.actors.get_mut(&id)
+            && actor.is_hero
+            && !actor.dead
+            && let Some(index) = world.entities.gameplay_index(id)
+            && world.entities.hp(index) > 0.0
+        {
+            let per_level = blitz_hp_per_level(world.entities[index].type_id);
+            // The world already holds the maximum after every level in the frame.
+            let later_levels: f32 = rest
+                .iter()
+                .filter_map(level_gain)
+                .filter(|(other, _)| *other == id)
+                .map(|(_, levels)| levels)
+                .sum();
+            let maximum = later_levels.mul_add(-per_level, world.entities.max_hp(index));
+            actor.last_known_hp =
+                resized_pool(actor.last_known_hp, levels * per_level, Some(maximum)).min(maximum);
         }
     }
 
@@ -2614,6 +2648,36 @@ impl ClientActorMirror {
             });
             mirrored.stopped_sent = false;
         }
+    }
+}
+
+/// Actor ID and level count of a `0x0434` that raises a level.
+fn level_gain(message: &Message) -> Option<(u32, f32)> {
+    if message.known_opcode() != Some(Opcode::LevelUp) {
+        return None;
+    }
+    let level = halcyon_protocol::LevelUpBody::read_exact_or_padded(&message.body).ok()?;
+    let id = level.actor.checked_sub(1499)?;
+    (level.operand > 0).then(|| (id, f32::from(level.operand as u8)))
+}
+
+/// Current value after the client resizes a pool. The world already holds the new
+/// maximum. A gain keeps the filled share, and a loss only clamps.
+fn resized_pool(current: f32, delta: f32, new_maximum: Option<f32>) -> f32 {
+    let Some(new_maximum) = new_maximum else {
+        return if delta > 0.0 {
+            current + delta
+        } else {
+            current
+        };
+    };
+    let old_maximum = new_maximum - delta;
+    if delta <= 0.0 {
+        current.min(new_maximum).max(0.0)
+    } else if current > 0.0 && old_maximum > 0.0 {
+        current + current * (delta / old_maximum)
+    } else {
+        current
     }
 }
 
@@ -4481,7 +4545,8 @@ mod tests {
         let (mut world, mut mirror) = blitz_hero(700.0, 1000.0, 0.0);
         let gain = blitz_hp_per_level(world.entities[0].type_id);
         world.entities.set_max_hp(0, 1000.0 + gain);
-        world.entities.set_hp(0, 700.0 + gain + 5.0);
+        let expected = 700.0 + 700.0 * (gain / 1000.0) + 5.0;
+        world.entities.set_hp(0, expected);
         let level = halcyon_protocol::LevelUpBody {
             actor: 1500,
             operand: 1,
@@ -4495,7 +4560,7 @@ mod tests {
         };
         let batch = [level.encode_padded(), pulse.message()];
         mirror.observe_frame(&batch, 1, 0, Some(&world));
-        assert_eq!(mirror.get(1).unwrap().last_known_hp, 700.0 + gain + 5.0);
+        assert!((mirror.get(1).unwrap().last_known_hp - expected).abs() < 0.01);
         assert_reconciled(&world, &mut mirror);
     }
 }

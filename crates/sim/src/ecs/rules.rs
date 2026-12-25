@@ -462,7 +462,7 @@ impl Room<'_> {
             prog.level = target;
             prog.skill_points = prog.skill_points.saturating_add(delta);
             view.set_progression(prog);
-            view.apply_growth(delta);
+            view.apply_level_up(delta, None);
             if let Some(hp) = reboot_hp {
                 view.set_hp_accounted(hp, crate::ecs::actors::SilentVitalsReason::LevelGrowth);
             } else if was_dead {

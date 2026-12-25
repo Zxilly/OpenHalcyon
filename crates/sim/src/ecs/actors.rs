@@ -1505,6 +1505,18 @@ impl MutView<'_> {
         self.apply_growth_with_hp_override(levels, None);
     }
 
+    /// Retail `0x0434` (`0xc56aa4`) keeps the filled share of both pools, so
+    /// a wounded hero gains only that share of the new health and energy.
+    pub(crate) fn apply_level_up(&mut self, levels: u8, hp_override: Option<f32>) {
+        let growth = self.entity.stats.growth;
+        let factor = f32::from(levels);
+        let v = self.vitals();
+        let hp = hp_override.unwrap_or_else(|| level_up_pool(v.hp, v.max_hp, growth.hp * factor));
+        let energy = level_up_pool(v.energy, v.max_energy, growth.energy * factor);
+        self.apply_growth_with_hp_override(levels, Some(hp));
+        self.set_energy(energy);
+    }
+
     pub(crate) fn apply_aral_starting_levels(&mut self) {
         let (hp, max_hp) = crate::maps::aral::starting_health(&self.entity.stats);
         self.apply_growth_with_hp_override(crate::maps::aral::START_LEVEL - 1, Some(hp));
@@ -1554,6 +1566,13 @@ impl MutView<'_> {
             stats.shield += g.shield * factor;
         }
     }
+}
+
+/// Current value after a level raises `maximum` by `gained`. The client treats
+/// an empty maximum as a full pool.
+fn level_up_pool(current: f32, maximum: f32, gained: f32) -> f32 {
+    let share = if maximum > 0. { current / maximum } else { 1. };
+    gained.mul_add(share, current).min(maximum + gained)
 }
 
 impl serde::Serialize for Actors<'_> {
@@ -2058,6 +2077,30 @@ mod tests {
     }
 
     #[test]
+    fn level_up_keeps_the_filled_share_of_both_pools() {
+        let mut world = crate::World::new(2, 4);
+        let growth = world.entities[0].stats.growth;
+        let wounded = ActorVitals {
+            hp: 250.,
+            max_hp: 1000.,
+            energy: 300.,
+            max_energy: 400.,
+        };
+        world.entities.set_vitals(0, wounded);
+        world.entities.mut_view(0).apply_level_up(2, None);
+        let leveled = world.entities.vitals(0);
+        assert_eq!(leveled.max_hp, 1000. + 2. * growth.hp);
+        assert!((leveled.hp - (250. + 0.25 * 2. * growth.hp)).abs() < 0.01);
+        assert!((leveled.energy - (300. + 0.75 * 2. * growth.energy)).abs() < 0.01);
+
+        world
+            .entities
+            .set_vitals(0, ActorVitals { hp: 0., ..wounded });
+        world.entities.mut_view(0).apply_level_up(1, None);
+        assert_eq!(world.entities.hp(0), 0.);
+    }
+
+    #[test]
     fn automated_room_keeps_projectile_state_checkpoint() {
         let mut world = crate::World::new(0, 0);
         for _ in 0..8_000 {
@@ -2068,7 +2111,7 @@ mod tests {
             world.state_digest(),
             // Includes in-flight shot identities, ordered score totals,
             // control deadlines with their owners and future reveals.
-            "8fedea8f73eb15b14b44775a30d6747075de0a1d08e0555f65a592ab47bdf1cf"
+            "0e04f1eb9c86c36468346c2b61b6828497dcc373648818b07070975e41a052b6"
         );
     }
 

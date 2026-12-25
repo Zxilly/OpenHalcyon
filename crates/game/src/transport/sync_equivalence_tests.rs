@@ -13,9 +13,11 @@ use halcyon_data::{EntityTemplate, GameData};
 use halcyon_protocol::ce::KnownQueue;
 use halcyon_protocol::{
     ActorDeadBody, ActorResource, ActorRespawnBody, AttributeChange, BuffApplication, BuffChange,
-    BuffDefinition, BuffExtras, BuffPrefix, ClearAbilityOverrideBody, DeathBody, DestroyEntityBody,
-    EntitySpawnBody, Fields, ForcedMove, HeroDeathState, HeroSpawnBody, ImpactBody, LevelUpBody,
-    MoveAndFaceBody, MoveToBody, OverrideAbilityBody, PositionBody, ResourceChange, ServerMoveBody,
+    BuffDefinition, BuffExtras, BuffPrefix, ClearAbilityOverrideBody, ConsumeItemBody, DeathBody,
+    DestroyEntityBody, EntitySpawnBody, Fields, ForcedMove, HeroDeathState, HeroSpawnBody,
+    ImpactBody, InitCooldownBody, ItemGrantBody, ItemStack, ItemStacks, LevelUpBody,
+    ModifyAbilityChargesBody, ModifyVisibilityBody, MoveAndFaceBody, MoveToBody,
+    OverrideAbilityBody, PlayPointAbilityBody, PositionBody, ResourceChange, ServerMoveBody,
     StopActorBody, TeleportToBody,
 };
 use halcyon_sim::{
@@ -26,7 +28,7 @@ use halcyon_types::{MatchHost, Reservation};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
@@ -41,6 +43,8 @@ const REGENERATION_PULSE_LIMIT: f32 = 15.;
 /// client gets them with the next renewal.
 const BRIEF_SECONDS: f32 = 1.5;
 const RESPAWN_APPROACH: u8 = 1;
+/// Kestrel A in `0x0416` and `0x0429`.
+const GLIMMERSHOT_SELECTOR: u8 = 0;
 /// Remaining durations are binary16, so expiry is known to about two ticks.
 const EXPIRY_SLACK_TICKS: u64 = 2;
 const FIRST_SEED: u64 = 0x5eed_0000;
@@ -63,7 +67,16 @@ const SIGHT_REFRESHES: [BuffDefinition; 4] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum ClientLifeState {
     Alive,
+    /// Native state 3. `0x0430` enters it, and so does a dead `0x03F3`.
+    Dying,
+    /// Native state 4. Only `0x0431` enters it, and only from `Dying`.
     Dead,
+}
+
+impl ClientLifeState {
+    fn is_alive(self) -> bool {
+        self == Self::Alive
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +128,20 @@ impl ActiveWireBuff {
         !self.persistent_controller()
     }
 
+    /// The client keeps a refreshed buff, and one that waits for its `0x0445`.
+    fn outlasts_timeout(&self, tick: u64) -> bool {
+        let refreshed = self.refreshed_at.is_some()
+            && self
+                .expires
+                .is_some_and(|at| at > tick + EXPIRY_SLACK_TICKS);
+        // Recall sets bit 9 of the runtime flags and waits for its `0x0445`.
+        refreshed
+            || BuffDefinition::from_raw(self.prefix.definition).is_some_and(|definition| {
+                definition == BuffDefinition::Withdraw
+                    || !definition.native_flags().client_expires_on_timeout()
+            })
+    }
+
     fn survives_death(&self) -> bool {
         let prefix = self.prefix;
         let Some(definition) = BuffDefinition::from_raw(prefix.definition) else {
@@ -152,6 +179,96 @@ struct Resources {
     energy: f32,
 }
 
+/// One native stat: base, flat, amplification, percentage of flat.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct StatLayers([f32; 4]);
+
+impl StatLayers {
+    const BASE: usize = 0;
+    const AMPLIFICATION: usize = 2;
+
+    fn maximum(self) -> f32 {
+        let [base, flat, amplification, flat_percent] = self.0;
+        (1. + amplification) * flat.mul_add(1. + flat_percent, base)
+    }
+
+    /// `0x041C`: a positive delta keeps the filled share of the pool. A loss or
+    /// an absolute write only clamps the current value to the new maximum.
+    fn modify(&mut self, current: &mut f32, change: AttributeChange) {
+        let layer = usize::from(change.layer);
+        let old_maximum = self.maximum();
+        let [base, flat, amplification, _] = self.0;
+        let Some(slot) = self.0.get_mut(layer) else {
+            return;
+        };
+        if change.set_mode != 0 {
+            *slot = change.value;
+        } else {
+            *slot += change.value;
+            if change.value > 0. {
+                let gained = if layer == Self::AMPLIFICATION {
+                    (base + flat) * change.value
+                } else {
+                    (1. + amplification) * change.value
+                };
+                if *current > 0. && old_maximum > 0. {
+                    *current += *current * (gained / old_maximum);
+                }
+                return;
+            }
+        }
+        *current = current.min(self.maximum()).max(0.);
+    }
+}
+
+/// Layers behind the health and energy maxima.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PoolLayers {
+    health: StatLayers,
+    energy: StatLayers,
+}
+
+impl PoolLayers {
+    fn maximum(self) -> Resources {
+        Resources {
+            hp: self.health.maximum(),
+            energy: self.energy.maximum(),
+        }
+    }
+}
+
+/// Per-level growth of a hero template, read from the client's own data.
+fn hero_growth(template: u32) -> Resources {
+    static TABLE: OnceLock<BTreeMap<u32, Resources>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let data = GameData::builtin();
+        data.manifest
+            .iter()
+            .filter_map(|entry| {
+                data.unit(entry.name.trim_matches('*')).map(|unit| {
+                    let growth = Resources {
+                        hp: unit.hp_per_level,
+                        energy: unit.energy_per_level,
+                    };
+                    (u32::from(entry.entity_type_id), growth)
+                })
+            })
+            .collect()
+    });
+    table.get(&template).copied().unwrap_or_default()
+}
+
+/// One `0x048A` cooldown slot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct WireCooldown {
+    /// `None` once the slot is ready.
+    ends_at: Option<u64>,
+    /// Set when the slot is first created and kept by later records.
+    max_duration: f32,
+    /// Raw preset bytes. Which of them count charges is not decoded.
+    flags: [u8; 6],
+}
+
 #[derive(Clone, Debug)]
 struct WireActorView {
     template: u32,
@@ -169,8 +286,9 @@ struct WireActorView {
     settled: bool,
     hp: f32,
     energy: f32,
-    /// Regeneration stops here. Unknown after a level-up until the next spawn.
-    full: Option<Resources>,
+    level: f32,
+    /// Regeneration stops at these maxima. Only a hero declaration has them.
+    pools: Option<PoolLayers>,
     /// Last positive pulse. A snapshot is current, but regeneration is sent
     /// once per second, so either side can lead by one pulse.
     pulse: Resources,
@@ -179,9 +297,68 @@ struct WireActorView {
     life: ClientLifeState,
     buffs: BTreeMap<u32, ActiveWireBuff>,
     ability_overrides: BTreeMap<u32, u32>,
+    cooldowns: BTreeMap<u32, WireCooldown>,
+    /// Available charges by ability slot. The hero declaration sets the first
+    /// value of each.
+    charges: BTreeMap<u32, u32>,
+    /// Slots that `0x0429` has set. The declaration also marks an ability
+    /// without charges as ready, and no later record updates that.
+    counted_slots: BTreeSet<u32>,
+    items: ItemStacks,
+    /// Last `0x042B` state and masks for each visibility index.
+    visibility: BTreeMap<u8, (u8, [u8; 2])>,
+    gold: f32,
+    /// Lifetime gold. The client also adds each positive gold delta here.
+    earned_gold: f32,
 }
 
 impl WireActorView {
+    fn full(&self) -> Option<Resources> {
+        self.pools.map(PoolLayers::maximum)
+    }
+
+    fn running_cooldowns(&self, tick: u64) -> Vec<(u32, u64)> {
+        self.cooldowns
+            .iter()
+            .filter_map(|(&key, slot)| Some((key, slot.ends_at?)))
+            .filter(|&(_, at)| at > tick + EXPIRY_SLACK_TICKS)
+            .collect()
+    }
+
+    /// Item template to total count. Twin rooms can number instances differently.
+    fn inventory(&self) -> BTreeMap<u32, u32> {
+        let mut counts = BTreeMap::new();
+        for stack in self.items.values() {
+            *counts.entry(stack.template).or_default() += stack.count;
+        }
+        counts
+    }
+
+    /// `0x0434`: raise both bases and keep the filled share of each pool.
+    fn level_up(&mut self, levels: u32) {
+        const MAX_LEVEL: f32 = 12.;
+        let gained = (levels as f32).min(MAX_LEVEL - self.level).max(0.);
+        self.level += gained;
+        let growth = hero_growth(self.template);
+        let Some(pools) = &mut self.pools else {
+            return;
+        };
+        for (layers, current, growth) in [
+            (&mut pools.health, &mut self.hp, growth.hp),
+            (&mut pools.energy, &mut self.energy, growth.energy),
+        ] {
+            let old_maximum = layers.maximum();
+            let share = if old_maximum > 0. {
+                *current / old_maximum
+            } else {
+                1.
+            };
+            let amplification = layers.0[StatLayers::AMPLIFICATION];
+            layers.0[StatLayers::BASE] += growth * gained;
+            *current += growth * (1. + amplification) * share * gained;
+        }
+    }
+
     fn retain_buffs(&mut self, keep: impl Fn(&ActiveWireBuff) -> bool) {
         self.buffs.retain(|_, buff| {
             if keep(buff) {
@@ -212,43 +389,32 @@ impl WireActorView {
     /// holds 90 barrier at 49.21 s and 70.8 at the 50.04 s checkpoint with no
     /// `0x041D` between them.
     fn impact(&mut self, operand: f32) {
+        if self.hp <= 0. {
+            return;
+        }
         let mut damage = -operand;
         if damage > 0. {
             let blocked = self.barrier.min(damage);
             self.barrier -= blocked;
             damage -= blocked;
-            let fortified = self.fortified.min(damage * 0.5);
+            let fortified = self.fortified.min(self.hp).min(damage * 0.5);
             self.fortified -= fortified;
             damage -= fortified;
         }
         // Heals carry their full amount even when the bar cannot take it.
-        let limit = self.full.map_or(f32::MAX, |full| full.hp);
-        self.hp = (self.hp - damage).clamp(0., limit);
+        let limit = self.full().map_or(f32::MAX, |full| full.hp);
+        self.hp = (self.hp - damage).min(limit).max(0.);
     }
 
-    /// A flat item bonus changes both the pool and its maximum. The client
-    /// receives no separate `0x041D` for it.
-    fn item_pool(&mut self, change: AttributeChange) {
-        let is = |stat: NativeItemStat| {
-            change.index == stat.wire_index() && change.layer == stat.layer()
-        };
-        let alive = self.life == ClientLifeState::Alive;
-        let (value, maximum) = if is(NativeItemStat::Health) {
-            (&mut self.hp, self.full.as_mut().map(|full| &mut full.hp))
-        } else if is(NativeItemStat::Energy) {
-            (
-                &mut self.energy,
-                self.full.as_mut().map(|full| &mut full.energy),
-            )
-        } else {
+    /// The client receives no separate `0x041D` for a changed maximum.
+    fn attribute(&mut self, change: AttributeChange) {
+        let Some(pools) = &mut self.pools else {
             return;
         };
-        let limit = maximum.map_or(f32::MAX, |maximum| {
-            *maximum = (*maximum + change.value).max(0.);
-            *maximum
-        });
-        if alive {
-            *value = (*value + change.value).clamp(0., limit);
+        if change.index == NativeItemStat::Health.wire_index() {
+            pools.health.modify(&mut self.hp, change);
+        } else if change.index == NativeItemStat::Energy.wire_index() {
+            pools.energy.modify(&mut self.energy, change);
         }
     }
 
@@ -390,6 +556,11 @@ impl WireClientModel {
         if message.is(Opcode::HeroSpawn) {
             let spawn = HeroSpawnBody::read_unpadded_or_padded(body).unwrap();
             self.slots.insert(spawn.slot, spawn.actor);
+            // A second declaration does not replace the client's inventory.
+            let items = self.actors.get(&spawn.actor).map_or_else(
+                || spawn.inventory_stacks().unwrap(),
+                |actor| actor.items.clone(),
+            );
             self.actors.insert(
                 spawn.actor,
                 WireActorView {
@@ -403,20 +574,42 @@ impl WireClientModel {
                     dashing: false,
                     hp: spawn.hp,
                     energy: spawn.energy,
-                    full: Some(Resources {
-                        hp: (spawn.max_hp + spawn.max_hp_bonus) * (1. + spawn.max_hp_pct),
-                        energy: (spawn.max_energy + spawn.max_energy_bonus)
-                            * (1. + spawn.max_energy_pct),
+                    level: spawn.level,
+                    pools: Some(PoolLayers {
+                        health: StatLayers([
+                            spawn.max_hp,
+                            spawn.max_hp_bonus,
+                            spawn.max_hp_pct,
+                            0.,
+                        ]),
+                        energy: StatLayers([
+                            spawn.max_energy,
+                            spawn.max_energy_bonus,
+                            spawn.max_energy_pct,
+                            0.,
+                        ]),
                     }),
                     pulse: Resources::default(),
                     barrier: spawn.barrier,
                     fortified: spawn.fortified_health,
                     life: match spawn.death_state {
                         HeroDeathState::Alive => ClientLifeState::Alive,
-                        _ => ClientLifeState::Dead,
+                        _ => ClientLifeState::Dying,
                     },
                     buffs: BTreeMap::new(),
                     ability_overrides: BTreeMap::new(),
+                    cooldowns: BTreeMap::new(),
+                    charges: spawn
+                        .ability_slots
+                        .into_iter()
+                        .zip(spawn.ability_cooldown_flags.map(u32::from))
+                        .take(spawn.ability_count as usize)
+                        .collect(),
+                    counted_slots: BTreeSet::new(),
+                    items,
+                    visibility: BTreeMap::new(),
+                    gold: 0.,
+                    earned_gold: 0.,
                 },
             );
         } else if message.is(Opcode::EntitySpawn) {
@@ -435,13 +628,21 @@ impl WireClientModel {
                     dashing: false,
                     hp: spawn.hp,
                     energy: 0.,
-                    full: None,
+                    level: 0.,
+                    pools: None,
                     pulse: Resources::default(),
                     barrier: 0.,
                     fortified: 0.,
                     life: ClientLifeState::Alive,
                     buffs: BTreeMap::new(),
                     ability_overrides: BTreeMap::new(),
+                    cooldowns: BTreeMap::new(),
+                    charges: BTreeMap::new(),
+                    counted_slots: BTreeSet::new(),
+                    items: ItemStacks::new(),
+                    visibility: BTreeMap::new(),
+                    gold: 0.,
+                    earned_gold: 0.,
                 },
             );
         } else if message.is(Opcode::DestroyEntity) {
@@ -464,14 +665,17 @@ impl WireClientModel {
             let fix = PositionBody::read_body(body).unwrap();
             if let Some(actor) = self.actors.get_mut(&fix.actor) {
                 // The correction is planar and does not end the current order.
-                actor.position = [fix.x, actor.position[1], fix.y];
+                // A forced move ignores it.
                 if !actor.dashing {
+                    actor.position = [fix.x, actor.position[1], fix.y];
                     actor.fixed_at = tick;
                 }
             }
         } else if message.is(Opcode::StopActor) {
             let stop = StopActorBody::read_body(body).unwrap();
-            if let Some(actor) = self.actors.get_mut(&stop.actor) {
+            if let Some(actor) = self.actors.get_mut(&stop.actor)
+                && actor.life.is_alive()
+            {
                 actor.place(stop.values, tick);
             }
         } else if message.is(Opcode::TeleportTo) {
@@ -510,23 +714,28 @@ impl WireClientModel {
             if let Some(actor) = self.actors.get_mut(&impact.target) {
                 actor.impact(impact.operand);
             }
-        } else if message.is(Opcode::ActorDeath) || message.is(Opcode::ActorDead) {
-            let victim = if message.is(Opcode::ActorDeath) {
-                DeathBody::read_body(body).unwrap().victim
-            } else {
-                ActorDeadBody::read_body(body).unwrap().actor
-            };
-            if let Some(actor) = self.actors.get_mut(&victim) {
-                actor.life = ClientLifeState::Dead;
+        } else if message.is(Opcode::ActorDeath) {
+            let victim = DeathBody::read_body(body).unwrap().victim;
+            if let Some(actor) = self.actors.get_mut(&victim)
+                && actor.life.is_alive()
+            {
+                actor.life = ClientLifeState::Dying;
                 actor.retain_buffs(ActiveWireBuff::survives_death);
                 (actor.hp, actor.barrier, actor.fortified) = (0., 0., 0.);
+            }
+        } else if message.is(Opcode::ActorDead) {
+            let victim = ActorDeadBody::read_body(body).unwrap().actor;
+            if let Some(actor) = self.actors.get_mut(&victim)
+                && actor.life == ClientLifeState::Dying
+            {
+                actor.life = ClientLifeState::Dead;
             }
         } else if message.is(Opcode::ActorRespawn) {
             let respawn = ActorRespawnBody::read_body(body).unwrap();
             if let Some(actor) = self.actors.get_mut(&respawn.actor) {
                 actor.life = ClientLifeState::Alive;
                 // The client refills both pools without an absolute 041D.
-                if let Some(full) = actor.full {
+                if let Some(full) = actor.full() {
                     actor.hp = full.hp;
                     actor.energy = full.energy;
                 }
@@ -534,18 +743,71 @@ impl WireClientModel {
                 self.moments += 1;
             }
         } else if message.is(Opcode::LevelUp) {
-            if let Some(actor) = self
-                .actors
-                .get_mut(&LevelUpBody::read_body(body).unwrap().actor)
-            {
-                actor.full = None;
+            let level = LevelUpBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&level.actor) {
+                actor.level_up(level.operand);
             }
         } else if message.is(Opcode::ModifyActorAttribute) {
             if let Some(change) = AttributeChange::read(message)
-                && change.set_mode == 0
                 && let Some(actor) = self.actors.get_mut(&change.actor)
             {
-                actor.item_pool(change);
+                actor.attribute(change);
+            }
+        } else if message.is(Opcode::InitCooldown) {
+            let init = InitCooldownBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&init.owner) {
+                actor
+                    .cooldowns
+                    .entry(init.key)
+                    .or_insert(WireCooldown {
+                        ends_at: None,
+                        max_duration: init.config_value,
+                        flags: init.flags,
+                    })
+                    .ends_at = expiry(init.value, tick).filter(|&at| at > tick);
+            }
+        } else if message.is(Opcode::ModifyAbilityCharges) {
+            let change = ModifyAbilityChargesBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&change.owner) {
+                actor.counted_slots.insert(change.ability_slot);
+                let charges = actor.charges.entry(change.ability_slot).or_default();
+                *charges = if change.mode == 0 {
+                    charges.saturating_add_signed(change.operand as i32)
+                } else {
+                    change.operand
+                };
+            }
+        } else if message.is(Opcode::PlayPointAbility) {
+            let cast = PlayPointAbilityBody::read_exact_or_padded(body).unwrap();
+            // The client spends a Glimmershot arrow itself. CE 4.13.4 only
+            // records the reload to a full quiver.
+            if cast.selector == GLIMMERSHOT_SELECTOR
+                && let Some(actor) = self.actors.get_mut(&cast.actor)
+                && actor.template == u32::from(EntityTemplate::Kestrel.as_raw())
+                && let Some(arrows) = actor.charges.get_mut(&u32::from(cast.selector))
+            {
+                *arrows = arrows.saturating_sub(1);
+            }
+        } else if message.is(Opcode::ModifyVisibility) {
+            let change = ModifyVisibilityBody::read_body(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&change.actor) {
+                actor
+                    .visibility
+                    .insert(change.index, (change.state, change.masks));
+            }
+        } else if message.is(Opcode::ItemGrant) {
+            let grant = ItemGrantBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&grant.actor) {
+                grant.apply_to(&mut actor.items);
+            }
+        } else if message.is(Opcode::ConsumeItem) {
+            let consumed = ConsumeItemBody::read_exact_or_padded(body).unwrap();
+            if let Some(actor) = self.actors.get_mut(&consumed.actor) {
+                consumed.apply_to(&mut actor.items);
+            }
+        } else if let Some((owner, instance)) = message.self_targeted_item() {
+            if let Some(actor) = self.actors.get_mut(&owner) {
+                ItemStack::consume_self_targeted(&mut actor.items, instance);
             }
         } else if message.is(Opcode::OverrideAbility) {
             let change = OverrideAbilityBody::read_body(body).unwrap();
@@ -568,12 +830,20 @@ impl WireClientModel {
         let Some(actor) = self.actors.get_mut(&change.actor) else {
             return;
         };
-        let full = actor.full.unwrap_or(Resources {
+        let resource = change.resource();
+        let delta = change.set_mode == 0;
+        // A dead actor accepts absolute health and energy, but no deltas.
+        let pool = matches!(resource, ActorResource::Hp | ActorResource::Energy);
+        let empty = matches!(resource, ActorResource::Hp) && actor.hp <= 0.;
+        if delta && (empty || pool && !actor.life.is_alive()) {
+            return;
+        }
+        let full = actor.full().unwrap_or(Resources {
             hp: f32::MAX,
             energy: f32::MAX,
         });
         let mut ignored = 0.;
-        let (value, limit, pulse, shield) = match change.resource() {
+        let (value, limit, pulse, shield) = match resource {
             ActorResource::Hp => (&mut actor.hp, full.hp, &mut actor.pulse.hp, None),
             ActorResource::Energy => (
                 &mut actor.energy,
@@ -593,23 +863,32 @@ impl WireClientModel {
                 &mut ignored,
                 Some(Field::Fortified),
             ),
+            ActorResource::SpendableGold => {
+                if delta {
+                    actor.gold = (actor.gold + change.value).max(0.);
+                    actor.earned_gold += change.value.max(0.);
+                } else {
+                    actor.gold = change.value.max(0.);
+                }
+                return;
+            }
             _ => return,
         };
-        if change.set_mode == 0 {
+        if delta {
             *value = (*value + change.value).min(limit);
             if (0. ..=REGENERATION_PULSE_LIMIT).contains(&change.value) {
                 *pulse = change.value;
             }
         } else {
-            *value = change.value;
+            *value = change.value.min(limit);
         }
         if let Some(field) = shield {
             if *value < -SHIELD_EPSILON {
                 self.underflow.get_or_insert((change.actor, field, *value));
             }
-            *value = value.max(0.);
             self.moments += u32::from(change.value > 0.);
         }
+        *value = value.max(0.);
     }
 
     fn buff(&mut self, message: &Message, tick: u64) {
@@ -619,6 +898,9 @@ impl WireClientModel {
             {
                 if stack.count == 0 && caine_ammo_capacity(buff.prefix.definition).is_some() {
                     actor.buffs.remove(&stack.instance);
+                } else if stack.suffix.first() == Some(&0) {
+                    // The native mode byte follows the count. Zero adds.
+                    buff.stacks = buff.stacks.saturating_add_signed(stack.count as i32);
                 } else {
                     buff.stacks = stack.count;
                 }
@@ -631,6 +913,10 @@ impl WireClientModel {
                         buff.refreshed_at = Some(tick);
                     }
                 }
+                BuffChange::Timeout
+                    if self
+                        .buff_mut(mutation.target, mutation.instance)
+                        .is_some_and(|buff| buff.outlasts_timeout(tick)) => {}
                 BuffChange::Cancel | BuffChange::Timeout => {
                     if let Some(actor) = self.actors.get_mut(&mutation.target) {
                         // c65272bb #11004-11005: target death ends the pair with
@@ -639,7 +925,7 @@ impl WireClientModel {
                             .buffs
                             .get(&mutation.instance)
                             .filter(|buff| {
-                                actor.life == ClientLifeState::Dead
+                                !actor.life.is_alive()
                                     && buff.prefix.definition
                                         == BuffDefinition::SkyeHardLockIndicator.as_raw()
                             })
@@ -788,6 +1074,9 @@ enum Field {
     Fortified,
     Buff(u16),
     AbilityOverrides,
+    Cooldowns,
+    Charges,
+    Inventory,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -868,7 +1157,8 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
             push(Field::Declared(a.life), "declared".into(), "missing".into());
             continue;
         };
-        if a.life != b.life {
+        // A declaration restores a corpse as `Dying`, and `0x0431` is not repeated.
+        if a.life.is_alive() != b.life.is_alive() {
             push(
                 Field::Life,
                 format!("{:?}", a.life),
@@ -923,7 +1213,7 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
             // Official streams keep sending energy pulses to dead heroes, 14 times
             // in c65272bb, although the respawn restores the pool.
             let pool = matches!(field, Field::Hp | Field::Energy);
-            let unknown = pool && (a.full.is_none() || a.life == ClientLifeState::Dead);
+            let unknown = pool && (a.pools.is_none() || !a.life.is_alive());
             if !unknown && (left - right).abs() > epsilon {
                 push(
                     field,
@@ -959,6 +1249,32 @@ fn compare(expected: &WireClientModel, actual: &WireClientModel, tick: u64) -> V
                 format!("{:?}", a.ability_overrides),
                 format!("{:?}", b.ability_overrides),
             );
+        }
+        let (left, right) = (a.running_cooldowns(tick), b.running_cooldowns(tick));
+        // The client starts most timers itself from a cast, and only a snapshot
+        // repeats those. Every timer the live stream did set must be restored.
+        let agree = left.iter().all(|(key, at)| {
+            right
+                .iter()
+                .any(|(other, end)| key == other && at.abs_diff(*end) <= 2 * EXPIRY_SLACK_TICKS)
+        });
+        if !agree {
+            push(Field::Cooldowns, format!("{left:?}"), format!("{right:?}"));
+        }
+        let counted: BTreeSet<_> = a.counted_slots.union(&b.counted_slots).collect();
+        let charges = |view: &WireActorView| -> BTreeMap<u32, Option<u32>> {
+            counted
+                .iter()
+                .map(|slot| (**slot, view.charges.get(slot).copied()))
+                .collect()
+        };
+        let (left, right) = (charges(a), charges(b));
+        if left != right {
+            push(Field::Charges, format!("{left:?}"), format!("{right:?}"));
+        }
+        let (left, right) = (a.inventory(), b.inventory());
+        if left != right {
+            push(Field::Inventory, format!("{left:?}"), format!("{right:?}"));
         }
     }
     out
@@ -1105,7 +1421,7 @@ impl Client {
             KnownQueue::CasualAral | KnownQueue::BlitzBotsSolo
         ) {
             for actor in expected.actors.values_mut() {
-                if actor.hero && actor.life == ClientLifeState::Dead {
+                if actor.hero && !actor.life.is_alive() {
                     actor.retain_buffs(|buff| buff.in_dead_checkpoint(self.queue));
                 }
             }
@@ -1475,7 +1791,8 @@ impl Run {
             if !hidden.contains(id)
                 && let Some(current) = snapshot.actors.get(id)
             {
-                (actor.hp, actor.energy, actor.full) = (current.hp, current.energy, current.full);
+                (actor.hp, actor.energy) = (current.hp, current.energy);
+                (actor.level, actor.pools) = (current.level, current.pools);
             }
         }
     }
@@ -1719,9 +2036,9 @@ fn positive_health_impact_clamps_to_full_hp() {
 
 #[test]
 fn item_health_and_energy_attribute_deltas_raise_both_pool_and_maximum() {
-    const START: Resources = Resources {
-        hp: 100.,
-        energy: 200.,
+    const START: PoolLayers = PoolLayers {
+        health: StatLayers([100., 0., 0., 0.]),
+        energy: StatLayers([200., 0., 0., 0.]),
     };
     let change = |stat: NativeItemStat, value: f32| {
         let mut body = [0; AttributeChange::BODY_LEN];
@@ -1741,26 +2058,27 @@ fn item_health_and_energy_attribute_deltas_raise_both_pool_and_maximum() {
         change(NativeItemStat::Health, 200.),
         change(NativeItemStat::Energy, 150.),
     ];
-    for (life, hp, energy) in [
-        (ClientLifeState::Alive, 260., 190.),
-        (ClientLifeState::Dead, 60., 40.),
+    for (life, old_hp, old_energy, hp, energy) in [
+        (ClientLifeState::Alive, 60., 40., 180., 70.),
+        (ClientLifeState::Dying, 0., 0., 0., 0.),
     ] {
         let mut model = declared_hero();
         let actor = model.actors.get_mut(&FIRST_HERO_ACTOR).unwrap();
-        (actor.life, actor.hp, actor.energy) = (life, 60., 40.);
-        actor.full = Some(START);
+        (actor.life, actor.hp, actor.energy) = (life, old_hp, old_energy);
+        actor.pools = Some(START);
         model.ingest(&items, 1);
         let actor = &model.actors[&FIRST_HERO_ACTOR];
-        let full = actor.full.as_ref().unwrap();
+        let full = actor.full().unwrap();
         assert_eq!((full.hp, full.energy), (300., 350.));
         assert_eq!((actor.hp, actor.energy), (hp, energy));
         let sold = [
-            change(NativeItemStat::Health, -400.),
-            change(NativeItemStat::Energy, -400.),
+            change(NativeItemStat::Health, -50.),
+            change(NativeItemStat::Energy, -300.),
         ];
         model.ingest(&sold, 2);
         let actor = &model.actors[&FIRST_HERO_ACTOR];
-        assert!(actor.hp >= 0. && actor.energy >= 0.);
+        // A loss never subtracts the bonus. It clamps to the new maximum.
+        assert_eq!((actor.hp, actor.energy), (hp, energy.min(50.)));
     }
 }
 
@@ -1797,7 +2115,7 @@ fn respawn_refills_both_pools_without_an_absolute_resource_change() {
     };
     model.ingest(&[spawn.encode()], 0);
     model.ingest(&[Message::known(Opcode::ActorDeath, death)], 1);
-    assert_eq!(pools(&model), (ClientLifeState::Dead, 0., 40.));
+    assert_eq!(pools(&model), (ClientLifeState::Dying, 0., 40.));
     model.ingest(&[respawn.encode_padded()], 2);
     assert_eq!(
         pools(&model),
@@ -2089,12 +2407,19 @@ fn impact_spends_barrier_then_fortifies_half_the_remainder() {
 
 #[test]
 fn death_clears_local_effects_but_preserves_respawn_grants() {
-    for death in [
-        Message::actor_death(FIRST_HERO_ACTOR, FIRST_HERO_ACTOR + 1),
-        ActorDeadBody {
-            actor: FIRST_HERO_ACTOR,
-        }
-        .encode_padded(),
+    for (death, remaining) in [
+        (
+            Message::actor_death(FIRST_HERO_ACTOR, FIRST_HERO_ACTOR + 1),
+            vec![3, 4],
+        ),
+        // `0x0431` alone does nothing to a living actor.
+        (
+            ActorDeadBody {
+                actor: FIRST_HERO_ACTOR,
+            }
+            .encode_padded(),
+            vec![1, 2, 3, 4],
+        ),
     ] {
         let mut model = declared_hero();
         model.ingest(
@@ -2113,7 +2438,7 @@ fn death_clears_local_effects_but_preserves_respawn_grants() {
                 .keys()
                 .copied()
                 .collect::<Vec<_>>(),
-            [3, 4]
+            remaining
         );
     }
 }
@@ -2624,15 +2949,12 @@ fn blitz_client_with_dead_hero(hero: &str) -> Client {
     };
     client.step(&[(killer, Command::Attack(victim))]);
     for _ in 0..3 * TICK_HZ {
-        if client.model.actors[&FIRST_HERO_ACTOR].life == ClientLifeState::Dead {
+        if !client.model.actors[&FIRST_HERO_ACTOR].life.is_alive() {
             break;
         }
         client.step(&[]);
     }
-    assert_eq!(
-        client.model.actors[&FIRST_HERO_ACTOR].life,
-        ClientLifeState::Dead
-    );
+    assert!(!client.model.actors[&FIRST_HERO_ACTOR].life.is_alive());
     client
 }
 
@@ -2667,7 +2989,7 @@ async fn blitz_seek_requires_dead_amaels_observed_meter() {
             .find(|m| m.actor == FIRST_HERO_ACTOR && m.field == Field::Buff(meter))
     };
     let actor = &actual.actors[&FIRST_HERO_ACTOR];
-    assert_eq!(actor.life, ClientLifeState::Dead);
+    assert!(!actor.life.is_alive());
     assert!(actor.buffs.values().any(|b| b.prefix.definition == meter));
     assert!(check_meter(&actual).is_none());
     actual
@@ -2684,7 +3006,7 @@ async fn blitz_dead_idris_rejoins_with_the_same_passive_controllers() {
     let mut client = blitz_client_with_dead_hero("Idris");
     let controllers = |client: &Client| {
         let actor = &client.model.actors[&FIRST_HERO_ACTOR];
-        assert_eq!(actor.life, ClientLifeState::Dead);
+        assert!(!actor.life.is_alive());
         [
             Def::IdrisPassiveBehaviors,
             Def::IdrisStamina,
@@ -2837,12 +3159,12 @@ async fn aral_ally_rejoin_omits_the_stamina_pause_of_a_dead_idris() {
     let actor = u32::from(wire_id(idris));
     // The grant would otherwise last 44 ticks.
     for _ in 0..3 * TICK_HZ / 2 {
-        if client.model.actors[&actor].life == ClientLifeState::Dead {
+        if !client.model.actors[&actor].life.is_alive() {
             break;
         }
         client.step(&[]);
     }
-    assert_eq!(client.model.actors[&actor].life, ClientLifeState::Dead);
+    assert!(!client.model.actors[&actor].life.is_alive());
     client.disconnect();
     client.connect();
     assert_eq!(stamina_pause(&client, idris), None);
@@ -3086,7 +3408,11 @@ async fn blitz_spectators_start_with_their_own_slots_and_see_both_teams() {
 #[test]
 fn missing_heroes_are_never_listed_in_any_phase() {
     let mut model = declared_hero();
-    for life in [ClientLifeState::Alive, ClientLifeState::Dead] {
+    for life in [
+        ClientLifeState::Alive,
+        ClientLifeState::Dying,
+        ClientLifeState::Dead,
+    ] {
         model.actors.get_mut(&FIRST_HERO_ACTOR).unwrap().life = life;
         let mismatch = compare(&model, &WireClientModel::default(), 1)
             .pop()
@@ -3211,3 +3537,5 @@ async fn sync_equivalence_repro_ability_overrides() {
         Field::AbilityOverrides,
     );
 }
+
+mod handler_rules;

@@ -228,7 +228,7 @@ impl Room<'_> {
                 } else {
                     is_rebooting.then_some(view.hp())
                 };
-                view.apply_growth_with_hp_override(1, hp);
+                view.apply_level_up(1, hp);
             }
             events.push(
                 ProgressionEvent::Level {

@@ -42,11 +42,30 @@ impl ProjectedHealth {
         }
     }
 
+    /// The client keeps the filled share on a gain and only clamps on a loss.
+    fn resize_health(&mut self, delta: f32) {
+        if self.hp > 0.0 && delta > 0.0 {
+            // The unit fixtures start full, without a known maximum.
+            let share = if self.max_hp.is_finite() && self.max_hp > 0.0 {
+                self.hp / self.max_hp
+            } else {
+                1.0
+            };
+            self.hp += delta * share;
+        }
+        self.max_hp += delta;
+        self.hp = self.hp.min(self.max_hp).max(0.0);
+    }
+
     fn absorb_damage(&mut self, mut damage: f32) -> f32 {
         let blocked = self.shields.barrier.min(damage);
         self.shields.barrier -= blocked;
         damage -= blocked;
-        let fortified = self.shields.fortified_health.min(damage * 0.5);
+        let fortified = self
+            .shields
+            .fortified_health
+            .min(self.hp.max(0.0))
+            .min(damage * 0.5);
         self.shields.fortified_health -= fortified;
         damage - fortified
     }
@@ -132,9 +151,7 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
             if change.layer != halcyon_sim::NativeItemStat::Health.layer() || change.set_mode != 0 {
                 return;
             }
-            if state.hp > 0.0 {
-                state.hp = (state.hp + change.value).max(0.0);
-            }
+            state.resize_health(change.value);
         }
         Some(Opcode::HealthImpact) => {
             let impact = ImpactBody::read_body(&message.body).unwrap();
@@ -156,9 +173,7 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
                 let delta = level.operand as u8;
                 let gained = f32::from(delta) * hero_hp_per_level(state.template);
                 state.level = state.level.saturating_add(delta);
-                if state.hp > 0.0 {
-                    state.hp += gained;
-                }
+                state.resize_health(gained);
             }
         }
         Some(Opcode::ActorRespawn) => {
