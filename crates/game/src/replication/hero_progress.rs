@@ -8,7 +8,6 @@ use halcyon_sim::{ProgressionEvent, RewardSource};
 use super::messages::{append_combat, wire_id};
 
 mod alpha;
-#[cfg(test)]
 pub(crate) use alpha::ATTRIBUTE_MAX_ALT_HP;
 #[cfg(test)]
 mod aral_regen;

@@ -150,34 +150,47 @@ pub(crate) fn append_river(
 }
 
 /// Shimmer Strike reuses the already delivered contact in its cast sequence.
-/// Move the immediately adjacent map prefix with it. An unrelated earlier
-/// application, even on the same actor, belongs to a different contact.
+/// Move any immediately adjacent shield delta (`HeroShields::append`) and map
+/// lockout prefix with it. An unrelated earlier application, even on the same
+/// actor, belongs to a different contact.
 pub(crate) fn contact_start(out: &[Message], impact: usize, target: u32) -> usize {
-    let Some(last) = impact.checked_sub(1) else {
-        return impact;
-    };
     let actor = u32::from(wire_id(target));
-    let preceding = if out[last]
-        .buff_mutation()
-        .is_some_and(|m| m.target == actor && matches!(m.change, BuffChange::Cancel))
-    {
-        let Some(index) = last.checked_sub(1) else {
-            return impact;
+    let mut start = impact;
+    while let Some(last) = start.checked_sub(1) {
+        if halcyon_protocol::ResourceChange::read(&out[last]).is_some_and(|change| {
+            change.actor == actor
+                && matches!(
+                    change.resource(),
+                    halcyon_protocol::ActorResource::Barrier
+                        | halcyon_protocol::ActorResource::FortifiedHealth
+                )
+        }) {
+            start = last;
+            continue;
+        }
+        let preceding = if out[last]
+            .buff_mutation()
+            .is_some_and(|m| m.target == actor && matches!(m.change, BuffChange::Cancel))
+        {
+            let Some(index) = last.checked_sub(1) else {
+                break;
+            };
+            index
+        } else {
+            last
         };
-        index
-    } else {
-        last
-    };
-    if out[preceding].is(Opcode::ApplyBuffCompact)
-        && let Ok(halcyon_protocol::Fields::BuffApplication(app)) = out[preceding].fields()
-        && app.prefix.target == actor
-        && lockout(app.prefix)
-        && app.prefix.duration() == RiverBuff::LOCKOUT_TICKS as f32 / TICK_HZ as f32
-    {
-        preceding
-    } else {
-        impact
+        if out[preceding].is(Opcode::ApplyBuffCompact)
+            && let Ok(halcyon_protocol::Fields::BuffApplication(app)) = out[preceding].fields()
+            && app.prefix.target == actor
+            && lockout(app.prefix)
+            && app.prefix.duration() == RiverBuff::LOCKOUT_TICKS as f32 / TICK_HZ as f32
+        {
+            start = preceding;
+            continue;
+        }
+        break;
     }
+    start
 }
 
 fn outer_index(actor: u32) -> Option<u32> {
@@ -487,6 +500,18 @@ mod tests {
         assert_eq!(contact_start(&batch, 4, 19), 4);
         assert_eq!(contact_start(&batch, 2, 23), 2);
         assert_eq!(contact_start(&batch, 0, 23), 0);
+        batch.push(
+            halcyon_protocol::ResourceChange {
+                actor: u32::from(wire_id(23)),
+                value: 230.0,
+                index: halcyon_protocol::ActorResource::Barrier.raw(),
+                set_mode: 0,
+                flags: [1, 0],
+            }
+            .message(),
+        );
+        assert_eq!(contact_start(&batch, 5, 23), 2);
+        assert_eq!(contact_start(&batch, 5, 19), 5);
         for m in &batch[..3] {
             assert!(recordable(effect(m)));
         }

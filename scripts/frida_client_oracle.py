@@ -1136,15 +1136,21 @@ class WireHeroModel(Authority):
 
     def _record_stacks(self, body: bytes, count: Optional[int]) -> None:
         target, source, _duration, instance, definition = wire.BUFF_PREFIX.unpack_from(body)
-        if self._held_buff(target, instance) is not None:
+        hero = self.heroes.get(target)
+        if hero is None:
+            return
+        held = hero.persistent_buffs + hero.timed_grants
+        if any(buff.instance == instance for buff in held):
             self.buff_stacks[target, instance] = BuffStacks(count)
             return
         # The grant went into an older handle. Its count then depends on the
         # definition's reapply rule, which this model does not have.
-        for (actor, handle), stacks in list(self.buff_stacks.items()):
-            buff = self._held_buff(actor, handle)
-            if actor == target and buff is not None and (buff.definition, buff.source) == (definition, source):
-                self.buff_stacks[actor, handle] = stacks.write(None)
+        for buff in held:
+            if (buff.definition, buff.source) == (definition, source):
+                key = (target, buff.instance)
+                stacks = self.buff_stacks.get(key)
+                if stacks is not None:
+                    self.buff_stacks[key] = stacks.write(None)
 
     def _apply_buff(self, at: float, body: bytes, extended: bool) -> None:
         target, source, duration_bits, instance, definition = wire.BUFF_PREFIX.unpack_from(body)

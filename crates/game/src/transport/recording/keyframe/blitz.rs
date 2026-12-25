@@ -1,9 +1,11 @@
 //! Standard Blitz declares the six heroes once and continues to address
 //! their counters while they are in fog. A seeker needs the same handles.
 use super::{ActiveBuff, Batch, BlitzInventory, Room, messages};
+use crate::replication::hero_progress::ATTRIBUTE_MAX_ALT_HP;
 use halcyon_protocol::{
-    AttributeChange, BuffApplication, BuffDefinition, DestroyEntityBody, GrantAbilityBody,
-    HeroDeathState, HeroSpawnBody, ItemStacks, LevelUpBody, Message, Opcode,
+    ActorResource, AttributeChange, BuffApplication, BuffDefinition, DestroyEntityBody,
+    GrantAbilityBody, HeroDeathState, HeroSpawnBody, ItemStacks, LevelUpBody, Message, Opcode,
+    ResourceChange,
 };
 use halcyon_sim::NativeItemStat;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +49,20 @@ fn apply_pool_attribute(body: &mut HeroSpawnBody, change: AttributeChange) {
             2 => &mut body.max_energy_pct,
             _ => return,
         }
+    } else if change.index == ATTRIBUTE_MAX_ALT_HP {
+        match change.layer {
+            0 => &mut body.max_alt_hp,
+            1 => &mut body.max_alt_hp_bonus,
+            2 => &mut body.max_alt_hp_pct,
+            _ => return,
+        }
+    } else if change.index == AttributeChange::MAX_ALT_ENERGY_INDEX {
+        match change.layer {
+            0 => &mut body.max_alt_energy,
+            1 => &mut body.max_alt_energy_bonus,
+            2 => &mut body.max_alt_energy_pct,
+            _ => return,
+        }
     } else if change.index == ATTRIBUTE_SKILL_POINTS {
         body.skill_points = if change.set_mode != 0 {
             change.value.max(0.0)
@@ -61,6 +77,29 @@ fn apply_pool_attribute(body: &mut HeroSpawnBody, change: AttributeChange) {
         *slot = change.value;
     } else {
         *slot += change.value;
+    }
+}
+
+fn apply_pool_resource(body: &mut HeroSpawnBody, change: ResourceChange) {
+    let (slot, cap) = match change.resource() {
+        ActorResource::AlternateHp => (
+            &mut body.alt_hp,
+            ((body.max_alt_hp + body.max_alt_hp_bonus) * (1.0 + body.max_alt_hp_pct)).max(0.0),
+        ),
+        ActorResource::SecondaryResource => (
+            &mut body.alt_energy,
+            ((body.max_alt_energy + body.max_alt_energy_bonus) * (1.0 + body.max_alt_energy_pct))
+                .max(0.0),
+        ),
+        _ => return,
+    };
+    *slot = if change.set_mode != 0 {
+        change.value.max(0.0)
+    } else {
+        (*slot + change.value).max(0.0)
+    };
+    if cap > 0.0 {
+        *slot = slot.min(cap);
     }
 }
 
@@ -135,6 +174,13 @@ impl Recording {
                         && let Some(body) = self.declarations.get_mut(&change.actor)
                     {
                         apply_pool_attribute(body, change);
+                    }
+                }
+                Some(Opcode::ModifyActorResource) => {
+                    if let Some(change) = ResourceChange::read(row)
+                        && let Some(body) = self.declarations.get_mut(&change.actor)
+                    {
+                        apply_pool_resource(body, change);
                     }
                 }
                 Some(Opcode::LevelUp) => {
@@ -590,5 +636,105 @@ mod tests {
         assert_eq!(dead_masked.death_state, HeroDeathState::Dead);
         assert_eq!(dead_masked.hp, 0.0);
         assert!((dead_masked.respawn_seconds - 12.0).abs() < 1e-3);
+    }
+
+    #[tokio::test]
+    async fn masked_blitz_seek_preserves_observed_alpha_reboot_pool_and_secondary_energy_growth() {
+        let (_rooms, _, shared, _rx, opening) = confirm_seeded_solo_room(
+            "blitz_bots_solo",
+            Some(["Ozo", "Alpha", "Karas", "Blackfeather", "Viola", "Vox"]),
+            None,
+            Some(20_261_163),
+        );
+        let mut room = shared.lock().unwrap();
+        let mut recording = Recording::default();
+        recording.begin_scene(&opening);
+        let alpha_actor = 1501;
+        let bf_actor = 1503;
+        let alpha_initial = hero(&opening, alpha_actor).unwrap();
+        let bf_initial = hero(&opening, bf_actor).unwrap();
+        assert!(!room.world.visible_index(0, 1));
+        assert!(!room.world.visible_index(0, 3));
+        assert!(alpha_initial.max_alt_hp > 2000.0);
+
+        let reboot_growth = 181.818_18_f32;
+        let new_reboot_cap = alpha_initial.max_alt_hp + reboot_growth * 3.0;
+        recording.observe(&[
+            LevelUpBody {
+                actor: alpha_actor,
+                operand: 3,
+            }
+            .encode_padded(),
+            AttributeChange {
+                actor: alpha_actor,
+                source: u32::MAX,
+                value: reboot_growth,
+                index: ATTRIBUTE_MAX_ALT_HP,
+                layer: 0,
+                set_mode: 0,
+            }
+            .message(),
+            AttributeChange {
+                actor: alpha_actor,
+                source: u32::MAX,
+                value: reboot_growth,
+                index: ATTRIBUTE_MAX_ALT_HP,
+                layer: 0,
+                set_mode: 0,
+            }
+            .message(),
+            AttributeChange {
+                actor: alpha_actor,
+                source: u32::MAX,
+                value: reboot_growth,
+                index: ATTRIBUTE_MAX_ALT_HP,
+                layer: 0,
+                set_mode: 0,
+            }
+            .message(),
+            ResourceChange {
+                actor: alpha_actor,
+                value: new_reboot_cap,
+                index: ActorResource::AlternateHp.raw(),
+                set_mode: 1,
+                flags: [1, 0],
+            }
+            .message(),
+            AttributeChange {
+                actor: bf_actor,
+                source: u32::MAX,
+                value: 25.0,
+                index: AttributeChange::MAX_ALT_ENERGY_INDEX,
+                layer: 1,
+                set_mode: 0,
+            }
+            .message(),
+            ResourceChange {
+                actor: bf_actor,
+                value: 75.0,
+                index: ActorResource::SecondaryResource.raw(),
+                set_mode: 1,
+                flags: [1, 0],
+            }
+            .message(),
+        ]);
+
+        // Unobserved world edits must not leak into masked seek snapshots.
+        room.world.entities.set_max_hp(1, 9999.0);
+        let snapshot = Snapshot::capture(&room, 0, 90 * TICK_HZ);
+        assert!(!snapshot.visible.contains(&alpha_actor));
+        assert!(!snapshot.visible.contains(&bf_actor));
+        let out = snapshot.render_recorded(&Effects::default(), &[], Some(&recording));
+
+        let alpha_masked = hero(&out, alpha_actor).unwrap();
+        assert!((alpha_masked.max_alt_hp - new_reboot_cap).abs() < 1e-2);
+        assert!((alpha_masked.alt_hp - new_reboot_cap).abs() < 1e-2);
+
+        let bf_masked = hero(&out, bf_actor).unwrap();
+        assert!(
+            (bf_masked.max_alt_energy_bonus - (bf_initial.max_alt_energy_bonus + 25.0)).abs()
+                < 1e-3
+        );
+        assert!((bf_masked.alt_energy - 75.0).abs() < 1e-3);
     }
 }

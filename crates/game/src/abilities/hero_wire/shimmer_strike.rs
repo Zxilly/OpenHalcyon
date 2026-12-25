@@ -369,7 +369,7 @@ pub(super) fn collect(
                     host,
                     instance: orbit.host_buff,
                     last_instance: orbit.stamina,
-                    healed_host: !hostile && heal_fraction > 0.,
+                    affects_host_health: hostile || heal_fraction > 0.,
                 });
                 state.shimmer.insert(source, orbit);
             }
@@ -488,7 +488,7 @@ pub(super) enum Placement {
         host: u32,
         instance: u32,
         last_instance: u32,
-        healed_host: bool,
+        affects_host_health: bool,
     },
     FinalPulse {
         source: u32,
@@ -555,10 +555,11 @@ impl Placement {
         }
     }
 
-    /// If same-tick damage landed on Idris (or a healed allied host) in phase 4
+    /// If same-tick damage landed on Idris (or on a host whose health/shields
+    /// `IdrisAttach` touches via `IdrisLatch` or `ShimmerHeal`) in phase 4
     /// before `IdrisAttach` executed in simulation, move the atomic `IdrisAttach`
-    /// packet group (which carries the `0x041E` heal) into phase 4 at the exact
-    /// event split so the client subtracts the damage before applying the heal.
+    /// packet group into phase 4 at the exact event split so the client applies
+    /// the earlier hit and any resulting barrier/health change first.
     pub(super) fn defer_after_earlier_damage(&self, frame: &mut crate::replication::SeatTickFrame) {
         use halcyon_protocol::{Fields, ImpactBody, Opcode};
         let Self::Attach {
@@ -566,7 +567,7 @@ impl Placement {
             host,
             instance,
             last_instance,
-            healed_host,
+            affects_host_health,
         } = *self
         else {
             return;
@@ -586,7 +587,7 @@ impl Placement {
                 && ImpactBody::read_body(&m.body).is_ok_and(|impact| {
                     impact.operand < 0.0
                         && (impact.target == source_wire
-                            || (healed_host && impact.target == host_wire))
+                            || (affects_host_health && impact.target == host_wire))
                 })
         });
         if !has_earlier_damage {
@@ -748,7 +749,7 @@ mod tests {
             host: 2,
             instance: host_buff,
             last_instance: stamina,
-            healed_host: false,
+            affects_host_health: false,
         });
         let mut damaged = SeatTickFrame {
             phase3_cast_launch: attach_group.clone(),
@@ -774,5 +775,87 @@ mod tests {
         assert_eq!(seats[1].phase3_cast_launch, attach_group);
         assert_eq!(seats[1].phase4_impacts_health, vec![later_other_hit]);
         let _ = (&mut damaged, &mut undamaged);
+    }
+
+    #[test]
+    fn hostile_attach_keeps_barrier_delta_and_defers_past_earlier_host_damage() {
+        let host_buff = 40_101;
+        let stamina = 40_102;
+        // Same-tick order on host (actor 2, e.g. Tony): earlier hit triggers
+        // Tony's +230 perk barrier, then hostile IdrisAttach deals -1.0 latch
+        // damage absorbed by that barrier.
+        let earlier_host_hit = Message::health_impact(
+            actor(2),
+            actor(1),
+            -149.0755,
+            HEAL_PRESENTATION,
+            HealthImpactType::Weapon.raw(),
+            0,
+        );
+        let perk_barrier = halcyon_protocol::ResourceChange {
+            actor: actor(2),
+            value: 230.0,
+            index: halcyon_protocol::ActorResource::Barrier.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        let latch_hit = Message::health_impact(
+            actor(2),
+            actor(1),
+            -1.0,
+            HEAL_PRESENTATION,
+            HealthImpactType::True.raw(),
+            0,
+        );
+        let buff_msg = packets::grant_effect(
+            actor(2),
+            actor(1),
+            host_buff,
+            Def::IdrisCAttachedEnemy,
+            INFINITE,
+            None,
+        );
+        let stamina_msg = grant(1, stamina, Def::IdrisStaminaPaused, ACTION_DURATION);
+
+        let mut plan = AbilityTickFrames::default();
+        plan.shimmer.push(Placement::Attach {
+            source: 1,
+            host: 2,
+            instance: host_buff,
+            last_instance: stamina,
+            affects_host_health: true,
+        });
+        let mut frame = SeatTickFrame {
+            phase3_cast_launch: vec![buff_msg.clone(), stamina_msg.clone()],
+            phase4_impacts_health: vec![
+                earlier_host_hit.clone(),
+                perk_barrier.clone(),
+                latch_hit.clone(),
+            ],
+            shimmer_attach_splits: vec![(1, 1)],
+            delivered: vec![Delivered {
+                source: 1,
+                target: 2,
+                effect: ImpactEffect::IdrisLatch,
+                component: halcyon_sim::DamageOrigin::Ability,
+                first: 2,
+                sight: 2,
+                offset: 2,
+            }],
+            ..Default::default()
+        };
+        plan.place_contacts(false, std::slice::from_mut(&mut frame));
+        assert!(frame.phase3_cast_launch.is_empty());
+        assert_eq!(
+            frame.phase4_impacts_health,
+            vec![
+                earlier_host_hit,
+                buff_msg,
+                perk_barrier,
+                latch_hit,
+                stamina_msg,
+            ]
+        );
     }
 }
