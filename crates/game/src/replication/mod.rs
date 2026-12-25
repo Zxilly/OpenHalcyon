@@ -124,32 +124,34 @@ impl SeatTickFrame {
     }
 }
 
-/// Ensures at most one `0x03FB StopActor` per actor in a single tick's flush
-/// (preserving the first authoritative stop and dropping any same-tick duplicate).
+/// Ensures at most one `0x03FB StopActor` per actor in a single tick's flush.
+/// Keeps the latest authoritative stop so a later stun group's `0x03FB -> 0x042E`
+/// pair is never broken by an earlier walk-stop in the same tick.
 fn dedup_same_tick_stop_actors(batch: &mut Batch) {
-    let mut seen: HashSet<u32> = HashSet::new();
+    let mut last_idx: std::collections::HashMap<u32, usize> = std::collections::HashMap::new();
     let mut has_dup = false;
-    for msg in batch.iter() {
+    for (idx, msg) in batch.iter().enumerate() {
         if !msg.is(crate::Opcode::StopActor) {
             continue;
         }
         if let Ok((body, _)) = halcyon_protocol::StopActorBody::read_with_padding(&msg.body)
-            && !seen.insert(body.actor)
+            && last_idx.insert(body.actor, idx).is_some()
         {
             has_dup = true;
-            break;
         }
     }
     if !has_dup {
         return;
     }
-    seen.clear();
+    let mut idx = 0;
     batch.retain(|msg| {
+        let cur = idx;
+        idx += 1;
         if !msg.is(crate::Opcode::StopActor) {
             return true;
         }
         halcyon_protocol::StopActorBody::read_with_padding(&msg.body)
-            .map_or(true, |(body, _)| seen.insert(body.actor))
+            .map_or(true, |(body, _)| last_idx.get(&body.actor) == Some(&cur))
     });
 }
 
