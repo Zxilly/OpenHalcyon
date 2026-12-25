@@ -1115,6 +1115,9 @@ impl Room {
             if self.world.is_5v5_enabled() && self.solo_scene() {
                 slots::point_move::pair_solo_cast_stops(&self.world, &mut combined);
             }
+            if self.world.is_5v5_enabled() {
+                crate::abilities::hero_wire::order_treant_orbs(&mut combined);
+            }
             if let Some(view) = self.scene_views.get_mut(seat_idx) {
                 view.mirror
                     .observe_frame(&combined, tick, applied_items, hp_cap_world);

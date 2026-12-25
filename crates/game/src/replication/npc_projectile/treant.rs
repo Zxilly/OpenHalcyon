@@ -4,7 +4,10 @@
 //! while its corpse still owns the slot. The simulation owns all rewards.
 
 use super::{Message, Room, View};
-use crate::replication::{SeatTickFrame, messages::wire_id};
+use crate::{
+    abilities::hero_wire::after_death_reveal,
+    replication::{SeatTickFrame, messages::wire_id},
+};
 use halcyon_protocol::{
     DeathBody, Opcode, ProjectileAction, ProjectileFire, TreantOrbSelector, ce::KnownQueue,
 };
@@ -77,7 +80,9 @@ fn launch_on_death(room: &mut Room, id: u32, killer: u32, frames: &mut [SeatTick
             continue;
         };
         if let Some(message) = fire(view, id, killer, projectile, TreantOrbSelector::Recovery) {
-            batch.insert(index + 1, message);
+            // #23484..23487 and #42067..42069: the corpse reveal comes first.
+            let next = after_death_reveal(batch, index, victim);
+            batch.insert(next, message);
         }
     }
     room.project_observer_scenes(|view| {
@@ -105,9 +110,12 @@ fn launch_from_corpse(room: &mut Room, id: u32, killer: u32, frames: &mut [SeatT
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::abilities::hero_wire::{order_treant_orbs, packets::apply_buff};
     use crate::transport::Delivery;
     use halcyon_data::{BotDifficulty, EntityTemplate};
-    use halcyon_protocol::{ActorResource, EntitySpawnBody, HeroSpawnBody, ResourceChange};
+    use halcyon_protocol::{
+        ActorResource, BuffDefinition, EntitySpawnBody, Fields, HeroSpawnBody, ResourceChange,
+    };
     use halcyon_sim::{Command, map_5v5::CAMP_SPAWN_TICK};
 
     #[test]
@@ -131,6 +139,73 @@ mod tests {
         view.declarations(&[camp(9206)]);
         assert!(fire(&view, 7706, 18, 12194, TreantOrbSelector::Recovery).is_none());
         assert!(fire(&view, 18, 7707, 12194, TreantOrbSelector::Recovery).is_none());
+    }
+
+    fn is_grant(message: &Message, target: u32, definition: BuffDefinition) -> bool {
+        message.is(Opcode::ApplyBuffCompact)
+            && matches!(message.fields(), Ok(Fields::BuffApplication(grant))
+                if grant.prefix.target == target
+                    && grant.prefix.definition == definition.as_raw())
+    }
+
+    /// c65272bb #23484..23487. Another kill on the same tick must not
+    /// attract the orb, and an unrelated grant must stay where it was.
+    #[test]
+    fn treant_orb_follows_its_own_death_and_precedes_the_projectile() {
+        const HERO: u32 = 1517;
+        const TREANT: u32 = 9205;
+        const MINION: u32 = 9300;
+        const ORB_SECONDS: f32 = 90.;
+
+        let grant = |actor, instance, definition, seconds| {
+            apply_buff(actor, actor, instance, definition, seconds).unwrap()
+        };
+        let death = |victim| Message::actor_death(victim, HERO);
+        let reveal = |actor, instance| grant(actor, instance, BuffDefinition::Revealed, 2.2);
+        let mut view = View::default();
+        view.declarations(&[
+            EntitySpawnBody::new(326, 0, TREANT, 91, 0).encode(),
+            HeroSpawnBody::new(397, 0, HERO, 1, 17).encode(),
+        ]);
+        let shot = fire(&view, TREANT - 1499, 18, 12194, TreantOrbSelector::Recovery).unwrap();
+        for definition in [
+            BuffDefinition::JungleCrystalOrb5v5,
+            BuffDefinition::JungleWeaponOrb5v5,
+        ] {
+            let orb = grant(HERO, 12193, definition, ORB_SECONDS);
+            let boots = grant(HERO, 7, BuffDefinition::ItemSprintBoots, -1.);
+            let kill = [death(TREANT), reveal(TREANT, 12192)];
+            let other = [death(MINION), reveal(MINION, 12200)];
+
+            let bytes = |batch: &[Message]| -> Vec<_> {
+                batch.iter().map(|m| (m.opcode, m.body.clone())).collect()
+            };
+            let mut batch = vec![orb.clone(), boots.clone()];
+            batch.extend(kill.iter().cloned());
+            batch.push(shot.clone());
+            batch.extend(other.iter().cloned());
+            let mut expected = vec![boots.clone()];
+            expected.extend(kill.iter().cloned());
+            expected.extend([orb.clone(), shot.clone()]);
+            expected.extend(other.iter().cloned());
+            order_treant_orbs(&mut batch);
+            assert_eq!(bytes(&batch), bytes(&expected));
+            order_treant_orbs(&mut batch);
+            assert_eq!(bytes(&batch), bytes(&expected));
+
+            // The treant may also be the later of the two kills.
+            let mut batch = vec![orb.clone()];
+            batch.extend(other.iter().chain(&kill).cloned());
+            batch.push(shot.clone());
+            order_treant_orbs(&mut batch);
+            assert!(is_grant(&batch[4], HERO, definition));
+            assert!(batch[5].is(Opcode::FireProjectile));
+
+            // A receiver without the death keeps the grant in place.
+            let mut batch = vec![orb.clone(), boots.clone()];
+            order_treant_orbs(&mut batch);
+            assert!(is_grant(&batch[0], HERO, definition));
+        }
     }
 
     #[tokio::test]
@@ -190,6 +265,7 @@ mod tests {
                 .flat_map(Delivery::into_records)
                 .collect();
             let hero = u32::from(wire_id(killer));
+            let camp = u32::from(wire_id(victim));
             let death = batch
                 .iter()
                 .position(|m| {
@@ -247,8 +323,24 @@ mod tests {
                     | EntityTemplate::GoldTreant
                     | EntityTemplate::WeaponTreant
             ) {
-                assert_eq!(shots, [(death + 1, 46, [camp_slot, camp_slot, hero_slot])]);
-                assert!(death + 1 < *gold);
+                // 0430, the corpse's 043E/61 if it was sent, the stat orb, then the shot.
+                let next = after_death_reveal(&batch, death, camp);
+                let orb = match template {
+                    EntityTemplate::CrystalTreant => Some(BuffDefinition::JungleCrystalOrb5v5),
+                    EntityTemplate::WeaponTreant => Some(BuffDefinition::JungleWeaponOrb5v5),
+                    _ => None,
+                };
+                let shot = next + usize::from(orb.is_some());
+                if let Some(orb) = orb {
+                    let grants: Vec<_> = batch
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, m)| is_grant(m, hero, orb).then_some(i))
+                        .collect();
+                    assert_eq!(grants, [next]);
+                }
+                assert_eq!(shots, [(shot, 46, [camp_slot, camp_slot, hero_slot])]);
+                assert!(shot < *gold);
             } else {
                 assert!(shots.is_empty());
             }

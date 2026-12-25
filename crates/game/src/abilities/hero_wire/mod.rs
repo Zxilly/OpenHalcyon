@@ -971,6 +971,80 @@ fn play_before_dash(batch: &mut [Message], actor: u32, dash: usize, play: usize)
     }
 }
 
+/// The hero that a treant's death orb was granted to.
+fn treant_orb_owner(message: &Message) -> Option<u32> {
+    if !message.is(crate::Opcode::ApplyBuffCompact) {
+        return None;
+    }
+    match message.fields() {
+        Ok(halcyon_protocol::Fields::BuffApplication(grant))
+            if [
+                BuffDefinition::JungleCrystalOrb5v5,
+                BuffDefinition::JungleWeaponOrb5v5,
+            ]
+            .iter()
+            .any(|orb| orb.as_raw() == grant.prefix.definition) =>
+        {
+            Some(grant.prefix.target)
+        }
+        _ => None,
+    }
+}
+
+/// The first index after a death and its corpse reveal.
+pub(crate) fn after_death_reveal(batch: &[Message], death: usize, victim: u32) -> usize {
+    let next = death + 1;
+    next + usize::from(batch.get(next).is_some_and(|m| self_reveal(m, victim)))
+}
+
+fn is_recovery_orb(message: &Message) -> bool {
+    use halcyon_protocol::{ProjectileAction, TreantOrbSelector};
+
+    message
+        .known_opcode()
+        .and_then(|opcode| ProjectileAction::read_body(opcode, &message.body))
+        .is_some_and(|action| {
+            matches!(action, ProjectileAction::FireTracked(fire)
+                if fire.operand == TreantOrbSelector::Recovery as u16)
+        })
+}
+
+/// Solo Rise c65272bb #23484..23487 and #35341..35344: 0430, the corpse's
+/// 043E/61, the last hitter's 043E/1066, then the recovery projectile. Buff
+/// grants are collected with the casts, so move the orb behind the death.
+pub(crate) fn order_treant_orbs(batch: &mut [Message]) {
+    for orb in (0..batch.len()).rev() {
+        let Some(hero) = treant_orb_owner(&batch[orb]) else {
+            continue;
+        };
+        if batch.get(orb + 1).is_some_and(is_recovery_orb) {
+            continue;
+        }
+        let mut end = None;
+        for index in orb + 1..batch.len() {
+            if !batch[index].is(crate::Opcode::ActorDeath) {
+                continue;
+            }
+            let Ok(death) = halcyon_protocol::DeathBody::read_body(&batch[index].body) else {
+                continue;
+            };
+            if death.source != hero {
+                continue;
+            }
+            let next = after_death_reveal(batch, index, death.victim);
+            end = Some(next);
+            // The same hero may finish another unit on this tick. Only the
+            // treant's own death is followed by the recovery projectile.
+            if batch.get(next).is_some_and(is_recovery_orb) {
+                break;
+            }
+        }
+        if let Some(end) = end {
+            batch[orb..end].rotate_left(1);
+        }
+    }
+}
+
 /// ARAL 01 Shroudstep, ARAL 08 Sonic Zoom and Solo Rise Vanguard play before 0403.
 /// Reorder only the caster's own messages when both records are present.
 pub(crate) fn order_dash_plays(world: &World, batch: &mut [Message]) {
