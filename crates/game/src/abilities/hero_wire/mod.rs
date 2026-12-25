@@ -649,6 +649,59 @@ struct ActiveSimBuffWire {
     last_sent_stacks: u32,
 }
 
+impl ActiveSimBuffWire {
+    fn source_id(&self) -> Option<u32> {
+        self.source_wire.checked_sub(u32::from(wire_id(0)))
+    }
+
+    // A masked roster slot alone cannot authorize a third-party caster.
+    fn can_disclose(&self, source_visible: impl Fn(u32) -> bool) -> bool {
+        self.source_wire == self.target_wire
+            || self.source_wire == u32::MAX
+            || self.source_wire == u32::from(wire_id(0))
+            || self.source_id().is_some_and(source_visible)
+    }
+
+    /// Special grants carry their own stack state and have no attack overlay.
+    fn snapshot(&self, rem: f32, overlay: Option<&EmpoweredAaOverride>, out: &mut Vec<Message>) {
+        if self.definition == BuffDefinition::SkaarfBurn && self.last_sent_stacks == 0 {
+            out.push(skaarf::burn_snapshot(self, rem));
+            return;
+        }
+        if alpha::is_overload(self.definition) {
+            out.push(alpha::overload_snapshot(
+                self.target_wire,
+                self.wire_instance,
+                self.definition,
+                rem,
+                self.last_sent_stacks,
+            ));
+            return;
+        }
+        if let Some(m) = packets::apply_buff(
+            self.target_wire,
+            self.source_wire,
+            self.wire_instance,
+            self.definition,
+            rem,
+        ) {
+            out.push(m);
+            if self.last_sent_stacks > 1
+                && let Some(stack_msg) = packets::update_buff_stack(
+                    self.target_wire,
+                    self.wire_instance,
+                    self.last_sent_stacks,
+                )
+            {
+                out.push(stack_msg);
+            }
+            if let Some(overlay) = overlay {
+                overlay.emit_apply(out);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct IdrisPathWireState {
     wp_unlocked: bool,
@@ -1050,6 +1103,7 @@ pub(crate) struct AbilityWireState {
     idris_lockouts: BTreeMap<u32, idris::BarrierLockout>,
     idris_shroudsteps: BTreeMap<u32, idris::Shroudstep>,
     shimmer: BTreeMap<u32, shimmer_strike::Orbit>,
+    shimmer_detach_stamina: BTreeMap<u32, (u32, u64)>,
     idris_bonuses: BTreeMap<u32, chakram::PostAbility>,
     dash_projectiles: Vec<dash_projectile::Active>,
     legacy_buffs: Vec<ActiveLegacyBuff>,
@@ -1123,6 +1177,7 @@ impl Default for AbilityWireState {
             idris_lockouts: BTreeMap::new(),
             idris_shroudsteps: BTreeMap::new(),
             shimmer: BTreeMap::new(),
+            shimmer_detach_stamina: BTreeMap::new(),
             idris_bonuses: BTreeMap::new(),
             dash_projectiles: Vec::new(),
             legacy_buffs: Vec::new(),
@@ -1261,6 +1316,71 @@ impl AbilityWireState {
             return None;
         }
         speed.resume(id, tick, Some(viewer_team))
+    }
+
+    /// Restore only grants missed by this seat while the target was in fog.
+    pub(crate) fn reconcile_revealed_buffs(
+        &self,
+        world: &World,
+        view: &View,
+        viewer_team: u8,
+        actor_id: u32,
+        sent: &crate::replication::mirror::MirroredActor,
+        out: &mut Vec<Message>,
+    ) {
+        let tick = world.tick;
+        let missing = |instance| {
+            sent.active_buffs
+                .get(&instance)
+                .is_none_or(|&end| end <= tick)
+        };
+        if let Some(step) = self.idris_shroudsteps.get(&actor_id) {
+            step.snapshot_missing(actor_id, tick, missing, out);
+        }
+        if let Some(&(instance, until)) = self.shimmer_detach_stamina.get(&actor_id)
+            && tick < until
+            && missing(instance)
+        {
+            let wire = u32::from(wire_id(actor_id));
+            let remaining = (until - tick) as f32 / TICK_HZ as f32;
+            out.extend(packets::apply_buff(
+                wire,
+                wire,
+                instance,
+                BuffDefinition::IdrisStaminaPaused,
+                remaining,
+            ));
+        }
+
+        let source_visible = |id| {
+            (view.knows(id)
+                && world
+                    .entities
+                    .gameplay_index(id)
+                    .is_some_and(|idx| world.visible_index(viewer_team, idx)))
+                || declared_dead_hero(world, view, id)
+        };
+        for (_, active) in self.sim_buffs.range((actor_id, 0)..=(actor_id, u32::MAX)) {
+            // Sight, form attacks, tethers and mortar slows have separate wire paths.
+            if is_vision_reveal_buff(active.definition)
+                || matches!(
+                    active.definition,
+                    BuffDefinition::MaleneLightEmpAttack
+                        | BuffDefinition::MaleneDarkEmpAttack
+                        | BuffDefinition::BaptisteBTetherTarget
+                        | BuffDefinition::ChurnwalkerChainTether
+                )
+                || active.baron_slow_amount.is_some()
+                || !missing(active.wire_instance)
+                || !active.can_disclose(source_visible)
+            {
+                continue;
+            }
+            if let Some(rem) = active.timer.remaining(tick) {
+                let overlay = self.aa_overrides.get(&(actor_id, active.wire_instance));
+                active.snapshot(rem, overlay, out);
+            }
+        }
     }
 
     /// The form and the next empowered attack have independent lifetimes.
@@ -1636,16 +1756,10 @@ impl AbilityWireState {
             if !actor_visible(target_id) {
                 continue;
             }
-            // A slot in the masked ARAL roster cannot authorize a new
-            // disclosure. Match the fallback status snapshot's source gate.
-            let source = active.source_wire.checked_sub(u32::from(wire_id(0)));
-            if active.source_wire != active.target_wire
-                && active.source_wire != u32::MAX
-                && active.source_wire != u32::from(wire_id(0))
-                && !source.is_some_and(source_visible)
-            {
+            if !active.can_disclose(source_visible) {
                 continue;
             }
+            let source = active.source_id();
             if active.definition == BuffDefinition::ChurnwalkerChainTether
                 && !source.is_some_and(|id| living_churnwalker(world, id))
             {
@@ -1680,38 +1794,8 @@ impl AbilityWireState {
                 ));
                 continue;
             }
-            if active.definition == BuffDefinition::SkaarfBurn && active.last_sent_stacks == 0 {
-                out.push(skaarf::burn_snapshot(active, rem));
-                continue;
-            }
-            if alpha::is_overload(active.definition) {
-                out.push(alpha::overload_snapshot(
-                    active.target_wire,
-                    active.wire_instance,
-                    active.definition,
-                    rem,
-                    active.last_sent_stacks,
-                ));
-                continue;
-            }
-            if let Some(m) = packets::apply_buff(
-                active.target_wire,
-                active.source_wire,
-                active.wire_instance,
-                active.definition,
-                rem,
-            ) {
-                out.push(m);
-                if active.last_sent_stacks > 1
-                    && let Some(stack_msg) = packets::update_buff_stack(
-                        active.target_wire,
-                        active.wire_instance,
-                        active.last_sent_stacks,
-                    )
-                {
-                    out.push(stack_msg);
-                }
-            }
+            // Reconnect emits all attack overlays together after the grants.
+            active.snapshot(rem, None, out);
         }
         // Active Churnwalker chain tethers (`775`) require a living Churnwalker owner in view
         // to satisfy the `libGameKindred.so` `0xc9eb64` owner-actor crash invariant.
@@ -5086,6 +5170,11 @@ fn collect_tick_frames_with_scope(
     ylva::detonations(world.tick, state, events);
     collect_housekeeping(world, state, seats, &mut frames);
     treant::collect(world, state, views, &mut frames);
+    for (&(target, _), active) in &mut state.sim_buffs {
+        if let Some(renewal) = active.flush_due(target, world.tick) {
+            frames.impact_and_cleanup.push(renewal);
+        }
+    }
     frames
 }
 

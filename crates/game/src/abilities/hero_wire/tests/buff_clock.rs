@@ -58,6 +58,80 @@ fn update(buff: ActiveSimBuff, remaining_seconds: Option<f32>, stacks: Option<u3
 }
 
 #[tokio::test]
+async fn a_suppressed_refresh_flushes_once_before_the_advertised_expiry() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);
+    let mut room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let buff = open(&room, &mut state, 6., 1);
+    room.world.tick += 50;
+    assert!(timer(&room, &mut state, update(buff, Some(6.), None)).is_empty());
+    for elapsed in 51..=170 {
+        room.world.tick += 1;
+        let frames =
+            collect_tick_frames(&room.world, &mut state, &room.seats, &room.scene_views, &[]);
+        assert!(frames.cast_and_launch.is_empty());
+        if elapsed != 115 {
+            assert!(frames.impact_and_cleanup.is_empty(), "tick {elapsed}");
+            continue;
+        }
+        let [(delivery, batch)] = &frames.impact_and_cleanup[..] else {
+            panic!("expected one renewal")
+        };
+        assert_eq!(
+            *delivery,
+            TargetedDelivery::VisibleTo {
+                source: buff.target,
+                target: None,
+            }
+        );
+        let [message] = &batch[..] else {
+            panic!("{batch:?}")
+        };
+        assert!(message.is(Opcode::ModifyBuffDuration));
+        let mutation = message.buff_mutation().unwrap();
+        assert_eq!(mutation.target, u32::from(wire_id(buff.target)));
+        assert_eq!(mutation.instance, INSTANCE);
+        assert_eq!(
+            mutation.change,
+            halcyon_protocol::BuffChange::Duration(2.75)
+        );
+    }
+}
+
+#[tokio::test]
+async fn flush_respects_the_minimum_gap_and_dedicated_timer_paths() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);
+    let room = shared.lock().unwrap();
+    let mut state = AbilityWireState::default();
+    let buff = open(&room, &mut state, 2., 1);
+    let active = state.sim_buffs.get_mut(&(buff.target, INSTANCE)).unwrap();
+    let start = room.world.tick;
+    let due = start + 35;
+    assert!(
+        active
+            .update(buff.target, start + 4, Some(2.), None)
+            .is_none()
+    );
+    assert!(active.flush_due(buff.target, due).is_none());
+    assert!(
+        active
+            .update(buff.target, start + 5, Some(2.), None)
+            .is_none()
+    );
+    for definition in [
+        BuffDefinition::Revealed,
+        BuffDefinition::AlphaCoreOverloadStacksBuff,
+        BuffDefinition::SkaarfBurn,
+    ] {
+        let mut special = active.clone();
+        special.definition = definition;
+        assert!(special.flush_due(buff.target, due).is_none());
+    }
+    assert!(active.flush_due(buff.target, due).is_some());
+    assert!(active.flush_due(buff.target, due + 1).is_none());
+}
+
+#[tokio::test]
 async fn a_late_refresh_redeclares_the_timer_and_its_current_count_once() {
     for elapsed in [20, 21, 40] {
         let (shared, ..) = setup_5v5_room_with_two_peers(243, 244, 245);

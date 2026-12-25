@@ -8263,6 +8263,83 @@ async fn solo_rise_reconnect_restores_one_live_inara_boost_in_fog() {
 }
 
 #[tokio::test]
+async fn blitz_fog_reveal_only_restores_missing_grants_from_visible_sources() {
+    const KNOWN: u32 = 4311;
+    const THIRD_PARTY: u32 = 4312;
+    const DETACH: u32 = 4313;
+    let (shared, mut rx, ..) = setup_room_with_two_peers(
+        KnownQueue::BlitzBotsSolo,
+        EntityTemplate::Gwen.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+        EntityTemplate::Idris.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let enemy = 3;
+    let target = room.world.entities[enemy].id;
+    let actor = u32::from(wire_id(target));
+    let lane = room.world.entities.position(0);
+    let far = room.world.entities.position(4);
+    room.world.entities.set_position(enemy, far);
+    room.replicate(&[]);
+    drain_deliveries(&mut rx);
+    assert!(!room.visible[0].contains(&target));
+    let hidden = room.world.entities[4].id;
+    assert!(!room.world.visible_index(0, 4));
+    assert!(room.scene_views[0].knows(hidden));
+
+    // The seat missed detach at opening. A third-party grant still has a
+    // masked caster, and the seat already knows the other self grant.
+    let mut state = AbilityWireState::default();
+    let apply = |source, instance| {
+        CombatEvent::BuffApplied {
+            buff: ActiveSimBuff {
+                target,
+                source,
+                instance,
+                kind: SimBuffKind::Root,
+                remaining_seconds: 3.,
+                stacks: 1,
+            },
+            projectile: None,
+        }
+        .into()
+    };
+    let known = tick_messages(&room, &mut state, &[apply(target, KNOWN)]);
+    let tick = room.world.tick;
+    room.scene_views[0].mirror.observe_batch(&known, tick);
+    tick_messages(&room, &mut state, &[apply(hidden, THIRD_PARTY)]);
+    state
+        .shimmer_detach_stamina
+        .insert(target, (DETACH, tick + 44));
+    room.ability_wire = state;
+    room.world.tick += 10;
+    room.world.entities.set_position(enemy, lane);
+    room.replicate(&[]);
+    assert!(room.visible[0].contains(&target));
+    let grants: Vec<_> = drain_deliveries(&mut rx)
+        .iter()
+        .filter_map(|m| match m.fields().ok()? {
+            Fields::BuffApplication(b)
+                if b.prefix.target == actor
+                    && matches!(b.prefix.instance, KNOWN | THIRD_PARTY | DETACH) =>
+            {
+                Some(b.prefix)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        grants,
+        [halcyon_protocol::BuffPrefix::timed_self(
+            actor,
+            DETACH,
+            BuffDefinition::IdrisStaminaPaused,
+            1.7,
+        )]
+    );
+}
+
+#[tokio::test]
 async fn solo_rise_reconnect_omits_root_from_undeclared_treant_in_fog() {
     use halcyon_sim::{Command, map_5v5::CAMP_SPAWN_TICK};
     let (_, _, shared, _rx, _) = crate::protocol_invariants_tests::confirm_solo_roster(
@@ -10277,6 +10354,84 @@ async fn ringo_and_glaive_still_clear_their_attack_overrides() {
         let ended = tick_messages(&room, &mut state, &[death]);
         assert_eq!(cleared_override_keys(&ended), keys);
         assert_eq!(state.active_aa_override_selector(id), None);
+    }
+}
+
+#[tokio::test]
+async fn shimmer_strike_detach_stamina_resumes_until_expiry_death_or_reattach() {
+    let (shared, ..) = setup_5v5_room_with_two_peers(
+        EntityTemplate::Idris.as_raw(),
+        EntityTemplate::Lorelai.as_raw(),
+        EntityTemplate::Ringo.as_raw(),
+    );
+    let mut room = shared.lock().unwrap();
+    let source = room.world.entities[0].id;
+    let host = room.world.entities[1].id;
+    let center = room.world.entities.position(1);
+    let attach = || {
+        Event::HeroAbility(HeroAbilityEvent::IdrisAttach {
+            source,
+            host,
+            origin: center,
+            center,
+            hostile: false,
+            duration: 1.,
+            heal_fraction: 0.,
+        })
+    };
+    let stamina = |messages: &[Message]| {
+        messages
+            .iter()
+            .filter_map(|m| match m.fields().ok()? {
+                Fields::BuffApplication(b)
+                    if b.prefix.target == u32::from(wire_id(source))
+                        && b.prefix.definition == BuffDefinition::IdrisStaminaPaused.as_raw() =>
+                {
+                    Some(b.prefix)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let resume = |room: &Room, state: &AbilityWireState| {
+        let view = &room.scene_views[0];
+        let player = state.reconnect_frames(&room.world, view, room.world.entities[0].team);
+        let mut observer = Vec::new();
+        state.append_observer_frames(&room.world, view, &mut observer);
+        assert_eq!(stamina(&player), stamina(&observer));
+        stamina(&player)
+    };
+    let death = Event::Lifecycle(LifecycleEvent::Death {
+        id: source,
+        killer: room.world.entities[5].id,
+    });
+    for ending in [None, Some(death), Some(attach())] {
+        let mut state = AbilityWireState::default();
+        tick_messages(&room, &mut state, &[attach()]);
+        room.world.tick += TICK_HZ;
+        let detach = Event::HeroAbility(HeroAbilityEvent::IdrisDetach {
+            source,
+            host,
+            center,
+            aim: None,
+            cooldown: 60.,
+        });
+        let live = stamina(&tick_messages(&room, &mut state, &[detach]));
+        assert_eq!(live.len(), 1);
+        if let Some(event) = ending {
+            room.world.tick += 5;
+            let next = stamina(&tick_messages(&room, &mut state, &[event]));
+            assert_eq!(resume(&room, &state), next);
+            assert!(next.iter().all(|b| b.instance != live[0].instance));
+        } else {
+            room.world.tick += 10;
+            let restored = resume(&room, &state);
+            assert_eq!(restored.len(), 1);
+            assert_eq!(restored[0].instance, live[0].instance);
+            assert!((restored[0].duration() - 1.7).abs() < 0.001);
+            room.world.tick += 34;
+            assert!(resume(&room, &state).is_empty());
+        }
     }
 }
 

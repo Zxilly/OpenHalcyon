@@ -244,6 +244,94 @@ fn advance(r: &mut Room, rx: &mut mpsc::Receiver<Delivery>, ticks: u64) -> Vec<M
 }
 
 #[tokio::test]
+async fn aral_fog_reveal_restores_vanguard_and_shroudstep_once_per_instance() {
+    use halcyon_protocol::BuffDefinition as Def;
+
+    for (hero, expected) in [
+        (
+            EntityTemplate::Ardan,
+            &[Def::ArdanBarrier, Def::ArdanSpeedBoost][..],
+        ),
+        (
+            EntityTemplate::Idris,
+            &[
+                Def::IdrisABarrier,
+                Def::IdrisAEmpoweredAttackAvailable,
+                Def::IdrisStaminaPaused,
+            ][..],
+        ),
+    ] {
+        aral_with_opponent(EntityTemplate::Gwen, Some(hero), |r, rx| {
+            let enemy = 1;
+            let id = r.world.entities[enemy].id;
+            let actor = u32::from(wire_id(id));
+            let pad = r.world.aral_hero_pad(id).unwrap();
+            let lane = r.world.entities.position(enemy);
+            let grants = |batch: &[Message]| {
+                batch
+                    .iter()
+                    .filter_map(grant)
+                    .map(|b| b.prefix)
+                    .filter(|p| {
+                        p.target == actor && expected.iter().any(|d| d.as_raw() == p.definition)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            r.world.entities.set_ability_ranks(enemy, [1, 1, 1]);
+            r.world.entities.set_position(enemy, pad);
+            advance(r, rx, 1);
+            assert!(!r.visible[0].contains(&id));
+            let target = if hero == EntityTemplate::Idris {
+                CastTarget::Point(Position {
+                    x: pad.x - 2.,
+                    y: pad.y,
+                })
+            } else {
+                CastTarget::Entity(id)
+            };
+            r.world
+                .command(
+                    id,
+                    Command::Cast {
+                        slot: AbilitySlot::A,
+                        target,
+                    },
+                )
+                .unwrap();
+            let hidden = advance(r, rx, TICK_HZ);
+            assert!(!r.visible[0].contains(&id));
+            assert!(grants(&hidden).is_empty());
+
+            r.world.entities.set_position(enemy, lane);
+            let reveal = grants(&advance(r, rx, 1));
+            assert!(r.visible[0].contains(&id));
+            let resumed = grants(
+                &r.ability_wire
+                    .reconnect_frames(&r.world, &r.scene_views[0], 0),
+            );
+            assert_eq!(reveal, resumed);
+            assert_eq!(reveal.len(), expected.len(), "{hero:?} {reveal:?}");
+            for def in expected {
+                let p = reveal
+                    .iter()
+                    .find(|p| p.definition == def.as_raw())
+                    .unwrap();
+                assert!(p.duration() > 0.);
+                if *def == Def::IdrisStaminaPaused {
+                    assert!((p.duration() - 1.2).abs() < 0.001, "{p:?}");
+                }
+            }
+            r.world.entities.set_position(enemy, pad);
+            advance(r, rx, 1);
+            assert!(!r.visible[0].contains(&id));
+            r.world.entities.set_position(enemy, lane);
+            assert!(grants(&advance(r, rx, 1)).is_empty());
+            assert!(r.visible[0].contains(&id));
+        });
+    }
+}
+
+#[tokio::test]
 async fn malene_reconciles_both_hidden_form_shifts_on_aral_sight_reveal() {
     use halcyon_protocol::BuffDefinition;
 

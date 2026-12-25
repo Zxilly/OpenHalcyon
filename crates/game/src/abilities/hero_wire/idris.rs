@@ -119,10 +119,20 @@ impl Shroudstep {
     }
 
     pub(super) fn snapshot(&self, actor: u32, tick: u64, out: &mut Vec<Message>) {
+        self.snapshot_missing(actor, tick, |_| true, out);
+    }
+
+    pub(super) fn snapshot_missing(
+        &self,
+        actor: u32,
+        tick: u64,
+        missing: impl Fn(u32) -> bool,
+        out: &mut Vec<Message>,
+    ) {
         let wire = u32::from(wire_id(actor));
         let mut restore = |instance, definition, duration| {
             let until = self.started + super::seconds_to_ticks(duration);
-            if tick < until {
+            if tick < until && missing(instance) {
                 let rem = (until - tick) as f32 / TICK_HZ as f32;
                 out.extend(super::packets::apply_buff(
                     wire, wire, instance, definition, rem,

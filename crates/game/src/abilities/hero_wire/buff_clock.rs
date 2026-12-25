@@ -128,6 +128,8 @@ impl AbilityWireState {
 const RENEW_WINDOW: f32 = 0.6;
 const MIN_EXTENSION: f32 = 1.;
 const MIN_RENEW_INTERVAL: u64 = 2 * TICK_HZ;
+const FLUSH_WINDOW: f32 = 0.25;
+const MIN_FLUSH_GAP: f32 = 0.25;
 const LARGE_CUT: f32 = 2.;
 
 /// The same ledger owns expiry, refresh, removal and resume for all
@@ -236,6 +238,38 @@ impl Timer {
 }
 
 impl ActiveSimBuffWire {
+    /// A quiet #266 top-up may be the last event before the client's timer ends.
+    pub(super) fn flush_due(
+        &mut self,
+        target: u32,
+        tick: u64,
+    ) -> Option<(TargetedDelivery, Vec<Message>)> {
+        if self.timer.expires.is_none()
+            || self.timer.advertised_seconds <= 0.
+            || is_vision_reveal_buff(self.definition)
+            || super::alpha::is_overload(self.definition)
+            || self.definition == BuffDefinition::SkaarfBurn
+        {
+            return None;
+        }
+        let elapsed = tick.saturating_sub(self.timer.advertised_at);
+        let left = self.timer.advertised_seconds - elapsed as f32 / TICK_HZ as f32;
+        let remaining = self.timer.remaining(tick)?;
+        if left > 0. && left <= FLUSH_WINDOW && remaining - left >= MIN_FLUSH_GAP {
+            let message =
+                packets::update_buff_duration(self.target_wire, self.wire_instance, remaining)?;
+            self.timer = Timer::new(tick, remaining, remaining);
+            return Some((
+                TargetedDelivery::VisibleTo {
+                    source: target,
+                    target: None,
+                },
+                vec![message],
+            ));
+        }
+        None
+    }
+
     /// Renew just the effect. No new cost, ability override, speed
     /// adjustment or attack animation belongs to a replacement timer.
     pub(super) fn update(

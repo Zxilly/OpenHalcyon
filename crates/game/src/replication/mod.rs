@@ -1490,7 +1490,15 @@ impl Room {
                         .iter()
                         .any(|&seat| masked(&self.scene_views[seat])));
             let held = needs_sight && !self.world.visible_index(viewer_team, idx);
-            if needs_sight && !held && !newly_declared.contains(&actor_id) {
+            // Blitz usually broadcasts to declared actors through fog, but a
+            // masked opening can still have omitted an active grant.
+            let blitz_reveal = enemy_toggle
+                && kind == Kind::Hero
+                && now_visible
+                && !was_visible
+                && fold_blitz::is_blitz(self.known_queue)
+                && self.world.visible_index(viewer_team, idx);
+            if (needs_sight || blitz_reveal) && !held && !newly_declared.contains(&actor_id) {
                 let hero = self.world.entities.view(idx);
                 // A kick reveals the victim at the launch point. Its
                 // simulated destination still belongs to the upcoming trip.
@@ -1503,13 +1511,14 @@ impl Room {
                     let Some(sent) = view.mirror.get(actor_id) else {
                         continue;
                     };
-                    let masked = sent.last_visible_tick.is_none();
+                    let masked = aral_enemy && sent.last_visible_tick.is_none();
                     if was_visible && !masked {
                         continue;
                     }
                     let reveal = &mut seat_frames[seat].phase1_declare_aoi;
                     let start = reveal.len();
-                    if sent.last_known_pos != actor_pos
+                    if aral_enemy
+                        && sent.last_known_pos != actor_pos
                         && !view.mirror.in_forced_move(actor_id, tick)
                     {
                         reveal.push(Message::position(
@@ -1519,10 +1528,10 @@ impl Room {
                         ));
                     }
                     // Even a continuous viewer can miss form and perk changes in fog.
-                    if hero.type_id == EntityTemplate::Malene.as_raw() {
+                    if aral_enemy && hero.type_id == EntityTemplate::Malene.as_raw() {
                         self.ability_wire
                             .reconcile_malene(actor_id, sent, tick, reveal);
-                    } else if hero.type_id == EntityTemplate::Gwen.as_raw() {
+                    } else if aral_enemy && hero.type_id == EntityTemplate::Gwen.as_raw() {
                         reveal.extend(self.ability_wire.skedaddle_on_reveal(
                             actor_id,
                             sent,
@@ -1532,6 +1541,14 @@ impl Room {
                         self.ability_wire
                             .reconcile_boomstick(actor_id, sent, reveal);
                     }
+                    self.ability_wire.reconcile_revealed_buffs(
+                        &self.world,
+                        view,
+                        viewer_team,
+                        actor_id,
+                        sent,
+                        reveal,
+                    );
                     // The team row can be unchanged across a visibility hold.
                     if masked && vis_msgs.is_empty() {
                         reveal.push(row.message(actor_id, viewer_team));

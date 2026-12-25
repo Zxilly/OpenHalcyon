@@ -147,6 +147,12 @@ pub(super) fn resume(
             out.push(grant(id, modal, Def::IdrisCAttachedLeapModal, INFINITE));
         }
     }
+    for (&id, &(instance, until)) in &state.shimmer_detach_stamina {
+        if world.tick < until && visible(id) {
+            let remaining = (until - world.tick) as f32 / TICK_HZ as f32;
+            out.push(grant(id, instance, Def::IdrisStaminaPaused, remaining));
+        }
+    }
 }
 
 pub(super) fn owns(world: &World, events: &[Event], event: &Event) -> bool {
@@ -299,6 +305,7 @@ pub(super) fn collect(
                 duration,
                 heal_fraction,
             }) => {
+                state.shimmer_detach_stamina.remove(&source);
                 let orbit = Orbit {
                     host,
                     enemy: hostile,
@@ -432,6 +439,13 @@ pub(super) fn collect(
                 }
                 batch.push(cancel(host, orbit.host_buff));
                 let stamina = state.alloc_buff();
+                state.shimmer_detach_stamina.insert(
+                    source,
+                    (
+                        stamina,
+                        world.tick + super::seconds_to_ticks(ACTION_DURATION),
+                    ),
+                );
                 batch.push(grant(
                     source,
                     stamina,
@@ -458,6 +472,7 @@ pub(super) fn collect(
             }
             Event::Lifecycle(super::LifecycleEvent::Death { id, .. }) => {
                 state.shimmer.remove(&id);
+                state.shimmer_detach_stamina.remove(&id);
             }
             _ => {}
         }
