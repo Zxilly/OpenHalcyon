@@ -1380,7 +1380,10 @@ impl Room {
                     {
                         return false;
                     }
-                    return stopped_actors.insert(stop.actor);
+                    if !aral {
+                        return stopped_actors.insert(stop.actor);
+                    }
+                    return true;
                 }
                 if aral
                     && o.scene.is_some()
