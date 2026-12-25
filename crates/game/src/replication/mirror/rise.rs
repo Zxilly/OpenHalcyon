@@ -142,6 +142,10 @@ impl MirroredActor {
         if self.dead
             || spawn.template != u32::from(actor.type_id)
             || spawn.team_index != WireTeam::from_sim_team(actor.team).raw()
+            || matches!(
+                EntityTemplate::from_raw(actor.type_id),
+                Some(EntityTemplate::BlackclawUncaptured | EntityTemplate::Ghostwing)
+            )
         {
             return false;
         }
@@ -154,7 +158,10 @@ impl MirroredActor {
                 }
                 MASK_FULL
             } else {
-                let mut mask = if tick < unit.revealed_until {
+                let mut mask = if tick < unit.revealed_until
+                    || (actor.kind == Kind::Neutral
+                        && actor.visibility_state().attack_revealed_mask != 0)
+                {
                     VISIBILITY_BIT_BRUSH
                 } else {
                     0
@@ -386,5 +393,83 @@ mod tests {
         assert!(pass(12, true).is_empty());
         assert!(pass(3 + halcyon_sim::ATTACK_REVEAL_TICKS, false).is_empty());
         assert_eq!(pass(12 + halcyon_sim::ATTACK_REVEAL_TICKS, false), rows(1));
+    }
+
+    #[tokio::test]
+    async fn rise_neutral_camp_unit_emits_seven_reveal_rows_matching_c65272bb() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("5v5_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        // Advance to Solo Rise camp spawn so jungle camp units are declared.
+        room.world.tick = halcyon_sim::map_5v5::CAMP_SPAWN_TICK - 1;
+        room.tick();
+        let (index, id) = room
+            .world
+            .entities
+            .iter()
+            .enumerate()
+            .find_map(|(index, entity)| {
+                (entity.kind == Kind::Neutral
+                    && EntityTemplate::from_raw(entity.type_id) == Some(EntityTemplate::SmallBear)
+                    && room.scene_views[0].mirror.get(entity.id).is_some())
+                .then_some((index, entity.id))
+            })
+            .expect("declared Solo Rise SmallBear camp unit");
+        let wire = u32::from(wire_id(id));
+        let mut teams: [HashSet<u32>; 2] = Default::default();
+        teams[0].insert(id);
+
+        // Simulate attack reveal on the neutral camp monster while Blue team sees it.
+        let mut vis = room.world.entities.view(index).visibility_state();
+        vis.attack_revealed_mask = 1 << 0;
+        room.world.entities.set_visibility_state(index, vis);
+        let mut out = Vec::new();
+        let tick = room.world.tick;
+        assert!(
+            room.scene_views[0]
+                .mirror
+                .get(id)
+                .unwrap()
+                .append_rise_visibility(room.world.entities.view(index), tick, &teams, &mut out)
+        );
+        room.scene_views[0].mirror.observe_flush(&out, tick);
+        let expected_revealed: Vec<_> = (1u8..8)
+            .map(|viewer| (viewer, 1, [if viewer == 1 { 3 } else { 2 }, 0]))
+            .collect();
+        assert_eq!(visibility(&out, wire), expected_revealed);
+        assert_eq!(
+            room.scene_views[0]
+                .mirror
+                .get(id)
+                .unwrap()
+                .rise_unit
+                .as_ref()
+                .unwrap()
+                .spawn
+                .visibility_mask,
+            [15, 3, 2, 2, 2, 2, 2, 2]
+        );
+
+        // Clearing attack reveal drops non-owner viewers back to [15, 1, 0, 0, 0, 0, 0, 0].
+        vis.attack_revealed_mask = 0;
+        room.world.entities.set_visibility_state(index, vis);
+        out.clear();
+        assert!(
+            room.scene_views[0]
+                .mirror
+                .get(id)
+                .unwrap()
+                .append_rise_visibility(
+                    room.world.entities.view(index),
+                    tick + 1,
+                    &teams,
+                    &mut out
+                )
+        );
+        room.scene_views[0].mirror.observe_flush(&out, tick + 1);
+        let expected_cleared: Vec<_> = (1u8..8)
+            .map(|viewer| (viewer, 1, [u8::from(viewer == 1), 0]))
+            .collect();
+        assert_eq!(visibility(&out, wire), expected_cleared);
     }
 }

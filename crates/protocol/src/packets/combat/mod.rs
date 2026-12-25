@@ -41,9 +41,10 @@ pub use items::{
 pub use lifecycle::{
     ActorDeadBody, ActorRespawnBody, ActorUndeadBody, CampVisibilityBody, CampVisibilityState,
     DestroyEntityBody, LevelUpBody, MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL,
-    MASK_TRUE_SIGHT, MinimapSpawnPhase, ModifyVisibilityBody, RespawnTimerBody,
-    SetMinimapSpawnPhaseBody, VISIBILITY_BIT_BRUSH, VISIBILITY_BIT_DEEP_STEALTH,
-    VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH, VisibilityBody,
+    MASK_NORMAL_STEALTH, MASK_TRUE_SIGHT, MinimapSpawnPhase, ModifyVisibilityBody,
+    RespawnTimerBody, SetMinimapSpawnPhaseBody, VISIBILITY_AUX_VIEWERS, VISIBILITY_BIT_BRUSH,
+    VISIBILITY_BIT_DEEP_STEALTH, VISIBILITY_BIT_NORMAL, VISIBILITY_BIT_STEALTH,
+    VISIBILITY_VIEWER_COUNT, VisibilityBody,
 };
 pub use movement::{
     ActorBounceBody, FaceDirBody, ForcedMove, ForcedMoveMode, MoveAndFaceBody, MoveCmd,

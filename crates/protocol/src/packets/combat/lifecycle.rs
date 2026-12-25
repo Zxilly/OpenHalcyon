@@ -13,12 +13,20 @@ pub const VISIBILITY_BIT_STEALTH: u8 = 0x04;
 /// Deep stealth visibility requirement bit (`0x08`) for `0x042B ModifyVisibility`.
 pub const VISIBILITY_BIT_DEEP_STEALTH: u8 = 0x08;
 
+/// Number of per-viewer visibility slots (`0..8`) carried by `0x042B`, `0x03F2`, and `0x03F3`.
+pub const VISIBILITY_VIEWER_COUNT: usize = 8;
+/// Non-player-team viewer slots (`0` neutral + `3..=7` observer/spectator slots) updated alongside
+/// player teams (`1` Blue, `2` Red) whenever hero state or attack-reveal visibility changes.
+pub const VISIBILITY_AUX_VIEWERS: [u8; 6] = [0, 3, 4, 5, 6, 7];
+
 /// Hidden / no vision mask (`0`) for `0x042B ModifyVisibility`.
 pub const MASK_HIDDEN: u8 = 0;
 /// Normal fog-of-war sight mask (`0x01`) for `0x042B ModifyVisibility`.
 pub const MASK_NORMAL: u8 = VISIBILITY_BIT_NORMAL;
 /// Normal + brush sight mask (`0x03`) for `0x042B ModifyVisibility`.
 pub const MASK_BRUSH: u8 = VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_BRUSH;
+/// Normal + stealth/true-sight mask without brush/attack reveal (`0x05`) for `0x042B`.
+pub const MASK_NORMAL_STEALTH: u8 = VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_STEALTH;
 /// True sight mask (`0x07`, reveals normal + brush + ability stealth) for `0x042B ModifyVisibility`.
 pub const MASK_TRUE_SIGHT: u8 =
     VISIBILITY_BIT_NORMAL | VISIBILITY_BIT_BRUSH | VISIBILITY_BIT_STEALTH;
@@ -57,10 +65,39 @@ impl VisibilityBody {
     pub const MASK_NORMAL: u8 = MASK_NORMAL;
     /// Normal + brush sight mask (`0x03`).
     pub const MASK_BRUSH: u8 = MASK_BRUSH;
+    /// Number of per-viewer visibility slots (`0..8`).
+    pub const VIEWER_COUNT: usize = VISIBILITY_VIEWER_COUNT;
+    /// Non-player-team viewer slots (`0` neutral + `3..=7` observer/spectator slots).
+    pub const AUX_VIEWERS: [u8; 6] = VISIBILITY_AUX_VIEWERS;
+    /// Normal + stealth/true-sight mask without brush/attack reveal (`0x05`).
+    pub const MASK_NORMAL_STEALTH: u8 = MASK_NORMAL_STEALTH;
     /// True sight mask (`0x07`, reveals normal + brush + ability stealth).
     pub const MASK_TRUE_SIGHT: u8 = MASK_TRUE_SIGHT;
     /// Full / own-team / global reveal mask (`0x0F`).
     pub const MASK_FULL: u8 = MASK_FULL;
+
+    /// Builds the required visibility `state` bitmask for an actor's brush and stealth state.
+    #[must_use]
+    pub const fn state_from_flags(in_brush: bool, stealthed: bool) -> u8 {
+        VISIBILITY_BIT_NORMAL
+            | if in_brush { VISIBILITY_BIT_BRUSH } else { 0 }
+            | if stealthed { VISIBILITY_BIT_STEALTH } else { 0 }
+    }
+
+    /// Composes an independent `0x042B` viewer visibility bitmask from normal sight (`0x01`),
+    /// brush / attack-reveal sight (`0x02`), and true-sight / stealth detection (`0x04`).
+    #[must_use]
+    pub const fn mask_from_flags(normal: bool, brush: bool, stealth: bool) -> u8 {
+        (if normal { VISIBILITY_BIT_NORMAL } else { 0 })
+            | (if brush { VISIBILITY_BIT_BRUSH } else { 0 })
+            | (if stealth { VISIBILITY_BIT_STEALTH } else { 0 })
+    }
+
+    /// Returns whether a viewer holding `mask` satisfies all visibility bits required by `state`.
+    #[must_use]
+    pub const fn is_visible_to(state: u8, mask: u8) -> bool {
+        (mask & state) == state
+    }
 }
 
 /// Observed `0x042C` camp minimap state byte (`(populated << 1) | visible`).
@@ -369,13 +406,70 @@ mod tests {
         assert_eq!(MASK_HIDDEN, 0);
         assert_eq!(MASK_NORMAL, 1);
         assert_eq!(MASK_BRUSH, 3);
+        assert_eq!(MASK_NORMAL_STEALTH, 5);
         assert_eq!(MASK_TRUE_SIGHT, 7);
         assert_eq!(MASK_FULL, 15);
+        assert_eq!(VISIBILITY_VIEWER_COUNT, 8);
+        assert_eq!(VISIBILITY_AUX_VIEWERS, [0, 3, 4, 5, 6, 7]);
         assert_eq!(
             ModifyVisibilityBody::VISIBILITY_BIT_STEALTH,
             VISIBILITY_BIT_STEALTH
         );
+        assert_eq!(
+            ModifyVisibilityBody::MASK_NORMAL_STEALTH,
+            MASK_NORMAL_STEALTH
+        );
         assert_eq!(ModifyVisibilityBody::MASK_TRUE_SIGHT, MASK_TRUE_SIGHT);
+
+        assert_eq!(VisibilityBody::state_from_flags(false, false), MASK_NORMAL);
+        assert_eq!(VisibilityBody::state_from_flags(true, false), MASK_BRUSH);
+        assert_eq!(
+            VisibilityBody::state_from_flags(false, true),
+            MASK_NORMAL_STEALTH
+        );
+        assert_eq!(
+            VisibilityBody::state_from_flags(true, true),
+            MASK_TRUE_SIGHT
+        );
+
+        assert_eq!(
+            VisibilityBody::mask_from_flags(false, false, false),
+            MASK_HIDDEN
+        );
+        assert_eq!(
+            VisibilityBody::mask_from_flags(true, false, false),
+            MASK_NORMAL
+        );
+        assert_eq!(
+            VisibilityBody::mask_from_flags(false, true, false),
+            VISIBILITY_BIT_BRUSH
+        );
+        assert_eq!(
+            VisibilityBody::mask_from_flags(true, true, false),
+            MASK_BRUSH
+        );
+        assert_eq!(
+            VisibilityBody::mask_from_flags(true, false, true),
+            MASK_NORMAL_STEALTH
+        );
+        assert_eq!(
+            VisibilityBody::mask_from_flags(true, true, true),
+            MASK_TRUE_SIGHT
+        );
+
+        assert!(VisibilityBody::is_visible_to(
+            MASK_NORMAL_STEALTH,
+            MASK_NORMAL_STEALTH
+        ));
+        assert!(!VisibilityBody::is_visible_to(
+            MASK_TRUE_SIGHT,
+            MASK_NORMAL_STEALTH
+        ));
+        assert!(!VisibilityBody::is_visible_to(
+            MASK_NORMAL,
+            VISIBILITY_BIT_BRUSH
+        ));
+        assert!(VisibilityBody::is_visible_to(MASK_TRUE_SIGHT, MASK_FULL));
     }
 
     #[test]
