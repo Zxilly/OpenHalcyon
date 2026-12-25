@@ -277,10 +277,12 @@ async fn boomstick_clears_witnessed_overrides_on_fog_death_before_an_unready_rev
 }
 
 #[tokio::test]
-async fn enemy_bars_are_restored_when_a_seen_hero_leaves_fog() {
+async fn enemy_bars_are_restored_only_on_masked_first_sight() {
     use halcyon_protocol::{ActorResource, ResourceChange};
     use halcyon_sim::TICK_HZ;
     const ENEMY: usize = 3;
+    const MASKED_HP: f32 = 432.;
+    const MASKED_ENERGY: f32 = 111.;
     const HIDDEN_HP: f32 = 321.;
     const HIDDEN_ENERGY: f32 = 123.;
 
@@ -314,11 +316,24 @@ async fn enemy_bars_are_restored_when_a_seen_hero_leaves_fog() {
         (sent.last_visible_tick.is_some(), sent.last_known_hp)
     };
     room.world.tick = 30 * TICK_HZ;
+    room.world.entities.set_hp(ENEMY, MASKED_HP);
+    room.world.entities.set_energy(ENEMY, MASKED_ENERGY);
+    assert!(
+        !mirrored(&room).0,
+        "the rejoined seat has not seen this hero"
+    );
+    bars();
     room.world.entities.set_position(0, near);
     room.replicate(&[]);
     assert!(room.visible[usize::from(team)].contains(&enemy));
-    assert!(mirrored(&room).0, "the next reveal is not a masked rejoin");
-    bars();
+    assert_eq!(
+        bars(),
+        [
+            (ActorResource::Hp.raw(), 1, MASKED_HP),
+            (ActorResource::Energy.raw(), 1, MASKED_ENERGY),
+        ]
+    );
+    assert_eq!(mirrored(&room), (true, MASKED_HP));
 
     room.world.entities.set_position(0, far);
     room.replicate(&[]);
@@ -329,16 +344,11 @@ async fn enemy_bars_are_restored_when_a_seen_hero_leaves_fog() {
     assert!(bars().is_empty());
     assert!(mirrored(&room).0);
 
+    // Official ARAL never sends an absolute bar for an ordinary fog reveal.
     room.world.entities.set_position(0, near);
     room.replicate(&[]);
-    assert_eq!(
-        bars(),
-        [
-            (ActorResource::Hp.raw(), 1, HIDDEN_HP),
-            (ActorResource::Energy.raw(), 1, HIDDEN_ENERGY),
-        ]
-    );
-    assert_eq!(mirrored(&room).1, room.world.entities.view(ENEMY).hp());
+    assert!(room.visible[usize::from(team)].contains(&enemy));
+    assert!(bars().is_empty());
 }
 
 #[tokio::test]
