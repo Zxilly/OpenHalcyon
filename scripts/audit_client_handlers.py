@@ -28,22 +28,42 @@ PT_LOAD = 1
 PF_X = 1
 STACK_POINTER = 31
 
-# Opcodes whose client behaviour the WireClientModel oracle reproduces, plus adjacent
-# binary-verified S->C cooldown, buff, item, and announcement handlers.
+# All 122 S->C opcodes with a native receiver registered in `libGameKindred.so`:
+# 97 vtable-backed Action handlers (including 0x048F/0x0490 resolved via decode_site)
+# and 25 direct-reader handlers whose reader applies state inline.
 OPCODE_NAMES: dict[int, str] = {
+    0x0000: "ClockSync",
+    0x0006: "ServerHelloAck",
     0x03E9: "MatchSettings",
+    0x03EA: "PlayerAfk",
+    0x03EB: "PlayerDeserter",
+    0x03EC: "PlayerReconnected",
+    0x03ED: "PlayerLoadedScene",
     0x03EE: "PlayerInfo",
+    0x03EF: "StartMatch",
+    0x03F0: "ShowMatchPrepSequence",
+    0x03F1: "EndMatch",
     0x03F2: "EntitySpawn",
     0x03F3: "HeroSpawn",
     0x03F8: "MoveTo",
     0x03F9: "MoveToServerAuthoritative",
     0x03FA: "MoveAndFace",
     0x03FB: "StopActor",
+    0x03FC: "ResetMovement",
+    0x03FD: "MoveToPredictive",
+    0x03FE: "MoveToAuthoritative",
+    0x03FF: "StopAuthoritative",
+    0x0400: "StopNavigating",
+    0x0401: "FaceDir",
     0x0402: "AutoActorBounce",
     0x0403: "AutoMoveTo",
+    0x0404: "AutoMoveToActorResponse",
+    0x0405: "AutoMoveToLocation",
     0x0406: "AutoOrbit",
     0x0407: "CancelAutoOrbit",
+    0x0408: "AttachToActor",
     0x0409: "TeleportTo",
+    0x040A: "Teleport",
     0x040B: "DestroyEntity",
     0x040D: "FireProjectile",
     0x040E: "FirePointProjectile",
@@ -51,6 +71,8 @@ OPCODE_NAMES: dict[int, str] = {
     0x0410: "DetonateProjectile",
     0x0415: "PlayTargetAbility",
     0x0416: "PlayPointAbility",
+    0x0417: "PlayAbility",
+    0x0418: "PlayVoiceOver",
     0x0419: "PlayPfxAtLocation",
     0x041A: "OverrideAbility",
     0x041B: "ClearAbilityOverride",
@@ -58,8 +80,11 @@ OPCODE_NAMES: dict[int, str] = {
     0x041D: "ModifyActorResource",
     0x041E: "HealthImpact",
     0x041F: "ModifyGameModeVar",
+    0x0420: "CreateZoneOfControlUnseen",
     0x0421: "CreateZoneOfControl",
+    0x0422: "CreateRectZoneOfControl",
     0x0423: "DestroyZoneOfControl",
+    0x0425: "ModifyBasicAttackTarget",
     0x0427: "PauseCooldown",
     0x0428: "ModifyCooldown",
     0x0429: "ModifyAbilityCharges",
@@ -73,13 +98,17 @@ OPCODE_NAMES: dict[int, str] = {
     0x0433: "ActorRespawnTimer",
     0x0434: "LevelUp",
     0x0435: "MakeAnnouncement",
+    0x0437: "QuickBuyItem",
+    0x0439: "BuyItem",
     0x043A: "GrantAbility",
+    0x043B: "DowngradeAbility",
     0x043C: "CancelAbility",
     0x043D: "ItemGrant",
     0x043E: "ApplyBuffCompact",
     0x043F: "ApplyBuffExtended",
     0x0440: "ShowFlyoutText",
     0x0441: "ModifyBuffDuration",
+    0x0442: "ModifyBuffMaxStacks",
     0x0443: "ModifyBuffStack",
     0x0444: "ModifyItemStack",
     0x0445: "CancelBuff",
@@ -88,17 +117,74 @@ OPCODE_NAMES: dict[int, str] = {
     0x044B: "ConsumeItem",
     0x044C: "ItemActivated",
     0x044D: "SellItem",
+    0x044E: "Ping",
+    0x044F: "HUDQuickMessage",
+    0x0451: "SyncWorldClock",
+    0x0452: "CrystalShattered",
+    0x0453: "DraftCatalogEntry",
+    0x0454: "DraftModeAnnouncement",
+    0x0459: "DraftRosterFull",
+    0x045A: "DraftRosterAral",
+    0x045B: "DraftRosterRanked",
+    0x045C: "SceneReadinessRows",
+    0x046C: "DraftTransitionToLoading",
+    0x046F: "SceneSettings",
+    0x0470: "SceneLoadedDismiss",
+    0x0471: "ConfirmSceneOwner",
+    0x0473: "TeamSurrenderStateChanged",
+    0x0475: "PauseTutorial",
+    0x0476: "SetSimulationSpeed",
+    0x0477: "SetPlayerAsSpectator",
     0x0478: "SetMinimapSpawnPhase",
+    0x0479: "KickPlayer",
+    0x047C: "Unresolved047C",
+    0x047D: "TutorialStateChangedResponse",
+    0x047E: "StateChange",
+    0x047F: "Unresolved047F",
+    0x0480: "AralRerollState",
     0x0481: "EquipTalent",
+    0x0482: "UnequipTalent",
+    0x0483: "InvalidateTalent",
+    0x0487: "SetBuildPath",
+    0x0488: "SetRecommendedBuildPath",
+    0x0489: "SyncAbilityBehavior",
     0x048A: "InitCooldown",
+    0x048B: "ModifyBuffVar",
     0x048C: "SendAggroState",
+    0x048D: "PostMatchStats",
+    0x048F: "RejectBuyItem",
+    0x0490: "BroadcastSwapTarget",
 }
 ORACLE_OPCODES = tuple(sorted(OPCODE_NAMES))
 
-# Opcodes whose reader applies state directly without constructing a vtable-backed Action.
+# Opcodes whose reader applies state directly (or dispatches through a runtime singleton
+# delegate) without constructing a vtable-backed Action.
 DIRECT_READER_OPCODES: frozenset[int] = frozenset({
+    0x0000,  # ClockSync (reader 0x842840 updates clock offset inline)
+    0x0006,  # ServerHelloAck (reader 0x84273c dispatches session ack inline)
     0x03E9,  # MatchSettings (reader 0x8292e4 executes inline)
+    0x03EA,  # PlayerAfk (reader 0xbec410 sets player flag bit 55 inline)
+    0x03EB,  # PlayerDeserter (reader 0xbec4f0 sets player flag bit 56 inline)
+    0x03EC,  # PlayerReconnected (reader 0x82b05c clears AFK/Deserter flags inline)
+    0x03ED,  # PlayerLoadedScene (reader 0x8293e4 registers player name inline)
     0x03EE,  # PlayerInfo (reader 0x8298c8 executes inline)
+    0x0451,  # SyncWorldClock (reader 0x82b300 updates scene clock inline)
+    0x0452,  # CrystalShattered (reader 0x82b334 fires event 0x07b2a736 inline)
+    0x0453,  # DraftCatalogEntry (reader 0x8e077c delegates via [0x302fcd8]+0x10 -> 0x8e0d90)
+    0x0454,  # DraftModeAnnouncement (reader 0x8e07a0 delegates via [0x302fcd8]+0x18 -> 0x8e1010)
+    0x0459,  # DraftRosterFull (reader 0x8e07c4 delegates via [0x302fcd8]+0x20 -> 0x8e1018)
+    0x045A,  # DraftRosterAral (reader 0x8e07e8 delegates via [0x302fcd8]+0x28 -> 0x8e1104)
+    0x045B,  # DraftRosterRanked (reader 0x8e080c delegates via [0x302fcd8]+0x30 -> 0x8e11f0)
+    0x045C,  # SceneReadinessRows (reader 0x82b460 updates 16x6B readiness rows inline)
+    0x046C,  # DraftTransitionToLoading (reader 0x8e0854 delegates via [0x302fcd8]+0x38 -> 0x8e12cc)
+    0x046F,  # SceneSettings (reader 0x82b4c8 updates scene mode/elapsed inline)
+    0x0470,  # SceneLoadedDismiss (reader 0x82b558 dismisses loading screen inline)
+    0x0471,  # ConfirmSceneOwner (reader 0xbec5d0 sets player flag bit 60 inline)
+    0x0479,  # KickPlayer (reader 0x82968c matches local UUID and disconnects inline)
+    0x047C,  # Unresolved047C (reader 0x81a468 updates scene visibility/gate inline)
+    0x047F,  # Unresolved047F (reader 0x829864 focuses camera/actor inline)
+    0x0480,  # AralRerollState (reader 0x8e0830 delegates via [0x302fcd8]+0x40 -> 0x8e1324)
+    0x048D,  # PostMatchStats (reader 0x81dfc0 unpacks 1612B SoA stats inline)
 })
 
 DEFAULT_LIBRARY = Path(r"E:\Project\CS_Project\2026\vg\_ana\apk\lib\arm64-v8a\libGameKindred.so")
@@ -222,6 +308,21 @@ class Image:
         raise AuditInputError(f"function {address:#x} has no exit")
 
 
+    def basic_block(self, address: int) -> Function:
+        """Read one straight-line decode_site arm up to its first unconditional exit."""
+        words = []
+        for position in range(address, address + MAX_DECODE_SITE_INSTRUCTIONS * INSTRUCTION_BYTES, INSTRUCTION_BYTES):
+            word = self.word(position)
+            if word is None:
+                raise AuditInputError(f"{position:#x} is not executable")
+            words.append(word)
+            leaves = word & 0xFFFFFC1F in (0xD65F0000, 0xD61F0000)  # RET, BR
+            jump = None if is_call(word) else branch_target(position, word)
+            if leaves or jump is not None:
+                return Function(address, tuple(words))
+        raise AuditInputError(f"decode site {address:#x} has no exit")
+
+
 def stored_pointers(function: Function) -> list[int]:
     """Constants from `ADRP`/`ADD` that are stored at offset zero of an object."""
     registers: dict[int, int] = {}
@@ -239,6 +340,34 @@ def stored_pointers(function: Function) -> list[int]:
                 stored.append(registers[destination])
         elif word & 0xFFC00000 == 0xF9400000:  # LDR Xt, [Xn, #imm]
             registers.pop(destination, None)
+    return stored
+
+
+MAX_DECODE_SITE_INSTRUCTIONS = 64
+
+
+def decode_site_pointers(function: Function, slots: dict[int, int]) -> list[int]:
+    """Constants or GOT-loaded pointers stored to stack/object inside a decode_site arm."""
+    registers: dict[int, int] = {}
+    stored = []
+    for address, word in function.instructions():
+        destination, source = word & 31, word >> 5 & 31
+        if word & 0x9F000000 == 0x90000000:  # ADRP
+            pages = sign_extend((word >> 5 & 0x7FFFF) << 2 | word >> 29 & 3, 21)
+            registers[destination] = (address & ~0xFFF) + (pages << 12)
+        elif word & 0xFF800000 == 0x91000000 and source in registers:  # ADD Xd, Xn, #imm
+            immediate = (word >> 10 & 0xFFF) << (12 if word & 1 << 22 else 0)
+            registers[destination] = registers[source] + immediate
+        elif word & 0xFFC00000 == 0xF9400000:  # LDR Xt, [Xn, #imm] (unsigned 8-byte scaled)
+            offset = (word >> 10 & 0xFFF) * POINTER_BYTES
+            resolved = slots.get(registers[source] + offset) if source in registers else None
+            if resolved is not None:
+                registers[destination] = resolved
+            else:
+                registers.pop(destination, None)
+        elif word & 0xFFC00000 == 0xF9000000 or word & 0xFFE00000 == 0xA9000000:  # STR / STP
+            if destination in registers:
+                stored.append(registers[destination])
     return stored
 
 
@@ -291,11 +420,27 @@ class Auditor:
                 return callee, table
         raise AuditInputError("no constructor installs a vtable with an Execute slot")
 
+    def decode_site_constructor(self, decode_site: int) -> tuple[Function, int]:
+        """Resolve an action constructed directly in the dispatcher arm (e.g. 0x048F, 0x0490)."""
+        block = self.image.basic_block(decode_site)
+        for target in calls(block):
+            if self.image.word(target) is None:
+                continue
+            callee = self.image.function(target)
+            table = self.installed_vtable(callee)
+            if table is not None:
+                return callee, table
+        for table in reversed(decode_site_pointers(block, self.slots)):
+            execute = self.slots.get(table + EXECUTE_SLOT * POINTER_BYTES)
+            if execute is not None and self.image.word(execute) is not None:
+                return block, table
+        raise AuditInputError("no constructor installs a vtable with an Execute slot")
+
     def resolve(self, opcode: int, entry: Optional[dict]) -> Handler:
         tag = f"{opcode:#06x}"
         name = OPCODE_NAMES.get(opcode)
         receive = (entry or {}).get("rx") or {}
-        size, address = receive.get("size"), receive.get("reader")
+        size, address, decode_site = receive.get("size"), receive.get("reader"), receive.get("decode_site")
         if address is None:
             return Handler(tag, size, None, name=name, error="no reader in the opcode audit")
         try:
@@ -306,6 +451,26 @@ class Auditor:
             constructor, table = self.constructor(reader)
             execute = self.image.function(self.slots[table + EXECUTE_SLOT * POINTER_BYTES])
         except AuditInputError as error:
+            if opcode not in DIRECT_READER_OPCODES and decode_site is not None:
+                try:
+                    constructor, table = self.decode_site_constructor(int(decode_site, 16))
+                    execute = self.image.function(self.slots[table + EXECUTE_SLOT * POINTER_BYTES])
+                except AuditInputError:
+                    pass
+                else:
+                    return Handler(
+                        opcode=tag,
+                        size=size,
+                        reader=address,
+                        name=name,
+                        constructor=f"{constructor.address:#x}",
+                        vtable=f"{table:#x}",
+                        execute=f"{execute.address:#x}",
+                        execute_calls=tuple(f"{target:#x}" for target in calls(execute)),
+                        reader_sha256=reader.digest(),
+                        constructor_sha256=constructor.digest(),
+                        execute_sha256=execute.digest(),
+                    )
             if opcode in DIRECT_READER_OPCODES:
                 return Handler(
                     opcode=tag,

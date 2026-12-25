@@ -1372,3 +1372,387 @@ fn zones_projectiles_mode_vars_camp_visibility_minimap_phase_talent_and_aggro() 
     model.ingest(&[aggro_clear], 14);
     assert_eq!(hero(&mut model).aggro_target, None);
 }
+
+#[test]
+fn end_match_and_lifecycle_markers_match_native_byte_offsets() {
+    use halcyon_protocol::{
+        ClockSyncBody, CrystalShatteredBody, EndMatchBody, EndMatchReason, StartMatchBody,
+    };
+
+    // `0x0000 ClockSync` (`0x842840`): 4B BE f32 seconds.
+    // `0x03EF StartMatch` (`0xc073e8` -> `0xc07408`) and `0x0452 CrystalShattered` (`0x82b334`)
+    // carry 0-byte bodies.
+    let clock = ClockSyncBody { seconds: 42.5 }.encode();
+    assert_eq!(clock.opcode, Opcode::ClockSync.raw());
+    assert_eq!(clock.body, 42.5f32.to_be_bytes());
+    let start = StartMatchBody.encode();
+    assert_eq!(start.opcode, Opcode::StartMatch.raw());
+    assert!(start.body.is_empty());
+    let shatter = CrystalShatteredBody.encode();
+    assert_eq!(shatter.opcode, Opcode::CrystalShattered.raw());
+    assert!(shatter.body.is_empty());
+
+    // `0x03F1 EndMatch` (`0xc01e48` -> `0xc01e70`): native decoder reads
+    // `winning_team` from body[3] (`ldrb w1, [x20, #5]`, low byte of BE32 `team_word`) and
+    // `reason` from body[4] (`ldrb w2, [x20, #6]`).
+    let end = EndMatchBody {
+        team_word: 2,
+        reason: EndMatchReason::Surrender,
+    }
+    .encode();
+    assert_eq!(end.opcode, Opcode::EndMatch.raw());
+    assert_eq!(end.body.len(), EndMatchBody::BODY_LEN);
+    assert_eq!(&end.body[0..4], &2u32.to_be_bytes());
+    assert_eq!(end.body[3], 2);
+    assert_eq!(end.body[4], EndMatchReason::Surrender.to_wire());
+    assert_eq!(
+        EndMatchBody::read_exact(&end.body).unwrap(),
+        EndMatchBody {
+            team_word: 2,
+            reason: EndMatchReason::Surrender,
+        }
+    );
+}
+
+#[test]
+fn session_and_player_status_direct_readers_match_native_wire_offsets() {
+    use halcyon_protocol::{
+        ConfirmSceneOwnerBody, KickPlayerBody, PlayerLoadedSceneBody, SceneReadinessRow,
+        SceneReadinessRowsBody, SceneSettingsBody,
+    };
+
+    // `0x03ED PlayerLoadedScene` (`0x8293e4`): 64B ASCII name + BE32 `seat` at +64 + BE32 `actor`
+    // at +68 (`0x829424: ldr w0, [x19, #0x44]; bl #0xbed200`).
+    let loaded = PlayerLoadedSceneBody::new("RingoPlayer", 2, 1502).encode();
+    assert_eq!(loaded.body.len(), PlayerLoadedSceneBody::BODY_LEN);
+    assert_eq!(&loaded.body[..12], b"RingoPlayer\0");
+    assert_eq!(&loaded.body[64..68], &2u32.to_be_bytes());
+    assert_eq!(&loaded.body[68..72], &1502u32.to_be_bytes());
+
+    // `0x045C SceneReadinessRows` (`0x82b460`): 16 × 6B rows (`reference: u32 BE`, `gate`, `flag`).
+    let mut rows = SceneReadinessRowsBody::default();
+    rows.rows[0] = SceneReadinessRow::occupied(1500, true);
+    rows.rows[5] = SceneReadinessRow::occupied(1505, false);
+    let readiness = rows.encode();
+    assert_eq!(readiness.body.len(), SceneReadinessRowsBody::BODY_LEN);
+    assert_eq!(&readiness.body[0..4], &1500u32.to_be_bytes());
+    assert_eq!(readiness.body[4], SceneReadinessRow::OCCUPIED_GATE);
+    assert_eq!(readiness.body[5], 1);
+    assert_eq!(&readiness.body[30..34], &1505u32.to_be_bytes());
+    assert_eq!(readiness.body[34], SceneReadinessRow::OCCUPIED_GATE);
+    assert_eq!(readiness.body[35], 0);
+
+    // `0x046F SceneSettings` (`0x82b4c8`): 64B mode + BE f32 elapsed at +64 + u8 at +68.
+    let scene = SceneSettingsBody::new("*GameMode_5v5_Casual*", 1)
+        .with_elapsed_seconds(12.5)
+        .encode();
+    assert_eq!(scene.body.len(), SceneSettingsBody::BODY_LEN);
+    assert_eq!(&scene.body[64..68], &12.5f32.to_be_bytes());
+    assert_eq!(scene.body[68], 1);
+
+    // `0x0471 ConfirmSceneOwner` (`0xbec5d0`): BE32 `actor` + u8 `flag`.
+    let confirm = ConfirmSceneOwnerBody {
+        actor: 1500,
+        flag: 1,
+    }
+    .encode();
+    assert_eq!(confirm.body.len(), ConfirmSceneOwnerBody::BODY_LEN);
+    assert_eq!(&confirm.body[0..4], &1500u32.to_be_bytes());
+    assert_eq!(confirm.body[4], 1);
+
+    // `0x0479 KickPlayer` (`0x82968c`): 64B ASCII UUID + BE16 disconnect code at +64.
+    let mut uuid = [0u8; 64];
+    uuid[..9].copy_from_slice(b"player-42");
+    let kick = KickPlayerBody {
+        player_uuid: uuid,
+        disconnect_code: 7,
+    }
+    .encode();
+    assert_eq!(kick.body.len(), KickPlayerBody::BODY_LEN);
+    assert_eq!(&kick.body[..10], b"player-42\0");
+    assert_eq!(&kick.body[64..66], &7u16.to_be_bytes());
+}
+
+#[test]
+fn movement_facing_rect_zone_and_attack_target_match_native_wire_layouts() {
+    use halcyon_protocol::{
+        FaceDirBody, ModifyBasicAttackTargetBody, ProjectileAction, ProjectileFire, ZoneAction,
+    };
+
+    // `0x0401 FaceDir` (`0x827ff8` -> `0xc028e8` -> `0xc02954`): 16B actor + direction[3] BE.
+    let face = FaceDirBody {
+        actor: HERO,
+        direction: [0.0, 0.0, 1.0],
+    }
+    .encode();
+    assert_eq!(face.body.len(), FaceDirBody::BODY_LEN);
+    assert_eq!(&face.body[0..4], &HERO.to_be_bytes());
+    assert_eq!(&face.body[12..16], &1.0f32.to_be_bytes());
+
+    // `0x0422 CreateRectZoneOfControl` (`0x82a278` -> `0xc00dc4` -> `0xc00e64`):
+    // 24B = id (+0), owner (+4), p0_xz (+8..+16), p1_xz (+16..+24).
+    let rect = ZoneAction::Rectangle {
+        id: 88,
+        owner: HERO,
+        p0_xz_bits: [(-4.0f32).to_bits(), 2.5f32.to_bits()],
+        p1_xz_bits: [4.0f32.to_bits(), 2.5f32.to_bits()],
+        suffix: &[],
+    }
+    .to_message()
+    .unwrap();
+    assert_eq!(rect.opcode, Opcode::CreateRectZoneOfControl.raw());
+    assert_eq!(rect.body.len(), 24);
+    assert_eq!(&rect.body[0..4], &88u32.to_be_bytes());
+    assert_eq!(&rect.body[4..8], &HERO.to_be_bytes());
+    assert_eq!(&rect.body[8..12], &(-4.0f32).to_be_bytes());
+    assert_eq!(&rect.body[16..20], &4.0f32.to_be_bytes());
+
+    // `0x0425 ModifyBasicAttackTarget` (`0x8843ac` -> `0x8843d0`):
+    // 4B BE target actor (`0xffff_ffff` clears).
+    let lock = ModifyBasicAttackTargetBody {
+        target: Some(HERO + 1),
+    }
+    .encode();
+    assert_eq!(lock.body, (HERO + 1).to_be_bytes());
+    let clear = ModifyBasicAttackTargetBody { target: None }.encode();
+    assert_eq!(clear.body, u32::MAX.to_be_bytes());
+
+    // `0x040E FirePointProjectile` (`0x829df4` -> `0xc02ac0` -> `0xc02c18`: 28B prefix, 4 floats + u16 + 2 slots)
+    // and `0x040F FireDirectedProjectile` (`0x829e80` -> `0xc02b18` -> `0xc02c18`: 44B prefix, 8 floats + u16 + 2 slots).
+    let point = ProjectileAction::FirePoint(ProjectileFire {
+        projectile: 710,
+        profile_word: 9,
+        values: [1.0, 2.0, 3.0, 4.0],
+        operand: 33,
+        slots: [16, 17],
+        padding: &[],
+    })
+    .message()
+    .unwrap();
+    assert_eq!(point.opcode, Opcode::FirePointProjectile.raw());
+    assert_eq!(point.body.len(), 28);
+    assert_eq!(&point.body[24..26], &33u16.to_be_bytes());
+    assert_eq!(&point.body[26..28], &[16, 17]);
+
+    let directed = ProjectileAction::FireDirected(ProjectileFire {
+        projectile: 711,
+        profile_word: 10,
+        values: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+        operand: 44,
+        slots: [16, 17],
+        padding: &[],
+    })
+    .message()
+    .unwrap();
+    assert_eq!(directed.opcode, Opcode::FireDirectedProjectile.raw());
+    assert_eq!(directed.body.len(), 44);
+    assert_eq!(&directed.body[40..42], &44u16.to_be_bytes());
+    assert_eq!(&directed.body[42..44], &[16, 17]);
+}
+
+#[test]
+fn surrender_ping_hud_build_path_and_shop_handlers_match_native_wire_layouts() {
+    use halcyon_protocol::{
+        BuyItemBody, HudQuickMessage, HudQuickSelector, MapPing, MapPingSelector,
+        RecommendedBuildPath, RejectBuyItemBody, SetRecommendedBuildPathBody, SurrenderPhase,
+        SurrenderVote,
+    };
+
+    // `0x0473 TeamSurrenderStateChanged` (`0x82b5bc` -> `0xc079b4` -> `0xc07a14`):
+    // +0 deadline(f32), +4 actors[16], +68 votes[16], +84 cooldowns[16], +148 team, +149 phase, +150 count.
+    let board = Message::aral_surrender_board(
+        1,
+        SurrenderPhase::Open.raw(),
+        25.0,
+        [1500, 1501, 1502],
+        [
+            SurrenderVote::Yes.raw(),
+            SurrenderVote::None.raw(),
+            SurrenderVote::No.raw(),
+        ],
+        [0.0, 10.0, 0.0],
+    )
+    .unwrap();
+    assert_eq!(board.opcode, Opcode::TeamSurrenderStateChanged.raw());
+    assert_eq!(&board.body[0..4], &25.0f32.to_be_bytes());
+    assert_eq!(&board.body[4..8], &1500u32.to_be_bytes());
+    assert_eq!(board.body[68], SurrenderVote::Yes.raw());
+    assert_eq!(board.body[70], SurrenderVote::No.raw());
+    assert_eq!(&board.body[88..92], &10.0f32.to_be_bytes());
+    assert_eq!(board.body[148], 1);
+    assert_eq!(board.body[149], SurrenderPhase::Open.raw());
+    assert_eq!(board.body[150], 3);
+
+    // `0x044E Ping` (`0x82b0a0` -> `0xc061a8` -> `0xc061f8`): actor (+0), target (+4),
+    // position[3] (+8..+20), selector (+20), qualifier (+21).
+    let ping = MapPing {
+        actor: 1500,
+        target: Some(1503),
+        position: [12.0, 0.5, -8.0],
+        selector: MapPingSelector::ThumbsUp as u8,
+        qualifier: 2,
+    }
+    .message();
+    assert_eq!(ping.body.len(), MapPing::BODY_LEN);
+    assert_eq!(&ping.body[0..4], &1500u32.to_be_bytes());
+    assert_eq!(&ping.body[4..8], &1503u32.to_be_bytes());
+    assert_eq!(&ping.body[8..12], &12.0f32.to_be_bytes());
+    assert_eq!(&ping.body[16..20], &(-8.0f32).to_be_bytes());
+    assert_eq!(ping.body[20], MapPingSelector::ThumbsUp as u8);
+    assert_eq!(ping.body[21], 2);
+
+    // `0x044F HUDQuickMessage` (`0x8841dc` -> `0x884250`): actor (+0), selector (+4), target (+5..+9),
+    // value (+9..+13), operand (+13..+17).
+    let quick = HudQuickMessage {
+        actor: 1500,
+        selector: HudQuickSelector::ItemCooldown as u8,
+        target: None,
+        value: 14.5,
+        operand: 204,
+        padding: None,
+    }
+    .message();
+    assert_eq!(quick.body.len(), 17);
+    assert_eq!(&quick.body[0..4], &1500u32.to_be_bytes());
+    assert_eq!(quick.body[4], HudQuickSelector::ItemCooldown as u8);
+    assert_eq!(&quick.body[5..9], &u32::MAX.to_be_bytes());
+    assert_eq!(&quick.body[9..13], &14.5f32.to_be_bytes());
+    assert_eq!(&quick.body[13..17], &204u32.to_be_bytes());
+
+    // `0x0439 BuyItem` (`0xc005bc` -> `0xc00610`), `0x0488 SetRecommendedBuildPath`
+    // (`0xc06cc4` -> `0xc06d1c`), and `0x048F RejectBuyItem` (`0x82d710` -> GOT `0x26be348` -> `0x884b8c`).
+    let buy = BuyItemBody {
+        actor: 1500,
+        item: 130,
+    }
+    .encode();
+    assert_eq!(buy.body.len(), BuyItemBody::BODY_LEN);
+    assert_eq!(&buy.body[0..4], &1500u32.to_be_bytes());
+    assert_eq!(&buy.body[4..8], &130u32.to_be_bytes());
+
+    let path = SetRecommendedBuildPathBody {
+        actor: 1500,
+        path: RecommendedBuildPath::Slot2,
+    }
+    .encode();
+    assert_eq!(path.body.len(), SetRecommendedBuildPathBody::BODY_LEN);
+    assert_eq!(&path.body[0..4], &1500u32.to_be_bytes());
+    assert_eq!(path.body[4], RecommendedBuildPath::Slot2 as u8);
+
+    let reject = RejectBuyItemBody.encode();
+    assert_eq!(reject.opcode, Opcode::RejectBuyItem.raw());
+    assert!(reject.body.is_empty());
+}
+
+#[test]
+fn spectator_controls_and_post_match_stats_match_native_binary_offsets() {
+    use halcyon_protocol::{
+        PauseTutorialBody, SetPlayerAsSpectatorBody, SetSimulationSpeedBody, StatisticsWireBody,
+    };
+
+    // `0x0475 PauseTutorial` (`0xc05f10` -> `0xc05f68`), `0x0476 SetSimulationSpeed`
+    // (`0xc06dd8` -> `0xc06e00`), and `0x0477 SetPlayerAsSpectator` (`0xc06e80` -> `0xc06eb8`).
+    let pause = PauseTutorialBody::pause_or_toggle().encode();
+    assert_eq!(pause.body, 1u32.to_be_bytes());
+    let speed = SetSimulationSpeedBody { speed: 2.0 }.encode();
+    assert_eq!(speed.body, 2.0f32.to_be_bytes());
+    let spec = SetPlayerAsSpectatorBody {
+        target: 1500,
+        mode: 1,
+    }
+    .encode();
+    assert_eq!(spec.body.len(), SetPlayerAsSpectatorBody::BODY_LEN);
+    assert_eq!(&spec.body[0..4], &1500u32.to_be_bytes());
+    assert_eq!(spec.body[4], 1);
+
+    // `0x048D PostMatchStats` (`0x82d8fc` -> `0x81dfc0`): verify key SoA column offsets against
+    // the ARM64 reader at `0x81dfc0`.
+    let mut stats = StatisticsWireBody::default();
+    stats.players[0] = 1500;
+    stats.teams[0] = 1;
+    stats.slot_flags[0] = 0xff;
+    stats.damage_to_heroes[0] = 12345.0;
+    stats.lane_farm_at_five[0] = 42;
+    stats.deaths_by_turret[0] = 3;
+    stats.smurf_score[0] = 0.75;
+    stats.items[0][0] = 130;
+    stats.item_builds[0] = 2;
+    stats.average_net_worth_at_five[0] = 3100.0;
+    stats.team_ids = [1, 2];
+    stats.minion_damage_ratio_inputs[3] = 99;
+
+    let msg = stats.encode();
+    assert_eq!(msg.opcode, Opcode::PostMatchStats.raw());
+    assert_eq!(msg.body.len(), StatisticsWireBody::BODY_LEN);
+    assert_eq!(&msg.body[0x000..0x004], &1500u32.to_be_bytes());
+    assert_eq!(msg.body[0x040], 1);
+    assert_eq!(msg.body[0x050], 0xff);
+    assert_eq!(&msg.body[0x060..0x064], &12345.0f32.to_be_bytes());
+    assert_eq!(&msg.body[0x1e0..0x1e2], &42u16.to_be_bytes());
+    assert_eq!(msg.body[0x260], 3);
+    assert_eq!(&msg.body[0x280..0x284], &0.75f32.to_be_bytes());
+    assert_eq!(&msg.body[0x300..0x304], &130u32.to_be_bytes());
+    assert_eq!(msg.body[0x580], 2);
+    assert_eq!(&msg.body[0x5dc..0x5e0], &3100.0f32.to_be_bytes());
+    assert_eq!(&msg.body[0x62c..0x62e], &[1, 2]);
+    assert_eq!(&msg.body[0x648..0x64c], &99u32.to_be_bytes());
+}
+
+#[test]
+fn draft_direct_readers_and_aral_reroll_match_native_decode_sites() {
+    use halcyon_protocol::{
+        AralRerollStateBody, DraftCatalogEntryBody, DraftModeAnnouncementBody, DraftRosterBody,
+        DraftSlotBody,
+    };
+
+    // `0x0453 DraftCatalogEntry` (`0x8e077c`): 32B fixed ASCII.
+    let catalog = DraftCatalogEntryBody::new("*Hero009*").encode();
+    assert_eq!(catalog.body.len(), DraftCatalogEntryBody::BODY_LEN);
+    assert_eq!(&catalog.body[..10], b"*Hero009*\0");
+
+    // `0x0454 DraftModeAnnouncement` (`0x8e07a0`): BE32 `team_size` + 64B mode.
+    let banner = DraftModeAnnouncementBody::new(3, "*GameMode_Aral_Casual*").encode();
+    assert_eq!(banner.body.len(), DraftModeAnnouncementBody::BODY_LEN);
+    assert_eq!(&banner.body[0..4], &3u32.to_be_bytes());
+    assert_eq!(&banner.body[4..27], b"*GameMode_Aral_Casual*\0");
+
+    // `0x0459 DraftRosterFull` (`0x8e07c4`) & `0x045A DraftRosterAral` (`0x8e07e8`):
+    // timers overlay bytes 0..8, slot `i` begins at `i * 161`, with `template` (BE16) at +17..+19
+    // (`occupied+9`) and `entity` (BE16) at +19..+21 (`occupied+11`, checked by `IsLocalPlayer`).
+    let mut slots = std::array::from_fn(|i| DraftSlotBody::empty(i as u8));
+    slots[0].occupied = 1;
+    slots[0].template = 104;
+    slots[0].entity = 1500;
+    slots[1].occupied = 1;
+    slots[1].template = 205;
+    slots[1].entity = 1501;
+
+    let aral = DraftRosterBody::aral(15.0, 30.0, slots).encode_aral();
+    assert_eq!(aral.opcode, Opcode::DraftRosterAral.raw());
+    assert_eq!(aral.body.len(), DraftRosterBody::BODY_LEN);
+    assert_eq!(&aral.body[0..4], &15.0f32.to_be_bytes());
+    assert_eq!(&aral.body[4..8], &30.0f32.to_be_bytes());
+    assert_eq!(&aral.body[17..19], &104u16.to_be_bytes());
+    assert_eq!(&aral.body[19..21], &1500u16.to_be_bytes());
+    assert_eq!(&aral.body[161 + 17..161 + 19], &205u16.to_be_bytes());
+    assert_eq!(&aral.body[161 + 19..161 + 21], &1501u16.to_be_bytes());
+
+    let full = DraftRosterBody::full(15.0, 30.0, slots).encode_full();
+    assert_eq!(full.opcode, Opcode::DraftRosterFull.raw());
+    assert_eq!(full.body.len(), DraftRosterBody::PADDED_LEN);
+
+    // `0x0480 AralRerollState` (`0x82d890` -> `0x8e0830`): swaps +0x00, +0x04, +0x08, +0x4d;
+    // reads `allow_override` at +0x4c, `balance` at +0x4d..+0x51, `locked` at +0x51.
+    let reroll = AralRerollStateBody::new(30, 3, 1, 1, 250, 0).encode();
+    assert_eq!(reroll.body.len(), AralRerollStateBody::BODY_LEN);
+    assert_eq!(&reroll.body[0x00..0x04], &30u32.to_be_bytes());
+    assert_eq!(&reroll.body[0x04..0x08], &3u32.to_be_bytes());
+    assert_eq!(&reroll.body[0x08..0x0c], &1u32.to_be_bytes());
+    assert_eq!(reroll.body[0x4c], 1);
+    assert_eq!(&reroll.body[0x4d..0x51], &250u32.to_be_bytes());
+    assert_eq!(reroll.body[0x51], 0);
+    assert_eq!(
+        AralRerollStateBody::read_body(&reroll.body[..AralRerollStateBody::NATIVE_LEN]).unwrap(),
+        AralRerollStateBody::new(30, 3, 1, 1, 250, 0)
+    );
+}
