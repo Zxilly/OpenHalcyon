@@ -41,7 +41,7 @@ pub(crate) use buff_clock::Reapply;
 mod buff_stats;
 pub(crate) mod bulwark;
 pub(crate) mod celeste;
-mod chakram;
+pub(in crate::abilities) mod chakram;
 pub(crate) mod child;
 pub(crate) mod contacts;
 use child::ChildPresentation;
@@ -1060,6 +1060,9 @@ pub(crate) struct AbilityWireState {
     cast_started: BTreeMap<(u32, DataAbilitySlot), u8>,
     // Rise energy spent by a cast whose play has not been sent yet.
     cast_payments: BTreeMap<(u32, DataAbilitySlot), f32>,
+    // Paid casts outside Rise and ARAL. Their release sends the absolute energy,
+    // so a cancelled windup has to send it instead.
+    blitz_paid_casts: BTreeSet<(u32, DataAbilitySlot)>,
     pub(in crate::abilities) primary_aim: BTreeMap<u32, [f32; 3]>,
     channel_debuff_until: BTreeMap<(u32, u32), u64>,
     churnwalker_chains: BTreeMap<(u32, u32), ActiveChurnwalkerChain>,
@@ -1105,6 +1108,7 @@ pub(crate) struct AbilityWireState {
     shimmer: BTreeMap<u32, shimmer_strike::Orbit>,
     shimmer_detach_stamina: BTreeMap<u32, (u32, u64)>,
     idris_bonuses: BTreeMap<u32, chakram::PostAbility>,
+    pub(in crate::abilities) chakram_stamina: BTreeMap<u32, chakram::ChakramStamina>,
     dash_projectiles: Vec<dash_projectile::Active>,
     legacy_buffs: Vec<ActiveLegacyBuff>,
     stealth_buffs: BTreeMap<u32, stealth::WireStealth>,
@@ -1134,6 +1138,7 @@ impl Default for AbilityWireState {
             ylva: ylva::State::default(),
             cast_started: BTreeMap::new(),
             cast_payments: BTreeMap::new(),
+            blitz_paid_casts: BTreeSet::new(),
             primary_aim: BTreeMap::new(),
             channel_debuff_until: BTreeMap::new(),
             churnwalker_chains: BTreeMap::new(),
@@ -1179,6 +1184,7 @@ impl Default for AbilityWireState {
             shimmer: BTreeMap::new(),
             shimmer_detach_stamina: BTreeMap::new(),
             idris_bonuses: BTreeMap::new(),
+            chakram_stamina: BTreeMap::new(),
             dash_projectiles: Vec::new(),
             legacy_buffs: Vec::new(),
             stealth_buffs: BTreeMap::new(),
@@ -1915,6 +1921,11 @@ impl AbilityWireState {
         for (&source, speed) in &self.skedaddle {
             if actor_visible(source) {
                 out.extend(speed.resume(source, tick, viewer_team));
+            }
+        }
+        for (&source, pause) in &self.chakram_stamina {
+            if actor_visible(source) {
+                out.extend(pause.resume(source, tick, viewer_team));
             }
         }
         for &actor_id in self.malene_dark_form_buff.keys() {
@@ -3917,6 +3928,7 @@ fn collect_cast_release_followup(
     emit_play_animation: bool,
     frames: &mut AbilityTickFrames,
 ) {
+    state.blitz_paid_casts.remove(&(source, data_slot(slot)));
     let Some(idx) = world.entities.iter().position(|e| e.id == source) else {
         state.cast_payments.remove(&(source, data_slot(slot)));
         return;
@@ -4541,6 +4553,23 @@ fn collect_cancel_cleanup(
                 target: None,
             },
             vec![payment],
+        ));
+    }
+    if state.blitz_paid_casts.remove(&(caster_id, data_slot(slot)))
+        && let Some(actor) = world.entities.iter_views().find(|e| e.id == caster_id)
+        && actor.max_energy() > 0.
+        && world.actor_secondary_resource(caster_id).is_none()
+    {
+        frames.impact_and_cleanup.push((
+            TargetedDelivery::VisibleTo {
+                source: caster_id,
+                target: None,
+            },
+            vec![packets::resource_set(
+                u32::from(wire_id(caster_id)),
+                halcyon_protocol::ActorResource::Energy,
+                actor.energy(),
+            )],
         ));
     }
     if slot == AbilitySlot::C {
@@ -5265,6 +5294,9 @@ fn collect_event_frames(
     let mut varya_dashes = BTreeMap::new();
     state.lyra_slows.retain(|slow| slow.expires > world.tick);
     state.skedaddle.retain(|_, speed| speed.until > world.tick);
+    state
+        .chakram_stamina
+        .retain(|_, pause| pause.until > world.tick);
     state.alpha_scans.retain(|_, scan| scan.active(world.tick));
     varya::expire(state, world.tick);
     state.vanguard_hits.retain(|hit| hit.until > world.tick);
@@ -5704,10 +5736,13 @@ fn collect_event_frames(
                 energy_spent,
                 ..
             }) => {
-                if world.is_5v5_enabled()
-                    && let Some(cost) = energy_spent
-                {
-                    state.cast_payments.insert((source, data_slot(slot)), cost);
+                if let Some(cost) = energy_spent {
+                    let key = (source, data_slot(slot));
+                    if world.is_5v5_enabled() {
+                        state.cast_payments.insert(key, cost);
+                    } else if !world.is_aral_lane() {
+                        state.blitz_paid_casts.insert(key);
+                    }
                 }
                 if varya_dashes.contains_key(&(source, data_slot(slot))) {
                     continue;
@@ -7031,6 +7066,7 @@ fn collect_event_frames(
                 let mut batch = Vec::new();
                 state.idris_shroudsteps.remove(&id);
                 state.skedaddle.remove(&id);
+                state.chakram_stamina.remove(&id);
                 batch.extend(shroudstep_cooldowns.remove(&id));
                 state.idris_swings.remove(&id);
                 state.alpha_terminations.remove(&id);
@@ -7162,6 +7198,7 @@ fn collect_event_frames(
                     }
                 }
                 state.cast_started.retain(|(caster, _), _| *caster != id);
+                state.blitz_paid_casts.retain(|(caster, _)| *caster != id);
                 state.cast_payments.retain(|(caster, _), cost| {
                     if *caster != id {
                         return true;

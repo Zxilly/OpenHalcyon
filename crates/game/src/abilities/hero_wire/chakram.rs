@@ -10,6 +10,36 @@ use halcyon_data::ability_profiles::{IDRIS_POST_ABILITY_RANGE, IDRIS_POST_ABILIT
 use halcyon_sim::NativeItemStat;
 
 const MARK_SECONDS: f32 = 1.;
+/// The throw pauses the caster's stamina for this long.
+pub(in crate::abilities) const STAMINA_PAUSE_SECONDS: f32 = 2.2;
+
+/// Only the caster's team receives the ARAL stamina pause that a throw grants.
+pub(in crate::abilities) struct ChakramStamina {
+    pub(in crate::abilities) instance: u32,
+    pub(in crate::abilities) until: u64,
+    pub(in crate::abilities) team: u8,
+}
+
+impl ChakramStamina {
+    pub(in crate::abilities) fn resume(
+        &self,
+        source: u32,
+        tick: u64,
+        viewer_team: Option<u8>,
+    ) -> Option<Message> {
+        if tick >= self.until || viewer_team != Some(self.team) {
+            return None;
+        }
+        let actor = u32::from(wire_id(source));
+        packets::apply_buff(
+            actor,
+            actor,
+            self.instance,
+            Def::IdrisStaminaPaused,
+            (self.until - tick) as f32 / TICK_HZ as f32,
+        )
+    }
+}
 
 pub(super) struct PostAbility {
     until: u64,
@@ -117,4 +147,22 @@ pub(super) fn mark(state: &mut AbilityWireState, source: u32, target: u32) -> Me
         MARK_SECONDS,
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_casters_team_resumes_an_unexpired_stamina_pause() {
+        let pause = ChakramStamina {
+            instance: 9,
+            until: 144,
+            team: 0,
+        };
+        assert!(pause.resume(1, 143, Some(0)).is_some());
+        assert!(pause.resume(1, 144, Some(0)).is_none());
+        assert!(pause.resume(1, 100, Some(1)).is_none());
+        assert!(pause.resume(1, 100, None).is_none());
+    }
 }

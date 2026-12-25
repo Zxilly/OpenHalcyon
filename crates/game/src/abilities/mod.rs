@@ -818,6 +818,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             ),
             _ => continue,
         };
+        let mut chakram_stamina = None;
         let chakram = if aral
             && hero == IDRIS
             && slot == AbilitySlot::B
@@ -827,6 +828,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             && let Some(first) = id.checked_add(1499)
             && let Some(second) = first.checked_add(1)
         {
+            chakram_stamina = Some(second);
             let [first, second] = [(61, first), (820, second)].map(|(definition, instance)| {
                 halcyon_protocol::BuffApplication {
                     prefix: halcyon_protocol::BuffPrefix {
@@ -885,6 +887,17 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         };
         let team = actor.team;
         let position = actor.position();
+        if let Some(instance) = chakram_stamina.filter(|_| actor.hp() > 0.) {
+            room.ability_wire.chakram_stamina.insert(
+                source,
+                hero_wire::chakram::ChakramStamina {
+                    instance,
+                    until: room.world.tick
+                        + hero_wire::seconds_to_ticks(hero_wire::chakram::STAMINA_PAUSE_SECONDS),
+                    team,
+                },
+            );
+        }
         let charge = if aral {
             energy::before_play(events, source, slot)
         } else {
@@ -892,6 +905,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
         };
         let mut stop = None;
         let mut kick_stop = None;
+        let mut issuer_notified = false;
         if let Some(seat) = room.seats.get_mut(index)
             && let Some(pending) = seat.native_abilities.cast.take()
             && pending.slot == slot
@@ -921,6 +935,7 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             batch.extend(chakram.iter().flatten().cloned());
             batch.extend(lunge.iter().cloned());
             peer.send(Delivery::Private(batch));
+            issuer_notified = true;
         }
         let ally_release = chakram.map(|tail| {
             let mut out = Vec::with_capacity(if stop.is_some() { 5 } else { 4 });
@@ -931,6 +946,19 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
             out.extend(tail);
             (team, TeamBatch::new(out))
         });
+        // A cast without a pending client request still grants both effects.
+        if !issuer_notified
+            && let Some((_, release)) = &ally_release
+            && let Some(seat) = room.seats.get(index)
+            && seat.scene_events_ready()
+            && room
+                .scene_views
+                .get(index)
+                .is_some_and(|view| view.knows(source))
+            && let Some(peer) = seat.gameplay_peer()
+        {
+            peer.send(Delivery::Team(release.clone()));
+        }
         if cast == NativeCast::AmaelC
             && let Some(victim) = target_id
         {
