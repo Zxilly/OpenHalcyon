@@ -287,6 +287,25 @@ impl Room<'_> {
             return Command::Attack(target);
         }
 
+        // On ARAL, step into a nearby unwarded lane brush when holding a VisionTotem charge so
+        // Scout Cams are placed inside brush like human play instead of spammed on open ground.
+        const ARAL_BRUSH_WARD_MIN_HP_RATIO: f32 = 0.45;
+        const ARAL_BRUSH_WARD_SKIRMISH_DIST: f32 = 10.5;
+        if bb.mode != MacroMode::BaseDefense
+            && !threat.targeted_by_enemy_turret
+            && !threat.in_enemy_turret_range
+            && threat.nearby_enemy_heroes <= 2
+            && e_vitals.hp >= e_vitals.max_hp * ARAL_BRUSH_WARD_MIN_HP_RATIO
+            && let Some(brush_goal) = self.aral_brush_ward_target(i)
+            && (threat.nearby_enemy_heroes == 0
+                || e_pos.dist(brush_goal) <= ARAL_BRUSH_WARD_SKIRMISH_DIST)
+        {
+            return match self.nav_move_to(e_pos, brush_goal) {
+                Command::MoveTo(goal) => self.stabilized_move_to_with_hold(i, goal, bb),
+                other => other,
+            };
+        }
+
         let turret_hp_caution = (0.55 * profile.turret_caution).clamp(0.20, 0.58);
         if let Some(ti) = self.choose_target_modern(i, bb.mode, bb.focus_entity, threat) {
             let t = &self.entities[ti];

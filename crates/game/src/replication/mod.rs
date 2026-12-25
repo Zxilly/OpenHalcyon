@@ -607,11 +607,20 @@ fn actor_visibility_rows_with_global(
         let unit_in_brush = in_brush
             && unit_normal
             && world.entities.iter_views().any(|ally| {
-                ally.team == team
-                    && ally.hp() > 0.0
-                    && world.in_brush(ally.position())
-                    && (ally.position().x - pos.x).hypot(ally.position().y - pos.y)
-                        <= BRUSH_UNIT_SIGHT_RADIUS
+                if ally.team != team || ally.hp() <= 0.0 {
+                    return false;
+                }
+                let ally_pos = ally.position();
+                if !world.in_brush(ally_pos)
+                    || (ally_pos.x - pos.x).hypot(ally_pos.y - pos.y) > BRUSH_UNIT_SIGHT_RADIUS
+                {
+                    return false;
+                }
+                let mid = halcyon_sim::Position {
+                    x: (ally_pos.x + pos.x) * 0.5,
+                    y: (ally_pos.y + pos.y) * 0.5,
+                };
+                world.in_brush(mid)
             });
         if !team_sees {
             let normal = globally_visible || (in_brush && unit_normal);
@@ -620,10 +629,13 @@ fn actor_visibility_rows_with_global(
         }
         if scout_cam_sight || scout_trap_sight {
             let normal = unit_normal || globally_visible;
+            let flare_true_sight = world.sees_stealth(team, pos);
             let stealth = if in_brush {
-                flags.stealthed || (!scout_cam_sight && flags.true_sight_mask & (1 << team) != 0)
+                flags.stealthed
+                    || flare_true_sight
+                    || (!scout_cam_sight && flags.true_sight_mask & (1 << team) != 0)
             } else {
-                scout_cam_sight || flags.stealthed
+                scout_cam_sight || flags.stealthed || flare_true_sight
             };
             let brush = if in_brush {
                 attack_revealed || unit_in_brush
@@ -1971,51 +1983,52 @@ impl Room {
             } else {
                 false
             };
-            let (neutral_row, spectator_row) =
-                if kind == Kind::Hero && (ally_hero || now_visible || full_broadcast) {
-                    let (neutral, spectator) = {
-                        let e = self.world.entities.view(idx);
-                        hero_aux_visibility_rows(&self.world, &self.ability_wire, e)
-                    };
-                    let n = update_hero_cached_row(
-                        &mut self.visibility_rows[team],
-                        actor_id,
-                        HERO_NEUTRAL_VIEWER_CACHE_KEY,
-                        DEFAULT_HERO_AUX_ROW,
-                        neutral,
-                    )
-                    .then_some(neutral);
-                    let s = update_hero_cached_row(
-                        &mut self.visibility_rows[team],
-                        actor_id,
-                        HERO_AUX_VIEWER_CACHE_KEY,
-                        DEFAULT_HERO_AUX_ROW,
-                        spectator,
-                    )
-                    .then_some(spectator);
-                    (n, s)
-                } else if aral_minion && now_visible {
-                    let aux = VisibilityRow {
-                        state: VISIBILITY_BIT_NORMAL,
-                        mask: if vis_flags.attack_revealed_mask != 0 {
-                            VISIBILITY_BIT_BRUSH
-                        } else {
-                            MASK_HIDDEN
-                        },
-                        aux: MASK_HIDDEN,
-                    };
-                    let changed = update_hero_cached_row(
-                        &mut self.visibility_rows[team],
-                        actor_id,
-                        HERO_AUX_VIEWER_CACHE_KEY,
-                        DEFAULT_HERO_AUX_ROW,
-                        aux,
-                    );
-                    let opt = changed.then_some(aux);
-                    (opt, opt)
-                } else {
-                    (None, None)
+            let (neutral_row, spectator_row) = if kind == Kind::Hero
+                && (ally_hero || now_visible || was_visible || full_broadcast)
+            {
+                let (neutral, spectator) = {
+                    let e = self.world.entities.view(idx);
+                    hero_aux_visibility_rows(&self.world, &self.ability_wire, e)
                 };
+                let n = update_hero_cached_row(
+                    &mut self.visibility_rows[team],
+                    actor_id,
+                    HERO_NEUTRAL_VIEWER_CACHE_KEY,
+                    DEFAULT_HERO_AUX_ROW,
+                    neutral,
+                )
+                .then_some(neutral);
+                let s = update_hero_cached_row(
+                    &mut self.visibility_rows[team],
+                    actor_id,
+                    HERO_AUX_VIEWER_CACHE_KEY,
+                    DEFAULT_HERO_AUX_ROW,
+                    spectator,
+                )
+                .then_some(spectator);
+                (n, s)
+            } else if aral_minion && now_visible {
+                let aux = VisibilityRow {
+                    state: VISIBILITY_BIT_NORMAL,
+                    mask: if vis_flags.attack_revealed_mask != 0 {
+                        VISIBILITY_BIT_BRUSH
+                    } else {
+                        MASK_HIDDEN
+                    },
+                    aux: MASK_HIDDEN,
+                };
+                let changed = update_hero_cached_row(
+                    &mut self.visibility_rows[team],
+                    actor_id,
+                    HERO_AUX_VIEWER_CACHE_KEY,
+                    DEFAULT_HERO_AUX_ROW,
+                    aux,
+                );
+                let opt = changed.then_some(aux);
+                (opt, opt)
+            } else {
+                (None, None)
+            };
             let emit_viewer = viewer_changed || is_newly_declared;
             let emit_other =
                 other_changed || (is_newly_declared && ally_hero && enemy_row.is_some());
@@ -5823,6 +5836,107 @@ mod tests {
         assert_eq!(
             (trap_plain.state, trap_plain.mask, trap_plain.aux),
             (1, 0, 1)
+        );
+    }
+
+    #[tokio::test]
+    async fn aral_brush_hero_with_cam_and_flare_emits_true_sight_and_separates_disjoint_brushes() {
+        use halcyon_sim::{AralStarter, BasicItem, Command, ItemTarget};
+
+        let shared = aral_tests::room_with_six_seats();
+        let mut room = shared.lock().unwrap();
+        room.phase(crate::RoomPhase::Running);
+        room.world
+            .install_native_navigation(halcyon_data::GameData::builtin().native_maps().unwrap())
+            .unwrap();
+        room.world.tick = 400;
+
+        let blue_id = room.world.entities[0].id;
+        room.world.entities.set_gold(0, 50_000);
+        let flaregun = room
+            .world
+            .purchase(blue_id, BasicItem::Flaregun)
+            .unwrap()
+            .granted;
+        let enemy_idx = (0..6)
+            .find(|&i| room.world.entities[i].team == 1)
+            .expect("ARAL has enemy team-1 hero");
+        let left_brush = Position { x: -7.5, y: 10.5 };
+        let right_brush = Position { x: 7.5, y: 10.5 };
+        let outside_near_left = Position { x: -7.5, y: 5.0 };
+        assert!(room.world.in_brush(left_brush));
+        assert!(room.world.in_brush(right_brush));
+        assert!(!room.world.in_brush(outside_near_left));
+
+        let far_blue = Position { x: -45.0, y: 0.0 };
+        for i in 0..6 {
+            if room.world.entities[i].team == 0 {
+                room.world.entities.set_position(i, far_blue);
+            }
+        }
+        // Deploy team-0 VisionTotem in the left upper brush.
+        room.world.entities.set_position(0, left_brush);
+        room.world
+            .command(
+                blue_id,
+                Command::DeployVisionTotem {
+                    point: left_brush,
+                    instance: AralStarter::VisionTotem.grant().instance,
+                },
+            )
+            .unwrap();
+
+        // Enemy hero in left brush, team-0 hero in disjoint right brush: must NOT set brush bit
+        // `0x02` across the open-ground gap between brushes -> `(3, 0, 7)` (or `(3, 1, 7)` if in
+        // normal sight range).
+        room.world.entities.set_position(enemy_idx, left_brush);
+        room.world.entities.set_position(0, right_brush);
+        let (across_gap, _) = actor_visibility_rows(
+            &room.world,
+            enemy_idx,
+            room.world.entities.view(enemy_idx),
+            0,
+            true,
+        );
+        assert_eq!(across_gap.state, halcyon_protocol::MASK_BRUSH);
+        assert_eq!(across_gap.mask & VISIBILITY_BIT_BRUSH, 0);
+        assert_eq!(across_gap.aux, halcyon_protocol::MASK_TRUE_SIGHT);
+
+        // Active Flare overlapping the ScoutCam in brush raises stealth bit `0x04` -> `(3, 5, 7)`
+        // with an outside unit in normal sight (matching ff8a37e1 #81547 / 8033dd36 #13767).
+        room.world.entities.set_position(0, outside_near_left);
+        room.world
+            .command(
+                blue_id,
+                Command::ActivateItem {
+                    instance: flaregun.instance,
+                    target: ItemTarget::Point(left_brush),
+                },
+            )
+            .unwrap();
+        for _ in 0..halcyon_sim::TICK_HZ {
+            let _ = room.world.step();
+            if room.world.sees_stealth(0, left_brush) {
+                break;
+            }
+        }
+        assert!(room.world.sees_stealth(0, left_brush));
+        room.world.entities.set_position(0, outside_near_left);
+        room.world.entities.set_position(enemy_idx, left_brush);
+        let (cam_and_flare, _) = actor_visibility_rows(
+            &room.world,
+            enemy_idx,
+            room.world.entities.view(enemy_idx),
+            0,
+            true,
+        );
+        assert_eq!(
+            (cam_and_flare.state, cam_and_flare.mask, cam_and_flare.aux),
+            (
+                halcyon_protocol::MASK_BRUSH,
+                halcyon_protocol::MASK_NORMAL_STEALTH,
+                halcyon_protocol::MASK_TRUE_SIGHT,
+            )
         );
     }
 }

@@ -6,11 +6,32 @@ use super::threat::ThreatAssessment;
 use crate::BasicItem;
 use crate::Command;
 use crate::Kind;
+use crate::Position;
 use crate::Room;
 use halcyon_data::{
     AbilityForm, GameData, all_hero_ability_slots,
     combat_content::{Ability, AbilityVariable},
 };
+
+/// Lane-adjacent ARAL brush ward anchors verified against retail ARAL captures
+/// (`ff8a37e1`, `8033dd36`, `b98d3255`).
+const ARAL_LANE_BRUSH_ANCHORS: [Position; 5] = [
+    Position { x: 0.4, y: -3.3 },   // Center-lower brush
+    Position { x: -7.5, y: 10.5 },  // Center-upper-left brush
+    Position { x: 7.5, y: 10.5 },   // Center-upper-right brush
+    Position { x: -20.0, y: -4.7 }, // Left-lower brush
+    Position { x: 19.5, y: -4.8 },  // Right-lower brush
+];
+/// Minimum distance between allied Scout Cams when treating a brush as already warded.
+const SCOUT_CAM_BRUSH_SPACING: f32 = 9.0;
+/// Minimum distance between allied Scout Cams on open ground.
+const SCOUT_CAM_OPEN_SPACING: f32 = 14.0;
+/// Maximum distance from an unwarded ARAL lane brush at which a bot detours into the brush to
+/// place its VisionTotem inside brush rather than on open lane ground.
+const ARAL_BRUSH_WARD_DETOUR_RANGE: f32 = 18.0;
+/// Maximum sight radius to detect a nearby stealthed enemy hero requiring immediate open-ground
+/// VisionTotem reveal when outside brush.
+const STEALTH_COUNTER_WARD_RADIUS: f32 = 12.0;
 
 /// Clamps `x` into `[0.0, 1.0]`, mapping non-finite inputs safely to `0.0`.
 #[inline]
@@ -1059,6 +1080,96 @@ impl Room<'_> {
         out
     }
 
+    fn bot_scout_cam_instance(&self, caster: usize) -> Option<u32> {
+        let e = &self.entities[caster];
+        e.aral_inventory
+            .as_ref()
+            .and_then(|inv| {
+                inv.slots()
+                    .iter()
+                    .flatten()
+                    .find(|item| item.template == crate::AralStarter::VisionTotem.grant().template)
+                    .map(|item| item.instance)
+            })
+            .or_else(|| {
+                e.inventory
+                    .iter()
+                    .find(|h| {
+                        matches!(
+                            h.kind,
+                            BasicItem::ScoutPak | BasicItem::ScoutTuff | BasicItem::SuperScout2000
+                        )
+                    })
+                    .map(|h| h.instance)
+            })
+    }
+
+    fn has_allied_scout_cam_near(&self, team: u8, point: Position, radius: f32) -> bool {
+        self.vision_devices().any(|v| {
+            v.team == team
+                && v.kind == crate::VisionDeviceKind::ScoutCam
+                && v.point.dist(point) <= radius
+        })
+    }
+
+    /// Returns the nearest unwarded ARAL lane brush anchor within `max_range` of `caster` when the
+    /// bot holds a ready Scout Cam charge and is not yet standing inside brush.
+    pub(crate) fn aral_brush_ward_target_within(
+        &self,
+        caster: usize,
+        max_range: f32,
+    ) -> Option<Position> {
+        if !matches!(self.layout, crate::ecs::rules::Layout::Aral { .. })
+            || self.native_navigation.is_none()
+        {
+            return None;
+        }
+        let e = &self.entities[caster];
+        if e.kind != Kind::Hero
+            || self.entities.hp(caster) <= 0.0
+            || self.cam_charge_snapshot(caster).0 == 0
+            || self.bot_scout_cam_instance(caster).is_none()
+            || crate::items::actives::is_item_silenced(
+                self.entities.item_runtime(caster),
+                self.tick,
+            )
+        {
+            return None;
+        }
+        let e_pos = self.entities.position(caster);
+        if self.in_brush(e_pos) {
+            return None;
+        }
+        ARAL_LANE_BRUSH_ANCHORS
+            .into_iter()
+            .filter(|&anchor| {
+                let dist = e_pos.dist(anchor);
+                dist <= max_range
+                    && self.in_brush(anchor)
+                    && self.is_position_walkable(anchor)
+                    && !self.point_inside_undefended_enemy_turret(e.team, anchor)
+                    && !self.has_allied_scout_cam_near(e.team, anchor, SCOUT_CAM_BRUSH_SPACING)
+            })
+            .min_by(|a, b| e_pos.dist(*a).total_cmp(&e_pos.dist(*b)))
+    }
+
+    /// Returns the nearest unwarded ARAL lane brush anchor within detour range so a bot can step
+    /// into brush and deploy its VisionTotem cleanly inside brush.
+    pub(crate) fn aral_brush_ward_target(&self, caster: usize) -> Option<Position> {
+        self.aral_brush_ward_target_within(caster, ARAL_BRUSH_WARD_DETOUR_RANGE)
+    }
+
+    fn has_nearby_stealthed_enemy_hero(&self, team: u8, origin: Position) -> bool {
+        (0..self.entities.len()).any(|idx| {
+            let other = &self.entities[idx];
+            other.kind == Kind::Hero
+                && other.team != team
+                && self.entities.hp(idx) > 0.0
+                && self.is_stealthed(idx)
+                && self.entities.position(idx).dist(origin) <= STEALTH_COUNTER_WARD_RADIUS
+        })
+    }
+
     /// Picks a vision-device deployment command when a bot holds one
     /// and no higher-priority combat active item is triggered this tick.
     fn bot_vision_order(
@@ -1081,40 +1192,26 @@ impl Room<'_> {
         let in_brush = self.in_brush(e_pos);
         let contested = mode == MacroMode::ObjectiveContest || threat.nearby_enemy_heroes > 0;
 
-        // 2. Deploy Scout Cam at brush or contested objective when no allied cam is already nearby.
-        if (in_brush || contested) && self.cam_charge_snapshot(caster).0 > 0 {
-            let has_allied_cam = self.vision_devices().any(|v| {
-                v.team == e.team
-                    && v.kind == crate::VisionDeviceKind::ScoutCam
-                    && v.point.dist(e_pos) <= 14.0
-            });
-            if !has_allied_cam {
-                let cam_instance = e
-                    .aral_inventory
-                    .as_ref()
-                    .and_then(|inv| {
-                        inv.slots()
-                            .iter()
-                            .flatten()
-                            .find(|item| {
-                                item.template == crate::AralStarter::VisionTotem.grant().template
-                            })
-                            .map(|item| item.instance)
-                    })
-                    .or_else(|| {
-                        e.inventory
-                            .iter()
-                            .find(|h| {
-                                matches!(
-                                    h.kind,
-                                    BasicItem::ScoutPak
-                                        | BasicItem::ScoutTuff
-                                        | BasicItem::SuperScout2000
-                                )
-                            })
-                            .map(|h| h.instance)
+        // 2. Deploy Scout Cam inside brush whenever standing in an unwarded brush, or on open
+        // ground when contested far from any unwarded ARAL lane brush (or against enemy stealth).
+        if self.cam_charge_snapshot(caster).0 > 0
+            && let Some(instance) = self.bot_scout_cam_instance(caster)
+        {
+            if in_brush {
+                if !self.has_allied_scout_cam_near(e.team, e_pos, SCOUT_CAM_BRUSH_SPACING) {
+                    return Some(Command::DeployVisionTotem {
+                        instance,
+                        point: e_pos,
                     });
-                if let Some(instance) = cam_instance {
+                }
+            } else if contested {
+                let hold_for_aral_brush =
+                    matches!(self.layout, crate::ecs::rules::Layout::Aral { .. })
+                        && self.native_navigation.is_some()
+                        && !self.has_nearby_stealthed_enemy_hero(e.team, e_pos);
+                if !hold_for_aral_brush
+                    && !self.has_allied_scout_cam_near(e.team, e_pos, SCOUT_CAM_OPEN_SPACING)
+                {
                     return Some(Command::DeployVisionTotem {
                         instance,
                         point: e_pos,
@@ -1736,5 +1833,58 @@ mod tests {
         }
         // Verify rich diversity across roles (not collapsing into a single fallback role).
         assert!(role_counts.iter().filter(|&&c| c > 0).count() >= 8);
+    }
+
+    #[test]
+    fn aral_bot_prefers_brush_warding_over_open_ground_vision_totem_spam() {
+        let data = halcyon_data::GameData::builtin();
+        let mut w = World::from_data(23, 6, data).unwrap();
+        w.use_six_human_roster().unwrap();
+        w.use_aral_lane().unwrap();
+        w.install_native_navigation(data.native_maps().unwrap())
+            .unwrap();
+        w.entities[0].bot = true;
+
+        // Open-lane center near mid brushes: bot holds VisionTotem charge instead of dropping on
+        // open ground and targets the nearest unwarded ARAL lane brush.
+        let open_mid = Position { x: 0.0, y: 4.0 };
+        w.entities.set_position(0, open_mid);
+        let threat = ThreatAssessment {
+            nearby_enemy_heroes: 1,
+            ..ThreatAssessment::default()
+        };
+        assert!(
+            w.best_executable_active_item(0, &threat, MacroMode::LanePush, 0.0)
+                .is_none(),
+            "ARAL bot must not spam VisionTotem on open ground when no stealthed enemy is near"
+        );
+        let brush_goal = w
+            .aral_brush_ward_target(0)
+            .expect("ARAL bot near center lane should target an unwarded lane brush");
+        assert!(
+            w.in_brush(brush_goal),
+            "ward target {brush_goal:?} must lie inside brush"
+        );
+
+        // Once inside the brush, bot immediately deploys VisionTotem inside brush.
+        w.entities.set_position(0, brush_goal);
+        assert!(w.aral_brush_ward_target(0).is_none());
+        let cmd = w
+            .best_executable_active_item(0, &ThreatAssessment::default(), MacroMode::LanePush, 0.0)
+            .expect("bot standing in unwarded ARAL brush must deploy VisionTotem");
+        match cmd {
+            Command::DeployVisionTotem { point, .. } => {
+                assert!(
+                    w.in_brush(point),
+                    "deployed VisionTotem point {point:?} must be inside brush"
+                );
+            }
+            other => panic!("expected DeployVisionTotem inside brush, got {other:?}"),
+        }
+        w.command(1, cmd).unwrap();
+        assert!(
+            w.vision_devices()
+                .any(|v| v.kind == crate::VisionDeviceKind::ScoutCam && w.in_brush(v.point))
+        );
     }
 }

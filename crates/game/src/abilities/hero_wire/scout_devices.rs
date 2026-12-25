@@ -10,9 +10,9 @@ use halcyon_protocol::{
     ActorResource, DestroyEntityBody, EntitySpawnBody, EntityStatMask, HealthImpactType,
     MASK_BRUSH, MASK_FULL, MASK_HIDDEN, MASK_NORMAL, MASK_TRUE_SIGHT, MoveAndFaceBody,
     PlayPointAbilityBody, PlayTargetAbilityBody, ResourceChange, VISIBILITY_BIT_BRUSH,
-    VISIBILITY_BIT_STEALTH,
+    VISIBILITY_BIT_STEALTH, VisibilityBody,
 };
-use halcyon_sim::{ItemEvent, VisionDevice, VisionDeviceKind};
+use halcyon_sim::{ItemEvent, Position, VisionDevice, VisionDeviceKind};
 
 const VISION_TOTEM: u32 = halcyon_data::EntityTemplate::VisionTotem.as_raw() as u32;
 const SCOUT_TRAP: u32 = halcyon_data::EntityTemplate::ScoutTrap.as_raw() as u32;
@@ -24,14 +24,37 @@ const TRAP_WINDUP: u64 = TICK_HZ * 6 / 5;
 const VISIBILITY_DELAY: u64 = TICK_HZ / 10;
 const REVEAL_SECONDS: f32 = 2.2;
 const CAM_HIT_WORD: u16 = 5;
+/// Maximum distance at which a living enemy unit standing inside the same brush perceives a
+/// concealed vision device in that brush without true sight (`masks[0] = MASK_BRUSH`).
+const BRUSH_UNIT_SIGHT_RADIUS: f32 = 13.0;
+
+fn enemy_unit_in_same_brush(world: &World, team: u8, pos: Position) -> bool {
+    world.entities.iter_views().any(|ally| {
+        if ally.team != team || ally.hp() <= 0.0 {
+            return false;
+        }
+        let ally_pos = ally.position();
+        if !world.in_brush(ally_pos)
+            || (ally_pos.x - pos.x).hypot(ally_pos.y - pos.y) > BRUSH_UNIT_SIGHT_RADIUS
+        {
+            return false;
+        }
+        let mid = Position {
+            x: (ally_pos.x + pos.x) * 0.5,
+            y: (ally_pos.y + pos.y) * 0.5,
+        };
+        world.in_brush(mid)
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Sight {
     required: u8,
     auxiliary: u8,
     exposed: bool,
-    opponent_normal: bool,
+    opponent_mask: u8,
     opponent_aux: u8,
+    aux_viewer_mask: u8,
     flare_opponent: Option<[u8; 2]>,
 }
 
@@ -62,8 +85,9 @@ impl Sight {
                 },
                 auxiliary: if brush { MASK_TRUE_SIGHT } else { MASK_HIDDEN },
                 exposed,
-                opponent_normal: false,
+                opponent_mask: MASK_HIDDEN,
                 opponent_aux: MASK_HIDDEN,
+                aux_viewer_mask: MASK_HIDDEN,
                 flare_opponent: Some(opponent),
             };
         }
@@ -72,21 +96,48 @@ impl Sight {
         if concealed_since.is_some_and(|start| world.tick >= start + VISIBILITY_DELAY) {
             required |= VISIBILITY_BIT_STEALTH;
         }
-        let enemy_cam_sight = brush && world.has_scout_cam_sight(enemy, device.point);
-        // Official ARAL captures (`8033dd36` #3542/#3871, `b98d3255` #4000/#4204, `ff8a37e1`)
-        // keep `masks[1] = 0` on open ground for VisionTotem/ScoutTrap (`masks[1] = 7` only in
-        // brush) and preserve normal-range enemy sight (`masks[0] = 1`) on stealthed/brush cams
-        // when an opposing unit is within sight without true-sight exposure.
-        let opponent_normal = !exposed
-            && (brush || required & VISIBILITY_BIT_STEALTH != 0)
-            && world.any_ally_within_sight(enemy, device.point);
+        let flare_exposed = device.flare_exposure().is_some();
+        let enemy_true_sight = flare_exposed || world.sees_stealth(enemy, device.point);
+        // Official ARAL captures (`ff8a37e1` #4795..4975/#11198/#18970..19808/#91374,
+        // `8033dd36` #3369..4065/#5212/#5722, `b98d3255`) encode opposing Scout Cam vision in
+        // `masks[1]` (`MASK_TRUE_SIGHT = 7` in brush, `MASK_NORMAL = 1` on open ground) while
+        // `masks[0]` tracks unit normal/brush sight (`0/1/3` in brush, `4/5` on open ground with
+        // cam stealth sight, or `7` under flare/true-sight reveal).
+        let enemy_cam_sight = settled && world.has_scout_cam_sight(enemy, device.point);
+        let opponent_aux = VisibilityBody::aux_mask_from_flags(enemy_cam_sight, brush);
+        let enemy_unit_normal = world.any_ally_within_sight(enemy, device.point);
+        let enemy_unit_brush =
+            brush && enemy_unit_normal && enemy_unit_in_same_brush(world, enemy, device.point);
+        let opponent_mask = if !settled {
+            if !world.in_brush(device.point) && enemy_unit_normal {
+                MASK_NORMAL
+            } else {
+                MASK_HIDDEN
+            }
+        } else if enemy_true_sight {
+            MASK_TRUE_SIGHT
+        } else if brush {
+            let base = VisibilityBody::mask_from_flags(enemy_unit_normal, enemy_unit_brush, false);
+            if exposed && !VisibilityBody::is_visible_with_masks(required, [base, opponent_aux]) {
+                required
+            } else {
+                base
+            }
+        } else if enemy_cam_sight {
+            VisibilityBody::mask_from_flags(enemy_unit_normal, false, true)
+        } else if exposed && (required & VISIBILITY_BIT_STEALTH != 0) {
+            required
+        } else {
+            u8::from(enemy_unit_normal || exposed) * MASK_NORMAL
+        };
         Self {
             required,
             auxiliary: if brush { MASK_TRUE_SIGHT } else { MASK_HIDDEN },
             exposed,
-            opponent_normal,
-            opponent_aux: if enemy_cam_sight {
-                MASK_TRUE_SIGHT
+            opponent_mask,
+            opponent_aux,
+            aux_viewer_mask: if flare_exposed {
+                MASK_BRUSH
             } else {
                 MASK_HIDDEN
             },
@@ -106,18 +157,9 @@ impl Sight {
                     [VISIBILITY_BIT_BRUSH, MASK_HIDDEN]
                 }
             } else if index == 2 - team {
-                if self.exposed {
-                    [self.required, self.opponent_aux]
-                } else if self.opponent_normal || self.opponent_aux != MASK_HIDDEN {
-                    [
-                        u8::from(self.opponent_normal) * MASK_NORMAL,
-                        self.opponent_aux,
-                    ]
-                } else {
-                    [MASK_HIDDEN; 2]
-                }
+                [self.opponent_mask, self.opponent_aux]
             } else {
-                [MASK_HIDDEN; 2]
+                [self.aux_viewer_mask, MASK_HIDDEN]
             };
             Message::actor_visibility(actor, index, self.required, masks)
         })
@@ -821,8 +863,9 @@ mod tests {
                 required,
                 auxiliary,
                 exposed: false,
-                opponent_normal: false,
+                opponent_mask: MASK_HIDDEN,
                 opponent_aux: MASK_HIDDEN,
+                aux_viewer_mask: MASK_HIDDEN,
                 flare_opponent: None,
             };
             check(sight.rows(camera.actor(), 1).nth(2).unwrap(), index);
@@ -1107,7 +1150,7 @@ mod tests {
         assert_eq!(stealthed.required, MASK_NORMAL | VISIBILITY_BIT_STEALTH);
         assert_eq!(stealthed.auxiliary, MASK_HIDDEN);
         assert!(!stealthed.exposed);
-        assert!(stealthed.opponent_normal);
+        assert_eq!(stealthed.opponent_mask, MASK_NORMAL);
         let stealth_rows: Vec<_> = stealthed
             .rows(4379, cam.team)
             .map(|m| halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).unwrap())
@@ -1117,5 +1160,117 @@ mod tests {
             stealth_rows[usize::from(2 - cam.team)].masks,
             [MASK_NORMAL, MASK_HIDDEN]
         );
+    }
+
+    #[test]
+    fn brush_vision_totem_emits_retail_state_7_and_dual_layer_mask_b_7() {
+        let data = halcyon_data::GameData::builtin();
+        let mut world = World::from_data(29, 6, data).unwrap();
+        world.use_six_human_roster().unwrap();
+        world.use_aral_lane().unwrap();
+        world
+            .install_native_navigation(data.native_maps().unwrap())
+            .unwrap();
+
+        let brush_pos = Position { x: 0.4, y: -3.3 };
+        let outside_near = Position { x: 0.4, y: 2.0 };
+        let far_pos = Position { x: -45.0, y: 0.0 };
+        assert!(world.in_brush(brush_pos));
+        assert!(!world.in_brush(outside_near));
+
+        // Park all heroes away from the brush first, then deploy team-0 VisionTotem inside brush.
+        for i in 0..6 {
+            world.entities.set_position(i, far_pos);
+        }
+        world.entities.set_position(0, brush_pos);
+        world
+            .command(
+                1,
+                Command::DeployVisionTotem {
+                    point: brush_pos,
+                    instance: AralStarter::VisionTotem.grant().instance,
+                },
+            )
+            .unwrap();
+        let cam = *world.vision_devices().next().unwrap();
+        assert_eq!(cam.team, 0);
+
+        // 1. Birth (`tick < VISIBILITY_DELAY`): state=1, owner=[15,0], enemy=[0,0].
+        let birth = Sight::current(&world, &cam, None);
+        assert_eq!(birth.required, MASK_NORMAL);
+        let birth_rows: Vec<_> = birth
+            .rows(4701, cam.team)
+            .map(|m| halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).unwrap())
+            .collect();
+        assert_eq!(birth_rows[1].masks, [MASK_FULL, MASK_HIDDEN]);
+        assert_eq!(birth_rows[2].masks, [MASK_HIDDEN, MASK_HIDDEN]);
+
+        // 2. Settled in brush (`state=3`), stealthed in brush (`state=7`): owner=[15,7].
+        let enemy_idx = (0..6).find(|&i| world.entities[i].team == 1).unwrap();
+        let stealth_start = 2 * TICK_HZ - VISIBILITY_DELAY;
+        world.tick = 2 * TICK_HZ;
+        let hidden = Sight::current(&world, &cam, Some(stealth_start));
+        assert_eq!(hidden.required, MASK_TRUE_SIGHT);
+        let hidden_rows: Vec<_> = hidden
+            .rows(4701, cam.team)
+            .map(|m| halcyon_protocol::ModifyVisibilityBody::read_body(&m.body).unwrap())
+            .collect();
+        assert_eq!(hidden_rows[1].masks, [MASK_FULL, MASK_TRUE_SIGHT]);
+        assert_eq!(hidden_rows[2].masks, [MASK_HIDDEN, MASK_HIDDEN]);
+
+        // 3. Enemy hero within normal sight outside brush -> [1, 0]; inside same brush -> [3, 0].
+        world.entities.set_position(enemy_idx, outside_near);
+        let outside = Sight::current(&world, &cam, Some(stealth_start));
+        assert_eq!(
+            (outside.opponent_mask, outside.opponent_aux),
+            (MASK_NORMAL, 0)
+        );
+        world.entities.set_position(enemy_idx, brush_pos);
+        let same_brush = Sight::current(&world, &cam, Some(stealth_start));
+        assert_eq!(
+            (same_brush.opponent_mask, same_brush.opponent_aux),
+            (MASK_BRUSH, 0)
+        );
+        assert!(!VisibilityBody::is_visible_with_masks(
+            same_brush.required,
+            [same_brush.opponent_mask, same_brush.opponent_aux]
+        ));
+
+        // 4. Opposing VisionTotem placed in the same brush reveals cam via `masks[1] = 7`
+        // (`[0,7]` far, `[1,7]` outside unit, `[3,7]` same-brush unit; ff8a37e1 #18987..#19808).
+        world
+            .command(
+                world.entities[enemy_idx].id,
+                Command::DeployVisionTotem {
+                    point: brush_pos,
+                    instance: AralStarter::VisionTotem.grant().instance,
+                },
+            )
+            .unwrap();
+        let exposed_same_brush = Sight::current(&world, &cam, Some(stealth_start));
+        assert!(exposed_same_brush.exposed);
+        assert_eq!(
+            (
+                exposed_same_brush.opponent_mask,
+                exposed_same_brush.opponent_aux
+            ),
+            (MASK_BRUSH, MASK_TRUE_SIGHT)
+        );
+        world.entities.set_position(enemy_idx, outside_near);
+        let exposed_outside = Sight::current(&world, &cam, Some(stealth_start));
+        assert_eq!(
+            (exposed_outside.opponent_mask, exposed_outside.opponent_aux),
+            (MASK_NORMAL, MASK_TRUE_SIGHT)
+        );
+        world.entities.set_position(enemy_idx, far_pos);
+        let exposed_far = Sight::current(&world, &cam, Some(stealth_start));
+        assert_eq!(
+            (exposed_far.opponent_mask, exposed_far.opponent_aux),
+            (MASK_HIDDEN, MASK_TRUE_SIGHT)
+        );
+        assert!(VisibilityBody::is_visible_with_masks(
+            exposed_far.required,
+            [exposed_far.opponent_mask, exposed_far.opponent_aux]
+        ));
     }
 }

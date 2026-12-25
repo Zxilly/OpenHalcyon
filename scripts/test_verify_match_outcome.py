@@ -422,12 +422,16 @@ class Outcomes(unittest.TestCase):
         verify([settings, *packets, grant, activation, *revealed, *end])
         bad_source = record(0x043E, aura[2].replace(b"\x05\xdf", b"\x05\xde"))
         bad_aura = record(0x043E, aura[2].replace(b"\x01\x1f", b"\x00\x18"))
-        hidden = record(0x042B, bytes.fromhex("00000c6a01030007000000000000"))
+        hidden = record(0x042B, bytes.fromhex("00000c6a01030000000000000000"))
+        hidden_outside = record(0x042B, bytes.fromhex("00000c6a01030100000000000000"))
+        hidden_stealth = record(0x042B, bytes.fromhex("00000c6a01070300000000000000"))
         for invalid in (
             [settings, *packets, *revealed],
             [settings, *packets, grant, camera, bad_source, neutral, exposed],
             [settings, *packets, grant, camera, bad_aura, neutral, exposed],
             [settings, *packets, grant, camera, aura, neutral, hidden, exposed],
+            [settings, *packets, grant, camera, aura, neutral, hidden_outside, exposed],
+            [settings, *packets, grant, camera, aura, neutral, hidden_stealth, exposed],
             [settings, *packets, grant, camera, aura, neutral, fresh, *revealed],
             [settings, *packets, grant, camera, aura, neutral, friendly, exposed],
             [settings, *packets, grant, camera, *revealed],
@@ -445,16 +449,26 @@ class Outcomes(unittest.TestCase):
         report[66:68] = bytes((2, 1))
         swapped = bytearray(camera[2])
         swapped[121] = 1
-        for required, auxiliary in ((1, 1), (5, 1), (7, 7)):
+        for required, mask, owner_aux, enemy_aux in (
+            (1, 1, 1, 1),
+            (5, 5, 1, 1),
+            (5, 4, 0, 1),
+            (3, 0, 7, 7),
+            (3, 3, 7, 0),
+            (7, 1, 7, 7),
+            (7, 3, 7, 7),
+            (7, 7, 7, 7),
+            (7, 7, 7, 0),
+        ):
             rows = [
                 record(
                     0x042B,
-                    struct.pack(">I4B6x", 3178, team, required, mask, aux),
+                    struct.pack(">I4B6x", 3178, team, required, row_mask, aux),
                 )
-                for team, mask, aux in (
+                for team, row_mask, aux in (
                     (0, 0, 0),
-                    (1, 15, auxiliary),
-                    (2, required, auxiliary),
+                    (1, 15, owner_aux),
+                    (2, mask, enemy_aux),
                 )
             ]
             verify(

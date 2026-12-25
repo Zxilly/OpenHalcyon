@@ -247,12 +247,22 @@ class CameraDeclaration:
         elif op == OP_MOD_VIS:
             _, viewer, required, mask, auxiliary = VISIBILITY.unpack_from(body)
             if viewer == 3 - self.team:
-                # Sight::current starts with zero auxiliary sight. Only
-                # the first enemy row can establish an already settled device.
+                # Sight::current starts with zero auxiliary sight at birth (`state=1, aux=0`).
+                # Official ARAL captures (`ff8a37e1` #18987/#19002/#19376/#19808, `8033dd36`
+                # #3767/#4059/#5212/#5722) expose settled cameras via dual-layer
+                # `(mask | auxiliary) & required == required` (e.g. `[0/1/3/7, 7]` or `[3/7, 0]`
+                # in brush, `[4/5, 1]` or `[7, 0]` once stealthed on open ground).
+                base_sight = required & ~STEALTH_BIT
+                settled_aux = SETTLED_CAMERA_SIGHT.get(base_sight)
+                valid_aux = auxiliary == settled_aux or (
+                    auxiliary == 0
+                    and (base_sight == BRUSH_SIGHT or bool(required & STEALTH_BIT))
+                )
                 self.revealed = (
                     self.aura
-                    and mask == required
-                    and auxiliary == SETTLED_CAMERA_SIGHT.get(required & ~STEALTH_BIT)
+                    and settled_aux is not None
+                    and valid_aux
+                    and ((mask | auxiliary) & required) == required
                 )
             elif viewer > 3 - self.team:
                 self.revealed = False
