@@ -4009,10 +4009,27 @@ impl Room<'_> {
                 .as_deref()
                 .is_some_and(|blitz| blitz.variant == crate::map_blitz::BlitzVariant::Standard);
             let five_v_five_hero = is_hero && self.is_5v5_enabled();
-            if is_hero && standard_blitz {
-                if self.state.tick.is_multiple_of(TICK_HZ) && vitals.hp < vitals.max_hp {
+            // The client learns passive regeneration from one report a second.
+            // Halcyon Fold and SoloMid heroes gain it on that same tick, so damage,
+            // casts and item resizes inside a second start from the pools it shows.
+            // 5v5 shares the layout but pulses through its own path.
+            let lane_pulse = is_hero
+                && !five_v_five_hero
+                && self.hero_kit_enabled()
+                && self.state.blitz.is_none()
+                && matches!(
+                    self.state.layout,
+                    Layout::HalcyonFold { .. } | Layout::SoloMid { .. }
+                );
+            if is_hero && (standard_blitz || lane_pulse) {
+                let pulse = if standard_blitz { regen + 20. } else { regen };
+                if self.state.tick > 0
+                    && self.state.tick.is_multiple_of(TICK_HZ)
+                    && pulse > 0.
+                    && vitals.hp < vitals.max_hp
+                {
                     let before = vitals.hp;
-                    vitals.hp = (vitals.hp + regen + 20.).min(vitals.max_hp);
+                    vitals.hp = (vitals.hp + pulse).min(vitals.max_hp);
                     events.push(
                         ProgressionEvent::HealthRegenerated {
                             id: e.id,
@@ -4024,32 +4041,7 @@ impl Room<'_> {
             } else if !five_v_five_hero
                 && (e.kind == Kind::Minion || (is_hero && !self.uses_aral_regen()))
             {
-                let before = vitals.hp;
                 vitals.hp = (vitals.hp + regen / TICK_HZ as f32).min(vitals.max_hp);
-                // In 3v3 Halcyon Fold and SoloMid (with hero kits), accumulate
-                // exact per-tick passive HP gains and publish them at 1 Hz so
-                // live TCP clients never drift on mid-second damage or top-offs.
-                if is_hero
-                    && self.hero_kit_enabled()
-                    && matches!(
-                        self.state.layout,
-                        Layout::HalcyonFold { .. } | Layout::SoloMid { .. }
-                    )
-                    && regen > 0.
-                {
-                    let id = e.id;
-                    let gained = (vitals.hp - before).max(0.);
-                    if gained > 0. {
-                        self.entities.combat_clock_mut(i).pending_hp_regen += gained;
-                    }
-                    if self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ) {
-                        let delta =
-                            std::mem::take(&mut self.entities.combat_clock_mut(i).pending_hp_regen);
-                        if delta > 0. {
-                            events.push(ProgressionEvent::HealthRegenerated { id, delta }.into());
-                        }
-                    }
-                }
             }
             let e = &self.entities[i];
             let fountain = is_hero
@@ -4114,9 +4106,11 @@ impl Room<'_> {
                         .physiology
                         .map_or(2.0, |p| p.energy_regen + levels * p.energy_regen_growth);
                 let report = self.state.tick > 0 && self.state.tick.is_multiple_of(TICK_HZ);
-                // Standard Blitz restores both bars once a second. A cast reports
+                // These modes restore both bars once a second. A cast reports
                 // its absolute energy, so hidden partial gains would count twice.
-                let restored = if !standard_blitz {
+                let energy_pulse =
+                    standard_blitz || (lane_pulse && self.actor_secondary_resource(e.id).is_none());
+                let restored = if !energy_pulse {
                     energy_regen_per_sec / TICK_HZ as f32
                 } else if report {
                     energy_regen_per_sec
@@ -4138,7 +4132,7 @@ impl Room<'_> {
                 {
                     let id = e.id;
                     let gained = (vitals.energy - energy_before).max(0.);
-                    let delta = if standard_blitz {
+                    let delta = if energy_pulse {
                         gained
                     } else {
                         if gained > 0. {

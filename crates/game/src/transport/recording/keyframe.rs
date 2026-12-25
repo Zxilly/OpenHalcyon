@@ -3471,6 +3471,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fold_seek_keeps_anonymous_slow_until_the_live_restoration() {
+        let (_rooms, _, shared, _rx, _) =
+            crate::protocol_invariants_tests::confirm_solo_room("standard_bots_solo", None, None);
+        let mut room = shared.lock().unwrap();
+        let sent = room.scene_views[0].mirror.get_mut(1).unwrap();
+        sent.move_speed_base = 3.7;
+        sent.move_speed_pct = -0.6;
+        let snapshot = Snapshot::capture(&room, 0, 190 * TICK_HZ);
+        let hero = snapshot
+            .actors
+            .iter()
+            .filter(|m| m.is(Opcode::HeroSpawn))
+            .map(|m| HeroSpawnBody::read_unpadded_or_padded(&m.body).unwrap())
+            .find(|h| h.actor == 1500)
+            .unwrap();
+        assert_eq!(hero.move_speed_pct, -0.6);
+    }
+
+    #[tokio::test]
     async fn blitz_seek_reconciles_public_items_without_regranting_known_instances() {
         let (_rooms, _, shared, _rx, _) =
             crate::protocol_invariants_tests::confirm_solo_room("blitz_bots_solo", None, None);

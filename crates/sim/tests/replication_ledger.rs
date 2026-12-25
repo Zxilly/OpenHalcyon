@@ -1743,7 +1743,7 @@ fn death_respawn_dead_level_up_and_alpha_reboot_stay_accounted() {
                 format!("{arena:?} AlphaReboot(destroy={destroy_during_reboot})"),
             );
 
-            // Step 12 ticks mid-second (accumulates pending HP/Energy regen on HalcyonFold!).
+            // Step 12 ticks mid-second, between two passive regen pulses.
             for _ in 0..12 {
                 run.step();
             }
@@ -2042,4 +2042,44 @@ fn turret_camp_minion_bounties_and_ambient_gold_stay_accounted() {
         "turret / jungle camp / minion bounty & ambient gold drift:\n{}",
         mismatches.join("\n")
     );
+}
+
+/// A Fold client learns passive regeneration from one report a second, so the
+/// authoritative bars must hold still in between instead of running ahead.
+#[test]
+fn halcyon_fold_passive_regen_moves_the_bars_only_when_it_is_published() {
+    let mut world = Arena::HalcyonFold.world();
+    let id = world.entities[SUBJECT].id;
+    world
+        .entities
+        .set_position(SUBJECT, Position { x: 0., y: 0. });
+    world.entities.set_max_hp(SUBJECT, DRAINED_MAX_HP);
+    world.entities.set_hp(SUBJECT, DRAINED_HP);
+    world.entities.set_energy(SUBJECT, 0.);
+    let mut bars = (DRAINED_HP, 0.);
+    let (mut hp_reports, mut energy_reports) = (Vec::new(), Vec::new());
+    for _ in 0..3 * TICK_HZ {
+        for event in world.step() {
+            match event {
+                Event::Progression(ProgressionEvent::HealthRegenerated { id: actor, delta })
+                    if actor == id =>
+                {
+                    bars.0 += delta;
+                    hp_reports.push(world.tick);
+                }
+                Event::Progression(ProgressionEvent::EnergyRestored {
+                    id: actor, amount, ..
+                }) if actor == id => {
+                    bars.1 += amount;
+                    energy_reports.push(world.tick);
+                }
+                _ => {}
+            }
+        }
+        assert!((world.entities.hp(SUBJECT) - bars.0).abs() < BAR_TOLERANCE);
+        assert!((world.entities.energy(SUBJECT) - bars.1).abs() < BAR_TOLERANCE);
+    }
+    let seconds = [TICK_HZ, 2 * TICK_HZ, 3 * TICK_HZ];
+    assert_eq!(hp_reports, seconds);
+    assert_eq!(energy_reports, seconds);
 }

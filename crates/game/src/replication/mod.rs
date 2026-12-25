@@ -1103,11 +1103,16 @@ impl Room {
         let tick = self.world.tick;
         let mut combined_per_seat: Vec<Option<(u8, Batch)>> = Vec::with_capacity(seat_frames.len());
         let standard_blitz = self.is_standard_blitz();
-        let hp_cap_world = (self.world.is_aral_lane() || standard_blitz).then_some(&self.world);
+        let fold_solo_bots = matches!(
+            self.known_queue,
+            Some(KnownQueue::StandardBotsSolo | KnownQueue::SoloBotsFold)
+        );
+        let reconciles_hp = standard_blitz || fold_solo_bots;
+        let hp_cap_world = (self.world.is_aral_lane() || reconciles_hp).then_some(&self.world);
         for (seat_idx, mut frame) in seat_frames.into_iter().enumerate() {
             // Leave room for HP reconciliation after observed impacts and
             // before the final cleanup/clock phase.
-            let cleanup = if standard_blitz {
+            let cleanup = if reconciles_hp {
                 std::mem::take(&mut frame.phase5_cleanup_clock)
             } else {
                 Vec::new()
@@ -1143,8 +1148,10 @@ impl Room {
                 if self.known_queue == Some(KnownQueue::SoloBots) && self.world.is_5v5_enabled() {
                     view.mirror.observe_rise_frame(&self.world, &combined);
                 }
-                if standard_blitz && self.seats[seat_idx].gameplay_peer().is_some() {
-                    view.mirror.observe_published_walks(&self.world);
+                if reconciles_hp && self.seats[seat_idx].gameplay_peer().is_some() {
+                    if standard_blitz {
+                        view.mirror.observe_published_walks(&self.world);
+                    }
                     hero_progress::reconcile_hp(&self.world, &mut view.mirror, &mut combined);
                 }
                 view.mirror.observe_flush(&cleanup, tick);
