@@ -277,6 +277,71 @@ async fn boomstick_clears_witnessed_overrides_on_fog_death_before_an_unready_rev
 }
 
 #[tokio::test]
+async fn enemy_bars_are_restored_when_a_seen_hero_leaves_fog() {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    use halcyon_sim::TICK_HZ;
+    const ENEMY: usize = 3;
+    const HIDDEN_HP: f32 = 321.;
+    const HIDDEN_ENERGY: f32 = 123.;
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world
+        .select_hero(ENEMY, "Gwen", halcyon_data::GameData::builtin())
+        .unwrap();
+    room.world.enable_builtin_hero_kits();
+    let enemy = room.world.entities[ENEMY].id;
+    let actor = u32::from(wire_id(enemy));
+    let team = room.world.entities[0].team;
+    let far = room.world.entities.position(0);
+    let near = room.world.entities.position(ENEMY);
+    assert!(room.world.entities.max_energy(ENEMY) > HIDDEN_ENERGY);
+    let mut rx = connect(&mut room, 0);
+    let opening = aral::opening(&mut room, 0, Some(team));
+    room.scene_views[0].declarations(&opening);
+    room.scene_views[0].mirror.mask_aral_roster(team);
+    let mut bars = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .filter_map(|m| ResourceChange::read(&m))
+            .filter(|c| c.actor == actor)
+            .map(|c| (c.index, c.set_mode, c.value))
+            .collect::<Vec<_>>()
+    };
+    let mirrored = |room: &Room| {
+        let sent = room.scene_views[0].mirror.get(enemy).unwrap();
+        (sent.last_visible_tick.is_some(), sent.last_known_hp)
+    };
+    room.world.tick = 30 * TICK_HZ;
+    room.world.entities.set_position(0, near);
+    room.replicate(&[]);
+    assert!(room.visible[usize::from(team)].contains(&enemy));
+    assert!(mirrored(&room).0, "the next reveal is not a masked rejoin");
+    bars();
+
+    room.world.entities.set_position(0, far);
+    room.replicate(&[]);
+    assert!(!room.visible[usize::from(team)].contains(&enemy));
+    room.world.entities.set_hp(ENEMY, HIDDEN_HP);
+    room.world.entities.set_energy(ENEMY, HIDDEN_ENERGY);
+    room.replicate(&[]);
+    assert!(bars().is_empty());
+    assert!(mirrored(&room).0);
+
+    room.world.entities.set_position(0, near);
+    room.replicate(&[]);
+    assert_eq!(
+        bars(),
+        [
+            (ActorResource::Hp.raw(), 1, HIDDEN_HP),
+            (ActorResource::Energy.raw(), 1, HIDDEN_ENERGY),
+        ]
+    );
+    assert_eq!(mirrored(&room).1, room.world.entities.view(ENEMY).hp());
+}
+
+#[tokio::test]
 async fn skedaddle_in_fog_restores_only_remaining_speed_once_on_reveal() {
     use halcyon_protocol::{BuffDefinition, BuffPrefix, Fields, FlyoutText};
     use halcyon_sim::{AbilitySlot, CastTarget, Command, TICK_HZ};

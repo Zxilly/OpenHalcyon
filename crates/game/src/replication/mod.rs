@@ -1554,9 +1554,9 @@ impl Room {
                         reveal.push(row.message(actor_id, viewer_team));
                     }
                     view.mirror.observe_batch(&reveal[start..], tick);
-                    // Only a masked rejoin needs to replace placeholder bars.
-                    // Restore them after any impacts on this tick.
-                    if masked {
+                    // Restore public bars whenever a masked or previously hidden
+                    // ARAL enemy enters sight, after any impacts on this tick.
+                    if aral_enemy {
                         hero_progress::append_revealed_bars(
                             &mut seat_frames[seat].phase5_cleanup_clock,
                             hero,
