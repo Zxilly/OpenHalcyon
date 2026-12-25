@@ -9436,8 +9436,21 @@ async fn amael_death_during_super_punch_windup_retires_both_grants_without_cance
             |e| matches!(e, Event::Lifecycle(LifecycleEvent::Death { id, .. }) if *id == source)
         ));
         let frames = aral_ability_frames(room, &death);
-        assert!(room.ability_wire.recasts.is_empty());
-        assert!(room.ability_wire.sim_buffs.is_empty());
+        // Randomly drafted allies can hold passive grants of their own.
+        assert!(
+            !room
+                .ability_wire
+                .recasts
+                .iter()
+                .any(|r| r.caster_id == source)
+        );
+        assert!(
+            !room
+                .ability_wire
+                .sim_buffs
+                .keys()
+                .any(|&(target, _)| target == source)
+        );
         assert!(!cancelled_buffs(&frames, actor).any(|id| instances.contains(&id)));
     });
 }
@@ -10263,6 +10276,110 @@ fn tick_messages(room: &Room, state: &mut AbilityWireState, events: &[Event]) ->
         .chain(frames.impact_and_cleanup)
         .flat_map(|(_, messages)| messages)
         .collect()
+}
+
+/// `(position in its batch, message)` of every energy change in the cast stage.
+fn cast_energy_changes(frames: &AbilityTickFrames, actor: u32) -> Vec<(usize, &Message)> {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    frames
+        .cast_and_launch
+        .iter()
+        .flat_map(|(_, batch)| batch.iter().enumerate())
+        .filter(|(_, m)| {
+            ResourceChange::read(m)
+                .is_some_and(|c| c.actor == actor && c.index == ActorResource::Energy.raw())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn rise_release_debit_leads_its_cast_frame() {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    const COST: f32 = 55.;
+    for hero in [EntityTemplate::Skaarf, EntityTemplate::Skye] {
+        let (shared, _owner, _ally, _enemy) =
+            setup_5v5_room_with_two_peers(hero.as_raw(), 244, 243);
+        let room = shared.lock().unwrap();
+        assert!(room.world.is_5v5_enabled());
+        let source = room.world.entities[0].id;
+        let actor = u32::from(wire_id(source));
+        let released = Event::Combat(CombatEvent::CastReleased {
+            source,
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(room.world.entities.position(5)),
+            energy_spent: Some(COST),
+        });
+        let mut state = AbilityWireState::default();
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[released],
+        );
+        let debit = ResourceChange {
+            actor,
+            value: -COST,
+            index: ActorResource::Energy.raw(),
+            set_mode: 0,
+            flags: [1, 0],
+        }
+        .message();
+        assert_eq!(
+            cast_energy_changes(&frames, actor),
+            [(0, &debit)],
+            "{hero:?}"
+        );
+        assert_eq!(state.deferred_energy(source), 0.);
+    }
+}
+
+#[tokio::test]
+async fn blitz_release_sets_energy_for_controller_owned_primaries() {
+    use halcyon_protocol::{ActorResource, ResourceChange};
+    const REMAINING: f32 = 1_500.;
+    for hero in [
+        EntityTemplate::Skye,
+        EntityTemplate::Lyra,
+        EntityTemplate::Amael,
+    ] {
+        let (shared, _owner, _ally, _enemy) =
+            setup_room_with_two_peers(KnownQueue::BlitzBotsSolo, hero.as_raw(), 244, 243);
+        let mut room = shared.lock().unwrap();
+        assert!(!room.world.is_5v5_enabled());
+        room.world.entities.set_energy(0, REMAINING);
+        assert!(REMAINING < room.world.entities.max_energy(0));
+        let source = room.world.entities[0].id;
+        let actor = u32::from(wire_id(source));
+        let released = Event::Combat(CombatEvent::CastReleased {
+            source,
+            slot: AbilitySlot::A,
+            target: CastTarget::Point(room.world.entities.position(3)),
+            energy_spent: Some(55.),
+        });
+        let mut state = AbilityWireState::default();
+        let frames = collect_tick_frames(
+            &room.world,
+            &mut state,
+            &room.seats,
+            &room.scene_views,
+            &[released],
+        );
+        let bar = ResourceChange {
+            actor,
+            value: REMAINING,
+            index: ActorResource::Energy.raw(),
+            set_mode: 1,
+            flags: [1, 0],
+        }
+        .message();
+        let sent: Vec<_> = cast_energy_changes(&frames, actor)
+            .into_iter()
+            .map(|(_, m)| m)
+            .collect();
+        assert_eq!(sent, [&bar], "{hero:?}");
+        assert_eq!(state.deferred_energy(source), 0.);
+    }
 }
 
 fn cleared_override_keys(messages: &[Message]) -> Vec<u32> {

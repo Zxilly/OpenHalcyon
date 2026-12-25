@@ -3879,6 +3879,28 @@ fn resolve_cast_parts(
     (spec.projectile, spec.buffs)
 }
 
+fn append_blitz_energy_set(
+    world: &World,
+    actor: halcyon_sim::ActorView<'_>,
+    caster_wire: u32,
+    slot: AbilitySlot,
+    batch: &mut Vec<Message>,
+) {
+    // Rise sends the debit alone: c65272bb never sets the energy bar.
+    if !world.is_5v5_enabled()
+        && actor.type_id != EntityTemplate::Rona.as_raw()
+        && world.actor_secondary_resource(actor.id).is_none()
+        && actor.max_energy() > 0.0
+        && (slot == AbilitySlot::C || actor.energy() < actor.max_energy())
+    {
+        batch.push(packets::resource_set(
+            caster_wire,
+            halcyon_protocol::ActorResource::Energy,
+            actor.energy(),
+        ));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn collect_cast_release_followup(
     world: &World,
@@ -4365,6 +4387,9 @@ fn collect_cast_release_followup(
                 Some(EntityTemplate::Skye | EntityTemplate::Lyra | EntityTemplate::Amael)
             ))
     {
+        if scope != ProjectileScope::Aral {
+            append_blitz_energy_set(world, actor, caster_wire, slot, &mut batch);
+        }
         if !batch.is_empty() {
             frames.cast_and_launch.push((
                 TargetedDelivery::VisibleTo {
@@ -4484,19 +4509,7 @@ fn collect_cast_release_followup(
 
     sync_dual_form_override(&mut batch, state, source, actor.type_id, new_form);
 
-    // Rise sends the debit alone: c65272bb never sets the energy bar.
-    if !world.is_5v5_enabled()
-        && actor.type_id != EntityTemplate::Rona.as_raw()
-        && world.actor_secondary_resource(source).is_none()
-        && actor.max_energy() > 0.0
-        && (slot == AbilitySlot::C || actor.energy() < actor.max_energy())
-    {
-        batch.push(packets::resource_set(
-            caster_wire,
-            halcyon_protocol::ActorResource::Energy,
-            actor.energy(),
-        ));
-    }
+    append_blitz_energy_set(world, actor, caster_wire, slot, &mut batch);
 
     if !batch.is_empty() {
         frames.cast_and_launch.push((
@@ -6144,9 +6157,14 @@ fn collect_event_frames(
                 source,
                 slot,
                 target,
-                ..
+                energy_spent,
             }) => {
                 let dslot = data_slot(slot);
+                if world.is_5v5_enabled()
+                    && let Some(cost) = energy_spent
+                {
+                    state.cast_payments.insert((source, dslot), cost);
+                }
                 if cast_released_slots.insert((source, dslot)) {
                     let emit_play = state.cast_started.remove(&(source, dslot)).is_none();
                     collect_cast_release_followup(
