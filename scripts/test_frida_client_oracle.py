@@ -1,0 +1,667 @@
+#!/usr/bin/env python3
+"""Offline tests for the Frida client oracle. No client or game window is needed."""
+
+import io
+import json
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import frida_client_oracle as oracle  # noqa: E402
+import verify_wire_contract as wire  # noqa: E402
+from frida_client_oracle import ClientRva, ComparedField, HeroSpawnOffset  # noqa: E402
+
+HERO = 1500
+ENEMY = 1501
+SLOT = 3
+TEMPLATE = 244
+GROWTH = {TEMPLATE: oracle.LevelGrowth(100.0, 40.0)}
+CLIENT_EPOCH_MS = 1_700_000_000_000.0
+PERSISTENT_BUFF = 7001
+TIMED_BUFF = 7002
+UNLISTED_DEFINITION = 60000
+HALF_MINUS_ONE = 0xBC00
+HALF_FIVE = 0x4500
+
+
+def hero_spawn(actor=HERO, hp=800.0, max_hp=1000.0, energy=300.0, max_energy=400.0,
+               barrier=0.0, position=(10.0, 1.0, 20.0)):
+    body = bytearray(746)
+
+    def put(form, offset, *values):
+        struct.pack_into(form, body, offset, *values)
+
+    put(">I", HeroSpawnOffset.TEMPLATE, TEMPLATE)
+    put(">I", HeroSpawnOffset.ACTOR, actor)
+    put(">3f", HeroSpawnOffset.POSITION, *position)
+    put(">2f", HeroSpawnOffset.HP, hp, max_hp)
+    put(">2f", HeroSpawnOffset.ENERGY, energy, max_energy)
+    put(">f", HeroSpawnOffset.LEVEL, 1.0)
+    put(">f", HeroSpawnOffset.BARRIER, barrier)
+    body[HeroSpawnOffset.SLOT] = SLOT
+    return bytes(body)
+
+
+def resource(value, index, set_mode=0, actor=HERO):
+    return struct.pack(">IfBBBB", actor, value, index, set_mode, 0, 0)
+
+
+def attribute(value, index=0, layer=1, set_mode=0, actor=HERO):
+    return struct.pack(">IIfBBB", actor, 0xFFFFFFFF, value, index, layer, set_mode)
+
+
+def impact(operand, actor=HERO):
+    return struct.pack(">IIfHBB", actor, ENEMY, operand, 0, 0, 0)
+
+
+def placed(x, y, z, actor=HERO):
+    return struct.pack(">I3fB", actor, x, y, z, 0)
+
+
+def grant(instance, definition=UNLISTED_DEFINITION, duration=HALF_MINUS_ONE, source=HERO):
+    return struct.pack(">IIHIH", HERO, source, duration, instance, definition)
+
+
+def record(at, opcode, body):
+    return wire.VGR_HEADER.pack(at, len(body) + 2, opcode) + body
+
+
+def model_of(*records):
+    model = oracle.WireHeroModel(GROWTH)
+    for at, opcode, body in records:
+        model.apply(at, opcode, body)
+    return model
+
+
+def client_row(**changes):
+    row = {
+        "actor_id": HERO, "pos": [10.0, 1.0, 20.0], "hp": 800.0, "max_hp": 1000.0,
+        "energy": 300.0, "max_energy": 400.0, "barrier": 0.0, "fortified": 0.0,
+        "gold": 0.0, "level": 1, "active_buffs": [],
+    }
+    row.update(changes)
+    return row
+
+
+def client_ms(at):
+    return CLIENT_EPOCH_MS + at * 1000.0
+
+
+def snapshot(at, *rows):
+    return {"type": "snapshot", "trigger": "tick", "op": 0, "ts": client_ms(at), "actors": list(rows)}
+
+
+def anchor(at, actor=HERO, op=wire.OP_HERO_SPAWN):
+    return {"type": "anchor", "seq": 1, "ts": client_ms(at), "op": op, "actor_id": actor}
+
+
+RX_ERROR = {"type": "rx_error", "seq": 9, "ts": client_ms(1.0), "opcode": 0x0441, "len": 14, "hex_head": "0441"}
+
+
+def trace_of(*messages):
+    trace = oracle.ClientTrace()
+    for message in messages:
+        trace.ingest(message)
+    return trace
+
+
+def pe_image(machine=oracle.PE_MACHINE_I386, image_base=oracle.CLIENT_IMAGE_BASE, text_size=0x00E08C6C):
+    raw = bytearray(0x400)
+    raw[:2] = b"MZ"
+    struct.pack_into("<I", raw, 0x3C, 0x80)
+    raw[0x80:0x84] = b"PE\0\0"
+    struct.pack_into("<HH", raw, 0x84, machine, 2)
+    struct.pack_into("<H", raw, 0x80 + 20, 0xE0)
+    optional = 0x80 + 24
+    struct.pack_into("<H", raw, optional, oracle.PE32_MAGIC)
+    struct.pack_into("<I", raw, optional + 28, image_base)
+    struct.pack_into("<8sII", raw, optional + 0xE0, b".text", text_size, 0x1000)
+    struct.pack_into("<8sII", raw, optional + 0xE0 + 40, b".data", 0x007EF884, 0x014FE000)
+    return bytes(raw)
+
+
+class ClientBuildTests(unittest.TestCase):
+    def test_expected_layout_is_accepted(self):
+        oracle.validate_layout(oracle.parse_pe(pe_image()))
+
+    def test_other_layouts_are_refused(self):
+        for raw, reason in (
+            (pe_image(machine=0x8664), "machine"),
+            (pe_image(image_base=0x10000000), "image base"),
+            (pe_image(text_size=0x1000), "outside .text"),
+            (b"MZ", "truncated"),
+            (b"not a PE", "MZ signature"),
+        ):
+            with self.subTest(reason), self.assertRaisesRegex(oracle.ClientBuildError, reason):
+                oracle.validate_layout(oracle.parse_pe(raw))
+
+    def test_another_build_is_refused_by_hash(self):
+        with tempfile.TemporaryDirectory() as folder:
+            client = Path(folder) / "Vainglory.exe"
+            client.write_bytes(pe_image())
+            with self.assertRaisesRegex(oracle.ClientBuildError, "SHA-256"):
+                oracle.verify_client(client)
+            with self.assertRaisesRegex(oracle.ClientBuildError, "not found"):
+                oracle.verify_client(client.with_name("missing.exe"))
+
+    @unittest.skipUnless(oracle.DEFAULT_CLIENT.is_file(), "the 4.13.0 client is not on this machine")
+    def test_installed_client_is_the_supported_build(self):
+        self.assertEqual(oracle.verify_client(oracle.DEFAULT_CLIENT), oracle.CLIENT_SHA256)
+
+    def test_agent_and_runner_use_the_same_addresses(self):
+        source = oracle.AGENT_PATH.read_text(encoding="utf-8")
+        table = re.search(r"const Rva = Object\.freeze\(\{(.*?)\}\)", source, re.S).group(1)
+        agent = {name: int(value, 16) for name, value in re.findall(r"(\w+): (0x[0-9A-F]+)", table)}
+        self.assertEqual(agent, {rva.name: int(rva) for rva in ClientRva})
+
+
+class TraceTests(unittest.TestCase):
+    def test_every_message_kind_is_ingested(self):
+        trace = trace_of(
+            anchor(0.0), snapshot(0.0, client_row(active_buffs=[5])), RX_ERROR,
+            {"type": "counters", "ts": 0, "rx_total": 3, "opcode_counts": {"1011": 2, "1054": 1}},
+            {"type": "agent_error", "ts": 0, "context": "dump", "message": "access violation"},
+            {"type": "buff_diagnostic", "ts": 0},
+        )
+        self.assertEqual(trace.snapshots[0].actors[0].active_buffs, {5})
+        self.assertEqual(trace.rx_errors[0].opcode, 0x0441)
+        self.assertEqual(trace.opcode_counts, {0x03F3: 2, 0x041E: 1})
+        self.assertEqual(trace.rx_total, 3)
+        self.assertEqual(trace.agent_errors, ["dump: access violation"])
+
+    def test_malformed_messages_are_rejected(self):
+        for message in ({"type": "surprise"}, {}, {"type": "snapshot", "ts": 1}, {"type": "rx_error"}):
+            with self.subTest(message), self.assertRaises(ValueError):
+                trace_of(message)
+
+    def test_file_errors_name_the_line(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "trace.jsonl"
+            path.write_text(json.dumps(anchor(0.0)) + "\n\n{broken\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "trace.jsonl:3"):
+                oracle.load_trace(path)
+
+    def test_recorder_writes_jsonl_and_alerts_on_decode_errors(self):
+        output, alerts = io.StringIO(), io.StringIO()
+        recorder = oracle.TraceRecorder(output, alerts)
+        recorder.on_message({"type": "send", "payload": snapshot(0.0, client_row())}, None)
+        self.assertEqual(alerts.getvalue(), "")
+        recorder.on_message({"type": "send", "payload": RX_ERROR}, None)
+        recorder.on_message({"type": "error", "description": "TypeError: x"}, None)
+        kinds = [json.loads(line)["type"] for line in output.getvalue().splitlines()]
+        self.assertEqual(kinds, ["snapshot", "rx_error", "agent_error"])
+        self.assertIn("RX ERROR seq=9 opcode=0x0441 len=14 head=0441", alerts.getvalue())
+        self.assertIn("TypeError: x", alerts.getvalue())
+
+    def test_one_decode_error_fails_a_run(self):
+        self.assertTrue(oracle.build_report(trace_of(snapshot(0.0, client_row()))).passed)
+        report = oracle.build_report(trace_of(snapshot(0.0, client_row()), RX_ERROR))
+        self.assertFalse(report.passed)
+        self.assertIn("1 packets were rejected", report.failures()[0])
+
+    def test_a_run_without_snapshots_fails(self):
+        self.assertFalse(oracle.build_report(trace_of()).passed)
+
+
+class ModelTests(unittest.TestCase):
+    def after(self, *records):
+        return model_of((0.0, wire.OP_HERO_SPAWN, hero_spawn(barrier=50.0)), *records).heroes[HERO]
+
+    def test_spawn_fields(self):
+        hero = self.after()
+        self.assertEqual((hero.hp, hero.max_hp, hero.energy, hero.max_energy), (800, 1000, 300, 400))
+        self.assertEqual((hero.barrier, hero.position, hero.level), (50, (10, 1, 20), 1))
+
+    def test_damage_uses_barrier_then_half_from_fortified(self):
+        hero = self.after(
+            (1.0, wire.OP_MOD_RES, resource(30.0, oracle.ResourceIndex.FORTIFIED)),
+            (1.0, wire.OP_HEALTH_IMPACT, impact(-150.0)),
+        )
+        # 150 - 50 barrier = 100; fortified takes min(30, 50); 70 reaches health.
+        self.assertEqual((hero.barrier, hero.fortified, hero.hp), (0, 0, 730))
+
+    def test_resource_changes_are_clamped(self):
+        self.assertEqual(self.after((1.0, wire.OP_MOD_RES, resource(500.0, 0))).hp, 1000)
+        self.assertEqual(self.after((1.0, wire.OP_MOD_RES, resource(-900.0, 2))).energy, 0)
+        self.assertEqual(self.after((1.0, wire.OP_MOD_RES, resource(123.0, 0, set_mode=1))).hp, 123)
+
+    def test_item_health_raises_both_values(self):
+        hero = self.after((1.0, wire.OP_MOD_ATTR, attribute(150.0)))
+        self.assertEqual((hero.hp, hero.max_hp), (950, 1150))
+
+    def test_restated_layers_keep_the_total(self):
+        hero = self.after(
+            (1.0, wire.OP_MOD_ATTR, attribute(150.0)),
+            (2.0, wire.OP_MOD_ATTR, attribute(0.0, layer=1, set_mode=1)),
+            (2.0, wire.OP_MOD_ATTR, attribute(0.0, layer=2, set_mode=1)),
+            (2.0, wire.OP_MOD_ATTR, attribute(1150.0, layer=0, set_mode=1)),
+        )
+        self.assertEqual((hero.hp, hero.max_hp), (950, 1150))
+
+    def test_level_up_keeps_the_filled_fraction(self):
+        hero = self.after((1.0, wire.OP_LEVEL_UP, struct.pack(">II", HERO, 1)))
+        self.assertEqual((hero.level, hero.max_hp, hero.max_energy), (2, 1100, 440))
+        self.assertAlmostEqual(hero.hp, 880)
+        self.assertAlmostEqual(hero.energy, 330)
+
+    def test_level_up_of_an_unlisted_hero_is_unknown(self):
+        model = oracle.WireHeroModel({})
+        model.apply(0.0, wire.OP_HERO_SPAWN, hero_spawn())
+        model.apply(1.0, wire.OP_LEVEL_UP, struct.pack(">II", HERO, 1))
+        self.assertIsNone(model.heroes[HERO].max_hp)
+
+    def test_death_and_respawn(self):
+        cleared = min(set(wire.BUFF_DEFS_CLEARED_BY_DEATH) - oracle.MAP_DEFS_KEPT_BY_DEATH)
+        river = min(oracle.MAP_DEFS_KEPT_BY_DEATH)
+        inventory = min(wire.DEATH_CLEAR_INVENTORY_DEFS)
+        records = [
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(1, cleared, source=ENEMY)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(2, cleared)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(3, river, source=0)),
+            (1.0, wire.OP_APPLY_BUFF_COMPACT, grant(4, inventory)),
+            (2.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY)),
+        ]
+        dead = self.after(*records)
+        self.assertEqual((dead.alive, dead.hp, dead.barrier), (False, 0, 0))
+        self.assertEqual([buff.instance for buff in dead.persistent_buffs], [2, 3])
+        back = self.after(*records, (9.0, wire.OP_ACTOR_RESPAWN, struct.pack(">I3f", HERO, 1, 2, 3)))
+        self.assertEqual((back.alive, back.hp, back.energy, back.position), (True, 1000, 400, (1, 2, 3)))
+        self.assertEqual(back.settled_at, 9.0)
+
+    def test_movement_and_rest(self):
+        moving = (1.0, wire.OP_MOVE_TO, struct.pack(">B2f", SLOT, 5, 5))
+        self.assertIsNone(self.after(moving).settled_at)
+        rested = self.after(moving, (2.0, wire.OP_STOP_ACTOR, placed(5, 0, 6)))
+        self.assertEqual((rested.settled_at, rested.position), (2.0, (5, 0, 6)))
+
+    def test_persistent_buff_lifecycle(self):
+        apply = wire.OP_APPLY_BUFF_COMPACT
+        self.assertEqual(len(self.after((1.0, apply, grant(1)), (1.0, apply, grant(1))).persistent_buffs), 1)
+        self.assertEqual(self.after((1.0, apply, grant(1, duration=HALF_FIVE))).persistent_buffs, ())
+        gold = oracle.AMBIENT_GOLD_STACKS_DEF
+        stacked = self.after((1.0, apply, grant(1, gold)), (2.0, apply, grant(2, gold)))
+        self.assertEqual([buff.instance for buff in stacked.persistent_buffs], [1])
+        for op, tail in (
+            (wire.OP_CANCEL_BUFF, b""), (wire.OP_TIMEOUT_BUFF, b""),
+            (wire.OP_MOD_BUFF_DURATION, struct.pack(">f", 2.0)),
+        ):
+            with self.subTest(hex(op)):
+                ended = self.after((1.0, apply, grant(1)), (2.0, op, struct.pack(">II", HERO, 1) + tail))
+                self.assertEqual(ended.persistent_buffs, ())
+
+    def test_truncated_record_is_an_error(self):
+        with self.assertRaisesRegex(ValueError, "0x041D"):
+            self.after((1.0, wire.OP_MOD_RES, b"\0\0"))
+
+
+class AlignmentTests(unittest.TestCase):
+    def test_consensus_beats_an_unrelated_respawn(self):
+        client = trace_of(
+            anchor(2.0), anchor(2.1, ENEMY), anchor(50.0, op=wire.OP_ACTOR_RESPAWN)
+        ).anchors
+        server = [
+            oracle.ServerAnchor(wire.OP_HERO_SPAWN, HERO, 0.0),
+            oracle.ServerAnchor(wire.OP_HERO_SPAWN, ENEMY, 0.1),
+            oracle.ServerAnchor(wire.OP_ACTOR_RESPAWN, HERO, 20.0),
+            oracle.ServerAnchor(wire.OP_ACTOR_RESPAWN, HERO, 48.0),
+        ]
+        alignment = oracle.align_clocks(client, server)
+        self.assertEqual(alignment.matched_anchors, 3)
+        self.assertAlmostEqual(alignment.to_server(client_ms(12.0)), 10.0, places=3)
+
+    def test_nothing_in_common(self):
+        server = [oracle.ServerAnchor(wire.OP_HERO_SPAWN, 9999, 0.0)]
+        self.assertIsNone(oracle.align_clocks(trace_of(anchor(0.0)).anchors, server))
+
+
+class ComparisonTests(unittest.TestCase):
+    RECORDS = (
+        (0.0, wire.OP_HERO_SPAWN, hero_spawn()),
+        (0.0, wire.OP_APPLY_BUFF_COMPACT, grant(PERSISTENT_BUFF)),
+        (0.0, wire.OP_APPLY_BUFF_COMPACT, grant(TIMED_BUFF, duration=HALF_FIVE)),
+        (10.0, wire.OP_MOD_RES, resource(1.0, oracle.ResourceIndex.GOLD)),
+    )
+
+    def report(self, at=1.0, records=RECORDS, **changes):
+        changes.setdefault("active_buffs", [PERSISTENT_BUFF, TIMED_BUFF])
+        trace = trace_of(anchor(0.0), snapshot(at, client_row(**changes)))
+        return oracle.build_report(trace, model_of(*records))
+
+    def fields(self, report):
+        return {mismatch.field for mismatch in report.mismatches}
+
+    def test_equal_state_passes_with_every_field_checked(self):
+        report = self.report()
+        self.assertEqual(report.failures(), [])
+        self.assertEqual(set(report.checked), set(ComparedField))
+
+    def test_differences_within_tolerance_pass(self):
+        self.assertTrue(self.report(
+            hp=801.0, max_hp=999.0, energy=299.0, max_energy=401.0,
+            barrier=0.5, fortified=0.5, pos=[10.5, 1.09, 19.5],
+        ).passed)
+
+    def test_each_field_is_reported_beyond_its_tolerance(self):
+        for changes, expected in (
+            ({"hp": 801.1}, ComparedField.HP),
+            ({"max_hp": 998.9}, ComparedField.MAX_HP),
+            ({"energy": 298.9}, ComparedField.ENERGY),
+            ({"max_energy": 401.1}, ComparedField.MAX_ENERGY),
+            ({"barrier": 0.6}, ComparedField.BARRIER),
+            ({"fortified": 0.6}, ComparedField.FORTIFIED),
+            ({"pos": [10.6, 1.0, 20.0]}, ComparedField.POS_X),
+            ({"pos": [10.0, 1.2, 20.0]}, ComparedField.POS_Y),
+            ({"pos": [10.0, 1.0, 20.6]}, ComparedField.POS_Z),
+            ({"active_buffs": []}, ComparedField.BUFFS),
+            ({"active_buffs": [PERSISTENT_BUFF, 9999]}, ComparedField.BUFFS),
+            ({"hp": None}, ComparedField.HP),
+            ({"pos": [None, 1.0, 20.0]}, ComparedField.POS_X),
+        ):
+            with self.subTest(changes):
+                report = self.report(**changes)
+                self.assertEqual(self.fields(report), {expected})
+                self.assertFalse(report.passed)
+
+    def test_timed_buffs_may_expire_at_either_time(self):
+        self.assertTrue(self.report(active_buffs=[PERSISTENT_BUFF]).passed)
+
+    def test_truncated_buff_list_is_not_judged(self):
+        report = self.report(active_buffs=[], buffs_truncated=True)
+        self.assertEqual(report.mismatches, [])
+        self.assertIn("persistent_buffs was never compared", report.failures())
+
+    def test_moving_hero_position_is_not_judged(self):
+        moving = self.RECORDS + ((0.5, wire.OP_MOVE_TO, struct.pack(">B2f", SLOT, 90, 90)),)
+        report = self.report(records=sorted(moving, key=lambda r: r[0]), pos=[50.0, 1.0, 50.0])
+        self.assertEqual(report.mismatches, [])
+        self.assertEqual(report.unverified[ComparedField.POS_X], 1)
+
+    def test_state_around_a_change_is_accepted_whole_or_not_at_all(self):
+        change = (1.0, wire.OP_HEALTH_IMPACT, impact(-100.0))
+        energy = (1.0, wire.OP_MOD_RES, resource(-50.0, oracle.ResourceIndex.ENERGY))
+        records = self.RECORDS[:3] + (change, energy, self.RECORDS[3])
+        self.assertTrue(self.report(at=1.05, records=records).passed)
+        self.assertTrue(self.report(at=0.95, records=records, hp=700.0, energy=250.0).passed)
+        self.assertFalse(self.report(at=1.05, records=records, hp=800.0, energy=250.0).passed)
+        self.assertEqual(self.fields(self.report(at=1.5, records=records, energy=250.0)), {ComparedField.HP})
+
+    def test_dead_hero_must_be_dead_in_the_client(self):
+        records = self.RECORDS[:3] + (
+            (1.0, wire.OP_ACTOR_DEATH, struct.pack(">II", HERO, ENEMY)), self.RECORDS[3])
+        self.assertEqual(self.fields(self.report(at=2.0, records=records, hp=0.0)), set())
+        self.assertEqual(self.fields(self.report(at=2.0, records=records)), {ComparedField.HP})
+
+    def test_a_comparison_of_nothing_fails(self):
+        self.assertIn("no snapshot overlaps", self.report(at=500.0).failures()[0])
+        unaligned = oracle.build_report(trace_of(snapshot(0.0, client_row())), model_of(*self.RECORDS))
+        self.assertIn("cannot align clocks", unaligned.failures()[0])
+        other = oracle.build_report(
+            trace_of(anchor(0.0), snapshot(1.0, client_row(actor_id=9))), model_of(*self.RECORDS))
+        self.assertFalse(other.passed)
+        self.assertEqual(other.absent_actors[HERO], 1)
+
+
+class CommandLineTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def write(self, name, *rows):
+        path = self.folder / name
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return str(path)
+
+    def run_main(self, *argv):
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            code = oracle.main(argv)
+        return code, out.getvalue() + err.getvalue()
+
+    def vgr(self):
+        opening = hero_spawn(hp=1000.0)
+        chunks = self.folder / "vgr"
+        chunks.mkdir()
+        (chunks / "00000000.vgr").write_bytes(
+            record(0.0, wire.OP_HERO_SPAWN, opening)
+            + record(0.0, wire.OP_APPLY_BUFF_COMPACT, grant(PERSISTENT_BUFF))
+            + record(1.0, wire.OP_HEALTH_IMPACT, impact(-200.0)))
+        # The second chunk restates the hero with values no client receives.
+        (chunks / "00000001.vgr").write_bytes(
+            record(10.0, wire.OP_HERO_SPAWN, hero_spawn(hp=5.0))
+            + record(10.0, wire.OP_MOD_ATTR, attribute(9999.0, layer=0, set_mode=1))
+            + record(20.0, wire.OP_MOD_RES, resource(1.0, oracle.ResourceIndex.GOLD)))
+        return str(chunks)
+
+    def test_vgr_comparison(self):
+        vgr = self.vgr()
+        good = [anchor(0.0)] + [snapshot(t, client_row(active_buffs=[PERSISTENT_BUFF])) for t in (5, 15)]
+        trace = self.write("good.jsonl", *good)
+        code, text = self.run_main("--trace", trace, "--compare-vgr", vgr)
+        self.assertEqual(code, 0, text)
+        self.assertIn("PASS", text)
+        saved = json.loads(Path(trace).with_suffix(".report.json").read_text(encoding="utf-8"))
+        self.assertEqual((saved["passed"], saved["compared_actors"]), (True, 2))
+
+        bad = self.write("bad.jsonl", *good, snapshot(16, client_row(hp=5.0, active_buffs=[PERSISTENT_BUFF])))
+        code, text = self.run_main("--trace", bad, "--compare-vgr", vgr)
+        self.assertEqual(code, 1)
+        self.assertIn("MISMATCH actor 1500 hp at 16.000s (tick): client 5.0, server 800.0", text)
+
+    def test_server_log_comparison(self):
+        trace = self.write("trace.jsonl", snapshot(1.0, client_row(active_buffs=[1, 2])))
+
+        def state(at, **changes):
+            return {"ts": client_ms(at), "actors": [client_row(**changes)]}
+
+        known = {"persistent_buffs": [1], "timed_buffs": [2], "settled": True}
+        same = self.write("same.jsonl", state(0.95, **known), state(1.95, **known))
+        code, text = self.run_main("--trace", trace, "--compare-server-log", same)
+        self.assertEqual(code, 0, text)
+
+        minimal = self.write("minimal.jsonl", state(0.95, energy=9.0), state(1.95, energy=9.0))
+        code, text = self.run_main("--trace", trace, "--compare-server-log", minimal)
+        self.assertEqual(code, 1)
+        self.assertIn("energy at", text)
+        self.assertIn("pos_x: 0 checked, 1 unverified", text)
+
+        far = self.write("far.jsonl", state(0.5), state(1.5))
+        code, text = self.run_main("--trace", trace, "--compare-server-log", far)
+        self.assertEqual(code, 1)
+        self.assertIn("no snapshot overlaps", text)
+
+    def test_unusable_input_exits_with_two(self):
+        trace = self.write("trace.jsonl", snapshot(1.0, client_row()))
+        empty = self.write("empty.jsonl")
+        for argv in (
+            ("--trace", str(self.folder / "missing.jsonl")),
+            ("--trace", trace, "--compare-server-log", empty),
+            ("--trace", trace, "--compare-vgr", str(self.folder / "missing")),
+        ):
+            with self.subTest(argv):
+                self.assertEqual(self.run_main(*argv)[0], 2)
+
+    def test_unsupported_client_is_never_started(self):
+        client = self.folder / "Vainglory.exe"
+        client.write_bytes(pe_image())
+        started = []
+
+        class Frida:
+            spawn = attach = staticmethod(lambda *_args, **_kwargs: started.append(True))
+
+        previous = sys.modules.get("frida")
+        sys.modules["frida"] = Frida
+        try:
+            code, text = self.run_main("--client", str(client), "--out", str(self.folder / "run.jsonl"))
+        finally:
+            if previous is None:
+                del sys.modules["frida"]
+            else:
+                sys.modules["frida"] = previous
+        self.assertEqual((code, started), (2, []))
+        self.assertIn("SHA-256", text)
+
+
+# Just enough of Frida to run the agent against a synthetic 32-bit heap.
+FAKE_FRIDA = r"""
+const heap = new DataView(new ArrayBuffer(0x20000));
+const BASE = 0x10000000, HEAP = 0x1000;
+const hooks = new Map(), sent = [], ticks = [];
+let thread = 1, entityCalls = 0;
+let actors = [];
+const at = (address) => {
+  if (address < HEAP) throw new Error('access violation');
+  return address === BASE + 0x01A6EE20 ? 0x1FFF0 : address - HEAP;
+};
+class Pointer {
+  constructor(v) { this.v = v; }
+  add(n) { return new Pointer(this.v + n); }
+  sub(p) { return new Pointer(this.v - p.v); }
+  isNull() { return this.v === 0; }
+  toString() { return '0x' + this.v.toString(16); }
+  readU8() { return heap.getUint8(at(this.v)); }
+  readU32() { return heap.getUint32(at(this.v), true); }
+  readPointer() { return new Pointer(this.readU32()); }
+  readCString() { throw new Error('no RTTI'); }
+  readByteArray(n) { const o = at(this.v); return heap.buffer.slice(o, o + n); }
+  toUInt32() { return this.v >>> 0; }
+  toInt32() { return this.v | 0; }
+}
+globalThis.ptr = (v) => new Pointer(v);
+globalThis.Process = {
+  arch: 'ia32', pointerSize: 4, getCurrentThreadId: () => thread,
+  getModuleByName: () => ({ base: new Pointer(BASE), path: 'Vainglory.exe', size: 1 }),
+};
+globalThis.Memory = { alloc: () => new Pointer(0x9000) };
+globalThis.Interceptor = { attach: (p, callbacks) => hooks.set(p.v - BASE, callbacks) };
+globalThis.NativeFunction = function () {
+  return (out) => {
+    entityCalls += 1;
+    actors.forEach((a, i) => heap.setUint32(at(out.v + i * 4), a, true));
+    return actors.length;
+  };
+};
+globalThis.send = (m) => sent.push(JSON.parse(JSON.stringify(m)));
+globalThis.setInterval = (f) => { ticks.push(f); return 1; };
+globalThis.clearInterval = () => {};
+globalThis.rpc = {};
+const u32 = (a, v) => heap.setUint32(at(a), v, true);
+const f32 = (a, v) => heap.setFloat32(at(a), v, true);
+function call(rva, args, retval, context) {
+  const state = { context };
+  const hook = hooks.get(rva);
+  if (hook.onEnter) hook.onEnter.call(state, args);
+  if (hook.onLeave) hook.onLeave.call(state, new Pointer(retval));
+}
+function wire(bytes, retval) {
+  bytes.forEach((b, i) => heap.setUint8(at(0x8000 + i), b));
+  call(0x000CFEC0, [new Pointer(0x8000), new Pointer(bytes.length)], retval);
+}
+"""
+
+AGENT_SCENARIO = r"""
+const ACTOR = 0x2000, STATS = 0x3000, BUFFS = 0x4000, BUFF = 0x5000, ACTION = 0x7000;
+u32(ACTOR + 0x20, STATS); u32(ACTOR + 0x30, BUFFS); u32(ACTOR + 0x178, 1500);
+[10, 1, 20].forEach((v, i) => f32(ACTOR + 0x168 + i * 4, v));
+f32(STATS + 0x20, 900); f32(STATS + 0xD4, 100); f32(STATS + 0x188, 0.5); f32(STATS + 0x23C, 1);
+f32(STATS + 0x20 + 8, 400); f32(STATS + 0x20 + 160, 7);
+[640, 0, 250, 0, 30, 12, 555].forEach((v, i) => f32(STATS + 0x2F0 + i * 4, v));
+u32(BUFFS + 0x14, BUFF); u32(BUFF + 0x220, 77); u32(BUFF + 0x260, BUFF + 0x400);
+u32(BUFF + 0x620, 78); u32(BUFF + 0x660, BUFF); u32(BUFF + 0x210, 174);
+u32(ACTION + 0x10, 1500);
+actors = [ACTOR, 0x10];  // the second pointer is unreadable
+rpc.exports.start(250);
+const result = { hooks: [...hooks.keys()] };
+const spawn = [0x03, 0xF3, 0, 0, 0, 244, 0, 0, 0, 0, 0, 0, 0x05, 0xDC, 0];
+wire(spawn, 0x101);                      // no scene yet, and only AL is the result
+ticks[0]();
+result.callsFromTimer = entityCalls;     // the timer must not read the scene
+wire([0x04, 0x1D], 1);
+result.snapshotsWithoutScene = sent.filter((m) => m.type === 'snapshot').length;
+heap.setUint32(0x1FFF0, 42, true);
+ticks[0]();
+wire([0x04, 0x1D], 1);                   // the next packet flushes the request
+wire([0x04, 0x41, 0xAB], 0x100);         // AL == 0: rejected
+thread = 2;
+call(0x0054E970, [], 0, { ecx: new Pointer(ACTION) });
+result.callsFromOtherThread = entityCalls;
+thread = 1;
+call(0x0054E970, [], 0, { ecx: new Pointer(ACTION) });
+for (let i = 0; i < 5; i += 1) call(0x0054F210, [], 0, { ecx: new Pointer(ACTION) });
+u32(ACTION, BASE + 0x100); heap.setUint8(at(ACTION + 0x0C), 1);
+call(0x0052C240, [new Pointer(ACTION)], 0);
+sent.push(rpc.exports.counters());
+result.sent = sent;
+console.log(JSON.stringify(result));
+"""
+
+
+@unittest.skipIf(shutil.which("node") is None, "Node.js is not installed")
+class AgentTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        agent = oracle.AGENT_PATH.read_text(encoding="utf-8").replace("'use strict';", "", 1)
+        run = subprocess.run(
+            ["node", "-"], input=FAKE_FRIDA + agent + AGENT_SCENARIO,
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        if run.returncode:
+            raise AssertionError(run.stderr)
+        cls.result = json.loads(run.stdout)
+        cls.trace = trace_of(*cls.result["sent"])
+        cls.snapshots = [m for m in cls.result["sent"] if m["type"] == "snapshot"]
+
+    def test_every_function_hook_is_installed(self):
+        called = {ClientRva.FindActor, ClientRva.GetEntitiesByType, ClientRva.ActorTypeId}
+        self.assertEqual(set(self.result["hooks"]), {int(rva) for rva in ClientRva if rva not in called})
+
+    def test_scene_is_read_only_on_the_game_thread(self):
+        self.assertEqual(self.result["callsFromTimer"], 0)
+        self.assertEqual(self.result["snapshotsWithoutScene"], 0)
+        self.assertEqual(self.result["callsFromOtherThread"], 1)
+
+    def test_only_a_false_result_byte_is_a_decode_error(self):
+        self.assertEqual(len(self.trace.rx_errors), 1)
+        error = self.trace.rx_errors[0]
+        self.assertEqual((error.opcode, error.length, error.hex_head), (0x0441, 3, "0441ab"))
+
+    def test_anchor_names_the_spawned_actor(self):
+        self.assertEqual([(a.opcode, a.actor_id) for a in self.trace.anchors], [(0x03F3, HERO)])
+
+    def test_actor_fields_are_read_from_client_memory(self):
+        row = self.snapshots[0]
+        self.assertEqual((row["trigger"], row["read_faults"]), ("tick", 1))
+        actor = self.trace.snapshots[0].actors[0]
+        self.assertEqual((actor.actor_id, actor.pos), (HERO, (10, 1, 20)))
+        # (amp + 1) * (base + flat * (pct + 1))
+        self.assertEqual((actor.hp, actor.max_hp), (640, 1.5 * (900 + 100 * 2)))
+        self.assertEqual((actor.energy, actor.max_energy, actor.level), (250, 400, 7))
+        self.assertEqual((actor.barrier, actor.fortified, actor.gold), (30, 12, 555))
+
+    def test_cyclic_buff_list_ends_and_is_marked(self):
+        actor = self.trace.snapshots[0].actors[0]
+        self.assertEqual((actor.active_buffs, actor.buffs_truncated), ({77, 78}, True))
+        diagnostic = [m for m in self.result["sent"] if m["type"] == "buff_diagnostic"]
+        self.assertEqual([m["definition_offsets"] for m in diagnostic], [[0x210]])
+
+    def test_triggers_are_immediate_or_rate_limited(self):
+        self.assertEqual(
+            [s["trigger"] for s in self.snapshots], ["tick", "impact_health", "modify_resource"]
+        )
+        self.assertEqual(self.snapshots[1]["trigger_actor_id"], HERO)
+
+    def test_counters(self):
+        counters = self.result["sent"][-1]
+        self.assertEqual((counters["rx_total"], counters["rx_errors"]), (4, 1))
+        self.assertEqual(self.trace.opcode_counts, {0x03F3: 1, 0x041D: 2, 0x0441: 1})
+        self.assertEqual(counters["action_counts"], {"vtable_rva_0x100": 1})
+
+
+if __name__ == "__main__":
+    unittest.main()
