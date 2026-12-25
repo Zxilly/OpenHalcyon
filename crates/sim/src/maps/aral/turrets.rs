@@ -194,9 +194,15 @@ impl Room<'_> {
         attacker: u32,
         output: &mut crate::ecs::progression::ImpactSpan<'_>,
     ) {
+        let instance = if self.map_5v5.is_some() {
+            // Rise buff instances must stay disjoint from actor ids and fixed map auras.
+            self.next_effect_instance()
+        } else {
+            let id = self.state.next_id;
+            self.state.next_id += 1;
+            id
+        };
         let room = &mut *self.state;
-        let instance = room.next_id;
-        room.next_id += 1;
         if let Layout::Aral { stage, .. } = &mut room.layout {
             let marks = &mut stage.turrets.marks;
             marks.retain(|m| (m.tower, m.attacker) != (tower, attacker));
@@ -827,5 +833,44 @@ mod tests {
             assert!((2000. - w.entities.hp(j) - expected * 2.25).abs() < 0.001);
             assert_eq!(w.turret_multiplier(tower), 2.25);
         }
+    }
+
+    #[test]
+    fn rise_turret_attackable_marker_uses_disjoint_effect_namespace_without_shifting_next_id() {
+        let mut world = World::new(7, 10);
+        world.assign_teams(&[0, 0, 0, 0, 0, 1, 1, 1, 1, 1]).unwrap();
+        world.use_sovereigns_rise_5v5(None).unwrap();
+        let tower = world
+            .entities
+            .iter()
+            .find(|e| e.kind == Kind::Tower && e.team == 1)
+            .unwrap()
+            .id;
+        let attacker = world.entities[7].id;
+        // Place next_id directly on Idris (seat 7) RiverAuraChecker's fixed wire ID (6534).
+        let colliding_next_id = 6534 - 1499;
+        world.next_id = colliding_next_id;
+        let mut events = Vec::new();
+        let mut impact = crate::ecs::progression::ImpactSpan::new(&mut events);
+        world.mark_turret_attacker(tower, attacker, &mut impact);
+        assert_eq!(
+            world.next_id, colliding_next_id,
+            "5v5 Rise turret attackable marker must not consume next_id"
+        );
+        let instance = events
+            .iter()
+            .find_map(|ev| match *ev {
+                Event::Combat(CombatEvent::AralTurret {
+                    change: TurretEffect::Attackable { instance, .. },
+                    ..
+                }) => Some(instance),
+                _ => None,
+            })
+            .expect("expected TurretEffect::Attackable");
+        assert!(
+            instance >= 0x3400_0000,
+            "5v5 Rise turret marker must use disjoint effect namespace, got {instance:#x}"
+        );
+        assert_ne!(instance + 1499, 6534);
     }
 }

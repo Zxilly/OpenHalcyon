@@ -257,7 +257,7 @@ pub(crate) fn power_increment(
     ))
 }
 
-fn checker(p: BuffPrefix) -> bool {
+pub(crate) fn is_checker(p: BuffPrefix) -> bool {
     p.source == MAP
         && p.definition == Def::RiverAuraChecker.as_raw()
         && p.duration_bits == BuffApplication::INFINITE_DURATION_BITS
@@ -286,7 +286,7 @@ fn lockout(p: BuffPrefix) -> bool {
 pub(crate) fn survives_death(p: BuffPrefix) -> bool {
     // #14430 -> #15895 and #25091 -> #26898. An existing incoming-hit
     // lock continues to count down during its owner's respawn timer.
-    checker(p) || lockout(p)
+    is_checker(p) || lockout(p)
 }
 
 pub(crate) fn power_payload(p: BuffPrefix) -> bool {
@@ -327,7 +327,7 @@ pub(crate) fn recordable(app: BuffApplication<'_>) -> bool {
             });
     } else if power_payload(p) {
         OuterTurretPower::stacks(OuterTurretPower::DURATION)
-    } else if checker(p) || lockout(p) || power_controller(p) {
+    } else if is_checker(p) || lockout(p) || power_controller(p) {
         1
     } else {
         return false;

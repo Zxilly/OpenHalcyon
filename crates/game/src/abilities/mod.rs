@@ -398,10 +398,24 @@ pub(crate) fn deliver_registered(
             && let Some(peer) = seat.gameplay_peer()
         {
             // Direct deliveries bypass the frame flush. A later sight entry
-            // must know which grants this seat already received.
+            // must know which grants this seat already received, and any
+            // delivered 0x0403/0x03FB supersedes the actor's active walk path.
             room.scene_views[index]
                 .mirror
                 .observe_batch(out, room.world.tick);
+            for message in out {
+                if let Some(motion) = message.forced_move()
+                    && let Some(actor) = motion.actor.checked_sub(u32::from(wire_id(0)))
+                {
+                    room.scene_views[index].movement.remove(actor);
+                } else if message.is(crate::Opcode::StopActor)
+                    && let Ok((body, _)) =
+                        halcyon_protocol::StopActorBody::read_with_padding(&message.body)
+                    && let Some(actor) = body.actor.checked_sub(u32::from(wire_id(0)))
+                {
+                    room.scene_views[index].movement.remove(actor);
+                }
+            }
             peer.send(Delivery::Team(
                 shared
                     .get_or_insert_with(|| TeamBatch::new(out.to_vec()))
@@ -933,6 +947,12 @@ pub(crate) fn publish(room: &mut Room, events: &[Event]) {
                 .collect();
             batch.extend(chakram.iter().flatten().cloned());
             batch.extend(lunge.iter().cloned());
+            if let Some(view) = room.scene_views.get_mut(index) {
+                view.mirror.observe_batch(&batch, room.world.tick);
+                if kick_stop.is_some() || stop.is_some() || !lunge.is_empty() {
+                    view.movement.remove(source);
+                }
+            }
             peer.send(Delivery::Private(batch));
             issuer_notified = true;
         }

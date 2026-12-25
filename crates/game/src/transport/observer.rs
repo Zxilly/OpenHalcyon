@@ -1494,11 +1494,26 @@ impl Room {
         self.publish_observer_actors(&[actor], batch);
     }
     pub(crate) fn publish_observer_actors(&mut self, actors: &[u32], batch: &[Message]) {
+        let tick = self.world.tick;
         self.project_observer_scenes(|view| {
-            actors
-                .iter()
-                .all(|&actor| view.knows(actor))
-                .then(|| batch.to_vec())
+            if !actors.iter().all(|&actor| view.knows(actor)) {
+                return None;
+            }
+            view.mirror.observe_batch(batch, tick);
+            for message in batch {
+                if let Some(motion) = message.forced_move()
+                    && let Some(actor) = motion.actor.checked_sub(u32::from(wire_id(0)))
+                {
+                    view.movement.remove(actor);
+                } else if message.is(Opcode::StopActor)
+                    && let Ok((body, _)) =
+                        halcyon_protocol::StopActorBody::read_with_padding(&message.body)
+                    && let Some(actor) = body.actor.checked_sub(u32::from(wire_id(0)))
+                {
+                    view.movement.remove(actor);
+                }
+            }
+            Some(batch.to_vec())
         });
     }
     pub(crate) fn death_observers(&self) -> Vec<mpsc::WeakSender<Batch>> {

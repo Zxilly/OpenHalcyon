@@ -314,10 +314,24 @@ impl WireBuffInstances {
                     _ => latest,
                 };
                 let grant = grants.get(index)?;
-                if !grant.names(definition)
-                    || (index == latest
-                        && (grant.released.is_some()
-                            || !(grant.live(tick) || grant.created == tick)))
+                if !grant.names(definition) {
+                    // A live permanent fixed map aura (e.g. RiverAuraChecker)
+                    // can share a low internal ID with a later dynamic buff.
+                    // Rejoins and late viewers must still match the fixed grant.
+                    if seen.is_none()
+                        && let Some(fixed_idx) = grants.iter().rposition(|g| {
+                            g.wire < FIRST_DYNAMIC_INSTANCE
+                                && g.expires.is_none()
+                                && g.released.is_none()
+                                && g.names(definition)
+                        })
+                    {
+                        return Some((key, fixed_idx));
+                    }
+                    return None;
+                }
+                if index == latest
+                    && (grant.released.is_some() || !(grant.live(tick) || grant.created == tick))
                 {
                     return None;
                 }
@@ -371,9 +385,14 @@ impl WireBuffInstances {
             wire
         };
         let grants = self.grants.entry(subject.key).or_default();
-        // An implicit definition change also ends an indefinite predecessor.
+        // An implicit definition change also ends an indefinite predecessor,
+        // unless that predecessor is a fixed low-ID map/structure opening
+        // effect that a later dynamic buff collided with.
         if let Some(previous) = grants.last_mut()
             && previous.live(self.current_tick)
+            && !(previous.wire < FIRST_DYNAMIC_INSTANCE
+                && previous.expires.is_none()
+                && previous.definition != definition)
         {
             previous.expires = Some(self.current_tick);
         }
@@ -1186,5 +1205,44 @@ mod tests {
         table.reserve(&overflow);
         assert_eq!(table.rewritten(&overflow), Err(ErrorKind::InvalidData));
         assert_eq!(apply(&table, 1500, 0x7000_0000, PERMANENT), last);
+    }
+
+    #[test]
+    fn colliding_dynamic_buff_preserves_permanent_river_aura_checker_grant() {
+        const ACTOR: u32 = 1507;
+        const CHECKER_ID: u32 = 6534;
+        let table = SharedWireBuffInstances::default();
+        let checker = [application(
+            ACTOR,
+            CHECKER_ID,
+            BuffDefinition::RiverAuraChecker.as_raw(),
+            PERMANENT,
+        )];
+        assert_eq!(send(&table, &checker), [CHECKER_ID]);
+
+        table.set_tick(8648);
+        let attackable = [application(
+            ACTOR,
+            CHECKER_ID,
+            BuffDefinition::TurretAttackableTarget.as_raw(),
+            THREE_SECONDS,
+        )];
+        let dynamic_wire = send(&table, &attackable)[0];
+        assert!(dynamic_wire >= FIRST_DYNAMIC_INSTANCE);
+
+        // Even after the dynamic buff expires and GC runs, both checkpoints and
+        // rejoining viewers must still map RiverAuraChecker back to 6534.
+        table.set_tick(8648 + 3 * GRANT_RETENTION_TICKS);
+        let boundary = table.boundary();
+        let checkpoint = table
+            .reserve_checkpoint(&checker, boundary)
+            .rewritten(&checker)
+            .unwrap();
+        assert_eq!(wire(&checkpoint), [CHECKER_ID]);
+        let rejoin = table
+            .reserve_for(Viewer::Peer(2), &checker)
+            .rewritten(&checker)
+            .unwrap();
+        assert_eq!(wire(&rejoin), [CHECKER_ID]);
     }
 }

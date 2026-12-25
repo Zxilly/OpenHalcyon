@@ -760,3 +760,150 @@ async fn aral_large_jump_snaps_to_the_ground_height() {
         .collect();
     assert_eq!(snaps, [Message::actor_relocation(actor, ground, 0)]);
 }
+
+#[tokio::test]
+async fn solo_aral_emits_level_up_for_dead_and_fogged_declared_enemies() {
+    use halcyon_protocol::LevelUpBody;
+    use halcyon_sim::{Event, Position, ProgressionEvent, TICK_HZ};
+
+    for control_world in [true, false] {
+        let (_rooms, _, shared, mut rx, _) = crate::protocol_invariants_tests::confirm_solo_room(
+            KnownQueue::BattleRoyaleBotsSolo.as_str(),
+            None,
+            None,
+        );
+        let mut room = shared.lock().unwrap();
+        room.seats[0].control_world = control_world;
+        room.world.tick = 40 * TICK_HZ;
+        let enemy_idx = 3;
+        let enemy_id = room.world.entities[enemy_idx].id;
+        let enemy_wire = u32::from(messages::wire_id(enemy_id));
+        assert!(room.scene_views[0].knows(enemy_id));
+        while rx.try_recv().is_ok() {}
+
+        // Move enemy into fog far from seat 0 and test both dead (full_broadcast)
+        // and fogged-alive (non-full-broadcast) enemy level-ups.
+        room.world
+            .entities
+            .set_position(0, Position { x: -40.0, y: 0.0 });
+        room.world
+            .entities
+            .set_position(enemy_idx, Position { x: 40.0, y: 0.0 });
+        if control_world {
+            room.world.entities.set_hp(enemy_idx, 0.0);
+        }
+        room.world.entities.set_level(enemy_idx, 6);
+        room.world.tick += 1;
+
+        let events = [Event::Progression(ProgressionEvent::Level {
+            id: enemy_id,
+            level: 6,
+        })];
+        room.replicate(&events);
+
+        let sent: Vec<Message> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        let levels: Vec<LevelUpBody> = sent
+            .iter()
+            .filter(|m| m.is(Opcode::LevelUp))
+            .map(|m| LevelUpBody::read_exact_or_padded(&m.body).unwrap())
+            .filter(|b| b.actor == enemy_wire)
+            .collect();
+        assert_eq!(
+            levels,
+            [LevelUpBody {
+                actor: enemy_wire,
+                operand: 1,
+            }],
+            "control_world={control_world}: solo ARAL must emit 0x0434 LevelUp for declared enemy"
+        );
+    }
+}
+
+#[tokio::test]
+async fn amael_c_lunge_after_walk_does_not_emit_premature_stop_actor_on_following_tick() {
+    use halcyon_protocol::StopActorBody;
+    use halcyon_sim::{AbilitySlot, CastTarget, Command, Position, TICK_HZ};
+
+    let shared = room_with_six_seats();
+    let mut room = shared.lock().unwrap();
+    room.phase(crate::RoomPhase::Running);
+    room.world
+        .select_hero(0, "Amael", halcyon_data::GameData::builtin())
+        .unwrap();
+    room.world.enable_builtin_hero_kits();
+    room.world.set_external_bot_driver(true);
+    // Viewer is seat 1 (ally), watching remote Amael (seat 0, wire 1500) lunge at enemy seat 3.
+    let mut rx = connect(&mut room, 1);
+    let team = room.world.entities[1].team;
+    let opening = aral::opening(&mut room, 1, Some(team));
+    room.scene_views[1].declarations(&opening);
+    room.world.tick = 40 * TICK_HZ;
+    room.world.entities.set_level(0, 6);
+    room.world.entities.set_skill_points(0, 1);
+    let mut vitals = room.world.entities.vitals(0);
+    vitals.max_energy = 500.0;
+    vitals.energy = 500.0;
+    room.world.entities.set_vitals(0, vitals);
+    room.world
+        .entities
+        .set_position(0, Position { x: 0.0, y: 4.0 });
+    room.world
+        .entities
+        .set_position(1, Position { x: 0.0, y: 4.0 });
+    room.world
+        .entities
+        .set_position(3, Position { x: 5.5, y: 4.0 });
+    let amael_id = room.world.entities[0].id;
+    let amael_wire = u32::from(messages::wire_id(amael_id));
+    let victim_id = room.world.entities[3].id;
+    room.world
+        .command(amael_id, Command::Learn(AbilitySlot::C))
+        .unwrap();
+    // Have Amael walk for 2 ticks so seat 1's movement tracker records an active walk path.
+    room.world
+        .command(amael_id, Command::MoveTo(Position { x: 10.0, y: 4.0 }))
+        .unwrap();
+    room.tick();
+    room.tick();
+    while rx.try_recv().is_ok() {}
+
+    // Cast Amael C while walking: viewer must receive 0x0403 AutoMoveTo and must NOT
+    // receive a premature 0x03FB StopActor on the following ticks of the 6-tick lunge.
+    room.world
+        .command(
+            amael_id,
+            Command::Cast {
+                slot: AbilitySlot::C,
+                target: CastTarget::Entity(victim_id),
+            },
+        )
+        .unwrap();
+    room.tick();
+    let cast_tick: Vec<Message> = std::iter::from_fn(|| rx.try_recv().ok())
+        .flat_map(Delivery::into_records)
+        .collect();
+    assert!(
+        cast_tick
+            .iter()
+            .any(|m| m.forced_move().is_some_and(|f| f.actor == amael_wire)),
+        "expected 0x0403 AutoMoveTo on Amael C cast tick"
+    );
+
+    for follow_tick in 1..=3 {
+        room.tick();
+        let next_msgs: Vec<Message> = std::iter::from_fn(|| rx.try_recv().ok())
+            .flat_map(Delivery::into_records)
+            .collect();
+        let premature_stop = next_msgs.iter().any(|m| {
+            m.is(Opcode::StopActor)
+                && StopActorBody::read_exact_or_padded(&m.body)
+                    .is_ok_and(|stop| stop.actor == amael_wire)
+        });
+        assert!(
+            !premature_stop,
+            "tick +{follow_tick} after Amael C 0x0403 must not emit premature 0x03FB StopActor"
+        );
+    }
+}

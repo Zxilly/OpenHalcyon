@@ -2766,12 +2766,13 @@ impl Room {
                 }
                 continue;
             }
-            // The Rise stream drops a hero from the living set after the
-            // death tick. Passive payments (c65272bb) and credit for a
-            // projectile still in flight continue until respawn. Check each
-            // connection's declaration without making the actor visible.
-            if full_broadcast
-                && self.world.is_5v5_enabled()
+            // The Rise stream and solo ARAL drop a hero from the living set
+            // after the death tick, and non-full-broadcast solo ARAL also hides
+            // fogged enemies from `known(id)`. Passive payments (c65272bb),
+            // level-ups (0x0434), and credit for a projectile still in flight
+            // continue on already-declared heroes without making them visible.
+            let aral_solo = frame.profile.mode == ReplicationMode::AralSolo;
+            if ((full_broadcast && self.world.is_5v5_enabled()) || aral_solo)
                 && let Event::Progression(
                     ProgressionEvent::GoldAward { id, .. }
                     | ProgressionEvent::PassiveIncomePulse { id, .. }
@@ -2781,13 +2782,20 @@ impl Room {
                     | ProgressionEvent::CreepScore { id, .. },
                 ) = *ev
                 && !known(id)
+                && !newly_declared.contains(&id)
                 && self.world.entities.gameplay_index(id).is_some_and(|i| {
-                    self.world.entities[i].kind == Kind::Hero && self.world.entities.hp(i) <= 0.
+                    self.world.entities[i].kind == Kind::Hero
+                        && (aral_solo || self.world.entities.hp(i) <= 0.)
                 })
             {
+                let seats = if full_broadcast {
+                    &declaration_seats
+                } else {
+                    &team_seats
+                };
                 SeatTickFrame::flush_impacts(&mut phase4_shared, &team_seats, seat_frames);
-                for &seat in &declaration_seats {
-                    if !self.scene_views[seat].knows(id) {
+                for &seat in seats {
+                    if !self.scene_views[seat].knows(id) || partial_spawns.contains(&(seat, id)) {
                         continue;
                     }
                     let out = &mut seat_frames[seat].phase4_impacts_health;

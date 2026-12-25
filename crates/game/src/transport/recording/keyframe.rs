@@ -795,6 +795,10 @@ impl SharedEffects {
 pub(super) struct Effects {
     children: children::CombatChildren,
     buffs: BTreeMap<(u32, u32), ActiveBuff>,
+    /// Permanent Solo Rise `RiverAuraChecker` (`186`) grants, kept separate from
+    /// dynamic `buffs` so a colliding live buff internal ID can never overwrite or
+    /// cancel a hero's map aura in keyframes.
+    river_checkers: BTreeMap<(u32, u32), ActiveBuff>,
     // Core Charge may deliver the compact increment separately from 0441.
     overload_refreshes: BTreeMap<(u32, u32), u64>,
     tower_increments: BTreeSet<(u32, u32)>,
@@ -1149,6 +1153,18 @@ impl Effects {
                     // A replacement's subsequent mutations address the new ID.
                     self.buffs.remove(&key);
                 }
+                if replication::rise_map::is_checker(app.prefix) {
+                    self.river_checkers.insert(
+                        (app.prefix.target, app.prefix.instance),
+                        ActiveBuff {
+                            prefix: app.prefix,
+                            extras: app.extras,
+                            end: None,
+                            stacks: None,
+                        },
+                    );
+                    continue;
+                }
                 let key = (app.prefix.target, app.prefix.instance);
                 self.overload_refreshes.remove(&key);
                 self.buffs.insert(
@@ -1263,6 +1279,8 @@ impl Effects {
             {
                 self.children.remove(body.actor);
                 self.buffs.retain(|(target, _), _| *target != body.actor);
+                self.river_checkers
+                    .retain(|(target, _), _| *target != body.actor);
                 self.initializers.remove(&body.actor);
                 self.standalone_timers
                     .retain(|(target, _), _| *target != body.actor);
@@ -1340,7 +1358,13 @@ impl Effects {
     ) {
         let now = seconds(tick);
         let devices = scouts::declared(out);
-        for buff in self.buffs.values() {
+        let mut ordered: Vec<_> = self
+            .river_checkers
+            .iter()
+            .chain(self.buffs.iter())
+            .collect();
+        ordered.sort_by_key(|(key, _)| *key);
+        for (_, buff) in ordered {
             let meter = buff.bloodsong()
                 || matches!(
                     BuffDefinition::from_raw(buff.prefix.definition),
@@ -4545,6 +4569,58 @@ mod tests {
         let mut rejoined = Vec::new();
         effects.append_snapshot(126 * TICK_HZ, &visible, &mut rejoined, true);
         assert_eq!(out, rejoined);
+    }
+
+    #[test]
+    fn live_buff_colliding_with_river_aura_checker_instance_does_not_overwrite_checker() {
+        const ACTOR: u32 = 1507;
+        const CHECKER_ID: u32 = 6534;
+        let mut effects = Effects::default();
+        let checker = BuffApplication {
+            prefix: BuffPrefix {
+                target: ACTOR,
+                source: u32::MAX,
+                duration_bits: BuffApplication::INFINITE_DURATION_BITS,
+                instance: CHECKER_ID,
+                definition: BuffDefinition::RiverAuraChecker.as_raw(),
+            },
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        effects.observe_for(0, &[checker], true);
+
+        let attackable = BuffApplication {
+            prefix: BuffPrefix {
+                target: ACTOR,
+                source: 2012,
+                duration_bits: 0x4200,
+                instance: CHECKER_ID,
+                definition: BuffDefinition::TurretAttackableTarget.as_raw(),
+            },
+            extras: None,
+            suffix: &[],
+        }
+        .to_message()
+        .unwrap();
+        effects.observe_for(8648, &[attackable], true);
+
+        let mut out = Vec::new();
+        let visible = BTreeSet::from([ACTOR, 2012]);
+        effects.append_snapshot(8648 + 4 * TICK_HZ, &visible, &mut out, true);
+        assert!(
+            out.iter().any(|m| {
+                matches!(
+                    m.fields(),
+                    Ok(Fields::BuffApplication(b))
+                        if b.prefix.target == ACTOR
+                            && b.prefix.instance == CHECKER_ID
+                            && b.prefix.definition == BuffDefinition::RiverAuraChecker.as_raw()
+                )
+            }),
+            "RiverAuraChecker (186) at 6534 must survive a colliding live buff: {out:?}"
+        );
     }
 
     #[test]

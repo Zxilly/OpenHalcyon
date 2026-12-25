@@ -411,14 +411,20 @@ fn append_routes(
                 }
             }
         } else if view.movement.active.contains_key(&id) {
+            // An active 0x0403 forced move already supersedes any prior walk on the
+            // client; silently drop the stale walk path instead of emitting 0x03FB
+            // StopActor mid-dash (which would prematurely abort the dash).
+            if view.mirror.in_forced_move(id, tick) {
+                view.movement.remove(id);
+                continue;
+            }
             // Stop debounce: require 2 consecutive `step == None` ticks before emitting `0x03FB`
-            // on remote heroes unless terrain-blocked, attacking, or in a forced-move, eliminating
+            // on remote heroes unless terrain-blocked or attacking, eliminating
             // 7–10Hz `0x03F9 <-> 0x03FB` animation-reset twitching.
             let immediate_stop = actor.kind != Kind::Hero
                 || predicts_movement
                 || stuck_hero
-                || actor.attack_target().is_some()
-                || view.mirror.in_forced_move(id, tick);
+                || actor.attack_target().is_some();
             if !immediate_stop {
                 let first_stop_tick = *view.movement.pending_stop.entry(id).or_insert(tick);
                 if tick <= first_stop_tick {
@@ -1511,5 +1517,55 @@ mod tests {
                 "viewer {predicting_viewer}: smooth walk > 6u stop must never emit spurious 0x0409 TeleportTo"
             );
         }
+    }
+
+    #[test]
+    fn active_forced_move_drops_stale_walk_without_emitting_premature_stop_actor() {
+        let mut world = World::new(3, 4);
+        world.entities.set_position(0, Position { x: 0.0, y: 0.0 });
+        world.entities.set_position(1, Position { x: 2.0, y: 0.0 });
+        let mut view = View::default();
+        for index in 0..2 {
+            let mut spawn =
+                messages::hero_spawn_body(Some(&world), world.entities.view(index), &[], None);
+            spawn.slot = 14 + index as u8;
+            view.declarations(&[spawn.encode()]);
+        }
+        let visible = HashSet::from([1, 2]);
+        // Start remote hero 1 walking so `view.movement.active` holds its walk path.
+        world
+            .command(
+                1,
+                halcyon_sim::Command::MoveTo(Position { x: 10.0, y: 0.0 }),
+            )
+            .unwrap();
+        world.step();
+        let mut out = Vec::new();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(view.movement.active.contains_key(&1));
+
+        // Simulate a direct 0x0403 dash (e.g. Amael C) observed in `mirror` while
+        // `view.movement.active` still holds the pre-cast walk path.
+        let dash = halcyon_protocol::ForcedMove {
+            actor: u32::from(messages::wire_id(1)),
+            speed: 12.0,
+            destination: [6.0, f32::from_bits(0x3d192e1f), 0.0],
+            mode: halcyon_protocol::ForcedMoveMode::Dash,
+        }
+        .message();
+        view.mirror.observe_batch(&[dash], world.tick);
+        assert!(view.mirror.in_forced_move(1, world.tick + 1));
+
+        // On the next tick during the dash (`movement_step == None`), `append_movement`
+        // must drop the stale walk silently instead of emitting premature `0x03FB`.
+        world.command(1, halcyon_sim::Command::Stop).unwrap();
+        world.step();
+        out.clear();
+        append_movement(&world, Some(2), &mut view, &visible, false, &mut out);
+        assert!(
+            out.iter().all(|m| !m.is(Opcode::StopActor)),
+            "in-flight 0x0403 forced move must not emit premature 0x03FB StopActor: {out:?}"
+        );
+        assert!(!view.movement.active.contains_key(&1));
     }
 }
