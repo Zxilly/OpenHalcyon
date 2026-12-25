@@ -21,52 +21,128 @@ const HEALTH_WITNESS_INTERVAL: u64 = TICK_HZ / 4;
 // regeneration updates. The projection must agree exactly at each refresh.
 const MAX_PENDING_HP: f32 = 0.5;
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ProjectedHealth {
+    hp: f32,
+    max_hp: f32,
+    shields: halcyon_sim::ActorShieldState,
+}
+
+impl ProjectedHealth {
+    #[cfg(test)]
+    fn from_hp(hp: f32) -> Self {
+        Self {
+            hp,
+            max_hp: f32::INFINITY,
+            shields: halcyon_sim::ActorShieldState::default(),
+        }
+    }
+
+    fn absorb_damage(&mut self, mut damage: f32) -> f32 {
+        let blocked = self.shields.barrier.min(damage);
+        self.shields.barrier -= blocked;
+        damage -= blocked;
+        let fortified = self.shields.fortified_health.min(damage * 0.5);
+        self.shields.fortified_health -= fortified;
+        damage - fortified
+    }
+}
+
 /// Decode the recorded stream independently of the room's per-seat mirror.
 /// Checkpoint HP sets anchor playback. Live combat and purchases use deltas.
-fn observe_health(hp: &mut BTreeMap<u32, f32>, message: &Message) {
-    let (actor, delta) = match message.known_opcode() {
+fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
+    match message.known_opcode() {
         Some(Opcode::HeroSpawn) => {
             let spawn = HeroSpawnBody::read_unpadded_or_padded(&message.body).unwrap();
-            hp.insert(spawn.actor, spawn.hp);
-            return;
+            hp.insert(
+                spawn.actor,
+                ProjectedHealth {
+                    hp: spawn.hp,
+                    max_hp: ((spawn.max_hp + spawn.max_hp_bonus) * (1. + spawn.max_hp_pct))
+                        .max(spawn.hp),
+                    shields: halcyon_sim::ActorShieldState {
+                        barrier: spawn.barrier.max(0.0),
+                        fortified_health: spawn.fortified_health.max(0.0),
+                    },
+                },
+            );
         }
         Some(Opcode::ModifyActorResource) => {
             let change = ResourceChange::read(message).unwrap();
-            if change.resource() != ActorResource::Hp {
+            let Some(state) = hp.get_mut(&change.actor) else {
                 return;
+            };
+            match change.resource() {
+                ActorResource::Hp => {
+                    if change.set_mode != 0 {
+                        state.hp = change.value.clamp(0.0, state.max_hp);
+                    } else {
+                        state.hp = (state.hp + change.value).clamp(0.0, state.max_hp);
+                    }
+                }
+                ActorResource::Barrier => {
+                    state.shields.barrier = if change.set_mode != 0 {
+                        change.value.max(0.0)
+                    } else {
+                        (state.shields.barrier + change.value).max(0.0)
+                    };
+                }
+                ActorResource::FortifiedHealth => {
+                    state.shields.fortified_health = if change.set_mode != 0 {
+                        change.value.max(0.0)
+                    } else {
+                        (state.shields.fortified_health + change.value).max(0.0)
+                    };
+                }
+                _ => {}
             }
-            if change.set_mode != 0 {
-                hp.insert(change.actor, change.value);
-                return;
-            }
-            (change.actor, change.value)
         }
         Some(Opcode::ModifyActorAttribute) => {
             let change = AttributeChange::read(message).unwrap();
             if change.index != halcyon_sim::NativeItemStat::Health.wire_index()
                 || change.layer != halcyon_sim::NativeItemStat::Health.layer()
                 || change.set_mode != 0
-                || hp.get(&change.actor).is_none_or(|&value| value <= 0.0)
             {
                 return;
             }
-            (change.actor, change.value)
+            let Some(state) = hp.get_mut(&change.actor) else {
+                return;
+            };
+            if state.max_hp.is_finite() {
+                state.max_hp = (state.max_hp + change.value).max(0.0);
+            }
+            if state.hp > 0.0 {
+                state.hp = (state.hp + change.value).clamp(0.0, state.max_hp);
+            }
         }
         Some(Opcode::HealthImpact) => {
             let impact = ImpactBody::read_body(&message.body).unwrap();
-            (impact.target, impact.operand)
+            let Some(state) = hp.get_mut(&impact.target) else {
+                return;
+            };
+            if impact.operand < 0.0 {
+                let hp_loss = state.absorb_damage(-impact.operand);
+                state.hp = (state.hp - hp_loss).max(0.0);
+            } else {
+                state.hp = (state.hp + impact.operand).min(state.max_hp);
+            }
         }
         Some(Opcode::ActorDeath) => {
             let death = DeathBody::read_body(&message.body).unwrap();
-            if let Some(current) = hp.get_mut(&death.victim) {
-                *current = 0.0;
+            if let Some(state) = hp.get_mut(&death.victim) {
+                state.hp = 0.0;
+                state.shields = halcyon_sim::ActorShieldState::default();
             }
-            return;
         }
-        _ => return,
-    };
-    if let Some(current) = hp.get_mut(&actor) {
-        *current = (*current + delta).max(0.0);
+        Some(Opcode::ActorDead) => {
+            if let Ok((body, _)) = halcyon_protocol::ActorDeadBody::read_with_padding(&message.body)
+                && let Some(state) = hp.get_mut(&body.actor)
+            {
+                state.hp = 0.0;
+                state.shields = halcyon_sim::ActorShieldState::default();
+            }
+        }
+        _ => {}
     }
 }
 
@@ -74,7 +150,7 @@ fn observe_health(hp: &mut BTreeMap<u32, f32>, message: &Message) {
 fn recorded_hp_follows_native_item_impact_and_regeneration_deltas() {
     // c65272bb, Inara (1515). Between the 10.042s and 20.044s hero
     // snapshots only this 15.028s item modifier changes her HP.
-    let mut hp = BTreeMap::from([(1515, 805.0)]);
+    let mut hp = BTreeMap::from([(1515, ProjectedHealth::from_hp(805.0))]);
     let mut mirror = crate::replication::mirror::ClientActorMirror::default();
     let mut spawn = HeroSpawnBody::new(440, 0, 1515, 1, 15);
     spawn.hp = 805.0;
@@ -88,7 +164,7 @@ fn recorded_hp_follows_native_item_impact_and_regeneration_deltas() {
     observe_health(&mut hp, &item);
     mirror.observe_sent(&item, 1);
     mirror.observe_flush(&[item], 1);
-    assert_eq!(hp[&1515], 955.0);
+    assert_eq!(hp[&1515].hp, 955.0);
     assert_eq!(mirror.get(16).unwrap().last_known_hp, 955.0);
 
     // Same actor, 35.757s impact then 36.146s passive regeneration.
@@ -109,7 +185,7 @@ fn recorded_hp_follows_native_item_impact_and_regeneration_deltas() {
     }
     mirror.observe_flush(&combat, 2);
     let expected = 955.0 + f32::from_bits(0xc1ec_ec4f) + 3.75;
-    assert_eq!(hp[&1515], expected);
+    assert_eq!(hp[&1515].hp, expected);
     assert_eq!(mirror.get(16).unwrap().last_known_hp, expected);
 }
 
@@ -552,7 +628,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
         }
         if sample.tick < outcome.final_tick {
             for actor in sample.actors.iter().filter(|actor| actor.visible) {
-                let projected = replay_hp[&actor.actor];
+                let projected = replay_hp[&actor.actor].hp;
                 if sample.tick.is_multiple_of(TICK_HZ) {
                     assert_eq!(
                         projected, actor.hp,
