@@ -27,6 +27,8 @@ struct ProjectedHealth {
     level: u8,
     hp: f32,
     max_hp: f32,
+    max_alt_hp: f32,
+    rebooting: bool,
     shields: halcyon_sim::ActorShieldState,
 }
 
@@ -38,6 +40,8 @@ impl ProjectedHealth {
             level: 1,
             hp,
             max_hp: f32::INFINITY,
+            max_alt_hp: 0.0,
+            rebooting: false,
             shields: halcyon_sim::ActorShieldState::default(),
         }
     }
@@ -102,6 +106,9 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
                     hp: spawn.hp,
                     max_hp: ((spawn.max_hp + spawn.max_hp_bonus) * (1. + spawn.max_hp_pct))
                         .max(spawn.hp),
+                    max_alt_hp: (spawn.max_alt_hp + spawn.max_alt_hp_bonus)
+                        * (1. + spawn.max_alt_hp_pct),
+                    rebooting: false,
                     shields: halcyon_sim::ActorShieldState {
                         barrier: spawn.barrier.max(0.0),
                         fortified_health: spawn.fortified_health.max(0.0),
@@ -117,11 +124,24 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
             match change.resource() {
                 ActorResource::Hp => {
                     if change.set_mode != 0 {
+                        // Termination Protocol clears only the primary pool while rebooting;
+                        // RebootRecovered exits reboot by setting positive primary HP.
+                        if state.rebooting && change.value < 0.0 {
+                            return;
+                        }
+                        if change.value > 0.0 {
+                            state.rebooting = false;
+                        }
                         state.hp = change.value.max(0.0);
                     } else {
                         state.hp = (state.hp + change.value).max(0.0);
+                        if state.rebooting && state.max_alt_hp > 0.0 {
+                            state.hp = state.hp.min(state.max_alt_hp);
+                        }
                     }
-                    state.max_hp = state.max_hp.max(state.hp);
+                    if !state.rebooting {
+                        state.max_hp = state.max_hp.max(state.hp);
+                    }
                 }
                 ActorResource::Barrier => {
                     state.shields.barrier = if change.set_mode != 0 {
@@ -142,16 +162,35 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
         }
         Some(Opcode::ModifyActorAttribute) => {
             let change = AttributeChange::read(message).unwrap();
-            if change.index != halcyon_sim::NativeItemStat::Health.wire_index() {
-                return;
-            }
             let Some(state) = hp.get_mut(&change.actor) else {
                 return;
             };
+            if change.index == crate::replication::hero_progress::ATTRIBUTE_MAX_ALT_HP {
+                if change.set_mode != 0 {
+                    state.max_alt_hp = change.value.max(0.0);
+                } else {
+                    state.max_alt_hp = (state.max_alt_hp + change.value).max(0.0);
+                }
+                return;
+            }
+            if change.index != halcyon_sim::NativeItemStat::Health.wire_index() {
+                return;
+            }
             if change.layer != halcyon_sim::NativeItemStat::Health.layer() || change.set_mode != 0 {
                 return;
             }
             state.resize_health(change.value);
+        }
+        Some(Opcode::ActorUndead) => {
+            if let Ok(undead) =
+                halcyon_protocol::ActorUndeadBody::read_exact_or_padded(&message.body)
+                && let Some(state) = hp.get_mut(&undead.actor)
+                && !state.rebooting
+                && state.max_alt_hp > 0.0
+            {
+                state.hp = state.max_alt_hp;
+                state.rebooting = true;
+            }
         }
         Some(Opcode::HealthImpact) => {
             let impact = ImpactBody::read_body(&message.body).unwrap();
@@ -162,7 +201,12 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
                 let hp_loss = state.absorb_damage(-impact.operand);
                 state.hp = (state.hp - hp_loss).max(0.0);
             } else {
-                state.hp = (state.hp + impact.operand).min(state.max_hp);
+                let cap = if state.rebooting && state.max_alt_hp > 0.0 {
+                    state.max_alt_hp
+                } else {
+                    state.max_hp
+                };
+                state.hp = (state.hp + impact.operand).min(cap);
             }
         }
         Some(Opcode::LevelUp) => {
@@ -181,12 +225,14 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
                 && let Some(state) = hp.get_mut(&respawn.actor)
                 && state.max_hp.is_finite()
             {
+                state.rebooting = false;
                 state.hp = state.max_hp;
             }
         }
         Some(Opcode::ActorDeath) => {
             let death = DeathBody::read_body(&message.body).unwrap();
             if let Some(state) = hp.get_mut(&death.victim) {
+                state.rebooting = false;
                 state.hp = 0.0;
                 state.shields = halcyon_sim::ActorShieldState::default();
             }
@@ -195,6 +241,7 @@ fn observe_health(hp: &mut BTreeMap<u32, ProjectedHealth>, message: &Message) {
             if let Ok((body, _)) = halcyon_protocol::ActorDeadBody::read_with_padding(&message.body)
                 && let Some(state) = hp.get_mut(&body.actor)
             {
+                state.rebooting = false;
                 state.hp = 0.0;
                 state.shields = halcyon_sim::ActorShieldState::default();
             }
@@ -915,6 +962,58 @@ fn observe(
         slot.typed_effects += 1;
         slot.effect = Some(effect);
     }
+}
+
+#[test]
+fn recorded_hp_switches_to_alt_hp_on_alpha_actor_undead_and_recovers() {
+    let actor = 1500;
+    let mut spawn = HeroSpawnBody::new(EntityTemplate::Alpha.as_raw().into(), 0, actor, 1, 9);
+    (spawn.hp, spawn.max_hp, spawn.max_alt_hp) = (2687.06, 2687.06, 2600.0);
+    let mut hp = BTreeMap::new();
+    observe_health(&mut hp, &spawn.encode());
+    assert_eq!(hp[&actor].hp, 2687.06);
+
+    // Self-Destruct triggers ActorUndead without a preceding lethal HealthImpact.
+    let undead = halcyon_protocol::ActorUndeadBody { actor }.encode_padded();
+    observe_health(&mut hp, &undead);
+    assert_eq!(hp[&actor].hp, 2600.0);
+    assert!(hp[&actor].rebooting);
+
+    // Primary-pool clear (-10_000) during reboot must not zero the reboot pool.
+    let clear_primary = ResourceChange {
+        actor,
+        value: -10_000.0,
+        index: ActorResource::Hp.raw(),
+        set_mode: 1,
+        flags: [1, 0],
+    }
+    .message();
+    observe_health(&mut hp, &clear_primary);
+    assert_eq!(hp[&actor].hp, 2600.0);
+
+    // Reboot damage reduces the reboot bar; RebootRecovered sets primary HP and exits reboot.
+    let hit = Message::health_impact(
+        actor,
+        1501,
+        -150.0,
+        crate::replication::impact::STANDARD_PRESENTATION,
+        halcyon_protocol::HealthImpactType::Weapon.raw(),
+        0,
+    );
+    observe_health(&mut hp, &hit);
+    assert_eq!(hp[&actor].hp, 2450.0);
+
+    let recover = ResourceChange {
+        actor,
+        value: 2450.0,
+        index: ActorResource::Hp.raw(),
+        set_mode: 1,
+        flags: [1, 0],
+    }
+    .message();
+    observe_health(&mut hp, &recover);
+    assert_eq!(hp[&actor].hp, 2450.0);
+    assert!(!hp[&actor].rebooting);
 }
 
 #[test]
