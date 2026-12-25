@@ -443,6 +443,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
     let (rooms, id, shared, mut rx, mut opening) =
         confirm_seeded_solo_room(MODE, Some(roster), Some(DIFFICULTY), Some(seed));
     println!("{id}: seed offset {seed}, roster {roster:?}");
+    let mut oracle = oracle::Oracle::from_env(id);
     rooms.set_replay_directory(root).unwrap();
     let mut health_timeline = Vec::new();
     let mut fortified_after_tick: Vec<Vec<(u32, f32, f32)>> = Vec::new();
@@ -492,6 +493,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
         let mut locomotion = crate::transport::recording::locomotion::ReplayLocomotion::default();
         replay_health.append(&room, 0, &mut opening, true);
         health_timeline.push(health_witness(&room));
+        oracle.sample(&room.world);
         let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
         while room.world.winner.is_none() && room.world.tick < MAX_TICKS {
             let tick = room.world.tick + 1;
@@ -499,6 +501,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
                 .is_multiple_of(CHUNK_TICKS)
                 .then(|| keyframe::Snapshot::capture(&room, 0, tick));
             let events = room.tick_with_bot_diagnostics(&mut diagnostics);
+            oracle.sample(&room.world);
             assert_eq!(room.world.tick, tick, "{id}: Room must advance one tick");
             digest.update(tick.to_be_bytes());
             serde_json::to_writer(&mut digest, &events).unwrap();
@@ -622,6 +625,7 @@ async fn run(root: &Path, roster: [&'static str; 6], seed: u64) -> MatchEvidence
             u32::from(wire_id(actors[0])),
         )
     };
+    oracle.finish();
     let (manifest, records) = record_replay(
         &rooms,
         root,

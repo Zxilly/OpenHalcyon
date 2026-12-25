@@ -88,11 +88,18 @@ const Opcode = Object.freeze({
   ActorDead: 0x0431,
   ActorRespawn: 0x0432,
   LevelUp: 0x0434,
+  ApplyBuffCompact: 0x043E,
+  ApplyBuffExtended: 0x043F,
   CancelBuff: 0x0445,
   TimeoutBuff: 0x0446,
 });
 const PERIODIC_OPCODE = 0;
 const OPCODE_BYTES = 2;
+// Both ApplyBuff forms start with the same big-endian BuffPrefix.
+const BuffPrefix = Object.freeze({ Target: 0, Instance: 10, Definition: 14, Size: 16 });
+const HERO_TEMPLATE_OFFSET = 0;
+const heroTemplates = new Map();
+const buffDefinitions = new Map();
 
 // Payload offsets of the actor in the two packets used to align clocks.
 const ANCHOR_ACTOR_OFFSETS = new Map([
@@ -256,6 +263,13 @@ function readActor(actor) {
   const buffs = readBuffs(ptr(view.getUint32(ActorOffset.Buffs, true)));
   row.active_buffs = buffs.instances;
   row.buffs_truncated = buffs.truncated;
+  row.template_id = heroTemplates.get(row.actor_id);
+  // Memory determines membership. An attachment after a grant may know
+  // only its instance, so never present a partial definition set as complete.
+  const defs = buffs.instances.map((id) => buffDefinitions.get(row.actor_id + ':' + id));
+  if (!buffs.truncated && !defs.includes(undefined)) {
+    row.buff_defs = [...new Set(defs)].sort((a, b) => a - b);
+  }
   return row;
 }
 
@@ -340,6 +354,7 @@ function hookDispatchWireMessage() {
       this.op = null;
       this.head = '';
       this.anchorActor = null;
+      this.grant = null;
       try {
         // The decoder may reuse the buffer, so keep the evidence now.
         const payload = args[0];
@@ -350,6 +365,17 @@ function hookDispatchWireMessage() {
           const actorOffset = ANCHOR_ACTOR_OFFSETS.get(this.op);
           if (actorOffset !== undefined && this.len >= actorOffset + 4) {
             this.anchorActor = new DataView(payload.add(actorOffset).readByteArray(4)).getUint32(0, false);
+            if (this.op === Opcode.HeroSpawn) {
+              this.template = new DataView(payload.add(OPCODE_BYTES + HERO_TEMPLATE_OFFSET)
+                .readByteArray(4)).getUint32(0, false);
+            }
+          } else if ((this.op === Opcode.ApplyBuffCompact || this.op === Opcode.ApplyBuffExtended)
+              && this.len >= OPCODE_BYTES + BuffPrefix.Size) {
+            const prefix = new DataView(payload.add(OPCODE_BYTES).readByteArray(BuffPrefix.Size));
+            this.grant = {
+              key: prefix.getUint32(BuffPrefix.Target) + ':' + prefix.getUint32(BuffPrefix.Instance),
+              definition: prefix.getUint16(BuffPrefix.Definition),
+            };
           }
         }
       } catch (error) {
@@ -361,7 +387,12 @@ function hookDispatchWireMessage() {
         rxErrors += 1;
         send({ type: 'rx_error', seq: this.seq, ts: this.ts, opcode: this.op, len: this.len, hex_head: this.head });
       } else if (this.anchorActor !== null) {
+        if (this.op === Opcode.HeroSpawn) {
+          heroTemplates.set(this.anchorActor, this.template);
+        }
         send({ type: 'anchor', seq: this.seq, ts: this.ts, op: this.op, actor_id: this.anchorActor });
+      } else if (this.grant !== null) {
+        buffDefinitions.set(this.grant.key, this.grant.definition);
       }
       flushPendingDump();
     },

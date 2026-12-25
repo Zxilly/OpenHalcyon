@@ -4,7 +4,14 @@
 The runner injects ``scripts/frida/vg_oracle_agent.js`` into Vainglory.exe,
 records every message as JSONL and then compares the recorded actors with an
 OpenHalcyon VGR recording or a JSONL state dump. ``--trace`` compares an
-existing recording without a client.
+existing recording without a client. For offline replay runs set
+HALCYON_ORACLE_STATE_JSONL (optionally include {room} for batches) and
+HALCYON_ORACLE_STATE_STRIDE (default 4 ticks). Use --compare-snapshots
+--server-state-jsonl SERVER --client-state-jsonl TRACE --strict to check
+nearest samples. TRACE can also be a second replay state dump. Replace
+--client-state-jsonl TRACE with --compare-vgr PATH to sample the VGR hero
+model. Unknown buff definitions and moving VGR positions are unverified.
+Strict mode fails on violations, unmatched server samples or missing actors.
 
 Exit status: 0 passed, 1 a check failed, 2 the run could not be performed.
 """
@@ -162,7 +169,7 @@ class Position(NamedTuple):
 
 @dataclass(frozen=True)
 class ClientActor:
-    actor_id: int
+    actor_id: Optional[int]
     pos: Position
     hp: Optional[float]
     max_hp: Optional[float]
@@ -174,16 +181,25 @@ class ClientActor:
     level: Optional[int]
     active_buffs: FrozenSet[int]
     buffs_truncated: bool = False
+    template_id: Optional[int | str] = None
+    buff_defs: Optional[FrozenSet[int]] = None
 
     @classmethod
-    def from_row(cls, row: dict) -> "ClientActor":
+    def from_row(cls, row: dict, *, allow_template_only: bool = False) -> "ClientActor":
         def number(name: str) -> Optional[float]:
             value = row.get(name)
             return None if value is None else float(value)
 
+        pos = row["pos"] if "pos" in row else (row["x"], 0, row["z"])
+        actor_id = row.get("entity_id", row.get("actor_id"))
+        if actor_id is None and not (allow_template_only and row.get("template_id") is not None):
+            raise ValueError("missing actor ID")
+        definitions = row.get("buff_defs")
+        if definitions is None and row.get("active_buffs") == []:
+            definitions = []
         return cls(
-            actor_id=int(row["actor_id"]),
-            pos=Position(*(math.nan if v is None else float(v) for v in row["pos"])),
+            actor_id=None if actor_id is None else int(actor_id),
+            pos=Position(*(math.nan if v is None else float(v) for v in pos)),
             hp=number("hp"),
             max_hp=number("max_hp"),
             energy=number("energy"),
@@ -194,6 +210,8 @@ class ClientActor:
             level=row.get("level"),
             active_buffs=frozenset(int(v) for v in row.get("active_buffs", ())),
             buffs_truncated=bool(row.get("buffs_truncated", False)),
+            template_id=row.get("template_id"),
+            buff_defs=None if definitions is None else frozenset(int(v) for v in definitions),
         )
 
 
@@ -305,6 +323,12 @@ class PersistentBuff(NamedTuple):
     source: int
 
 
+class TimedGrant(NamedTuple):
+    instance: int
+    definition: int
+    expires: float
+
+
 @dataclass(frozen=True)
 class ActorState:
     """One actor as the server's packets define it. ``None`` means not known."""
@@ -329,6 +353,7 @@ class ActorState:
     # False when the source says nothing about buffs.
     buffs_known: bool = True
     template: Optional[int] = None
+    timed_grants: Tuple[TimedGrant, ...] = ()
 
 
 class LevelGrowth(NamedTuple):
@@ -457,6 +482,7 @@ class WireHeroModel(Authority):
         super().__init__()
         self.growth = load_level_growth() if growth is None else growth
         self.heroes: Dict[int, ActorState] = {}
+        self.last_record_time = 0.0
         self.slots: Dict[int, int] = {}
         self._handlers = {
             wire.OP_HERO_SPAWN: self._hero_spawn,
@@ -482,6 +508,7 @@ class WireHeroModel(Authority):
         }
 
     def apply(self, at: float, opcode: int, body: bytes) -> None:
+        self.last_record_time = at
         handler = self._handlers.get(opcode)
         if handler is None:
             return
@@ -548,6 +575,7 @@ class WireHeroModel(Authority):
             # A repeated declaration does not end movement or remove buffs.
             settled_at=at if known is None else known.settled_at,
             persistent_buffs=() if known is None else known.persistent_buffs,
+            timed_grants=() if known is None else known.timed_grants,
         ))
 
     def _move_by_slot(self, at: float, body: bytes) -> None:
@@ -671,7 +699,7 @@ class WireHeroModel(Authority):
         if hero is None:
             return
         self._commit(at, replace(
-            hero, alive=False, hp=0.0, barrier=0.0, fortified=0.0,
+            hero, alive=False, hp=0.0, barrier=0.0, fortified=0.0, timed_grants=(),
             persistent_buffs=tuple(
                 buff for buff in hero.persistent_buffs if self._survives_death(hero, buff)
             ),
@@ -743,7 +771,7 @@ class WireHeroModel(Authority):
             return
         duration = struct.unpack(">e", struct.pack(">H", duration_bits))[0]
         if math.isfinite(duration) and duration >= 0.0:
-            self.timed_buffs[target].add(instance)
+            self._timed_grant(at, hero, instance, definition, duration)
             return
         held = hero.persistent_buffs
         if any(buff.instance == instance for buff in held):
@@ -764,18 +792,33 @@ class WireHeroModel(Authority):
             hero, persistent_buffs=held + (PersistentBuff(instance, definition, source),)
         ))
 
+    def _timed_grant(self, at: float, hero: ActorState, instance: int, definition: int, duration: float) -> None:
+        # The legacy instance comparison excludes timed handles. For replay
+        # samples retain their definitions only over the observed lifetime.
+        self.timed_buffs[hero.actor_id].add(instance)
+        active = tuple(b for b in hero.timed_grants if b.instance != instance and b.expires > at)
+        self._commit(at, replace(
+            hero, timed_grants=active + (TimedGrant(instance, definition, at + duration),),
+            persistent_buffs=tuple(b for b in hero.persistent_buffs if b.instance != instance),
+        ))
+
     def _drop_buffs(self, at: float, hero: ActorState, instances: Iterable[int]) -> None:
         gone = frozenset(instances)
-        self._commit(at, replace(hero, persistent_buffs=tuple(
-            buff for buff in hero.persistent_buffs if buff.instance not in gone
-        )))
+        self._commit(at, replace(
+            hero,
+            persistent_buffs=tuple(b for b in hero.persistent_buffs if b.instance not in gone),
+            timed_grants=tuple(b for b in hero.timed_grants if b.instance not in gone),
+        ))
 
     def _modify_buff_duration(self, at: float, body: bytes) -> None:
         target, instance, duration = struct.unpack_from(">IIf", body)
         hero = self.heroes.get(target)
         if hero is not None and math.isfinite(duration) and duration >= 0.0:
             self.timed_buffs[target].add(instance)
-            self._drop_buffs(at, hero, (instance,))
+            for buff in hero.persistent_buffs + hero.timed_grants:
+                if buff.instance == instance:
+                    self._timed_grant(at, hero, instance, buff.definition, duration)
+                    break
 
     def _cancel_buff(self, at: float, body: bytes) -> None:
         target, instance = ACTOR_INSTANCE.unpack_from(body)
@@ -1132,6 +1175,213 @@ def build_report(trace: ClientTrace, authority: Optional[Authority] = None) -> O
     return report
 
 
+# --- Sampled replay comparison ----------------------------------------------
+
+UNIX_MS_THRESHOLD = 1_000_000_000_000
+VGR_SECONDS = struct.Struct(">f")
+
+
+@dataclass(frozen=True)
+class StateSnapshot:
+    time_s: float
+    actors: Tuple[ClientActor, ...]
+    tick: Optional[int] = None
+
+
+def load_state_jsonl(path: Path, *, client: bool = False) -> Iterable[StateSnapshot]:
+    """Read replay seconds or Frida milliseconds, keeping instance IDs separate."""
+    origin_ms = None
+    if client:
+        with path.open(encoding="utf-8") as lines:
+            for number, line in enumerate(lines, 1):
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                    if row.get("type") == TraceKind.ANCHOR and row["op"] == wire.OP_HERO_SPAWN:
+                        origin_ms = float(row["ts"])
+                        break
+                except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as error:
+                    raise ValueError(f"{path}:{number}: {error}") from error
+    with path.open(encoding="utf-8") as lines:
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                kind = row.get("type")
+                if client and kind and kind != TraceKind.SNAPSHOT:
+                    continue
+                if client and "time_s" not in row:
+                    ts = float(row["ts"])
+                    # Date.now() is Unix ms. Preserve already-relative dry-run clocks.
+                    if origin_ms is None:
+                        origin_ms = ts if ts >= UNIX_MS_THRESHOLD else 0.0
+                    at = (ts - origin_ms) / 1000
+                else:
+                    at = float(row["time_s"])
+                if not math.isfinite(at):
+                    raise ValueError("non-finite snapshot time")
+                actors = tuple(ClientActor.from_row(a, allow_template_only=client) for a in row["actors"])
+                ids = [a.actor_id for a in actors if a.actor_id is not None]
+                if len(set(ids)) != len(ids):
+                    raise ValueError("duplicate entity ID")
+                for actor in actors:
+                    values = (actor.hp, actor.max_hp, actor.energy, actor.max_energy,
+                              actor.level, actor.pos.x, actor.pos.z)
+                    if any(v is not None and not math.isfinite(v) for v in values):
+                        raise ValueError(f"non-finite field on actor {actor.actor_id}")
+                    if actor.template_id is not None and not isinstance(actor.template_id, (int, str)):
+                        raise ValueError("invalid template ID")
+                    if not client and any(v is None for v in values):
+                        raise ValueError(f"incomplete server actor {actor.actor_id}")
+                yield StateSnapshot(at, actors, row.get("tick"))
+            except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as error:
+                raise ValueError(f"{path}:{number}: {error}") from error
+
+
+@dataclass(frozen=True)
+class SnapshotTolerances:
+    time_s: float = 0.15
+    hp: float = RESOURCE_TOLERANCE
+    max_hp: float = RESOURCE_TOLERANCE
+    energy: float = RESOURCE_TOLERANCE
+    max_energy: float = RESOURCE_TOLERANCE
+    pos: float = PLANAR_TOLERANCE
+    level: float = 0
+    buff_defs: float = 0
+
+
+def match_actors(server: StateSnapshot, client: StateSnapshot):
+    """Reserve exact IDs first. A mirror match must never guess between twins."""
+    seen = {a.actor_id: a for a in client.actors if a.actor_id is not None}
+    ids = {a.actor_id for a in server.actors}
+    remaining = Counter(a.template_id for a in server.actors if a.actor_id not in seen)
+    candidates = defaultdict(list)
+    for actor in client.actors:
+        if actor.actor_id not in ids and actor.template_id is not None:
+            candidates[actor.template_id].append(actor)
+    for actor in server.actors:
+        match = seen.get(actor.actor_id)
+        template = actor.template_id
+        if match is None and remaining[template] == 1 and len(candidates[template]) == 1:
+            match = candidates[template][0]
+        yield actor, match
+
+
+def vgr_sample(model: WireHeroModel, at: float) -> StateSnapshot:
+    """A VGR defines state in effect, including between consecutive packets."""
+    # A packet at e.g. tick 4 is stamped f32(0.2), just after f64(0.2).
+    wire_time, = VGR_SECONDS.unpack(VGR_SECONDS.pack(at))
+    actors = []
+    for actor_id, timeline in model.timelines.items():
+        index = bisect.bisect_right(timeline.times, wire_time) - 1
+        if index < 0:
+            continue
+        state = timeline.states[index]
+        definitions = {buff.definition for buff in state.persistent_buffs}
+        definitions.update(b.definition for b in state.timed_grants if b.expires > wire_time)
+        actors.append(ClientActor(
+            actor_id=actor_id, template_id=state.template,
+            pos=state.position if state.alive and state.settled_at is not None else Position(None, None, None),
+            hp=state.hp, max_hp=state.max_hp, energy=state.energy if state.alive else None,
+            max_energy=state.max_energy,
+            barrier=state.barrier, fortified=state.fortified, gold=state.gold, level=state.level,
+            active_buffs=frozenset(), buff_defs=frozenset(definitions),
+        ))
+    return StateSnapshot(at if wire_time <= model.last_record_time else model.last_record_time, tuple(actors))
+
+
+def snapshot_deltas(expected: ClientActor, seen: ClientActor):
+    for name in ("hp", "max_hp", "energy", "max_energy", "level"):
+        left, right = getattr(expected, name), getattr(seen, name)
+        yield name, left, right, None if right is None else abs(left - right)
+    left = (expected.pos.x, expected.pos.z)
+    right = (seen.pos.x, seen.pos.z)
+    yield "pos", left, right, None if None in right else math.dist(left, right)
+    if expected.buff_defs is None or seen.buff_defs is None or seen.buffs_truncated:
+        yield "buff_defs", None, None, None
+    else:
+        yield ("buff_defs", sorted(expected.buff_defs), sorted(seen.buff_defs),
+               len(expected.buff_defs ^ seen.buff_defs))
+
+
+def compare_server_vs_client_snapshots(
+    server_snapshots: Iterable[StateSnapshot],
+    client_snapshots: Iterable[StateSnapshot] | WireHeroModel,
+    tolerances: SnapshotTolerances = SnapshotTolerances(),
+) -> dict:
+    """Compare each authoritative sample with one nearest client sample (earlier on ties)."""
+    model = client_snapshots if isinstance(client_snapshots, WireHeroModel) else None
+    clients = [] if model else sorted(client_snapshots, key=lambda s: s.time_s)
+    times = [s.time_s for s in clients]
+    actors = {}
+    samples = aligned = pairs = missing = 0
+    violations = Counter()
+    max_skew = 0.0
+    for server in server_snapshots:
+        samples += 1
+        if model:
+            client = vgr_sample(model, server.time_s)
+            # The wire model has no non-hero actors.
+            server = replace(server, actors=tuple(
+                a for a in server.actors if a.actor_id in model.timelines or a.template_id in model.growth
+            ))
+        elif times:
+            index = bisect.bisect_right(times, server.time_s)
+            client = min(clients[max(0, index - 1):index + 1], key=lambda s: abs(s.time_s - server.time_s))
+        else:
+            continue
+        skew = abs(client.time_s - server.time_s)
+        if skew > tolerances.time_s + 1e-12:
+            continue
+        aligned += 1
+        max_skew = max(max_skew, skew)
+        for expected, seen in match_actors(server, client):
+            key = str(expected.actor_id)
+            actor = actors.setdefault(key, {
+                "template_id": expected.template_id, "matched": 0, "missing": 0, "fields": {},
+            })
+            if seen is None:
+                missing += 1
+                actor["missing"] += 1
+                actor.setdefault("first_missing_s", server.time_s)
+                continue
+            pairs += 1
+            actor["matched"] += 1
+            for name, left, right, delta in snapshot_deltas(expected, seen):
+                stats = actor["fields"].setdefault(name, {
+                    "checked": 0, "unverified": 0, "violations": 0, "max_drift": None,
+                })
+                if delta is None:
+                    stats["unverified"] += 1
+                    if model or name == "buff_defs":
+                        continue
+                else:
+                    stats["checked"] += 1
+                    if stats["max_drift"] is None or delta > stats["max_drift"]:
+                        stats["max_drift"] = delta
+                        if delta:
+                            stats["peak"] = {
+                                "tick": server.tick, "time_s": server.time_s, "client_time_s": client.time_s,
+                                "client_id": seen.actor_id, "server": left, "client": right,
+                            }
+                    if delta <= getattr(tolerances, name):
+                        continue
+                stats["violations"] += 1
+                violations[name] += 1
+    if not samples or not (model or times):
+        raise ValueError("both inputs must contain snapshots")
+    return {
+        "passed": bool(pairs and aligned == samples and not missing and not violations),
+        "server_snapshots": samples, "aligned_snapshots": aligned,
+        "unmatched_snapshots": samples - aligned, "max_time_delta_s": max_skew,
+        "compared_actors": pairs, "missing_actors": missing, "violations": sum(violations.values()),
+        "violations_by_field": dict(violations),
+        "tolerances": asdict(tolerances), "actors": actors,
+    }
+
+
 # --- Live run ---------------------------------------------------------------
 
 
@@ -1277,6 +1527,39 @@ def positive_interval(text: str) -> int:
     return value
 
 
+def tolerance(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value) or value < 0:
+        raise argparse.ArgumentTypeError("expected a finite non-negative tolerance")
+    return value
+
+
+def snapshot_command(args: argparse.Namespace) -> int:
+    limits = SnapshotTolerances(**{
+        name: getattr(args, name + "_tolerance") for name in asdict(SnapshotTolerances())
+    })
+    clients = (load_vgr(args.compare_vgr) if args.compare_vgr
+               else load_state_jsonl(args.client_state_jsonl, client=True))
+    report = compare_server_vs_client_snapshots(load_state_jsonl(args.server_state_jsonl), clients, limits)
+    path = args.report_json or args.server_state_jsonl.with_suffix(".report.json")
+    if path.resolve() in (args.server_state_jsonl.resolve(), (args.client_state_jsonl or args.compare_vgr).resolve()):
+        raise ValueError("report path must differ from the input paths")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    print(f"aligned {report['aligned_snapshots']}/{report['server_snapshots']} snapshots, "
+          f"{report['compared_actors']} actor pairs, {report['missing_actors']} missing, "
+          f"{report['violations']} field violations")
+    for index, (actor_id, actor) in enumerate(report["actors"].items()):
+        if index == PRINTED_MISMATCHES:
+            print(f"... {len(report['actors']) - index} more actors in the JSON report")
+            break
+        maxima = " ".join(f"{name}={stats['max_drift']}" for name, stats in actor["fields"].items())
+        print(f"  actor {actor_id}: missing={actor['missing']} max drift {maxima}")
+    print("PASS" if report["passed"] else "FAIL")
+    print(f"report: {path}")
+    return int(args.strict and not report["passed"])
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--client", type=Path, default=DEFAULT_CLIENT, help="Vainglory.exe (4.13.0 x86)")
@@ -1294,6 +1577,20 @@ def build_parser() -> argparse.ArgumentParser:
                            help="VGR chunk or recording directory of the same match")
     authority.add_argument("--compare-server-log", type=Path, metavar="PATH",
                            help="JSONL state dump written by the server")
+    group = parser.add_argument_group("offline snapshot comparison")
+    group.add_argument("--compare-snapshots", action="store_true",
+                       help="compare replay state against a client JSONL or --compare-vgr hero model")
+    group.add_argument("--server-state-jsonl", type=Path, help="HALCYON_ORACLE_STATE_JSONL output")
+    group.add_argument("--client-state-jsonl", type=Path,
+                       help="time_s samples or Frida trace (first HeroSpawn or first snapshot is zero)")
+    group.add_argument("--strict", action="store_true", help="exit 1 on drift or missing coverage")
+    group.add_argument("--report-json", type=Path, help="write JSON summary here")
+    for name, default in asdict(SnapshotTolerances()).items():
+        flag = "time" if name == "time_s" else name.replace("_", "-")
+        metric = {"time_s": "seconds", "pos": "XZ distance",
+                  "buff_defs": "symmetric difference size"}.get(name, "absolute difference")
+        group.add_argument(f"--{flag}-tolerance", type=tolerance, default=default,
+                           dest=name + "_tolerance", help=f"{metric} (default: %(default)s)")
     return parser
 
 
@@ -1303,6 +1600,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.pid is not None and args.mode is not LaunchMode.ATTACH:
         parser.error("--pid requires --mode attach")
     try:
+        if args.compare_snapshots:
+            if (not args.server_state_jsonl or bool(args.client_state_jsonl) == bool(args.compare_vgr)
+                    or args.trace or args.compare_server_log):
+                raise ValueError("--compare-snapshots requires --server-state-jsonl and exactly one "
+                                 "of --client-state-jsonl or --compare-vgr")
+            return snapshot_command(args)
+        if args.server_state_jsonl or args.client_state_jsonl or args.strict or args.report_json:
+            raise ValueError("snapshot options require --compare-snapshots")
         if args.trace is not None:
             trace = load_trace(args.trace)
             report_path = args.trace.with_suffix(".report.json")

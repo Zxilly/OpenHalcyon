@@ -510,9 +510,11 @@ async fn play(root: &Path, reference: &Reference) {
     let viewer = reference.viewer;
     let mut energy = lyra::Evidence::default();
     let mut live_streams = LiveStreams::new(viewer);
+    let mut oracle = oracle::Oracle::from_env(id);
     let (mut streams, mut recorder) = {
         let mut room = shared.lock().unwrap();
         let (streams, opening) = enter_scene(&mut room, reference);
+        oracle.sample(&room.world);
         let metadata = RecordingMetadata {
             queue: room.queue.clone(),
             started_at: room.created.to_rfc3339(),
@@ -571,6 +573,7 @@ async fn play(root: &Path, reference: &Reference) {
             .is_multiple_of(CHUNK_TICKS)
             .then(|| keyframe::Snapshot::capture(&room, viewer, next));
         let events = room.tick_capturing_events();
+        oracle.sample(&room.world);
         assert_eq!(room.world.tick, next);
         let reserved = drain(&mut streams, &mut deliveries);
         energy.observe(
@@ -589,6 +592,7 @@ async fn play(root: &Path, reference: &Reference) {
         room.admitted = false;
     };
     drop(recorder);
+    oracle.finish();
     let live_count = live_streams.live_count;
     let (manifest, records) = read_finished_replay(&rooms, id, tick).await;
     let path = root.join(id.to_string()).join("live.vgr");

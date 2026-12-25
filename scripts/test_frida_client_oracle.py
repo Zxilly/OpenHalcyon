@@ -424,6 +424,122 @@ class CommandLineTests(unittest.TestCase):
             code = oracle.main(argv)
         return code, out.getvalue() + err.getvalue()
 
+    def state(self, at=0.2, **changes):
+        fixture = Path(__file__).parent / "fixtures" / "oracle_state.jsonl"
+        row = json.loads(fixture.read_text(encoding="utf-8"))
+        row.update(time_s=at, tick=round(at * 20))
+        row["actors"][0].update(changes)
+        return row
+
+    def compare(self, server, client, *options):
+        path = self.folder / "reports" / "diff.json"
+        code, text = self.run_main(
+            "--compare-snapshots", "--server-state-jsonl", self.write("server.jsonl", *server),
+            "--client-state-jsonl", self.write("client.jsonl", *client), "--report-json", str(path),
+            *options,
+        )
+        self.assertIn("aligned", text)
+        return code, json.loads(path.read_text(encoding="utf-8"))
+
+    def test_snapshot_exact_match_and_report(self):
+        code, report = self.compare([self.state()], [self.state(buff_defs=[60000, 174, 174])], "--strict")
+        self.assertEqual((code, report["passed"], report["compared_actors"]), (0, True, 1))
+        fields = report["actors"][str(HERO)]["fields"]
+        self.assertEqual(set(fields), {"hp", "max_hp", "energy", "max_energy", "pos", "level", "buff_defs"})
+        self.assertTrue(all(f["max_drift"] == 0 and f["checked"] == 1 for f in fields.values()))
+
+    def test_snapshot_tolerance_is_inclusive_and_configurable(self):
+        close = self.state(0.35, hp=801, max_hp=999, energy=299, max_energy=401, z=20.5)
+        code, report = self.compare([self.state()], [close], "--strict")
+        self.assertEqual((code, report["violations"]), (0, 0))
+        far = self.state(hp=803, max_hp=1004, energy=305, max_energy=406, x=13, z=24,
+                         level=2, buff_defs=[174])
+        code, report = self.compare([self.state()], [far], "--strict", "--hp-tolerance", "3",
+                                    "--max-hp-tolerance", "4", "--energy-tolerance", "5",
+                                    "--max-energy-tolerance", "6", "--pos-tolerance", "5",
+                                    "--level-tolerance", "1", "--buff-defs-tolerance", "1")
+        self.assertEqual((code, report["violations"]), (0, 0))
+
+    def test_snapshot_peaks_and_strict_exit(self):
+        server = [self.state(), self.state(0.4)]
+        client = [self.state(hp=780, buff_defs=[174, 99]), self.state(0.4, hp=790, x=13, z=24)]
+        for options, expected in (([], 0), (["--strict"], 1)):
+            code, report = self.compare(server, client, *options)
+            self.assertEqual((code, report["passed"], report["violations"]), (expected, False, 4))
+            self.assertEqual(report["violations_by_field"], {"hp": 2, "pos": 1, "buff_defs": 1})
+            fields = report["actors"][str(HERO)]["fields"]
+            self.assertEqual((fields["hp"]["max_drift"], fields["hp"]["violations"]), (20, 2))
+            self.assertEqual(fields["hp"]["peak"]["tick"], 4)
+            self.assertEqual(fields["pos"]["max_drift"], 5)
+            self.assertEqual(fields["pos"]["peak"]["time_s"], 0.4)
+            self.assertEqual(fields["buff_defs"]["max_drift"], 2)
+            self.assertEqual(fields["buff_defs"]["peak"]["client"], [99, 174])
+
+    def test_snapshot_nearest_time_ignores_input_order_and_values(self):
+        client = [self.state(0.31), self.state(0.15, hp=795)]
+        code, report = self.compare([self.state()], client, "--strict")
+        self.assertEqual(code, 1)
+        self.assertEqual(report["actors"][str(HERO)]["fields"]["hp"]["max_drift"], 5)
+        code, report = self.compare([self.state()], client, "--time-tolerance", "0.04", "--strict")
+        self.assertEqual((code, report["unmatched_snapshots"], report["compared_actors"]), (1, 1, 0))
+
+    def test_snapshot_missing_and_template_fallback_reserve_exact_ids(self):
+        server = self.state()
+        server["actors"].append(self.state(entity_id=ENEMY)["actors"][0])
+        code, report = self.compare([server], [self.state(entity_id=ENEMY)], "--strict")
+        self.assertEqual((code, report["missing_actors"], report["actors"][str(HERO)]["missing"]), (1, 1, 1))
+        code, report = self.compare([server], [self.state(entity_id=9)], "--strict")
+        self.assertEqual((code, report["missing_actors"]), (1, 2))
+        code, report = self.compare([self.state()], [self.state(entity_id=9)], "--strict")
+        self.assertEqual((code, report["actors"][str(HERO)]["matched"]), (0, 1))
+        template_only = self.state()
+        del template_only["actors"][0]["entity_id"]
+        code, report = self.compare([self.state()], [template_only], "--strict")
+        self.assertEqual((code, report["missing_actors"]), (0, 0))
+
+    def test_snapshot_frida_anchor_positions_and_unknown_instances(self):
+        trace = [anchor(12), snapshot(12.2, client_row(pos=[10, 999, 20], active_buffs=[77])),
+                 snapshot(12.4, client_row(buff_defs=[174], active_buffs=[77]))]
+        code, report = self.compare([self.state(), self.state(0.4)], trace, "--strict")
+        fields = report["actors"][str(HERO)]["fields"]
+        self.assertEqual((code, report["aligned_snapshots"], fields["pos"]["max_drift"]), (1, 2, 0))
+        self.assertEqual(fields["buff_defs"]["unverified"], 1)
+        self.assertEqual(fields["buff_defs"]["max_drift"], 1)
+
+    def test_snapshot_vgr_holds_state_between_packets(self):
+        path = self.write("server.jsonl", self.state(5, buff_defs=[UNLISTED_DEFINITION]))
+        code, text = self.run_main("--compare-snapshots", "--server-state-jsonl", path,
+                                   "--compare-vgr", self.vgr(), "--strict")
+        self.assertEqual(code, 0, text)
+        self.assertIn("buff_defs=0", text)
+
+    def test_snapshot_vgr_uses_wire_precision_and_timed_grant_lifetimes(self):
+        path = self.folder / "timed.vgr"
+        path.write_bytes(
+            record(0, wire.OP_HERO_SPAWN, hero_spawn(hp=1000))
+            + record(0.2, wire.OP_HEALTH_IMPACT, impact(-200))
+            + record(0.2, wire.OP_APPLY_BUFF_COMPACT, grant(77, 174, HALF_FIVE))
+            + record(0.4, wire.OP_APPLY_BUFF_EXTENDED, grant(78, 55, HALF_FIVE))
+            + record(1, wire.OP_CANCEL_BUFF, struct.pack(">II", HERO, 77))
+            + record(2, wire.OP_MOD_BUFF_DURATION, struct.pack(">IIf", HERO, 78, 1.0))
+            + record(3, wire.OP_MOD_RES, resource(1, oracle.ResourceIndex.GOLD))
+        )
+        server = self.write("server.jsonl", self.state(0.2, buff_defs=[174]),
+                            self.state(0.4, buff_defs=[55, 174]), self.state(1, buff_defs=[55]),
+                            self.state(3, buff_defs=[]))
+        code, text = self.run_main("--compare-snapshots", "--server-state-jsonl", server,
+                                   "--compare-vgr", str(path), "--time-tolerance", "0", "--strict")
+        self.assertEqual(code, 0, text)
+
+    def test_snapshot_invalid_input_never_starts_client(self):
+        server = self.write("server.jsonl", self.state())
+        for rows in ([], [{"time_s": 0}], [self.state(hp=float("nan"))]):
+            code, text = self.run_main("--compare-snapshots", "--server-state-jsonl", server,
+                                       "--client-state-jsonl", self.write("bad.jsonl", *rows))
+            self.assertEqual(code, 2, text)
+            if rows:
+                self.assertIn("bad.jsonl:1", text)
+
     def vgr(self):
         opening = hero_spawn(hp=1000.0)
         chunks = self.folder / "vgr"
@@ -596,8 +712,17 @@ call(0x0054E970, [], 0, { ecx: new Pointer(ACTION) });
 for (let i = 0; i < 5; i += 1) call(0x0054F210, [], 0, { ecx: new Pointer(ACTION) });
 u32(ACTION, BASE + 0x100); heap.setUint8(at(ACTION + 0x0C), 1);
 call(0x0052C240, [new Pointer(ACTION)], 0);
-sent.push(rpc.exports.counters());
-result.sent = sent;
+send(rpc.exports.counters());
+result.sent = sent.slice();
+u32(BUFF + 0x660, 0); // terminate the list, leaving two instances
+function grantPacket(op, instance, definition, accepted) {
+  wire([4, op, 0, 0, 5, 220, 0, 0, 5, 220, 188, 0, 0, 0, 0, instance, 0, definition], accepted);
+}
+grantPacket(0x3E, 77, 174, 1);
+grantPacket(0x3F, 78, 99, 0);
+result.partial = readActor(ptr(ACTOR));
+grantPacket(0x3F, 78, 55, 1);
+result.complete = readActor(ptr(ACTOR));
 console.log(JSON.stringify(result));
 """
 
@@ -649,6 +774,14 @@ class AgentTests(unittest.TestCase):
         self.assertEqual((actor.active_buffs, actor.buffs_truncated), ({77, 78}, True))
         diagnostic = [m for m in self.result["sent"] if m["type"] == "buff_diagnostic"]
         self.assertEqual([m["definition_offsets"] for m in diagnostic], [[0x210]])
+
+    def test_definitions_require_accepted_grants_for_every_live_instance(self):
+        self.assertNotIn("buff_defs", self.snapshots[0]["actors"][0])
+        self.assertNotIn("buff_defs", self.result["partial"])
+        actor = oracle.ClientActor.from_row(self.result["complete"])
+        self.assertEqual(actor.template_id, TEMPLATE)
+        self.assertEqual(actor.active_buffs, {77, 78})
+        self.assertEqual(actor.buff_defs, {55, 174})
 
     def test_triggers_are_immediate_or_rate_limited(self):
         self.assertEqual(

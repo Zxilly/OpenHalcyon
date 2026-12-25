@@ -1949,6 +1949,7 @@ mod offline_ai_replay {
 
     mod audit;
     mod campaign;
+    mod oracle;
 
     async fn run_match(
         root: &Path,
@@ -1962,6 +1963,7 @@ mod offline_ai_replay {
         let (rooms, id, shared, mut rx, mut opening) =
             confirm_solo_roster(mode, heroes, Some(difficulty), seed);
         let mut audit = write_audit.then(|| audit::Audit::new(root, id, mode, difficulty));
+        let mut oracle = oracle::Oracle::from_env(id);
         rooms.set_replay_directory(root).unwrap();
 
         let (owner_wire, tick, winner, metadata, batches, settlement) = {
@@ -1980,6 +1982,7 @@ mod offline_ai_replay {
             let mut locomotion = super::locomotion::ReplayLocomotion::default();
             replay_health.append(&room, 0, &mut opening, true);
             let mut batches = vec![(0, opening, Some(keyframe::Snapshot::capture(&room, 0, 0)))];
+            oracle.sample(&room.world);
             if let Some(audit) = &mut audit {
                 audit.capture(&room, &[]);
             }
@@ -1989,6 +1992,7 @@ mod offline_ai_replay {
                     .is_multiple_of(CHUNK_TICKS)
                     .then(|| keyframe::Snapshot::capture(&room, 0, next));
                 let events = room.tick_capturing_events();
+                oracle.sample(&room.world);
                 if let Some(audit) = &mut audit {
                     audit.capture(&room, &events);
                 }
@@ -2072,6 +2076,7 @@ mod offline_ai_replay {
             )
         };
 
+        oracle.finish();
         let (manifest, records) =
             record_replay(&rooms, root, id, tick, metadata, batches, settlement).await;
         let owner = &manifest.participants[0];
